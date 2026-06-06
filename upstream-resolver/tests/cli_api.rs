@@ -16,7 +16,10 @@ fn verify_key_hex() -> String {
 
 fn token(role: autobuilder_api::Role) -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
     let claims = autobuilder_api::TokenClaims {
         sub: "test".into(),
         role,
@@ -133,6 +136,9 @@ fn key_lookup_persist_needs_curator() {
     let viewer = token(autobuilder_api::Role::Viewer);
     let fpr = "A".repeat(40);
     let body = format!(r#"{{"fingerprint":"{fpr}","persist":true}}"#);
-    let (status, _) = request(&srv.socket, &post("/upstream/v1/key-lookup", Some(&viewer), &body));
+    let (status, _) = request(
+        &srv.socket,
+        &post("/upstream/v1/key-lookup", Some(&viewer), &body),
+    );
     assert_eq!(status, 403);
 }

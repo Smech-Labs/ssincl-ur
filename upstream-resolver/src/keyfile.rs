@@ -28,7 +28,11 @@ pub fn resolve_verify_key(
 
     candidates
         .iter()
-        .find_map(|p| std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()))
+        .find_map(|p| {
+            std::fs::read_to_string(p)
+                .ok()
+                .map(|s| s.trim().to_string())
+        })
         .ok_or_else(|| {
             format!(
                 "no verification key: pass --auth-verify-key-hex / \

@@ -144,11 +144,14 @@ fn kernel_org(name: &str, version: &str) -> Vec<Candidate> {
         return Vec::new();
     };
     let url = format!("https://cdn.kernel.org/pub/linux/kernel/v{major}.x/linux-{version}.tar.xz");
-    let sig = format!("https://cdn.kernel.org/pub/linux/kernel/v{major}.x/linux-{version}.tar.sign");
+    let sig =
+        format!("https://cdn.kernel.org/pub/linux/kernel/v{major}.x/linux-{version}.tar.sign");
     let note = if name == "linux" {
         None
     } else {
-        Some(format!("kernel.org artifact is always 'linux-<version>', not '{name}-<version>'"))
+        Some(format!(
+            "kernel.org artifact is always 'linux-<version>', not '{name}-<version>'"
+        ))
     };
     vec![Candidate {
         url,
@@ -164,8 +167,7 @@ fn gnome(name: &str, version: &str) -> Vec<Candidate> {
     let Some(series) = major_minor(version) else {
         return Vec::new();
     };
-    let url =
-        format!("https://download.gnome.org/sources/{name}/{series}/{name}-{version}.tar.xz");
+    let url = format!("https://download.gnome.org/sources/{name}/{series}/{name}-{version}.tar.xz");
     vec![Candidate {
         url,
         ecosystem: "gnome".into(),
@@ -184,7 +186,9 @@ fn kde(name: &str, version: &str) -> Vec<Candidate> {
         url,
         ecosystem: "kde".into(),
         verify: "gpg".into(),
-        note: Some("KDE 'stable/<project>' path assumed == name; verify the project segment".into()),
+        note: Some(
+            "KDE 'stable/<project>' path assumed == name; verify the project segment".into(),
+        ),
     }]
 }
 
@@ -208,7 +212,9 @@ fn apache(name: &str, version: &str) -> Vec<Candidate> {
         url,
         ecosystem: "apache".into(),
         verify: "gpg".into(),
-        note: Some("Apache project/artifact path assumed == name; check the project's KEYS file".into()),
+        note: Some(
+            "Apache project/artifact path assumed == name; check the project's KEYS file".into(),
+        ),
     }]
 }
 
@@ -228,7 +234,9 @@ fn pypi(name: &str, version: &str) -> Vec<Candidate> {
         ecosystem: "pypi".into(),
         verify: "auto".into(),
         sig_url: None,
-        note: Some("legacy sdist path; prefer the hashed URL from the PyPI JSON API if this 404s".into()),
+        note: Some(
+            "legacy sdist path; prefer the hashed URL from the PyPI JSON API if this 404s".into(),
+        ),
     }]
 }
 
@@ -239,15 +247,16 @@ fn github_release(name: &str, version: &str, repo: Option<&str>) -> Vec<Candidat
     };
     let mut out = Vec::new();
     // Preferred: a release asset the maintainer uploaded + signed.
-    let asset = format!(
-        "https://github.com/{repo}/releases/download/{version}/{name}-{version}.tar.gz"
-    );
+    let asset =
+        format!("https://github.com/{repo}/releases/download/{version}/{name}-{version}.tar.gz");
     out.push(Candidate {
         url: asset,
         ecosystem: "github-release".into(),
         verify: "auto".into(),
         sig_url: None,
-        note: Some("prefer a maintainer-uploaded release asset over the auto-generated archive".into()),
+        note: Some(
+            "prefer a maintainer-uploaded release asset over the auto-generated archive".into(),
+        ),
     });
     // Fallback: the auto-generated source archive (tag form + v-tag
     // form). NOT byte-reproducible -- GitHub may regenerate it.
@@ -284,7 +293,10 @@ mod tests {
         let c = suggest_urls("tar", "1.35", Some(Ecosystem::Gnu), None);
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].url, "https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz");
-        assert_eq!(c[0].sig_url.as_deref(), Some("https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz.sig"));
+        assert_eq!(
+            c[0].sig_url.as_deref(),
+            Some("https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz.sig")
+        );
         assert_eq!(c[0].verify, "gpg");
         assert_eq!(c[1].url, "https://ftp.gnu.org/gnu/tar/tar-1.35.tar.gz");
     }
@@ -297,7 +309,12 @@ mod tests {
             c[0].url,
             "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.9.1.tar.xz"
         );
-        assert!(c[0].sig_url.as_deref().unwrap().ends_with("linux-6.9.1.tar.sign"));
+        assert!(
+            c[0].sig_url
+                .as_deref()
+                .unwrap()
+                .ends_with("linux-6.9.1.tar.sign")
+        );
         assert!(c[0].note.is_none());
     }
 
@@ -368,8 +385,7 @@ mod tests {
         let c = suggest_urls("foo", "1.2.3", None, None);
         // GNU (2) + kernel (1) + gnome (1) + kde (1) + fdo (1) +
         // apache (1) + pypi (1); github needs a repo so contributes 0.
-        let ecos: std::collections::BTreeSet<_> =
-            c.iter().map(|x| x.ecosystem.as_str()).collect();
+        let ecos: std::collections::BTreeSet<_> = c.iter().map(|x| x.ecosystem.as_str()).collect();
         assert!(ecos.contains("gnu"));
         assert!(ecos.contains("gnome"));
         assert!(!ecos.contains("github-release"));
@@ -378,7 +394,10 @@ mod tests {
     #[test]
     fn ecosystem_token_parsing_is_lenient() {
         assert_eq!(Ecosystem::from_token("GNU"), Some(Ecosystem::Gnu));
-        assert_eq!(Ecosystem::from_token(" kernel.org "), Some(Ecosystem::KernelOrg));
+        assert_eq!(
+            Ecosystem::from_token(" kernel.org "),
+            Some(Ecosystem::KernelOrg)
+        );
         assert_eq!(Ecosystem::from_token("gh"), Some(Ecosystem::GithubRelease));
         assert_eq!(Ecosystem::from_token("nope"), None);
     }

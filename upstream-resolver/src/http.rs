@@ -96,11 +96,9 @@ pub fn handle_request(
     };
 
     match (method, rest) {
-        ("POST", ["suggest"]) => {
-            guarded(state, auth_header, Role::Viewer, |st| {
-                run(st, "suggest_urls", &body_json)
-            })
-        }
+        ("POST", ["suggest"]) => guarded(state, auth_header, Role::Viewer, |st| {
+            run(st, "suggest_urls", &body_json)
+        }),
         ("POST", ["probe"]) => guarded(state, auth_header, Role::Viewer, |st| {
             run(st, "probe_url", &body_json)
         }),
@@ -298,9 +296,7 @@ mod tests {
     fn curator_key_lookup_with_persist_writes_cache() {
         let tmp = tempfile::tempdir().unwrap();
         let (_sk, pubkey, fpr) = make_test_key();
-        let url = format!(
-            "https://keys.openpgp.org/vks/v1/by-fingerprint/{fpr}"
-        );
+        let url = format!("https://keys.openpgp.org/vks/v1/by-fingerprint/{fpr}");
         let f = FakeFetcher::new().with_text(&url, &pubkey);
         let st = state_with(f, tmp.path());
         let tok = token(Role::Curator, "carol");
@@ -314,7 +310,12 @@ mod tests {
         assert_eq!(r.status, 200);
         assert_eq!(r.body["found"], json!(true));
         assert_eq!(r.body["persisted"], json!(true));
-        assert!(tmp.path().join("cache").join(format!("{fpr}.asc")).is_file());
+        assert!(
+            tmp.path()
+                .join("cache")
+                .join(format!("{fpr}.asc"))
+                .is_file()
+        );
     }
 
     #[test]
@@ -354,7 +355,10 @@ mod tests {
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !socket.exists() {
-            assert!(std::time::Instant::now() < deadline, "socket never appeared");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "socket never appeared"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
@@ -373,13 +377,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let st = state_with(FakeFetcher::new(), tmp.path());
         let tok = token(Role::Viewer, "alice");
-        let r = handle_request(
-            &st,
-            "POST",
-            "/upstream/v1/probe",
-            Some(&tok),
-            "{not json",
-        );
+        let r = handle_request(&st, "POST", "/upstream/v1/probe", Some(&tok), "{not json");
         assert_eq!(r.status, 400);
     }
 }

@@ -50,11 +50,7 @@ pub fn sig_inspect(f: &dyn Fetcher, input: SigInput, cfg: &Config) -> Result<Sig
             .map_err(|e| Error::Pgp(format!("could not parse signature ({e})")))?,
     };
 
-    let issuer_keyid = sig
-        .signature
-        .issuer()
-        .first()
-        .map(|k| format!("{k:X}"));
+    let issuer_keyid = sig.signature.issuer().first().map(|k| format!("{k:X}"));
     let issuer_fingerprint = sig
         .signature
         .issuer_fingerprint()
@@ -95,7 +91,10 @@ pub struct KeyStore<'a> {
 /// `None` => the caller returns a bad-request error.
 pub fn normalize_fingerprint(raw: &str) -> Option<String> {
     let s: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
-    let s = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(&s);
+    let s = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(&s);
     let up = s.to_ascii_uppercase();
     let ok = (16..=64).contains(&up.len())
         && up.len() % 2 == 0
@@ -126,7 +125,10 @@ pub fn key_lookup(
 
     let sources: [(&str, String); 2] = [
         ("keys.openpgp.org", format!("{OPENPGP_BY_FPR}{fingerprint}")),
-        ("keyserver.ubuntu.com", format!("{UBUNTU_LOOKUP}{fingerprint}")),
+        (
+            "keyserver.ubuntu.com",
+            format!("{UBUNTU_LOOKUP}{fingerprint}"),
+        ),
     ];
 
     for (source, url) in sources {
@@ -203,8 +205,11 @@ fn minimize_key(mut key: pgp::composed::SignedPublicKey) -> pgp::composed::Signe
     let kid = hex::encode(key.primary_key.key_id().as_ref()).to_uppercase();
     let fpr = hex::encode(key.primary_key.fingerprint().as_bytes()).to_uppercase();
     let retain_self = |sigs: &mut Vec<pgp::packet::Signature>| {
-        let kept: Vec<pgp::packet::Signature> =
-            sigs.iter().filter(|s| sig_is_from(s, &kid, &fpr)).cloned().collect();
+        let kept: Vec<pgp::packet::Signature> = sigs
+            .iter()
+            .filter(|s| sig_is_from(s, &kid, &fpr))
+            .cloned()
+            .collect();
         if !kept.is_empty() {
             *sigs = kept;
         }
@@ -293,7 +298,10 @@ mod tests {
             normalize_fingerprint("0x ab cd ef 01 23 45 67 89").as_deref(),
             Some("ABCDEF0123456789")
         );
-        assert_eq!(normalize_fingerprint("DEADBEEFCAFEBABE").as_deref(), Some("DEADBEEFCAFEBABE"));
+        assert_eq!(
+            normalize_fingerprint("DEADBEEFCAFEBABE").as_deref(),
+            Some("DEADBEEFCAFEBABE")
+        );
     }
 
     #[test]
@@ -311,7 +319,10 @@ mod tests {
         let info = sig_inspect(&f, SigInput::Bytes(sig.into_bytes()), &cfg()).unwrap();
         let keyid = info.issuer_keyid.expect("issuer keyid present");
         // v4 key id is the low 8 bytes (16 hex) of the fingerprint.
-        assert!(fpr.ends_with(&keyid), "fpr {fpr} should end with keyid {keyid}");
+        assert!(
+            fpr.ends_with(&keyid),
+            "fpr {fpr} should end with keyid {keyid}"
+        );
     }
 
     #[test]
@@ -319,12 +330,7 @@ mod tests {
         let (sk, _pub, _fpr) = make_test_key();
         let sig = sign_detached(&sk, b"data");
         let f = FakeFetcher::new().with_text("https://h/f.tar.xz.sig", &sig);
-        let info = sig_inspect(
-            &f,
-            SigInput::Url("https://h/f.tar.xz.sig".into()),
-            &cfg(),
-        )
-        .unwrap();
+        let info = sig_inspect(&f, SigInput::Url("https://h/f.tar.xz.sig".into()), &cfg()).unwrap();
         assert!(info.issuer_keyid.is_some());
     }
 

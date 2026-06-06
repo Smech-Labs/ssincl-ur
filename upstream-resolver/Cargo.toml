@@ -20,6 +20,9 @@ path = "src/bin/upstream-resolver-api.rs"
 [dependencies]
 autobuilder-api = { path = "../autobuilder-api" }
 dispatch-token = { path = "../dispatch-token" }
+# Shared JSON-RPC 2.0 stdio transport (envelope, line loop, error
+# codes); tool dispatch stays here.
+mcp-stdio = { path = "../mcp-stdio" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true, features = ["parse", "display"] }

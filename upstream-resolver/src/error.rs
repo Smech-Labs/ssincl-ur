@@ -13,10 +13,7 @@ pub enum Error {
     Pgp(String),
 
     #[error("config field {field:?} is missing or invalid: {reason}")]
-    ConfigInvalid {
-        field: &'static str,
-        reason: String,
-    },
+    ConfigInvalid { field: &'static str, reason: String },
 
     #[error("toml parse error in {path}: {source}")]
     TomlParse {

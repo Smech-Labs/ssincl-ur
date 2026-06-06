@@ -95,9 +95,10 @@ impl<'a> Engine<'a> {
         let name = req_str(args, "name")?;
         let version = req_str(args, "version")?;
         let ecosystem = match opt_str(args, "ecosystem") {
-            Some(tok) => Some(Ecosystem::from_token(&tok).ok_or_else(|| {
-                ToolError::BadRequest(format!("unknown ecosystem: {tok:?}"))
-            })?),
+            Some(tok) => Some(
+                Ecosystem::from_token(&tok)
+                    .ok_or_else(|| ToolError::BadRequest(format!("unknown ecosystem: {tok:?}")))?,
+            ),
             None => None,
         };
         let repo = opt_str(args, "repo");
@@ -108,9 +109,7 @@ impl<'a> Engine<'a> {
     fn probe(&self, args: &Value) -> Result<Value, ToolError> {
         let url = req_str(args, "url")?;
         if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err(ToolError::BadRequest(
-                "url must be http(s)://".to_string(),
-            ));
+            return Err(ToolError::BadRequest("url must be http(s)://".to_string()));
         }
         let result = probe::probe_url(self.fetcher, &url, &self.cfg)?;
         to_value(&result)
@@ -138,9 +137,7 @@ impl<'a> Engine<'a> {
     fn key_lookup(&self, args: &Value) -> Result<Value, ToolError> {
         let raw = req_str(args, "fingerprint")?;
         let fpr = keycache::normalize_fingerprint(&raw).ok_or_else(|| {
-            ToolError::BadRequest(format!(
-                "fingerprint must be 16..64 hex chars: {raw:?}"
-            ))
+            ToolError::BadRequest(format!("fingerprint must be 16..64 hex chars: {raw:?}"))
         })?;
         let package = opt_str(args, "package");
         let maintainer = opt_str(args, "maintainer");
@@ -197,7 +194,12 @@ mod tests {
     use crate::testutil::FakeFetcher;
 
     fn engine_with<'a>(f: &'a FakeFetcher, dir: &std::path::Path) -> Engine<'a> {
-        Engine::new(f, dir.join("cache"), dir.join("boot.list"), Config::default())
+        Engine::new(
+            f,
+            dir.join("cache"),
+            dir.join("boot.list"),
+            Config::default(),
+        )
     }
 
     #[test]
@@ -205,7 +207,9 @@ mod tests {
         let f = FakeFetcher::new();
         let tmp = tempfile::tempdir().unwrap();
         let e = engine_with(&f, tmp.path());
-        let err = e.dispatch("suggest_urls", &json!({"name": "tar"})).unwrap_err();
+        let err = e
+            .dispatch("suggest_urls", &json!({"name": "tar"}))
+            .unwrap_err();
         assert!(matches!(err, ToolError::BadRequest(_)));
     }
 

@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use upstream_resolver::config::Config;
 use upstream_resolver::core::Engine;
 use upstream_resolver::layout::DataDirs;
-use upstream_resolver::probe::UreqFetcher;
 use upstream_resolver::mcp;
+use upstream_resolver::probe::UreqFetcher;
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -48,7 +48,12 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         }
     };
     let fetcher = UreqFetcher::new(&cfg);
-    let engine = Engine::new(&fetcher, dirs.keys_cache.clone(), dirs.bootstrap_list.clone(), cfg);
+    let engine = Engine::new(
+        &fetcher,
+        dirs.keys_cache.clone(),
+        dirs.bootstrap_list.clone(),
+        cfg,
+    );
 
     eprintln!(
         "upstream-resolver-mcp serve: ready (protocol {})",

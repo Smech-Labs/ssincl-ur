@@ -64,7 +64,10 @@ mod tests {
     fn paths_anchor_at_root() {
         let dirs = DataDirs::at("/tmp/data-x");
         assert_eq!(dirs.root, Path::new("/tmp/data-x"));
-        assert_eq!(dirs.keys_cache, Path::new("/tmp/data-x/upstream-keys-cache"));
+        assert_eq!(
+            dirs.keys_cache,
+            Path::new("/tmp/data-x/upstream-keys-cache")
+        );
         assert_eq!(
             dirs.bootstrap_list,
             Path::new("/tmp/data-x/upstream-keys-bootstrap.list")

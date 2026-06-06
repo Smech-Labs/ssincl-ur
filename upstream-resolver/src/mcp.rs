@@ -1,13 +1,15 @@
-//! MCP server: JSON-RPC 2.0 over stdio, line-delimited per the MCP
-//! stdio transport (`2025-03-26`). The tool surface lives in
-//! [`crate::core::Engine`]; this is the wire framing.
+//! MCP server: tool dispatch over the shared `mcp-stdio` JSON-RPC 2.0
+//! transport. The tool surface lives in [`crate::core::Engine`]; the
+//! wire framing (line loop, envelope, error codes) lives in the
+//! `mcp-stdio` crate.
 //!
-//! [`handle_line`] is pure (Engine + one line -> response line) so
-//! tests drive it directly; [`serve_stdio`] is the thin stdin/stdout
-//! loop.
+//! [`handle_request`] is pure (Engine + one parsed request -> response
+//! line) so tests drive it directly; [`serve_stdio`] is the thin
+//! stdin/stdout loop.
 
-use std::io::{BufRead, BufReader, Write};
-
+use mcp_stdio::{
+    INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, Request, error_response, success_response,
+};
 use serde_json::{Value, json};
 
 use crate::core::Engine;
@@ -17,74 +19,30 @@ pub const PROTOCOL_VERSION: &str = "2025-03-26";
 pub const SERVER_NAME: &str = "upstream-resolver-mcp";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const JSONRPC_PARSE_ERROR: i64 = -32700;
-const JSONRPC_INVALID_REQUEST: i64 = -32600;
-const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
-const JSONRPC_INVALID_PARAMS: i64 = -32602;
-
 /// Read JSON-RPC messages from stdin, write responses to stdout, until
 /// stdin closes. Notifications generate no response.
 pub fn serve_stdio(engine: &Engine<'_>) -> Result<(), Error> {
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    let mut reader = BufReader::new(stdin.lock());
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
-            return Ok(());
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(resp) = handle_line(engine, trimmed) {
-            out.write_all(resp.as_bytes())?;
-            out.write_all(b"\n")?;
-            out.flush()?;
-        }
-    }
+    mcp_stdio::serve_stdio(|req| handle_request(engine, req))?;
+    Ok(())
 }
 
-/// Parse one JSON-RPC line, dispatch, return the response line (or
-/// `None` for notifications).
-pub fn handle_line(engine: &Engine<'_>, line: &str) -> Option<String> {
-    let parsed: Value = match serde_json::from_str(line) {
-        Ok(v) => v,
-        Err(e) => {
-            return Some(error_response(
-                Value::Null,
-                JSONRPC_PARSE_ERROR,
-                &format!("parse error: {e}"),
-            ));
-        }
-    };
+/// Dispatch one parsed request, return the response line (or `None`
+/// for notifications, which carry no `id`).
+pub fn handle_request(engine: &Engine<'_>, req: Request) -> Option<String> {
+    let id = req.id?;
 
-    let id = parsed.get("id").cloned();
-    let method = parsed.get("method").and_then(|v| v.as_str()).unwrap_or("");
-    let params = parsed.get("params").cloned().unwrap_or(Value::Null);
-
-    // Notifications carry no `id`; accept silently.
-    id.as_ref()?;
-    let id = id.unwrap();
-
-    let outcome = match method {
+    let outcome = match req.method.as_str() {
         "initialize" => Ok(initialize_result()),
         "tools/list" => Ok(tools_list_result()),
-        "tools/call" => tools_call(engine, &params),
+        "tools/call" => tools_call(engine, &req.params),
         "ping" => Ok(json!({})),
-        "" => Err((JSONRPC_INVALID_REQUEST, "missing method".to_string())),
-        other => Err((
-            JSONRPC_METHOD_NOT_FOUND,
-            format!("method not found: {other:?}"),
-        )),
+        "" => Err((INVALID_REQUEST, "missing method".to_string())),
+        other => Err((METHOD_NOT_FOUND, format!("method not found: {other:?}"))),
     };
 
     Some(match outcome {
-        Ok(result) => success_response(id, result),
-        Err((code, message)) => error_response(id, code, &message),
+        Ok(result) => success_response(&id, result),
+        Err((code, message)) => error_response(Some(&id), code, &message),
     })
 }
 
@@ -92,7 +50,7 @@ fn tools_call(engine: &Engine<'_>, params: &Value) -> Result<Value, (i64, String
     let name = params
         .get("name")
         .and_then(|v| v.as_str())
-        .ok_or((JSONRPC_INVALID_PARAMS, "missing 'name'".to_string()))?;
+        .ok_or((INVALID_PARAMS, "missing 'name'".to_string()))?;
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
     Ok(match engine.dispatch(name, &args) {
         Ok(v) => json!({
@@ -106,19 +64,6 @@ fn tools_call(engine: &Engine<'_>, params: &Value) -> Result<Value, (i64, String
             "isError": true
         }),
     })
-}
-
-fn success_response(id: Value, result: Value) -> String {
-    json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()
-}
-
-fn error_response(id: Value, code: i64, message: &str) -> String {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": { "code": code, "message": message },
-    })
-    .to_string()
 }
 
 fn initialize_result() -> Value {
@@ -196,13 +141,26 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::testutil::FakeFetcher;
+    use mcp_stdio::PARSE_ERROR;
 
     fn engine_with<'a>(f: &'a FakeFetcher, dir: &std::path::Path) -> Engine<'a> {
-        Engine::new(f, dir.join("cache"), dir.join("boot.list"), Config::default())
+        Engine::new(
+            f,
+            dir.join("cache"),
+            dir.join("boot.list"),
+            Config::default(),
+        )
     }
 
+    /// Drive one line through the shared transport with the engine
+    /// handler, mirroring what `serve_stdio` wires up.
     fn call(engine: &Engine<'_>, line: &str) -> Value {
-        serde_json::from_str(&handle_line(engine, line).unwrap()).unwrap()
+        let mut out = Vec::new();
+        mcp_stdio::serve(format!("{line}\n").as_bytes(), &mut out, |req| {
+            handle_request(engine, req)
+        })
+        .unwrap();
+        serde_json::from_str(String::from_utf8(out).unwrap().trim()).unwrap()
     }
 
     #[test]
@@ -211,7 +169,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let e = engine_with(&f, tmp.path());
         let r = call(&e, r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#);
-        assert_eq!(r["result"]["serverInfo"]["name"], json!("upstream-resolver-mcp"));
+        assert_eq!(
+            r["result"]["serverInfo"]["name"],
+            json!("upstream-resolver-mcp")
+        );
         assert_eq!(r["result"]["protocolVersion"], json!(PROTOCOL_VERSION));
     }
 
@@ -235,7 +196,12 @@ mod tests {
         let f = FakeFetcher::new();
         let tmp = tempfile::tempdir().unwrap();
         let e = engine_with(&f, tmp.path());
-        assert!(handle_line(&e, r#"{"jsonrpc":"2.0","method":"initialized"}"#).is_none());
+        let req = Request {
+            method: "initialized".to_string(),
+            params: Value::Null,
+            id: None,
+        };
+        assert!(handle_request(&e, req).is_none());
     }
 
     #[test]
@@ -244,7 +210,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let e = engine_with(&f, tmp.path());
         let r = call(&e, "not json");
-        assert_eq!(r["error"]["code"], json!(JSONRPC_PARSE_ERROR));
+        assert_eq!(r["error"]["code"], json!(PARSE_ERROR));
     }
 
     #[test]
@@ -253,7 +219,16 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let e = engine_with(&f, tmp.path());
         let r = call(&e, r#"{"jsonrpc":"2.0","id":7,"method":"frobnicate"}"#);
-        assert_eq!(r["error"]["code"], json!(JSONRPC_METHOD_NOT_FOUND));
+        assert_eq!(r["error"]["code"], json!(METHOD_NOT_FOUND));
+    }
+
+    #[test]
+    fn missing_method_is_invalid_request() {
+        let f = FakeFetcher::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let e = engine_with(&f, tmp.path());
+        let r = call(&e, r#"{"jsonrpc":"2.0","id":8}"#);
+        assert_eq!(r["error"]["code"], json!(INVALID_REQUEST));
     }
 
     #[test]
@@ -291,6 +266,6 @@ mod tests {
             &e,
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"arguments":{}}}"#,
         );
-        assert_eq!(r["error"]["code"], json!(JSONRPC_INVALID_PARAMS));
+        assert_eq!(r["error"]["code"], json!(INVALID_PARAMS));
     }
 }

@@ -20,7 +20,8 @@ impl FakeFetcher {
     }
 
     pub fn with_text(mut self, url: &str, body: &str) -> Self {
-        self.entries.insert(url.to_string(), body.as_bytes().to_vec());
+        self.entries
+            .insert(url.to_string(), body.as_bytes().to_vec());
         self
     }
 }
@@ -109,8 +110,7 @@ pub fn sign_detached(signing_key: &pgp::composed::SignedSecretKey, data: &[u8]) 
 
 // ---- PASETO token fixtures (mirror designer's http tests) ----
 
-pub const TEST_SEED_HEX: &str =
-    "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933";
+pub const TEST_SEED_HEX: &str = "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933";
 
 pub fn verifier() -> dispatch_token::verify::PasetoVerifier {
     let seed: [u8; 32] = hex::decode(TEST_SEED_HEX).unwrap().try_into().unwrap();

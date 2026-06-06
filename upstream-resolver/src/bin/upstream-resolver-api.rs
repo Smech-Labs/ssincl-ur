@@ -61,14 +61,17 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     let dirs = DataDirs::at(&data_dir);
 
     // No key means no authenticated calls are possible -- refuse.
-    let verify_key_hex =
-        match resolve_verify_key(dirs.root.as_path(), verify_key_hex, verify_key_file.as_deref()) {
-            Ok(k) => k,
-            Err(msg) => {
-                eprintln!("upstream-resolver-api serve: {msg}");
-                return ExitCode::FAILURE;
-            }
-        };
+    let verify_key_hex = match resolve_verify_key(
+        dirs.root.as_path(),
+        verify_key_hex,
+        verify_key_file.as_deref(),
+    ) {
+        Ok(k) => k,
+        Err(msg) => {
+            eprintln!("upstream-resolver-api serve: {msg}");
+            return ExitCode::FAILURE;
+        }
+    };
     let verifier = match PasetoVerifier::from_hex_key(&verify_key_hex) {
         Ok(v) => v,
         Err(e) => {

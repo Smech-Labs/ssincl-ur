@@ -146,9 +146,7 @@ pub struct UreqFetcher {
 impl UreqFetcher {
     pub fn new(cfg: &Config) -> Self {
         let agent = ureq::AgentBuilder::new()
-            .timeout_read(std::time::Duration::from_secs(
-                cfg.http_timeout_secs.max(1),
-            ))
+            .timeout_read(std::time::Duration::from_secs(cfg.http_timeout_secs.max(1)))
             .build();
         Self { agent }
     }
@@ -312,7 +310,10 @@ mod tests {
             .with_text("https://h/f.tar.xz", "x")
             .with_text("https://h/f.tar.xz.sig", "sig-bytes");
         let r = probe_url(&f, "https://h/f.tar.xz", &cfg()).unwrap();
-        assert_eq!(r.siblings.sig_url.as_deref(), Some("https://h/f.tar.xz.sig"));
+        assert_eq!(
+            r.siblings.sig_url.as_deref(),
+            Some("https://h/f.tar.xz.sig")
+        );
     }
 
     #[test]
@@ -321,7 +322,10 @@ mod tests {
             .with_text("https://h/f.tar.gz", "x")
             .with_text("https://h/f.tar.gz.asc", "sig-bytes");
         let r = probe_url(&f, "https://h/f.tar.gz", &cfg()).unwrap();
-        assert_eq!(r.siblings.sig_url.as_deref(), Some("https://h/f.tar.gz.asc"));
+        assert_eq!(
+            r.siblings.sig_url.as_deref(),
+            Some("https://h/f.tar.gz.asc")
+        );
     }
 
     #[test]
@@ -344,7 +348,10 @@ mod tests {
                 let (status, body): (u16, &str) = if url.ends_with("/needs-get") {
                     if is_head { (405, "") } else { (200, "data") }
                 } else if url.ends_with(".sha256") {
-                    (200, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  f.tar.xz")
+                    (
+                        200,
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  f.tar.xz",
+                    )
                 } else if url.ends_with(".sig") {
                     (200, "sig-bytes")
                 } else if url.ends_with("/f.tar.xz") {
@@ -352,10 +359,13 @@ mod tests {
                 } else {
                     (404, "nope")
                 };
-                let data = if is_head { String::new() } else { body.to_string() };
-                let _ = req.respond(
-                    tiny_http::Response::from_string(data).with_status_code(status),
-                );
+                let data = if is_head {
+                    String::new()
+                } else {
+                    body.to_string()
+                };
+                let _ =
+                    req.respond(tiny_http::Response::from_string(data).with_status_code(status));
             }
         });
         format!("http://127.0.0.1:{port}")
@@ -386,7 +396,11 @@ mod tests {
         let base = spawn_server();
         let f = UreqFetcher::default();
         assert!(f.get_text(&format!("{base}/gone"), 4096).unwrap().is_none());
-        assert!(f.get_bytes(&format!("{base}/gone"), 4096).unwrap().is_none());
+        assert!(
+            f.get_bytes(&format!("{base}/gone"), 4096)
+                .unwrap()
+                .is_none()
+        );
         assert!(!f.head(&format!("{base}/gone")).unwrap().exists);
     }
 }
