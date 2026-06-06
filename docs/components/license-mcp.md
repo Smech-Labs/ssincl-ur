@@ -121,6 +121,15 @@ These are policy, not deductions:
   fuzzy-match machinery handles whitespace, comment-marker, and
   Unicode-normalization variance. License-mcp does not invent its
   own canonicalization rules.
+- **Scan completion is enforced at promotion, by designer.** The
+  `scan_id` a scan returns is the correlation handle: the operator
+  (or agent) passes it to designer's `license_attach` tool, which
+  records the completed scan against the recipe's source sha-set
+  in designer's journal. Designer refuses to promote a candidate
+  whose sources have no matching record (see
+  [`designer.md`](designer.md), promotion ceremony). License-mcp
+  itself stays a consultant; it neither knows about recipes nor
+  blocks anything.
 
 ## Aggregation policy (separate layer)
 

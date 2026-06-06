@@ -384,8 +384,8 @@ rule bundles are meant to be committed and shared. See
 SQLite, WAL mode, FK on. ULIDs everywhere so rows sort
 chronologically without join gymnastics.
 
-This reflects the effective schema at `schema_version = 9` -- the
-cumulative result of `designer/migrations/0001`..`0009`. Columns and
+This reflects the effective schema at `schema_version = 12` -- the
+cumulative result of `designer/migrations/0001`..`0012`. Columns and
 tables added by later migrations carry an inline `(NNNN)` tag naming
 the migration that introduced them; everything untagged is original
 to `0001`. The migrations are the source of truth; this block tracks
@@ -399,7 +399,8 @@ CREATE TABLE closures (
     state       TEXT NOT NULL,              -- active | paused | completed | abandoned
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
-    note        TEXT                        -- (0004) free-form audit text (abandon reason, etc.)
+    note        TEXT,                       -- (0004) free-form audit text (abandon reason, etc.)
+    reaped_at   TEXT                        -- (0011) set once the closure's work dirs are reaped
 );
 
 CREATE TABLE targets (
@@ -435,7 +436,8 @@ CREATE TABLE attempts (
     error_excerpt TEXT,                     -- <=4KB
     log_path      TEXT,                     -- data/designer/logs/<id>.log
     budget_class  TEXT,                     -- default | known_pattern | ...
-    created_at    TEXT NOT NULL
+    created_at    TEXT NOT NULL,
+    job_id        TEXT                      -- (0010) worker job id; keys scratch-repo artifacts
 );
 
 CREATE TABLE proposals (
@@ -538,6 +540,21 @@ CREATE TABLE seed_suggestions (             -- (0002)
                                            --   that emitted this; accept/reject bumps its counters
 );
 
+CREATE TABLE license_scans (               -- (0012) completed license-mcp scans, keyed by
+    id                 TEXT PRIMARY KEY,    -- ULID; recipe name + source sha-set so a record
+    recipe_name        TEXT NOT NULL,       -- survives re-proposals across closures and only
+    source_sha256s     TEXT NOT NULL,       -- goes stale when the sources actually change.
+                                            -- Sorted, comma-joined sha256 of every [[source]];
+                                            -- "" for recipes with no fetched sources.
+    scan_id            TEXT NOT NULL,       -- license-mcp journal scan ULID (audit pointer)
+    aggregate          TEXT NOT NULL,       -- SPDX expression the scan settled on
+    unknown_unresolved INTEGER NOT NULL,    -- unknowns left open when attached (advisory)
+    attached_by        TEXT NOT NULL,
+    attached_at        TEXT NOT NULL,
+    note               TEXT,
+    UNIQUE(recipe_name, source_sha256s)
+);
+
 CREATE TABLE curation_rules (              -- (0008) operator deny-rules; auto-reject
     id           TEXT PRIMARY KEY,         -- ULID; matching seed_suggestions at insert time
     slug         TEXT NOT NULL UNIQUE,     -- "deny-qt", "deny-python2"
@@ -565,6 +582,7 @@ CREATE INDEX idx_blocks_waiting_for    ON blocks(waiting_for_target_id) WHERE wa
 CREATE INDEX idx_suggestions_closure   ON seed_suggestions(closure_id) WHERE closure_id IS NOT NULL;  -- (0007)
 CREATE INDEX idx_curation_rules_active ON curation_rules(state)   WHERE state='active';        -- (0008)
 CREATE INDEX idx_knowledge_rules_kind_state ON knowledge_rules(kind, state);                   -- (0009)
+CREATE INDEX idx_license_scans_recipe  ON license_scans(recipe_name);                          -- (0012)
 ```
 
 Two intentional design choices:
@@ -745,6 +763,17 @@ suggestion_accept(id: &SuggestionId, note: Option<String>, force: bool) -> ()
 //   the operator (or claude-session) as `decided_by`.
 suggestion_reject(id: &SuggestionId, note: Option<String>) -> ()
 
+license_attach(recipe: &str, scan_id: &str, aggregate: &str,
+               decided_by: &str, unknown_unresolved: u32,
+               note: Option<String>) -> LicenseScanId
+//   Records a completed license-mcp scan for a recipe. Designer
+//   resolves the recipe's current source sha-set (latest target
+//   recipe_path, falling back to the canonical tree) and inserts a
+//   license_scans row keyed by (recipe_name, sha-set). Promotion
+//   refuses any candidate without a matching row -- see "license
+//   scan gate" under the promotion ceremony. The scan itself runs
+//   over license-mcp; this tool only attaches the verdict.
+
 curation_rule_add(spec: CurationRuleSpec)         -> CurationRuleId
 //   Inserts an active rule and applies it retroactively to all
 //   currently-pending suggestions in one transaction. Returns
@@ -835,7 +864,18 @@ q        quit
 ```
 
 On a proposal row, `a` (approve) drives the full promotion
-ceremony when `config.canonical_recipes_root` is configured:
+ceremony when `config.canonical_recipes_root` is configured.
+Three gates run first, each refusing the promotion outright:
+the required-closure guard (a non-stage0 recipe with empty
+`[build_deps].needed` never lands), the lint gate (any
+error-severity `recipe_lint` diagnostic on the candidate), and
+the **license scan gate**: the journal must hold a
+`license_scans` row whose `(recipe_name, source sha-set)` matches
+the candidate's `[[source]]` entries. A missing row means the
+recipe's sources were never scanned through license-mcp (or were
+scanned at a different version -- a version bump goes stale
+automatically); the refusal names the `license_attach` flow as
+the remedy. Then the ceremony proper:
 the winning candidate directory is copied to
 `<root>/recipes/<target.name>/` (replacing any existing
 directory wholesale), a `[[recipe]] path = "recipes/<name>"`
