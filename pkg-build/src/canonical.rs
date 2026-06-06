@@ -13,6 +13,13 @@ pub fn canonical_base_env() -> Vec<(String, String)> {
         ("LANG".into(), "C.UTF-8".into()),
         ("TZ".into(), "UTC".into()),
         ("PATH".into(), "/usr/bin:/bin".into()),
+        // cmake (and meson's Path.home()) fail outright when HOME is
+        // unset or nonexistent. Point it at the post-pivot work root:
+        // already canonical across hosts (no repro surface if the path
+        // leaks into artifacts), never /root (whose ownership is a
+        // composition-layer concern), and outside the install root so
+        // dotfiles a tool drops there stay job-local and discarded.
+        ("HOME".into(), "/build".into()),
         // Static-archive determinism. Fedora's binutils ships with
         // --enable-deterministic-archives, so `ar` zeroes member
         // mtime/uid/gid/mode by default -- the `D` modifier is
@@ -49,7 +56,7 @@ pub fn canonical_base_env() -> Vec<(String, String)> {
 pub fn is_reserved_env_key(key: &str) -> bool {
     matches!(
         key,
-        "LC_ALL" | "LANG" | "TZ" | "PATH" | "DESTDIR" | "RANLIB"
+        "LC_ALL" | "LANG" | "TZ" | "PATH" | "HOME" | "DESTDIR" | "RANLIB"
     )
 }
 
@@ -129,6 +136,18 @@ mod tests {
         assert_eq!(e[1], ("LANG".into(), "C.UTF-8".into()));
         assert_eq!(e[2], ("TZ".into(), "UTC".into()));
         assert_eq!(e[3], ("PATH".into(), "/usr/bin:/bin".into()));
+    }
+
+    #[test]
+    fn canonical_base_env_sets_home_to_build_pivot() {
+        // cmake fails when HOME is unset/nonexistent; HOME must be
+        // the post-pivot work root, never /root, and reserved so a
+        // recipe cannot repoint it at a non-canonical path.
+        let e = canonical_base_env();
+        let by_key: std::collections::BTreeMap<&str, &str> =
+            e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(by_key.get("HOME"), Some(&"/build"));
+        assert!(is_reserved_env_key("HOME"));
     }
 
     #[test]

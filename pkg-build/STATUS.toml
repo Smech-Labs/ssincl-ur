@@ -4,6 +4,23 @@ spec = "docs/components/pkg-build.md"
 progress_pct = 99
 last_updated = "2026-06-06"
 notes = """
+2026-06-06: HOME=/build added to canonical_base_env() and the
+reserved-key set. A builder hit cmake failing outright when HOME is
+unset/nonexistent; rather than have pkg-sandbox materialize a home
+directory (sandbox must stay a pure executor of the declared spec,
+and an ambient writable HOME masks hermeticity tripwires like
+~/.cmake/packages), the declared base env now points HOME at the
+post-pivot work root. /build always exists in production builds
+(autobuilder-core's pipeline forces plan.work_dir), is canonical
+across hosts (no repro surface if the path leaks into artifacts),
+never touches /root (composition-layer concern), and sits outside
+the install root so dotfiles stay job-local. HOME is reserved in
+is_reserved_env_key() so a recipe [env] cannot repoint it. In
+no-pivot mode (tests/standalone) HOME names a nonexistent /build --
+the loud-failure tripwire is preserved exactly where canonicalization
+is already absent. New unit test canonical_base_env_sets_home_to_build_pivot;
+plan.rs reserved-key rejection test extended.
+
 2026-06-06: per-entry canonical digest encoding exported as
 pub fn entry_digest_bytes(&FileEntry) -> Vec<u8> (src/staging.rs,
 re-exported from lib.rs). This is the reproducibility-canary

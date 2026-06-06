@@ -11,7 +11,8 @@
 //! `run` dispatches command phases through
 //! `pkg_sandbox::spawn_command_streaming`, applies the canonical
 //! reproducibility-friendly base env (`LC_ALL=LANG=C.UTF-8`, `TZ=UTC`,
-//! a pinned `PATH`), requires `SOURCE_DATE_EPOCH` in `plan.env`, and
+//! a pinned `PATH`, `HOME=/build`), requires `SOURCE_DATE_EPOCH` in
+//! `plan.env`, and
 //! tightens `NetMode` per phase. `Phase::Lua` is rejected at runtime
 //! until `pkg-lua` is implemented.
 

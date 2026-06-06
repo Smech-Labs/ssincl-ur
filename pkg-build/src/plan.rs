@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn reserved_env_keys_are_rejected() {
         for key in [
-            "LC_ALL", "LANG", "TZ", "PATH", "DESTDIR", "RANLIB",
+            "LC_ALL", "LANG", "TZ", "PATH", "HOME", "DESTDIR", "RANLIB",
         ] {
             let mut p = minimal_plan();
             p.env = vec![(key.into(), "x".into())];
