@@ -9,15 +9,23 @@
 //! only ever sees `recipe.toml`) or because the loader treats the
 //! field as free-form.
 //!
-//! Two severities (errors block, warnings advise):
-//!   L1  patch-missing   ERROR  -- [[patch]].file has no blob in patches/
-//!   L2  patch-orphan    WARN   -- a patches/ blob no [[patch]] references
-//!   L3  stage-unknown   ERROR  -- [stage].min/max not stage0..native
-//!   L4  stage-order     ERROR  -- [stage].min ranks above [stage].max
-//!   L5  version-drift   WARN   -- [recipe].version not in any source url
-//!   L6  placeholder     WARN   -- a source still carries a "TODO" url/sha256
-//!   L7  key-armor       WARN   -- upstream-key.asc is not a PGP pubkey block
-//!   L8  key-orphan      WARN   -- upstream-key.asc but no remote source
+//! Three severities (errors block, warnings advise, infos note):
+//!   L1  patch-missing    ERROR  -- [[patch]].file has no blob in patches/
+//!   L2  patch-orphan     WARN   -- a patches/ blob no [[patch]] references
+//!   L3  stage-unknown    ERROR  -- [stage].min/max not stage0..native
+//!   L4  stage-order      ERROR  -- [stage].min ranks above [stage].max
+//!   L5  version-drift    WARN   -- [recipe].version not in any source url
+//!   L6  placeholder      WARN   -- a source still carries a "TODO" url/sha256
+//!   L7  key-armor        WARN   -- upstream-key.asc is not a PGP pubkey block
+//!   L8  key-orphan       WARN   -- upstream-key.asc but no remote source
+//!   L9  homepage-missing INFO   -- [recipe].homepage absent or empty
+//!
+//! L9 is info-level during the metadata TRANSITION: the live recipe
+//! tree predates the homepage key and is being seeded; gating or even
+//! warning now would paint every recipe red for a known, planned gap.
+//! Once the seeding wave has landed, L9 graduates to a warning
+//! (docs/design/recipes.md records the same transition note).
+//! Missing `summary` is deliberately not linted -- genuinely optional.
 //!
 //! The loader's own hard rejections (empty name, bad sha256 shape,
 //! url+path ambiguity, reserved env keys, ...) are deliberately not
@@ -31,11 +39,13 @@ use std::path::Path;
 use crate::error::Error;
 
 /// Diagnostic severity. Errors gate (`designer lint` exits non-zero,
-/// promote refuses); warnings are advisory.
+/// promote refuses); warnings are advisory; infos note an improvable
+/// gap without implying a mistake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Error,
     Warn,
+    Info,
 }
 
 impl Severity {
@@ -43,6 +53,7 @@ impl Severity {
         match self {
             Severity::Error => "error",
             Severity::Warn => "warn",
+            Severity::Info => "info",
         }
     }
 }
@@ -62,6 +73,9 @@ impl Diagnostic {
     }
     fn warn(code: &'static str, message: String) -> Self {
         Diagnostic { severity: Severity::Warn, code, message }
+    }
+    fn info(code: &'static str, message: String) -> Self {
+        Diagnostic { severity: Severity::Info, code, message }
     }
     pub fn is_error(&self) -> bool {
         self.severity == Severity::Error
@@ -98,6 +112,7 @@ pub fn lint_recipe_dir(dir: &Path) -> Result<Vec<Diagnostic>, Error> {
     check_version_drift(&doc, &mut out);
     check_placeholders(&doc, &mut out);
     check_upstream_key(dir, &doc, &mut out);
+    check_homepage(&doc, &mut out);
     Ok(out)
 }
 
@@ -285,6 +300,22 @@ fn check_upstream_key(dir: &Path, doc: &toml::Value, out: &mut Vec<Diagnostic>) 
     }
 }
 
+/// L9: `[recipe].homepage` absent or empty. Info-level during the
+/// metadata transition (the tree is being seeded; see the module doc);
+/// graduates to `Diagnostic::warn` once the seeding wave has landed.
+fn check_homepage(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
+    let homepage = doc
+        .get("recipe")
+        .and_then(|r| str_field(r, "homepage"))
+        .unwrap_or("");
+    if homepage.trim().is_empty() {
+        out.push(Diagnostic::info(
+            "homepage-missing",
+            "[recipe] has no homepage; add the project landing page (https://...)".to_string(),
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,7 +329,7 @@ mod tests {
         diags.iter().map(|d| d.code).collect()
     }
 
-    const HEADER: &str = "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\nlicense_hint = \"GPL-3.0-or-later\"\n";
+    const HEADER: &str = "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\nhomepage = \"https://www.gnu.org/software/m4/\"\nlicense_hint = \"GPL-3.0-or-later\"\n";
 
     #[test]
     fn clean_recipe_has_no_diagnostics() {
@@ -426,6 +457,46 @@ mod tests {
         write_recipe(
             dir.path(),
             &format!("{HEADER}\n[[source]]\nname = \"main\"\nurl = \"https://x/m4-1.4.19.tar.gz\"\nsha256 = \"abc\"\n"),
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    #[test]
+    fn homepage_missing_is_info() {
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\nlicense_hint = \"GPL-3.0-or-later\"\n\n[[source]]\nname = \"main\"\nurl = \"https://x/m4-1.4.19.tar.gz\"\nsha256 = \"abc\"\n",
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert_eq!(codes(&diags), vec!["homepage-missing"]);
+        assert_eq!(diags[0].severity, Severity::Info);
+        assert!(!diags[0].is_error());
+    }
+
+    #[test]
+    fn homepage_empty_is_info() {
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\nhomepage = \"\"\nlicense_hint = \"GPL-3.0-or-later\"\n\n[[source]]\npath = \"source\"\n",
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert_eq!(codes(&diags), vec!["homepage-missing"]);
+        assert_eq!(diags[0].severity, Severity::Info);
+    }
+
+    #[test]
+    fn missing_summary_is_not_linted() {
+        // HEADER has homepage but no summary: clean. summary is
+        // genuinely optional, only homepage gets the L9 nudge.
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            &format!(
+                "{HEADER}\n[[source]]\nname = \"main\"\nurl = \"https://x/m4-1.4.19.tar.gz\"\nsha256 = \"abc\"\n"
+            ),
         );
         let diags = lint_recipe_dir(dir.path()).unwrap();
         assert!(diags.is_empty(), "{diags:?}");

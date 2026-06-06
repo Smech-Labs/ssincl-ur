@@ -38,7 +38,15 @@ const SECTION_ORDER: &[&str] = &[
 
 /// Per-section key-order prefixes (F1). Remaining keys keep their
 /// authored relative order after the prefix.
-const RECIPE_KEYS: &[&str] = &["name", "version", "release", "description", "license_hint"];
+const RECIPE_KEYS: &[&str] = &[
+    "name",
+    "version",
+    "release",
+    "description",
+    "homepage",
+    "license_hint",
+    "summary",
+];
 const SOURCE_KEYS: &[&str] = &["name", "url", "sha256"];
 const PATCH_KEYS: &[&str] = &["file", "strip", "stage"];
 
@@ -344,6 +352,38 @@ host_only = []
             keys_after(&out, "[recipe]"),
             vec!["name", "version", "release", "description", "license_hint", "arch"],
         );
+    }
+
+    #[test]
+    fn recipe_key_order_pins_homepage_and_summary() {
+        // F1 full prefix: summary pins last in the prefix (the only
+        // multi-line value), arch trails as an unpinned remainder.
+        let src = "[recipe]\nsummary = \"\"\"\nlong prose\n\"\"\"\narch = \"x86_64\"\nlicense_hint = \"X\"\nhomepage = \"https://x/\"\ndescription = \"d\"\nrelease = 1\nversion = \"1\"\nname = \"n\"\n";
+        let out = fmt(src);
+        assert_eq!(
+            keys_after(&out, "[recipe]"),
+            vec![
+                "name",
+                "version",
+                "release",
+                "description",
+                "homepage",
+                "license_hint",
+                "summary",
+                "arch"
+            ],
+        );
+    }
+
+    #[test]
+    fn multi_line_summary_survives_formatting() {
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\ndescription = \"d\"\nhomepage = \"https://x/\"\nlicense_hint = \"L\"\nsummary = \"\"\"\nGNU M4 is an implementation of the traditional Unix macro\nprocessor.\n\"\"\"\n";
+        let out = fmt(src);
+        assert!(
+            out.contains("summary = \"\"\"\nGNU M4 is an implementation of the traditional Unix macro\nprocessor.\n\"\"\""),
+            "triple-quoted summary must survive verbatim: {out}"
+        );
+        assert_eq!(fmt(&out), out, "not idempotent:\n{out}");
     }
 
     #[test]

@@ -4,6 +4,30 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-06"
 notes = """
+2026-06-06: recipe homepage/summary -- fmt key order + relaxed L9
+lint.
+
+F1 prefix in recipe_fmt's RECIPE_KEYS extended to name, version,
+release, description, homepage, license_hint, summary (summary
+last: the only multi-line value). toml_edit preserves triple-quoted
+strings; pinned by a new fmt test (multi_line_summary_survives_
+formatting) plus a full-prefix order test.
+
+recipe_lint: new Severity::Info (third severity -- errors gate,
+warnings advise, infos note) and L9 homepage-missing at info.
+TRANSITION: L9 is deliberately relaxed while the live tree is
+seeded with homepage values (the metadata plan's Phase 5); it
+graduates to Diagnostic::warn once the seeding wave lands. The
+module doc and docs/design/recipes.md both record the transition.
+Missing summary is NOT linted (genuinely optional). designer
+fmt/lint CLI counts infos separately ("N info(s)") and infos never
+affect the exit code; promote's is_error gate and designer-mcp's
+lint_clean are unchanged by infos.
+
+Tests: 619 green (homepage_missing_is_info, homepage_empty_is_info,
+missing_summary_is_not_linted; lint HEADER fixture + two mcp
+recipe_lint fixtures gained homepage so clean stays clean).
+
 2026-06-06: deploy-env wiring -- every <data-dir> positional across all
 three binaries may now be omitted; it resolves like the systemd units
 do ($URLINUX_DATA_ROOT, then ~/.config/urlinux/deploy.env, suffixed

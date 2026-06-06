@@ -432,7 +432,7 @@ fn fmt<I: Iterator<Item = String>>(args: I, force_check: bool) -> ExitCode {
     }
 
     let (mut changed, mut clean, mut errors) = (0usize, 0usize, 0usize);
-    let (mut diag_errors, mut diag_warns) = (0usize, 0usize);
+    let (mut diag_errors, mut diag_warns, mut diag_infos) = (0usize, 0usize, 0usize);
     for f in &files {
         let src = match std::fs::read_to_string(f) {
             Ok(s) => s,
@@ -453,6 +453,7 @@ fn fmt<I: Iterator<Item = String>>(args: I, force_check: bool) -> ExitCode {
                         match d.severity {
                             designer::Severity::Error => diag_errors += 1,
                             designer::Severity::Warn => diag_warns += 1,
+                            designer::Severity::Info => diag_infos += 1,
                         }
                     }
                     if !diags.is_empty() {
@@ -508,7 +509,7 @@ fn fmt<I: Iterator<Item = String>>(args: I, force_check: bool) -> ExitCode {
     let verb = if check { "would reformat" } else { "formatted" };
     eprintln!(
         "designer {cmd}: {changed} {verb}, {clean} clean, {errors} error(s); \
-         lint: {diag_errors} error(s), {diag_warns} warning(s) ({total} recipe(s))"
+         lint: {diag_errors} error(s), {diag_warns} warning(s), {diag_infos} info(s) ({total} recipe(s))"
     );
     if errors > 0 {
         return ExitCode::FAILURE;
