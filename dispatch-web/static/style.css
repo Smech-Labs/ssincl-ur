@@ -697,7 +697,7 @@ a.modal-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--fg); }
    owner, size) so paths and highlights carry the line. */
 .c-meta { color: var(--fg-mute); }
 .c-hdr { font-weight: 600; }
-.fc-dir { color: #0b5fff; font-weight: 600; }
+.fc-dir { color: var(--fg-mute); } /* dirs are scaffolding: muted like the meta columns */
 .fc-link { color: #0e7490; }
 .fc-bin { color: #0a7d2c; }
 .fc-sbin { color: #0a8f7b; } /* admin binaries: cyan-shifted bin green */
@@ -705,12 +705,16 @@ a.modal-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--fg); }
 .fc-lib { color: #6f42c1; }
 .fc-lib-ln { color: #9678d6; } /* soname symlink, lighter than the object */
 .fc-dev { color: #bc4c00; }
+.fc-dev-ln { color: #e0823d; } /* unversioned .so linker symlink, lighter dev */
 .fc-staticdev { color: #7a4d05; }
 .fc-debug { color: #9aa0a6; }
 .fc-doc, .fc-man, .fc-info { color: #5a6e7f; }
 .fc-lang { color: #9f7a00; }
 .fc-license { color: #c0a626; } /* /usr/share/pkg-licenses: light yellowish */
 .fc-conf { color: #a8326e; }
+.fc-etc { color: var(--fg); } /* /etc config is expected: plain, no tint */
+.fc-share { color: #64748b; } /* /usr/share/<own-pkgname>: neutral blue-gray */
+.fc-share-other { color: #4a7dbd; } /* /usr/share/<foreign name>: bluer tint */
 .fc-special { color: #c026d3; font-weight: 600; }
 /* Risk bits in the mode word, ownership, and size tiers. Sticky
    world-writable (/tmp 1777) is expected and downgrades to warn. */

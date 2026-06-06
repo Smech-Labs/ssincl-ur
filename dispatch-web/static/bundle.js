@@ -3800,9 +3800,13 @@
     if (s.contents_delta) {
       box.appendChild(renderContentsDelta(s.contents_delta));
     } else if (s.new_contents) {
+      // nvr is name-version-release; name itself may carry hyphens.
+      const nvrName = s.new_nvr
+        ? s.new_nvr.split("-").slice(0, -2).join("-")
+        : null;
       box.appendChild(
         lazyPre(`contents (${s.new_contents.length})`, () =>
-          contentsFragment(s.new_contents.join("\n")),
+          contentsFragment(s.new_contents.join("\n"), nvrName),
         ),
       );
     }
@@ -4945,7 +4949,7 @@
   // the right hue. Extension set inventoried from the 43k file entries
   // across 98 packages in stage-dev (2026-06-06); tier 1 + tier 2
   // explicitly recognize ~96% of entries, the rest fall to data.
-  function classifyContentsPath(path, kind) {
+  function classifyContentsPath(path, kind, pkg) {
     if (kind === "d") return "dir";
     // tier 1: classifier path globs, in default_classifier order
     if (/^\/usr\/lib\/debug\//.test(path)) return "debug";
@@ -4953,10 +4957,12 @@
     if (/^\/usr\/lib(64)?\/lib[^/]*\.so\.[0-9]/.test(path)) return "lib";
     if (/^\/usr\/include\//.test(path)) return "dev";
     if (/^\/usr\/lib(64)?\/lib[^/]*\.a$/.test(path)) return "staticdev";
-    // unversioned top-level lib*.so: linker symlink -> dev, regular
-    // file (libtool -release / LD_PRELOAD object) -> lib
+    // unversioned top-level lib*.so: linker symlink -> dev (lighter
+    // orange than real dev files; its target colors as the lib it
+    // points at), regular file (libtool -release / LD_PRELOAD
+    // object) -> lib
     if (/^\/usr\/lib(64)?\/lib[^/]*\.so$/.test(path)) {
-      return kind === "l" ? "dev" : "lib";
+      return kind === "l" ? "dev-ln" : "lib";
     }
     if (/^\/usr\/lib(64)?\/[^/]*\.so$/.test(path)) return "lib";
     if (/^\/usr\/lib(64)?\/(pkgconfig|cmake)\//.test(path)) return "dev";
@@ -4971,7 +4977,10 @@
     // cyan hue so admin binaries stand apart at a glance.
     if (/^\/usr\/sbin\//.test(path)) return "sbin";
     if (/^\/usr\/(bin|libexec)\//.test(path)) return "bin";
-    if (/^\/etc\//.test(path)) return "conf";
+    // /etc content renders plain: config is expected there, so no
+    // tint. The conf hue stays for unit/conf-shaped files installed
+    // elsewhere.
+    if (/^\/etc\//.test(path)) return "etc";
     // tier 2: extension / basename, anywhere on disk
     const base = path.slice(path.lastIndexOf("/") + 1);
     if (/\.so(\.[0-9.]+)?$/.test(base)) return "lib"; // nested = dlopen module
@@ -4983,6 +4992,18 @@
     if (/^(README|COPYING|LICEN[CS]E|AUTHORS|NEWS|ChangeLog|TODO|CHANGES|NOTICE)/.test(base)) return "doc";
     if (/\.(py|pyc|pyi|pm|pl|sh|awk|el|tcl|bash|zsh|fish|csh|vim)$/.test(base)) return "script";
     if (/\.(service|target|socket|timer|mount|slice|preset|conf|rules|hwdb|network|link|cnf|cfg|ini)$/.test(base)) return "conf";
+    // Residual /usr/share/<dir> data: neutral blue-gray when <dir>
+    // carries the package's own name (gettext, cmake-4.3), a
+    // different blue tint when the dir is named something else --
+    // data landing under a foreign name is worth a second look.
+    // Without package context the neutral shade applies.
+    const share = /^\/usr\/share\/([^/]+)\//.exec(path);
+    if (share) {
+      if (!pkg || share[1] === pkg || share[1].startsWith(pkg + "-")) {
+        return "share";
+      }
+      return "share-other";
+    }
     return kind === "l" ? "link" : "data";
   }
 
@@ -4992,7 +5013,7 @@
   // byte-identical to the plain body (copy-paste safe).
   const CONTENTS_ENTRY_RE =
     /^(\[[^\]]*\] {2})([dlcbps-][rwxsStT-]{9})( )(\d+:\d+)( +)(\d+|-)( {2})(.+)$/;
-  const CONTENTS_HEADER_RE = /^\[[^\]]*\] {2}\S+ \S+\.\S+ {2}\(\d+ files/;
+  const CONTENTS_HEADER_RE = /^\[[^\]]*\] {2}(\S+) \S+\.\S+ {2}\(\d+ files/;
 
   // The 10-char mode word: muted baseline, with per-char highlights for
   // the type char and the risk bits (setuid/setgid, group/world write).
@@ -5044,8 +5065,12 @@
   // lines that are not render_entry-shaped (arch headers, the
   // license/deps block, footer, error text) pass through as plain
   // text, so any caller holding render_entry output can use this.
-  function contentsFragment(text) {
+  function contentsFragment(text, pkgName) {
     const frag = document.createDocumentFragment();
+    // Package context for the /usr/share/<pkgname> rules: the arch
+    // header lines name the package; the caller's hint covers bodies
+    // without headers (the proposal new_contents listing).
+    let pkg = pkgName || null;
     let plain = "";
     const flushPlain = () => {
       if (plain) frag.appendChild(document.createTextNode(plain));
@@ -5054,7 +5079,9 @@
     for (const line of text.split("\n")) {
       const m = CONTENTS_ENTRY_RE.exec(line);
       if (!m) {
-        if (CONTENTS_HEADER_RE.test(line)) {
+        const hdr = CONTENTS_HEADER_RE.exec(line);
+        if (hdr) {
+          pkg = hdr[1];
           flushPlain();
           frag.appendChild(h("span", { class: "c-hdr" }, line));
           plain = "\n";
@@ -5088,7 +5115,7 @@
       }
       // Soname symlinks (libz.so.1 -> libz.so.1.3.1) take a lighter
       // purple than the real object they point at.
-      let cls = classifyContentsPath(path, mode[0]);
+      let cls = classifyContentsPath(path, mode[0], pkg);
       if (cls === "lib" && mode[0] === "l") cls = "lib-ln";
       if (cls === "data") {
         frag.appendChild(document.createTextNode(path));
@@ -5099,12 +5126,12 @@
         // " -> <target>": muted arrow, then the target colored by ITS
         // classification (kind "-": we point at the thing itself, not
         // a link). Relative targets miss the tier-1 path globs and
-        // classify by extension; unknown stays muted.
+        // classify by extension; data renders plain, same as a path.
         frag.appendChild(h("span", { class: "c-meta" }, " -> "));
         const tpath = target.slice(4);
-        const tcls = classifyContentsPath(tpath, "-");
+        const tcls = classifyContentsPath(tpath, "-", pkg);
         if (tcls === "data") {
-          frag.appendChild(h("span", { class: "c-meta" }, tpath));
+          frag.appendChild(document.createTextNode(tpath));
         } else {
           frag.appendChild(h("span", { class: `fc-${tcls}` }, tpath));
         }
@@ -5245,7 +5272,7 @@
           const body = modal.backdrop.querySelector(".contents-body");
           if (body) {
             clear(body);
-            body.appendChild(contentsFragment(text));
+            body.appendChild(contentsFragment(text, name));
           }
         })
         .catch((e) => {
