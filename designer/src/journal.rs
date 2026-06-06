@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -47,6 +47,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (9, include_str!("../migrations/0009_classification_rules.sql")),
     (10, include_str!("../migrations/0010_attempt_job_id.sql")),
     (11, include_str!("../migrations/0011_closure_reaped_at.sql")),
+    (12, include_str!("../migrations/0012_license_scans.sql")),
 ];
 
 /// Thin wrapper around a `rusqlite::Connection`.
@@ -1890,6 +1891,86 @@ impl Journal {
         tx.commit()?;
         Ok(block)
     }
+
+    /// Record a completed license-mcp scan for a recipe at a given
+    /// source sha-set. Refuses a duplicate (recipe_name, sha-set)
+    /// pair: the scan record is append-only audit state, and a
+    /// changed verdict for the same bytes should be a deliberate,
+    /// visible event -- re-scan after a source change instead.
+    pub fn insert_license_scan(&self, new: &NewLicenseScan) -> Result<LicenseScanId, Error> {
+        let id = LicenseScanId::new();
+        let now = now_rfc3339();
+        let inserted = self.conn.execute(
+            "INSERT OR IGNORE INTO license_scans \
+                (id, recipe_name, source_sha256s, scan_id, aggregate, \
+                 unknown_unresolved, attached_by, attached_at, note) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                &id,
+                &new.recipe_name,
+                &new.source_sha256s,
+                &new.scan_id,
+                &new.aggregate,
+                new.unknown_unresolved,
+                &new.attached_by,
+                &now,
+                &new.note,
+            ],
+        )?;
+        if inserted == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "license_scans",
+                reason: format!(
+                    "a license scan is already attached for recipe {:?} at this \
+                     source sha-set; the record only goes stale when the sources \
+                     change",
+                    new.recipe_name
+                ),
+            });
+        }
+        Ok(id)
+    }
+
+    /// The license-scan record for `recipe_name` at exactly
+    /// `source_sha256s` (sorted, comma-joined), or None. This is
+    /// the promotion gate's query: no row means the candidate's
+    /// sources were never scanned, or were scanned at a different
+    /// version.
+    pub fn license_scan_for(
+        &self,
+        recipe_name: &str,
+        source_sha256s: &str,
+    ) -> Result<Option<LicenseScan>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, recipe_name, source_sha256s, scan_id, aggregate, \
+                        unknown_unresolved, attached_by, attached_at, note \
+                 FROM license_scans \
+                 WHERE recipe_name = ?1 AND source_sha256s = ?2",
+                params![recipe_name, source_sha256s],
+                row_to_license_scan,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Every license-scan record for `recipe_name`, newest first.
+    /// Stale rows (older sha-sets) are part of the audit trail.
+    pub fn list_license_scans_for(
+        &self,
+        recipe_name: &str,
+    ) -> Result<Vec<LicenseScan>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, recipe_name, source_sha256s, scan_id, aggregate, \
+                    unknown_unresolved, attached_by, attached_at, note \
+             FROM license_scans WHERE recipe_name = ?1 \
+             ORDER BY attached_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![recipe_name], row_to_license_scan)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
 }
 
 // ---- row mapping helpers ----
@@ -1979,6 +2060,20 @@ fn row_to_curation_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<CurationRul
         retired_at: row.get(9)?,
         retired_by: row.get(10)?,
         retired_note: row.get(11)?,
+    })
+}
+
+fn row_to_license_scan(row: &rusqlite::Row<'_>) -> rusqlite::Result<LicenseScan> {
+    Ok(LicenseScan {
+        id: row.get(0)?,
+        recipe_name: row.get(1)?,
+        source_sha256s: row.get(2)?,
+        scan_id: row.get(3)?,
+        aggregate: row.get(4)?,
+        unknown_unresolved: row.get(5)?,
+        attached_by: row.get(6)?,
+        attached_at: row.get(7)?,
+        note: row.get(8)?,
     })
 }
 
@@ -3170,12 +3265,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_eleven() {
+    fn schema_version_is_twelve() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(11));
+        assert_eq!(j.schema_version().unwrap(), Some(12));
     }
 
     #[test]
@@ -3771,5 +3866,74 @@ mod tests {
         assert_eq!(&s[10..11], "T");
         assert_eq!(&s[19..20], ".");
         assert!(s.ends_with('Z'), "got {s:?}");
+    }
+
+    // ---- license_scans ----
+
+    fn new_license_scan(recipe: &str, shas: &str) -> NewLicenseScan {
+        NewLicenseScan {
+            recipe_name: recipe.into(),
+            source_sha256s: shas.into(),
+            scan_id: "01KTDMPGCJ4BF90K8G4N2EREM7".into(),
+            aggregate: "BSD-3-Clause".into(),
+            unknown_unresolved: 0,
+            attached_by: "auke".into(),
+            note: None,
+        }
+    }
+
+    #[test]
+    fn license_scan_roundtrip() {
+        let j = open();
+        let id = j.insert_license_scan(&new_license_scan("libbsd", "aaa,bbb")).unwrap();
+        let got = j.license_scan_for("libbsd", "aaa,bbb").unwrap().unwrap();
+        assert_eq!(got.id, id);
+        assert_eq!(got.recipe_name, "libbsd");
+        assert_eq!(got.source_sha256s, "aaa,bbb");
+        assert_eq!(got.scan_id, "01KTDMPGCJ4BF90K8G4N2EREM7");
+        assert_eq!(got.aggregate, "BSD-3-Clause");
+        assert_eq!(got.unknown_unresolved, 0);
+        assert_eq!(got.attached_by, "auke");
+        assert!(got.note.is_none());
+        assert!(!got.attached_at.is_empty());
+    }
+
+    #[test]
+    fn license_scan_for_misses_on_different_sha_set() {
+        // The staleness mechanism: a version bump changes the
+        // sha-set, so the old record stops matching.
+        let j = open();
+        j.insert_license_scan(&new_license_scan("libbsd", "aaa")).unwrap();
+        assert!(j.license_scan_for("libbsd", "bbb").unwrap().is_none());
+        assert!(j.license_scan_for("libmd", "aaa").unwrap().is_none());
+    }
+
+    #[test]
+    fn license_scan_duplicate_pair_refused() {
+        let j = open();
+        j.insert_license_scan(&new_license_scan("libbsd", "aaa")).unwrap();
+        let err = j.insert_license_scan(&new_license_scan("libbsd", "aaa")).unwrap_err();
+        assert!(format!("{err}").contains("already attached"), "{err}");
+        // A different sha-set for the same recipe is fine.
+        j.insert_license_scan(&new_license_scan("libbsd", "bbb")).unwrap();
+    }
+
+    #[test]
+    fn license_scan_empty_sha_set_allowed() {
+        // Sourceless recipes (in-tree baselines) attach over "".
+        let j = open();
+        j.insert_license_scan(&new_license_scan("filesystem", "")).unwrap();
+        assert!(j.license_scan_for("filesystem", "").unwrap().is_some());
+    }
+
+    #[test]
+    fn list_license_scans_for_returns_audit_trail() {
+        let j = open();
+        j.insert_license_scan(&new_license_scan("libbsd", "aaa")).unwrap();
+        j.insert_license_scan(&new_license_scan("libbsd", "bbb")).unwrap();
+        j.insert_license_scan(&new_license_scan("libmd", "ccc")).unwrap();
+        let rows = j.list_license_scans_for("libbsd").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.recipe_name == "libbsd"));
     }
 }

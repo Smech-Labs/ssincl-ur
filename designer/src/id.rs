@@ -122,6 +122,10 @@ id_type!(
     /// `curation_rules.id`
     CurationRuleId
 );
+id_type!(
+    /// `license_scans.id`
+    LicenseScanId
+);
 
 #[cfg(test)]
 mod tests {

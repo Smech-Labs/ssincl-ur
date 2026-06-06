@@ -304,6 +304,43 @@ impl CurationRule {
     }
 }
 
+/// `license_scans` row: a completed license-mcp scan recorded
+/// against a recipe's source sha-set. Keyed by (recipe_name,
+/// source_sha256s) rather than target id so the record survives
+/// re-proposals across closures and goes stale exactly when the
+/// sources change. Promotion refuses a candidate without a
+/// matching row (see promote.rs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LicenseScan {
+    pub id: LicenseScanId,
+    pub recipe_name: String,
+    /// Sorted, comma-joined sha256 of every `[[source]]` entry;
+    /// "" for recipes with no fetched sources.
+    pub source_sha256s: String,
+    /// license-mcp journal scan ULID (audit pointer; designer
+    /// never opens that database).
+    pub scan_id: String,
+    /// SPDX expression the scan settled on.
+    pub aggregate: String,
+    /// Unknowns still open when attached. Advisory: completion is
+    /// the gate, not zero unknowns.
+    pub unknown_unresolved: i64,
+    pub attached_by: String,
+    pub attached_at: String,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewLicenseScan {
+    pub recipe_name: String,
+    pub source_sha256s: String,
+    pub scan_id: String,
+    pub aggregate: String,
+    pub unknown_unresolved: i64,
+    pub attached_by: String,
+    pub note: Option<String>,
+}
+
 /// Projection emitted by `Journal::list_blocked_targets_with_dep_hints`:
 /// one row per blocked target, with the aggregated list of seed
 /// names hinted by its prior failed attempts' classification-rule
