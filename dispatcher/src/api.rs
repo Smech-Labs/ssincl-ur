@@ -273,7 +273,17 @@ struct JobFilterQuery {
     run_id: Option<String>,
     state: Option<String>,
     registry: Option<String>,
+    limit: Option<usize>,
 }
+
+/// Default / ceiling for `?limit=` on GET /jobs. The job table grows
+/// without bound (one row per recipe build, forever), and the
+/// dashboard fetched it whole -- ~1.9KB per job on the wire, so
+/// multi-MB responses once build churn accumulates. Like audit's
+/// `?limit=`, but jobs default high enough that today's consumers
+/// see no truncation.
+const JOBS_DEFAULT_LIMIT: usize = 1000;
+const JOBS_MAX_LIMIT: usize = 10_000;
 
 async fn list_jobs(
     State(app): State<AppState>,
@@ -295,10 +305,25 @@ async fn list_jobs(
         registry: q.registry.map(RegistryName::from),
     };
     let mut jobs = app.store.list_jobs(&filter).map_err(ApiErr::from)?;
+    truncate_to_newest(&mut jobs, q.limit.unwrap_or(JOBS_DEFAULT_LIMIT).min(JOBS_MAX_LIMIT));
     for job in jobs.iter_mut() {
         annotate_log_path(&app, job);
     }
     Ok(Json(jobs))
+}
+
+/// Keep the `limit` newest jobs by id (ULIDs, so id order is creation
+/// order) while preserving the store's (layer, recipe, id) response
+/// ordering for the survivors -- a whole-vec sort by id would change
+/// that contract; a threshold cut does not.
+fn truncate_to_newest(jobs: &mut Vec<Job>, limit: usize) {
+    if jobs.len() <= limit {
+        return;
+    }
+    let mut ids: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
+    ids.sort_unstable();
+    let threshold = ids[ids.len() - limit].to_string();
+    jobs.retain(|j| j.id.as_str() >= threshold.as_str());
 }
 
 async fn get_job(

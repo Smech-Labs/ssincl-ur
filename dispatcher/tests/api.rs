@@ -207,6 +207,84 @@ async fn list_jobs_with_viewer_returns_empty() {
     assert!(jobs.is_empty());
 }
 
+fn seed_jobs(fx: &Fixture, n: usize) {
+    let run = Run {
+        id: RunId::from("01J6RUN"),
+        trigger: Trigger::Manual {
+            operator: "tester".into(),
+        },
+        mode: BuildMode::Release,
+        registry: RegistryName::from("test"),
+        registry_sha: "deadbeef".into(),
+        stage_repo: StageRepoName::from("test-stage"),
+        started_at: "2026-06-06T00:00:00Z".into(),
+        finished_at: None,
+        summary: RunSummary {
+            layers_total: 1,
+            layers_done: 0,
+            recipes_total: 5,
+            recipes_ok: 0,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        },
+        recipe_path: None,
+    };
+    fx.state.create_run(&run).unwrap();
+    for i in 0..n {
+        let job = Job {
+            // Zero-padded so lexical id order is creation order, like
+            // real ULIDs.
+            id: JobId::from(format!("01J6JOB{i:03}").as_str()),
+            run_id: RunId::from("01J6RUN"),
+            recipe: RecipeName::from(format!("recipe{i:03}").as_str()),
+            layer: 0,
+            state: JobState::Succeeded,
+            started_at: None,
+            finished_at: None,
+            duration_s: None,
+            artifacts: Vec::new(),
+            log_path: None,
+            failure_kind: None,
+            version: String::new(),
+            release: 0,
+        };
+        fx.state.create_job(&job).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn list_jobs_limit_keeps_newest_by_id() {
+    let fx = build_fixture();
+    seed_jobs(&fx, 5);
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs?limit=2")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let jobs: Vec<Job> = serde_json::from_slice(&body).unwrap();
+    let ids: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
+    assert_eq!(ids, vec!["01J6JOB003", "01J6JOB004"]);
+}
+
+#[tokio::test]
+async fn list_jobs_under_default_limit_returns_all() {
+    let fx = build_fixture();
+    seed_jobs(&fx, 5);
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let jobs: Vec<Job> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(jobs.len(), 5);
+}
+
 #[tokio::test]
 async fn submit_job_with_viewer_returns_403() {
     let fx = build_fixture();
