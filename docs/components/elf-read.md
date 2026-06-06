@@ -2,7 +2,7 @@
 
 **Layer:** Foundational utility
 **Sizing:** XS (~2 days)
-**Status:** Planned (extraction; canonical sources: pkg-gc/src/elf.rs, pkg-strip/src/elf.rs)
+**Status:** Implemented (extracted 2026-06-06; pkg-gc, pkg-strip, autobuilder-core migrated)
 
 ## Purpose
 

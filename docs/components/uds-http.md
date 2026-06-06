@@ -2,7 +2,7 @@
 
 **Layer:** Foundational utility
 **Sizing:** S (~1w)
-**Status:** Planned (extraction; canonical sources: designer/src/transport.rs client, designer serve_unix harness, dispatch-cli sse.rs)
+**Status:** Implemented (extracted 2026-06-06; designer, dispatch-cli, license-api, upstream-resolver migrated)
 
 ## Purpose
 

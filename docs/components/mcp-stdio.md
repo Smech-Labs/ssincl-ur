@@ -2,7 +2,7 @@
 
 **Layer:** Foundational utility
 **Sizing:** XS (~2 days)
-**Status:** Planned (extraction; canonical source: designer/src/mcp.rs transport layer)
+**Status:** Implemented (extracted 2026-06-06; all three consumers migrated)
 
 ## Purpose
 

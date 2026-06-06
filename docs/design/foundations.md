@@ -8,6 +8,11 @@ ownership stable, and what is deliberately NOT extracted.
 Authoritative: when code and this map disagree, this map wins.
 Update this doc first if a divergence is needed.
 
+**Executed 2026-06-06.** All three new crates landed, every owner
+promotion shipped, and every consumer migration in the map below
+completed the same day (~25 commits, full workspace green). The
+"Deliberately not extracted" list is the live remainder.
+
 ## The problem
 
 The scan found the same foundational primitives reimplemented in 3
