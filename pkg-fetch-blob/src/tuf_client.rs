@@ -116,10 +116,7 @@ impl TufClient {
     /// Parse + self-verify `root_bytes` as a TUF `Root` envelope,
     /// then build a client around it. The bytes are typically a
     /// `1.root.json` the operator obtained out-of-band.
-    pub fn with_root_bytes(
-        base_url: impl Into<String>,
-        root_bytes: &[u8],
-    ) -> Result<Self, Error> {
+    pub fn with_root_bytes(base_url: impl Into<String>, root_bytes: &[u8]) -> Result<Self, Error> {
         let root = pkg_tuf::verify_root(root_bytes, None)
             .map_err(|e| Error::InvalidRoot(e.to_string()))?;
         Self::new(base_url, root)
@@ -177,11 +174,7 @@ impl TufClient {
     /// target's hash in `view.verified.targets`; a tampered or
     /// truncated body surfaces on the EOF read with
     /// [`std::io::ErrorKind::InvalidData`].
-    pub fn open_target(
-        &self,
-        view: &TufView,
-        key: &str,
-    ) -> Result<Box<dyn Read + Send>, Error> {
+    pub fn open_target(&self, view: &TufView, key: &str) -> Result<Box<dyn Read + Send>, Error> {
         let target = view.target(key).ok_or_else(|| Error::TargetMissing {
             key: key.to_string(),
         })?;
@@ -204,7 +197,12 @@ impl TufClient {
         // VerifyingReader's `max_bytes` is a hard cap; we use the
         // target's length so a body longer than promised surfaces
         // as BodyTooLarge.
-        Ok(Box::new(VerifyingReader::new(reader, expected_sha, url, cap)))
+        Ok(Box::new(VerifyingReader::new(
+            reader,
+            expected_sha,
+            url,
+            cap,
+        )))
     }
 
     /// Convenience: [`Self::open_target`] + `read_to_end` into a
@@ -246,10 +244,12 @@ impl TufClient {
             if n == 0 {
                 break;
             }
-            total = total.checked_add(n as u64).ok_or_else(|| Error::BodyTooLarge {
-                url: url.clone(),
-                limit: self.metadata_max_bytes,
-            })?;
+            total = total
+                .checked_add(n as u64)
+                .ok_or_else(|| Error::BodyTooLarge {
+                    url: url.clone(),
+                    limit: self.metadata_max_bytes,
+                })?;
             if total > self.metadata_max_bytes {
                 return Err(Error::BodyTooLarge {
                     url,

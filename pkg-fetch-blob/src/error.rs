@@ -15,9 +15,7 @@ pub enum Error {
     #[error("blob {sha256} not found at {url}")]
     NotFound { sha256: String, url: String },
 
-    #[error(
-        "sha256 mismatch for {url}: expected {expected}, actual {actual}"
-    )]
+    #[error("sha256 mismatch for {url}: expected {expected}, actual {actual}")]
     Sha256Mismatch {
         url: String,
         expected: String,

@@ -43,16 +43,14 @@ impl StubServer {
                 match server.recv_timeout(std::time::Duration::from_millis(50)) {
                     Ok(Some(req)) => {
                         if req.method() != &Method::Get {
-                            let _ =
-                                req.respond(Response::empty(StatusCode(405)));
+                            let _ = req.respond(Response::empty(StatusCode(405)));
                             continue;
                         }
                         let url = req.url().to_string();
                         let hit = routes.iter().find(|(p, _, _)| p == &url);
                         match hit {
                             Some((_, 200, body)) => {
-                                let _ =
-                                    req.respond(Response::from_data(body.clone()));
+                                let _ = req.respond(Response::from_data(body.clone()));
                             }
                             Some((_, code, _)) => {
                                 let _ = req.respond(Response::empty(*code));
@@ -147,7 +145,9 @@ fn body_over_max_bytes_surfaces_invalid_data() {
     let route = format!("/data/{}/{}/{}", &sha[..2], &sha[2..4], sha);
     let server = StubServer::new([(route, 200, body)]);
 
-    let store = HttpStore::new(&server.base_url).unwrap().with_max_bytes(1024);
+    let store = HttpStore::new(&server.base_url)
+        .unwrap()
+        .with_max_bytes(1024);
     let mut reader = store.open(&sha).expect("open");
     let mut buf = Vec::new();
     let err = reader.read_to_end(&mut buf).unwrap_err();
@@ -188,6 +188,13 @@ fn fetch_to_leaves_destination_untouched_on_mismatch() {
     let err = pkg_fetch_blob::fetch_to(&store, &expected_sha, &dest).unwrap_err();
     assert!(matches!(err, Error::Io { .. }), "{err}");
     assert!(!dest.exists(), "dest should not be written on mismatch");
-    // The .blob-tmp scratch file must also be cleaned up.
-    assert!(!dest.with_extension("blob-tmp").exists());
+    // No scratch file of any spelling lingers either.
+    let leftovers: Vec<String> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "scratch files left behind: {leftovers:?}"
+    );
 }

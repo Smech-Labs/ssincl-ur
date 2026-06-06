@@ -2,8 +2,25 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 90
-last_updated = "2026-05-21"
+last_updated = "2026-06-06"
 notes = """
+2026-06-06: fetch_to routed through
+repo_layout::atomic_write_streamed (foundations.md migration).
+Deleted the hand-rolled writer: fixed .blob-tmp sibling (the
+open-scan concurrent-collision finding -- two fetches to one dest
+shared a scratch path; create_new made the second fail), manual
+remove_file pre-clean, sync_all, rename, error cleanup. The helper
+streams via a pid-suffixed tmp, fsyncs the file, renames, and
+fsyncs the parent dir (dir fsync is new). Verify-before-commit
+preserved: VerifyingReader's EOF sha256 check fires on the final
+read inside the streaming closure, so a mismatch is an Err that
+removes the tmp before any rename -- ordering identical to the old
+code, no buffering added. The mismatch test now asserts the dest
+dir is empty instead of probing the hard-coded .blob-tmp spelling.
+lib.rs + tests/http_store.rs rustfmt'ed (pre-existing
+nonconformance in the touched files). 22 tests green; clippy clean
+(remaining warnings come from dependency crates).
+
 2026-05-21 (later): TUF client lands. Closes the manifest-
 discovery gap that left --repo-url a half-feature in pkg-cli
 (blobs over HTTP but manifests still on local FS).

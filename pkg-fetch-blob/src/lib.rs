@@ -237,6 +237,13 @@ impl<R: Read> Read for VerifyingReader<R> {
 /// `dest` once the stream EOFs with the expected sha; on any error
 /// (transport, mismatch, IO) the destination is left untouched.
 ///
+/// The write goes through `repo_layout::atomic_write_streamed`: the
+/// [`VerifyingReader`]'s EOF hash check fires inside the streaming
+/// closure, so a mismatch is an Err that removes the tmp file before
+/// any rename. The helper's pid-suffixed tmp also means two
+/// concurrent fetches of the same `dest` no longer collide on a
+/// shared scratch path (the old fixed `.blob-tmp` sibling did).
+///
 /// Note: this is a convenience wrapper; the [`PayloadStore`] impl
 /// itself does not write to disk -- pkg-payload pulls the bytes
 /// straight through into the rootfs.
@@ -246,57 +253,30 @@ pub fn fetch_to<P: AsRef<std::path::Path>>(
     dest: P,
 ) -> Result<u64, Error> {
     let dest = dest.as_ref();
-    let mut reader = store
-        .open(sha256)
-        .map_err(|e| Error::Io { url: dest.display().to_string(), source: e })?;
-    let tmp_path = dest.with_extension("blob-tmp");
-    if let Some(parent) = tmp_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|source| Error::Io {
-            url: parent.display().to_string(),
-            source,
-        })?;
-    }
-    let _ = std::fs::remove_file(&tmp_path);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .map_err(|source| Error::Io {
-            url: tmp_path.display().to_string(),
-            source,
-        })?;
+    let mut reader = store.open(sha256).map_err(|e| Error::Io {
+        url: dest.display().to_string(),
+        source: e,
+    })?;
     let mut total: u64 = 0;
-    let mut buf = [0u8; 64 * 1024];
-    let copy_result = (|| -> std::io::Result<u64> {
+    repo_layout::atomic_write_streamed(dest, |file| {
+        let mut buf = [0u8; 64 * 1024];
         loop {
+            // The final read (n == 0) is where VerifyingReader
+            // checks the accumulated sha256; a mismatch surfaces
+            // here as InvalidData and aborts before the rename.
             let n = reader.read(&mut buf)?;
             if n == 0 {
-                break;
+                return Ok(());
             }
             total += n as u64;
             file.write_all(&buf[..n])?;
         }
-        file.sync_all()?;
-        Ok(total)
-    })();
-    drop(reader);
-    drop(file);
-    match copy_result {
-        Ok(_) => {
-            std::fs::rename(&tmp_path, dest).map_err(|source| Error::Io {
-                url: dest.display().to_string(),
-                source,
-            })?;
-            Ok(total)
-        }
-        Err(source) => {
-            let _ = std::fs::remove_file(&tmp_path);
-            Err(Error::Io {
-                url: dest.display().to_string(),
-                source,
-            })
-        }
-    }
+    })
+    .map_err(|source| Error::Io {
+        url: dest.display().to_string(),
+        source,
+    })?;
+    Ok(total)
 }
 
 fn validate_base_url(url: &str) -> Result<(), Error> {
@@ -321,10 +301,7 @@ mod tests {
         let store = HttpStore::new("https://example.com").unwrap();
         assert_eq!(
             store.blob_url(SHA).unwrap(),
-            format!(
-                "https://example.com/data/11/22/{}",
-                SHA
-            )
+            format!("https://example.com/data/11/22/{}", SHA)
         );
     }
 
@@ -372,8 +349,7 @@ mod tests {
     fn verifying_reader_passes_through_good_bytes() {
         let payload = b"hello pkg-fetch-blob world\n";
         let sha = hex::encode(Sha256::digest(payload));
-        let mut r =
-            VerifyingReader::new(&payload[..], sha, "test://".into(), DEFAULT_MAX_BYTES);
+        let mut r = VerifyingReader::new(&payload[..], sha, "test://".into(), DEFAULT_MAX_BYTES);
         let mut got = Vec::new();
         r.read_to_end(&mut got).unwrap();
         assert_eq!(got, payload);
@@ -383,8 +359,7 @@ mod tests {
     fn verifying_reader_surfaces_mismatch_on_eof() {
         let payload = b"hello pkg-fetch-blob world\n";
         let wrong = "00".repeat(32);
-        let mut r =
-            VerifyingReader::new(&payload[..], wrong, "test://".into(), DEFAULT_MAX_BYTES);
+        let mut r = VerifyingReader::new(&payload[..], wrong, "test://".into(), DEFAULT_MAX_BYTES);
         let mut got = Vec::new();
         let err = r.read_to_end(&mut got).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
