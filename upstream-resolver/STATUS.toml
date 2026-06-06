@@ -2,8 +2,18 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-resolver.md"
 progress_pct = 90
-last_updated = "2026-06-04"
+last_updated = "2026-06-06"
 notes = """
+2026-06-06: foundations migration (docs/design/foundations.md). The
+local JSON-RPC stdio envelope/loop/constants in src/mcp.rs are deleted
+in favor of the shared mcp-stdio crate (notification suppression now
+lives in this crate's handler, which returns None for id-less
+requests); the hand-rolled 4-worker tiny_http accept loop in
+src/http.rs is deleted in favor of uds-http serve_unix (per-request
+panic isolation -> 500, stale-socket removal). Direct tiny_http
+dependency dropped; test-only uses go through the uds-http re-export.
+Routing/auth/tool semantics unchanged; 85 tests green.
+
 2026-06-04 (later): docs/components/upstream-resolver.md as-built spec
 landed (maintainer-approved the docs/ edit). Documents the four tools,
 the MCP + HTTP surfaces, the convention table, the per-recipe trust +

@@ -1,9 +1,9 @@
 //! HTTP adapter over [`crate::core::Engine`]: a small `/upstream/v1/*`
 //! surface for non-LLM callers (dispatch-web, CI, scripts).
 //!
-//! Sync by design -- tiny_http over a Unix socket, a fixed worker
-//! pool, blocking ureq underneath (no async runtime). Mirrors
-//! designer-api's shape.
+//! Sync by design -- the shared uds-http harness over a Unix socket,
+//! a fixed worker pool, blocking ureq underneath (no async runtime).
+//! Mirrors designer-api's shape.
 //!
 //! The read tools (suggest / probe / sig-inspect) are Viewer-gated;
 //! `key-lookup` is Viewer UNLESS `persist=true`, which writes the key
@@ -150,48 +150,25 @@ fn guarded(
 }
 
 /// Serve the HTTP API on a Unix socket until the process is killed.
+/// The accept loop, worker pool, and per-request panic isolation live
+/// in the shared uds-http harness.
 pub fn serve_unix(socket_path: &std::path::Path, state: Arc<ApiState>) -> std::io::Result<()> {
-    let _ = std::fs::remove_file(socket_path);
-    let server = tiny_http::Server::http_unix(socket_path)
-        .map_err(|e| std::io::Error::other(format!("bind {}: {e}", socket_path.display())))?;
-    let server = Arc::new(server);
+    let server = uds_http::serve_unix(socket_path, 4, move |request| {
+        let method = request.method().as_str().to_string();
+        let url = request.url().to_string();
+        let auth = request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("Authorization"))
+            .map(|h| h.value.as_str().to_string());
+        let mut body = String::new();
+        let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
 
-    let mut workers = Vec::new();
-    for _ in 0..4 {
-        let server = Arc::clone(&server);
-        let state = Arc::clone(&state);
-        workers.push(std::thread::spawn(move || {
-            for mut request in server.incoming_requests() {
-                let method = request.method().as_str().to_string();
-                let url = request.url().to_string();
-                let auth = request
-                    .headers()
-                    .iter()
-                    .find(|h| h.field.equiv("Authorization"))
-                    .map(|h| h.value.as_str().to_string());
-                let mut body = String::new();
-                let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
-
-                let resp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    handle_request(&state, &method, &url, auth.as_deref(), &body)
-                }))
-                .unwrap_or_else(|_| {
-                    HttpResponse::err(500, "internal error: request handler panicked")
-                });
-                let data = resp.body.to_string();
-                let header =
-                    tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
-                        .expect("static header");
-                let response = tiny_http::Response::from_string(data)
-                    .with_status_code(resp.status)
-                    .with_header(header);
-                let _ = request.respond(response);
-            }
-        }));
-    }
-    for w in workers {
-        let _ = w.join();
-    }
+        let resp = handle_request(&state, &method, &url, auth.as_deref(), &body);
+        uds_http::HttpResponse::json(resp.status, resp.body.to_string())
+    })
+    .map_err(|e| std::io::Error::other(e.to_string()))?;
+    server.join();
     Ok(())
 }
 
