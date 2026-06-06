@@ -4964,7 +4964,8 @@
     if (/^\/usr\/share\/aclocal[^/]*\//.test(path)) return "dev";
     if (/^\/usr\/share\/man\//.test(path)) return "man";
     if (/^\/usr\/share\/info\//.test(path)) return "info";
-    if (/^\/usr\/share\/(doc|gtk-doc|pkg-licenses)\//.test(path)) return "doc";
+    if (/^\/usr\/share\/pkg-licenses\//.test(path)) return "license";
+    if (/^\/usr\/share\/(doc|gtk-doc)\//.test(path)) return "doc";
     if (/^\/usr\/share\/locale\//.test(path)) return "lang";
     // sbin is the bin bucket classifier-wise, but gets its own more
     // cyan hue so admin binaries stand apart at a glance.
