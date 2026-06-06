@@ -35,7 +35,7 @@ Default ruleset (initial):
 /usr/include/**                   -> dev
 /usr/lib*/lib*.a                  -> staticdev
 /usr/lib*/lib*.so      [symlink] -> dev
-/usr/lib*/lib*.so      [regular] -> lib
+/usr/lib*/*.so         [regular] -> lib
 /usr/lib*/lib*.la                 -> dev
 /usr/lib*/pkgconfig/**            -> dev
 /usr/lib*/cmake/**                -> dev
@@ -58,7 +58,10 @@ default                           -> data
   shape is ambiguous by name alone: an unversioned `lib*.so` is the
   linker alias when it is a symlink, but a libtool `-release` runtime
   object (gettext's `libgettextlib-0.26.so`) or dlopen plugin when it
-  is a regular file.
+  is a regular file. The regular-file arm deliberately drops the
+  `lib` prefix requirement: any regular `.so` at the libdir top level
+  is a runtime object (gettext's `preloadable_libintl.so` carries a
+  DT_SONAME), and a soname provider must never ship from `data`.
 - `<L>` placeholder in locale rule is captured and used in subpackage name.
 - Empty subpackages (no files matched) are not emitted.
 
