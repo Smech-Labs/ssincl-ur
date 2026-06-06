@@ -5,6 +5,13 @@ progress_pct = 97
 last_invocation_works = true
 last_updated = "2026-06-06"
 notes = """
+2026-06-06: deploy-env wiring -- bare `serve` (no positional, no
+--config/--socket) resolves the data root like the systemd unit
+does ($URLINUX_DATA_ROOT, then ~/.config/urlinux/deploy.env) and
+enters trivial-startup mode; the explicit-config mode is selected
+by its mode-specific flags as before. Implied root logs one stderr
+line naming the source.
+
 2026-06-06 (later): perf fixes 1+2 from the sweep land. (1)
 packages::payload_sizes memoized by (mtime, len) -- published
 pkg-metas are immutable; warm /local/packages drops 1.5-2s ->

@@ -2,9 +2,12 @@
 //!
 //! Subcommands:
 //!
-//! - `serve <data-dir> [--listen ADDR]`
+//! - `serve [<data-dir>] [--listen ADDR]`
 //!     Trivial-startup path: derives socket path + viewer token
-//!     from the dispatcher data tree.
+//!     from the dispatcher data tree. An omitted <data-dir>
+//!     resolves from $URLINUX_DATA_ROOT or
+//!     ~/.config/urlinux/deploy.env (unless --config/--socket
+//!     select the explicit mode).
 //! - `serve [--config PATH] [--listen ADDR] [--socket PATH]`
 //!     Explicit-config path: TOML config with optional flag
 //!     overrides. Pre-existing surface.
@@ -71,10 +74,12 @@ fn usage(exe: &str) -> String {
     format!(
         "usage: {exe} <subcommand>\n\
          subcommands:\n  \
-           serve <data-dir> [--listen ADDR] [--designer-dir PATH] [--stage-repo PATH]\n  \
+           serve [<data-dir>] [--listen ADDR] [--designer-dir PATH] [--stage-repo PATH]\n  \
            serve [--config PATH] [--listen ADDR] [--socket PATH]\n  \
            check-config PATH\n  \
-           version"
+           version\n\
+         an omitted <data-dir> resolves from $URLINUX_DATA_ROOT or\n\
+         ~/.config/urlinux/deploy.env when neither --config nor --socket is given"
     )
 }
 
@@ -100,6 +105,25 @@ fn serve(args: &[String]) -> Result<(), UsageError> {
     if let Some(first) = args.first() {
         if !first.starts_with("--") {
             return serve_data_dir(Path::new(first), &args[1..]);
+        }
+    }
+    // No positional. Explicit-config mode is selected by its
+    // mode-specific flags; otherwise a resolvable data root
+    // ($URLINUX_DATA_ROOT / ~/.config/urlinux/deploy.env) implies
+    // the trivial-startup mode, same root the systemd unit passes.
+    let explicit_mode = args.iter().any(|a| a == "--config" || a == "--socket");
+    if !explicit_mode {
+        match deploy_env::data_root() {
+            Ok(Some(r)) => {
+                eprintln!(
+                    "dispatch-web: data dir {} (from {})",
+                    r.path.display(),
+                    r.source
+                );
+                return serve_data_dir(&r.path, args);
+            }
+            Ok(None) => {}
+            Err(e) => return Err(UsageError::Other(e.to_string())),
         }
     }
     serve_explicit(args)

@@ -26,6 +26,9 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 # tree carries an auth seed. Pre-minted tokens (production shape)
 # skip this.
 autobuilder-api = { path = "../autobuilder-api" }
+# Bare `serve` resolves the data root like the systemd unit does
+# (URLINUX_DATA_ROOT / ~/.config/urlinux/deploy.env).
+deploy-env = { path = "../deploy-env" }
 dispatch-token = { path = "../dispatch-token" }
 # Used only by the local-catalog endpoint (`GET /local/catalog`):
 # validate + project the on-disk catalog under <data-dir>/catalog.
