@@ -31,11 +31,32 @@ SHELL := /bin/bash
 
 REPO        := $(CURDIR)
 
-DATA_ROOT   := $(REPO)/data
-# A command-line `make init DATA_ROOT=...` override propagates into
-# every derived path below AND into the configs init generates
-# (catalog git_url, dispatch socket/state, designer config.toml).
-# Absolutize so a relative override can't embed cwd-dependent paths.
+# The deployed-root contract shared with the systemd units and every
+# CLI binary (deploy-env crate): ~/.config/urlinux/deploy.env carries
+# URLINUX_DATA_ROOT. install-units writes it from DATA_ROOT; the
+# Makefile reads it back here so every helper target operates on the
+# deployed tree by default. Precedence mirrors the CLIs:
+#   make DATA_ROOT=... > URLINUX_DATA_ROOT (environment) >
+#   deploy.env > in-repo data/.
+DEPLOY_ENV  := $(HOME)/.config/urlinux/deploy.env
+DEPLOY_ENV_ROOT := $(shell sed -n 's/^URLINUX_DATA_ROOT=//p' '$(DEPLOY_ENV)' 2>/dev/null | tail -n1 | sed 's/^"\(.*\)"$$/\1/')
+
+ifeq ($(origin DATA_ROOT),command line)
+DATA_ROOT_SOURCE := command line
+else ifneq ($(URLINUX_DATA_ROOT),)
+DATA_ROOT := $(URLINUX_DATA_ROOT)
+DATA_ROOT_SOURCE := URLINUX_DATA_ROOT (environment)
+else ifneq ($(DEPLOY_ENV_ROOT),)
+DATA_ROOT := $(DEPLOY_ENV_ROOT)
+DATA_ROOT_SOURCE := $(DEPLOY_ENV)
+else
+DATA_ROOT := $(REPO)/data
+DATA_ROOT_SOURCE := in-repo default
+endif
+# A `make init DATA_ROOT=...` override propagates into every derived
+# path below AND into the configs init generates (catalog git_url,
+# dispatch socket/state, designer config.toml). Absolutize so a
+# relative override can't embed cwd-dependent paths.
 override DATA_ROOT := $(abspath $(DATA_ROOT))
 CATALOG     := $(DATA_ROOT)/catalog
 # catalog crate validation requires tuf_root_path to live under trust/.
@@ -102,6 +123,8 @@ export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 help:
 	@echo "urlinux -- deployment Makefile."
+	@echo
+	@echo "data root: $(DATA_ROOT)  (from: $(DATA_ROOT_SOURCE))"
 	@echo
 	@echo "First-time bring-up, in this order (ordering matters):"
 	@echo "  1. make -jN seed      build stage0 pkgs from Fedora RPMs -> bootstrap-assets/out"
@@ -685,23 +708,45 @@ import-stage0: build
 
 # --- mcp: .mcp.json + designer dispatcher token ---------------------
 #
-# .mcp.json wires Claude to the local designer-mcp binary against the
-# designer data dir. designer.token is the operator-role PASETO token
-# designer presents to the dispatcher; minted only when absent (a
-# fresh mint against the same auth seed verifies identically).
+# .mcp.json wires Claude to the local MCP server binaries:
+# designer-mcp, license-mcp, upstream-resolver-mcp. When DATA_ROOT is
+# the deployed root (deploy.env agrees), the entries carry no data-dir
+# argument -- the binaries resolve it from deploy.env themselves, so
+# the file is identical across machines. A custom DATA_ROOT that
+# deploy.env does not name gets explicit per-server paths instead.
+# designer.token is the operator-role PASETO token designer presents
+# to the dispatcher; minted only when absent (a fresh mint against
+# the same auth seed verifies identically).
 
 mcp: build
 	atomic_write() { printf '%s' "$$1" > "$$2.tmp"; mv "$$2.tmp" "$$2"; }
+	if [ -n "$(DEPLOY_ENV_ROOT)" ] && [ "$(DATA_ROOT)" = "$(abspath $(DEPLOY_ENV_ROOT))" ]; then
+	    d_args='["serve"]'
+	    l_args='["serve"]'
+	    u_args='["serve"]'
+	else
+	    d_args='["serve", "$(DESIGNER)"]'
+	    l_args='["serve", "$(DATA_ROOT)/license"]'
+	    u_args='["serve", "$(DATA_ROOT)"]'
+	fi
 	atomic_write '{
 	  "mcpServers": {
 	    "designer-mcp": {
 	      "command": "$(REPO)/target/debug/designer-mcp",
-	      "args": ["serve", "$(DESIGNER)"]
+	      "args": '"$$d_args"'
+	    },
+	    "license-mcp": {
+	      "command": "$(REPO)/target/debug/license-mcp",
+	      "args": '"$$l_args"'
+	    },
+	    "upstream-resolver-mcp": {
+	      "command": "$(REPO)/target/debug/upstream-resolver-mcp",
+	      "args": '"$$u_args"'
 	    }
 	  }
 	}
 	' "$(REPO)/.mcp.json"
-	echo "  wrote $(REPO)/.mcp.json"
+	echo "  wrote $(REPO)/.mcp.json (3 servers, args: $$d_args)"
 	if [ ! -f "$(KEYS)/designer.token" ]; then
 	    if [ -f "$(KEYS)/auth-dev.seed.hex" ]; then
 	        seed="$$(cat "$(KEYS)/auth-dev.seed.hex")"
@@ -776,9 +821,8 @@ designer-token: build
 # install-units (re)writes that file from DATA_ROOT, so
 # `make init install-units enable DATA_ROOT=/srv/foo` deploys against
 # a custom tree end to end -- units, configs, and helper targets all
-# agree on one root.
-
-DEPLOY_ENV := $(HOME)/.config/urlinux/deploy.env
+# agree on one root. ($(DEPLOY_ENV) is defined at the top of this
+# file, where DATA_ROOT reads it back as its default.)
 
 install-units:
 	mkdir -p "$(UNIT_DST)" "$(dir $(DEPLOY_ENV))"
