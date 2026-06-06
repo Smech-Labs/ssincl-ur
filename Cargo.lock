@@ -248,16 +248,17 @@ dependencies = [
  "autobuilder-probe-autotools",
  "autobuilder-probe-cmake",
  "bzip2",
+ "elf-read",
  "flate2",
  "hex",
  "lzma-rs",
- "object",
  "pkg-build",
  "pkg-format",
  "pkg-lua",
  "pkg-payload",
  "pkg-sandbox",
  "pkg-sign",
+ "repo-layout",
  "serde",
  "sha2",
  "tar",
@@ -2775,6 +2776,7 @@ dependencies = [
 name = "pkg-format"
 version = "0.0.0"
 dependencies = [
+ "repo-layout",
  "serde",
  "sha2",
  "tempfile",
@@ -2786,7 +2788,7 @@ dependencies = [
 name = "pkg-gc"
 version = "0.0.0"
 dependencies = [
- "object",
+ "elf-read",
  "pkg-format",
  "pkg-state",
  "tempfile",
@@ -2874,6 +2876,7 @@ version = "0.0.0"
 dependencies = [
  "pkg-format",
  "proptest",
+ "repo-layout",
  "serde",
  "tempfile",
  "thiserror 1.0.69",
@@ -2884,8 +2887,8 @@ dependencies = [
 name = "pkg-strip"
 version = "0.0.0"
 dependencies = [
+ "elf-read",
  "hex",
- "object",
  "tempfile",
  "thiserror 1.0.69",
 ]
@@ -4217,6 +4220,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40ce102ab67701b8526c123c1bab5cbe42d7040ccfd0f64af1a385808d2f43de"
 
 [[package]]
+name = "uds-http"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+ "thiserror 1.0.69",
+ "tiny_http",
+]
+
+[[package]]
 name = "ulid"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4322,6 +4334,7 @@ dependencies = [
 name = "upstream-watcher"
 version = "0.0.0"
 dependencies = [
+ "repo-layout",
  "serde",
  "serde_json",
  "tempfile",
