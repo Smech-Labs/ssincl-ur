@@ -27,9 +27,10 @@
 //! catalog->trust-root chain, and the dedicated `/local/trust`
 //! endpoint covers TUF role verification.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -125,13 +126,56 @@ struct TargetMeta {
     hashes: BTreeMap<String, String>,
 }
 
+/// Cache for `payload_sizes`: full pkg-meta parse per path is the
+/// dominant cost of the packages and scratch views (CPU-bound; the
+/// 2026-06-06 perf sweep measured the whole-repo re-parse at 1.5-2s
+/// per request). Published pkg-metas are immutable, so (mtime, len)
+/// identity is a safe validity key. Entries for swept scratch paths
+/// linger; the clear-on-cap below bounds that growth.
+struct SizeCacheEntry {
+    mtime: SystemTime,
+    len: u64,
+    sizes: (u64, u64),
+}
+
+static SIZE_CACHE: LazyLock<Mutex<HashMap<PathBuf, SizeCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Entries are ~100 bytes each; the cap only exists so swept scratch
+/// paths can't grow the map without bound across a long-lived server.
+const SIZE_CACHE_MAX_ENTRIES: usize = 1_000_000;
+
 /// Read a pkg-meta and return its `(compressed, uncompressed)` payload
 /// bytes: `[payload].size` is the tar.zst `pkg-data` blob; the
 /// uncompressed total is the sum of every regular file's recorded
 /// size in the `[[files]]` table. Best-effort -- an unreadable or
 /// unparseable pkg-meta yields `(0, 0)` so one bad shard never fails
-/// the whole catalog view.
+/// the whole catalog view. Results are memoized per path, keyed by
+/// (mtime, len).
 pub(crate) fn payload_sizes(pkg_meta_path: &Path) -> (u64, u64) {
+    let Ok(md) = std::fs::metadata(pkg_meta_path) else {
+        return (0, 0);
+    };
+    let mtime = md.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+    let len = md.len();
+    if let Ok(cache) = SIZE_CACHE.lock() {
+        if let Some(e) = cache.get(pkg_meta_path) {
+            if e.mtime == mtime && e.len == len {
+                return e.sizes;
+            }
+        }
+    }
+    let sizes = parse_payload_sizes(pkg_meta_path);
+    if let Ok(mut cache) = SIZE_CACHE.lock() {
+        if cache.len() >= SIZE_CACHE_MAX_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(pkg_meta_path.to_path_buf(), SizeCacheEntry { mtime, len, sizes });
+    }
+    sizes
+}
+
+fn parse_payload_sizes(pkg_meta_path: &Path) -> (u64, u64) {
     let Ok(bytes) = std::fs::read(pkg_meta_path) else {
         return (0, 0);
     };
@@ -610,6 +654,36 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let ver = &hello.subpackages[0].versions[0];
         assert_eq!(ver.compressed, 0);
         assert_eq!(ver.uncompressed, 0);
+    }
+
+    #[test]
+    fn payload_sizes_cache_revalidates_on_rewrite() {
+        // First parse populates the cache; rewriting the file with
+        // different sizes (different length -> identity key changes)
+        // must re-parse rather than serve the stale entry.
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("pkg-meta");
+        std::fs::write(&p, VALID_PKG_META).unwrap();
+        assert_eq!(payload_sizes(&p), (2907, 12445));
+        let grown = String::from_utf8(VALID_PKG_META.to_vec())
+            .unwrap()
+            .replace("size      = 2907", "size      = 40000")
+            .replace("size   = 12345", "size   = 123456");
+        std::fs::write(&p, grown).unwrap();
+        assert_eq!(payload_sizes(&p), (40000, 123556));
+        // Unchanged file: second call serves the cached pair.
+        assert_eq!(payload_sizes(&p), (40000, 123556));
+    }
+
+    #[test]
+    fn payload_sizes_missing_file_is_zero_and_uncached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("pkg-meta");
+        assert_eq!(payload_sizes(&p), (0, 0));
+        // The path materializing later must be picked up, not pinned
+        // to the miss.
+        std::fs::write(&p, VALID_PKG_META).unwrap();
+        assert_eq!(payload_sizes(&p), (2907, 12445));
     }
 
     #[test]
