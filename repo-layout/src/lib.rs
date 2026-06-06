@@ -355,6 +355,18 @@ pub fn tmp_path(path: &Path) -> PathBuf {
 /// original `path` is left untouched.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    atomic_write_streamed(path, |f| f.write_all(bytes))
+}
+
+/// [`atomic_write`] for callers that stream their bytes (large
+/// blob downloads, encoders) instead of holding them in memory.
+/// The closure writes into the tmp file; fsync, rename, and the
+/// parent-dir fsync happen here. On closure or IO failure the tmp
+/// file is removed and `path` is left untouched.
+pub fn atomic_write_streamed(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -367,10 +379,14 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = PathBuf::from(tmp);
     let write_result = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
+        write(&mut f)?;
         f.sync_all()?;
         drop(f);
         std::fs::rename(&tmp, path)?;
+        // Durability of the rename itself: fsync the directory so
+        // the new entry survives a crash, matching the strictest
+        // hand-rolled writer this helper replaces (pkg-state).
+        std::fs::File::open(parent)?.sync_all()?;
         Ok(())
     })();
     if write_result.is_err() {
@@ -675,6 +691,32 @@ mod tests {
         std::fs::write(&target, b"before").unwrap();
         atomic_write(&target, b"after").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"after");
+    }
+
+    #[test]
+    fn atomic_write_streamed_writes_via_closure() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("streamed");
+        atomic_write_streamed(&target, |f| {
+            f.write_all(b"part1-")?;
+            f.write_all(b"part2")
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"part1-part2");
+    }
+
+    #[test]
+    fn atomic_write_streamed_closure_error_leaves_no_trace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("fail");
+        let err = atomic_write_streamed(&target, |_| {
+            Err(std::io::Error::other("writer bailed"))
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "writer bailed");
+        assert!(!target.exists());
+        assert!(std::fs::read_dir(tmp.path()).unwrap().next().is_none());
     }
 
     #[test]
