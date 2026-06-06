@@ -643,25 +643,31 @@ init: build designer-init
 	fi
 	#
 	# 6. dispatch.toml ------------------------------------------------
-	# The template deliberately does not pin max_parallel_builds (the
-	# dispatcher defaults to available_parallelism/2), but an operator
-	# pin in the existing config survives regeneration.
-	mpb_line=""
+	# Written only when absent: the operator owns the live file (hand
+	# edits like max_parallel_builds or extra registries must survive
+	# re-runs), same install-once contract as probes.toml. To
+	# regenerate from the template: rm the file and re-run init. Step 7
+	# still validates whichever config is in place. A kept config that
+	# lacks a stage0 block while the repo exists on disk gets a
+	# warning (regeneration used to add the block automatically).
 	if [ -f "$(CONFIG)/dispatch.toml" ]; then
-	    mpb="$$(sed -n 's/^max_parallel_builds[[:space:]]*=[[:space:]]*//p' "$(CONFIG)/dispatch.toml" | head -n1)"
-	    if [ -n "$$mpb" ]; then
-	        mpb_line="max_parallel_builds = $$mpb"$$'\n'
-	        echo "  dispatch: kept operator pin max_parallel_builds = $$mpb"
+	    echo "  dispatch: $(CONFIG)/dispatch.toml exists -- left untouched"
+	    echo "            (operator-owned after first init; rm + re-run init to regenerate)"
+	    if [ "$$have_stage0" = "1" ] && ! grep -q '^name = "stage0"$$' "$(CONFIG)/dispatch.toml"; then
+	        echo "  warning: stage0 repo at $(STAGE0_REPO) is not registered in the kept"
+	        echo "           dispatch.toml -- add a [[stage_repos]] stage0 block, or rm the"
+	        echo "           file and re-run init"
 	    fi
-	fi
-	dispatch_body="# Dev dispatcher config. Regenerated on each 'make init' run.
-	# max_parallel_builds is deliberately not pinned by the template:
-	# the dispatcher defaults to available_parallelism/2, which scales
-	# per machine. An operator-added pin survives regeneration.
+	else
+	    dispatch_body="# Dev dispatcher config. Written by 'make init' when absent;
+	# operator-owned thereafter (init never overwrites it; rm + re-run
+	# init to regenerate from the template). max_parallel_builds is
+	# deliberately not pinned: the dispatcher defaults to
+	# available_parallelism/2, which scales per machine.
 	socket_path = \"$(STATE)/api.sock\"
 	state_dir   = \"$(STATE)\"
 	worker_mode = \"subprocess\"
-	$${mpb_line}worker_run_pipeline = true
+	worker_run_pipeline = true
 	auth_verify_key_hex = \"$$auth_pub_hex\"
 
 	[[registries]]
@@ -677,16 +683,18 @@ init: build designer-init
 	trust_root_path = \"$(TRUST)/stage-dev.root.json\"
 	signing_key_seed_hex = \"$$stage_seed_hex\"
 	"
-	if [ "$$have_stage0" = "1" ]; then
-	    dispatch_body="$$dispatch_body
+	    if [ "$$have_stage0" = "1" ]; then
+	        dispatch_body="$$dispatch_body
 	[[stage_repos]]
 	name = \"stage0\"
 	root = \"$(STAGE0_REPO)\"
 	trust_root_path = \"$(TRUST)/stage0.root.json\"
 	"
+	    fi
+	    atomic_write "$$dispatch_body" "$(CONFIG)/dispatch.toml"
+	    chmod 600 "$(CONFIG)/dispatch.toml"
+	    echo "  dispatch: wrote $(CONFIG)/dispatch.toml"
 	fi
-	atomic_write "$$dispatch_body" "$(CONFIG)/dispatch.toml"
-	chmod 600 "$(CONFIG)/dispatch.toml"
 	#
 	# 6b. probes.toml: per-distro build-flag policy (install-once) -----
 	# The distro owns this file after first install; setup never
