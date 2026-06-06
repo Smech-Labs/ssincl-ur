@@ -1,0 +1,20 @@
+[package]
+name = "elf-read"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+description = "Shared ELF preamble for urlinux: magic check, EI_CLASS dispatch, DT_NEEDED/DT_SONAME and GNU build-id readers."
+
+[lib]
+
+[dependencies]
+object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std"] }
+thiserror = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+# TEMP: removed when added to workspace members
+[workspace]
