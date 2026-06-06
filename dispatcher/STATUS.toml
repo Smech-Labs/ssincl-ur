@@ -2,8 +2,24 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-04"
+last_updated = "2026-06-06"
 notes = """
+2026-06-06: foundations migration, dispatcher slice (4 commits).
+Per docs/design/foundations.md: (1) both local seed-hex decoders
+(publisher_fs signer_from_seed_hex internals, worker_pipeline
+privkey_from_seed_hex) replaced by pkg_sign::PrivateKey::from_seed_hex
+-- errors map to ConfigInvalid naming the config key/stage repo, no
+input echo; (2) four now_rfc3339 copies collapsed into src/clock.rs;
+(3) worker_pipeline data_blob_path (inline data/<2>/<2>/<sha> shard
+math, test-support only) deleted in favor of repo_layout::data_path
+(same shape incl. data/ prefix, so no blob moved; fail-closed sha
+validation gained); (4) api.rs parse_recipe_minimal/with_deps replaced
+by autobuilder_core::parse_recipe_text -- the read endpoints now apply
+the canonical parser's stricter validation (deny_unknown_fields,
+at-least-one-[[source]], section rules), consistent with what the
+build pipeline already enforces; wire shapes unchanged. Full crate
+suite green per commit; clippy warning count unchanged.
+
 2026-06-04: BuildGate no longer aborts the executor on mutex poison.
 acquire() and Drop for BuildPermit recover the guard via
 .lock().unwrap_or_else(|e| e.into_inner()) (and the same on cv.wait)

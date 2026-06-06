@@ -1137,7 +1137,7 @@ async fn get_registry_recipe(
         let recipe_toml = read_required(&recipe_dir.join("recipe.toml"))?;
         let patches = read_patch_filenames(&recipe_toml);
         let files = read_recipe_files(&recipe_dir);
-        let parsed = parse_recipe_minimal(&recipe_toml).map_err(|reason| {
+        let parsed = parse_recipe_canonical(&recipe_toml, &recipe_dir).map_err(|reason| {
             ApiErr::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 ERR_INTERNAL,
@@ -1145,9 +1145,9 @@ async fn get_registry_recipe(
             )
         })?;
         Ok(RecipeDetail {
-            name: RecipeName::from(parsed.name.as_str()),
-            version: parsed.version,
-            release: parsed.release,
+            name: RecipeName::from(parsed.recipe.name.as_str()),
+            version: parsed.recipe.version,
+            release: parsed.recipe.release,
             recipe_toml,
             patches,
             files,
@@ -1309,60 +1309,15 @@ fn read_recipe_file(root: &std::path::Path, path: &std::path::Path) -> Option<Re
     }
 }
 
-#[derive(Deserialize)]
-struct ParsedRecipeMinimal {
-    name: String,
-    version: String,
-    release: u32,
-    #[serde(default)]
-    description: Option<String>,
-    /// SPDX license expression. Required: matches the
-    /// constraint enforced by `autobuilder_deps::read_recipe_toml`
-    /// so the listing endpoint surfaces the same error as the
-    /// registry refresh path.
-    license_hint: String,
-}
-
-#[derive(Deserialize)]
-struct RecipeFileMinimal {
-    recipe: ParsedRecipeMinimal,
-    #[serde(default)]
-    build_deps: Option<BuildDepsMinimal>,
-}
-
-#[derive(Deserialize, Default)]
-struct BuildDepsMinimal {
-    #[serde(default)]
-    needed: Vec<String>,
-}
-
-fn parse_recipe_minimal(toml_str: &str) -> Result<ParsedRecipeMinimal, String> {
-    let file: RecipeFileMinimal =
-        toml::from_str(toml_str).map_err(|e| format!("recipe.toml parse: {e}"))?;
-    if file.recipe.license_hint.trim().is_empty() {
-        return Err(format!(
-            "recipe {:?}: license_hint is required (empty or absent)",
-            file.recipe.name
-        ));
-    }
-    Ok(file.recipe)
-}
-
-fn parse_recipe_with_deps(toml_str: &str) -> Result<(ParsedRecipeMinimal, u32), String> {
-    let file: RecipeFileMinimal =
-        toml::from_str(toml_str).map_err(|e| format!("recipe.toml parse: {e}"))?;
-    let deps_count = file
-        .build_deps
-        .as_ref()
-        .map(|d| d.needed.len() as u32)
-        .unwrap_or(0);
-    if file.recipe.license_hint.trim().is_empty() {
-        return Err(format!(
-            "recipe {:?}: license_hint is required (empty or absent)",
-            file.recipe.name
-        ));
-    }
-    Ok((file.recipe, deps_count))
+/// Parse recipe.toml through autobuilder-core's canonical parser --
+/// the exact code the build pipeline runs, so the read endpoints
+/// accept (and reject) precisely what a build would. `recipe_dir`
+/// anchors in-tree source digests and patch path resolution.
+fn parse_recipe_canonical(
+    toml_str: &str,
+    recipe_dir: &std::path::Path,
+) -> Result<autobuilder_core::RecipeToml, String> {
+    autobuilder_core::parse_recipe_text(toml_str, recipe_dir).map_err(|e| e.to_string())
 }
 
 fn scan_registry_recipes(local_path: &std::path::Path) -> Result<Vec<RecipeSummary>, ApiErr> {
@@ -1383,7 +1338,7 @@ fn scan_registry_recipes(local_path: &std::path::Path) -> Result<Vec<RecipeSumma
         let Ok(content) = std::fs::read_to_string(&recipe_toml_path) else {
             continue;
         };
-        let (parsed, build_deps_count) = parse_recipe_with_deps(&content).map_err(|reason| {
+        let parsed = parse_recipe_canonical(&content, &dir).map_err(|reason| {
             ApiErr::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 ERR_INTERNAL,
@@ -1391,13 +1346,16 @@ fn scan_registry_recipes(local_path: &std::path::Path) -> Result<Vec<RecipeSumma
             )
         })?;
         let has_patches = !read_patch_filenames(&content).is_empty();
+        // The canonical header carries description as a (possibly
+        // empty) String; the wire summary keeps Option semantics.
+        let description = Some(parsed.recipe.description).filter(|d| !d.is_empty());
         out.push(RecipeSummary {
-            name: RecipeName::from(parsed.name.as_str()),
-            version: parsed.version,
-            release: parsed.release,
-            description: parsed.description,
-            license_hint: Some(parsed.license_hint),
-            build_deps_count,
+            name: RecipeName::from(parsed.recipe.name.as_str()),
+            version: parsed.recipe.version,
+            release: parsed.recipe.release,
+            description,
+            license_hint: Some(parsed.recipe.license_hint),
+            build_deps_count: parsed.build_deps.needed.len() as u32,
             has_patches,
         });
     }
