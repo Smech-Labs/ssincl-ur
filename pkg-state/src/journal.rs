@@ -1,6 +1,5 @@
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
@@ -44,12 +43,18 @@ impl PlanEntry {
     fn validate(&self, path: &Path) -> Result<(), Error> {
         for field in [self.name.as_str(), self.subpkg.as_str()] {
             if !is_safe_component(field) {
-                return Err(invalid_data(path, "plan entry name/subpkg is not a safe path component"));
+                return Err(invalid_data(
+                    path,
+                    "plan entry name/subpkg is not a safe path component",
+                ));
             }
         }
         if let Some(v) = &self.variant {
             if !is_safe_component(v) {
-                return Err(invalid_data(path, "plan entry variant is not a safe path component"));
+                return Err(invalid_data(
+                    path,
+                    "plan entry variant is not a safe path component",
+                ));
             }
         }
         Ok(())
@@ -79,12 +84,13 @@ impl From<&PackageId> for PlanEntry {
 }
 
 impl Plan {
+    // atomic_write fsyncs the file, renames, and fsyncs the parent
+    // (txn) dir, so a crash leaves either no plan.toml (recovery
+    // discards the txn) or a complete one -- never a torn plan that
+    // would error recovery at the next open.
     pub(crate) fn write_durably(&self, path: &Path) -> Result<(), Error> {
         let s = toml::to_string(self).expect("plan serialization is total");
-        let mut f = File::create(path).map_err(|e| Error::io(path, e))?;
-        f.write_all(s.as_bytes()).map_err(|e| Error::io(path, e))?;
-        f.sync_all().map_err(|e| Error::io(path, e))?;
-        Ok(())
+        repo_layout::atomic_write(path, s.as_bytes()).map_err(|e| Error::io(path, e))
     }
 
     pub(crate) fn read(path: &Path) -> Result<Self, Error> {
@@ -108,9 +114,7 @@ fn invalid_data(path: &Path, msg: &'static str) -> Error {
 
 pub(crate) fn write_applied_marker(txn_dir: &Path) -> Result<(), Error> {
     let path = txn_dir.join(APPLIED_MARKER);
-    let f = File::create(&path).map_err(|e| Error::io(&path, e))?;
-    f.sync_all().map_err(|e| Error::io(&path, e))?;
-    Ok(())
+    repo_layout::atomic_write(&path, b"").map_err(|e| Error::io(&path, e))
 }
 
 #[cfg(test)]
@@ -135,8 +139,13 @@ mod tests {
         // name = ".." would make recovery remove_dir_all a directory
         // above installed/. Must fail closed.
         std::fs::write(&plan_path, "[[add]]\nname = \"..\"\nsubpkg = \"bin\"\n").unwrap();
-        let err = Plan::read(&plan_path).err().expect("traversal name must reject");
-        assert!(format!("{err:?}").contains("safe path component"), "{err:?}");
+        let err = Plan::read(&plan_path)
+            .err()
+            .expect("traversal name must reject");
+        assert!(
+            format!("{err:?}").contains("safe path component"),
+            "{err:?}"
+        );
 
         // A subpkg carrying a separator is equally unsafe.
         std::fs::write(
@@ -144,7 +153,10 @@ mod tests {
             "[[remove]]\nname = \"glibc\"\nsubpkg = \"../../etc\"\n",
         )
         .unwrap();
-        assert!(Plan::read(&plan_path).is_err(), "separator subpkg must reject");
+        assert!(
+            Plan::read(&plan_path).is_err(),
+            "separator subpkg must reject"
+        );
 
         // An unsafe variant on an otherwise-valid entry.
         std::fs::write(
@@ -152,7 +164,10 @@ mod tests {
             "[[add]]\nname = \"kernel\"\nsubpkg = \"bin\"\nvariant = \"..\"\n",
         )
         .unwrap();
-        assert!(Plan::read(&plan_path).is_err(), "traversal variant must reject");
+        assert!(
+            Plan::read(&plan_path).is_err(),
+            "traversal variant must reject"
+        );
     }
 
     #[test]

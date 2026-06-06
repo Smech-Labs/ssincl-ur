@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -43,11 +42,10 @@ impl<'a> Transaction<'a> {
         self.check_no_mode_conflict(&id)?;
 
         let staged_pkg_dir = self.txn_dir.join("add").join(id.relative_path());
-        fs::create_dir_all(&staged_pkg_dir).map_err(|e| Error::io(&staged_pkg_dir, e))?;
-
         let manifest_path = staged_pkg_dir.join(MANIFEST_FILE);
         let bytes = pkg_format::canonical_bytes(&manifest);
-        write_file_durably(&manifest_path, &bytes)?;
+        repo_layout::atomic_write(&manifest_path, &bytes)
+            .map_err(|e| Error::io(&manifest_path, e))?;
 
         self.adds.insert(id, manifest);
         Ok(())
@@ -122,7 +120,6 @@ impl<'a> Transaction<'a> {
             removes: self.removes.keys().map(PlanEntry::from).collect(),
         };
         plan.write_durably(&self.txn_dir.join(PLAN_FILE))?;
-        fsync_dir(&self.txn_dir)?;
 
         // From this point on, installed/ may be partially mutated and
         // the txn_dir holds the only path back -- backup/<id>/ entries
@@ -176,9 +173,9 @@ impl<'a> Transaction<'a> {
             }
 
             // Without this, a successful commit can be lost on crash: the file
-            // contents are durable (sync_all in write_file_durably) but the
-            // rename is just a directory metadata change, which the journal
-            // may not have committed yet.
+            // contents are durable (atomic_write fsyncs the staged manifest)
+            // but the commit renames here are directory metadata changes in
+            // installed/, which the journal may not have committed yet.
             for dir in &dirs_to_fsync {
                 fsync_dir(dir)?;
             }
@@ -212,7 +209,6 @@ impl<'a> Transaction<'a> {
         // present -> cleanup, plan present without marker -> roll back
         // per plan, neither -> discard (commit never started).
         write_applied_marker(&self.txn_dir)?;
-        fsync_dir(&self.txn_dir)?;
 
         maybe_crash_at("after-marker");
 
@@ -249,13 +245,6 @@ fn mode_label(variant: &Option<String>) -> String {
         Some(v) => format!("multi-installable ({v})"),
         None => "single-instance".to_string(),
     }
-}
-
-fn write_file_durably(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    let mut f = File::create(path).map_err(|e| Error::io(path, e))?;
-    f.write_all(bytes).map_err(|e| Error::io(path, e))?;
-    f.sync_all().map_err(|e| Error::io(path, e))?;
-    Ok(())
 }
 
 pub(crate) fn fsync_dir(path: &Path) -> Result<(), Error> {

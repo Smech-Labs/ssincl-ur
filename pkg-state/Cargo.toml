@@ -18,6 +18,7 @@ bench = false
 
 [dependencies]
 pkg-format = { path = "../pkg-format" }
+repo-layout = { path = "../repo-layout" }
 serde = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
