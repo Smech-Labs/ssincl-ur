@@ -23,7 +23,6 @@ use serde::Deserialize;
 
 use crate::config::TokenSource;
 use crate::error::Error;
-use crate::transport;
 
 /// Identifies the dispatcher daemon designer is talking to. Cheap
 /// to clone; methods take `&self`.
@@ -203,10 +202,26 @@ impl DispatcherClient {
 
     // ---- internals ----
 
+    fn client(&self) -> uds_http::Client {
+        // uds-http always enforces a socket read timeout; `None`
+        // ("disabled") is approximated with a day.
+        let timeout = self
+            .request_timeout
+            .unwrap_or(Duration::from_secs(24 * 60 * 60));
+        uds_http::Client::new(&self.socket).timeout(timeout)
+    }
+
     fn get(&self, path: &str) -> Result<(u16, Vec<u8>), Error> {
         let auth = format!("Bearer {}", self.token);
-        let headers = [("authorization", auth.as_str()), ("accept", "application/json")];
-        transport::request(&self.socket, "GET", path, &headers, None, self.request_timeout)
+        let headers = [
+            ("authorization", auth.as_str()),
+            ("accept", "application/json"),
+        ];
+        let resp = self
+            .client()
+            .request("GET", path, &headers, None)
+            .map_err(map_transport)?;
+        Ok((resp.status, resp.body))
     }
 
     fn post(&self, path: &str, body: &[u8]) -> Result<(u16, Vec<u8>), Error> {
@@ -216,14 +231,11 @@ impl DispatcherClient {
             ("accept", "application/json"),
             ("content-type", "application/json"),
         ];
-        transport::request(
-            &self.socket,
-            "POST",
-            path,
-            &headers,
-            Some(body),
-            self.request_timeout,
-        )
+        let resp = self
+            .client()
+            .request("POST", path, &headers, Some(body))
+            .map_err(map_transport)?;
+        Ok((resp.status, resp.body))
     }
 
     fn api_error(&self, status: u16, bytes: &[u8]) -> Error {
@@ -241,6 +253,15 @@ impl DispatcherClient {
                 String::from_utf8_lossy(bytes).chars().take(512).collect()
             });
         Error::DispatcherHttp { status, message }
+    }
+}
+
+fn map_transport(e: uds_http::Error) -> Error {
+    match e {
+        uds_http::Error::Connect { source, .. } => Error::Io(source),
+        uds_http::Error::Io(e) => Error::Io(e),
+        uds_http::Error::Protocol(msg) => Error::DispatcherProtocol(msg),
+        other => Error::DispatcherProtocol(other.to_string()),
     }
 }
 

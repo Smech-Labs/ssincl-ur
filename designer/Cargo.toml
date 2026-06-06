@@ -28,10 +28,12 @@ libc = { workspace = true }
 # Shared JSON-RPC 2.0 line-delimited stdio transport (the MCP wire
 # layer); extracted from this crate's mcp.rs.
 mcp-stdio = { path = "../mcp-stdio" }
-# Synchronous HTTP/1.1 server over a Unix socket. Sync by design:
-# designer has no async runtime (see CLAUDE.md), and the journal is a
-# single-writer rusqlite connection guarded by a Mutex.
-tiny_http = { version = "0.12", default-features = false }
+# Synchronous HTTP/1.1 over a Unix socket, both directions (client
+# for the dispatcher API, serve harness for designer-api). Sync by
+# design: designer has no async runtime (see CLAUDE.md), and the
+# journal is a single-writer rusqlite connection guarded by a Mutex.
+# Owns the workspace tiny_http pin; types reachable via its re-export.
+uds-http = { path = "../uds-http" }
 pkg-fetch = { path = "../pkg-fetch" }
 pkg-format = { path = "../pkg-format" }
 serde = { workspace = true }

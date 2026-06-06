@@ -2,10 +2,10 @@
 //! `/designer/v1/*` surface that dispatch-web proxies for the web
 //! approval SPA.
 //!
-//! Sync by design. tiny_http serves HTTP/1.1 over a Unix socket; a
-//! small worker pool calls [`handle_request`], which locks the
-//! single-writer journal for the duration of a decision. There is no
-//! async runtime (see the crate CLAUDE.md).
+//! Sync by design. `uds_http::serve_unix` serves HTTP/1.1 over a
+//! Unix socket; a small worker pool calls [`handle_request`], which
+//! locks the single-writer journal for the duration of a decision.
+//! There is no async runtime (see the crate CLAUDE.md).
 //!
 //! Every mutating endpoint is RBAC-gated (see `docs/design/rbac.md`):
 //!
@@ -819,53 +819,26 @@ fn curation_rule_json(r: &CurationRule) -> Value {
 }
 
 /// Serve the HTTP API on a Unix socket until the process is killed.
-/// Spawns a small fixed worker pool; each worker locks the journal
-/// only for the duration of a single decision.
+/// The worker pool, per-request panic isolation, and stale-socket
+/// removal live in `uds_http::serve_unix`; each worker locks the
+/// journal only for the duration of a single decision.
 pub fn serve_unix(socket_path: &std::path::Path, state: Arc<ApiState>) -> std::io::Result<()> {
-    // A stale socket file from a previous run would make bind fail.
-    let _ = std::fs::remove_file(socket_path);
-    let server = tiny_http::Server::http_unix(socket_path)
-        .map_err(|e| std::io::Error::other(format!("bind {}: {e}", socket_path.display())))?;
-    let server = Arc::new(server);
+    let handle = uds_http::serve_unix(socket_path, 4, move |request| {
+        let method = request.method().as_str().to_string();
+        let url = request.url().to_string();
+        let auth = request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("Authorization"))
+            .map(|h| h.value.as_str().to_string());
+        let mut body = String::new();
+        let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
 
-    let mut workers = Vec::new();
-    for _ in 0..4 {
-        let server = Arc::clone(&server);
-        let state = Arc::clone(&state);
-        workers.push(std::thread::spawn(move || {
-            for mut request in server.incoming_requests() {
-                let method = request.method().as_str().to_string();
-                let url = request.url().to_string();
-                let auth = request
-                    .headers()
-                    .iter()
-                    .find(|h| h.field.equiv("Authorization"))
-                    .map(|h| h.value.as_str().to_string());
-                let mut body = String::new();
-                let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
-
-                let resp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    handle_request(&state, &method, &url, auth.as_deref(), &body)
-                }))
-                .unwrap_or_else(|_| {
-                    HttpResponse::err(500, "internal error: request handler panicked")
-                });
-                let data = resp.body.to_string();
-                let header = tiny_http::Header::from_bytes(
-                    &b"Content-Type"[..],
-                    &b"application/json"[..],
-                )
-                .expect("static header");
-                let response = tiny_http::Response::from_string(data)
-                    .with_status_code(resp.status)
-                    .with_header(header);
-                let _ = request.respond(response);
-            }
-        }));
-    }
-    for w in workers {
-        let _ = w.join();
-    }
+        let resp = handle_request(&state, &method, &url, auth.as_deref(), &body);
+        uds_http::HttpResponse::json(resp.status, resp.body.to_string())
+    })
+    .map_err(std::io::Error::other)?;
+    handle.join();
     Ok(())
 }
 

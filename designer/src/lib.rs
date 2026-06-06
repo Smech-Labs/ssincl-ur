@@ -45,7 +45,6 @@ pub mod rows;
 pub mod rule_bundle;
 pub mod runner;
 pub mod seed_corpus;
-pub(crate) mod transport;
 pub mod wake;
 
 pub use closure::{ClosureHeader, ClosureSeed, ClosureSpec, load_to_journal};
