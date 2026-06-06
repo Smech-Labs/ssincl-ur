@@ -308,7 +308,8 @@ fn build_manifest_and_payload(
                 stage_cfg.name
             ),
         })?;
-    let (privkey, pubkey_hex) = privkey_from_seed_hex(seed_hex)?;
+    let privkey = privkey_from_config(stage_cfg, seed_hex)?;
+    let pubkey_hex = pkg_sign::encode_pubkey(&privkey.public_key());
 
     let payload_bytes = format!("urlinux-demo-build:{name}/{version}\n").into_bytes();
     let payload_sha256 = sha256_hex(&payload_bytes);
@@ -478,7 +479,7 @@ fn run_real_pipeline(
                 stage_cfg.name
             ),
         })?;
-    let (privkey, _pubkey_hex) = privkey_from_seed_hex(seed_hex)?;
+    let privkey = privkey_from_config(stage_cfg, seed_hex)?;
 
     let job_work = state_dir.join("work").join(job_id);
     let cache_root = state_dir.join("cache");
@@ -1191,24 +1192,16 @@ fn point_build_symlink(link: &Path, target: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn privkey_from_seed_hex(hex_str: &str) -> Result<(pkg_sign::PrivateKey, String), Error> {
-    let bytes = hex::decode(hex_str).map_err(|e| Error::ConfigInvalid {
-        message: format!("signing_key_seed_hex is not valid hex: {e}"),
-    })?;
-    if bytes.len() != 32 {
-        return Err(Error::ConfigInvalid {
-            message: format!(
-                "signing_key_seed_hex must decode to 32 bytes; got {}",
-                bytes.len()
-            ),
-        });
-    }
-    let mut seed = [0u8; 32];
-    seed.copy_from_slice(&bytes);
-    let privkey = pkg_sign::PrivateKey::from_bytes(seed);
-    let pubkey = privkey.public_key();
-    let pubkey_hex = pkg_sign::encode_pubkey(&pubkey);
-    Ok((privkey, pubkey_hex))
+/// Load the signing key via pkg-sign's zeroizing constructor. Its
+/// error Display is static and never echoes input; the wrapper adds
+/// which stage repo's config key was bad.
+fn privkey_from_config(
+    stage_cfg: &StageRepoConfig,
+    seed_hex: &str,
+) -> Result<pkg_sign::PrivateKey, Error> {
+    pkg_sign::PrivateKey::from_seed_hex(seed_hex).map_err(|e| Error::ConfigInvalid {
+        message: format!("stage repo '{}': signing_key_seed_hex: {e}", stage_cfg.name),
+    })
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

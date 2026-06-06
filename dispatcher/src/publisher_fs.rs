@@ -183,20 +183,14 @@ pub fn retract_package_nvra(
 /// [`StageRepoConfig::signing_key_seed_hex`] for production
 /// guidance.
 pub fn signer_from_seed_hex(hex_str: &str) -> Result<pkg_tuf::Signer, Error> {
-    let bytes = hex::decode(hex_str).map_err(|e| Error::ConfigInvalid {
-        message: format!("signing_key_seed_hex is not valid hex: {e}"),
-    })?;
-    if bytes.len() != 32 {
-        return Err(Error::ConfigInvalid {
-            message: format!(
-                "signing_key_seed_hex must decode to 32 bytes; got {}",
-                bytes.len()
-            ),
-        });
-    }
-    let mut seed = [0u8; 32];
-    seed.copy_from_slice(&bytes);
-    let priv_key = pkg_sign::PrivateKey::from_bytes(seed);
+    // pkg-sign's constructor owns the decode + length validation and
+    // zeroizes intermediate seed buffers; its error Display is static
+    // ("invalid seed encoding" / "invalid seed length") and never
+    // echoes input, so it is safe to embed verbatim.
+    let priv_key =
+        pkg_sign::PrivateKey::from_seed_hex(hex_str).map_err(|e| Error::ConfigInvalid {
+            message: format!("signing_key_seed_hex: {e}"),
+        })?;
     pkg_tuf::Signer::new(priv_key).map_err(|e| Error::Publish {
         message: format!("tuf: {e}"),
     })
