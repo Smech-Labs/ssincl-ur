@@ -52,6 +52,23 @@ impl PrivateKey {
         PrivateKey(Zeroizing::new(bytes))
     }
 
+    /// Construct a key from a hex-encoded 32-byte Ed25519 seed.
+    /// Every intermediate seed buffer -- the Vec from hex::decode and
+    /// the [u8; 32] staging array -- is Zeroizing-wrapped, and the
+    /// staging wrapper moves intact into the PrivateKey field (same
+    /// rationale as `generate`: routing through `from_bytes` would
+    /// leave an unprotected `[u8; 32]` temporary on the stack).
+    /// Errors never echo input bytes.
+    pub fn from_seed_hex(seed_hex: &str) -> Result<PrivateKey, Error> {
+        let bytes = Zeroizing::new(hex::decode(seed_hex).map_err(|_| Error::InvalidSeedEncoding)?);
+        if bytes.len() != 32 {
+            return Err(Error::InvalidSeedLength);
+        }
+        let mut seed = Zeroizing::new([0u8; 32]);
+        seed.copy_from_slice(&bytes);
+        Ok(PrivateKey(seed))
+    }
+
     /// Consume the key and return its inner bytes, still wrapped in
     /// `Zeroizing` so the bytes are zeroed when the returned wrapper is
     /// dropped. Callers who write the bytes to disk (the signing-farm

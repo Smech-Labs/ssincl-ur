@@ -8,6 +8,10 @@ pub enum Error {
     InvalidPublicKeyLength,
     #[error("invalid public key")]
     InvalidPublicKey,
+    #[error("invalid seed encoding")]
+    InvalidSeedEncoding,
+    #[error("invalid seed length")]
+    InvalidSeedLength,
     #[error("invalid signature encoding")]
     InvalidSignatureEncoding,
     #[error("invalid signature length")]

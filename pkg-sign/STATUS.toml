@@ -2,10 +2,29 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-sign.md"
 progress_pct = 90
-last_updated = "2026-05-20"
+last_updated = "2026-06-06"
 notes = """
-2026-05-20 (latest): generate() no longer leaks the seed on the
-stack.
+2026-06-06 (latest): PrivateKey::from_seed_hex landed -- the
+zeroizing seed-hex constructor promoted per
+docs/design/foundations.md (owner-crate API promotion). Contract
+matches the two dispatcher copies it will replace
+(publisher_fs::signer_from_seed_hex,
+worker_pipeline::privkey_from_seed_hex): hex decode, exactly-32-byte
+check, key construction -- but unlike those copies, every
+intermediate seed buffer is Zeroizing-wrapped: the Vec from
+hex::decode and the [u8; 32] staging array. The staging wrapper
+moves intact into the PrivateKey field via the tuple constructor
+(same rationale as generate(): from_bytes would leave an
+unprotected [u8; 32] temporary on the stack). New Error variants
+InvalidSeedEncoding / InvalidSeedLength; messages are static and
+never echo input bytes. Tests: sign/verify round-trip from a
+64-char seed, determinism (same seed -> same pubkey, agrees with
+from_bytes), bad hex, odd-length hex, 31/33-byte lengths, no-echo
+assertion on the encoding error. Test totals: 52 (was 46).
+Dispatcher migration (deleting its two copies) is the dispatcher
+lane's commit, not ours.
+
+2026-05-20: generate() no longer leaks the seed on the stack.
 
 Pre-fix, `let mut secret = [0u8; 32]; OsRng.fill_bytes(&mut secret);`
 built the seed in an unprotected local. PrivateKey::from_bytes
@@ -36,8 +55,6 @@ Regression test:
     refactor that breaks the seed plumbing (e.g. inadvertently
     builds a fresh seed for the PrivateKey return) trips this
     test.
-
-Test totals: 46 (was 45).
 
 2026-05-20: PrivateKey::to_bytes now returns Zeroizing.
 

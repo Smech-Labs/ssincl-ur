@@ -95,6 +95,64 @@ fn private_key_as_bytes_borrows_without_consuming() {
 }
 
 #[test]
+fn private_key_from_seed_hex_signs_and_verifies() {
+    let seed_hex = "0123456789abcdef".repeat(4);
+    let sk = PrivateKey::from_seed_hex(&seed_hex).unwrap();
+    let pk = sk.public_key();
+    let mut m = variant(0);
+    m.signature.public_key = encode_pubkey(&pk);
+    let sig = sign(&sk, &m);
+    m.signature.value = sig.to_hex();
+    verify(&pk, &m, &sig).unwrap();
+}
+
+#[test]
+fn private_key_from_seed_hex_deterministic() {
+    let seed_hex = "ab".repeat(32);
+    let sk1 = PrivateKey::from_seed_hex(&seed_hex).unwrap();
+    let sk2 = PrivateKey::from_seed_hex(&seed_hex).unwrap();
+    assert_eq!(sk1.public_key(), sk2.public_key());
+    // Agrees with the byte-level constructor over the same seed.
+    let sk3 = PrivateKey::from_bytes([0xAB; 32]);
+    assert_eq!(sk1.public_key(), sk3.public_key());
+}
+
+#[test]
+fn neg_seed_hex_invalid_chars() {
+    let err = PrivateKey::from_seed_hex(&"zz".repeat(32)).unwrap_err();
+    assert!(matches!(err, Error::InvalidSeedEncoding));
+    // Error never echoes input.
+    let msg = format!("{err} {err:?}");
+    assert!(!msg.contains("zz"), "input leaked: {msg}");
+}
+
+#[test]
+fn neg_seed_hex_31_bytes() {
+    assert!(matches!(
+        PrivateKey::from_seed_hex(&"ab".repeat(31)),
+        Err(Error::InvalidSeedLength)
+    ));
+}
+
+#[test]
+fn neg_seed_hex_33_bytes() {
+    assert!(matches!(
+        PrivateKey::from_seed_hex(&"ab".repeat(33)),
+        Err(Error::InvalidSeedLength)
+    ));
+}
+
+#[test]
+fn neg_seed_hex_odd_length() {
+    // 63 hex chars: hex::decode rejects before any length check.
+    let s = "a".repeat(63);
+    assert!(matches!(
+        PrivateKey::from_seed_hex(&s),
+        Err(Error::InvalidSeedEncoding)
+    ));
+}
+
+#[test]
 fn deterministic_signature_for_same_key_and_message() {
     let sk = PrivateKey::from_bytes([7u8; 32]);
     let m = variant(0);
