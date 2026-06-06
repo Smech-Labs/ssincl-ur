@@ -4,16 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use autobuilder_core::{
-    BuildEnv, BuildResult, Error, PathPattern, Probe, RunConfig, UpstreamTree,
-    cache_path, run,
+    BuildEnv, BuildResult, Error, PathPattern, Probe, RunConfig, UpstreamTree, cache_path, run,
 };
 use pkg_build::{BuildPlan, Command, NetMode, Phase};
 use sha2::{Digest, Sha256};
 use std::io::Write as _;
 use tempfile::tempdir;
 
-const VALID_SHA: &str =
-    "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+const VALID_SHA: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
 
 fn write(path: &Path, contents: &str) {
     if let Some(parent) = path.parent() {
@@ -131,10 +129,7 @@ stage = "pre-probe"
 fn load_tree_with_lua() {
     let tmp = tempdir().unwrap();
     write_minimal_recipe(tmp.path());
-    write(
-        &tmp.path().join("overrides.lua"),
-        "-- noop\nreturn nil\n",
-    );
+    write(&tmp.path().join("overrides.lua"), "-- noop\nreturn nil\n");
 
     let tree = UpstreamTree::load(tmp.path()).unwrap();
     let lua = tree.lua.expect("lua script should be loaded");
@@ -175,15 +170,14 @@ fn build_simple_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
         ar.append_data(&mut h, name, *body).unwrap();
     }
     let raw = ar.into_inner().unwrap();
-    let mut enc =
-        flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     enc.write_all(&raw).unwrap();
     enc.finish().unwrap()
 }
 
 fn plant_cache(cache_root: &Path, archive: &[u8]) -> String {
     let sha = sha256_hex(archive);
-    let p = cache_path(cache_root, &sha);
+    let p = cache_path(cache_root, &sha).expect("test sha is valid");
     if let Some(parent) = p.parent() {
         fs::create_dir_all(parent).unwrap();
     }
@@ -255,8 +249,7 @@ fn run_surfaces_duplicate_probe_names_at_dispatch() {
     write_recipe_at(&tree_root, "hello", "1.0.0", &sha, None, "");
 
     let tree = UpstreamTree::load(&tree_root).unwrap();
-    let probes: Vec<Box<dyn Probe>> =
-        vec![Box::new(NoopProbe), Box::new(NoopProbe)];
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(NoopProbe), Box::new(NoopProbe)];
     let config = RunConfig {
         work_root,
         cache_root,
@@ -300,14 +293,11 @@ impl Probe for RecordingProbe {
             source_tree: source_tree.to_path_buf(),
             phases: vec![
                 Phase::Configure(Command::new("/usr/bin/true")),
-                Phase::Install(
-                    Command::new("/usr/bin/touch")
-                        .arg(format!(
-                            "{}/installed-marker-{}",
-                            env.staging.display(),
-                            self.name
-                        )),
-                ),
+                Phase::Install(Command::new("/usr/bin/touch").arg(format!(
+                    "{}/installed-marker-{}",
+                    env.staging.display(),
+                    self.name
+                ))),
             ],
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
@@ -413,7 +403,10 @@ unused-probe = ["--should-not-reach-anyone"]
 
     let a = plans_a.lock().unwrap();
     let b = plans_b.lock().unwrap();
-    assert_eq!(a[0].4, vec!["--disable-shared".to_string(), "--with-foo=bar".to_string()]);
+    assert_eq!(
+        a[0].4,
+        vec!["--disable-shared".to_string(), "--with-foo=bar".to_string()]
+    );
     assert_eq!(b[0].4, vec!["-DBUILD_TESTING=OFF".to_string()]);
 }
 
@@ -448,7 +441,10 @@ fn run_best_probe_wins_runs_only_the_winner() {
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
 
-    assert!(plans_a.lock().unwrap().is_empty(), "autotools lost, must not run");
+    assert!(
+        plans_a.lock().unwrap().is_empty(),
+        "autotools lost, must not run"
+    );
     assert_eq!(plans_b.lock().unwrap().len(), 1, "cmake won, runs once");
 }
 
@@ -494,7 +490,10 @@ fn run_preferred_probe_overrides_precedence() {
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
 
     assert_eq!(plans_a.lock().unwrap().len(), 1, "preferred autotools runs");
-    assert!(plans_b.lock().unwrap().is_empty(), "cmake yields to preferred");
+    assert!(
+        plans_b.lock().unwrap().is_empty(),
+        "cmake yields to preferred"
+    );
 }
 
 #[test]
@@ -650,14 +649,11 @@ impl Probe for OwnsProbe {
             source_tree: source_tree.to_path_buf(),
             phases: vec![
                 Phase::Configure(Command::new("/usr/bin/true")),
-                Phase::Install(
-                    Command::new("/usr/bin/touch")
-                        .arg(format!(
-                            "{}/installed-marker-{}",
-                            env.staging.display(),
-                            self.name
-                        )),
-                ),
+                Phase::Install(Command::new("/usr/bin/touch").arg(format!(
+                    "{}/installed-marker-{}",
+                    env.staging.display(),
+                    self.name
+                ))),
             ],
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
@@ -829,8 +825,20 @@ fn run_reaches_classify_after_install() {
 
     let _result = run(&tree, &probes, &config, None).expect("run should succeed");
 
-    assert!(work_root.join("staging").join("p_bin").join("usr/bin/marker_bin").exists());
-    assert!(work_root.join("staging").join("p_inc").join("usr/include/marker.h").exists());
+    assert!(
+        work_root
+            .join("staging")
+            .join("p_bin")
+            .join("usr/bin/marker_bin")
+            .exists()
+    );
+    assert!(
+        work_root
+            .join("staging")
+            .join("p_inc")
+            .join("usr/include/marker.h")
+            .exists()
+    );
 }
 
 #[test]
@@ -951,7 +959,9 @@ fn run_end_to_end_emits_manifest_and_payload() {
     );
     // The implicit bin -> data edge, pinned to the same version.
     assert_eq!(
-        m.deps.requires.get(&pkg_format::Capability::package("hello/data")),
+        m.deps
+            .requires
+            .get(&pkg_format::Capability::package("hello/data")),
         Some(&"=1.0.0".to_string()),
         "bin must require its data sibling"
     );
@@ -999,7 +1009,10 @@ fn run_with_signing_key_emits_verifiable_signatures() {
         !result.warnings.iter().any(|w| w.kind == "unsigned"),
         "unsigned warning must not appear when signing_key is provided"
     );
-    assert!(!result.manifests.is_empty(), "expected at least one manifest");
+    assert!(
+        !result.manifests.is_empty(),
+        "expected at least one manifest"
+    );
 
     for m in &result.manifests {
         assert_eq!(m.signature.algorithm, "ed25519");

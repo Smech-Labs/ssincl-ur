@@ -26,6 +26,7 @@ thiserror = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 elf-read = { path = "../elf-read" }
+repo-layout = { path = "../repo-layout" }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 tar = { workspace = true }
 zstd = { workspace = true }

@@ -68,7 +68,7 @@ fn sha256_hex(data: &[u8]) -> String {
 
 fn plant_cache(cache_root: &Path, archive: &[u8]) -> String {
     let sha = sha256_hex(archive);
-    let p = cache_path(cache_root, &sha);
+    let p = cache_path(cache_root, &sha).expect("test sha is valid");
     if let Some(parent) = p.parent() {
         fs::create_dir_all(parent).unwrap();
     }
@@ -130,7 +130,7 @@ sha256 = "{sha}"
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
-            strip: autobuilder_core::StripPolicy::Off,
+        strip: autobuilder_core::StripPolicy::Off,
     };
     let result = run(&tree, &probes, &config, None).expect("pipeline run succeeds");
     FixtureRun {
@@ -144,9 +144,7 @@ sha256 = "{sha}"
 /// corpus tests cleanly when run on a system without a toolchain
 /// (e.g. some CI matrix legs).
 fn host_has_build_toolchain() -> bool {
-    ["cc", "sh", "make"]
-        .iter()
-        .all(|t| which(t).is_some())
+    ["cc", "sh", "make"].iter().all(|t| which(t).is_some())
 }
 
 fn which(prog: &str) -> Option<PathBuf> {
@@ -285,8 +283,11 @@ fn corpus_hello_autotools_end_to_end() {
     assert_eq!(m.package.arch, "x86_64");
 
     // Subpackages: /usr/bin/hello classifies into "main".
-    let subpkgs: BTreeSet<&str> =
-        result.manifests.iter().map(|m| m.package.subpkg.as_str()).collect();
+    let subpkgs: BTreeSet<&str> = result
+        .manifests
+        .iter()
+        .map(|m| m.package.subpkg.as_str())
+        .collect();
     assert!(
         subpkgs.contains("main"),
         "expected a 'main' subpackage; got {:?}",
@@ -482,8 +483,7 @@ fn corpus_real_m4_autotools_end_to_end() {
     let archive_bytes = fs::read(&tarball_path).expect("read m4 tarball");
     // Pin the expected sha256 so a corrupted/swapped tarball can't
     // sneak through under the same filename.
-    const M4_SHA256: &str =
-        "f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66";
+    const M4_SHA256: &str = "f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66";
     let actual = sha256_hex(&archive_bytes);
     assert_eq!(
         actual, M4_SHA256,
@@ -522,7 +522,7 @@ sha256 = "{M4_SHA256}"
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
-            strip: autobuilder_core::StripPolicy::Off,
+        strip: autobuilder_core::StripPolicy::Off,
     };
     let result = run(&tree, &probes, &config, None).expect("pipeline run on m4 succeeds");
 
@@ -565,7 +565,12 @@ fn dump_dir(p: &Path, depth: usize) {
     let entries = match fs::read_dir(p) {
         Ok(e) => e,
         Err(_) => {
-            eprintln!("{:indent$}[MISSING] {}", "", p.display(), indent = depth * 2);
+            eprintln!(
+                "{:indent$}[MISSING] {}",
+                "",
+                p.display(),
+                indent = depth * 2
+            );
             return;
         }
     };
@@ -577,7 +582,13 @@ fn dump_dir(p: &Path, depth: usize) {
             Some(t) if t.is_symlink() => "l",
             _ => "f",
         };
-        eprintln!("{:indent$}{} {}", "", kind, path.display(), indent = depth * 2);
+        eprintln!(
+            "{:indent$}{} {}",
+            "",
+            kind,
+            path.display(),
+            indent = depth * 2
+        );
         if ft.is_some_and(|t| t.is_dir()) && depth < 5 {
             dump_dir(&path, depth + 1);
         }

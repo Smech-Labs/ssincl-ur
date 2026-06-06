@@ -10,14 +10,24 @@ use crate::sources::{Source, SourceOrigin, SourcesToml};
 /// On-disk path for the content-addressed archive cache.
 ///
 /// Layout mirrors the repo-server `data/<sha[:2]>/<sha[2:4]>/<sha>`
-/// shape from `docs/ARCHITECTURE.md`: two-level sharding to prevent
+/// shape from `docs/ARCHITECTURE.md` minus the `data/` prefix (the
+/// cache root is itself the data dir): two-level sharding to prevent
 /// flat-dir blowup at scale, content-addressed so identical bytes
 /// dedupe across upstreams and across re-runs.
-pub fn cache_path(cache_root: &Path, sha256: &str) -> PathBuf {
-    cache_root
+///
+/// Fails closed via `repo_layout::is_valid_sha256_hex`: a short,
+/// mixed-case, or non-hex sha is an error, never a panicking slice
+/// or a malformed path.
+pub fn cache_path(cache_root: &Path, sha256: &str) -> Result<PathBuf, Error> {
+    if !repo_layout::is_valid_sha256_hex(sha256) {
+        return Err(Error::CacheShaInvalid {
+            sha256: sha256.to_string(),
+        });
+    }
+    Ok(cache_root
         .join(&sha256[..2])
         .join(&sha256[2..4])
-        .join(sha256)
+        .join(sha256))
 }
 
 /// Hash the file at `path` with sha256 and compare to `expected`.
@@ -73,7 +83,7 @@ pub fn verify(path: &Path, expected: &str) -> Result<(), Error> {
 /// past so the verify-after-download pass is the same code path
 /// used for cache validation.
 pub fn fetch(source: &Source, cache_root: &Path) -> Result<PathBuf, Error> {
-    let target = cache_path(cache_root, &source.sha256);
+    let target = cache_path(cache_root, &source.sha256)?;
 
     if target.exists() {
         match verify(&target, &source.sha256) {
@@ -151,7 +161,10 @@ fn fetch_max_bytes() -> u64 {
 /// over-limit body is detectable. Returns the number of bytes copied;
 /// the caller treats `> max` as an overflow.
 fn copy_capped(mut reader: impl Read, mut writer: impl Write, max: u64) -> io::Result<u64> {
-    io::copy(&mut reader.by_ref().take(max.saturating_add(1)), &mut writer)
+    io::copy(
+        &mut reader.by_ref().take(max.saturating_add(1)),
+        &mut writer,
+    )
 }
 
 fn download_to(url: &str, dest: &Path) -> Result<(), Error> {
@@ -237,8 +250,38 @@ mod tests {
     #[test]
     fn cache_path_layout_is_sharded() {
         let sha = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
-        let p = cache_path(Path::new("/cache"), sha);
+        let p = cache_path(Path::new("/cache"), sha).unwrap();
         assert_eq!(p, Path::new("/cache/ab/cd").join(sha));
+    }
+
+    #[test]
+    fn cache_path_rejects_malformed_sha_fail_closed() {
+        let sha = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        for bad in ["", "a", "ab", &sha[..63], &sha.to_uppercase(), "zz"] {
+            match cache_path(Path::new("/cache"), bad) {
+                Err(Error::CacheShaInvalid { sha256 }) => assert_eq!(sha256, *bad),
+                other => panic!("expected CacheShaInvalid for {bad:?}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn fetch_rejects_malformed_sha_before_any_io() {
+        let tmp = tempdir().unwrap();
+        let src = Source {
+            name: "main".into(),
+            sha256: "not-a-sha".into(),
+            unpack_to: PathBuf::from("."),
+            origin: SourceOrigin::Remote {
+                url: "https://example.invalid/never-called".into(),
+            },
+        };
+        match fetch(&src, tmp.path()) {
+            Err(Error::CacheShaInvalid { sha256 }) => assert_eq!(sha256, "not-a-sha"),
+            other => panic!("expected CacheShaInvalid, got {other:?}"),
+        }
+        // Nothing was created under the cache root.
+        assert!(std::fs::read_dir(tmp.path()).unwrap().next().is_none());
     }
 
     #[test]
@@ -257,7 +300,11 @@ mod tests {
         write_bytes(&p, b"actual contents");
         let wrong = sha256_hex(b"different contents");
         match verify(&p, &wrong) {
-            Err(Error::Sha256Mismatch { path, expected, actual }) => {
+            Err(Error::Sha256Mismatch {
+                path,
+                expected,
+                actual,
+            }) => {
                 assert_eq!(path, p);
                 assert_eq!(expected, wrong);
                 assert_ne!(actual, wrong);
@@ -293,7 +340,7 @@ mod tests {
         let tmp = tempdir().unwrap();
         let data = b"already-here";
         let sha = sha256_hex(data);
-        let cached = cache_path(tmp.path(), &sha);
+        let cached = cache_path(tmp.path(), &sha).unwrap();
         write_bytes(&cached, data);
 
         let src = Source {
@@ -319,7 +366,7 @@ mod tests {
         let tmp = tempdir().unwrap();
         let data = b"the-real-bytes";
         let sha = sha256_hex(data);
-        let cached = cache_path(tmp.path(), &sha);
+        let cached = cache_path(tmp.path(), &sha).unwrap();
         write_bytes(&cached, b"corrupted");
 
         let src = Source {
@@ -348,8 +395,8 @@ mod tests {
         let b = b"beta";
         let sha_a = sha256_hex(a);
         let sha_b = sha256_hex(b);
-        write_bytes(&cache_path(tmp.path(), &sha_a), a);
-        write_bytes(&cache_path(tmp.path(), &sha_b), b);
+        write_bytes(&cache_path(tmp.path(), &sha_a).unwrap(), a);
+        write_bytes(&cache_path(tmp.path(), &sha_b).unwrap(), b);
 
         let sources = SourcesToml {
             sources: vec![
@@ -376,8 +423,7 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].0.name, "first");
         assert_eq!(out[1].0.name, "second");
-        assert_eq!(out[0].1, cache_path(tmp.path(), &sha_a));
-        assert_eq!(out[1].1, cache_path(tmp.path(), &sha_b));
+        assert_eq!(out[0].1, cache_path(tmp.path(), &sha_a).unwrap());
+        assert_eq!(out[1].1, cache_path(tmp.path(), &sha_b).unwrap());
     }
-
 }

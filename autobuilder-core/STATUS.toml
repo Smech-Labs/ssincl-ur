@@ -2,8 +2,33 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-05"
+last_updated = "2026-06-06"
 notes = """
+2026-06-06: foundations migration -- elf-read + repo-layout consumed.
+(1) src/elf.rs no longer carries its own ELF dispatch: magic check,
+EI_CLASS dispatch, and DT_NEEDED/DT_SONAME parsing now come from the
+elf-read foundation crate (ElfDeps is a re-export of elf_read::DynInfo;
+local parse/parse_with deleted). The log-and-skip policy stays here:
+read_elf_deps still swallows missing/unreadable/malformed files to None
+with an eprintln. The whole-file slurp-before-magic is gone --
+elf_read::is_elf_file reads 4 bytes first, and only a confirmed ELF is
+read fully (buffer seeded with the magic, no seek). arch_detect's inline
+ELF magic compare also routes through elf_read::is_elf. `object` dep
+dropped from Cargo.toml (elf-read owns the workspace pin).
+(2) fetch::cache_path fails closed: validation routes through
+repo_layout::is_valid_sha256_hex and the signature is now
+Result<PathBuf, Error> (new Error::CacheShaInvalid); the old code
+panicked on a short sha via string slicing (open scan finding). The
+cache layout shape is unchanged: <cache_root>/<sha[:2]>/<sha[2:4]>/<sha>
+-- it does NOT carry repo-layout's data/ prefix (the cache root is
+itself the data dir), so repo_layout::data_path was deliberately not
+swapped in; only the validation is shared. fetch() threads the error.
+CROSS-LANE NOTE for dispatcher: dispatcher/tests/worker_pipeline.rs
+calls autobuilder_core::cache_path at 2 sites expecting PathBuf; those
+need a .expect()/.unwrap() (api_stable=false here; not fixed from this
+lane per no-drive-by-fixes). cargo test -p autobuilder-core green
+(264 lib + 27 integration), clippy no new warnings.
+
 2026-06-05: build-root symlink-target gate. A live build shipped a
 symlink whose target pointed into /build (the sandbox pivot), which
 never exists on an installed system. New manifest_lint pass

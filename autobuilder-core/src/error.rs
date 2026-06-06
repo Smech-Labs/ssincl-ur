@@ -46,9 +46,7 @@ pub enum Error {
     #[error("recipe.toml: [[source]] {name:?} url must be a non-empty http(s) URL")]
     SourcesUrlInvalid { name: String },
 
-    #[error(
-        "recipe.toml: [[source]] {name:?} sha256 must be 64 lowercase hex characters"
-    )]
+    #[error("recipe.toml: [[source]] {name:?} sha256 must be 64 lowercase hex characters")]
     SourcesShaInvalid { name: String },
 
     #[error(
@@ -85,7 +83,9 @@ pub enum Error {
     #[error("recipe.toml: [env] key {key:?} contains '=' or NUL")]
     EnvKeyInvalid { key: String },
 
-    #[error("recipe.toml: [env] key {key:?} is reproducibility-reserved (LANG/TZ/PATH/DESTDIR/SOURCE_DATE_EPOCH)")]
+    #[error(
+        "recipe.toml: [env] key {key:?} is reproducibility-reserved (LANG/TZ/PATH/DESTDIR/SOURCE_DATE_EPOCH)"
+    )]
     EnvKeyReserved { key: String },
 
     #[error("recipe.toml: [classify] rule pattern is empty")]
@@ -109,7 +109,9 @@ pub enum Error {
     #[error("recipe.toml: [probes].preferred must be a non-empty probe name")]
     ProbesPreferredEmpty,
 
-    #[error("recipe.toml: [probes].preferred names {probe:?}, which does not apply to this source tree (not detected, or disabled)")]
+    #[error(
+        "recipe.toml: [probes].preferred names {probe:?}, which does not apply to this source tree (not detected, or disabled)"
+    )]
     PreferredProbeNotApplying { probe: String },
 
     #[error("recipe.toml: [build_deps] entry is empty")]
@@ -137,6 +139,9 @@ pub enum Error {
         actual: String,
     },
 
+    #[error("cache path: {sha256:?} is not a 64-char lowercase-hex sha256")]
+    CacheShaInvalid { sha256: String },
+
     #[error("fetch {url}: {message}")]
     FetchHttp { url: String, message: String },
 
@@ -155,9 +160,7 @@ pub enum Error {
     #[error("unpack {archive}: unsafe entry path {entry:?}")]
     UnpackUnsafePath { archive: PathBuf, entry: PathBuf },
 
-    #[error(
-        "probes {probe_a:?} and {probe_b:?} both claim ownership of pattern {pattern:?}"
-    )]
+    #[error("probes {probe_a:?} and {probe_b:?} both claim ownership of pattern {pattern:?}")]
     ProbeOverlap {
         probe_a: String,
         probe_b: String,
