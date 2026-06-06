@@ -1339,7 +1339,7 @@ mod tests {
         assert_eq!(agg["spdx"], "MIT");
         assert_eq!(agg["used_override"], true);
         assert_eq!(
-            agg["computed_spdx_before_override"], "(Apache-2.0 AND MIT)",
+            agg["computed_spdx_before_override"], "Apache-2.0 AND MIT",
             "the computed value is surfaced even when overruled"
         );
     }
@@ -1362,7 +1362,7 @@ mod tests {
         );
         let report = parse_tool_success(&result);
         let agg = &report["aggregate"];
-        assert_eq!(agg["spdx"], "(MIT AND Zlib)");
+        assert_eq!(agg["spdx"], "MIT AND Zlib");
         assert_eq!(agg["included_count"], 2);
     }
 

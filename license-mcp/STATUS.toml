@@ -2,8 +2,26 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-06-04"
+last_updated = "2026-06-06"
 notes = """
+2026-06-06: foundations consolidation (4 commits). (1) JSON-RPC
+stdio transport moved onto the shared mcp-stdio crate: read loop,
+envelope builders, and error-code constants deleted from mcp.rs;
+notification suppression now lives in handle_request per the
+transport contract; handle_line stays as the line-level test entry.
+(2) license-api's Unix-socket accept loop moved onto
+uds_http::serve_unix (worker pool, stale-socket cleanup, panic
+isolation); direct tiny_http dependency dropped. (3) now_rfc3339
+collapsed to one pub(crate) helper in journal.rs; mcp.rs's copy
+deleted. (4) aggregate.rs join_distinct now consumes
+autobuilder_license::aggregate_spdx; multi-license aggregates emit
+the bare form ("A AND B", no parentheses -- already valid SPDX).
+LAX-only values (lowercase operators etc.) fall back to the same
+bare join so no signal is dropped; a test pins it. Stored journal
+aggregates from before this change keep the old parenthesized
+spelling; affects future scans only, no migration needed. 180 lib
++ 9 integration tests green; no new clippy warnings.
+
 2026-06-04: store_match.rs is now a thin adapter over the shared
 autobuilder-license engine instead of a parallel copy. The duplicated
 askalono Store wrapper, the HIGH_CONFIDENCE/LOW_CONFIDENCE constants,

@@ -36,6 +36,7 @@
 
 use std::collections::BTreeSet;
 
+use autobuilder_license::{SpdxExpression, aggregate_spdx};
 use serde::{Deserialize, Serialize};
 
 use crate::scan::{DetectionSource, ScanReport};
@@ -193,13 +194,16 @@ pub const DEFAULT_SKIP_PATTERNS: &[&str] = &[
 ///    For included entries, collect their SPDX strings.
 /// 3. The aggregate is the conservative AND-join of the
 ///    distinct collected SPDX strings, sorted lexicographically
-///    for byte-stable output. Zero distinct values ->
-///    `NOASSERTION`. One value -> that value. Multiple ->
-///    `(A AND B AND C)` (parenthesized for unambiguous
-///    SPDX expression syntax).
+///    for byte-stable output, via the shared
+///    `autobuilder_license::aggregate_spdx`. Zero distinct
+///    values -> `NOASSERTION`. One value -> that value.
+///    Multiple -> the bare `A AND B [AND C]` form (already a
+///    valid SPDX expression; no parentheses).
 pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateResult {
-    let default_patterns: Vec<Pattern> =
-        DEFAULT_SKIP_PATTERNS.iter().map(|s| Pattern(s.to_string())).collect();
+    let default_patterns: Vec<Pattern> = DEFAULT_SKIP_PATTERNS
+        .iter()
+        .map(|s| Pattern(s.to_string()))
+        .collect();
     let extra_skip: Vec<Pattern> = policy
         .extra_skip
         .iter()
@@ -296,13 +300,27 @@ fn label_included(
     true
 }
 
+/// AND-join the distinct collected SPDX strings via the shared
+/// `autobuilder_license::aggregate_spdx` (bare `A AND B` form).
+///
+/// The collected strings were LAX-validated upstream (SPDX tags
+/// and resolve_unknown both parse with `ParseMode::LAX`), but
+/// `SpdxExpression::parse` is strict; a LAX-only value (lowercase
+/// operators, imprecise names) falls back to the same bare join
+/// so no signal is dropped.
 fn join_distinct(s: &BTreeSet<String>) -> String {
-    let mut items: Vec<&str> = s.iter().map(|s| s.as_str()).collect();
-    items.sort(); // BTreeSet is already sorted; explicit for the reader
-    match items.len() {
-        0 => "NOASSERTION".to_string(),
-        1 => items[0].to_string(),
-        _ => format!("({})", items.join(" AND ")),
+    match s
+        .iter()
+        .map(|x| SpdxExpression::parse(x))
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(|exprs| aggregate_spdx(&exprs))
+    {
+        Ok(agg) => agg.as_str().to_string(),
+        Err(_) => s
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" AND "),
     }
 }
 
@@ -347,7 +365,11 @@ mod tests {
 
     #[test]
     fn single_mit_file_aggregates_to_mit() {
-        let r = report(vec![pf("LICENSE", DetectionSource::AskalonoBuiltin, &["MIT"])]);
+        let r = report(vec![pf(
+            "LICENSE",
+            DetectionSource::AskalonoBuiltin,
+            &["MIT"],
+        )]);
         let a = aggregate(&r, &empty_policy());
         assert_eq!(a.spdx, "MIT");
         assert_eq!(a.included_count, 1);
@@ -362,8 +384,9 @@ mod tests {
             pf("src/bar.c", DetectionSource::SpdxTag, &["GPL-3.0-or-later"]),
         ]);
         let a = aggregate(&r, &empty_policy());
-        // Sorted alphabetically for byte-stable output.
-        assert_eq!(a.spdx, "(Apache-2.0 AND GPL-3.0-or-later AND MIT)");
+        // Sorted alphabetically for byte-stable output; bare
+        // AND-join per autobuilder_license::aggregate_spdx.
+        assert_eq!(a.spdx, "Apache-2.0 AND GPL-3.0-or-later AND MIT");
         assert_eq!(a.included_count, 3);
     }
 
@@ -384,7 +407,11 @@ mod tests {
         let r = report(vec![
             pf("src/main.c", DetectionSource::SpdxTag, &["MIT"]),
             pf("vendor/sdl2/SDL.c", DetectionSource::SpdxTag, &["Zlib"]),
-            pf("third_party/lib/foo.c", DetectionSource::SpdxTag, &["GPL-2.0"]),
+            pf(
+                "third_party/lib/foo.c",
+                DetectionSource::SpdxTag,
+                &["GPL-2.0"],
+            ),
         ]);
         let a = aggregate(&r, &empty_policy());
         assert_eq!(a.spdx, "MIT");
@@ -445,13 +472,17 @@ mod tests {
         let r = report(vec![
             pf("src/main.c", DetectionSource::SpdxTag, &["MIT"]),
             pf("vendor/sdl2/SDL.c", DetectionSource::SpdxTag, &["Zlib"]),
-            pf("vendor/openssl/ssl.c", DetectionSource::SpdxTag, &["Apache-2.0"]),
+            pf(
+                "vendor/openssl/ssl.c",
+                DetectionSource::SpdxTag,
+                &["Apache-2.0"],
+            ),
         ]);
         let mut p = empty_policy();
         p.extra_include = vec!["vendor/sdl2/".into()];
         let a = aggregate(&r, &p);
         // SDL2 included (Zlib); openssl still excluded.
-        assert_eq!(a.spdx, "(MIT AND Zlib)");
+        assert_eq!(a.spdx, "MIT AND Zlib");
         assert_eq!(a.included_count, 2);
         assert_eq!(a.excluded_count, 1);
     }
@@ -469,7 +500,7 @@ mod tests {
         assert!(a.used_override);
         assert_eq!(
             a.computed_spdx_before_override.as_deref(),
-            Some("(Apache-2.0 AND MIT)"),
+            Some("Apache-2.0 AND MIT"),
             "the computed value must still be surfaced so a reviewer can audit the override"
         );
     }
@@ -523,7 +554,7 @@ mod tests {
             &["MIT", "GPL-3.0-or-later"],
         )]);
         let a = aggregate(&r, &empty_policy());
-        assert_eq!(a.spdx, "(GPL-3.0-or-later AND MIT)");
+        assert_eq!(a.spdx, "GPL-3.0-or-later AND MIT");
     }
 
     #[test]
@@ -562,7 +593,22 @@ mod tests {
         assert_eq!(a1.spdx, a2.spdx);
         assert_eq!(a2.spdx, a3.spdx);
         // And the order is deterministic (alpha).
-        assert_eq!(a1.spdx, "(Apache-2.0 AND GPL-2.0 AND MIT)");
+        assert_eq!(a1.spdx, "Apache-2.0 AND GPL-2.0 AND MIT");
+    }
+
+    #[test]
+    fn lax_only_spdx_still_joins_bare() {
+        // SPDX tags are LAX-validated upstream, so a value the
+        // strict aggregate_spdx parse rejects (lowercase
+        // operator) can reach the aggregator. It must survive
+        // via the bare-join fallback, not get dropped.
+        let r = report(vec![
+            pf("a.c", DetectionSource::SpdxTag, &["MIT or Apache-2.0"]),
+            pf("b.c", DetectionSource::SpdxTag, &["Zlib"]),
+        ]);
+        let a = aggregate(&r, &empty_policy());
+        assert_eq!(a.spdx, "MIT or Apache-2.0 AND Zlib");
+        assert_eq!(a.included_count, 2);
     }
 
     #[test]
