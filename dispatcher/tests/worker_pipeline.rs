@@ -674,7 +674,7 @@ needed = []
     let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
 
     let cache_root = state_dir.join("cache");
-    let cached = autobuilder_core::cache_path(&cache_root, &archive_sha);
+    let cached = autobuilder_core::cache_path(&cache_root, &archive_sha).unwrap();
     fs::create_dir_all(cached.parent().unwrap()).unwrap();
     fs::write(&cached, &archive).unwrap();
 
@@ -948,7 +948,7 @@ needed = []
     let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
 
     let cache_root = state_dir.join("cache");
-    let cached = autobuilder_core::cache_path(&cache_root, &archive_sha);
+    let cached = autobuilder_core::cache_path(&cache_root, &archive_sha).unwrap();
     fs::create_dir_all(cached.parent().unwrap()).unwrap();
     fs::write(&cached, &archive).unwrap();
 
