@@ -40,8 +40,9 @@ Every path a unit touches derives from one variable, `URLINUX_DATA_ROOT`:
 - Each unit carries `Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data` -- the in-repo default.
 - Each unit also reads `EnvironmentFile=-%h/.config/urlinux/deploy.env`; settings from the file override the `Environment=` default, and the leading `-` makes a missing file a no-op.
 - `make install-units` (re)writes `deploy.env` from the Makefile's `DATA_ROOT`, so `make init install-units enable DATA_ROOT=/srv/foo` deploys against a custom tree end to end. Plain `make install-units` pins the default.
+- The contract is bidirectional: the Makefile reads `deploy.env` back as `DATA_ROOT`'s default, and CLI binaries resolve an omitted `<data-dir>` from it (deploy-env crate; precedence: explicit argument > `URLINUX_DATA_ROOT` env > `deploy.env`). One file, one root, units / make targets / CLIs all agree.
 
-The active root is always inspectable: `systemctl --user show -p Environment dispatcher` plus `cat ~/.config/urlinux/deploy.env`.
+The active root is always inspectable: `make help` (first line names the root and its source), `systemctl --user show -p Environment dispatcher`, plus `cat ~/.config/urlinux/deploy.env`.
 
 ## Daily usage
 
