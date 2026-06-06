@@ -181,7 +181,13 @@ fn extract_one(
     // urlinux-built packages shadow the bootstrap seed.
     let (resolved_repo, manifest_path) = resolve_manifest(stage_repos, &name, &subpkg)?;
     let manifest = load_manifest(&manifest_path)?;
-    let payload = repo_layout::data_path(resolved_repo, &manifest.payload.sha256);
+    let payload = repo_layout::data_path(resolved_repo, &manifest.payload.sha256)
+        .map_err(|e| {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("manifest at {}: {e}", manifest_path.display()),
+            ))
+        })?;
     let pending = extract(&manifest, &payload, sysroot)?;
     let pkg = InstalledPackage {
         name: manifest.package.name.clone(),

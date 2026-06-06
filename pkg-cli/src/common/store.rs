@@ -22,8 +22,9 @@ pub struct FilesystemStore {
 }
 
 impl FilesystemStore {
-    fn canonical_path(&self, sha256: &str) -> PathBuf {
+    fn canonical_path(&self, sha256: &str) -> std::io::Result<PathBuf> {
         repo_layout::data_path(&self.dir, sha256)
+            .map_err(|e| std::io::Error::new(ErrorKind::InvalidInput, e.to_string()))
     }
 
     fn flat_path(&self, sha256: &str) -> PathBuf {
@@ -33,7 +34,7 @@ impl FilesystemStore {
 
 impl PayloadStore for FilesystemStore {
     fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
-        let canonical = self.canonical_path(sha256);
+        let canonical = self.canonical_path(sha256)?;
         match std::fs::File::open(&canonical) {
             Ok(f) => Ok(Box::new(f)),
             Err(e) if e.kind() == ErrorKind::NotFound => {

@@ -150,7 +150,7 @@ fn collect_entries(closure: &Closure, snap: &TufSnapshot) -> Vec<(String, Vec<u8
         entries.push((manifest_key(m), pkg_format::canonical_bytes(m)));
     }
     for (key, bytes) in &closure.data_blobs {
-        entries.push((repo_layout::data_target_key(&hex::encode(key)), bytes.clone()));
+        entries.push((repo_layout::data_target_key_for(key), bytes.clone()));
     }
     entries.push(("metadata/targets.json".to_string(), snap.targets.clone()));
     entries.push(("metadata/snapshot.json".to_string(), snap.snapshot.clone()));

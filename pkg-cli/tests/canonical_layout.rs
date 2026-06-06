@@ -234,7 +234,7 @@ fn bundle_create_reads_blobs_from_canonical_layout() {
     let extract_root = tmp.path().join("extracted");
     std::fs::create_dir_all(&extract_root).unwrap();
     reader.extract_to_repo(&extract_root).unwrap();
-    let blob = repo_layout::data_path(&extract_root, &manifest.payload.sha256);
+    let blob = repo_layout::data_path(&extract_root, &manifest.payload.sha256).unwrap();
     assert_eq!(std::fs::read(&blob).unwrap(), payload_bytes);
 }
 

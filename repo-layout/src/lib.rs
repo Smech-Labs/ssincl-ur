@@ -23,26 +23,85 @@
 //! - `pkg-cli` (reader side: FilesystemStore + repo::load)
 //! - `pkg-fetch-blob` (reader side: HTTP URL builder)
 //!
-//! See [`docs/components/repo-layout.md`](https://example.invalid)
-//! for the design rationale.
+//! See `docs/components/repo-layout.md` for the design rationale
+//! and `docs/design/foundations.md` for the ownership map this
+//! crate anchors. Invariant: this crate has zero dependencies and
+//! keeps it that way -- that is what lets every crate in the
+//! workspace depend on it for free.
 
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 
+/// Validation failure on a layout path input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LayoutError {
+    /// Input was not a 64-char lowercase-hex sha256 string.
+    InvalidSha256(String),
+}
+
+impl std::fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LayoutError::InvalidSha256(s) => {
+                write!(f, "not a 64-char lowercase-hex sha256: {s:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LayoutError {}
+
+/// True iff `s` is exactly 64 lowercase hex chars -- the only
+/// sha256 spelling the canonical layout accepts.
+pub fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The single path-component traversal predicate for the
+/// workspace (see `docs/design/foundations.md`). Rejects empty
+/// components, separator bytes (`/`, `\`), and anything starting
+/// with a dot (which covers `.`, `..`, and hidden files).
+///
+/// Domain-specific charsets (repo names, job ids, package names)
+/// may layer stricter checks on top, but every path-building
+/// writer routes through this rule at minimum.
+pub fn is_safe_path_component(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with('.') && !s.contains('/') && !s.contains('\\')
+}
+
 /// Compute `<root>/data/<sha[:2]>/<sha[2:4]>/<sha>`.
 ///
-/// `sha256` is treated as a raw 64-char lowercase hex string; no
-/// validation happens here -- the caller (typically a pkg-format
-/// parser, an HTTP URL builder, or a publisher) is responsible
-/// for handing in a well-formed sha. A short or mixed-case input
-/// produces a malformed path; callers that need validation can
-/// layer their own check above this.
-pub fn data_path(root: &Path, sha256: &str) -> PathBuf {
-    root.join("data")
+/// Validates the sha spelling and fails closed: a short,
+/// mixed-case, or non-hex input is an error, never a malformed
+/// path or a panic. Callers holding a raw digest use
+/// [`data_path_for`] instead and skip the fallible spelling.
+pub fn data_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError> {
+    if !is_valid_sha256_hex(sha256) {
+        return Err(LayoutError::InvalidSha256(sha256.to_string()));
+    }
+    Ok(root.join("data")
         .join(&sha256[..2])
         .join(&sha256[2..4])
-        .join(sha256)
+        .join(sha256))
+}
+
+/// Infallible [`data_path`] for callers that hold the raw 32-byte
+/// digest: the hex spelling is produced here, so it is valid by
+/// construction.
+pub fn data_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
+    let sha = hex_lower(digest);
+    data_path(root, &sha).expect("hex of a 32-byte digest is always valid")
+}
+
+fn hex_lower(digest: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /// Compute `<root>/pkgs/<name>/<encoded subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
@@ -248,14 +307,24 @@ fn decode_hex_digit(b: u8) -> Option<u8> {
 
 /// Compute the URL-path form of [`data_path`]. Same shape; useful
 /// for HTTP URL builders that need a relative key under a base
-/// URL.
-pub fn data_target_key(sha256: &str) -> String {
-    format!(
+/// URL. Validates like [`data_path`]; raw-digest callers use
+/// [`data_target_key_for`].
+pub fn data_target_key(sha256: &str) -> Result<String, LayoutError> {
+    if !is_valid_sha256_hex(sha256) {
+        return Err(LayoutError::InvalidSha256(sha256.to_string()));
+    }
+    Ok(format!(
         "data/{}/{}/{}",
         &sha256[..2],
         &sha256[2..4],
         sha256
-    )
+    ))
+}
+
+/// Infallible [`data_target_key`] from a raw 32-byte digest.
+pub fn data_target_key_for(digest: &[u8; 32]) -> String {
+    let sha = hex_lower(digest);
+    data_target_key(&sha).expect("hex of a 32-byte digest is always valid")
 }
 
 /// `<path>.tmp` sibling for staged writes. Bare-name appends
@@ -325,10 +394,12 @@ mod tests {
     use std::path::PathBuf;
 
     const SHA: &str = "0011223344556677889900112233445566778899001122334455667788990011";
+    const LETTER_SHA: &str =
+        "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899";
 
     #[test]
     fn data_path_uses_two_level_shard_prefix() {
-        let p = data_path(Path::new("/srv/repo"), SHA);
+        let p = data_path(Path::new("/srv/repo"), SHA).unwrap();
         assert_eq!(
             p,
             PathBuf::from(format!("/srv/repo/data/00/11/{}", SHA))
@@ -337,14 +408,63 @@ mod tests {
 
     #[test]
     fn data_target_key_matches_data_path_minus_root() {
-        let key = data_target_key(SHA);
-        let path = data_path(Path::new("/srv/repo"), SHA);
+        let key = data_target_key(SHA).unwrap();
+        let path = data_path(Path::new("/srv/repo"), SHA).unwrap();
         let suffix = path
             .strip_prefix(Path::new("/srv/repo"))
             .unwrap()
             .to_string_lossy()
             .into_owned();
         assert_eq!(suffix, key);
+    }
+
+    #[test]
+    fn data_path_rejects_malformed_sha_fail_closed() {
+        for bad in ["", "00", "zz", &SHA[..63], &format!("{}A", &SHA[..63])] {
+            assert_eq!(
+                data_path(Path::new("/srv/repo"), bad),
+                Err(LayoutError::InvalidSha256(bad.to_string())),
+                "expected rejection for {bad:?}"
+            );
+            assert!(data_target_key(bad).is_err());
+        }
+        // SHA is digits-only, so uppercase it via a letterful sha.
+        let upper = LETTER_SHA.to_uppercase();
+        assert!(data_path(Path::new("/srv/repo"), &upper).is_err());
+    }
+
+    #[test]
+    fn data_path_for_matches_string_form() {
+        let mut digest = [0u8; 32];
+        for (i, chunk) in SHA.as_bytes().chunks(2).enumerate() {
+            let s = std::str::from_utf8(chunk).unwrap();
+            digest[i] = u8::from_str_radix(s, 16).unwrap();
+        }
+        assert_eq!(
+            data_path_for(Path::new("/srv/repo"), &digest),
+            data_path(Path::new("/srv/repo"), SHA).unwrap()
+        );
+        assert_eq!(data_target_key_for(&digest), data_target_key(SHA).unwrap());
+    }
+
+    #[test]
+    fn is_valid_sha256_hex_contract() {
+        assert!(is_valid_sha256_hex(SHA));
+        assert!(is_valid_sha256_hex(LETTER_SHA));
+        assert!(!is_valid_sha256_hex(""));
+        assert!(!is_valid_sha256_hex(&SHA[..63]));
+        assert!(!is_valid_sha256_hex(&LETTER_SHA.to_uppercase()));
+        assert!(!is_valid_sha256_hex(&format!("g{}", &SHA[..63])));
+    }
+
+    #[test]
+    fn is_safe_path_component_contract() {
+        for ok in ["gawk", "2.5.2", "x86_64", "stage-dev", "a_b-c.d", "en@boldquot"] {
+            assert!(is_safe_path_component(ok), "expected safe: {ok:?}");
+        }
+        for bad in ["", ".", "..", ".hidden", "a/b", "a\\b", "../x", "..\\x"] {
+            assert!(!is_safe_path_component(bad), "expected unsafe: {bad:?}");
+        }
     }
 
     #[test]

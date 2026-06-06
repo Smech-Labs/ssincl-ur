@@ -438,7 +438,7 @@ impl<R: Read> BundleReader<R> {
             stage_file(dest, &rel, &bytes, &mut counter, &mut guard)?;
         }
         for (key, bytes) in &self.blobs {
-            let rel = repo_layout::data_target_key(&hex::encode(key));
+            let rel = repo_layout::data_target_key_for(key);
             stage_file(dest, &rel, bytes, &mut counter, &mut guard)?;
         }
         for (rel, bytes) in [

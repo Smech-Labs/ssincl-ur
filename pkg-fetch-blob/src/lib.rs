@@ -113,12 +113,10 @@ impl HttpStore {
     /// store's `base_url`. Useful for tests and for surfacing the
     /// expected URL in error messages.
     pub fn blob_url(&self, sha256: &str) -> Result<String, Error> {
-        validate_sha256(sha256)?;
-        Ok(format!(
-            "{}/{}",
-            self.base_url,
-            repo_layout::data_target_key(sha256)
-        ))
+        let key = repo_layout::data_target_key(sha256).map_err(|_| {
+            Error::InvalidSha256(sha256.to_string(), "sha256 must be 64 lowercase hex chars")
+        })?;
+        Ok(format!("{}/{}", self.base_url, key))
     }
 }
 
@@ -310,22 +308,6 @@ fn validate_base_url(url: &str) -> Result<(), Error> {
             "base_url must use http:// or https://",
         ))
     }
-}
-
-fn validate_sha256(sha256: &str) -> Result<(), Error> {
-    if sha256.len() != 64 {
-        return Err(Error::InvalidSha256(
-            sha256.to_string(),
-            "sha256 must be 64 hex chars",
-        ));
-    }
-    if !sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
-        return Err(Error::InvalidSha256(
-            sha256.to_string(),
-            "sha256 must be lowercase hex",
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

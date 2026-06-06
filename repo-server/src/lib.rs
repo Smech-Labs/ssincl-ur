@@ -293,7 +293,12 @@ impl Repo {
 
         // Pass 2: write data blobs (content-addressed, idempotent).
         for item in items {
-            let data_p = repo_layout::data_path(root, &item.claimed_sha256);
+            let data_p = repo_layout::data_path(root, &item.claimed_sha256).map_err(|_| {
+                Error::UnsafePathComponent {
+                    field: "sha256".to_string(),
+                    value: item.claimed_sha256.clone(),
+                }
+            })?;
             if data_p.exists() {
                 let existing = std::fs::read(&data_p).map_err(|source| Error::Io {
                     path: data_p.clone(),
