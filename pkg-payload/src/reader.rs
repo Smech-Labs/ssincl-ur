@@ -160,6 +160,11 @@ fn process<R: Read>(
     let mut regular_tmps: HashMap<String, PathBuf> = HashMap::new();
     let mut guard = CleanupGuard::arm();
     let mut counter: u64 = 0;
+    // Per-payload staging-tmp discriminator (see path::tmp_sibling).
+    // Decoding the declared payload sha up front also fail-fasts a
+    // manifest whose payload.sha256 isn't hex, before any disk write
+    // -- mirroring the upfront manifest-path validation above.
+    let tmp_tag = hex::encode(&decode_sha256(&manifest.payload.sha256)?[..6]);
 
     // Run the iteration as a closure so we can capture any error and
     // post-process before propagating. OuterHasher refuses to count
@@ -181,6 +186,7 @@ fn process<R: Read>(
                 &mut regular_tmps,
                 &mut guard,
                 dest,
+                &tmp_tag,
                 counter,
             )?;
         }
@@ -285,6 +291,7 @@ fn process_entry<R: Read>(
     regular_tmps: &mut HashMap<String, PathBuf>,
     guard: &mut CleanupGuard,
     dest: Option<&Path>,
+    tmp_tag: &str,
     counter: u64,
 ) -> Result<(), Error> {
     let raw_path = entry.path()?.into_owned();
@@ -310,12 +317,12 @@ fn process_entry<R: Read>(
             // keeps the wire format compact without burdening the
             // manifest with a Hardlink variant.
             if tar_type == EntryType::Link {
-                extract_hardlink(entry, r, by_path, regular_tmps, dest, guard, counter)
+                extract_hardlink(entry, r, by_path, regular_tmps, dest, guard, tmp_tag, counter)
             } else {
-                extract_regular(entry, r, regular_tmps, dest, guard, counter, tar_type)
+                extract_regular(entry, r, regular_tmps, dest, guard, tmp_tag, counter, tar_type)
             }
         }
-        FileEntry::Symlink(s) => extract_symlink(entry, s, dest, guard, counter, tar_type),
+        FileEntry::Symlink(s) => extract_symlink(entry, s, dest, guard, tmp_tag, counter, tar_type),
         FileEntry::Directory(d) => extract_directory(d, dest, tar_type),
     }
 }
@@ -339,6 +346,7 @@ fn extract_regular<R: Read>(
     regular_tmps: &mut HashMap<String, PathBuf>,
     dest: Option<&Path>,
     guard: &mut CleanupGuard,
+    tmp_tag: &str,
     counter: u64,
     tar_type: EntryType,
 ) -> Result<(), Error> {
@@ -368,7 +376,7 @@ fn extract_regular<R: Read>(
         if let Some(parent) = final_path.parent() {
             create_dir_all_beneath(dest, parent)?;
         }
-        let tmp = tmp_sibling(&final_path, counter);
+        let tmp = tmp_sibling(&final_path, tmp_tag, counter);
         let f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -462,6 +470,7 @@ fn extract_hardlink<R: Read>(
     regular_tmps: &HashMap<String, PathBuf>,
     dest: Option<&Path>,
     guard: &mut CleanupGuard,
+    tmp_tag: &str,
     counter: u64,
 ) -> Result<(), Error> {
     let link = entry
@@ -502,7 +511,7 @@ fn extract_hardlink<R: Read>(
         if let Some(parent) = final_path.parent() {
             create_dir_all_beneath(dest, parent)?;
         }
-        let tmp = tmp_sibling(&final_path, counter);
+        let tmp = tmp_sibling(&final_path, tmp_tag, counter);
         // No pre-unlink: a stale tmp from a crashed prior extract
         // must surface as StalePayloadTmp rather than be silently
         // overwritten. Pre-fix, this path used
@@ -530,6 +539,7 @@ fn extract_symlink<R: Read>(
     s: &pkg_format::SymlinkEntry,
     dest: Option<&Path>,
     guard: &mut CleanupGuard,
+    tmp_tag: &str,
     counter: u64,
     tar_type: EntryType,
 ) -> Result<(), Error> {
@@ -562,7 +572,7 @@ fn extract_symlink<R: Read>(
         if let Some(parent) = final_path.parent() {
             create_dir_all_beneath(dest, parent)?;
         }
-        let tmp = tmp_sibling(&final_path, counter);
+        let tmp = tmp_sibling(&final_path, tmp_tag, counter);
         // No pre-unlink: see the matching comment in extract_hardlink.
         std::os::unix::fs::symlink(&s.target, &tmp)
             .map_err(|e| translate_stale_tmp(&tmp, e))?;

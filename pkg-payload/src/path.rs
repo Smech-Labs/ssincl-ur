@@ -147,9 +147,18 @@ pub fn create_dir_all_beneath(dest: &Path, dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn tmp_sibling(final_path: &Path, counter: u64) -> PathBuf {
+/// Staging-tmp name for `final_path`. `tag` is a per-payload
+/// discriminator (the reader derives it from the manifest's payload
+/// sha256): two packages of one assembly that ship the same path get
+/// distinct staging names, so concurrent extractions into a shared
+/// dest never collide mid-flight. `counter` is the entry's position
+/// in its tar, keeping names unique within one payload. Both parts
+/// are deterministic per (payload, entry), so a stale tmp from a
+/// crashed extraction still collides on retry and surfaces as
+/// `StalePayloadTmp` rather than being silently joined.
+pub fn tmp_sibling(final_path: &Path, tag: &str, counter: u64) -> PathBuf {
     let mut s = std::ffi::OsString::from(final_path.as_os_str());
-    s.push(format!(".pkg-payload-tmp.{}", counter));
+    s.push(format!(".pkg-payload-tmp.{}.{}", tag, counter));
     PathBuf::from(s)
 }
 
@@ -229,5 +238,17 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         let err = create_dir_all_beneath(dest.path(), other.path()).unwrap_err();
         assert!(matches!(err, Error::UnsafePathComponent { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn tmp_sibling_distinct_across_payload_tags() {
+        // Two payloads staging the same final path must never share
+        // a tmp name (concurrent same-dest extractions), while the
+        // same (payload, entry) must reproduce its name (stale-tmp
+        // detection on retry).
+        let p = Path::new("/sysroot/usr/bin/x");
+        assert_ne!(tmp_sibling(p, "aaaaaaaaaaaa", 1), tmp_sibling(p, "bbbbbbbbbbbb", 1));
+        assert_ne!(tmp_sibling(p, "aaaaaaaaaaaa", 1), tmp_sibling(p, "aaaaaaaaaaaa", 2));
+        assert_eq!(tmp_sibling(p, "aaaaaaaaaaaa", 1), tmp_sibling(p, "aaaaaaaaaaaa", 1));
     }
 }

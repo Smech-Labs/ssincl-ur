@@ -112,10 +112,13 @@ fn stale_tmp_blocks_regular_extract_with_typed_error() {
 
     let dest = tempdir().unwrap();
     // Prepare the destination tree and plant a stale tmp at the
-    // exact name extract_to would stage to. counter is 1 for the
-    // first regular entry (process counts entries from 1).
+    // exact name extract_to would stage to: the tag is the first
+    // 12 hex chars of the payload sha, counter is 1 for the first
+    // regular entry (process counts entries from 1).
     std::fs::create_dir_all(dest.path().join("usr/bin")).unwrap();
-    let stale = dest.path().join("usr/bin/x.pkg-payload-tmp.1");
+    let stale = dest
+        .path()
+        .join(format!("usr/bin/x.pkg-payload-tmp.{}.1", &manifest.payload.sha256[..12]));
     std::fs::write(&stale, b"leftover").unwrap();
 
     let err = open(&buf[..], &manifest)
@@ -147,7 +150,9 @@ fn stale_tmp_blocks_symlink_extract_with_typed_error() {
 
     let dest = tempdir().unwrap();
     std::fs::create_dir_all(dest.path().join("usr/bin")).unwrap();
-    let stale = dest.path().join("usr/bin/link.pkg-payload-tmp.1");
+    let stale = dest
+        .path()
+        .join(format!("usr/bin/link.pkg-payload-tmp.{}.1", &manifest.payload.sha256[..12]));
     std::fs::write(&stale, b"leftover").unwrap();
 
     let err = open(&buf[..], &manifest)
@@ -159,6 +164,41 @@ fn stale_tmp_blocks_symlink_extract_with_typed_error() {
         }
         other => panic!("expected StalePayloadTmp on symlink path, got {other:?}"),
     }
+}
+
+#[test]
+fn same_path_in_two_payloads_stages_to_distinct_tmps() {
+    // Regression: the staging-tmp counter restarts at 1 per payload,
+    // so two packages of one assembly shipping the same path used to
+    // stage to the identical <path>.pkg-payload-tmp.1 -- a concurrent
+    // same-dest extraction (pkg-sysroot fans packages across worker
+    // threads) then failed with a spurious StalePayloadTmp. The tmp
+    // name now embeds a payload-sha tag, so package B's staging name
+    // never matches package A's. Proven deterministically: plant A's
+    // in-flight tmp, then extract B over it -- B must not collide.
+    let (manifest_a, _buf_a, _staging_a) = build_payload(
+        vec![regular("/usr/bin/x", 0o755, b"from package A")],
+        &[("/usr/bin/x", b"from package A")],
+    );
+    let (manifest_b, buf_b, _staging_b) = build_payload(
+        vec![regular("/usr/bin/x", 0o755, b"from package B")],
+        &[("/usr/bin/x", b"from package B")],
+    );
+    assert_ne!(manifest_a.payload.sha256, manifest_b.payload.sha256);
+
+    let dest = tempdir().unwrap();
+    std::fs::create_dir_all(dest.path().join("usr/bin")).unwrap();
+    let a_tmp = dest
+        .path()
+        .join(format!("usr/bin/x.pkg-payload-tmp.{}.1", &manifest_a.payload.sha256[..12]));
+    std::fs::write(&a_tmp, b"package A, mid-extraction").unwrap();
+
+    open(&buf_b[..], &manifest_b).extract_to(dest.path()).unwrap();
+    assert_eq!(
+        std::fs::read(dest.path().join("usr/bin/x")).unwrap(),
+        b"from package B"
+    );
+    assert!(a_tmp.exists(), "package A's staging tmp untouched by B");
 }
 
 #[test]
