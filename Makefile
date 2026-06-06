@@ -119,7 +119,7 @@ export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key designer-init prime-recipes \
         seed-recipes seed-suggest init import-stage0 mcp install-units enable restart shutdown build \
-        web-auth-token designer-token gpg-cache-bootstrap clean-work clean
+        web-auth-token designer-token gpg-cache-bootstrap export clean-work clean
 
 # --- help (default) --------------------------------------------------
 
@@ -155,6 +155,9 @@ help:
 	@echo "  make mcp              write .mcp.json + mint data/keys/designer.token"
 	@echo "  make gpg-cache-bootstrap  prime data/upstream-keys-cache/ from upstream-keys-bootstrap.list"
 	@echo "                        (per-dev fetch cache for the upstream-resolver; not a trust store)"
+	@echo "  make export           tar the curated knowledge (recipes/registries, catalog.toml,"
+	@echo "                        rule bundles, license corpus -- never key material) into"
+	@echo "                        ./export-<date>.tar for moving between machines/clones"
 	@echo "  make clean-work       GC stale builder work dirs (DRY_RUN=1 to preview)"
 	@echo "  make clean            cargo clean + drop .build-logs"
 	@echo
@@ -956,6 +959,92 @@ gpg-cache-bootstrap:
 	    echo "fetch these on-demand from project release pages):"
 	    for f in "$${missing[@]}"; do echo "  $$f"; done
 	fi
+
+# --- export: portable curated-knowledge snapshot ---------------------
+#
+# Captures the human/agent-curated state worth moving between machines
+# or clones: the recipe registries (data/recipes/, including each
+# recipe's in-tree upstream-key.asc -- trust-per-recipe is the model),
+# catalog.toml, closure specs (data/closures/), the probe policy
+# (config/probes.toml), the rule-exchange bundles (data/knowledge/,
+# refreshed from the live designer journal when one exists), and the
+# license corpus journal. Deliberately excluded: urlinux key material
+# and everything embedding it (data/keys/, config/dispatch.toml,
+# catalog.toml.sig, trust/*.root.json, the upstream-keys-cache +
+# bootstrap list) and machine state (designer journal, repo/, state/,
+# bootstrap/, images/). Paths inside the tar are data-root-relative,
+# so import is `tar x -C <data-root>`.
+# Output: $(EXPORT_TAR); override with EXPORT_TAR=/path/foo.tar.
+
+EXPORT_TAR ?= $(CURDIR)/export-$(shell date +%Y-%m%d).tar
+
+export:
+	staging="$$(mktemp -d)"
+	trap 'rm -rf "$$staging"' EXIT
+	captured=()
+	if [ -d "$(DATA_ROOT)/recipes" ]; then
+	    mkdir -p "$$staging/recipes"
+	    cp -a "$(DATA_ROOT)/recipes/." "$$staging/recipes/"
+	    n_recipes="$$(find "$$staging/recipes" -name recipe.toml | wc -l)"
+	    captured+=("recipes: $$n_recipes recipe(s)")
+	fi
+	if [ -f "$(CATALOG)/catalog.toml" ]; then
+	    mkdir -p "$$staging/catalog"
+	    cp "$(CATALOG)/catalog.toml" "$$staging/catalog/"
+	    captured+=("catalog: catalog.toml")
+	fi
+	if [ -d "$(DATA_ROOT)/closures" ] && [ -n "$$(ls -A "$(DATA_ROOT)/closures" 2>/dev/null)" ]; then
+	    mkdir -p "$$staging/closures"
+	    cp -a "$(DATA_ROOT)/closures/." "$$staging/closures/"
+	    n_closures="$$(find "$$staging/closures" -name '*.toml' | wc -l)"
+	    captured+=("closures: $$n_closures spec(s)")
+	fi
+	if [ -f "$(CONFIG)/probes.toml" ]; then
+	    mkdir -p "$$staging/config"
+	    cp "$(CONFIG)/probes.toml" "$$staging/config/"
+	    captured+=("config: probes.toml (probe policy; dispatch.toml excluded -- embeds keys)")
+	fi
+	if [ -f "$(DESIGNER)/journal.sqlite" ]; then
+	    cargo build --quiet -p designer --bin designer
+	    if "$(REPO)/target/debug/designer" rule-export "$(DESIGNER)" >/dev/null 2>&1; then
+	        echo "  refreshed $(DATA_ROOT)/knowledge/rules.toml from the designer journal"
+	    else
+	        echo "  rule-export skipped (journal has no exportable rules)"
+	    fi
+	fi
+	if [ -d "$(DATA_ROOT)/knowledge" ] && [ -n "$$(ls -A "$(DATA_ROOT)/knowledge" 2>/dev/null)" ]; then
+	    mkdir -p "$$staging/knowledge"
+	    cp -a "$(DATA_ROOT)/knowledge/." "$$staging/knowledge/"
+	    n_bundles="$$(find "$$staging/knowledge" -name '*.toml' | wc -l)"
+	    captured+=("knowledge: $$n_bundles bundle(s)")
+	fi
+	if [ -f "$(DATA_ROOT)/license/journal.sqlite" ]; then
+	    mkdir -p "$$staging/license"
+	    # .backup snapshots a consistent copy even with a live server
+	    # mid-WAL; plain cp would tear.
+	    sqlite3 "$(DATA_ROOT)/license/journal.sqlite" ".backup '$$staging/license/journal.sqlite'"
+	    n_patterns="$$(sqlite3 "$$staging/license/journal.sqlite" 'SELECT COUNT(*) FROM patterns;' 2>/dev/null || echo '?')"
+	    captured+=("license: corpus journal ($$n_patterns pattern(s))")
+	fi
+	if [ "$${#captured[@]}" -eq 0 ]; then
+	    echo "error: nothing to export under $(DATA_ROOT) (no recipes/, catalog.toml," >&2
+	    echo "       knowledge/, or license journal) -- wrong data root?" >&2
+	    exit 1
+	fi
+	# Belt-and-braces: the staging tree must carry no key material.
+	if find "$$staging" \( -name '*.pem' -o -name '*.seed.hex' -o -name '*.pub.hex' \
+	        -o -name '*id_ed25519*' -o -name '*.token' -o -name '*.sig' \) | grep -q .; then
+	    echo "error: key-shaped file in the export staging tree -- refusing:" >&2
+	    find "$$staging" \( -name '*.pem' -o -name '*.seed.hex' -o -name '*.pub.hex' \
+	        -o -name '*id_ed25519*' -o -name '*.token' -o -name '*.sig' \) >&2
+	    exit 1
+	fi
+	tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner \
+	    -C "$$staging" -cf "$(EXPORT_TAR).tmp" .
+	mv "$(EXPORT_TAR).tmp" "$(EXPORT_TAR)"
+	echo
+	for c in "$${captured[@]}"; do echo "  $$c"; done
+	echo "  wrote $(EXPORT_TAR) ($$(stat -c %s "$(EXPORT_TAR)") bytes, paths data-root-relative)"
 
 # --- hygiene ---------------------------------------------------------
 
