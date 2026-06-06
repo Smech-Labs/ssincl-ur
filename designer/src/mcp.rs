@@ -8,17 +8,15 @@
 //! - `block_inspect` -- one block row + a snapshot of the parent
 //!   target if any.
 //!
-//! The wire layer is split into two halves so tests don't have to
-//! drive stdio:
-//!
-//! - [`handle_line`] is pure: it takes a [`Context`] + one JSON-RPC
-//!   line and returns the response line (or `None` for notifications).
-//! - [`serve_stdio`] is the thin loop that reads stdin, dispatches
-//!   to `handle_line`, writes stdout, until stdin closes.
+//! The wire layer (line loop, envelope, error codes) lives in the
+//! shared `mcp-stdio` crate. [`handle_request`] is pure: it takes a
+//! [`Context`] + one decoded [`Request`] and returns the response
+//! line (or `None` for notifications); [`serve_stdio`] plugs it into
+//! `mcp_stdio::serve_stdio`.
 
-use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 
+use mcp_stdio::{INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, Request};
 use serde_json::{Value, json};
 
 use crate::error::Error;
@@ -32,12 +30,6 @@ use crate::wake;
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
 pub const SERVER_NAME: &str = "designer-mcp";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// JSON-RPC error codes per the spec. We only need a small subset.
-const JSONRPC_PARSE_ERROR: i64 = -32700;
-const JSONRPC_INVALID_REQUEST: i64 = -32600;
-const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
-const JSONRPC_INVALID_PARAMS: i64 = -32602;
 
 /// Optional dispatcher handle for tools that re-dispatch builds
 /// (today: `attempt_replay`). When `None`, those tools return a
@@ -158,88 +150,31 @@ impl<'a> Context<'a> {
 /// Read JSON-RPC messages from stdin, write responses to stdout,
 /// until stdin closes. Notifications generate no response. Anything
 /// the server cannot parse becomes a JSON-RPC parse-error envelope
-/// on stdout (no exit on malformed input).
+/// on stdout (no exit on malformed input). The line loop is
+/// `mcp_stdio::serve_stdio`.
 pub fn serve_stdio(ctx: &Context<'_>) -> Result<(), Error> {
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    let mut reader = BufReader::new(stdin.lock());
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
-            return Ok(());
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(resp) = handle_line(ctx, trimmed) {
-            out.write_all(resp.as_bytes())?;
-            out.write_all(b"\n")?;
-            out.flush()?;
-        }
-    }
+    Ok(mcp_stdio::serve_stdio(|req| handle_request(ctx, req))?)
 }
 
-/// Pure entry point: parse one JSON-RPC line, dispatch, return the
-/// response line (or `None` for notifications). Unit tests drive
-/// this directly so the stdio loop stays out of the way.
-pub fn handle_line(ctx: &Context<'_>, line: &str) -> Option<String> {
-    let parsed: Value = match serde_json::from_str(line) {
-        Ok(v) => v,
-        Err(e) => {
-            return Some(error_response(
-                Value::Null,
-                JSONRPC_PARSE_ERROR,
-                &format!("parse error: {e}"),
-            ));
-        }
-    };
+/// Dispatch one decoded JSON-RPC request and return the response
+/// line. Notifications (no `id`) get `None`, per the shared
+/// transport's contract.
+pub fn handle_request(ctx: &Context<'_>, req: Request) -> Option<String> {
+    let id = req.id?;
 
-    let id = parsed.get("id").cloned();
-    let method = parsed.get("method").and_then(|v| v.as_str()).unwrap_or("");
-    let params = parsed.get("params").cloned().unwrap_or(Value::Null);
-
-    // Notifications have no `id` field. We accept them silently.
-    id.as_ref()?;
-    let id = id.unwrap();
-
-    let outcome = match method {
+    let outcome = match req.method.as_str() {
         "initialize" => Ok(initialize_result()),
         "tools/list" => Ok(tools_list_result()),
-        "tools/call" => tools_call(ctx, &params),
+        "tools/call" => tools_call(ctx, &req.params),
         "ping" => Ok(json!({})),
-        "" => Err((JSONRPC_INVALID_REQUEST, "missing method".to_string())),
-        other => Err((
-            JSONRPC_METHOD_NOT_FOUND,
-            format!("method not found: {other:?}"),
-        )),
+        "" => Err((INVALID_REQUEST, "missing method".to_string())),
+        other => Err((METHOD_NOT_FOUND, format!("method not found: {other:?}"))),
     };
 
-    match outcome {
-        Ok(result) => Some(success_response(id, result)),
-        Err((code, message)) => Some(error_response(id, code, &message)),
-    }
-}
-
-fn success_response(id: Value, result: Value) -> String {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": result,
+    Some(match outcome {
+        Ok(result) => mcp_stdio::success_response(&id, result),
+        Err((code, message)) => mcp_stdio::error_response(Some(&id), code, &message),
     })
-    .to_string()
-}
-
-fn error_response(id: Value, code: i64, message: &str) -> String {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": { "code": code, "message": message },
-    })
-    .to_string()
 }
 
 fn initialize_result() -> Value {
@@ -731,7 +666,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
     let name = params
         .get("name")
         .and_then(|v| v.as_str())
-        .ok_or((JSONRPC_INVALID_PARAMS, "missing 'name'".to_string()))?;
+        .ok_or((INVALID_PARAMS, "missing 'name'".to_string()))?;
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
     let journal = ctx.journal;
     let payload = match name {
@@ -771,10 +706,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "journal_query" => tool_journal_query(journal, &args),
         "recipe_lint" => tool_recipe_lint(&args),
         other => {
-            return Err((
-                JSONRPC_METHOD_NOT_FOUND,
-                format!("unknown tool: {other:?}"),
-            ));
+            return Err((METHOD_NOT_FOUND, format!("unknown tool: {other:?}")));
         }
     };
     Ok(match payload {
@@ -2322,9 +2254,26 @@ mod tests {
     use crate::id::{ClosureId, TargetId};
     use crate::model::{BlockKind, TargetState};
     use crate::rows::{NewAttempt, NewBlock, NewClosure, NewTarget};
+    use mcp_stdio::{
+        METHOD_NOT_FOUND as JSONRPC_METHOD_NOT_FOUND, PARSE_ERROR as JSONRPC_PARSE_ERROR,
+    };
 
     fn fresh() -> Journal {
         Journal::open_in_memory().unwrap()
+    }
+
+    /// Run one raw line through the real shared transport so the
+    /// tests cover parse-error and notification handling end to end.
+    fn handle_line(ctx: &Context<'_>, line: &str) -> Option<String> {
+        let mut out = Vec::new();
+        let input = format!("{line}\n");
+        mcp_stdio::serve(input.as_bytes(), &mut out, |req| handle_request(ctx, req))
+            .expect("in-memory transport io cannot fail");
+        if out.is_empty() {
+            None
+        } else {
+            Some(String::from_utf8(out).unwrap().trim_end().to_string())
+        }
     }
 
     fn seed_closure(j: &Journal, name: &str) -> ClosureId {

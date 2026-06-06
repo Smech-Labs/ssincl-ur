@@ -25,6 +25,9 @@ path = "src/bin/designer-api.rs"
 autobuilder-api = { path = "../autobuilder-api" }
 dispatch-token = { path = "../dispatch-token" }
 libc = { workspace = true }
+# Shared JSON-RPC 2.0 line-delimited stdio transport (the MCP wire
+# layer); extracted from this crate's mcp.rs.
+mcp-stdio = { path = "../mcp-stdio" }
 # Synchronous HTTP/1.1 server over a Unix socket. Sync by design:
 # designer has no async runtime (see CLAUDE.md), and the journal is a
 # single-writer rusqlite connection guarded by a Mutex.
