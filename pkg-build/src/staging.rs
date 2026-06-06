@@ -14,48 +14,59 @@ const FILE_ENTRY_TAG_REGULAR: u8 = 0;
 const FILE_ENTRY_TAG_SYMLINK: u8 = 1;
 const FILE_ENTRY_TAG_DIRECTORY: u8 = 2;
 
+/// Canonical per-entry encoding of a `FileEntry`. This is the
+/// reproducibility-canary encoding: `BuildOutput::files_hash` is the
+/// SHA-256 over the concatenation of these byte strings for the
+/// path-sorted entry list, and `test-repro` hashes individual entries
+/// with the same encoding for per-file drift reports. Changing this
+/// encoding changes every `files_hash` ever computed; pinned KATs here
+/// and downstream will fail until recomputed.
+///
+/// Layout:
+///   1 byte tag (0=Regular, 1=Symlink, 2=Directory)
+///   4 LE bytes path length, path bytes
+///   Regular:   4 LE bytes mode, 8 LE bytes size, 64 ASCII sha256 hex
+///   Symlink:   4 LE bytes target length, target bytes
+///   Directory: 4 LE bytes mode
+pub fn entry_digest_bytes(entry: &FileEntry) -> Vec<u8> {
+    let mut out = Vec::new();
+    match entry {
+        FileEntry::Regular(r) => {
+            out.push(FILE_ENTRY_TAG_REGULAR);
+            out.extend_from_slice(&(r.path.len() as u32).to_le_bytes());
+            out.extend_from_slice(r.path.as_bytes());
+            out.extend_from_slice(&r.mode.to_le_bytes());
+            out.extend_from_slice(&r.size.to_le_bytes());
+            out.extend_from_slice(r.sha256.as_bytes());
+        }
+        FileEntry::Symlink(s) => {
+            out.push(FILE_ENTRY_TAG_SYMLINK);
+            out.extend_from_slice(&(s.path.len() as u32).to_le_bytes());
+            out.extend_from_slice(s.path.as_bytes());
+            out.extend_from_slice(&(s.target.len() as u32).to_le_bytes());
+            out.extend_from_slice(s.target.as_bytes());
+        }
+        FileEntry::Directory(d) => {
+            out.push(FILE_ENTRY_TAG_DIRECTORY);
+            out.extend_from_slice(&(d.path.len() as u32).to_le_bytes());
+            out.extend_from_slice(d.path.as_bytes());
+            out.extend_from_slice(&d.mode.to_le_bytes());
+        }
+    }
+    out
+}
+
 /// SHA-256 over a canonical, platform-stable encoding of the file
 /// entries. Used as a cross-host reproducibility canary. The encoding
-/// is fixed by this function -- changing it breaks any pinned value
-/// in tests downstream.
+/// is fixed by `entry_digest_bytes` -- changing it breaks any pinned
+/// value in tests downstream.
 pub(crate) fn files_hash(files: &[FileEntry]) -> [u8; 32] {
     let mut sorted: Vec<&FileEntry> = files.iter().collect();
     sorted.sort_by(|a, b| a.path().cmp(b.path()));
 
     let mut hasher = Sha256::new();
-    let mut len_buf = [0u8; 4];
-    let mut len64_buf = [0u8; 8];
     for entry in sorted {
-        match entry {
-            FileEntry::Regular(r) => {
-                hasher.update([FILE_ENTRY_TAG_REGULAR]);
-                len_buf.copy_from_slice(&(r.path.len() as u32).to_le_bytes());
-                hasher.update(len_buf);
-                hasher.update(r.path.as_bytes());
-                len_buf.copy_from_slice(&r.mode.to_le_bytes());
-                hasher.update(len_buf);
-                len64_buf.copy_from_slice(&r.size.to_le_bytes());
-                hasher.update(len64_buf);
-                hasher.update(r.sha256.as_bytes());
-            }
-            FileEntry::Symlink(s) => {
-                hasher.update([FILE_ENTRY_TAG_SYMLINK]);
-                len_buf.copy_from_slice(&(s.path.len() as u32).to_le_bytes());
-                hasher.update(len_buf);
-                hasher.update(s.path.as_bytes());
-                len_buf.copy_from_slice(&(s.target.len() as u32).to_le_bytes());
-                hasher.update(len_buf);
-                hasher.update(s.target.as_bytes());
-            }
-            FileEntry::Directory(d) => {
-                hasher.update([FILE_ENTRY_TAG_DIRECTORY]);
-                len_buf.copy_from_slice(&(d.path.len() as u32).to_le_bytes());
-                hasher.update(len_buf);
-                hasher.update(d.path.as_bytes());
-                len_buf.copy_from_slice(&d.mode.to_le_bytes());
-                hasher.update(len_buf);
-            }
-        }
+        hasher.update(entry_digest_bytes(entry));
     }
     hasher.finalize().into()
 }
@@ -584,6 +595,57 @@ mod tests {
             hex,
             "8ed1efa92e2f4770f34b1f0552c47cc3db1fdc5951a2af29f4a35288a54698b3"
         );
+    }
+
+    #[test]
+    fn entry_digest_bytes_kat_regular() {
+        let e = FileEntry::Regular(RegularFile {
+            path: "/a".into(),
+            mode: 0o644,
+            sha256: "0".repeat(64),
+            size: 1,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        });
+        let mut expected = vec![0u8]; // tag
+        expected.extend_from_slice(&2u32.to_le_bytes()); // path len
+        expected.extend_from_slice(b"/a");
+        expected.extend_from_slice(&0o644u32.to_le_bytes());
+        expected.extend_from_slice(&1u64.to_le_bytes());
+        expected.extend_from_slice("0".repeat(64).as_bytes());
+        assert_eq!(entry_digest_bytes(&e), expected);
+    }
+
+    #[test]
+    fn entry_digest_bytes_kat_symlink() {
+        let e = FileEntry::Symlink(SymlinkEntry {
+            path: "/l".into(),
+            target: "x".into(),
+            uid: 0,
+            gid: 0,
+        });
+        let mut expected = vec![1u8]; // tag
+        expected.extend_from_slice(&2u32.to_le_bytes());
+        expected.extend_from_slice(b"/l");
+        expected.extend_from_slice(&1u32.to_le_bytes());
+        expected.extend_from_slice(b"x");
+        assert_eq!(entry_digest_bytes(&e), expected);
+    }
+
+    #[test]
+    fn entry_digest_bytes_kat_directory() {
+        let e = FileEntry::Directory(DirectoryEntry {
+            path: "/d".into(),
+            mode: 0o755,
+            uid: 0,
+            gid: 0,
+        });
+        let mut expected = vec![2u8]; // tag
+        expected.extend_from_slice(&2u32.to_le_bytes());
+        expected.extend_from_slice(b"/d");
+        expected.extend_from_slice(&0o755u32.to_le_bytes());
+        assert_eq!(entry_digest_bytes(&e), expected);
     }
 
     #[test]

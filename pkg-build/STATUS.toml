@@ -2,8 +2,22 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-06-02"
+last_updated = "2026-06-06"
 notes = """
+2026-06-06: per-entry canonical digest encoding exported as
+pub fn entry_digest_bytes(&FileEntry) -> Vec<u8> (src/staging.rs,
+re-exported from lib.rs). This is the reproducibility-canary
+encoding (tag byte + LE-u32 length-prefixed fields); files_hash now
+concatenates entry_digest_bytes per sorted entry, so the aggregate
+canary is unchanged byte-for-byte (existing files_hash KAT still
+pins 8ed1efa9...). Motivation: test-repro re-derived the byte
+layout privately; exporting the encoder lets it consume the real
+one (foundations rule: consumers delete their copies). Three new
+KAT unit tests pin the exact encoded bytes per entry kind
+(regular/symlink/directory). Changing this encoding changes every
+files_hash -- pinned KATs here and downstream fail until
+recomputed.
+
 2026-06-02: StripPolicy gained a third variant, SeparateRequired, for
 conditional eu-strip enforcement. Both Separate variants run the strip
 pass; they differ only on a missing eu-strip -- Separate logs a soft

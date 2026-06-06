@@ -29,6 +29,7 @@ pub use error::Error;
 pub use output::{BuildOutput, EnvHash};
 pub use plan::{BuildPlan, LuaScript, Phase};
 pub use run::{run, run_with_strip, run_with_timeout, run_with_timeout_hostname};
+pub use staging::entry_digest_bytes;
 pub use strip::StripPolicy;
 
 pub use pkg_sandbox::{Command, NetMode};
