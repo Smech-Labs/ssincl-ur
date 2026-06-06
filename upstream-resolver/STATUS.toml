@@ -4,6 +4,13 @@ spec = "docs/components/upstream-resolver.md"
 progress_pct = 90
 last_updated = "2026-06-06"
 notes = """
+2026-06-06: deploy-env wiring -- serve's <data-dir> may be omitted in
+both binaries; it resolves like the systemd units do
+($URLINUX_DATA_ROOT, then ~/.config/urlinux/deploy.env; these
+binaries anchor at the root, no suffix). Explicit argument wins;
+implied dir logs one stderr line naming the source; nothing
+resolving fails loud.
+
 2026-06-06: foundations migration (docs/design/foundations.md). The
 local JSON-RPC stdio envelope/loop/constants in src/mcp.rs are deleted
 in favor of the shared mcp-stdio crate (notification suppression now

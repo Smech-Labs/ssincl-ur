@@ -34,10 +34,20 @@ fn main() -> ExitCode {
 fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     let data_dir = match args.next() {
         Some(d) => d,
-        None => {
-            eprintln!("upstream-resolver-mcp serve: missing <data-dir> argument");
-            return ExitCode::from(2);
-        }
+        None => match deploy_env::resolve_data_dir(None, "") {
+            Ok(r) => {
+                eprintln!(
+                    "upstream-resolver-mcp serve: data dir {} (from {})",
+                    r.path.display(),
+                    r.source
+                );
+                r.path.display().to_string()
+            }
+            Err(e) => {
+                eprintln!("upstream-resolver-mcp serve: {e}");
+                return ExitCode::from(2);
+            }
+        },
     };
     let dirs = DataDirs::at(&data_dir);
     let cfg = match Config::read_or_default(&dirs.root.join("upstream-resolver.toml")) {
@@ -70,8 +80,11 @@ const USAGE: &str = "\
 upstream-resolver-mcp -- MCP tool-provider for resolving missing upstream URLs
 
 usage:
-    upstream-resolver-mcp serve <data-dir>   start the JSON-RPC 2.0 MCP server on stdio
+    upstream-resolver-mcp serve [<data-dir>]  start the JSON-RPC 2.0 MCP server on stdio
     upstream-resolver-mcp version
+
+An omitted <data-dir> resolves from $URLINUX_DATA_ROOT or
+~/.config/urlinux/deploy.env (the file the systemd units read).
 
 <data-dir> is the workspace `data/` directory: the key cache lives at
 <data-dir>/upstream-keys-cache/ and the bootstrap list at

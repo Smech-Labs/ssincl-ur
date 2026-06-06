@@ -53,10 +53,20 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     }
     let data_dir = match data_dir {
         Some(d) => d,
-        None => {
-            eprintln!("upstream-resolver-api serve: missing <data-dir> argument");
-            return ExitCode::from(2);
-        }
+        None => match deploy_env::resolve_data_dir(None, "") {
+            Ok(r) => {
+                eprintln!(
+                    "upstream-resolver-api serve: data dir {} (from {})",
+                    r.path.display(),
+                    r.source
+                );
+                r.path.display().to_string()
+            }
+            Err(e) => {
+                eprintln!("upstream-resolver-api serve: {e}");
+                return ExitCode::from(2);
+            }
+        },
     };
     let dirs = DataDirs::at(&data_dir);
 
@@ -118,10 +128,12 @@ const USAGE: &str = "\
 upstream-resolver-api -- HTTP/UDS surface over the resolver tools
 
 usage:
-    upstream-resolver-api serve <data-dir> [--socket PATH]
+    upstream-resolver-api serve [<data-dir>] [--socket PATH]
                                   [--auth-verify-key-hex HEX | --auth-verify-key-file PATH]
         Serve /upstream/v1/* on a Unix socket (default
-        <data-dir>/state/upstream-resolver-api.sock).
+        <data-dir>/state/upstream-resolver-api.sock). An omitted
+        <data-dir> resolves from $URLINUX_DATA_ROOT or
+        ~/.config/urlinux/deploy.env (the file the systemd units read).
     upstream-resolver-api version
 
 Endpoints (POST unless noted; actor verified, not stamped):
