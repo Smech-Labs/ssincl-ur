@@ -155,6 +155,17 @@ fn regular_unversioned_so_is_a_runtime_object_in_lib() {
 }
 
 #[test]
+fn non_lib_prefixed_regular_so_routes_to_lib() {
+    // gettext's LD_PRELOAD object has no lib prefix but carries a
+    // DT_SONAME; a soname provider must never ship from data.
+    let c = default_classifier();
+    let files = vec![reg("/usr/lib64/preloadable_libintl.so")];
+    let out = classify_all(&c, &files);
+    assert_eq!(paths_in(&out, "lib"), vec!["/usr/lib64/preloadable_libintl.so"]);
+    assert!(out.get("data").is_none());
+}
+
+#[test]
 fn libtool_archive_la_lands_in_dev() {
     // libtool `.la` archives are build-time artefacts; some
     // distributions strip them entirely. Ship in dev so they

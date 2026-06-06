@@ -110,12 +110,15 @@ pub fn default_classifier() -> Classifier {
             Rule::fixed("/usr/lib*/lib*.a", "staticdev"),
             // Unversioned `.so` SYMLINK (linker-consumed dev target) and
             // libtool `.la` archives are build-time artefacts; ship in
-            // dev, not bin/data. Symlink-only: a REGULAR file named
-            // `lib*.so` is a runtime object -- a libtool `-release`
-            // library (libgettextlib-0.26.so) or dlopen plugin -- and
-            // routes to lib via the rule below.
+            // dev, not bin/data. Symlink-only: a REGULAR `.so` at the
+            // libdir top level is a runtime object -- a libtool
+            // `-release` library (libgettextlib-0.26.so), an LD_PRELOAD
+            // object (preloadable_libintl.so, which carries a
+            // DT_SONAME), or a dlopen plugin -- and routes to lib via
+            // the rule below. No `lib` prefix on the regular arm: a
+            // soname provider must never ship from data.
             Rule::fixed_symlink("/usr/lib*/lib*.so", "dev"),
-            Rule::fixed("/usr/lib*/lib*.so", "lib"),
+            Rule::fixed("/usr/lib*/*.so", "lib"),
             Rule::fixed("/usr/lib*/lib*.la", "dev"),
             Rule::fixed("/usr/lib*/pkgconfig/**", "dev"),
             // CMake package-config exports are build-time consumers
