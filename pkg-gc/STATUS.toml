@@ -2,8 +2,22 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-gc.md"
 progress_pct = 90
-last_updated = "2026-06-04"
+last_updated = "2026-06-06"
 notes = """
+2026-06-06: migrated onto the elf-read foundation crate per
+docs/design/foundations.md. elf.rs no longer carries its own ELF
+magic/EI_CLASS dispatch or DT_NEEDED/DT_SONAME extraction: read_deps
+now calls elf_read::is_elf_file (4-byte magic check, cursor left at
+offset 4 so the magic seeds the parse buffer -- the no-slurp IO
+pattern is preserved) and elf_read::dynamic_deps; ElfDeps is a
+re-export of elf_read::DynInfo. ElfError (Io/Malformed with path
+context) and the read_deps skip semantics (non-ELF/missing/short
+file -> Ok(None)) stay in pkg-gc; elf_read::Error::NotElf maps to
+Ok(None), Malformed carries the path. The `object` dependency moved
+out of pkg-gc's Cargo.toml (elf-read owns the workspace pin); local
+parse/parse_with deleted. All existing tests (including the ELF32
+fixtures and malformed-ELF error paths) pass unchanged.
+
 2026-06-04: binary_blocker no longer re-reads every installed file per
 candidate. check_removable_set now builds a per-binary DT_NEEDED index
 once (collect_binary_needs, one pass over retained packages excluding

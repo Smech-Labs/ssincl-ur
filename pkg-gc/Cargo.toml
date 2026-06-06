@@ -12,7 +12,7 @@ description = "GC-style remove safety for urlinux: refuses removal of packages w
 [dependencies]
 pkg-format = { path = "../pkg-format" }
 pkg-state = { path = "../pkg-state" }
-object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std"] }
+elf-read = { path = "../elf-read" }
 thiserror = { workspace = true }
 
 [dev-dependencies]
