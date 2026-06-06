@@ -25,7 +25,7 @@ mod staging;
 mod strip;
 mod uid;
 
-pub use canonical::canonical_build_hostname;
+pub use canonical::{canonical_build_hostname, is_reserved_env_key};
 pub use error::Error;
 pub use output::{BuildOutput, EnvHash};
 pub use plan::{BuildPlan, LuaScript, Phase};

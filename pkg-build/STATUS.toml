@@ -4,6 +4,12 @@ spec = "docs/components/pkg-build.md"
 progress_pct = 99
 last_updated = "2026-06-06"
 notes = """
+2026-06-06 (later): is_reserved_env_key re-exported from lib.rs.
+autobuilder-core had grown its own hand-synced reserved-key list
+(already drifted: missing LC_ALL/RANLIB, now HOME) because the
+predicate was crate-private. It now delegates to ours; one list,
+one owner.
+
 2026-06-06: HOME=/build added to canonical_base_env() and the
 reserved-key set. A builder hit cmake failing outright when HOME is
 unset/nonexistent; rather than have pkg-sandbox materialize a home
