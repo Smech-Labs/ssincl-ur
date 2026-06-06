@@ -6890,6 +6890,85 @@
     }
   }
 
+  // -- Header per-registry convergence badge -------------------------
+
+  // GET /api/v1/converge/status + /api/v1/jobs (proxied): one chip per
+  // registry, linking to the convergence view. Circles per state, at
+  // most CONV_DOTS_MAX of a color with a `+` overflow marker, ordered
+  // left to right: red = failing (held by the failure backoff), purple
+  // = blocked on unbuilt deps, yellow = building now, hollow =
+  // buildable waiting on a worker. A single green circle when the
+  // registry is fully converged. Hidden when the dispatcher is
+  // unreachable. "building now" is split from buildable via the live
+  // job list, same as the convergence view.
+  const CONV_DOTS_MAX = 3;
+  function convDots(cls, glyph, n) {
+    const out = [];
+    for (let i = 0; i < Math.min(n, CONV_DOTS_MAX); i++) {
+      out.push(h("span", { class: cls }, glyph));
+    }
+    if (n > CONV_DOTS_MAX) out.push(h("span", { class: cls }, "+"));
+    return out;
+  }
+  async function updateConvergeBadge() {
+    const el = document.getElementById("convbox");
+    if (!el) return;
+    try {
+      const [data, jobs] = await Promise.all([
+        api("/api/v1/converge/status"),
+        api("/api/v1/jobs").catch(() => []),
+      ]);
+      if (!Array.isArray(data) || !data.length) {
+        el.hidden = true;
+        return;
+      }
+      clear(el);
+      const running = buildingRecipeSet(jobs);
+      for (const reg of data) {
+        const chip = h(
+          "a",
+          { class: "conv-reg", href: "#/convergence" },
+          h("span", { class: "conv-name" }, reg.registry),
+        );
+        if (reg.error) {
+          chip.appendChild(h("span", { class: "conv-err" }, "err"));
+          chip.title = `${reg.registry}: registry failed to load`;
+        } else {
+          const failing = (reg.suppressed || []).length;
+          const building =
+            (reg.buildable || []).filter((n) => running.has(n)).length;
+          const buildable = (reg.buildable || []).length - building;
+          const blocked = (reg.blocked || []).length;
+          if (failing + building + buildable + blocked === 0) {
+            chip.appendChild(
+              h("span", { class: "conv-dots" }, h("span", { class: "conv-ok" }, "●")),
+            );
+            chip.title = `${reg.registry}: converged`;
+          } else {
+            chip.appendChild(
+              h(
+                "span",
+                { class: "conv-dots" },
+                convDots("conv-fail", "●", failing),
+                convDots("conv-blocked", "●", blocked),
+                convDots("conv-building", "●", building),
+                convDots("conv-buildable", "○", buildable),
+              ),
+            );
+            chip.title =
+              `${reg.registry}: ${failing} failing, ${blocked} blocked, ` +
+              `${building} building, ${buildable} buildable`;
+          }
+        }
+        chip.setAttribute("aria-label", chip.title);
+        el.appendChild(chip);
+      }
+      el.hidden = false;
+    } catch (_e) {
+      el.hidden = true;
+    }
+  }
+
   function init() {
     const main = document.getElementById("main");
     if (main && main.parentNode) {
@@ -6900,6 +6979,8 @@
     setInterval(updateDiskFree, 30000);
     updateSlots();
     setInterval(updateSlots, 5000);
+    updateConvergeBadge();
+    setInterval(updateConvergeBadge, 30000);
     window.addEventListener("hashchange", route);
     route();
   }

@@ -10,6 +10,7 @@
   --ok: #0a7d2c;
   --fail: #b00020;
   --warn: #b8860b;
+  --blocked: #7b2d8b;
   --running: #b8860b;
   --pending: #888;
   --cancelled: #888;
@@ -92,6 +93,27 @@ header .slotbox .slot-run { color: var(--ok); }
 header .slotbox .slot-queue { color: var(--warn); }
 header .slotbox .slot-free { color: #bbb; }
 header .slotbox .slot-count { color: var(--fg); }
+header .convbox { display: inline-flex; gap: 0.5em; }
+header .convbox .conv-reg {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  font-family: var(--mono);
+  font-size: 0.85em;
+  color: var(--fg-mute);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0.2em 0.5em;
+  text-decoration: none;
+}
+header .convbox .conv-reg:hover { border-color: var(--fg-mute); text-decoration: none; }
+header .convbox .conv-dots { letter-spacing: 0.1em; line-height: 1; }
+header .convbox .conv-fail { color: var(--fail); }
+header .convbox .conv-building { color: var(--warn); }
+header .convbox .conv-buildable { color: #bbb; }
+header .convbox .conv-blocked { color: var(--blocked); }
+header .convbox .conv-ok { color: var(--ok); }
+header .convbox .conv-err { color: var(--fail); }
 
 nav {
   padding: 0.5em 1em;
