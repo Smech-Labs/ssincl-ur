@@ -53,6 +53,13 @@ enabled = false   # opt-in, kernel-style; default false
 spdx        = "GPL-3.0-or-later WITH GCC-exception-3.1"
 files       = [...]   # per-file license map from askalono
 
+[meta]
+description = "GNU Compiler Collection"        # one-liner from the recipe
+homepage    = "https://gcc.gnu.org/"           # project landing page
+summary     = """
+The GNU Compiler Collection includes front ends for C, C++, ...
+"""
+
 [[files]]
 path        = "/usr/lib64/libgcc_s.so.1"
 type        = "regular"
@@ -112,6 +119,28 @@ Canonical form: an **empty** relation emits the bare `[deps.<rel>]`
 anchor (and nothing under it), so a deps-free manifest's canonical
 bytes are identical to the pre-namespace format; a non-empty relation
 emits only its `[deps.<rel>.<ns>]` sub-tables.
+
+## Human-facing metadata (`[meta]`)
+
+The optional `[meta]` table carries the recipe's human-facing text:
+`description` (single-line), `homepage` (absolute `http://` or
+`https://` URL), and `summary` (multi-line prose). All three are
+ASCII, all three default to empty.
+
+Canonical form: the table is omitted entirely when all three fields
+are empty, and only nonempty keys are emitted otherwise, in the fixed
+order `description`, `homepage`, `summary`. Absent fields parse as
+empty strings, so pkg-meta files written before `[meta]` existed
+continue to parse, and a manifest with no metadata stays
+byte-identical to the pre-`[meta]` canonical form (same back-compat
+shape as the empty-deps anchor; unlike `uid`/`gid`, empty values are
+never materialized on re-canonicalization).
+
+`[meta]` is identical verbatim across **all** subpackages of a source
+build -- there is no "main" subpackage to hang it on. Class-specific
+wording ("development files for ...") is a display-time concern for
+pkg-cli, derivable from the subpkg coordinate, never baked into
+manifests.
 
 ## File-entry ownership (uid/gid)
 

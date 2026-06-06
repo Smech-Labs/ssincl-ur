@@ -120,7 +120,9 @@ lint`) reports deviations and exits non-zero without writing.
   prefix; any remaining keys keep their existing relative order
   after it:
   - `[recipe]`: `name`, `version`, `release`, `description`,
-    `license_hint`, then the rest (e.g. `arch`).
+    `homepage`, `license_hint`, `summary`, then the rest (e.g.
+    `arch`). `summary` pins last in the prefix: it is the only
+    multi-line value, so everything single-line reads first.
   - `[[source]]`: `name`, `url`, `sha256`, then the rest
     (`unpack_to`, or `path` for an in-tree source).
   - `[[patch]]`: `file`, `strip`, `stage`, then the rest.
@@ -180,13 +182,19 @@ and several checks read the recipe *directory* (the `patches/` blobs,
 `designer lint` run it alongside the format pass; `designer-mcp`'s
 `recipe_lint` tool surfaces it for a `path` argument.
 
-Two severities, and the rule is **errors gate, warnings advise**:
+Three severities, and the rule is **errors gate, warnings advise,
+infos note**:
 
 - an **error** fails `designer lint` (exit non-zero) in either mode,
   and the promote step refuses a candidate that trips one -- a recipe
   with a lint error never lands in the canonical tree;
 - a **warning** prints but does not gate. It flags a likely mistake
   that is occasionally intentional.
+- an **info** prints but does not gate and does not imply a mistake.
+  It surfaces an improvable gap (missing optional metadata). Info is
+  also the parking severity for a check during a transition: a check
+  can be born info while the tree catches up, then graduate to
+  warning once the gap is closed.
 
 The checks scope deliberately to what the loader does *not* already
 reject. The `autobuilder-core` loader hard-rejects an empty `name`, a
@@ -219,6 +227,11 @@ free-form.
 - **L8 -- key-orphan (warning).** An `upstream-key.asc` alongside a
   recipe whose every source is in-tree: nothing is fetched, so the key
   verifies nothing.
+- **L9 -- homepage-missing (info).** `[recipe].homepage` absent or
+  empty. **Transition note:** info-level while the existing recipe
+  tree is being seeded with metadata; graduates to a warning once the
+  seeding wave has landed. Missing `summary` is deliberately not
+  linted -- it is genuinely optional.
 
 ### `[recipe]` -- identity
 
@@ -228,18 +241,32 @@ name = "hello"
 version = "1.0.0"
 release = 1
 description = "GNU hello, the world's most overengineered greeter"
+homepage = "https://www.gnu.org/software/hello/"
 license_hint = "GPL-3.0-or-later"
+summary = """
+The GNU Hello program produces a familiar, friendly greeting. It
+allows non-programmers to use a classic computer science tool which
+would otherwise be unavailable to them.
+"""
 ```
 
 - `name`, `version`, `release` are the recipe's identity. They appear
   verbatim on the produced pkg-meta manifests' `[package]` block.
 - `release` is an integer that increments when the recipe changes
   without an upstream version bump (same convention as RPM's Release).
-- `description` is advisory. `license_hint` is required (a SPDX
+- `description` is a one-line summary. It propagates verbatim into
+  the `[meta]` table of every pkg-meta manifest the build emits (see
+  [`format.md`](format.md)). `license_hint` is required (a SPDX
   expression; the loader rejects a recipe with the field missing or
   empty). autobuilder-license still scans the source tree on every
   build and may emit a refinement proposal; the hint is the
   operator-authoritative starting point.
+- `homepage` is optional: the project's landing page as an absolute
+  `http(s)` URL -- distinct from any tarball `url` in `[[source]]`.
+  Propagates to `[meta]` like `description`.
+- `summary` is optional: longer multi-line prose (a TOML multi-line
+  string), the package's "extended description". Propagates to
+  `[meta]` like `description`. ASCII only, as everywhere.
 - `arch` is an optional override (string). Omit it -- the pipeline
   resolves architecture from the build target. Set it only for a
   recipe that is genuinely arch-locked.
@@ -422,7 +449,12 @@ name = "gcc"
 version = "14.2.0"
 release = 2
 description = "GNU Compiler Collection"
+homepage = "https://gcc.gnu.org/"
 license_hint = "GPL-3.0-or-later WITH GCC-exception-3.1"
+summary = """
+The GNU Compiler Collection includes front ends for C, C++, Fortran,
+Ada, Go, and D, as well as libraries for these languages.
+"""
 
 [[source]]
 name = "gcc"

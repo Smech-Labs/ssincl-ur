@@ -23,6 +23,7 @@ pub struct Manifest {
     pub multi_installable: bool,
     pub drops: Drops,
     pub license: License,
+    pub meta: Meta,        // description/homepage/summary; [meta] omitted from canonical bytes when all empty
     pub files: Vec<FileEntry>,
     pub signature: Signature,
 }
