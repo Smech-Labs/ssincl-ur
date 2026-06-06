@@ -412,6 +412,62 @@ fn serve_data_dir_local_package_contents_renders_pkg_meta() {
 }
 
 #[test]
+fn serve_data_dir_local_scratch_job_filter_scopes_to_one_attempt() {
+    // Two scratch attempts on disk; ?job= must return only the named
+    // one, a swept job-id an empty attempts list, and a malformed
+    // job-id a 400.
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    for job in ["01KSJOBA", "01KSJOBB"] {
+        let pkg_dir = tmp
+            .path()
+            .join("repo")
+            .join("scratch")
+            .join(job)
+            .join("pkgs")
+            .join("hello")
+            .join("bin")
+            .join("1.0.0")
+            .join("3")
+            .join("x86_64");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(pkg_dir.join("pkg-meta"), MINIMAL_PKG_META).unwrap();
+    }
+
+    let port = ephemeral_port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut child = Command::new(bin())
+        .args(["serve"])
+        .arg(tmp.path())
+        .args(["--listen", &listen])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+
+    let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
+    let scoped = try_get(&listen, "/local/scratch?job=01KSJOBA");
+    let swept = try_get(&listen, "/local/scratch?job=01KSGONE");
+    let bad = try_get(&listen, "/local/scratch?job=..");
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let (status, body) = scoped.expect("/local/scratch?job=01KSJOBA");
+    assert_eq!(status, 200, "body = {body}");
+    assert!(body.contains("01KSJOBA"), "body = {body}");
+    assert!(!body.contains("01KSJOBB"), "body = {body}");
+    assert!(body.contains("\"pkg_metas\":1"), "body = {body}");
+
+    let (status, body) = swept.expect("/local/scratch?job=01KSGONE");
+    assert_eq!(status, 200, "body = {body}");
+    assert!(body.contains("\"attempts\":[]"), "body = {body}");
+
+    let (status, body) = bad.expect("/local/scratch?job=..");
+    assert_eq!(status, 400, "body = {body}");
+}
+
+#[test]
 fn serve_data_dir_local_package_contents_404_when_stage_repo_absent() {
     // No stage-repo metadata wired -> LocalPackages is unset and
     // the /contents route declines cleanly (rather than 500ing on

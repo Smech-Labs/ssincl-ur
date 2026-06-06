@@ -29,7 +29,9 @@ use crate::recipe_nvr::{load_nvr as load_recipe_nvr, load_recipe_bundle, load_re
 use crate::repos::{
     LocalRepos, load_detail as load_repo_detail, load_runs_view, load_view as load_repos_view,
 };
-use crate::scratch::{LocalScratch, load_view as load_scratch_view};
+use crate::scratch::{
+    LocalScratch, load_view as load_scratch_view, load_view_for_job as load_scratch_view_for_job,
+};
 use crate::stages::{LocalStages, load_view as load_stages_view};
 use crate::trust::{LocalTrust, load_view as load_trust_view};
 
@@ -730,7 +732,19 @@ fn is_safe_pkg_component(s: &str) -> bool {
     repo_layout::is_safe_path_component(s)
 }
 
-async fn serve_local_scratch(State(ls): State<LocalScratch>) -> Response {
+#[derive(Debug, Deserialize)]
+struct ScratchQuery {
+    /// Narrow the view to a single attempt's directory. The designer
+    /// target page and the job-detail size join only ever need one
+    /// job; without the filter they paid a full walk of every
+    /// attempt under the scratch root.
+    job: Option<String>,
+}
+
+async fn serve_local_scratch(
+    State(ls): State<LocalScratch>,
+    Query(q): Query<ScratchQuery>,
+) -> Response {
     let Some(root) = ls.root.as_deref() else {
         return json_error_static(
             StatusCode::NOT_FOUND,
@@ -738,7 +752,20 @@ async fn serve_local_scratch(State(ls): State<LocalScratch>) -> Response {
             "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at <data-dir>/repo/scratch/ (have any designer/scratch builds published yet?)",
         );
     };
-    match load_scratch_view(root) {
+    let view = match q.job.as_deref() {
+        Some(job_id) => {
+            if !is_safe_job_id(job_id) {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "scratch",
+                    &format!("invalid job_id '{job_id}'"),
+                );
+            }
+            load_scratch_view_for_job(root, job_id)
+        }
+        None => load_scratch_view(root),
+    };
+    match view {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "scratch", &reason),
     }

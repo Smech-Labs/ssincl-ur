@@ -1764,8 +1764,12 @@
   // Best-effort lookup of one scratch attempt by job-id. Returns the
   // attempt (with its packages + sizes) or null when scratch is not
   // configured, the read fails, or the job's outputs were swept.
+  // ?job= keeps the server walk to that one attempt's directory
+  // instead of the whole scratch tree.
   function fetchScratchAttempt(jobId) {
-    return fetch("/local/scratch", { headers: { Accept: "application/json" } })
+    return fetch(`/local/scratch?job=${encodeURIComponent(jobId)}`, {
+      headers: { Accept: "application/json" },
+    })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => (d && d.attempts || []).find((a) => a.job_id === jobId) || null)
       .catch(() => null);
@@ -4376,7 +4380,12 @@
       if (loaded) return;
       loaded = true;
       slot.appendChild(renderLoading());
-      fetch("/local/scratch", { headers: { Accept: "application/json" } })
+      // ?job= scopes the server walk to this attempt's directory --
+      // the whole-tree walk made this expander the slowest fetch on
+      // the target page.
+      fetch(`/local/scratch?job=${encodeURIComponent(attempt.job_id)}`, {
+        headers: { Accept: "application/json" },
+      })
         .then((r) => r.json().then((d) => ({ ok: r.ok, status: r.status, data: d })))
         .then((res) => {
           clear(slot);

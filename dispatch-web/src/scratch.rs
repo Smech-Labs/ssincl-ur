@@ -92,6 +92,39 @@ pub fn load_view(scratch_root: &Path) -> Result<ScratchView, String> {
         // attempt directory).
         attempts.insert(job_id, pkgs);
     }
+    Ok(finalise(scratch_root, attempts, skipped))
+}
+
+/// Single-job variant for `?job=<id>`: walks only
+/// `<scratch_root>/<job_id>/` instead of every attempt. Used by the
+/// designer target page's build-outputs expander and the job-detail
+/// size join, which previously paid the whole-tree walk to locate
+/// one job. A missing job directory yields an empty attempts list
+/// (same wire shape), not an error -- the attempt may have been
+/// swept.
+pub fn load_view_for_job(scratch_root: &Path, job_id: &str) -> Result<ScratchView, String> {
+    if !scratch_root.is_dir() {
+        return Err(format!(
+            "scratch root {} is not a directory (no scratch attempts yet?)",
+            scratch_root.display()
+        ));
+    }
+    let mut attempts: BTreeMap<String, Vec<ScratchPkg>> = BTreeMap::new();
+    let mut skipped: u64 = 0;
+    let job_path = scratch_root.join(job_id);
+    if job_path.is_dir() {
+        let mut pkgs: Vec<ScratchPkg> = Vec::new();
+        collect_pkg_metas(&job_path, &job_path, &mut pkgs, &mut skipped);
+        attempts.insert(job_id.to_string(), pkgs);
+    }
+    Ok(finalise(scratch_root, attempts, skipped))
+}
+
+fn finalise(
+    scratch_root: &Path,
+    attempts: BTreeMap<String, Vec<ScratchPkg>>,
+    skipped: u64,
+) -> ScratchView {
     let mut as_vec: Vec<ScratchAttempt> = attempts
         .into_iter()
         .map(|(job_id, mut packages)| {
@@ -113,12 +146,12 @@ pub fn load_view(scratch_root: &Path) -> Result<ScratchView, String> {
         attempts: as_vec.len() as u64,
         pkg_metas: as_vec.iter().map(|a| a.packages.len() as u64).sum(),
     };
-    Ok(ScratchView {
+    ScratchView {
         scratch_root: scratch_root.display().to_string(),
         attempts: as_vec,
         totals,
         skipped_files: skipped,
-    })
+    }
 }
 
 /// Walk one job's directory recursively, treating any file named
@@ -329,6 +362,39 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let v = load_view(tmp.path()).unwrap();
         let ids: Vec<&str> = v.attempts.iter().map(|a| a.job_id.as_str()).collect();
         assert_eq!(ids, vec!["01KS99Z", "01KS50M", "01KS00A"]);
+    }
+
+    #[test]
+    fn job_scoped_view_walks_only_that_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            &tmp.path().join("01KSWANT/pkgs/tar/lang/fr/1.35/1/x86_64/pkg-meta"),
+            VALID_PKG_META,
+        );
+        write(
+            &tmp.path().join("01KSOTHR/pkgs/foo/bin/1/1/x86_64/pkg-meta"),
+            b"other",
+        );
+        let v = load_view_for_job(tmp.path(), "01KSWANT").unwrap();
+        assert_eq!(v.totals.attempts, 1);
+        assert_eq!(v.totals.pkg_metas, 1);
+        assert_eq!(v.attempts[0].job_id, "01KSWANT");
+        assert_eq!(v.attempts[0].packages[0].name, "tar");
+    }
+
+    #[test]
+    fn job_scoped_view_missing_job_dir_yields_empty_attempts() {
+        // A swept attempt is an empty view, not an error -- the SPA
+        // renders its existing "not on disk" message off the empty
+        // attempts list.
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            &tmp.path().join("01KSOTHR/pkgs/foo/bin/1/1/x86_64/pkg-meta"),
+            b"other",
+        );
+        let v = load_view_for_job(tmp.path(), "01KSGONE").unwrap();
+        assert_eq!(v.totals.attempts, 0);
+        assert!(v.attempts.is_empty());
     }
 
     #[test]
