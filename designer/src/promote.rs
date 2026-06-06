@@ -151,6 +151,12 @@ pub fn promote_proposal(
     // patches/ + upstream-key.asc sidecars -- so a bad recipe never
     // lands in the canonical tree. Warnings advise, they don't block.
     refuse_on_lint_errors(&candidate_dir)?;
+    // License scan gate: the journal must hold a license_scans row
+    // matching the candidate's (name, source sha-set). No row means
+    // the sources were never scanned through license-mcp, or were
+    // scanned at a different version -- a version bump goes stale
+    // automatically. See docs/components/designer.md.
+    refuse_without_license_scan(journal, &target.name, &candidate_dir)?;
 
     let dest_dir = canonical_root.join("recipes").join(&target.name);
     let files_copied = copy_recipe_tree(&candidate_dir, &dest_dir)?;
@@ -314,6 +320,71 @@ fn refuse_on_lint_errors(candidate_dir: &Path) -> Result<(), Error> {
             "promote: candidate trips {} lint error(s); not promoted:\n  {}",
             errors.len(),
             errors.join("\n  ")
+        ),
+    })
+}
+
+/// The candidate's source sha-set: every `[[source]].sha256`,
+/// sorted and comma-joined. "" for recipes with no fetched sources
+/// (in-tree baselines; `path =` sources carry no sha256). This is
+/// the key `license_scans` records are matched on -- the same
+/// computation runs at attach time (`license_attach`) and at the
+/// promotion gate, so the two can never disagree on staleness.
+pub fn source_sha_set(recipe_toml: &Path) -> Result<String, Error> {
+    let text = fs::read_to_string(recipe_toml).map_err(io_err("read recipe.toml", recipe_toml))?;
+    let doc: toml::Value = toml::from_str(&text).map_err(|e| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("parse {}: {e}", recipe_toml.display()),
+    })?;
+    let mut shas: Vec<String> = doc
+        .get("source")
+        .and_then(|s| s.as_array())
+        .map(|sources| {
+            sources
+                .iter()
+                .filter_map(|s| s.get("sha256"))
+                .filter_map(|v| v.as_str())
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    shas.sort();
+    Ok(shas.join(","))
+}
+
+/// Promotion gate: refuse a candidate whose (name, source sha-set)
+/// has no completed license scan recorded in the journal.
+fn refuse_without_license_scan(
+    journal: &Journal,
+    name: &str,
+    candidate_dir: &Path,
+) -> Result<(), Error> {
+    // A missing recipe.toml is copy_recipe_tree's error to report.
+    let recipe_toml = candidate_dir.join("recipe.toml");
+    if !recipe_toml.is_file() {
+        return Ok(());
+    }
+    let sha_set = source_sha_set(&recipe_toml)?;
+    if journal.license_scan_for(name, &sha_set)?.is_some() {
+        return Ok(());
+    }
+    let prior = journal.list_license_scans_for(name)?;
+    let hint = if prior.is_empty() {
+        "no scan has ever been attached for this recipe".to_string()
+    } else {
+        format!(
+            "{} prior scan record(s) exist but none match the current sources \
+             (stale after a source change; re-scan the new tarball)",
+            prior.len()
+        )
+    };
+    Err(Error::ConfigInvalid {
+        field: "license_scans",
+        reason: format!(
+            "promote: no completed license scan recorded for '{name}' at its \
+             current source sha-set; {hint}. Run the unpacked sources through \
+             license-mcp `scan`, then record it via designer-mcp \
+             `license_attach`."
         ),
     })
 }
@@ -567,7 +638,38 @@ mod tests {
         dir
     }
 
+    /// Record a completed license scan for `name` over the
+    /// candidate's current sha-set, satisfying the promotion gate.
+    fn attach_scan(j: &Journal, name: &str, candidate_dir: &Path) {
+        let recipe = candidate_dir.join("recipe.toml");
+        let sha_set = if recipe.is_file() {
+            source_sha_set(&recipe).unwrap()
+        } else {
+            String::new()
+        };
+        j.insert_license_scan(&crate::rows::NewLicenseScan {
+            recipe_name: name.into(),
+            source_sha256s: sha_set,
+            scan_id: "01KTDMPGCJ4BF90K8G4N2EREM7".into(),
+            aggregate: "MIT".into(),
+            unknown_unresolved: 0,
+            attached_by: "test".into(),
+            note: None,
+        })
+        .unwrap();
+    }
+
     fn seed_journal(
+        j: &Journal,
+        target_name: &str,
+        candidate_path: &Path,
+    ) -> (ProposalId, TargetId, AttemptId, ClosureId) {
+        let ids = seed_journal_unscanned(j, target_name, candidate_path);
+        attach_scan(j, target_name, candidate_path);
+        ids
+    }
+
+    fn seed_journal_unscanned(
         j: &Journal,
         target_name: &str,
         candidate_path: &Path,
@@ -722,6 +824,149 @@ mod tests {
             j.get_proposal(&pid).unwrap().unwrap().state,
             ProposalState::Pending
         );
+    }
+
+    // ---- license scan gate ----
+
+    #[test]
+    fn promote_refuses_candidate_without_license_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let candidate = write_candidate(tmp.path(), "m4");
+
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _tid, _aid, _cid) = seed_journal_unscanned(&j, "m4", &candidate);
+
+        let err = promote_proposal(&j, &canon, &pid, "tui", None).unwrap_err();
+        match err {
+            Error::ConfigInvalid { field, reason } => {
+                assert_eq!(field, "license_scans");
+                assert!(reason.contains("no completed license scan"), "{reason}");
+                assert!(reason.contains("ever been attached"), "{reason}");
+                assert!(reason.contains("license_attach"), "{reason}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        // Nothing landed; proposal still pending.
+        assert!(!canon.join("recipes/m4").exists());
+        assert_eq!(
+            j.get_proposal(&pid).unwrap().unwrap().state,
+            ProposalState::Pending
+        );
+    }
+
+    #[test]
+    fn promote_refuses_stale_license_scan_after_source_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+
+        // Candidate carries a [[source]] sha the recorded scan does
+        // not cover -- the version-bump staleness case.
+        let cand = tmp.path().join("cand/zlib");
+        fs::create_dir_all(&cand).unwrap();
+        fs::write(
+            cand.join("recipe.toml"),
+            "[recipe]\nname = \"zlib\"\nversion = \"1.3\"\nrelease = 1\nlicense_hint = \"Zlib\"\n\n\
+             [[source]]\nname = \"main\"\nurl = \"https://example.org/zlib-1.3.tar.gz\"\nsha256 = \"newsha\"\n",
+        )
+        .unwrap();
+
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _tid, _aid, _cid) = seed_journal_unscanned(&j, "zlib", &cand);
+        j.insert_license_scan(&crate::rows::NewLicenseScan {
+            recipe_name: "zlib".into(),
+            source_sha256s: "oldsha".into(),
+            scan_id: "01KTDMPGCJ4BF90K8G4N2EREM7".into(),
+            aggregate: "Zlib".into(),
+            unknown_unresolved: 0,
+            attached_by: "test".into(),
+            note: None,
+        })
+        .unwrap();
+
+        let err = promote_proposal(&j, &canon, &pid, "tui", None).unwrap_err();
+        match err {
+            Error::ConfigInvalid { field, reason } => {
+                assert_eq!(field, "license_scans");
+                assert!(reason.contains("1 prior scan record(s)"), "{reason}");
+                assert!(reason.contains("stale"), "{reason}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn promote_passes_with_matching_license_scan() {
+        // Multi-source candidate; the record must match the sorted,
+        // comma-joined sha-set regardless of [[source]] order.
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let cand = tmp.path().join("cand/gcc");
+        fs::create_dir_all(&cand).unwrap();
+        fs::write(
+            cand.join("recipe.toml"),
+            "[recipe]\nname = \"gcc\"\nversion = \"15.1\"\nrelease = 1\nlicense_hint = \"GPL-3.0-or-later\"\n\n\
+             [[source]]\nname = \"main\"\nurl = \"https://example.org/gcc.tar.gz\"\nsha256 = \"bbb\"\n\n\
+             [[source]]\nname = \"mpfr\"\nurl = \"https://example.org/mpfr.tar.gz\"\nsha256 = \"aaa\"\n",
+        )
+        .unwrap();
+
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, _aid, _cid) = seed_journal_unscanned(&j, "gcc", &cand);
+        j.insert_license_scan(&crate::rows::NewLicenseScan {
+            recipe_name: "gcc".into(),
+            source_sha256s: "aaa,bbb".into(),
+            scan_id: "01KTDMPGCJ4BF90K8G4N2EREM7".into(),
+            aggregate: "GPL-3.0-or-later".into(),
+            unknown_unresolved: 3,
+            attached_by: "test".into(),
+            note: None,
+        })
+        .unwrap();
+
+        promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        assert_eq!(
+            j.get_target(&tid).unwrap().unwrap().state,
+            TargetState::Promoted
+        );
+    }
+
+    #[test]
+    fn source_sha_set_sorts_and_joins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe = tmp.path().join("recipe.toml");
+        fs::write(
+            &recipe,
+            "[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\n\n\
+             [[source]]\nname = \"main\"\nurl = \"u\"\nsha256 = \"zz\"\n\n\
+             [[source]]\nname = \"extra\"\nurl = \"u2\"\nsha256 = \"aa\"\n",
+        )
+        .unwrap();
+        assert_eq!(source_sha_set(&recipe).unwrap(), "aa,zz");
+    }
+
+    #[test]
+    fn source_sha_set_empty_for_sourceless_recipe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe = tmp.path().join("recipe.toml");
+        fs::write(&recipe, "[recipe]\nname = \"filesystem\"\nversion = \"1\"\nrelease = 1\n").unwrap();
+        assert_eq!(source_sha_set(&recipe).unwrap(), "");
+    }
+
+    #[test]
+    fn source_sha_set_skips_path_sources() {
+        // In-tree `path =` sources carry no sha256; they don't
+        // poison the set.
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe = tmp.path().join("recipe.toml");
+        fs::write(
+            &recipe,
+            "[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\n\n\
+             [[source]]\nname = \"main\"\nurl = \"u\"\nsha256 = \"aa\"\n\n\
+             [[source]]\nname = \"intree\"\npath = \"files/extra.conf\"\n",
+        )
+        .unwrap();
+        assert_eq!(source_sha_set(&recipe).unwrap(), "aa");
     }
 
     #[test]

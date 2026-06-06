@@ -2187,6 +2187,17 @@ mod tests {
                 rationale: "ok".into(),
             })
             .unwrap();
+        // Satisfy the license scan gate (sourceless candidate -> "").
+        j.insert_license_scan(&crate::rows::NewLicenseScan {
+            recipe_name: "hello".into(),
+            source_sha256s: String::new(),
+            scan_id: "01KTDMPGCJ4BF90K8G4N2EREM7".into(),
+            aggregate: "MIT".into(),
+            unknown_unresolved: 0,
+            attached_by: "test".into(),
+            note: None,
+        })
+        .unwrap();
 
         let mut state = AppState::load_with(&j, None, Some(canon.clone()), None).unwrap();
         apply_action(&mut state, Action::BeginAccept, &j).unwrap();
