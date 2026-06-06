@@ -7,7 +7,7 @@
 //! idempotency depends on it being authoritative.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -39,8 +39,10 @@ pub fn load(git_tree: &Path) -> Result<Option<TreeState>, Error> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(Error::Read { path, source }),
     };
-    let state: TreeState = toml::from_str(&text)
-        .map_err(|source| Error::Parse { path: path.clone(), source })?;
+    let state: TreeState = toml::from_str(&text).map_err(|source| Error::Parse {
+        path: path.clone(),
+        source,
+    })?;
     if state.last_seen.is_empty() {
         return Err(Error::StateLastSeenEmpty { path });
     }
@@ -48,43 +50,17 @@ pub fn load(git_tree: &Path) -> Result<Option<TreeState>, Error> {
 }
 
 /// Persist `state` to the state file inside `git_tree`, replacing
-/// any prior content. Atomic-rename via a sibling `*.tmp` file --
-/// readers never observe a truncated state.toml.
+/// any prior content. Atomic-rename via `repo_layout::atomic_write`
+/// (tmp + fsync + rename + parent-dir fsync) -- readers never
+/// observe a truncated state.toml.
 pub fn store(git_tree: &Path, state: &TreeState) -> Result<(), Error> {
+    let path = state_path(git_tree);
     if state.last_seen.is_empty() {
-        return Err(Error::StateLastSeenEmpty {
-            path: state_path(git_tree),
-        });
+        return Err(Error::StateLastSeenEmpty { path });
     }
-    let dir = git_tree.join(STATE_DIR);
-    fs::create_dir_all(&dir).map_err(|source| Error::Write {
-        path: dir.clone(),
-        source,
-    })?;
-    let final_path = dir.join(STATE_FILE);
-    let tmp_path = dir.join(format!("{STATE_FILE}.tmp"));
-
     let text = toml::to_string(state).map_err(|source| Error::Serialize { source })?;
-
-    let mut f = fs::File::create(&tmp_path).map_err(|source| Error::Write {
-        path: tmp_path.clone(),
-        source,
-    })?;
-    f.write_all(text.as_bytes()).map_err(|source| Error::Write {
-        path: tmp_path.clone(),
-        source,
-    })?;
-    f.sync_all().map_err(|source| Error::Write {
-        path: tmp_path.clone(),
-        source,
-    })?;
-    drop(f);
-
-    fs::rename(&tmp_path, &final_path).map_err(|source| Error::Write {
-        path: final_path,
-        source,
-    })?;
-    Ok(())
+    repo_layout::atomic_write(&path, text.as_bytes())
+        .map_err(|source| Error::Write { path, source })
 }
 
 #[cfg(test)]
@@ -101,7 +77,9 @@ mod tests {
     #[test]
     fn store_then_load_roundtrips() {
         let dir = tempdir().unwrap();
-        let state = TreeState { last_seen: "1.2.3".into() };
+        let state = TreeState {
+            last_seen: "1.2.3".into(),
+        };
         store(dir.path(), &state).unwrap();
         assert_eq!(load(dir.path()).unwrap(), Some(state));
     }
@@ -109,25 +87,57 @@ mod tests {
     #[test]
     fn store_overwrites_prior_state() {
         let dir = tempdir().unwrap();
-        store(dir.path(), &TreeState { last_seen: "1.0.0".into() }).unwrap();
-        store(dir.path(), &TreeState { last_seen: "2.0.0".into() }).unwrap();
+        store(
+            dir.path(),
+            &TreeState {
+                last_seen: "1.0.0".into(),
+            },
+        )
+        .unwrap();
+        store(
+            dir.path(),
+            &TreeState {
+                last_seen: "2.0.0".into(),
+            },
+        )
+        .unwrap();
         assert_eq!(load(dir.path()).unwrap().unwrap().last_seen, "2.0.0");
     }
 
     #[test]
     fn store_uses_atomic_rename() {
-        // After a successful store, no `.tmp` file should remain.
+        // After a successful store, nothing but state.toml remains
+        // (no tmp sibling of any spelling).
         let dir = tempdir().unwrap();
-        store(dir.path(), &TreeState { last_seen: "9.9".into() }).unwrap();
-        let tmp = dir.path().join(STATE_DIR).join(format!("{STATE_FILE}.tmp"));
-        assert!(!tmp.exists(), "leftover tmp file: {tmp:?}");
+        store(
+            dir.path(),
+            &TreeState {
+                last_seen: "9.9".into(),
+            },
+        )
+        .unwrap();
+        let entries: Vec<String> = fs::read_dir(dir.path().join(STATE_DIR))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            entries,
+            vec![STATE_FILE.to_string()],
+            "leftover files: {entries:?}"
+        );
     }
 
     #[test]
     fn store_creates_state_dir_if_missing() {
         let dir = tempdir().unwrap();
         assert!(!dir.path().join(STATE_DIR).exists());
-        store(dir.path(), &TreeState { last_seen: "0.1".into() }).unwrap();
+        store(
+            dir.path(),
+            &TreeState {
+                last_seen: "0.1".into(),
+            },
+        )
+        .unwrap();
         assert!(dir.path().join(STATE_DIR).is_dir());
     }
 
@@ -144,7 +154,13 @@ mod tests {
     #[test]
     fn store_rejects_empty_last_seen() {
         let dir = tempdir().unwrap();
-        let err = store(dir.path(), &TreeState { last_seen: String::new() }).unwrap_err();
+        let err = store(
+            dir.path(),
+            &TreeState {
+                last_seen: String::new(),
+            },
+        )
+        .unwrap_err();
         assert!(matches!(err, Error::StateLastSeenEmpty { .. }), "{err:?}");
         // And no state.toml should have been created.
         assert!(!state_path(dir.path()).exists());

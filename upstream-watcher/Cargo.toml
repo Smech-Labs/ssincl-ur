@@ -10,6 +10,7 @@ description = "Polls upstream release feeds (release-monitoring.org, GitHub/GitL
 [lib]
 
 [dependencies]
+repo-layout = { path = "../repo-layout" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
