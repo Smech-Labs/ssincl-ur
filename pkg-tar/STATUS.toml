@@ -2,9 +2,41 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tar.md"
 progress_pct = 80
-last_updated = "2026-05-20"
+last_updated = "2026-06-06"
 notes = """
-2026-05-20 (latest): write_bundle now refuses orphan blobs.
+2026-06-06 (latest): consume pkg_tuf::validate_snapshot (87c117d);
+dedupe read/write helpers.
+
+The two local validate_snapshot copies (read.rs and write.rs) are
+deleted; both paths now call pkg_tuf::validate_snapshot through a
+single wrapper in the new private src/common.rs, which maps the
+pkg-tuf errors onto pkg-tar's existing shape:
+  - MissingRoleBytes { role } -> MissingMetadataFile { name }
+    (role -> "<role>.json"; empty role bytes are the bundle-level
+    shape of a missing metadata file, fail closed)
+  - InvalidRoleEnvelope { role, source } ->
+    InvalidTufEnvelope { role, source: *source } (unboxed)
+  - any other pkg-tuf variant (out of contract) ->
+    InvalidTufEnvelope { role: "unknown", .. } (fail closed)
+Behavior delta: an empty-but-present metadata entry now surfaces
+as MissingMetadataFile instead of a JSON-parse InvalidTufEnvelope.
+No test assertions needed updating (tamper tests use non-empty
+garbage; role assertions unchanged).
+
+Also moved to common.rs: sha256_of and manifest_key, previously
+duplicated verbatim across read.rs/write.rs (2026-05-29 scan).
+The old manifest_path/blob_path duplicates were already gone via
+the repo-layout migration. decode_payload_sha256 (write, validates)
+and payload_key_from_validated_manifest (read, trusts pkg_format)
+stay separate on purpose -- different trust contracts.
+
+Removed the unused pkg-payload dependency from Cargo.toml (no
+references in src/ or tests/; manifests come via pkg-format).
+
+Tests: 59 green (3 + 35 + 4 + 17). Clippy: no new warnings (the
+pre-existing tests/scaffold.rs type_complexity warning remains).
+
+2026-05-20: write_bundle now refuses orphan blobs.
 
 validate_closure used to check manifest -> data_blobs but never
 the reverse. Unreferenced data_blobs entries -- bytes that no

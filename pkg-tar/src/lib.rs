@@ -17,6 +17,7 @@
 //! authoritative spec.
 
 mod bundle;
+mod common;
 mod error;
 mod read;
 mod write;

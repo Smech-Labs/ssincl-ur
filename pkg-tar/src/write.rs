@@ -1,11 +1,9 @@
 use std::io::Write;
 
-use pkg_format::Manifest;
-use pkg_tuf::{Signed, Snapshot as TufRoleSnapshot, Targets, Timestamp};
-use sha2::{Digest, Sha256 as Sha256Hasher};
 use tar::{EntryType, Header};
 
 use crate::bundle::{Closure, Sha256, TufSnapshot};
+use crate::common::{manifest_key, sha256_of, validate_snapshot};
 use crate::error::Error;
 
 /// Serialize `closure` plus `tuf_snapshot` into a `.pkgtar` byte stream
@@ -91,22 +89,6 @@ fn validate_closure(closure: &Closure) -> Result<(), Error> {
     Ok(())
 }
 
-fn validate_snapshot(snap: &TufSnapshot) -> Result<(), Error> {
-    Signed::<Targets>::parse(&snap.targets).map_err(|e| Error::InvalidTufEnvelope {
-        role: "targets",
-        source: e,
-    })?;
-    Signed::<TufRoleSnapshot>::parse(&snap.snapshot).map_err(|e| Error::InvalidTufEnvelope {
-        role: "snapshot",
-        source: e,
-    })?;
-    Signed::<Timestamp>::parse(&snap.timestamp).map_err(|e| Error::InvalidTufEnvelope {
-        role: "timestamp",
-        source: e,
-    })?;
-    Ok(())
-}
-
 fn decode_payload_sha256(hex_str: &str) -> Result<Sha256, Error> {
     // The data-blob layout (`data/<sha[:2]>/<sha[2:4]>/<sha>`, built
     // via repo_layout::data_target_key) is always lowercase-hex
@@ -135,17 +117,9 @@ fn decode_payload_sha256(hex_str: &str) -> Result<Sha256, Error> {
     Ok(out)
 }
 
-fn sha256_of(bytes: &[u8]) -> Sha256 {
-    let digest = Sha256Hasher::digest(bytes);
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&digest);
-    out
-}
-
 fn collect_entries(closure: &Closure, snap: &TufSnapshot) -> Vec<(String, Vec<u8>)> {
-    let mut entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(
-        closure.manifests.len() + closure.data_blobs.len() + 3,
-    );
+    let mut entries: Vec<(String, Vec<u8>)> =
+        Vec::with_capacity(closure.manifests.len() + closure.data_blobs.len() + 3);
     for m in &closure.manifests {
         entries.push((manifest_key(m), pkg_format::canonical_bytes(m)));
     }
@@ -154,19 +128,12 @@ fn collect_entries(closure: &Closure, snap: &TufSnapshot) -> Vec<(String, Vec<u8
     }
     entries.push(("metadata/targets.json".to_string(), snap.targets.clone()));
     entries.push(("metadata/snapshot.json".to_string(), snap.snapshot.clone()));
-    entries.push(("metadata/timestamp.json".to_string(), snap.timestamp.clone()));
+    entries.push((
+        "metadata/timestamp.json".to_string(),
+        snap.timestamp.clone(),
+    ));
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     entries
-}
-
-fn manifest_key(m: &Manifest) -> String {
-    repo_layout::pkgs_target_key(
-        &m.package.name,
-        &m.package.subpkg,
-        &m.package.version,
-        m.package.release.into(),
-        &m.package.arch,
-    )
 }
 
 fn emit_tar_zst<W: Write>(entries: &[(String, Vec<u8>)], out: W) -> Result<(), Error> {

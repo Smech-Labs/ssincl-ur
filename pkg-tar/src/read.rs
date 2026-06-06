@@ -4,10 +4,9 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use pkg_format::Manifest;
-use pkg_tuf::{Signed, Snapshot as TufRoleSnapshot, Targets, Timestamp};
-use sha2::{Digest, Sha256 as Sha256Hasher};
 
 use crate::bundle::{Closure, Sha256, TufSnapshot};
+use crate::common::{manifest_key, sha256_of, validate_snapshot};
 use crate::error::Error;
 
 /// Default per-entry size cap on a `.pkgtar` (8 GiB).
@@ -222,28 +221,29 @@ pub fn read_bundle_with<R: Read>(
     }
 
     let tuf_snapshot = TufSnapshot {
-        targets: targets.ok_or(Error::MissingMetadataFile { name: "targets.json" })?,
-        snapshot: snapshot.ok_or(Error::MissingMetadataFile { name: "snapshot.json" })?,
-        timestamp: timestamp.ok_or(Error::MissingMetadataFile { name: "timestamp.json" })?,
+        targets: targets.ok_or(Error::MissingMetadataFile {
+            name: "targets.json",
+        })?,
+        snapshot: snapshot.ok_or(Error::MissingMetadataFile {
+            name: "snapshot.json",
+        })?,
+        timestamp: timestamp.ok_or(Error::MissingMetadataFile {
+            name: "timestamp.json",
+        })?,
     };
     validate_snapshot(&tuf_snapshot)?;
 
     let mut manifests: Vec<Manifest> = Vec::with_capacity(manifest_bytes.len());
     for (path, bytes) in manifest_bytes {
-        let m = pkg_format::parse(&bytes).map_err(|e| Error::ManifestParse {
-            path,
-            source: e,
-        })?;
+        let m = pkg_format::parse(&bytes).map_err(|e| Error::ManifestParse { path, source: e })?;
         manifests.push(m);
     }
 
     for m in &manifests {
         let key = payload_key_from_validated_manifest(&m.payload.sha256);
-        let blob = blob_bytes
-            .get(&key)
-            .ok_or_else(|| Error::MissingBlob {
-                sha256_hex: m.payload.sha256.clone(),
-            })?;
+        let blob = blob_bytes.get(&key).ok_or_else(|| Error::MissingBlob {
+            sha256_hex: m.payload.sha256.clone(),
+        })?;
         let actual_len = blob.len() as u64;
         if actual_len != m.payload.size {
             return Err(Error::BlobSizeMismatch {
@@ -321,29 +321,16 @@ fn parse_blob_path(rest: &str) -> Option<Sha256> {
     if !full.starts_with(a) || !full[2..].starts_with(b) {
         return None;
     }
-    if !full.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+    if !full
+        .bytes()
+        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    {
         return None;
     }
     let decoded = hex::decode(full).ok()?;
     let mut out = [0u8; 32];
     out.copy_from_slice(&decoded);
     Some(out)
-}
-
-fn validate_snapshot(snap: &TufSnapshot) -> Result<(), Error> {
-    Signed::<Targets>::parse(&snap.targets).map_err(|e| Error::InvalidTufEnvelope {
-        role: "targets",
-        source: e,
-    })?;
-    Signed::<TufRoleSnapshot>::parse(&snap.snapshot).map_err(|e| Error::InvalidTufEnvelope {
-        role: "snapshot",
-        source: e,
-    })?;
-    Signed::<Timestamp>::parse(&snap.timestamp).map_err(|e| Error::InvalidTufEnvelope {
-        role: "timestamp",
-        source: e,
-    })?;
-    Ok(())
 }
 
 // pkg_format::parse already enforces 64 lowercase hex chars on
@@ -354,13 +341,6 @@ fn payload_key_from_validated_manifest(hex_str: &str) -> Sha256 {
     let mut out = [0u8; 32];
     hex::decode_to_slice(hex_str, &mut out)
         .expect("pkg_format validates manifest payload.sha256 hex shape at parse time");
-    out
-}
-
-fn sha256_of(bytes: &[u8]) -> Sha256 {
-    let digest = Sha256Hasher::digest(bytes);
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&digest);
     out
 }
 
@@ -469,16 +449,6 @@ impl<R: Read> BundleReader<R> {
     }
 }
 
-fn manifest_key(m: &Manifest) -> String {
-    repo_layout::pkgs_target_key(
-        &m.package.name,
-        &m.package.subpkg,
-        &m.package.version,
-        m.package.release.into(),
-        &m.package.arch,
-    )
-}
-
 fn stage_file(
     dest: &Path,
     rel: &str,
@@ -510,7 +480,9 @@ fn reject_unsafe_rel(rel: &str) -> Result<(), Error> {
             .components()
             .any(|c| !matches!(c, Component::Normal(_)));
     if unsafe_path {
-        return Err(Error::UnsafeExtractPath { rel: rel.to_string() });
+        return Err(Error::UnsafeExtractPath {
+            rel: rel.to_string(),
+        });
     }
     Ok(())
 }
@@ -661,7 +633,11 @@ mod cleanup_guard_tests {
 
         let err = guard.commit_all().unwrap_err();
         match err {
-            Error::ExtractCommitFailed { target, committed_count, .. } => {
+            Error::ExtractCommitFailed {
+                target,
+                committed_count,
+                ..
+            } => {
                 assert_eq!(target, final_b, "must name the failing target");
                 assert_eq!(
                     committed_count, 1,
