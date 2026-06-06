@@ -2,8 +2,27 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tuf.md"
 progress_pct = 95
-last_updated = "2026-06-04"
+last_updated = "2026-06-06"
 notes = """
+2026-06-06: API promotion per docs/design/foundations.md: pkg-tuf
+now owns the three-role bundle-snapshot validation that pkg-tar
+duplicated in read.rs and write.rs. New src/snapshot.rs exposes
+validate_snapshot(targets, snapshot, timestamp) -- free fn over the
+three byte slices (pkg-tuf does not own pkg-tar's TufSnapshot
+struct; layering forbids the reverse dependency). Unified contract
+= union of both pkg-tar copies, fail closed: non-empty bytes per
+role (new Error::MissingRoleBytes, the byte-level analog of the
+read side's MissingMetadataFile presence check), then Signed<T>
+parse per slot (JSON shape, _type discriminator, spec_version) with
+role attribution via new Error::InvalidRoleEnvelope { role, source:
+Box<Error> }. Check order targets -> snapshot -> timestamp, first
+failure wins (matches both prior copies). Structural only --
+signatures/expiry/meta-binding/rollback stay with verify_chain and
+friends. 13 tests in tests/snapshot.rs incl. role-swap shapes
+(field-identical snapshot/timestamp swap hits WrongRoleType;
+field-incompatible swap still slot-attributed). pkg-tar migration
+(deleting its two copies) is pkg-tar-lane work.
+
 2026-06-04: removed an expect() on the live signature-verification
 path. verify_role looked up root.keys.get(&sig.keyid).expect("keyid in
 allowed but missing from keys"); now `let Some(key) = ... else {

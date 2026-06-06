@@ -98,10 +98,7 @@ pub enum Error {
     UnsupportedHashAlgorithm(String),
 
     #[error("role {role} expired at {expires}")]
-    Expired {
-        role: &'static str,
-        expires: String,
-    },
+    Expired { role: &'static str, expires: String },
 
     #[error(
         "rollback detected for role {role}: trusted version {trusted}, candidate version {candidate}"
@@ -120,4 +117,13 @@ pub enum Error {
 
     #[error("target.hashes is empty: cannot verify blob bytes by length alone")]
     TargetHashesEmpty,
+
+    #[error("missing {role} role: empty bytes")]
+    MissingRoleBytes { role: &'static str },
+
+    #[error("invalid {role} envelope: {source}")]
+    InvalidRoleEnvelope {
+        role: &'static str,
+        source: Box<Error>,
+    },
 }

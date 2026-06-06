@@ -16,6 +16,7 @@
 //! verify_role::<T>(&Root, &Signed<T>) -> Result<u32, Error>
 //! verify_root(&[u8], previous: Option<&Root>) -> Result<Root, Error>
 //! verify_chain(&Root, ts: &[u8], ss: &[u8], tg: &[u8]) -> Result<Verified, Error>
+//! validate_snapshot(tg: &[u8], ss: &[u8], ts: &[u8]) -> Result<(), Error>
 //! ```
 //!
 //! Freshness (expiry against wall-clock) and rollback resistance against a
@@ -36,6 +37,7 @@ mod keyid;
 mod role;
 mod rollback;
 mod sign;
+mod snapshot;
 mod target;
 
 pub use chain::{Verified, verify_chain};
@@ -49,6 +51,7 @@ pub use role::{
 };
 pub use rollback::check_no_rollback;
 pub use sign::{Signer, enroll, verify_role, verify_root_rotation, verify_root_self};
+pub use snapshot::validate_snapshot;
 pub use target::verify_target;
 
 /// Parse a Root envelope, validate its self-signature, and -- if a previous
