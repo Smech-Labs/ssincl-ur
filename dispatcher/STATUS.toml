@@ -4,6 +4,13 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-06-06"
 notes = """
+2026-06-06: deploy-env wiring -- --config may be omitted on serve /
+check-config / worker / gc / stage-repo retract; it defaults to
+<data-root>/config/dispatch.toml with the root resolving like the
+systemd units ($URLINUX_DATA_ROOT, then
+~/.config/urlinux/deploy.env). Explicit --config wins; implied
+path logs one stderr line naming the source; no root fails loud.
+
 2026-06-06 (later): GET /api/v1/jobs gains ?limit= (default 1000,
 ceiling 10000, audit-style). The dashboard fetched the unbounded
 jobs table whole (~1.9KB/job -> multi-MB at scale); the cut keeps

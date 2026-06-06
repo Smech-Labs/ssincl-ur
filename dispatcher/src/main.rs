@@ -53,13 +53,34 @@ fn print_version() -> Result<(), Error> {
     Ok(())
 }
 
+/// `--config` fallback: `<data-root>/config/dispatch.toml`, the root
+/// resolving like the systemd units do ($URLINUX_DATA_ROOT, then
+/// ~/.config/urlinux/deploy.env). One stderr line names the source.
+fn implied_config_path(ctx: &str) -> Result<PathBuf, Error> {
+    match deploy_env::data_root() {
+        Ok(Some(r)) => {
+            let path = r.path.join("config/dispatch.toml");
+            eprintln!("dispatch {ctx}: config {} (from {})", path.display(), r.source);
+            Ok(path)
+        }
+        Ok(None) => Err(Error::ConfigInvalid {
+            message: format!(
+                "{ctx} needs --config <path>, or a data root via URLINUX_DATA_ROOT / \
+                 ~/.config/urlinux/deploy.env (config then defaults to \
+                 <root>/config/dispatch.toml)"
+            ),
+        }),
+        Err(e) => Err(Error::ConfigInvalid {
+            message: e.to_string(),
+        }),
+    }
+}
+
 fn check_config(args: &[String]) -> Result<(), Error> {
-    let path = args
-        .get(2)
-        .map(PathBuf::from)
-        .ok_or_else(|| Error::ConfigInvalid {
-            message: "check-config requires a config path".into(),
-        })?;
+    let path = match args.get(2).map(PathBuf::from) {
+        Some(p) => p,
+        None => implied_config_path("check-config")?,
+    };
     let cfg = load_config(&path)?;
     let _daemon = Daemon::from_config(cfg, Some(path.clone()))?;
     println!("ok: {}", path.display());
@@ -115,10 +136,11 @@ fn serve(args: &[String]) -> Result<(), Error> {
             args.iter()
                 .skip(2)
                 .find_map(|a| a.strip_prefix("--config=").map(PathBuf::from))
-        })
-        .ok_or_else(|| Error::ConfigInvalid {
-            message: "serve requires --config <path>".into(),
-        })?;
+        });
+    let path = match path {
+        Some(p) => p,
+        None => implied_config_path("serve")?,
+    };
     let cfg = load_config(&path)?;
     activate_probe_policy(&path)?;
     let daemon = Daemon::from_config(cfg, Some(path.clone()))?;
@@ -135,11 +157,10 @@ fn worker(args: &[String]) -> Result<(), Error> {
     let job_id = parse_flag(args, "--job").ok_or_else(|| Error::ConfigInvalid {
         message: "worker requires --job <id>".into(),
     })?;
-    let config_path = parse_flag(args, "--config")
-        .map(PathBuf::from)
-        .ok_or_else(|| Error::ConfigInvalid {
-            message: "worker requires --config <path>".into(),
-        })?;
+    let config_path = match parse_flag(args, "--config").map(PathBuf::from) {
+        Some(p) => p,
+        None => implied_config_path("worker")?,
+    };
 
     println!("dispatch worker: job_id={job_id} config={}", config_path.display());
     activate_probe_policy(&config_path)?;
@@ -161,11 +182,10 @@ fn worker(args: &[String]) -> Result<(), Error> {
 /// dispatch gc --config <path> [--dry-run]
 /// ```
 fn gc(args: &[String]) -> Result<(), Error> {
-    let config_path = parse_flag(args, "--config")
-        .map(PathBuf::from)
-        .ok_or_else(|| Error::ConfigInvalid {
-            message: "gc requires --config <path>".into(),
-        })?;
+    let config_path = match parse_flag(args, "--config").map(PathBuf::from) {
+        Some(p) => p,
+        None => implied_config_path("gc")?,
+    };
     let dry_run = args.iter().any(|a| a == "--dry-run");
     let cfg = load_config(&config_path)?;
     let store = SqliteStateStore::open(&cfg.state_dir)?;
@@ -280,11 +300,10 @@ fn stage_repo(args: &[String]) -> Result<(), Error> {
 ///   --dry-run            print the matching target keys + on-disk
 ///                        files, then exit without writing
 fn stage_repo_retract(args: &[String]) -> Result<(), Error> {
-    let config_path = parse_flag(args, "--config")
-        .map(PathBuf::from)
-        .ok_or_else(|| Error::ConfigInvalid {
-            message: "stage-repo retract requires --config <path>".into(),
-        })?;
+    let config_path = match parse_flag(args, "--config").map(PathBuf::from) {
+        Some(p) => p,
+        None => implied_config_path("stage-repo retract")?,
+    };
     let stage_repo_name = parse_flag(args, "--stage-repo").ok_or_else(|| Error::ConfigInvalid {
         message: "stage-repo retract requires --stage-repo <name>".into(),
     })?;
