@@ -2727,7 +2727,10 @@
     const [designer, scratchRes, jobs, runIndex] = await Promise.all([
       fetchDesigner(),
       fetchScratch(),
-      api("/api/v1/jobs").catch(() => []),
+      // Orphan detection needs the known-job-id set; ask for the
+      // server's ceiling so an old-but-alive attempt is not flagged
+      // just because its job aged past the default limit.
+      api("/api/v1/jobs?limit=10000").catch(() => []),
       fetch("/local/designer/run-index", { headers: { Accept: "application/json" } })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
@@ -5965,7 +5968,8 @@
     try {
       const [data, jobs] = await Promise.all([
         api("/api/v1/converge/status"),
-        api("/api/v1/jobs").catch(() => []),
+        // Only running jobs feed buildingRecipeSet.
+        api("/api/v1/jobs?state=running").catch(() => []),
       ]);
       clear(slot);
       if (!data || !data.length) {
@@ -6925,7 +6929,8 @@
     try {
       const [data, jobs] = await Promise.all([
         api("/api/v1/converge/status"),
-        api("/api/v1/jobs").catch(() => []),
+        // 30s header poll: running jobs only, not the whole table.
+        api("/api/v1/jobs?state=running").catch(() => []),
       ]);
       if (!Array.isArray(data) || !data.length) {
         el.hidden = true;
