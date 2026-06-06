@@ -28,9 +28,10 @@ impl PathPattern {
 #[derive(Debug, Clone, Default)]
 pub struct BuildEnv {
     /// Extra environment variables the overrides asked for. Layered
-    /// after probe defaults; reproducibility-reserved keys (LANG, TZ,
-    /// PATH, DESTDIR, SOURCE_DATE_EPOCH) are rejected at override-
-    /// parse time, not here.
+    /// after probe defaults; reproducibility-reserved keys (pkg-build's
+    /// runner-owned set plus SOURCE_DATE_EPOCH -- see
+    /// `recipe::is_reserved_env_key`) are rejected at override-parse
+    /// time, not here.
     pub extra_env: Vec<(String, String)>,
 
     /// Source-date-epoch the autobuilder pins for this run. Probes

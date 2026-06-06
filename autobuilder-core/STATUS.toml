@@ -4,6 +4,18 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-06-06"
 notes = """
+2026-06-06: recipe-level reserved-env-key check now delegates to
+pkg_build::is_reserved_env_key (newly re-exported) plus
+SOURCE_DATE_EPOCH, which stays reserved here only -- the pipeline
+injects it, while pkg-build *requires* it in plan.env. The previous
+private RESERVED_ENV_KEYS list had drifted (missing LC_ALL and
+RANLIB, and HOME as of today's pkg-build change), so a recipe
+setting those passed parse-time validation and failed late at
+plan.validate() inside the build. EnvKeyReserved's message and the
+BuildEnv::extra_env doc updated to the real set; the rejection test
+now covers all eight keys. Maintainer-approved cross-lane edit
+(paired with pkg-build's HOME=/build commit b672b24).
+
 2026-06-06: foundations migration -- elf-read + repo-layout consumed.
 (1) src/elf.rs no longer carries its own ELF dispatch: magic check,
 EI_CLASS dispatch, and DT_NEEDED/DT_SONAME parsing now come from the

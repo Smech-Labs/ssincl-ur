@@ -84,7 +84,7 @@ pub enum Error {
     EnvKeyInvalid { key: String },
 
     #[error(
-        "recipe.toml: [env] key {key:?} is reproducibility-reserved (LANG/TZ/PATH/DESTDIR/SOURCE_DATE_EPOCH)"
+        "recipe.toml: [env] key {key:?} is reproducibility-reserved (LC_ALL/LANG/TZ/PATH/HOME/DESTDIR/RANLIB/SOURCE_DATE_EPOCH)"
     )]
     EnvKeyReserved { key: String },
 

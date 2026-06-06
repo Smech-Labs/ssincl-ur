@@ -567,15 +567,19 @@ fn build_patches(raws: Vec<RawPatch>, recipe_root: &Path) -> Result<PatchSeriesR
     Ok(PatchSeriesRaw { patches: out })
 }
 
-/// Reproducibility-reserved env keys that recipes cannot override.
-const RESERVED_ENV_KEYS: &[&str] =
-    &["LANG", "TZ", "PATH", "DESTDIR", "SOURCE_DATE_EPOCH"];
+// Reproducibility-reserved env keys that recipes cannot override:
+// pkg-build's runner-owned set, plus SOURCE_DATE_EPOCH which the
+// pipeline injects (pkg-build requires it in plan.env, so it is not
+// reserved there).
+fn is_reserved_env_key(key: &str) -> bool {
+    pkg_build::is_reserved_env_key(key) || key == "SOURCE_DATE_EPOCH"
+}
 
 fn validate_env_key(key: &str) -> Result<(), Error> {
     if key.is_empty() || key.contains('=') || key.contains('\0') {
         return Err(Error::EnvKeyInvalid { key: key.to_string() });
     }
-    if RESERVED_ENV_KEYS.contains(&key) {
+    if is_reserved_env_key(key) {
         return Err(Error::EnvKeyReserved { key: key.to_string() });
     }
     Ok(())
@@ -1047,7 +1051,10 @@ value = "-O2"
 
     #[test]
     fn reproducibility_reserved_env_keys_rejected() {
-        for reserved in ["LANG", "TZ", "PATH", "DESTDIR", "SOURCE_DATE_EPOCH"] {
+        for reserved in [
+            "LC_ALL", "LANG", "TZ", "PATH", "HOME", "DESTDIR", "RANLIB",
+            "SOURCE_DATE_EPOCH",
+        ] {
             let (_td, root) = minimal_recipe_dir();
             write(
                 &root.join("recipe.toml"),
