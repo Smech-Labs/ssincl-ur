@@ -28,6 +28,9 @@ Can all start on day one, in parallel.
 | `test-coverage` | tarpaulin / cargo-llvm-cov | S (1w) |
 | `manifest-diff-ui` | TypeScript / Svelte/React/Vue | L (10w; frontend skill) |
 | `autobuilder-api` | -- | S (2w) |
+| `mcp-stdio` | serde_json | XS (2d) |
+| `uds-http` | tiny_http | S (1w) |
+| `elf-read` | object | XS (2d) |
 
 ### Tier 1 -- depend on Tier 0 only
 
