@@ -23,11 +23,15 @@ const USAGE: &str = "\
 license-mcp -- MCP server for per-file license detection
 
 usage:
-    license-mcp serve   <data-dir>   start the MCP server reading
+    license-mcp serve   [<data-dir>] start the MCP server reading
                                      JSON-RPC from stdin, writing
                                      to stdout. The corpus journal
                                      lives at <data-dir>/journal.sqlite
-                                     (created if absent).
+                                     (created if absent). An omitted
+                                     <data-dir> resolves from
+                                     $URLINUX_DATA_ROOT or
+                                     ~/.config/urlinux/deploy.env,
+                                     suffixed /license.
     license-mcp version              print version + exit
     license-mcp help                 print this message
 
@@ -54,12 +58,22 @@ fn main() -> ExitCode {
 }
 
 fn serve(data_dir_arg: Option<String>) -> ExitCode {
-    let data_dir = match data_dir_arg {
-        Some(d) if !d.is_empty() => PathBuf::from(d),
-        _ => {
-            eprintln!("license-mcp serve: missing <data-dir> argument\n\n{USAGE}");
-            return ExitCode::from(2);
-        }
+    let data_dir = match data_dir_arg.filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None => match deploy_env::resolve_data_dir(None, "license") {
+            Ok(r) => {
+                eprintln!(
+                    "license-mcp serve: data dir {} (from {})",
+                    r.path.display(),
+                    r.source
+                );
+                r.path
+            }
+            Err(e) => {
+                eprintln!("license-mcp serve: {e}\n\n{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
     };
 
     if let Err(e) = std::fs::create_dir_all(&data_dir) {

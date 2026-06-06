@@ -71,12 +71,42 @@ fn binary_unknown_subcommand_exits_two() {
 }
 
 #[test]
-fn binary_serve_without_data_dir_exits_two() {
-    let (code, _stdout, stderr) = run(&["serve"]);
-    assert_eq!(code, 2, "stderr = {stderr}");
+fn binary_serve_without_data_dir_and_no_resolution_exits_two() {
+    // Scrub both fallback sources (env var, $HOME deploy.env) so
+    // the run is hermetic regardless of the host's deployment.
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = env!("CARGO_BIN_EXE_license-mcp");
+    let output = Command::new(bin)
+        .arg("serve")
+        .env_remove("URLINUX_DATA_ROOT")
+        .env("HOME", tmp.path())
+        .output()
+        .expect("spawn license-mcp");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(2), "stderr = {stderr}");
     assert!(
-        stderr.contains("data-dir"),
-        "stderr should mention missing data-dir: {stderr}"
+        stderr.contains("data-dir") && stderr.contains("URLINUX_DATA_ROOT"),
+        "stderr should name the positional and the fallbacks: {stderr}"
+    );
+}
+
+#[test]
+fn binary_serve_resolves_data_dir_from_env_var_suffixed_license() {
+    // EOF on stdin: the server resolves <root>/license, inits the
+    // journal there, sees EOF, exits 0.
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = env!("CARGO_BIN_EXE_license-mcp");
+    let output = Command::new(bin)
+        .arg("serve")
+        .env("URLINUX_DATA_ROOT", tmp.path())
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn license-mcp");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(0), "stderr = {stderr}");
+    assert!(
+        tmp.path().join("license").join("journal.sqlite").is_file(),
+        "journal should land under <root>/license: {stderr}"
     );
 }
 
@@ -89,7 +119,7 @@ fn binary_serve_with_empty_stdin_exits_zero_after_journal_init() {
     let data_dir = tmp.path().join("license-data");
     let bin = env!("CARGO_BIN_EXE_license-mcp");
 
-    let mut child = Command::new(bin)
+    let child = Command::new(bin)
         .args(["serve", data_dir.to_str().unwrap()])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

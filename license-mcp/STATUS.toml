@@ -4,6 +4,13 @@ spec = "docs/components/license-mcp.md"
 progress_pct = 100
 last_updated = "2026-06-06"
 notes = """
+2026-06-06: deploy-env wiring -- serve's <data-dir> may be omitted in
+both binaries; it resolves like the systemd units do
+($URLINUX_DATA_ROOT, then ~/.config/urlinux/deploy.env), suffixed
+/license. Explicit argument wins; implied dir logs one stderr line
+naming the source; nothing resolving fails loud. Smoke tests pin
+both paths hermetically (scrubbed HOME/env).
+
 2026-06-06: foundations consolidation (4 commits). (1) JSON-RPC
 stdio transport moved onto the shared mcp-stdio crate: read loop,
 envelope builders, and error-code constants deleted from mcp.rs;
