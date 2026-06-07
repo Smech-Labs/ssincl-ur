@@ -179,7 +179,13 @@ pub const MAX_FILE_BYTES: usize = 1 << 20; // 1 MiB
 // (`header_snippet`) this is the cap for files that open with no comment
 // header (plain LICENSE / COPYING / data) or whose header runs longer
 // than this; commented source is trimmed to its header well under it.
-const UNKNOWN_SNIPPET_BYTES: usize = 4096;
+// 8 KiB, not 4: ltmain.sh-class files front-load that much
+// description boilerplate before the license block, and a snippet
+// cut mid-exception is unreviewable AND a wrong matcher (it claims
+// the WITH rider while carrying none of its text). Persistence
+// triage keeps only license-shaped unknowns, so the larger cap
+// stays cheap.
+const UNKNOWN_SNIPPET_BYTES: usize = 8192;
 
 /// Decode a wire-form submissions array (`[{label, bytes_base64}]`)
 /// into owned `(label, bytes)` pairs, enforcing [`MAX_FILE_BYTES`]
