@@ -1,7 +1,7 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 60
+progress_pct = 65
 last_updated = "2026-06-07"
 notes = """
 2026-06-07 (5): tag-template normalization landed (fb65c17),
