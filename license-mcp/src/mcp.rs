@@ -472,7 +472,8 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let matched_count = (report.stats.spdx_tag
         + report.stats.spdx_tag_conflict
         + report.stats.askalono_builtin
-        + report.stats.askalono_custom) as i64;
+        + report.stats.askalono_custom
+        + report.stats.askalono_contained) as i64;
     let scan_id = ctx
         .journal
         .insert_scan(&NewScan {

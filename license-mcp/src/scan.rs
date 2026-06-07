@@ -49,6 +49,11 @@ pub enum DetectionSource {
     SpdxTagConflict,
     AskalonoBuiltin,
     AskalonoCustom,
+    /// Containment scan: the file is a concatenation (custom
+    /// notice + one or more full license texts appended) that
+    /// defeats whole-text matching; askalono's Elimination
+    /// strategy identified the contained bodies individually.
+    AskalonoContained,
     LowConfidence,
     NoMatch,
 }
@@ -60,6 +65,7 @@ impl DetectionSource {
             DetectionSource::SpdxTagConflict => "spdx_tag_conflict",
             DetectionSource::AskalonoBuiltin => "askalono_builtin",
             DetectionSource::AskalonoCustom => "askalono_custom",
+            DetectionSource::AskalonoContained => "askalono_contained",
             DetectionSource::LowConfidence => "low_confidence",
             DetectionSource::NoMatch => "no_match",
         }
@@ -142,6 +148,8 @@ pub struct ScanStats {
     pub spdx_tag_conflict: usize,
     pub askalono_builtin: usize,
     pub askalono_custom: usize,
+    #[serde(default)]
+    pub askalono_contained: usize,
     pub low_confidence: usize,
     pub unknowns: usize,
 }
@@ -219,6 +227,7 @@ pub fn merge_reports(into: &mut ScanReport, chunk: ScanReport) {
     into.stats.spdx_tag_conflict += chunk.stats.spdx_tag_conflict;
     into.stats.askalono_builtin += chunk.stats.askalono_builtin;
     into.stats.askalono_custom += chunk.stats.askalono_custom;
+    into.stats.askalono_contained += chunk.stats.askalono_contained;
     into.stats.low_confidence += chunk.stats.low_confidence;
     into.stats.unknowns += chunk.stats.unknowns;
 }
@@ -260,6 +269,7 @@ pub fn scan_submissions(
             DetectionSource::SpdxTagConflict => stats.spdx_tag_conflict += 1,
             DetectionSource::AskalonoBuiltin => stats.askalono_builtin += 1,
             DetectionSource::AskalonoCustom => stats.askalono_custom += 1,
+            DetectionSource::AskalonoContained => stats.askalono_contained += 1,
             DetectionSource::LowConfidence => stats.low_confidence += 1,
             DetectionSource::NoMatch => stats.unknowns += 1,
         }
@@ -333,6 +343,12 @@ fn scan_one(
             );
         }
         StoreMatchOutcome::LowConfidence { spdx, score } => {
+            // A low-confidence whole-text hit is often a container
+            // file (notice preamble + one license body); the
+            // containment scan resolves those cleanly.
+            if let Some(pf) = try_contained(sub, builtin) {
+                return (pf, None);
+            }
             return (
                 PerFile {
                     label: sub.label.to_string(),
@@ -377,6 +393,9 @@ fn scan_one(
             // Low-confidence tier-3 hit. Surface the SPDX (via
             // the lookup map) for the UI even though we won't
             // auto-accept it.
+            if let Some(pf) = try_contained(sub, builtin) {
+                return (pf, None);
+            }
             let resolved_spdx = custom_spdx_by_template
                 .get(&template_name)
                 .cloned()
@@ -397,6 +416,16 @@ fn scan_one(
             );
         }
         StoreMatchOutcome::None => {}
+    }
+
+    // Tier 3.5: containment. A concatenated license file (notice
+    // preamble + full license texts appended, the e2fsprogs-NOTICE
+    // shape) defeats whole-text matching -- every region dilutes
+    // every template's score. The keyword gate inside
+    // `try_contained` keeps the expensive scan off headerless
+    // source files (the bulk of residue).
+    if let Some(pf) = try_contained(sub, builtin) {
+        return (pf, None);
     }
 
     // Tier 4: residue. Emit an Unknown with a stable id so the
@@ -422,6 +451,56 @@ fn scan_one(
             suggested_spdx: None,
         }),
     )
+}
+
+/// Containment attempt: when the whole-text match was not a clean
+/// Found (low-confidence or nothing) and the text looks
+/// license-shaped, ask askalono for the licenses contained within.
+/// Some(per_file) on success, None to fall back to the ladder's
+/// original outcome.
+fn try_contained(sub: &Submission<'_>, builtin: &TemplateStore) -> Option<PerFile> {
+    if !looks_license_shaped(sub.bytes) {
+        return None;
+    }
+    let contained =
+        autobuilder_license::scan_contained(builtin, sub.bytes, crate::HIGH_CONFIDENCE);
+    if contained.is_empty() {
+        return None;
+    }
+    let min_score = contained
+        .iter()
+        .map(|(_, s)| *s)
+        .fold(f32::INFINITY, f32::min);
+    Some(PerFile {
+        label: sub.label.to_string(),
+        source: DetectionSource::AskalonoContained,
+        spdx: contained.into_iter().map(|(name, _)| name).collect(),
+        score: Some(min_score),
+        low_confidence: None,
+        template_name: None,
+    })
+}
+
+/// Cheap gate in front of the containment scan: does the text
+/// carry any license-shaped language at all? Headerless source
+/// files (the bulk of residue) fail this in microseconds; only
+/// notice/COPYING-shaped text pays for the Elimination scan.
+fn looks_license_shaped(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let lower = text.to_lowercase();
+    const SIGNALS: &[&str] = &[
+        "copyright",
+        "license",
+        "licence",
+        "permission is hereby",
+        "warranty",
+        "public domain",
+        "all rights reserved",
+        "spdx",
+    ];
+    SIGNALS.iter().any(|sig| lower.contains(sig))
 }
 
 /// Build the resolvable [`Unknown`] for a low-confidence askalono
@@ -755,6 +834,47 @@ copies or substantial portions of the Software.
     }
 
     #[test]
+    fn concatenated_notice_matches_via_containment_tier() {
+        // The e2fsprogs-NOTICE shape: a custom multi-license notice
+        // paragraph with a full license text appended. Whole-text
+        // matching dilutes below the floor; the containment rung
+        // must still book the appended body as a real match that
+        // feeds the aggregate.
+        let notice = "This package, the EXAMPLE filesystem utilities, are made \
+available under the GNU Public License version 2, with the exception of the \
+lib/foo library which is made available under an MIT-style license. Please \
+see lib/foo/COPYING for more details. The most recent officially distributed \
+version can be found at https://example.org. If you need to make a \
+distribution, that's the one you should use.\n\n\
+----------------------------------------------------------------------\n\n";
+        let mut combined = notice.as_bytes().to_vec();
+        combined.extend_from_slice(MIT_REAL_INSTANCE);
+
+        let r = scan_submissions(
+            &[sub("NOTICE", &combined)],
+            &builtin_with_mit(),
+            &empty(),
+            &no_lookup(),
+        );
+        let pf = &r.per_file[0];
+        assert_eq!(pf.source, DetectionSource::AskalonoContained, "{pf:?}");
+        assert_eq!(pf.spdx, vec!["MIT".to_string()]);
+        assert!(pf.score.unwrap() >= crate::HIGH_CONFIDENCE);
+        assert_eq!(r.stats.askalono_contained, 1);
+        assert!(r.unknowns.is_empty(), "a contained match is not an unknown");
+    }
+
+    #[test]
+    fn headerless_source_skips_the_containment_scan() {
+        // No license-shaped language at all: the keyword gate must
+        // short-circuit straight to residue (the containment scan is
+        // too expensive to run on every plain source file).
+        assert!(!looks_license_shaped(b"int main(void) { return 7; }\n"));
+        assert!(looks_license_shaped(b"# Copyright (c) Example\n"));
+        assert!(!looks_license_shaped(&[0xff, 0xfe]));
+    }
+
+    #[test]
     fn unknown_falls_through_to_residue_and_gets_stable_id() {
         let unrelated =
             b"int main(void) { fprintf(stderr, \"hello\\n\"); return 42; }\n";
@@ -818,6 +938,10 @@ copies or substantial portions of the Software.
         assert_eq!(
             DetectionSource::AskalonoCustom.as_str(),
             "askalono_custom"
+        );
+        assert_eq!(
+            DetectionSource::AskalonoContained.as_str(),
+            "askalono_contained"
         );
         assert_eq!(DetectionSource::LowConfidence.as_str(), "low_confidence");
         assert_eq!(DetectionSource::NoMatch.as_str(), "no_match");

@@ -236,7 +236,8 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
             DetectionSource::SpdxTag
             | DetectionSource::SpdxTagConflict
             | DetectionSource::AskalonoBuiltin
-            | DetectionSource::AskalonoCustom => {
+            | DetectionSource::AskalonoCustom
+            | DetectionSource::AskalonoContained => {
                 for s in &pf.spdx {
                     collected.insert(s.clone());
                 }

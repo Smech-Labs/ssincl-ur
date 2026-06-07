@@ -354,9 +354,11 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
         Err(e) => return HttpResponse::err(500, format!("clock: {e}")),
     };
     let stats = &session.report.stats;
-    let matched_count =
-        (stats.spdx_tag + stats.spdx_tag_conflict + stats.askalono_builtin + stats.askalono_custom)
-            as i64;
+    let matched_count = (stats.spdx_tag
+        + stats.spdx_tag_conflict
+        + stats.askalono_builtin
+        + stats.askalono_custom
+        + stats.askalono_contained) as i64;
     let scan_id = match j.insert_scan(&NewScan {
         started_at: session.started_at.clone(),
         finished_at,
