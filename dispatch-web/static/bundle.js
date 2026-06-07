@@ -7426,8 +7426,31 @@
               ranked.push({ id, a, b, score, segA, segB });
             }
             ranked.sort((a, b) => b.score - a.score);
-            rankCache.set(u.id, ranked);
-            return ranked;
+            // GNU-family usage correction: -only and -or-later share
+            // ONE body (the "any later version" phrase is in the
+            // license's own how-to-apply appendix), so commonality
+            // cannot distinguish them -- the discriminator is the
+            // SNIPPET's grant. A header saying "or (at your option)
+            // any later version" books -or-later; one without books
+            // -only. The booked id flips accordingly; the reference
+            // text is identical either way.
+            const laterCue = /\bor\b[^.]{0,60}any later version/i.test(snippet);
+            for (const c of ranked) {
+              if (laterCue && /-only$/.test(c.id)) {
+                c.id = c.id.replace(/-only$/, "-or-later");
+                c.usage = "snippet grants any-later-version";
+              } else if (!laterCue && /-or-later$/.test(c.id)) {
+                c.id = c.id.replace(/-or-later$/, "-only");
+                c.usage = "snippet grants no later version";
+              }
+            }
+            // Correction can collapse sibling forms onto one id;
+            // keep the best-scoring instance of each.
+            const seen = new Set();
+            const deduped = ranked.filter((c) =>
+              seen.has(c.id) ? false : (seen.add(c.id), true));
+            rankCache.set(u.id, deduped);
+            return deduped;
           }
 
           // Typing any SPDX id into the field pulls that reference
@@ -7473,6 +7496,9 @@
             navLabel.textContent =
               `${c.id}  ${Math.round(c.a * 100)}% of snippet / ` +
               `${Math.round(c.b * 100)}% of reference  (${refIdx + 1}/${ranked.length})`;
+            navLabel.title = c.usage
+              ? `usage form chosen from the snippet: ${c.usage}`
+              : "";
             spdxInput.value = c.id;
             refPrev.disabled = refIdx === 0;
             refNext.disabled = refIdx >= ranked.length - 1;
