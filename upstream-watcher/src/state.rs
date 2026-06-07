@@ -1,10 +1,12 @@
-//! Tree-state metadata: last-seen upstream version for one upstream.
+//! Watcher state: last-seen upstream version per watched upstream.
 //!
-//! State lives in the watched per-upstream directory at
-//! `.upstream-watcher/state.toml`. The watcher reads it fresh per
-//! poll and writes it back (atomic rename) only after a successful
-//! designer handoff. No in-memory cache backs this file -- restart
-//! idempotency depends on it being authoritative.
+//! State lives in a watcher-owned state root, one file per watched
+//! upstream at `<state_root>/<name>.toml` -- never inside the
+//! watched recipe tree, which the watcher treats as read-only. The
+//! watcher reads it fresh per poll and writes it back (atomic
+//! rename) only after a successful designer handoff. No in-memory
+//! cache backs this file -- restart idempotency depends on it being
+//! authoritative.
 
 use std::fs;
 use std::io;
@@ -14,26 +16,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 
-const STATE_DIR: &str = ".upstream-watcher";
-const STATE_FILE: &str = "state.toml";
-
 /// Last-seen-version record for one watched upstream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TreeState {
     pub last_seen: String,
 }
 
-/// Path the state file lives at, inside `recipe_dir`.
-pub fn state_path(recipe_dir: &Path) -> PathBuf {
-    recipe_dir.join(STATE_DIR).join(STATE_FILE)
+/// Path the state file for the upstream `name` lives at, inside
+/// `state_root`.
+pub fn state_path(state_root: &Path, name: &str) -> PathBuf {
+    state_root.join(format!("{name}.toml"))
 }
 
-/// Load the state file for `recipe_dir`.
+/// Load the state file for the upstream `name`.
 ///
 /// Returns `Ok(None)` when the file does not exist -- the natural
 /// "never polled" case, distinct from a parse failure.
-pub fn load(recipe_dir: &Path) -> Result<Option<TreeState>, Error> {
-    let path = state_path(recipe_dir);
+pub fn load(state_root: &Path, name: &str) -> Result<Option<TreeState>, Error> {
+    let path = state_path(state_root, name);
     let text = match fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -49,12 +49,12 @@ pub fn load(recipe_dir: &Path) -> Result<Option<TreeState>, Error> {
     Ok(Some(state))
 }
 
-/// Persist `state` to the state file inside `recipe_dir`, replacing
-/// any prior content. Atomic-rename via `repo_layout::atomic_write`
-/// (tmp + fsync + rename + parent-dir fsync) -- readers never
-/// observe a truncated state.toml.
-pub fn store(recipe_dir: &Path, state: &TreeState) -> Result<(), Error> {
-    let path = state_path(recipe_dir);
+/// Persist `state` for the upstream `name`, replacing any prior
+/// content. Atomic-rename via `repo_layout::atomic_write` (tmp +
+/// fsync + rename + parent-dir fsync) -- readers never observe a
+/// truncated state file.
+pub fn store(state_root: &Path, name: &str, state: &TreeState) -> Result<(), Error> {
+    let path = state_path(state_root, name);
     if state.last_seen.is_empty() {
         return Err(Error::StateLastSeenEmpty { path });
     }
@@ -71,7 +71,7 @@ mod tests {
     #[test]
     fn load_returns_none_when_missing() {
         let dir = tempdir().unwrap();
-        assert_eq!(load(dir.path()).unwrap(), None);
+        assert_eq!(load(dir.path(), "bash").unwrap(), None);
     }
 
     #[test]
@@ -80,8 +80,22 @@ mod tests {
         let state = TreeState {
             last_seen: "1.2.3".into(),
         };
-        store(dir.path(), &state).unwrap();
-        assert_eq!(load(dir.path()).unwrap(), Some(state));
+        store(dir.path(), "bash", &state).unwrap();
+        assert_eq!(load(dir.path(), "bash").unwrap(), Some(state));
+    }
+
+    #[test]
+    fn state_is_per_name() {
+        let dir = tempdir().unwrap();
+        store(
+            dir.path(),
+            "bash",
+            &TreeState {
+                last_seen: "5.3".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(load(dir.path(), "zlib").unwrap(), None);
     }
 
     #[test]
@@ -89,6 +103,7 @@ mod tests {
         let dir = tempdir().unwrap();
         store(
             dir.path(),
+            "bash",
             &TreeState {
                 last_seen: "1.0.0".into(),
             },
@@ -96,58 +111,63 @@ mod tests {
         .unwrap();
         store(
             dir.path(),
+            "bash",
             &TreeState {
                 last_seen: "2.0.0".into(),
             },
         )
         .unwrap();
-        assert_eq!(load(dir.path()).unwrap().unwrap().last_seen, "2.0.0");
+        assert_eq!(
+            load(dir.path(), "bash").unwrap().unwrap().last_seen,
+            "2.0.0"
+        );
     }
 
     #[test]
     fn store_uses_atomic_rename() {
-        // After a successful store, nothing but state.toml remains
+        // After a successful store, nothing but <name>.toml remains
         // (no tmp sibling of any spelling).
         let dir = tempdir().unwrap();
         store(
             dir.path(),
+            "bash",
             &TreeState {
                 last_seen: "9.9".into(),
             },
         )
         .unwrap();
-        let entries: Vec<String> = fs::read_dir(dir.path().join(STATE_DIR))
+        let entries: Vec<String> = fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(
             entries,
-            vec![STATE_FILE.to_string()],
+            vec!["bash.toml".to_string()],
             "leftover files: {entries:?}"
         );
     }
 
     #[test]
-    fn store_creates_state_dir_if_missing() {
+    fn store_creates_state_root_if_missing() {
         let dir = tempdir().unwrap();
-        assert!(!dir.path().join(STATE_DIR).exists());
+        let root = dir.path().join("state");
+        assert!(!root.exists());
         store(
-            dir.path(),
+            &root,
+            "bash",
             &TreeState {
                 last_seen: "0.1".into(),
             },
         )
         .unwrap();
-        assert!(dir.path().join(STATE_DIR).is_dir());
+        assert!(root.is_dir());
     }
 
     #[test]
     fn load_rejects_empty_last_seen() {
         let dir = tempdir().unwrap();
-        let state_dir = dir.path().join(STATE_DIR);
-        fs::create_dir_all(&state_dir).unwrap();
-        fs::write(state_dir.join(STATE_FILE), "last_seen = \"\"\n").unwrap();
-        let err = load(dir.path()).unwrap_err();
+        fs::write(dir.path().join("bash.toml"), "last_seen = \"\"\n").unwrap();
+        let err = load(dir.path(), "bash").unwrap_err();
         assert!(matches!(err, Error::StateLastSeenEmpty { .. }), "{err:?}");
     }
 
@@ -156,29 +176,28 @@ mod tests {
         let dir = tempdir().unwrap();
         let err = store(
             dir.path(),
+            "bash",
             &TreeState {
                 last_seen: String::new(),
             },
         )
         .unwrap_err();
         assert!(matches!(err, Error::StateLastSeenEmpty { .. }), "{err:?}");
-        // And no state.toml should have been created.
-        assert!(!state_path(dir.path()).exists());
+        // And no state file should have been created.
+        assert!(!state_path(dir.path(), "bash").exists());
     }
 
     #[test]
     fn load_surfaces_parse_error() {
         let dir = tempdir().unwrap();
-        let state_dir = dir.path().join(STATE_DIR);
-        fs::create_dir_all(&state_dir).unwrap();
-        fs::write(state_dir.join(STATE_FILE), "this isn't valid = = toml\n").unwrap();
-        let err = load(dir.path()).unwrap_err();
+        fs::write(dir.path().join("bash.toml"), "this isn't valid = = toml\n").unwrap();
+        let err = load(dir.path(), "bash").unwrap_err();
         assert!(matches!(err, Error::Parse { .. }), "{err:?}");
     }
 
     #[test]
-    fn state_path_is_under_state_dir() {
-        let p = state_path(Path::new("/tmp/tree"));
-        assert_eq!(p, Path::new("/tmp/tree/.upstream-watcher/state.toml"));
+    fn state_path_is_name_keyed_under_root() {
+        let p = state_path(Path::new("/var/lib/uw"), "util-linux");
+        assert_eq!(p, Path::new("/var/lib/uw/util-linux.toml"));
     }
 }

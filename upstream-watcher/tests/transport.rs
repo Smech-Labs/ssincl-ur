@@ -42,13 +42,14 @@ fn serve_one(status: u16, body: &'static str) -> (String, std::thread::JoinHandl
     (url, handle)
 }
 
-fn cfg(api_base: String, recipe_dir: std::path::PathBuf) -> WatchConfig {
+fn cfg(api_base: String, base: &std::path::Path) -> WatchConfig {
     WatchConfig {
         source_kind: SourceKind::GithubReleases {
             repo: "owner/repo".into(),
         },
         upstream_url: api_base,
-        recipe_dir,
+        recipe_dir: base.join("repo"),
+        state_root: base.join("state"),
         poll_interval: Duration::from_secs(0),
     }
 }
@@ -57,7 +58,7 @@ fn cfg(api_base: String, recipe_dir: std::path::PathBuf) -> WatchConfig {
 fn observes_release_through_real_transport() {
     let dir = tempdir().unwrap();
     let (url, served) = serve_one(200, RELEASE_OK);
-    let v = poll_once(&cfg(url, dir.path().into()))
+    let v = poll_once(&cfg(url, dir.path()))
         .unwrap()
         .expect("new version");
     assert_eq!(v.raw, "v2.0.1");
@@ -77,7 +78,7 @@ fn observes_release_through_real_transport() {
 fn real_transport_404_means_no_releases_yet() {
     let dir = tempdir().unwrap();
     let (url, served) = serve_one(404, r#"{"message":"Not Found"}"#);
-    assert_eq!(poll_once(&cfg(url, dir.path().into())).unwrap(), None);
+    assert_eq!(poll_once(&cfg(url, dir.path())).unwrap(), None);
     served.join().unwrap();
 }
 
@@ -85,7 +86,7 @@ fn real_transport_404_means_no_releases_yet() {
 fn real_transport_5xx_surfaces_http_status() {
     let dir = tempdir().unwrap();
     let (url, served) = serve_one(503, "unavailable");
-    let err = poll_once(&cfg(url, dir.path().into())).unwrap_err();
+    let err = poll_once(&cfg(url, dir.path())).unwrap_err();
     match err {
         upstream_watcher::Error::HttpStatus { status, .. } => assert_eq!(status, 503),
         other => panic!("{other:?}"),
@@ -101,7 +102,7 @@ fn real_transport_connection_refused_is_transport_error() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
     };
-    let err = poll_once(&cfg(format!("http://127.0.0.1:{port}"), dir.path().into())).unwrap_err();
+    let err = poll_once(&cfg(format!("http://127.0.0.1:{port}"), dir.path())).unwrap_err();
     assert!(
         matches!(err, upstream_watcher::Error::Http { .. }),
         "{err:?}"

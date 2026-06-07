@@ -14,11 +14,13 @@ use std::time::Duration;
 
 use upstream_watcher::{SourceKind, WatchConfig, bump, load_state, poll_once};
 
-const USAGE: &str = "usage: upstream-watcher poll (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--api-base URL]
+const USAGE: &str = "usage: upstream-watcher poll (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
 
 Runs one read-only poll of an upstream and reports what it observed.
 Prints the recipe.toml bump that a new version would produce, without
-applying it.";
+applying it. State is read from --state-root (default:
+$XDG_STATE_HOME/upstream-watcher or ~/.local/state/upstream-watcher),
+keyed by the --tree directory's name; never from inside the tree.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -54,7 +56,20 @@ fn run(args: &[String]) -> Result<(), Failure> {
 struct PollOpts {
     source: Source,
     tree: PathBuf,
+    state_root: PathBuf,
     api_base: Option<String>,
+}
+
+fn default_state_root() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
+        if !xdg.is_empty() {
+            return Some(PathBuf::from(xdg).join("upstream-watcher"));
+        }
+    }
+    std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".local/state/upstream-watcher"))
 }
 
 enum Source {
@@ -68,6 +83,7 @@ impl PollOpts {
         let mut package = None;
         let mut distro = "Fedora".to_string();
         let mut tree = None;
+        let mut state_root = None;
         let mut api_base = None;
         let mut it = args.iter();
         while let Some(flag) = it.next() {
@@ -81,6 +97,7 @@ impl PollOpts {
                 "--anitya" => package = Some(value("--anitya")?),
                 "--distro" => distro = value("--distro")?,
                 "--tree" => tree = Some(PathBuf::from(value("--tree")?)),
+                "--state-root" => state_root = Some(PathBuf::from(value("--state-root")?)),
                 "--api-base" => api_base = Some(value("--api-base")?),
                 other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
             }
@@ -102,9 +119,13 @@ impl PollOpts {
             }
         };
         let tree = tree.ok_or_else(|| Failure::Usage("--tree DIR is required".into()))?;
+        let state_root = state_root.or_else(default_state_root).ok_or_else(|| {
+            Failure::Usage("--state-root DIR is required (no XDG_STATE_HOME or HOME set)".into())
+        })?;
         Ok(Self {
             source,
             tree,
+            state_root,
             api_base,
         })
     }
@@ -112,7 +133,17 @@ impl PollOpts {
 
 fn poll(opts: &PollOpts) -> Result<(), Failure> {
     let runtime = |e: upstream_watcher::Error| Failure::Runtime(e.to_string());
-    match load_state(&opts.tree).map_err(runtime)? {
+    let name = opts
+        .tree
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            Failure::Usage(format!(
+                "--tree {} has no terminal name to key state by",
+                opts.tree.display()
+            ))
+        })?;
+    match load_state(&opts.state_root, name).map_err(runtime)? {
         Some(state) => println!("state:    last_seen {}", state.last_seen),
         None => println!("state:    none (never polled)"),
     }
@@ -136,6 +167,7 @@ fn poll(opts: &PollOpts) -> Result<(), Failure> {
             .clone()
             .unwrap_or_else(|| default_base.to_string()),
         recipe_dir: opts.tree.clone(),
+        state_root: opts.state_root.clone(),
         poll_interval: Duration::from_secs(0),
     };
     let Some(observed) = poll_once(&config).map_err(runtime)? else {

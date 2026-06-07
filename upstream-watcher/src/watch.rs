@@ -47,9 +47,22 @@ pub fn poll_once_with(
     config: &WatchConfig,
     fetcher: &dyn Fetcher,
 ) -> Result<Option<NewVersion>, Error> {
-    let prior = load(&config.recipe_dir)?;
+    let name = upstream_name(config)?;
+    let prior = load(&config.state_root, name)?;
     let observed = poll_source(&config.source_kind, &config.upstream_url, fetcher)?;
     Ok(filter_new(prior.as_ref(), observed))
+}
+
+/// The state-file key for this watch: the recipe dir's terminal
+/// directory name, which by registry convention is the recipe name.
+fn upstream_name(config: &WatchConfig) -> Result<&str, Error> {
+    config
+        .recipe_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| Error::RecipeDirName {
+            path: config.recipe_dir.clone(),
+        })
 }
 
 fn poll_source(
@@ -108,24 +121,26 @@ mod tests {
         }
     }
 
-    fn github_cfg(recipe_dir: PathBuf) -> WatchConfig {
+    fn github_cfg(base: &std::path::Path) -> WatchConfig {
         WatchConfig {
             source_kind: SourceKind::GithubReleases {
                 repo: "owner/repo".into(),
             },
             upstream_url: "https://api.github.com".into(),
-            recipe_dir,
+            recipe_dir: base.join("repo"),
+            state_root: base.join("state"),
             poll_interval: Duration::from_secs(60),
         }
     }
 
-    fn gitlab_cfg(recipe_dir: PathBuf) -> WatchConfig {
+    fn gitlab_cfg(base: &std::path::Path) -> WatchConfig {
         WatchConfig {
             source_kind: SourceKind::GitlabReleases {
                 project: "g/p".into(),
             },
             upstream_url: "https://gitlab.example".into(),
-            recipe_dir,
+            recipe_dir: base.join("proj"),
+            state_root: base.join("state"),
             poll_interval: Duration::from_secs(60),
         }
     }
@@ -137,16 +152,16 @@ mod tests {
 
     #[test]
     fn poll_once_reads_state_before_dispatching_backend() {
-        // Corrupt state.toml -> Parse error must surface (proves
+        // Corrupt state file -> Parse error must surface (proves
         // state load happens before any fetcher call).
         let dir = tempdir().unwrap();
-        let state_dir = dir.path().join(".upstream-watcher");
-        std::fs::create_dir_all(&state_dir).unwrap();
-        std::fs::write(state_dir.join("state.toml"), "= broken").unwrap();
+        let cfg = github_cfg(dir.path());
+        std::fs::create_dir_all(&cfg.state_root).unwrap();
+        std::fs::write(cfg.state_root.join("repo.toml"), "= broken").unwrap();
         // Fetcher should never be invoked -- this'd panic on .take()
         // a second time if we erroneously fell through to the call.
         let m = MockFetcher::new(500, "");
-        let err = poll_once_with(&github_cfg(dir.path().into()), &m).unwrap_err();
+        let err = poll_once_with(&cfg, &m).unwrap_err();
         assert!(matches!(err, Error::Parse { .. }), "{err:?}");
     }
 
@@ -154,25 +169,53 @@ mod tests {
     fn poll_once_dispatches_to_github_backend() {
         let dir = tempdir().unwrap();
         let m = MockFetcher::new(200, RELEASE_OK);
-        let v = poll_once_with(&github_cfg(dir.path().into()), &m).unwrap();
+        let v = poll_once_with(&github_cfg(dir.path()), &m).unwrap();
         assert_eq!(v.unwrap().raw, "v1.2.3");
     }
 
     #[test]
     fn poll_once_filters_against_prior_state() {
         let dir = tempdir().unwrap();
+        let cfg = github_cfg(dir.path());
         store(
-            dir.path(),
+            &cfg.state_root,
+            "repo",
             &TreeState {
                 last_seen: "v1.2.3".into(),
             },
         )
         .unwrap();
         let m = MockFetcher::new(200, RELEASE_OK);
-        assert_eq!(
-            poll_once_with(&github_cfg(dir.path().into()), &m).unwrap(),
-            None
-        );
+        assert_eq!(poll_once_with(&cfg, &m).unwrap(), None);
+    }
+
+    #[test]
+    fn poll_once_state_is_keyed_by_recipe_dir_name() {
+        // Same state root, different recipe dir -> prior state for
+        // another upstream must not suppress this one.
+        let dir = tempdir().unwrap();
+        let cfg = github_cfg(dir.path());
+        store(
+            &cfg.state_root,
+            "other-upstream",
+            &TreeState {
+                last_seen: "v1.2.3".into(),
+            },
+        )
+        .unwrap();
+        let m = MockFetcher::new(200, RELEASE_OK);
+        let v = poll_once_with(&cfg, &m).unwrap();
+        assert_eq!(v.unwrap().raw, "v1.2.3");
+    }
+
+    #[test]
+    fn poll_once_rejects_nameless_recipe_dir() {
+        let dir = tempdir().unwrap();
+        let mut cfg = github_cfg(dir.path());
+        cfg.recipe_dir = PathBuf::from("/");
+        let m = MockFetcher::new(200, RELEASE_OK);
+        let err = poll_once_with(&cfg, &m).unwrap_err();
+        assert!(matches!(err, Error::RecipeDirName { .. }), "{err:?}");
     }
 
     #[test]
@@ -188,7 +231,8 @@ mod tests {
                 package: "bash".into(),
             },
             upstream_url: "https://release-monitoring.org".into(),
-            recipe_dir: dir.path().into(),
+            recipe_dir: dir.path().join("bash"),
+            state_root: dir.path().join("state"),
             poll_interval: Duration::from_secs(60),
         };
         let v = poll_once_with(&cfg, &m).unwrap();
@@ -199,7 +243,7 @@ mod tests {
     fn poll_once_other_source_kinds_still_not_implemented() {
         let dir = tempdir().unwrap();
         let m = MockFetcher::new(200, "");
-        let err = poll_once_with(&gitlab_cfg(dir.path().into()), &m).unwrap_err();
+        let err = poll_once_with(&gitlab_cfg(dir.path()), &m).unwrap_err();
         assert!(matches!(err, Error::NotImplemented), "{err:?}");
     }
 

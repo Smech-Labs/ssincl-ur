@@ -13,10 +13,15 @@ pub struct WatchConfig {
     /// [`source_kind`](Self::source_kind); for example
     /// [`SourceKind::GithubReleases`] uses it as the API base.
     pub upstream_url: String,
-    /// Per-upstream directory holding the watched `recipe.toml` and
-    /// the watcher's last-seen-version state file (no in-memory
-    /// cache affects correctness).
+    /// Per-upstream directory holding the watched `recipe.toml`.
+    /// Read-only: the watcher never writes here. Its terminal
+    /// directory name keys this upstream's state file under
+    /// [`state_root`](Self::state_root).
     pub recipe_dir: PathBuf,
+    /// Watcher-owned directory holding last-seen-version state,
+    /// one `<name>.toml` per watched upstream (no in-memory cache
+    /// affects correctness). Lives outside any recipe tree.
+    pub state_root: PathBuf,
     pub poll_interval: Duration,
 }
 
