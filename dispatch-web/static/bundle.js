@@ -7824,7 +7824,11 @@
   // rather than stalling the UI (snippet patterns are small, but a
   // whole-LICENSE-file snippet against full GPL could blow up).
   const CMP_MIN_RUN = 3;
-  const CMP_MAX_CELLS = 4000000;
+  // LCS budget: cells = snippet-words x reference-words, Int32Array
+  // of that size (9M = 36 MB, ~100ms). Full license bodies against
+  // full snippets (LGPL-3.0: ~7800 words) fit; anything bigger
+  // degrades to a clamped prefix instead of silently unmarked text.
+  const CMP_MAX_CELLS = 9000000;
   const CMP_WRAP_COLS = 72;
 
   // fmt -72-ish hard wrap for the reference pane: reflow each line's
@@ -7937,10 +7941,23 @@
     });
     const hitA = new Array(ta.length).fill(false);
     const hitB = new Array(tb.length).fill(false);
-    if (wa.length && wb.length && wa.length * wb.length <= CMP_MAX_CELLS) {
+    if (wa.length && wb.length) {
+      // Over-budget pairs clamp rather than bail: keep the snippet
+      // whole (it is what the reviewer reads) and trim the
+      // reference tail; if the snippet alone is enormous, trim it
+      // too. License bodies align from the top, so the prefix
+      // carries the comparison.
+      let ea = wa;
+      let eb = wb;
+      if (ea.length * eb.length > CMP_MAX_CELLS) {
+        eb = wb.slice(0, Math.max(200, Math.floor(CMP_MAX_CELLS / ea.length)));
+        if (ea.length * eb.length > CMP_MAX_CELLS) {
+          ea = wa.slice(0, Math.floor(CMP_MAX_CELLS / eb.length));
+        }
+      }
       const pairs = cmpLcsPairs(
-        wa.map((x) => x.norm),
-        wb.map((x) => x.norm),
+        ea.map((x) => x.norm),
+        eb.map((x) => x.norm),
       );
       let runStart = 0;
       for (let k = 1; k <= pairs.length; k++) {
@@ -7951,8 +7968,8 @@
         if (!cont) {
           if (k - runStart >= CMP_MIN_RUN) {
             for (let r = runStart; r < k; r++) {
-              hitA[wa[pairs[r][0]].tok] = true;
-              hitB[wb[pairs[r][1]].tok] = true;
+              hitA[ea[pairs[r][0]].tok] = true;
+              hitB[eb[pairs[r][1]].tok] = true;
             }
           }
           runStart = k;
