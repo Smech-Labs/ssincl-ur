@@ -3,8 +3,8 @@
 //! Given an observed [`NewVersion`], rewrites the `[recipe]`
 //! `version` + `release` and the primary `[[source]]` `url` +
 //! `sha256` -- targeted line edits that leave every other byte of
-//! the file untouched, so the resulting PR diff is exactly the four
-//! churn lines. The primary source is the first `[[source]]` table
+//! the file untouched, so the review diff the designer shows is
+//! exactly the four churn lines. The primary source is the first `[[source]]` table
 //! carrying a `url`; the new url is derived by substituting the old
 //! tag and version strings inside the old url (recipes pin a
 //! specific artifact style -- tag tarball, release asset, ... --
@@ -14,8 +14,9 @@
 //! Two-step API: [`plan`] is read-only analysis (idempotent: a
 //! recipe already at the observed version plans to `None`); [`apply`]
 //! performs the rewrite and verifies it by reparsing. [`bump_recipe`]
-//! wires both to the `recipe.toml` at a git tree's root with an
-//! atomic write.
+//! wires both to the `recipe.toml` at a directory's root with an
+//! atomic write -- point it at a watcher-owned working copy, never
+//! at the canonical recipe tree (promotion is the designer's job).
 //!
 //! Keeps a deliberately minimal local schema (just enough to locate
 //! the four fields) rather than depending on autobuilder-core, per
@@ -53,7 +54,7 @@ struct SourceEntry {
 }
 
 /// The analysis result of [`plan`]: everything [`apply`] needs to
-/// rewrite a recipe, plus context a PR body wants to mention.
+/// rewrite a recipe, plus context a submission note wants to mention.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BumpPlan {
     pub old_version: String,
@@ -232,21 +233,21 @@ pub fn apply(
     Ok(text)
 }
 
-/// Path of the recipe inside a per-upstream git tree.
-pub fn recipe_path(git_tree: &Path) -> PathBuf {
-    git_tree.join("recipe.toml")
+/// Path of the recipe inside a per-upstream directory.
+pub fn recipe_path(recipe_dir: &Path) -> PathBuf {
+    recipe_dir.join("recipe.toml")
 }
 
 /// Plan and apply a bump against the `recipe.toml` at the root of
-/// `git_tree`, writing the result back via atomic rename. Returns
+/// `recipe_dir`, writing the result back via atomic rename. Returns
 /// the plan that was applied, or `Ok(None)` (file untouched) when
 /// the recipe is already at the observed version.
 pub fn bump_recipe(
-    git_tree: &Path,
+    recipe_dir: &Path,
     observed: &NewVersion,
     new_sha256: &str,
 ) -> Result<Option<BumpPlan>, Error> {
-    let path = recipe_path(git_tree);
+    let path = recipe_path(recipe_dir);
     let text = fs::read_to_string(&path).map_err(|source| Error::Read {
         path: path.clone(),
         source,

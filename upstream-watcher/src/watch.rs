@@ -6,11 +6,12 @@ use crate::state::{TreeState, load};
 use crate::version::NewVersion;
 
 /// Run the watcher as a long-lived service: poll forever on the
-/// configured interval, opening PRs when a new version appears.
+/// configured interval, submitting a bump candidate to the designer
+/// when a new version appears.
 ///
 /// Scaffold: returns [`Error::NotImplemented`] -- the per-iteration
-/// flow (sleep, poll_once, PR-open, persist state) lands once the
-/// PR-opening backend exists.
+/// flow (sleep, poll_once, fetch + hash, bump, designer handoff,
+/// persist state) lands once the designer-mcp client exists.
 pub fn watch(_config: WatchConfig) -> Result<(), Error> {
     Err(Error::NotImplemented)
 }
@@ -29,8 +30,9 @@ pub fn watch(_config: WatchConfig) -> Result<(), Error> {
 /// once the upstream-version corpus exists to calibrate against.
 ///
 /// State is *not* persisted here -- this function is read-only.
-/// The caller decides whether to open a PR and, on success, records
-/// the new `last_seen` via [`crate::store_state`].
+/// The caller decides whether to submit a bump candidate to the
+/// designer and, on success, records the new `last_seen` via
+/// [`crate::store_state`].
 pub fn poll_once(config: &WatchConfig) -> Result<Option<NewVersion>, Error> {
     let fetcher = UreqFetcher::new();
     poll_once_with(config, &fetcher)
@@ -44,7 +46,7 @@ pub fn poll_once_with(
     config: &WatchConfig,
     fetcher: &dyn Fetcher,
 ) -> Result<Option<NewVersion>, Error> {
-    let prior = load(&config.git_tree)?;
+    let prior = load(&config.recipe_dir)?;
     let observed = poll_source(&config.source_kind, &config.upstream_url, fetcher)?;
     Ok(filter_new(prior.as_ref(), observed))
 }
@@ -103,24 +105,24 @@ mod tests {
         }
     }
 
-    fn github_cfg(git_tree: PathBuf) -> WatchConfig {
+    fn github_cfg(recipe_dir: PathBuf) -> WatchConfig {
         WatchConfig {
             source_kind: SourceKind::GithubReleases {
                 repo: "owner/repo".into(),
             },
             upstream_url: "https://api.github.com".into(),
-            git_tree,
+            recipe_dir,
             poll_interval: Duration::from_secs(60),
         }
     }
 
-    fn gitlab_cfg(git_tree: PathBuf) -> WatchConfig {
+    fn gitlab_cfg(recipe_dir: PathBuf) -> WatchConfig {
         WatchConfig {
             source_kind: SourceKind::GitlabReleases {
                 project: "g/p".into(),
             },
             upstream_url: "https://gitlab.example".into(),
-            git_tree,
+            recipe_dir,
             poll_interval: Duration::from_secs(60),
         }
     }

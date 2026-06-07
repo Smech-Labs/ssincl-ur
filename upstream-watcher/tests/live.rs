@@ -19,7 +19,7 @@ fn github_releases_live() {
             repo: "rhash/RHash".into(),
         },
         upstream_url: "https://api.github.com".into(),
-        git_tree: dir.path().into(),
+        recipe_dir: dir.path().into(),
         poll_interval: Duration::from_secs(0),
     };
     let v = poll_once(&cfg)

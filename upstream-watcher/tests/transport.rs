@@ -42,13 +42,13 @@ fn serve_one(status: u16, body: &'static str) -> (String, std::thread::JoinHandl
     (url, handle)
 }
 
-fn cfg(api_base: String, git_tree: std::path::PathBuf) -> WatchConfig {
+fn cfg(api_base: String, recipe_dir: std::path::PathBuf) -> WatchConfig {
     WatchConfig {
         source_kind: SourceKind::GithubReleases {
             repo: "owner/repo".into(),
         },
         upstream_url: api_base,
-        git_tree,
+        recipe_dir,
         poll_interval: Duration::from_secs(0),
     }
 }

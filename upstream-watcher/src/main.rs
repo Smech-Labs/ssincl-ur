@@ -5,8 +5,8 @@
 //! backend what is upstream right now, and -- when the tree holds a
 //! recipe.toml and a new version was observed -- print the bump that
 //! would be applied. Nothing is written: no state advance, no recipe
-//! rewrite, no PR. The long-running service mode arrives with
-//! `watch()`.
+//! rewrite, no designer submission. The long-running service mode
+//! arrives with `watch()`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -102,7 +102,7 @@ fn poll(opts: &PollOpts) -> Result<(), Failure> {
             repo: opts.repo.clone(),
         },
         upstream_url: opts.api_base.clone(),
-        git_tree: opts.tree.clone(),
+        recipe_dir: opts.tree.clone(),
         poll_interval: Duration::from_secs(0),
     };
     let Some(observed) = poll_once(&config).map_err(runtime)? else {

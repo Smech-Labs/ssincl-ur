@@ -3,9 +3,9 @@ use std::time::Duration;
 
 /// Configuration for a single upstream watch.
 ///
-/// One `WatchConfig` corresponds to one upstream project tracked in
-/// one git tree. A watcher service typically holds many of these and
-/// polls each on its own schedule.
+/// One `WatchConfig` corresponds to one upstream project, one
+/// watched recipe. A watcher service typically holds many of these
+/// and polls each on its own schedule.
 #[derive(Debug, Clone)]
 pub struct WatchConfig {
     pub source_kind: SourceKind,
@@ -13,10 +13,10 @@ pub struct WatchConfig {
     /// [`source_kind`](Self::source_kind); for example
     /// [`SourceKind::GithubReleases`] uses it as the API base.
     pub upstream_url: String,
-    /// Path to the per-upstream git tree. Last-seen-version state is
-    /// committed into this tree (no in-memory cache affects
-    /// correctness).
-    pub git_tree: PathBuf,
+    /// Per-upstream directory holding the watched `recipe.toml` and
+    /// the watcher's last-seen-version state file (no in-memory
+    /// cache affects correctness).
+    pub recipe_dir: PathBuf,
     pub poll_interval: Duration,
 }
 

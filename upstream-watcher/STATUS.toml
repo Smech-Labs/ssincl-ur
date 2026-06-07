@@ -4,6 +4,22 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 65
 last_updated = "2026-06-07"
 notes = """
+2026-06-07 (6): DESIGN RETARGET (maintainer decision): the
+PR-against-git-tree workflow is dropped; the watcher's output is a
+bumped recipe.toml candidate submitted to the designer via the
+designer-mcp tool surface, reviewed/promoted by the existing
+designer machinery. Docs updated first (5a8e1ef: component spec
+rewritten; orchestration lifecycle, autobuilder upstream-tracking,
+source-layout + images bot-update rationale, ARCHITECTURE line,
+dependency-graph row). Crate followed: forge.rs DELETED (Forge /
+PrRequest / PrInfo / RecordingForge gone from the public surface),
+WatchConfig.git_tree renamed recipe_dir, all PR/git-tree language
+scrubbed. 61 unit + 4 transport + 1 live test; clippy clean. Open
+item recorded: the state file still lives under the watched dir
+(.upstream-watcher/state.toml); it must move outside the canonical
+recipe tree before live deployment (recipe dirs get rsync'd by
+designer flows).
+
 2026-06-07 (5): tag-template normalization landed (fb65c17),
 closing every bad outcome from the layer-4 sweep.
 version::TagTemplate parses a tag into prefix + separator around
@@ -94,8 +110,8 @@ recipe format; no separate sources.toml).
 State summary:
 
   - Public surface: WatchConfig, SourceKind (x5), NewVersion,
-    Fetcher / UreqFetcher / HttpResponse, Forge / PrRequest /
-    PrInfo / RecordingForge, TreeState + load/store/state_path,
+    Fetcher / UreqFetcher / HttpResponse,
+    TreeState + load/store/state_path,
     watch / poll_once / poll_once_with, bump::{plan, apply,
     bump_recipe, recipe_path, BumpPlan}, artifact::{ByteSource,
     UreqByteSource, fetch_sha256, DEFAULT_MAX_ARTIFACT_BYTES},
@@ -104,24 +120,28 @@ State summary:
     the other four source kinds return Error::NotImplemented.
   - bump module rewrites recipe.toml for an observed NewVersion;
     artifact module downloads + hashes the new tarball to feed it.
-  - Forge trait + RecordingForge in place; no concrete forge
-    backend yet. watch() still returns Error::NotImplemented.
+  - Designer handoff not started; watch() still returns
+    Error::NotImplemented.
   - 62 tests; cargo test stays offline (live test is #[ignore]).
 
 Next, in order:
 
-  1. Git plumbing: branch + commit the bump in the per-upstream
-     tree (subprocess git, consistent with the autobuilder-via-
-     subprocess philosophy -- no git2 dependency).
-  2. Concrete Forge backend (gitea/forgejo API is the most
-     permissive for testing), then wire watch() end-to-end:
-     poll -> fetch_sha256 -> bump -> commit -> PR -> store_state.
-  3. Remaining poll backends: GitlabReleases, Anitya, FtpIndex,
+  1. Designer handoff: an MCP client (consume the mcp-stdio /
+     uds-http foundations -- never re-implement) speaking to
+     designer-mcp; trait + recording test impl mirroring the
+     fetcher pattern. Note: designer-mcp may need a tool for
+     queueing a version-bump candidate (today seeds queue via the
+     `designer add-seed` CLI) -- designer-side change, coordinate
+     with the maintainer before touching that component.
+  2. Move watcher state out of the watched recipe dir (state_root
+     config; one file per upstream).
+  3. watch() loop: poll -> fetch_sha256 -> bump (working copy) ->
+     designer handoff -> store_state; rate-limit backoff.
+  4. Remaining poll backends: GitlabReleases, Anitya, FtpIndex,
      Rss (each also triggers the String -> url::Url / Regex
      typing migration noted in CLAUDE.md).
-  4. Auth-token support on UreqFetcher (GitHub Authorization
-     header) -- prerequisite for the layer-4 corpus drift sweep
-     and for production polling above 60 req/hr.
+  5. Auth-token support on UreqFetcher (GitHub Authorization
+     header) -- needed for production polling above 60 req/hr.
 """
 
 [blockers]
