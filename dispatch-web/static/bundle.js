@@ -7388,11 +7388,20 @@
               const stem = id.toLowerCase().replace(/[-._]?[0-9.]+(only|or later)?$/g, "");
               return stem.length >= 3 && lower.includes(stem);
             }).slice(0, 25);
-            // The scan's own suggestion is ALWAYS a candidate --
-            // FSFULLR-class ids never name themselves in their
-            // text, so the self-naming heuristic alone would leave
-            // the most likely answer out of the toggle.
-            const candidates = [...new Set(refIds.concat(selfNamed))];
+            // Ask the scanner what this snippet resembles: the
+            // server runs the same askalono store the scan ladder
+            // uses (bundled + full corpus), so the right pane can
+            // reach FSFULLR-class answers that are neither bundled,
+            // self-named, nor pre-suggested.
+            let nominated = [];
+            try {
+              const n = await apiPost("/license/v1/reference/nominate", { snippet });
+              nominated = (n.nominations || []).map((x) => x.spdx);
+            } catch (_e) {
+              /* nomination unavailable -- heuristics still apply */
+            }
+            // The scan's own suggestion is ALWAYS a candidate too.
+            const candidates = [...new Set(refIds.concat(selfNamed, nominated))];
             const sid = (u.suggested_spdx || "").trim();
             if (sid && /^[A-Za-z0-9.+_-]+$/.test(sid) && !candidates.includes(sid)) {
               candidates.push(sid);

@@ -170,6 +170,11 @@ pub fn handle_request(
         ("GET", ["reference", id]) => {
             guarded(state, auth_header, Role::Viewer, |_c, st| reference_detail(st, id))
         }
+        ("POST", ["reference", "nominate"]) => {
+            guarded(state, auth_header, Role::Viewer, |_c, st| {
+                reference_nominate(st, &body_json)
+            })
+        }
         ("POST", ["patterns", id, "promote"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
                 pattern_promote(st, claims, id, &body_json)
@@ -527,6 +532,49 @@ fn resolve_reference_text(state: &ApiState, spdx: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Ask the scanner which references a snippet resembles: the same
+/// askalono store the scan ladder uses (bundled + full corpus),
+/// whole-text match plus containment, floor 0.3. The review UI
+/// folds nominations into its candidate set so the right pane can
+/// reach FSFULLR-class answers that are neither bundled, self-
+/// named, nor pre-suggested.
+fn reference_nominate(state: &ApiState, body: &Value) -> HttpResponse {
+    let snippet = match body.get("snippet").and_then(|v| v.as_str()) {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => return HttpResponse::err(400, "missing required string field \"snippet\""),
+    };
+    let bytes = snippet.as_bytes();
+    let bytes = &bytes[..bytes.len().min(64 * 1024)];
+    let mut noms: Vec<(String, f32)> = Vec::new();
+    match autobuilder_license::match_text_with_thresholds(
+        &state.builtin_store,
+        bytes,
+        0.3,
+        autobuilder_license::HIGH_CONFIDENCE,
+    ) {
+        autobuilder_license::MatchOutcome::Found { spdx, score }
+        | autobuilder_license::MatchOutcome::LowConfidence { spdx, score } => {
+            noms.push((spdx, score));
+        }
+        autobuilder_license::MatchOutcome::None => {}
+    }
+    for (spdx, score) in
+        autobuilder_license::scan_contained(&state.builtin_store, bytes, 0.75)
+    {
+        if !noms.iter().any(|(n, _)| n == &spdx) {
+            noms.push((spdx, score));
+        }
+    }
+    noms.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    noms.truncate(5);
+    HttpResponse::ok(json!({
+        "nominations": noms
+            .iter()
+            .map(|(spdx, score)| json!({ "spdx": spdx, "score": score }))
+            .collect::<Vec<_>>(),
+    }))
 }
 
 /// One reference text by SPDX id, bundled or on-disk.
@@ -1420,6 +1468,53 @@ mod tests {
         for (name, _) in autobuilder_license::CORPUS {
             assert!(ids.contains(name), "{name} missing from reference list");
         }
+    }
+
+    #[test]
+    fn reference_nominate_names_the_resembling_license() {
+        // State whose store carries MIT; a real-world MIT instance
+        // must come back as the nomination.
+        let st = ApiState::new(
+            Journal::open_in_memory().unwrap(),
+            verifier(),
+            {
+                let mut store = TemplateStore::empty();
+                store.add("MIT", "\
+MIT License\n\nCopyright (c) <year> <copyright holders>\n\nPermission is hereby \
+granted, free of charge, to any person obtaining a copy of this software and \
+associated documentation files (the \"Software\"), to deal in the Software \
+without restriction, including without limitation the rights to use, copy, \
+modify, merge, publish, distribute, sublicense, and/or sell copies of the \
+Software, and to permit persons to whom the Software is furnished to do so, \
+subject to the following conditions:\n\nThe above copyright notice and this \
+permission notice shall be included in all copies or substantial portions of \
+the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY \
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF \
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.");
+                store
+            },
+        );
+        let tok = token(Role::Viewer, "alice");
+        let r = handle_request(
+            &st,
+            "POST",
+            "/license/v1/reference/nominate",
+            Some(&tok),
+            &json!({ "snippet": "MIT License\n\nCopyright (c) 2024 Example\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT." }).to_string(),
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let noms = r.body["nominations"].as_array().unwrap();
+        assert!(!noms.is_empty(), "{:?}", r.body);
+        assert_eq!(noms[0]["spdx"], "MIT");
+        // Empty snippet is a 400.
+        let bad = handle_request(
+            &st,
+            "POST",
+            "/license/v1/reference/nominate",
+            Some(&token(Role::Viewer, "alice")),
+            &json!({ "snippet": "  " }).to_string(),
+        );
+        assert_eq!(bad.status, 400);
     }
 
     #[test]
