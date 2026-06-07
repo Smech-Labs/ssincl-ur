@@ -7063,11 +7063,21 @@
       ),
     );
     const body = h("div", { class: "scan-detail-body" }, renderLoading());
+    const actions =
+      s.status === "needs_review"
+        ? h("div", { class: "modal-actions" }, [
+            decideBtn("resolve", "ok", () => licenseScanResolve(s), () => {
+              close();
+              route({ keepScroll: true });
+            }),
+          ])
+        : null;
     const dialog = h(
       "div",
       { class: "modal-dialog modal-scan-detail", role: "dialog" },
       header,
       body,
+      actions,
     );
     backdrop.appendChild(dialog);
     document.addEventListener("keydown", onKey);
@@ -7746,11 +7756,29 @@
         referencePre,
       ),
     );
+    // Decide without leaving the comparison: the same
+    // accept/reject the table row offers, bottom right.
+    const finishDecision = () => {
+      close();
+      route({ keepScroll: true });
+    };
+    const bucket = licenseBucket(p);
+    const decisionBtns = [];
+    if (bucket === "pending") {
+      decisionBtns.push(decideBtn("accept", "ok", () => licensePromote(p), finishDecision));
+      decisionBtns.push(decideBtn("reject", "no", () => licenseRetire(p), finishDecision));
+    } else if (bucket === "active") {
+      if (p.status === "proposed") {
+        decisionBtns.push(decideBtn("promote", "ok", () => licensePromote(p), finishDecision));
+      }
+      decisionBtns.push(decideBtn("retire", "no", () => licenseRetire(p), finishDecision));
+    }
     const dialog = h(
       "div",
       { class: "modal-dialog modal-license-compare", role: "dialog" },
       header,
       body,
+      decisionBtns.length ? h("div", { class: "modal-actions" }, decisionBtns) : null,
     );
     backdrop.appendChild(dialog);
     document.addEventListener("keydown", onKey);

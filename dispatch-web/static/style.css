@@ -1209,3 +1209,13 @@ details.lang-section > summary:hover { color: var(--link); }
   border-bottom: 1px solid var(--border);
 }
 .scan-detail-body .book-footer { padding: 0.5em 0; border-top: none; }
+
+/* Decision bar inside review popups: same actions the table rows
+   carry, pinned bottom right for a consistent reach. */
+.modal-dialog .modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5em;
+  padding: 0.5em 0.8em;
+  border-top: 1px solid var(--border);
+}
