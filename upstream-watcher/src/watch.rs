@@ -1,3 +1,4 @@
+use crate::anitya;
 use crate::config::{SourceKind, WatchConfig};
 use crate::error::Error;
 use crate::fetcher::{Fetcher, UreqFetcher};
@@ -58,8 +59,10 @@ fn poll_source(
 ) -> Result<Option<NewVersion>, Error> {
     match source_kind {
         SourceKind::GithubReleases { repo } => github::poll(upstream_url, repo, fetcher),
+        SourceKind::ReleaseMonitoringOrg { distro, package } => {
+            anitya::poll(upstream_url, distro, package, fetcher)
+        }
         SourceKind::GitlabReleases { .. }
-        | SourceKind::ReleaseMonitoringOrg { .. }
         | SourceKind::FtpIndex { .. }
         | SourceKind::Rss { .. } => Err(Error::NotImplemented),
     }
@@ -170,6 +173,26 @@ mod tests {
             poll_once_with(&github_cfg(dir.path().into()), &m).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn poll_once_dispatches_to_anitya_backend() {
+        let dir = tempdir().unwrap();
+        let m = MockFetcher::new(
+            200,
+            r#"{"items": [{"name": "bash", "ecosystem": "e", "stable_version": "5.3"}]}"#,
+        );
+        let cfg = WatchConfig {
+            source_kind: SourceKind::ReleaseMonitoringOrg {
+                distro: "Fedora".into(),
+                package: "bash".into(),
+            },
+            upstream_url: "https://release-monitoring.org".into(),
+            recipe_dir: dir.path().into(),
+            poll_interval: Duration::from_secs(60),
+        };
+        let v = poll_once_with(&cfg, &m).unwrap();
+        assert_eq!(v.unwrap().raw, "5.3");
     }
 
     #[test]

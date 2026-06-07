@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use upstream_watcher::{SourceKind, WatchConfig, bump, load_state, poll_once};
 
-const USAGE: &str = "usage: upstream-watcher poll --github OWNER/REPO --tree DIR [--api-base URL]
+const USAGE: &str = "usage: upstream-watcher poll (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--api-base URL]
 
 Runs one read-only poll of an upstream and reports what it observed.
 Prints the recipe.toml bump that a new version would produce, without
@@ -52,16 +52,23 @@ fn run(args: &[String]) -> Result<(), Failure> {
 }
 
 struct PollOpts {
-    repo: String,
+    source: Source,
     tree: PathBuf,
-    api_base: String,
+    api_base: Option<String>,
+}
+
+enum Source {
+    Github(String),
+    Anitya { distro: String, package: String },
 }
 
 impl PollOpts {
     fn parse(args: &[String]) -> Result<Self, Failure> {
         let mut repo = None;
+        let mut package = None;
+        let mut distro = "Fedora".to_string();
         let mut tree = None;
-        let mut api_base = "https://api.github.com".to_string();
+        let mut api_base = None;
         let mut it = args.iter();
         while let Some(flag) = it.next() {
             let mut value = |what: &str| {
@@ -71,20 +78,32 @@ impl PollOpts {
             };
             match flag.as_str() {
                 "--github" => repo = Some(value("--github")?),
+                "--anitya" => package = Some(value("--anitya")?),
+                "--distro" => distro = value("--distro")?,
                 "--tree" => tree = Some(PathBuf::from(value("--tree")?)),
-                "--api-base" => api_base = value("--api-base")?,
+                "--api-base" => api_base = Some(value("--api-base")?),
                 other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
             }
         }
-        let repo = repo.ok_or_else(|| Failure::Usage("--github OWNER/REPO is required".into()))?;
-        if repo.split('/').filter(|p| !p.is_empty()).count() != 2 {
-            return Err(Failure::Usage(format!(
-                "--github wants OWNER/REPO, got {repo:?}"
-            )));
-        }
+        let source = match (repo, package) {
+            (Some(r), None) => {
+                if r.split('/').filter(|p| !p.is_empty()).count() != 2 {
+                    return Err(Failure::Usage(format!(
+                        "--github wants OWNER/REPO, got {r:?}"
+                    )));
+                }
+                Source::Github(r)
+            }
+            (None, Some(p)) => Source::Anitya { distro, package: p },
+            _ => {
+                return Err(Failure::Usage(
+                    "exactly one of --github / --anitya is required".into(),
+                ));
+            }
+        };
         let tree = tree.ok_or_else(|| Failure::Usage("--tree DIR is required".into()))?;
         Ok(Self {
-            repo,
+            source,
             tree,
             api_base,
         })
@@ -97,11 +116,25 @@ fn poll(opts: &PollOpts) -> Result<(), Failure> {
         Some(state) => println!("state:    last_seen {}", state.last_seen),
         None => println!("state:    none (never polled)"),
     }
+    let (source_kind, default_base) = match &opts.source {
+        Source::Github(repo) => (
+            SourceKind::GithubReleases { repo: repo.clone() },
+            "https://api.github.com",
+        ),
+        Source::Anitya { distro, package } => (
+            SourceKind::ReleaseMonitoringOrg {
+                distro: distro.clone(),
+                package: package.clone(),
+            },
+            "https://release-monitoring.org",
+        ),
+    };
     let config = WatchConfig {
-        source_kind: SourceKind::GithubReleases {
-            repo: opts.repo.clone(),
-        },
-        upstream_url: opts.api_base.clone(),
+        source_kind,
+        upstream_url: opts
+            .api_base
+            .clone()
+            .unwrap_or_else(|| default_base.to_string()),
         recipe_dir: opts.tree.clone(),
         poll_interval: Duration::from_secs(0),
     };

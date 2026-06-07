@@ -9,12 +9,14 @@
 //! builds, gates, and human-reviews the candidate; the watcher
 //! never writes the canonical recipe tree.
 //!
-//! [`poll_once`] is live for GithubReleases; the other source-kind
-//! backends, the designer handoff, and the [`watch`] loop return
+//! [`poll_once`] is live for GithubReleases and
+//! ReleaseMonitoringOrg (Anitya); the other source-kind backends,
+//! the designer handoff, and the [`watch`] loop return
 //! [`Error::NotImplemented`] until they land.
 //!
 //! Authoritative spec: `docs/components/upstream-watcher.md`.
 
+mod anitya;
 pub mod artifact;
 pub mod bump;
 mod config;
