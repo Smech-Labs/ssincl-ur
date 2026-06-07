@@ -134,21 +134,7 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     // at scan time instead of landing in the review queue.
     let mut store = license_mcp::builtin_store();
     let reference_dir = Path::new(&data_dir).join("reference");
-    let mut loaded = 0usize;
-    if let Ok(entries) = std::fs::read_dir(&reference_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let Some(id) = name.strip_suffix(".txt") else { continue };
-            if id.starts_with("deprecated_") {
-                continue;
-            }
-            if let Ok(text) = std::fs::read_to_string(entry.path()) {
-                store.add(id, &text);
-                loaded += 1;
-            }
-        }
-    }
+    let loaded = store.extend_from_reference_dir(&reference_dir);
     if loaded > 0 {
         eprintln!("license-api serve: loaded {loaded} SPDX reference texts from {}", reference_dir.display());
     }
