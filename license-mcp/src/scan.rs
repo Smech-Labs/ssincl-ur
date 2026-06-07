@@ -684,16 +684,25 @@ fn block_closes_on_line(body: &str) -> bool {
 }
 
 /// A `#`-prefixed line is a comment (shell / Python / make) unless it is
-/// a C preprocessor directive, which is code.
+/// a C preprocessor directive, which is code. The directive must
+/// follow the `#` immediately: real-world directives are written
+/// `#if` / `#include`, while a shell comment whose prose happens to
+/// start with one of the keywords is written `# if you distribute
+/// this file ...` -- the ltmain.sh license block lost its exception
+/// sentence to exactly that misread. (The space-padded `# include`
+/// form is legal C but effectively extinct; prose is not.)
 fn is_hash_comment(body: &str) -> bool {
     if !body.starts_with('#') || body.starts_with("#!") {
         return false;
+    }
+    let rest = &body[1..];
+    if rest.starts_with(char::is_whitespace) {
+        return true;
     }
     const DIRECTIVES: &[&str] = &[
         "include", "define", "if", "ifdef", "ifndef", "endif", "else", "elif", "undef",
         "pragma", "error", "warning", "import", "line",
     ];
-    let rest = body[1..].trim_start();
     !DIRECTIVES.iter().any(|d| {
         rest.strip_prefix(d)
             .is_some_and(|after| after.chars().next().is_none_or(|c| !c.is_ascii_alphanumeric()))
@@ -1098,6 +1107,30 @@ size_t strlcpy(char *dst, const char *src, size_t siz) { return 0; }\n";
         let snip = header_snippet(sh, UNKNOWN_SNIPPET_BYTES);
         assert!(snip.contains("# Copyright"), "keeps the # header: {snip:?}");
         assert!(!snip.contains("echo hi"), "stops before code: {snip:?}");
+    }
+
+    #[test]
+    fn hash_comment_prose_starting_with_a_directive_word_stays_a_comment() {
+        // The ltmain.sh regression: "# if you distribute this file"
+        // is license prose, not a preprocessor directive -- the
+        // header trimmer was ending the license block right before
+        // the Libtool exception sentence because of it.
+        let file = b"# GNU Libtool is free software; you can redistribute it.\n\
+#\n\
+# As a special exception to the GNU General Public License,\n\
+# if you distribute this file as part of a program or library that\n\
+# is built using GNU Libtool, you may include this file under the\n\
+# same distribution terms that you use for the rest of that program.\n\
+\n\
+PROGRAM=libtool\n";
+        let snip = header_snippet(file, UNKNOWN_SNIPPET_BYTES);
+        assert!(snip.contains("if you distribute"), "{snip:?}");
+        assert!(snip.contains("rest of that program"), "{snip:?}");
+        assert!(!snip.contains("PROGRAM="), "{snip:?}");
+        // The no-space C forms are still code.
+        assert!(!is_hash_comment("#if defined(FOO)"));
+        assert!(!is_hash_comment("#include <stdio.h>"));
+        assert!(is_hash_comment("# if you distribute this file"));
     }
 
     #[test]
