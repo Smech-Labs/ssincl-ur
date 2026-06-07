@@ -995,7 +995,11 @@ gpg-cache-bootstrap:
 # rules.toml plus license-scans.toml, both refreshed from the live
 # designer journal when one exists; the scan bundle carries the
 # auto/resolved verdicts so an importing node skips re-scan and
-# re-review for unchanged sources), and the license corpus journal. Deliberately excluded: urlinux key material
+# re-review for unchanged sources), the license corpus journal, and
+# the SPDX reference texts (data/license/reference/ -- byte-identical
+# texts on the importing node keep the carried scan verdicts valid;
+# also saves the `make license-corpus` network fetch).
+# Deliberately excluded: urlinux key material
 # and everything embedding it (data/keys/, config/dispatch.toml,
 # catalog.toml.sig, trust/*.root.json, the upstream-keys-cache +
 # bootstrap list) and machine state (designer journal, repo/, state/,
@@ -1057,6 +1061,12 @@ export:
 	    sqlite3 "$(DATA_ROOT)/license/journal.sqlite" ".backup '$$staging/license/journal.sqlite'"
 	    n_patterns="$$(sqlite3 "$$staging/license/journal.sqlite" 'SELECT COUNT(*) FROM patterns;' 2>/dev/null || echo '?')"
 	    captured+=("license: corpus journal ($$n_patterns pattern(s))")
+	fi
+	if [ -d "$(DATA_ROOT)/license/reference" ] && [ -n "$$(ls -A "$(DATA_ROOT)/license/reference" 2>/dev/null)" ]; then
+	    mkdir -p "$$staging/license/reference"
+	    cp -a "$(DATA_ROOT)/license/reference/." "$$staging/license/reference/"
+	    n_texts="$$(find "$$staging/license/reference" -name '*.txt' | wc -l)"
+	    captured+=("license: $$n_texts reference text(s)")
 	fi
 	if [ "$${#captured[@]}" -eq 0 ]; then
 	    echo "error: nothing to export under $(DATA_ROOT) (no recipes/, catalog.toml," >&2
