@@ -494,6 +494,74 @@ impl Journal {
         Ok(out)
     }
 
+    /// The full resolve-an-unknown curation step, shared by the
+    /// MCP `resolve_unknown` tool and the HTTP review surface so
+    /// both enforce identical policy: translate the loose SPDX
+    /// string, refuse blacklisted values, LAX-validate, refuse
+    /// re-resolution, seed a Candidate pattern from the snippet,
+    /// and mark the unknown resolved. Error strings are
+    /// user-facing.
+    pub fn resolve_unknown_curation(
+        &self,
+        unknown_id: &UnknownId,
+        raw_spdx: &str,
+        decided_by: &str,
+        snippet_override: Option<String>,
+    ) -> Result<(PatternId, String), String> {
+        let translated = self
+            .lookup_translation(raw_spdx)
+            .map_err(|e| format!("sqlite: {e}"))?
+            .unwrap_or_else(|| raw_spdx.trim().to_string());
+        if self
+            .is_blacklisted(&translated)
+            .map_err(|e| format!("sqlite: {e}"))?
+        {
+            return Err(format!(
+                "SPDX value {raw_spdx:?} is blacklisted (post-translation = {translated:?}); \
+                 supply a specific versioned SPDX expression -- the blacklist exists to force \
+                 the agent off vague entries (BSD, GPL, License) onto a real value."
+            ));
+        }
+        let spdx = translated;
+        spdx::Expression::parse_mode(&spdx, spdx::ParseMode::LAX)
+            .map_err(|e| format!("invalid SPDX expression {spdx:?}: {e}"))?;
+
+        let unknown = self
+            .get_unknown(unknown_id)
+            .map_err(|e| format!("sqlite: {e}"))?
+            .ok_or_else(|| format!("unknown {:?} not found", unknown_id.to_string()))?;
+        if unknown.resolved_at.is_some() {
+            return Err(format!(
+                "unknown {:?} is already resolved (by pattern {pid:?} at {at:?})",
+                unknown_id.to_string(),
+                pid = unknown
+                    .resolved_by_pattern_id
+                    .as_ref()
+                    .map(|p| p.to_string()),
+                at = unknown.resolved_at,
+            ));
+        }
+
+        let snippet = snippet_override.unwrap_or_else(|| unknown.snippet.clone());
+        if snippet.trim().is_empty() {
+            return Err(
+                "snippet is empty after defaulting; cannot create a pattern with no text"
+                    .to_string(),
+            );
+        }
+
+        let pattern_id = self
+            .insert_pattern(&crate::rows::NewPattern {
+                snippet_text: snippet,
+                spdx: spdx.clone(),
+                created_by: decided_by.to_string(),
+            })
+            .map_err(|e| format!("insert pattern: {e}"))?;
+        self.mark_unknown_resolved(unknown_id, &pattern_id)
+            .map_err(|e| format!("mark unknown resolved: {e}"))?;
+        Ok((pattern_id, spdx))
+    }
+
     pub fn list_unresolved_unknowns(&self) -> Result<Vec<UnknownRow>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, scan_id, label, snippet, created_at, \

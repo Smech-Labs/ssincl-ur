@@ -44,7 +44,7 @@ use crate::error::Error;
 use crate::id::{PatternId, UnknownId};
 use crate::journal::Journal;
 use crate::model::PatternStatus;
-use crate::rows::{BlacklistEntry, NewPattern, NewScan, Pattern, PatternEvent, TranslationEntry};
+use crate::rows::{BlacklistEntry, NewScan, Pattern, PatternEvent, TranslationEntry};
 use crate::scan::{DetectionSource, ScanReport, Submission, scan_submissions};
 
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
@@ -544,76 +544,13 @@ fn tool_resolve_unknown(ctx: &Context<'_>, args: &Value) -> Result<Value, String
     let decided_by = arg_string(args, "decided_by")?;
     let snippet_override = opt_arg_string(args, "snippet");
 
-    // Apply the translations table FIRST so a loose string
-    // like "Apache 2.0" or "GPLv3" maps onto its canonical
-    // SPDX before validation / blacklist check. The blacklist
-    // then operates on the canonical form -- that's what
-    // catches "BSD" / "GPL" / "License" etc. regardless of
-    // how the agent phrased them.
-    let translated = ctx
-        .journal
-        .lookup_translation(&raw_spdx)
-        .map_err(|e| format!("sqlite: {e}"))?
-        .unwrap_or_else(|| raw_spdx.trim().to_string());
-    if ctx
-        .journal
-        .is_blacklisted(&translated)
-        .map_err(|e| format!("sqlite: {e}"))?
-    {
-        return Err(format!(
-            "SPDX value {raw_spdx:?} is blacklisted (post-translation = {translated:?}); \
-             supply a specific versioned SPDX expression -- the blacklist exists to force \
-             the agent off vague entries (BSD, GPL, License) onto a real value."
-        ));
-    }
-    let spdx = translated;
-
-    // Validate SPDX up front so a typo doesn't write a junk
-    // Candidate pattern.
-    spdx::Expression::parse_mode(&spdx, spdx::ParseMode::LAX)
-        .map_err(|e| format!("invalid SPDX expression {spdx:?}: {e}"))?;
-
     let unknown_id = UnknownId::from(unknown_id_str.as_str());
-    let unknown = ctx
-        .journal
-        .get_unknown(&unknown_id)
-        .map_err(|e| format!("sqlite: {e}"))?
-        .ok_or_else(|| format!("unknown {unknown_id_str:?} not found"))?;
-    if unknown.resolved_at.is_some() {
-        return Err(format!(
-            "unknown {unknown_id_str:?} is already resolved (by pattern {pid:?} at {at:?})",
-            pid = unknown
-                .resolved_by_pattern_id
-                .as_ref()
-                .map(|p| p.to_string()),
-            at = unknown.resolved_at,
-        ));
-    }
-
-    // Default the snippet to the unknown's snippet (what the
-    // scan captured). The agent can override -- typical use is
-    // to extract a cleaner / tighter substring after looking
-    // at the full context -- but the default is the safe
-    // call.
-    let snippet = snippet_override.unwrap_or_else(|| unknown.snippet.clone());
-    if snippet.trim().is_empty() {
-        return Err(
-            "snippet is empty after defaulting; cannot create a pattern with no text".to_string(),
-        );
-    }
-
-    let pattern_id = ctx
-        .journal
-        .insert_pattern(&NewPattern {
-            snippet_text: snippet,
-            spdx: spdx.clone(),
-            created_by: decided_by.clone(),
-        })
-        .map_err(|e| format!("insert pattern: {e}"))?;
-
-    ctx.journal
-        .mark_unknown_resolved(&unknown_id, &pattern_id)
-        .map_err(|e| format!("mark unknown resolved: {e}"))?;
+    let (pattern_id, spdx) = ctx.journal.resolve_unknown_curation(
+        &unknown_id,
+        &raw_spdx,
+        &decided_by,
+        snippet_override,
+    )?;
 
     Ok(json!({
         "pattern_id": pattern_id.to_string(),

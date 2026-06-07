@@ -164,6 +164,11 @@ pub fn handle_request(
                 pattern_retire(st, claims, id, &body_json)
             })
         }
+        ("POST", ["unknowns", id, "resolve"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                unknown_resolve(st, claims, id, &body_json)
+            })
+        }
         // Chunked scan sessions: the machine-caller surface
         // (designer's daemon) for running a whole source tree
         // through the detection ladder. begin -> chunk* -> finish;
@@ -435,6 +440,43 @@ fn scan_detail(state: &ApiState, id: &str) -> HttpResponse {
             "resolved_at": u.resolved_at,
         })).collect::<Vec<_>>(),
     }))
+}
+
+/// Book an unidentified snippet as a known license: the human half
+/// of the curation loop. Same policy core as the MCP
+/// `resolve_unknown` (translation, blacklist, SPDX validation,
+/// refuse re-resolution); seeds a Candidate pattern from the
+/// snippet so future scans of the same header match at tier 3.
+/// Actor is the verified token sub.
+fn unknown_resolve(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
+    let spdx = match body.get("spdx").and_then(|v| v.as_str()) {
+        Some(s) if !s.trim().is_empty() => s.to_string(),
+        _ => return HttpResponse::err(400, "missing required string field \"spdx\""),
+    };
+    let snippet_override = body
+        .get("snippet")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let uid = crate::id::UnknownId::from(id);
+    let j = state.journal();
+    match j.resolve_unknown_curation(&uid, &spdx, &claims.sub, snippet_override) {
+        Ok((pattern_id, canonical_spdx)) => HttpResponse::ok(json!({
+            "pattern_id": pattern_id.to_string(),
+            "status": PatternStatus::Candidate.as_str(),
+            "unknown_id": id,
+            "spdx": canonical_spdx,
+        })),
+        Err(msg) => {
+            let status = if msg.contains("not found") {
+                404
+            } else if msg.contains("already resolved") {
+                409
+            } else {
+                400
+            };
+            HttpResponse::err(status, msg)
+        }
+    }
 }
 
 /// Drop a session without persisting anything.
@@ -1196,6 +1238,69 @@ mod tests {
     fn get_viewer(st: &ApiState, path: &str) -> HttpResponse {
         let tok = token(Role::Viewer, "alice");
         handle_request(st, "GET", path, Some(&tok), "")
+    }
+
+    #[test]
+    fn unknown_resolve_books_a_candidate_pattern_actor_from_token() {
+        let st = state();
+        let sid = open_session(&st);
+        post_op(
+            &st,
+            "/license/v1/scan/chunk",
+            &chunk_body(&sid, &[(
+                "Makefile",
+                b"# Copyright (c) Example Corp.\n# Licensed under BSD or GPLv2, your choice.\n",
+            )]),
+        );
+        let f = post_op(
+            &st,
+            "/license/v1/scan/finish",
+            &json!({ "session_id": sid }).to_string(),
+        );
+        let uid = f.body["unknowns"][0]["id"].as_str().unwrap().to_string();
+
+        // Viewer cannot book.
+        let viewer = handle_request(
+            &st,
+            "POST",
+            &format!("/license/v1/unknowns/{uid}/resolve"),
+            Some(&token(Role::Viewer, "alice")),
+            r#"{"spdx": "BSD-3-Clause OR GPL-2.0-only"}"#,
+        );
+        assert_eq!(viewer.status, 403);
+
+        let tok = token(Role::Curator, "sofar");
+        let r = handle_request(
+            &st,
+            "POST",
+            &format!("/license/v1/unknowns/{uid}/resolve"),
+            Some(&tok),
+            r#"{"spdx": "BSD-3-Clause OR GPL-2.0-only"}"#,
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["status"], "candidate");
+        let pid = crate::id::PatternId::from(r.body["pattern_id"].as_str().unwrap());
+        let p = st.journal().get_pattern(&pid).unwrap().unwrap();
+        assert_eq!(p.created_by, "sofar");
+        assert!(p.snippet_text.contains("Example Corp"));
+
+        // Re-resolution refused; vague value blacklist-shaped errors are 400.
+        let again = handle_request(
+            &st,
+            "POST",
+            &format!("/license/v1/unknowns/{uid}/resolve"),
+            Some(&tok),
+            r#"{"spdx": "MIT"}"#,
+        );
+        assert_eq!(again.status, 409);
+        let missing = handle_request(
+            &st,
+            "POST",
+            "/license/v1/unknowns/01ZZZZZZZZZZZZZZZZZZZZZZZZ/resolve",
+            Some(&tok),
+            r#"{"spdx": "MIT"}"#,
+        );
+        assert_eq!(missing.status, 404);
     }
 
     #[test]
