@@ -1,9 +1,29 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 55
+progress_pct = 60
 last_updated = "2026-06-07"
 notes = """
+2026-06-07 (3): validation layers landed. (1) tests/transport.rs:
+poll_once end-to-end through the REAL UreqFetcher against a
+loopback tiny_http fixture server (agent, user-agent header,
+200/404/5xx mapping, connection-refused); cargo test stays
+offline. (2) tests/live.rs: #[ignore]-gated real poll of
+api.github.com (rhash/RHash); run via cargo test -- --ignored.
+(3) src/main.rs: one-shot CLI, `upstream-watcher poll --github
+OWNER/REPO --tree DIR [--api-base URL]` -- read-only: prints
+last-seen state, observed version, and the bump plan a new version
+would produce (dry run, nothing written). Validated live on
+pc-dad: live test green; CLI against rhash/RHash observed v1.4.6,
+correctly idempotent vs recipe 1.4.6, and with an aged copy
+(1.4.5) printed the right plan (1.4.5 -> 1.4.6, release 2 -> 1,
+derived refs/tags/v1.4.7-style url) leaving the file untouched.
+62 tests total (57 unit + 4 transport + 1 ignored live); clippy
+clean. Still unvalidated: rate-limit backoff (not yet
+implemented); corpus-wide tag-shape sweep (layer 4) deferred --
+needs Authorization-header support on UreqFetcher before
+sweeping more than ~60 repos/hour.
+
 2026-06-07 (2): artifact fetch + sha256 landed (src/artifact.rs,
 pub mod artifact). ByteSource trait (streaming reader access,
 mockable) + UreqByteSource real impl; fetch_sha256 streams the
@@ -14,7 +34,6 @@ Fetcher on purpose: that trait's String body is sized for JSON API
 responses. Non-2xx on an artifact URL is a hard HttpStatus error
 (no 404-as-empty case). New deps: sha2, hex (both workspace-
 pinned). This is the new_sha256 input feeding bump::bump_recipe.
-57 tests green; clippy clean.
 
 2026-06-07: bump rewriter landed (src/bump.rs, pub mod bump). The
 recipe.toml half of the bump pipeline: bump::plan analyses a recipe
@@ -34,28 +53,15 @@ rewritten; the rewrite is verified by reparse before being
 returned. Minimal local schema (version/release/url/sha256), no
 autobuilder-core coupling. New Error::Bump variant. llvm-cov after
 this slice: 92% regions / 93.5% lines (fetcher.rs network impl
-excluded by design).
+excluded by design; the transport integration tests now cover it
+but llvm-cov unit-run numbers predate them).
 
 2026-06-06: state.toml writer routed through
-repo_layout::atomic_write (foundations.md migration). Deleted the
-hand-rolled tmp+fsync+rename body of store() (fixed state.toml.tmp
-sibling) and its create_dir_all preamble; the helper creates the
-parent dir, uses a pid-suffixed tmp, fsyncs the file, renames, and
-additionally fsyncs the parent dir -- a durability upgrade (the old
-writer never fsynced the directory, so the rename could be lost on
-crash). New dep: repo-layout (zero-dep Tier 0). The
-store_uses_atomic_rename test now asserts the state dir contains
-exactly state.toml instead of probing one hard-coded tmp spelling.
-state.rs rustfmt'ed (it carried pre-existing nonconformance). 31
-tests green; clippy clean.
+repo_layout::atomic_write (foundations.md migration); durability
+upgrade (parent-dir fsync). New dep: repo-layout (zero-dep Tier 0).
 
-2026-05-30: docstrings and crate description re-targeted at
-recipe.toml. In the single-file recipe format the bumper rewrites
-the [recipe] version + release and the primary [[source]] url +
-sha256 -- one contiguous diff at the top of recipe.toml -- rather
-than touching a separate sources.toml. No code changes; this
-crate's poll/forge surface is shape-only and the bump-implementor
-that comes later will write recipe.toml directly.
+2026-05-30: docstrings re-targeted at recipe.toml (single-file
+recipe format; no separate sources.toml).
 
 2026-05-15: Joined the workspace.
 
@@ -67,14 +73,14 @@ State summary:
     watch / poll_once / poll_once_with, bump::{plan, apply,
     bump_recipe, recipe_path, BumpPlan}, artifact::{ByteSource,
     UreqByteSource, fetch_sha256, DEFAULT_MAX_ARTIFACT_BYTES},
-    full Error enum.
-  - poll_once is end-to-end for GithubReleases; the other four
-    source kinds return Error::NotImplemented.
+    full Error enum. Plus the one-shot CLI binary (poll).
+  - poll_once is end-to-end for GithubReleases (validated live);
+    the other four source kinds return Error::NotImplemented.
   - bump module rewrites recipe.toml for an observed NewVersion;
     artifact module downloads + hashes the new tarball to feed it.
   - Forge trait + RecordingForge in place; no concrete forge
     backend yet. watch() still returns Error::NotImplemented.
-  - 57 unit tests green; cargo test never hits the network.
+  - 62 tests; cargo test stays offline (live test is #[ignore]).
 
 Next, in order:
 
@@ -87,6 +93,9 @@ Next, in order:
   3. Remaining poll backends: GitlabReleases, Anitya, FtpIndex,
      Rss (each also triggers the String -> url::Url / Regex
      typing migration noted in CLAUDE.md).
+  4. Auth-token support on UreqFetcher (GitHub Authorization
+     header) -- prerequisite for the layer-4 corpus drift sweep
+     and for production polling above 60 req/hr.
 """
 
 [blockers]
