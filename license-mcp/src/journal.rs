@@ -526,8 +526,17 @@ impl Journal {
             ));
         }
         let spdx = translated;
-        spdx::Expression::parse_mode(&spdx, spdx::ParseMode::LAX)
-            .map_err(|e| format!("invalid SPDX expression {spdx:?}: {e}"))?;
+        if let Err(e) = spdx::Expression::parse_mode(&spdx, spdx::ParseMode::LAX) {
+            // A bare exception id is the common stumble: exceptions
+            // are not licenses, they ride WITH one.
+            if spdx::exception_id(&spdx).is_some() {
+                return Err(format!(
+                    "{spdx:?} is a license EXCEPTION, not a license; book the \
+                     granting license WITH it -- e.g. \"GPL-2.0-or-later WITH {spdx}\""
+                ));
+            }
+            return Err(format!("invalid SPDX expression {spdx:?}: {e}"));
+        }
 
         let unknown = self
             .get_unknown(unknown_id)

@@ -7499,16 +7499,34 @@
             { class: "act scan-tab-nav", title: "next reference (Right)" },
             ">",
           );
+          // Exception texts compare fine but do not book alone:
+          // SPDX exceptions ride `<license> WITH <exception>`.
+          const isException = (id) =>
+            /exception/i.test(id) || /^Linux-syscall-note$/.test(id);
           function showCandidate() {
             if (!ranked || !ranked.length) return;
             const c = ranked[refIdx];
+            const exc = isException(c.id);
             navLabel.textContent =
               `${c.id}  ${Math.round(c.a * 100)}% of snippet / ` +
-              `${Math.round(c.b * 100)}% of reference  (${refIdx + 1}/${ranked.length})`;
-            navLabel.title = c.usage
-              ? `usage form chosen from the snippet: ${c.usage}`
-              : "";
-            spdxInput.value = c.id;
+              `${Math.round(c.b * 100)}% of reference  (${refIdx + 1}/${ranked.length})` +
+              (exc ? "  [exception]" : "");
+            navLabel.title = exc
+              ? `${c.id} is a license EXCEPTION -- book as <license> WITH ${c.id}`
+              : c.usage
+                ? `usage form chosen from the snippet: ${c.usage}`
+                : "";
+            if (exc) {
+              // Compose rather than clobber: a plain license already
+              // in the field gains the WITH rider; otherwise leave
+              // the reviewer's text alone.
+              const cur = spdxInput.value.trim();
+              if (cur && !/\sWITH\s/i.test(cur) && !isException(cur) && !/\s(AND|OR)\s/.test(cur)) {
+                spdxInput.value = `${cur} WITH ${c.id}`;
+              }
+            } else {
+              spdxInput.value = c.id;
+            }
             refPrev.disabled = refIdx === 0;
             refNext.disabled = refIdx >= ranked.length - 1;
             renderCompareSegments(snippetPre, c.segA);
