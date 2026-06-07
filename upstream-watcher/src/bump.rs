@@ -123,7 +123,7 @@ pub fn plan(recipe_text: &str, path: &Path, observed_raw: &str) -> Result<Option
         }
     }
     pairs.push((&doc.recipe.version, &new_version));
-    let new_url = substitute_all(&old_url, &pairs);
+    let new_url = derive_url(&old_url, &pairs, &doc.recipe.version, &new_version);
     if new_url == old_url {
         return Err(bump_err(
             path,
@@ -268,6 +268,73 @@ struct Rewrites {
     release: bool,
     url: bool,
     sha256: bool,
+}
+
+/// Derive the new url segment-wise.
+///
+/// A DIRECTORY segment equal to the old version's major.minor
+/// truncation (`MM` or `vMM`) tracks that truncation, not the full
+/// version: kernel.org holds util-linux-2.42.1 under `/v2.42/`,
+/// download.gnome.org keys libxml2 dirs by bare `2.13`. Such
+/// segments get the NEW major.minor and are shielded from the pair
+/// substitution -- on a patch bump (2.42 -> 2.42.1) the version
+/// pair would otherwise rewrite `/v2.42/` to `/v2.42.1/`, and on a
+/// minor bump the tag pair (v2.41 -> v2.42.1) would consume the dir
+/// before any truncation logic saw it.
+///
+/// The one place a `vMM`-shaped dir must NOT be truncated is a
+/// release-asset dir, which carries the full tag and is string-
+/// identical to an mm dir for a major.minor-only version (GitHub
+/// `/releases/download/v8.2/` holding readline-8.2 must become
+/// `/v8.2.13/`). Those are recognized by context: the segment sits
+/// directly behind a `download` segment. Every other segment (the
+/// filename especially) gets the plain tag/version substitution.
+/// Patterns never contain `/`, so per-segment substitution loses
+/// nothing.
+fn derive_url(url: &str, pairs: &[(&str, &str)], old_version: &str, new_version: &str) -> String {
+    let mm = match (major_minor(old_version), major_minor(new_version)) {
+        (Some(o), Some(n)) => Some((format!("v{o}"), format!("v{n}"), o, n)),
+        _ => None,
+    };
+    let Some((dirs, file)) = url.rsplit_once('/') else {
+        return substitute_all(url, pairs);
+    };
+    let mut prev = "";
+    let rewritten: Vec<String> = dirs
+        .split('/')
+        .map(|seg| {
+            let release_asset_dir = prev == "download";
+            prev = seg;
+            if !release_asset_dir {
+                if let Some((v_old, v_new, old_mm, new_mm)) = &mm {
+                    if seg == old_mm {
+                        return new_mm.clone();
+                    }
+                    if seg == v_old {
+                        return v_new.clone();
+                    }
+                }
+            }
+            substitute_all(seg, pairs)
+        })
+        .collect();
+    format!("{}/{}", rewritten.join("/"), substitute_all(file, pairs))
+}
+
+/// First two dot-separated components when both are pure digits
+/// ("2.42.1" -> "2.42"); `None` for versions without a numeric
+/// major.minor shape (date stamps, single-component).
+fn major_minor(version: &str) -> Option<String> {
+    let mut parts = version.split('.');
+    let (major, minor) = (parts.next()?, parts.next()?);
+    if major.is_empty()
+        || minor.is_empty()
+        || !major.bytes().all(|b| b.is_ascii_digit())
+        || !minor.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(format!("{major}.{minor}"))
 }
 
 fn substitute_all(input: &str, pairs: &[(&str, &str)]) -> String {
@@ -553,11 +620,129 @@ needed = [
             p.new_url,
             "https://ftp.gnu.org/gnu/readline/readline-8.2.13.tar.gz"
         );
-        // Same shape with a v-prefixed tag: the tag pair must also
-        // substitute exactly once.
-        let text = corpus_recipe("8.2", 1, "https://x/dl/v8.2/readline-8.2.tar.gz");
+        // Same shape with a v-prefixed tag in a release-asset dir:
+        // the tag pair must substitute exactly once, and the
+        // /download/ context exempts the dir from major.minor
+        // truncation (it carries the full tag).
+        let text = corpus_recipe(
+            "8.2",
+            1,
+            "https://github.com/o/readline/releases/download/v8.2/readline-8.2.tar.gz",
+        );
         let p = plan(&text, Path::new("r"), "v8.2.13").unwrap().unwrap();
-        assert_eq!(p.new_url, "https://x/dl/v8.2.13/readline-8.2.13.tar.gz");
+        assert_eq!(
+            p.new_url,
+            "https://github.com/o/readline/releases/download/v8.2.13/readline-8.2.13.tar.gz"
+        );
+    }
+
+    #[test]
+    fn plan_major_minor_dir_tracks_truncation_kernel_org() {
+        // util-linux 2.41 -> 2.42.1 (Anitya back-test HEAD miss):
+        // the /v2.41/ dir component tracks major.minor, not the full
+        // version -- 2.42.1 lives under /v2.42/.
+        let text = corpus_recipe(
+            "2.41",
+            1,
+            "https://www.kernel.org/pub/linux/utils/util-linux/v2.41/util-linux-2.41.tar.xz",
+        );
+        let p = plan(&text, Path::new("r"), "v2.42.1").unwrap().unwrap();
+        assert_eq!(p.new_version, "2.42.1");
+        assert_eq!(
+            p.new_url,
+            "https://www.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-2.42.1.tar.xz"
+        );
+    }
+
+    #[test]
+    fn plan_major_minor_dir_tracks_truncation_gnome() {
+        // libxml2 2.13.8 -> 2.15.3 (Anitya back-test HEAD miss):
+        // download.gnome.org keys the dir by bare major.minor.
+        let text = corpus_recipe(
+            "2.13.8",
+            1,
+            "https://download.gnome.org/sources/libxml2/2.13/libxml2-2.13.8.tar.xz",
+        );
+        let p = plan(&text, Path::new("r"), "2.15.3").unwrap().unwrap();
+        assert_eq!(
+            p.new_url,
+            "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.3.tar.xz"
+        );
+    }
+
+    #[test]
+    fn plan_major_minor_dir_unchanged_on_patch_bump() {
+        // Patch-level bump within one major.minor: the dir stays.
+        let text = corpus_recipe(
+            "2.13.8",
+            1,
+            "https://download.gnome.org/sources/libxml2/2.13/libxml2-2.13.8.tar.xz",
+        );
+        let p = plan(&text, Path::new("r"), "2.13.9").unwrap().unwrap();
+        assert_eq!(
+            p.new_url,
+            "https://download.gnome.org/sources/libxml2/2.13/libxml2-2.13.9.tar.xz"
+        );
+    }
+
+    #[test]
+    fn plan_major_minor_dir_protected_on_patch_bump() {
+        // util-linux 2.42 -> 2.42.1 (Anitya back-test HEAD miss,
+        // second round): the version pair must not rewrite the
+        // /v2.42/ dir to /v2.42.1/ -- it tracks major.minor and the
+        // truncations are equal here.
+        let text = corpus_recipe(
+            "2.42",
+            1,
+            "https://www.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-2.42.tar.xz",
+        );
+        let p = plan(&text, Path::new("r"), "v2.42.1").unwrap().unwrap();
+        assert_eq!(
+            p.new_url,
+            "https://www.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-2.42.1.tar.xz"
+        );
+    }
+
+    #[test]
+    fn plan_major_minor_leaves_full_version_dirs_alone() {
+        // gcc-style full-version dir (gcc-15.1.0/): no segment equals
+        // the bare major.minor, so the pass must not fire and the
+        // full-version pair rewrites both occurrences.
+        let text = corpus_recipe(
+            "15.1.0",
+            1,
+            "https://ftp.gnu.org/gnu/gcc/gcc-15.1.0/gcc-15.1.0.tar.xz",
+        );
+        let p = plan(&text, Path::new("r"), "16.1.0").unwrap().unwrap();
+        assert_eq!(
+            p.new_url,
+            "https://ftp.gnu.org/gnu/gcc/gcc-16.1.0/gcc-16.1.0.tar.xz"
+        );
+    }
+
+    #[test]
+    fn plan_major_minor_never_rewrites_the_filename() {
+        // A two-component version everywhere: outside a /download/
+        // release-asset context the dir is read as a major.minor
+        // dir (kernel.org convention); the filename always gets the
+        // FULL new version.
+        let text = corpus_recipe("1.2", 1, "https://x/pub/1.2/foo-1.2.tar.gz");
+        let p = plan(&text, Path::new("r"), "1.3.4").unwrap().unwrap();
+        assert_eq!(p.new_url, "https://x/pub/1.3/foo-1.3.4.tar.gz");
+    }
+
+    #[test]
+    fn plan_major_minor_skips_non_dotted_versions() {
+        // Date-stamped versions have no major.minor shape; the pass
+        // must not invent one (a /20260511/ dir is the full version
+        // and the plain pair handles it).
+        let text = corpus_recipe(
+            "20260511",
+            1,
+            "https://x/dl/20260511/iana-etc-20260511.tar.gz",
+        );
+        let p = plan(&text, Path::new("r"), "20260529").unwrap().unwrap();
+        assert_eq!(p.new_url, "https://x/dl/20260529/iana-etc-20260529.tar.gz");
     }
 
     #[test]
