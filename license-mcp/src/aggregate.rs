@@ -235,6 +235,7 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
         match pf.source {
             DetectionSource::SpdxTag
             | DetectionSource::SpdxTagConflict
+            | DetectionSource::GnuNotice
             | DetectionSource::AskalonoBuiltin
             | DetectionSource::AskalonoCustom
             | DetectionSource::AskalonoContained => {

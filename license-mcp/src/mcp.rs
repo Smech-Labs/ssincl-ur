@@ -471,6 +471,7 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         crate::journal::now_rfc3339(ctx.journal.conn()).map_err(|e| format!("clock: {e}"))?;
     let matched_count = (report.stats.spdx_tag
         + report.stats.spdx_tag_conflict
+        + report.stats.gnu_notice
         + report.stats.askalono_builtin
         + report.stats.askalono_custom
         + report.stats.askalono_contained) as i64;

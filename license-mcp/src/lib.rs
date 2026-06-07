@@ -15,6 +15,7 @@
 
 pub mod aggregate;
 mod error;
+pub mod gnu_notice;
 pub mod http;
 mod id;
 mod journal;

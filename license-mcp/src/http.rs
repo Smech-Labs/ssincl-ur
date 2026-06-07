@@ -385,6 +385,7 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
     let stats = &session.report.stats;
     let matched_count = (stats.spdx_tag
         + stats.spdx_tag_conflict
+        + stats.gnu_notice
         + stats.askalono_builtin
         + stats.askalono_custom
         + stats.askalono_contained) as i64;

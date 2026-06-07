@@ -47,6 +47,10 @@ pub struct Submission<'a> {
 pub enum DetectionSource {
     SpdxTag,
     SpdxTagConflict,
+    /// Deterministic GNU notice grammar (tier 1.5): the standard
+    /// header notice names family, version, and later-clause in
+    /// fixed phrasing -- parsed, not fuzzy-matched.
+    GnuNotice,
     AskalonoBuiltin,
     AskalonoCustom,
     /// Containment scan: the file is a concatenation (custom
@@ -63,6 +67,7 @@ impl DetectionSource {
         match self {
             DetectionSource::SpdxTag => "spdx_tag",
             DetectionSource::SpdxTagConflict => "spdx_tag_conflict",
+            DetectionSource::GnuNotice => "gnu_notice",
             DetectionSource::AskalonoBuiltin => "askalono_builtin",
             DetectionSource::AskalonoCustom => "askalono_custom",
             DetectionSource::AskalonoContained => "askalono_contained",
@@ -149,6 +154,8 @@ pub struct ScanStats {
     pub submitted: usize,
     pub spdx_tag: usize,
     pub spdx_tag_conflict: usize,
+    #[serde(default)]
+    pub gnu_notice: usize,
     pub askalono_builtin: usize,
     pub askalono_custom: usize,
     #[serde(default)]
@@ -234,6 +241,7 @@ pub fn merge_reports(into: &mut ScanReport, chunk: ScanReport) {
     into.stats.submitted += chunk.stats.submitted;
     into.stats.spdx_tag += chunk.stats.spdx_tag;
     into.stats.spdx_tag_conflict += chunk.stats.spdx_tag_conflict;
+    into.stats.gnu_notice += chunk.stats.gnu_notice;
     into.stats.askalono_builtin += chunk.stats.askalono_builtin;
     into.stats.askalono_custom += chunk.stats.askalono_custom;
     into.stats.askalono_contained += chunk.stats.askalono_contained;
@@ -320,6 +328,7 @@ pub fn scan_submissions(
         match entry.source {
             DetectionSource::SpdxTag => stats.spdx_tag += 1,
             DetectionSource::SpdxTagConflict => stats.spdx_tag_conflict += 1,
+            DetectionSource::GnuNotice => stats.gnu_notice += 1,
             DetectionSource::AskalonoBuiltin => stats.askalono_builtin += 1,
             DetectionSource::AskalonoCustom => stats.askalono_custom += 1,
             DetectionSource::AskalonoContained => stats.askalono_contained += 1,
@@ -376,6 +385,27 @@ fn scan_one(
             );
         }
         SpdxTagOutcome::None => {}
+    }
+
+    // Tier 1.5: the GNU notice grammar. "under the terms of the
+    // GNU Lesser General Public License ... either version 3 ...
+    // any later version" is a parse, not a similarity problem --
+    // fuzzy-matching a 6-line notice against a 600-line body lands
+    // in the low-confidence band and burns review time on text a
+    // grammar reads exactly. Abstains on exception riders and
+    // ambiguity (see gnu_notice.rs).
+    if let Some(spdx) = crate::gnu_notice::detect_gnu_notice(sub.bytes) {
+        return (
+            PerFile {
+                label: sub.label.to_string(),
+                source: DetectionSource::GnuNotice,
+                spdx: vec![spdx],
+                score: None,
+                low_confidence: None,
+                template_name: None,
+            },
+            None,
+        );
     }
 
     // Tier 2: askalono against the builtin SPDX store.
@@ -1065,6 +1095,7 @@ distribution, that's the one you should use.\n\n\
             DetectionSource::SpdxTagConflict.as_str(),
             "spdx_tag_conflict"
         );
+        assert_eq!(DetectionSource::GnuNotice.as_str(), "gnu_notice");
         assert_eq!(
             DetectionSource::AskalonoBuiltin.as_str(),
             "askalono_builtin"
