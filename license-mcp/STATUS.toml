@@ -4,6 +4,30 @@ spec = "docs/components/license-mcp.md"
 progress_pct = 100
 last_updated = "2026-06-07"
 notes = """
+2026-06-07 (PM, live hardening): full first-cycle of the daemon
+scan pipeline against all 99 dev recipes surfaced and fixed, in
+order: containment tier (askalono Elimination via
+autobuilder-license scan_contained) for concatenated NOTICE-class
+files, gated to document-shaped names + small files after gcc
+turned one scan into hours; 8-way parallel chunk scanning
+(available_parallelism capped 8); persistence triage (no-signal
+residue counted, never stored -- gcc emitted 143k rows and blew
+the 64 MB finish response, which now ships counts only; scan
+detail gains a 2000-row backstop); `make license-corpus` seeds
+~800 official SPDX texts into <data-dir>/reference/, loaded into
+the tier-2 store at startup AND served by new reference
+endpoints (list/detail incl. on-disk fallback for the pattern
+compare modal); unknowns persist suggested_spdx (0004) +
+suggested_score (0005); POST unknowns/{id}/resolve books patterns
+from the web (Curator); header trimmer no longer eats "# if you
+distribute" prose as a #if directive (ltmain.sh lost its Libtool
+exception to that); snippet cap 4->8 KiB. End state: 67/99
+recipes auto, 28 needs_review (25 low-confidence -- threshold
+recalibration is now THE lever), 31 patterns proposed by the
+recognition pass + curator review. Journal pruned of 372k
+orphaned pre-triage unknowns and vacuumed (416->195 MB). 196 lib
+tests green.
+
 2026-06-07: chunked scan-session HTTP API. /license/v1 grows the
 machine-caller surface for whole-source-tree scans: POST scan/begin
 -> scan/chunk (repeat) -> scan/finish (+ scan/abort), all

@@ -4,6 +4,15 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-07"
 notes = """
+2026-06-07 (PM, follow-up): license-gaps grows
+--rescan-needs-review (journal supersede_license_scan: machine
+verdicts replaced in place when the scanner improves; resolved
+rows untouchable). Full backfill cycle complete: 99/99 recipes
+scanned, 67 auto / 28 needs_review / 4 resolved. The 5
+genuinely-unlicensed in-tree/data recipes (filesystem, os-release,
+sysusers, iana-etc + lua pending) want SPDX headers in their
+source payloads or a curated LicenseRef-* resolve.
+
 2026-06-07 (later still): license-export landed -- the export half
 of cross-node verdict transfer. New license_bundle module
 (designer-license-scan-bundle TOML, sorted by recipe + sha-set,
