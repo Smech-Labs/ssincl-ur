@@ -114,8 +114,11 @@ pub fn handle_request(
     auth_header: Option<&str>,
     body: &str,
 ) -> HttpResponse {
-    // Trim a trailing slash and split into segments.
-    let trimmed = path.trim_end_matches('/');
+    // Strip any query string, trim a trailing slash, split into
+    // segments. Routes that take query parameters (license-scans
+    // ?status=) parse them from `path` themselves.
+    let path_only = path.split('?').next().unwrap_or(path);
+    let trimmed = path_only.trim_end_matches('/');
     let segs: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
 
     // Unauthenticated liveness probe.
@@ -140,6 +143,19 @@ pub fn handle_request(
         if let ["designer", "v1", "closures", name, "reclaimable"] = segs.as_slice() {
             return guarded(state, auth_header, Role::Viewer, |_c, st| {
                 closure_reclaimable(st, name)
+            });
+        }
+        if let ["designer", "v1", "license-scans"] = segs.as_slice() {
+            let status_filter = path
+                .split_once('?')
+                .map(|(_, q)| q)
+                .and_then(|q| {
+                    q.split('&')
+                        .find_map(|kv| kv.strip_prefix("status="))
+                        .map(|v| v.to_string())
+                });
+            return guarded(state, auth_header, Role::Viewer, |_c, st| {
+                license_scans_list(st, status_filter.as_deref())
             });
         }
     }
@@ -223,6 +239,11 @@ pub fn handle_request(
         ("POST", ["curation-rules", id, "retire"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
                 curation_rule_retire(st, claims, id, &body_json)
+            })
+        }
+        ("POST", ["license-scans", id, "resolve"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                license_scan_resolve(st, claims, id, &body_json)
             })
         }
         _ => HttpResponse::err(404, format!("no such route: {method} {path}")),
@@ -779,6 +800,80 @@ fn curation_rule_retire(state: &ApiState, claims: &TokenClaims, id: &str, body: 
     }
 }
 
+/// Every license-scan record, optionally `?status=` filtered.
+/// Viewer-gated read powering the dispatch-web License view.
+fn license_scans_list(state: &ApiState, status_filter: Option<&str>) -> HttpResponse {
+    let status = match status_filter {
+        Some(s) => match s.parse::<crate::model::LicenseScanStatus>() {
+            Ok(parsed) => Some(parsed),
+            Err(_) => {
+                return HttpResponse::err(
+                    400,
+                    format!(
+                        "unknown status {s:?}; expected one of attached, auto, \
+                         needs_review, resolved"
+                    ),
+                );
+            }
+        },
+        None => None,
+    };
+    let journal = state.journal();
+    match journal.list_license_scans(status) {
+        Ok(rows) => HttpResponse::ok(json!({
+            "license_scans": rows.iter().map(license_scan_json).collect::<Vec<_>>(),
+        })),
+        Err(e) => HttpResponse::err(500, format!("journal: {e}")),
+    }
+}
+
+/// Curator decision on a needs_review scan: the final aggregate.
+/// Actor is the verified token sub -- the submitting agent can
+/// never reach this (RBAC), which is the point of the whole gate.
+fn license_scan_resolve(
+    state: &ApiState,
+    claims: &TokenClaims,
+    id: &str,
+    body: &Value,
+) -> HttpResponse {
+    let aggregate = match req_str(body, "aggregate") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if aggregate.trim().is_empty() {
+        return HttpResponse::err(400, "aggregate must be a non-empty SPDX expression");
+    }
+    let note = opt_str(body, "note");
+    let id = crate::id::LicenseScanId::from(id);
+    let journal = state.journal();
+    match journal.resolve_license_scan(&id, aggregate.trim(), &claims.sub, note.as_deref()) {
+        Ok(row) => HttpResponse::ok(json!({ "license_scan": license_scan_json(&row) })),
+        Err(e) => {
+            let msg = e.to_string();
+            let status = if msg.contains("not found") { 404 } else { 409 };
+            HttpResponse::err(status, msg)
+        }
+    }
+}
+
+fn license_scan_json(s: &crate::rows::LicenseScan) -> Value {
+    json!({
+        "id": s.id,
+        "recipe": s.recipe_name,
+        "source_sha256s": s.source_sha256s,
+        "scan_id": s.scan_id,
+        "aggregate": s.aggregate,
+        "status": s.status.as_str(),
+        "review_reason": s.review_reason,
+        "unknown_unresolved": s.unknown_unresolved,
+        "attached_by": s.attached_by,
+        "attached_at": s.attached_at,
+        "note": s.note,
+        "resolved_by": s.resolved_by,
+        "resolved_at": s.resolved_at,
+    })
+}
+
 fn rule_json(r: &KnowledgeRule) -> Value {
     json!({
         "id": r.id,
@@ -1227,5 +1322,116 @@ mod tests {
             "{}",
         );
         assert_eq!(r.status, 404);
+    }
+    // ---- license scans ----
+
+    fn seed_license_scan(st: &ApiState, recipe: &str, status: crate::model::LicenseScanStatus) -> String {
+        st.journal()
+            .insert_license_scan(&crate::rows::NewLicenseScan {
+                recipe_name: recipe.into(),
+                source_sha256s: format!("{recipe}-sha"),
+                scan_id: "01KTDMPGCJ4BF90K8G4N2EREM7".into(),
+                aggregate: if status == crate::model::LicenseScanStatus::NeedsReview {
+                    "NOASSERTION".into()
+                } else {
+                    "MIT".into()
+                },
+                unknown_unresolved: 0,
+                attached_by: "designer-run".into(),
+                note: None,
+                status,
+                review_reason: (status == crate::model::LicenseScanStatus::NeedsReview)
+                    .then(|| "noassertion".to_string()),
+            })
+            .unwrap()
+            .to_string()
+    }
+
+    fn get(st: &ApiState, path: &str, role: Role) -> HttpResponse {
+        let tok = token(role, "v", Scope::unrestricted());
+        handle_request(st, "GET", path, Some(&format!("Bearer {tok}")), "")
+    }
+
+    #[test]
+    fn license_scans_list_requires_token_and_filters_by_status() {
+        let st = state_with(Some("dev"));
+        seed_license_scan(&st, "libbsd", crate::model::LicenseScanStatus::Auto);
+        seed_license_scan(&st, "zlib", crate::model::LicenseScanStatus::NeedsReview);
+
+        let unauth = handle_request(&st, "GET", "/designer/v1/license-scans", None, "");
+        assert_eq!(unauth.status, 401);
+
+        let all = get(&st, "/designer/v1/license-scans", Role::Viewer);
+        assert_eq!(all.status, 200, "{:?}", all.body);
+        assert_eq!(all.body["license_scans"].as_array().unwrap().len(), 2);
+
+        let pending = get(&st, "/designer/v1/license-scans?status=needs_review", Role::Viewer);
+        assert_eq!(pending.status, 200, "{:?}", pending.body);
+        let rows = pending.body["license_scans"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["recipe"], "zlib");
+        assert_eq!(rows[0]["review_reason"], "noassertion");
+
+        let bad = get(&st, "/designer/v1/license-scans?status=bogus", Role::Viewer);
+        assert_eq!(bad.status, 400);
+    }
+
+    #[test]
+    fn license_scan_resolve_is_curator_gated_actor_from_token() {
+        let st = state_with(Some("dev"));
+        let id = seed_license_scan(&st, "zlib", crate::model::LicenseScanStatus::NeedsReview);
+
+        let viewer = post(
+            &st,
+            &format!("/designer/v1/license-scans/{id}/resolve"),
+            Role::Viewer,
+            r#"{"aggregate": "Zlib"}"#,
+        );
+        assert_eq!(viewer.status, 403);
+
+        let r = post(
+            &st,
+            &format!("/designer/v1/license-scans/{id}/resolve"),
+            Role::Curator,
+            r#"{"aggregate": "Zlib", "note": "upstream COPYING"}"#,
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let row = &r.body["license_scan"];
+        assert_eq!(row["status"], "resolved");
+        assert_eq!(row["aggregate"], "Zlib");
+        // Actor comes from the verified token sub ("c"), never the body.
+        assert_eq!(row["resolved_by"], "c");
+        assert_eq!(row["note"], "upstream COPYING");
+    }
+
+    #[test]
+    fn license_scan_resolve_refusals() {
+        let st = state_with(Some("dev"));
+        // Empty aggregate.
+        let id = seed_license_scan(&st, "zlib", crate::model::LicenseScanStatus::NeedsReview);
+        let r = post(
+            &st,
+            &format!("/designer/v1/license-scans/{id}/resolve"),
+            Role::Curator,
+            r#"{"aggregate": "   "}"#,
+        );
+        assert_eq!(r.status, 400);
+        // An auto row is not resolvable.
+        let auto_id = seed_license_scan(&st, "libbsd", crate::model::LicenseScanStatus::Auto);
+        let r = post(
+            &st,
+            &format!("/designer/v1/license-scans/{auto_id}/resolve"),
+            Role::Curator,
+            r#"{"aggregate": "MIT"}"#,
+        );
+        assert_eq!(r.status, 409, "{:?}", r.body);
+        // Unknown id is a 404.
+        let r = post(
+            &st,
+            "/designer/v1/license-scans/01ZZZZZZZZZZZZZZZZZZZZZZZZ/resolve",
+            Role::Curator,
+            r#"{"aggregate": "MIT"}"#,
+        );
+        assert_eq!(r.status, 404, "{:?}", r.body);
     }
 }

@@ -17,7 +17,6 @@
 use std::path::PathBuf;
 
 use mcp_stdio::{INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, Request};
-use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
 use crate::error::Error;
