@@ -88,3 +88,31 @@ fn empty_text_yields_low_score() {
     let result = store.inner().analyze(&TextData::from(""));
     assert!(result.score < 0.5, "score was {}", result.score);
 }
+
+#[test]
+fn extend_from_reference_dir_loads_texts_and_skips_deprecated() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("CC0-1.0.txt"),
+        include_str!("../licenses/MIT.txt"),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("deprecated_GPL-2.0.txt"), "old text").unwrap();
+    std::fs::write(dir.path().join("README"), "not a template").unwrap();
+
+    let mut store = builtin_store();
+    let before = store.len();
+    let loaded = store.extend_from_reference_dir(dir.path());
+    assert_eq!(loaded, 1, "only the one non-deprecated .txt loads");
+    assert_eq!(store.len(), before + 1);
+}
+
+#[test]
+fn extend_from_reference_dir_missing_dir_is_noop() {
+    let mut store = builtin_store();
+    let before = store.len();
+    let loaded =
+        store.extend_from_reference_dir(std::path::Path::new("/nonexistent/reference"));
+    assert_eq!(loaded, 0);
+    assert_eq!(store.len(), before);
+}

@@ -43,6 +43,37 @@ impl Store {
     pub fn inner(&self) -> &Inner {
         &self.inner
     }
+
+    /// Extend the store with every `<spdx-id>.txt` reference text in
+    /// `dir` (the operator-seeded SPDX license-list set, see
+    /// `make license-corpus`). `deprecated_*` ids are skipped, files
+    /// are loaded in sorted name order for determinism, and a missing
+    /// or unreadable directory is a no-op. Returns the number of
+    /// texts loaded.
+    pub fn extend_from_reference_dir(&mut self, dir: &std::path::Path) -> usize {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        let mut loaded = 0usize;
+        for name in names {
+            let Some(id) = name.strip_suffix(".txt") else {
+                continue;
+            };
+            if id.starts_with("deprecated_") {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(dir.join(&name)) {
+                self.add(id, &text);
+                loaded += 1;
+            }
+        }
+        loaded
+    }
 }
 
 /// Return a [`Store`] populated from the bundled SPDX template corpus.
