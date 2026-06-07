@@ -55,20 +55,7 @@ impl DispatcherClient {
         socket: impl Into<PathBuf>,
         source: &TokenSource,
     ) -> Result<Self, Error> {
-        let token = match source {
-            TokenSource::Inline { token } => token.clone(),
-            TokenSource::File { path } => std::fs::read_to_string(path)
-                .map(|s| s.trim().to_string())
-                .map_err(|e| Error::DispatcherToken {
-                    reason: format!("read {path}: {e}"),
-                })?,
-        };
-        if token.is_empty() {
-            return Err(Error::DispatcherToken {
-                reason: "token is empty after trim".into(),
-            });
-        }
-        Ok(Self::new(socket, token))
+        Ok(Self::new(socket, resolve_token(source)?))
     }
 
     /// Submit a scratch build for a recipe directory. The recipe
@@ -254,6 +241,26 @@ impl DispatcherClient {
             });
         Error::DispatcherHttp { status, message }
     }
+}
+
+/// Resolve a [`TokenSource`] to its bearer-token string (reading
+/// the file form if needed). Shared by the dispatcher client and
+/// the license-scan client, which authenticate with the same token.
+pub fn resolve_token(source: &TokenSource) -> Result<String, Error> {
+    let token = match source {
+        TokenSource::Inline { token } => token.clone(),
+        TokenSource::File { path } => std::fs::read_to_string(path)
+            .map(|s| s.trim().to_string())
+            .map_err(|e| Error::DispatcherToken {
+                reason: format!("read {path}: {e}"),
+            })?,
+    };
+    if token.is_empty() {
+        return Err(Error::DispatcherToken {
+            reason: "token is empty after trim".into(),
+        });
+    }
+    Ok(token)
 }
 
 fn map_transport(e: uds_http::Error) -> Error {

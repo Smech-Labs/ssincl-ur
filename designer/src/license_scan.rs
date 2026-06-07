@@ -287,6 +287,80 @@ impl LicenseScanClient {
     }
 }
 
+/// Test-only canned license-api stub, shared with the runner's
+/// gate tests.
+#[cfg(test)]
+pub(crate) mod testutil {
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Read as _, Write as _};
+    use std::os::unix::net::UnixListener;
+    use std::sync::mpsc::{Receiver, channel};
+
+    /// Minimal canned license-api: accepts connections until the
+    /// listener is dropped, answers by path, and reports each
+    /// request's (path, body) on a channel for assertions. Every
+    /// finish reports an unambiguous ISC verdict over 2 files.
+    pub(crate) fn stub_license_api(socket: std::path::PathBuf) -> Receiver<(String, Value)> {
+        let (tx, rx) = channel();
+        let listener = UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let mut reader = BufReader::new(stream);
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).is_err() {
+                    continue;
+                }
+                let path = request_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_string();
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:")
+                    {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                let _ = reader.read_exact(&mut body);
+                let body_json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+
+                let response = match path.as_str() {
+                    "/license/v1/scan/begin" => {
+                        json!({ "session_id": "S1", "started_at": "t0" })
+                    }
+                    "/license/v1/scan/chunk" => {
+                        json!({ "session_id": "S1", "received": 1, "total_submitted": 1 })
+                    }
+                    "/license/v1/scan/finish" => json!({
+                        "scan_id": "01STUBSCAN",
+                        "aggregate": { "spdx": "ISC", "used_override": false },
+                        "stats": { "submitted": 2, "low_confidence": 0 },
+                        "unknowns": [],
+                    }),
+                    _ => json!({ "error": format!("no such route: {path}") }),
+                };
+                let body = response.to_string();
+                let mut stream = reader.into_inner();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = tx.send((path, body_json));
+            }
+        });
+        rx
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,73 +411,7 @@ mod tests {
 
     // ---- end-to-end against a stub license-api ----
 
-    use std::io::{BufRead, BufReader, Read as _, Write as _};
-    use std::os::unix::net::UnixListener;
-    use std::sync::mpsc::{Receiver, channel};
-
-    /// Minimal canned license-api: accepts connections until the
-    /// socket file is unlinked, answers by path, and reports each
-    /// request's (path, body) on a channel for assertions.
-    fn stub_license_api(socket: std::path::PathBuf) -> Receiver<(String, Value)> {
-        let (tx, rx) = channel();
-        let listener = UnixListener::bind(&socket).unwrap();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { break };
-                let mut reader = BufReader::new(stream);
-                let mut request_line = String::new();
-                if reader.read_line(&mut request_line).is_err() {
-                    continue;
-                }
-                let path = request_line
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap_or("")
-                    .to_string();
-                let mut content_length = 0usize;
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
-                        break;
-                    }
-                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:")
-                    {
-                        content_length = v.trim().parse().unwrap_or(0);
-                    }
-                }
-                let mut body = vec![0u8; content_length];
-                let _ = reader.read_exact(&mut body);
-                let body_json: Value =
-                    serde_json::from_slice(&body).unwrap_or(Value::Null);
-
-                let response = match path.as_str() {
-                    "/license/v1/scan/begin" => {
-                        json!({ "session_id": "S1", "started_at": "t0" })
-                    }
-                    "/license/v1/scan/chunk" => {
-                        json!({ "session_id": "S1", "received": 1, "total_submitted": 1 })
-                    }
-                    "/license/v1/scan/finish" => json!({
-                        "scan_id": "01STUBSCAN",
-                        "aggregate": { "spdx": "ISC", "used_override": false },
-                        "stats": { "submitted": 2, "low_confidence": 0 },
-                        "unknowns": [],
-                    }),
-                    _ => json!({ "error": format!("no such route: {path}") }),
-                };
-                let body = response.to_string();
-                let mut stream = reader.into_inner();
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = tx.send((path, body_json));
-            }
-        });
-        rx
-    }
+    use super::testutil::stub_license_api;
 
     #[test]
     fn scan_recipe_sources_walks_local_payload_and_finishes() {

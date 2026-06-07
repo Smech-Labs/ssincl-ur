@@ -365,16 +365,35 @@ fn refuse_without_license_scan(
         return Ok(());
     }
     let sha_set = source_sha_set(&recipe_toml)?;
-    if journal.license_scan_for(name, &sha_set)?.is_some() {
+    if let Some(scan) = journal.license_scan_for(name, &sha_set)? {
+        // A row exists, but an ambiguous daemon scan still needs a
+        // curator's decision before the recipe may land.
+        if scan.status == crate::model::LicenseScanStatus::NeedsReview {
+            return Err(Error::ConfigInvalid {
+                field: "license_scans",
+                reason: format!(
+                    "promote: the license scan for '{name}' needs review \
+                     (reason: {}; computed aggregate: {:?}). A curator must \
+                     resolve the final SPDX expression in the dispatch-web \
+                     License view (or via designer-api \
+                     /designer/v1/license-scans/{}/resolve) before this \
+                     candidate can be approved.",
+                    scan.review_reason.as_deref().unwrap_or("unspecified"),
+                    scan.aggregate,
+                    scan.id.as_str(),
+                ),
+            });
+        }
         return Ok(());
     }
     let prior = journal.list_license_scans_for(name)?;
     let hint = if prior.is_empty() {
-        "no scan has ever been attached for this recipe".to_string()
+        "no scan has ever been recorded for this recipe".to_string()
     } else {
         format!(
             "{} prior scan record(s) exist but none match the current sources \
-             (stale after a source change; re-scan the new tarball)",
+             (stale after a source change; the daemon re-scans on the next \
+             dispatch)",
             prior.len()
         )
     };
@@ -382,9 +401,10 @@ fn refuse_without_license_scan(
         field: "license_scans",
         reason: format!(
             "promote: no completed license scan recorded for '{name}' at its \
-             current source sha-set; {hint}. Run the unpacked sources through \
-             license-mcp `scan`, then record it via designer-mcp \
-             `license_attach`."
+             current source sha-set; {hint}. Designer's runner scans sources \
+             automatically before the first build when `license_api_socket` \
+             is configured; for already-built recipes run \
+             `designer license-gaps --scan`."
         ),
     })
 }
@@ -844,8 +864,8 @@ mod tests {
             Error::ConfigInvalid { field, reason } => {
                 assert_eq!(field, "license_scans");
                 assert!(reason.contains("no completed license scan"), "{reason}");
-                assert!(reason.contains("ever been attached"), "{reason}");
-                assert!(reason.contains("license_attach"), "{reason}");
+                assert!(reason.contains("ever been recorded"), "{reason}");
+                assert!(reason.contains("license-gaps --scan"), "{reason}");
             }
             other => panic!("unexpected error: {other:?}"),
         }
@@ -855,6 +875,49 @@ mod tests {
             j.get_proposal(&pid).unwrap().unwrap().state,
             ProposalState::Pending
         );
+    }
+
+    #[test]
+    fn promote_refuses_needs_review_license_scan() {
+        // A daemon scan exists at the right sha-set but came back
+        // ambiguous: promotion must point at the curator path, not
+        // pass on mere row presence.
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let candidate = write_candidate(tmp.path(), "m4");
+
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _tid, _aid, _cid) = seed_journal_unscanned(&j, "m4", &candidate);
+        let recipe = candidate.join("recipe.toml");
+        let sha_set = if recipe.is_file() {
+            source_sha_set(&recipe).unwrap()
+        } else {
+            String::new()
+        };
+        j.insert_license_scan(&crate::rows::NewLicenseScan {
+            recipe_name: "m4".into(),
+            source_sha256s: sha_set,
+            scan_id: "01KTDMPGCJ4BF90K8G4N2EREM7".into(),
+            aggregate: "NOASSERTION".into(),
+            unknown_unresolved: 5,
+            attached_by: "designer-run".into(),
+            note: None,
+            status: crate::model::LicenseScanStatus::NeedsReview,
+            review_reason: Some("noassertion".into()),
+        })
+        .unwrap();
+
+        let err = promote_proposal(&j, &canon, &pid, "tui", None).unwrap_err();
+        match err {
+            Error::ConfigInvalid { field, reason } => {
+                assert_eq!(field, "license_scans");
+                assert!(reason.contains("needs review"), "{reason}");
+                assert!(reason.contains("noassertion"), "{reason}");
+                assert!(reason.contains("resolve"), "{reason}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert!(!canon.join("recipes/m4").exists());
     }
 
     #[test]

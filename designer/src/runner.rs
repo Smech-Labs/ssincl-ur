@@ -751,6 +751,19 @@ impl Runner {
             },
         };
 
+        // License gate: a recipe's sources must be scanned before
+        // its FIRST build. The daemon fetches + scans them itself
+        // (the submitting agent never holds the pen); any scan
+        // infrastructure failure blocks the target rather than
+        // letting an unscanned recipe burn build cycles (fail
+        // closed). See docs/components/designer.md "license scan
+        // gate".
+        if let Err(e) = self.ensure_license_scan(target, &recipe_path) {
+            return Ok(BeginOutcome::Done(
+                self.surface_license_scan_failure(target, &e)?,
+            ));
+        }
+
         // Move to building, insert attempts row.
         self.journal
             .advance_target_state(&target.id, TargetState::Building)?;
@@ -1804,6 +1817,94 @@ impl Runner {
         })
     }
 
+    /// The pre-build half of the license gate: make sure a
+    /// license_scans row exists for this recipe at its current
+    /// source sha-set, running the daemon-side scan if not. A
+    /// no-op when `license_api_socket` is unconfigured (the
+    /// promotion gate still refuses unscanned candidates) or when
+    /// the candidate has no recipe.toml yet (dispatch will surface
+    /// that error itself).
+    fn ensure_license_scan(&self, target: &Target, recipe_path: &Path) -> Result<(), Error> {
+        let Some(socket) = self.config.license_api_socket.as_deref() else {
+            return Ok(());
+        };
+        let recipe_toml = recipe_path.join("recipe.toml");
+        if !recipe_toml.is_file() {
+            return Ok(());
+        }
+        let sha_set = crate::promote::source_sha_set(&recipe_toml)?;
+        if self.journal.license_scan_for(&target.name, &sha_set)?.is_some() {
+            return Ok(());
+        }
+
+        eprintln!(
+            "designer run: license gate: scanning sources of {:?} (sha-set {})",
+            target.name,
+            if sha_set.is_empty() { "<empty>" } else { &sha_set },
+        );
+        let token = crate::dispatcher::resolve_token(&self.config.dispatcher_token)?;
+        let client = crate::license_scan::LicenseScanClient::new(socket, token);
+        let outcome = client.scan_recipe_sources(recipe_path, &self.dirs.work)?;
+        let (status, review_reason) = crate::license_scan::verdict(&outcome);
+        let note = format!(
+            "pre-build daemon scan: {} files, {} low-confidence, {} unknowns",
+            outcome.submitted, outcome.low_confidence, outcome.unknowns,
+        );
+        match self.journal.insert_license_scan(&crate::rows::NewLicenseScan {
+            recipe_name: target.name.clone(),
+            source_sha256s: sha_set.clone(),
+            scan_id: outcome.scan_id.clone(),
+            aggregate: outcome.aggregate.clone(),
+            unknown_unresolved: outcome.unknowns as i64,
+            attached_by: "designer-run".into(),
+            note: Some(note),
+            status,
+            review_reason,
+        }) {
+            Ok(_) => {}
+            // A parallel begin_target for the same recipe (two
+            // closures sharing it) can win the insert race; the
+            // gate only needs A row to exist.
+            Err(_) if self.journal.license_scan_for(&target.name, &sha_set)?.is_some() => {}
+            Err(e) => return Err(e),
+        }
+        eprintln!(
+            "designer run: license gate: {:?} -> {} ({})",
+            target.name,
+            outcome.aggregate,
+            status.as_str(),
+        );
+        Ok(())
+    }
+
+    /// Scan-infrastructure failure (license-api down, fetch error,
+    /// malformed archive): block the target instead of dispatching
+    /// an unscanned build. Resolved with `retry` once the
+    /// infrastructure is back.
+    fn surface_license_scan_failure(&self, target: &Target, e: &Error) -> Result<Step, Error> {
+        let block_id = self.journal.open_block(&NewBlock {
+            target_id: Some(target.id.clone()),
+            closure_id: None,
+            kind: BlockKind::LicenseUnclear,
+            summary: format!("license scan failed for {:?} before first build", target.name),
+            detail: format!(
+                "The pre-build license gate could not record a scan for {:?}: {e}. \
+                 Designer refuses to dispatch an unscanned recipe (fail closed). \
+                 Typical causes: license-api not running on the configured \
+                 `license_api_socket`, an unreachable upstream, or a source \
+                 archive the reader cannot enumerate. Fix the infrastructure, \
+                 then resolve this block with the `retry` instruction; the scan \
+                 re-runs automatically on the next dispatch of this target.",
+                target.name,
+            ),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
+        })?;
+        Ok(Step::Failed {
+            target_id: target.id.clone(),
+            block_id,
+        })
+    }
 }
 
 /// Outcome of a rule condition match. Carries any capture groups
@@ -3079,6 +3180,190 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
             attempts[0].log_path.as_deref(),
             Some("/var/log/dispatcher/01KJB000000000000000000000.log")
         );
+    }
+
+    // ---- pre-build license gate ----
+
+    /// A spec whose seed points at a real on-disk recipe with a
+    /// local `path =` payload, so the license gate has something
+    /// to scan without touching the network.
+    fn write_scannable_recipe(tmp: &Path) -> PathBuf {
+        let recipe_dir = tmp.join("m4-recipe");
+        std::fs::create_dir_all(recipe_dir.join("payload")).unwrap();
+        std::fs::write(
+            recipe_dir.join("recipe.toml"),
+            "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\nlicense_hint = \"GPL-3.0-or-later\"\n\n\
+             [[source]]\nname = \"main\"\npath = \"payload\"\n",
+        )
+        .unwrap();
+        std::fs::write(recipe_dir.join("payload/COPYING"), b"license body").unwrap();
+        std::fs::write(recipe_dir.join("payload/main.c"), b"int main;").unwrap();
+        recipe_dir
+    }
+
+    fn spec_for_recipe(recipe_dir: &Path) -> String {
+        format!(
+            "[closure]\nname = \"stage1-core\"\n[[seeds]]\nname = \"m4\"\n\
+             upstream = \"https://example.org/m4.tar.xz\"\nrecipe_path = {:?}\n",
+            recipe_dir.to_string_lossy()
+        )
+    }
+
+    #[test]
+    fn license_gate_scans_before_first_dispatch_and_records_auto_row() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_scannable_recipe(tmp.path());
+        let spec_body = spec_for_recipe(&recipe_dir);
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("succeeded")),
+            ],
+        );
+        let license_socket = tmp.path().join("license-api.sock");
+        let license_rx =
+            crate::license_scan::testutil::stub_license_api(license_socket.clone());
+
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner.config.license_api_socket =
+            Some(license_socket.to_string_lossy().into_owned());
+
+        let step = runner.run_once().unwrap();
+        assert!(matches!(step, Step::Proposed { .. }), "got {step:?}");
+
+        // The daemon recorded the scan before dispatch, stamped as
+        // its own actor with the mechanical 'auto' verdict.
+        let sha_set = crate::promote::source_sha_set(&recipe_dir.join("recipe.toml")).unwrap();
+        let row = runner.journal.license_scan_for("m4", &sha_set).unwrap().unwrap();
+        assert_eq!(row.status, crate::model::LicenseScanStatus::Auto);
+        assert_eq!(row.attached_by, "designer-run");
+        assert_eq!(row.aggregate, "ISC");
+        assert_eq!(row.scan_id, "01STUBSCAN");
+        // And it really called the scan API (begin/chunk/finish).
+        let paths: Vec<String> = license_rx.try_iter().map(|(p, _)| p).collect();
+        assert_eq!(paths.len(), 3, "{paths:?}");
+    }
+
+    #[test]
+    fn license_gate_failure_blocks_target_without_dispatch() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_scannable_recipe(tmp.path());
+        let spec_body = spec_for_recipe(&recipe_dir);
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        // No dispatcher calls expected: the gate fails first.
+        let _ = stub(socket.clone(), vec![]);
+
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        // Configured but unreachable license-api -> fail closed.
+        runner.config.license_api_socket =
+            Some(tmp.path().join("absent.sock").to_string_lossy().into_owned());
+
+        let step = runner.run_once().unwrap();
+        match step {
+            Step::Failed { target_id, block_id } => {
+                let block = runner.journal.get_block(&block_id).unwrap().unwrap();
+                assert_eq!(block.kind, BlockKind::LicenseUnclear);
+                assert!(block.detail.contains("fail closed"), "{}", block.detail);
+                let target = runner.journal.get_target(&target_id).unwrap().unwrap();
+                assert_eq!(target.state, TargetState::Blocked);
+                let attempts = runner.journal.list_attempts_for_target(&target_id).unwrap();
+                assert!(attempts.is_empty(), "no dispatch -> no attempt row");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        let sha_set = crate::promote::source_sha_set(&recipe_dir.join("recipe.toml")).unwrap();
+        assert!(runner.journal.license_scan_for("m4", &sha_set).unwrap().is_none());
+    }
+
+    #[test]
+    fn license_gate_skips_scan_when_row_already_exists() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_scannable_recipe(tmp.path());
+        let spec_body = spec_for_recipe(&recipe_dir);
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("succeeded")),
+            ],
+        );
+
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        // Unreachable socket: if the gate tried to scan, the run
+        // would block. A pre-existing row must short-circuit it.
+        runner.config.license_api_socket =
+            Some(tmp.path().join("absent.sock").to_string_lossy().into_owned());
+        let sha_set = crate::promote::source_sha_set(&recipe_dir.join("recipe.toml")).unwrap();
+        runner
+            .journal
+            .insert_license_scan(&crate::rows::NewLicenseScan {
+                recipe_name: "m4".into(),
+                source_sha256s: sha_set,
+                scan_id: "01KTDMPGCJ4BF90K8G4N2EREM7".into(),
+                aggregate: "GPL-3.0-or-later".into(),
+                unknown_unresolved: 0,
+                attached_by: "designer-run".into(),
+                note: None,
+                status: crate::model::LicenseScanStatus::Auto,
+                review_reason: None,
+            })
+            .unwrap();
+
+        let step = runner.run_once().unwrap();
+        assert!(matches!(step, Step::Proposed { .. }), "got {step:?}");
+    }
+
+    #[test]
+    fn license_gate_needs_review_scan_still_lets_the_build_proceed() {
+        // Ambiguity blocks promotion, not the build: a needs_review
+        // row satisfies the pre-build gate so cycles aren't wasted
+        // waiting on a curator.
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_scannable_recipe(tmp.path());
+        let spec_body = spec_for_recipe(&recipe_dir);
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("succeeded")),
+            ],
+        );
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner.config.license_api_socket =
+            Some(tmp.path().join("absent.sock").to_string_lossy().into_owned());
+        let sha_set = crate::promote::source_sha_set(&recipe_dir.join("recipe.toml")).unwrap();
+        runner
+            .journal
+            .insert_license_scan(&crate::rows::NewLicenseScan {
+                recipe_name: "m4".into(),
+                source_sha256s: sha_set,
+                scan_id: "01KTDMPGCJ4BF90K8G4N2EREM7".into(),
+                aggregate: "NOASSERTION".into(),
+                unknown_unresolved: 7,
+                attached_by: "designer-run".into(),
+                note: None,
+                status: crate::model::LicenseScanStatus::NeedsReview,
+                review_reason: Some("noassertion".into()),
+            })
+            .unwrap();
+
+        let step = runner.run_once().unwrap();
+        assert!(matches!(step, Step::Proposed { .. }), "got {step:?}");
     }
 
     #[test]
