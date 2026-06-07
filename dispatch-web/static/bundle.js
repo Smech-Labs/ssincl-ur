@@ -6934,10 +6934,11 @@
           h("td", { class: "actions" }, [
             decideBtn("resolve", "ok", () => licenseScanResolve(s)),
           ]),
-          h("td", null, s.recipe),
+          h("td", null, scanDetailLink(s, s.recipe)),
           h("td", { class: "mono" }, s.aggregate),
           h("td", null, s.review_reason || "--"),
-          h("td", null, String(s.unknown_unresolved != null ? s.unknown_unresolved : 0)),
+          h("td", null, scanDetailLink(
+            s, String(s.unknown_unresolved != null ? s.unknown_unresolved : 0))),
           h("td", { class: "muted", title: s.note || "" }, s.attached_by || "?"),
           whenCell(s.attached_at),
         ),
@@ -6952,7 +6953,7 @@
         h(
           "tr",
           null,
-          h("td", null, s.recipe),
+          h("td", null, scanDetailLink(s, s.recipe)),
           h("td", { class: "mono" }, s.aggregate),
           h("td", null, h("span", { class: `scan-status ${s.status}` }, s.status)),
           h("td", { class: "muted", title: s.note || "" },
@@ -6966,6 +6967,144 @@
         ["recipe", "aggregate", "status", "by", "when", "sha-set"], body));
     }
     return wrap;
+  }
+
+  // Click-through from a scan row to its evidence modal.
+  function scanDetailLink(s, text) {
+    return h(
+      "a",
+      {
+        href: "#",
+        title: "inspect the scan's unidentified files",
+        onclick: (ev) => {
+          ev.preventDefault();
+          openScanDetailModal(s);
+        },
+      },
+      text,
+    );
+  }
+
+  // What the scan failed to identify: every persisted unknown
+  // (residue + low-confidence resolvables) with its header snippet
+  // and, where askalono half-matched, the suggested SPDX. This is
+  // the evidence a curator reads before resolving the aggregate.
+  function openScanDetailModal(s) {
+    let closed = false;
+    const teardown = () => {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("hashchange", onHashChange);
+    };
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      teardown();
+      backdrop.remove();
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        close();
+      }
+    };
+    const onHashChange = () => {
+      closed = true;
+      teardown();
+      backdrop.remove();
+    };
+    const backdrop = h("div", {
+      class: "modal-backdrop",
+      onclick: (ev) => {
+        if (ev.target === ev.currentTarget) close();
+      },
+    });
+    const header = h(
+      "div",
+      { class: "modal-header" },
+      h("h2", null, `${s.recipe} -- scan evidence`),
+      h(
+        "a",
+        {
+          class: "modal-close",
+          href: "#",
+          title: "close",
+          "aria-label": "close",
+          onclick: (ev) => {
+            ev.preventDefault();
+            close();
+          },
+        },
+        "x",
+      ),
+    );
+    const body = h("div", { class: "scan-detail-body" }, renderLoading());
+    const dialog = h(
+      "div",
+      { class: "modal-dialog modal-scan-detail", role: "dialog" },
+      header,
+      body,
+    );
+    backdrop.appendChild(dialog);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("hashchange", onHashChange);
+    document.body.appendChild(backdrop);
+
+    apiGet(`/license/v1/scans/${encodeURIComponent(s.scan_id)}`)
+      .then((d) => {
+        clear(body);
+        body.appendChild(h(
+          "p",
+          { class: "corpus-stats" },
+          `computed: ${s.aggregate}  |  reason: ${s.review_reason || "?"}` +
+          `  |  ${d.submission_count} files scanned, ${d.matched_count} matched,` +
+          ` ${(d.unknowns || []).length} unidentified`,
+        ));
+        const unknowns = d.unknowns || [];
+        if (!unknowns.length) {
+          body.appendChild(h("p", { class: "empty" },
+            "no unidentified files persisted for this scan"));
+          return;
+        }
+        // Identical snippets collapse to one entry (a tree full of
+        // the same unheadered boilerplate reads as one decision, not
+        // a hundred rows); labels list under each snippet.
+        const bySnippet = new Map();
+        for (const u of unknowns) {
+          const key = `${u.suggested_spdx || ""} ${u.snippet}`;
+          if (!bySnippet.has(key)) bySnippet.set(key, { u, labels: [] });
+          bySnippet.get(key).labels.push(u.label);
+        }
+        for (const { u, labels } of bySnippet.values()) {
+          body.appendChild(h(
+            "div",
+            { class: "scan-unknown" },
+            h(
+              "div",
+              { class: "scan-unknown-head" },
+              h("span", { class: "mono" },
+                labels.length === 1
+                  ? labels[0]
+                  : `${labels[0]} (+${labels.length - 1} identical)`),
+              u.suggested_spdx
+                ? h("span", { class: "scan-suggestion" },
+                    ` suggested: ${u.suggested_spdx}`)
+                : h("span", { class: "muted" }, " no suggestion (residue)"),
+              u.resolved_at
+                ? h("span", { class: "muted" }, " resolved")
+                : null,
+            ),
+            h("pre", { class: "compare-text" }, u.snippet || "(empty / binary)"),
+            labels.length > 1
+              ? h("div", { class: "muted scan-unknown-labels" },
+                  ellipsize(labels.join("  "), 400))
+              : null,
+          ));
+        }
+      })
+      .catch((e) => {
+        clear(body);
+        body.appendChild(renderError(e));
+      });
   }
 
   // Curator decision on an ambiguous scan: the final SPDX aggregate.

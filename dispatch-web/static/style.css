@@ -801,6 +801,24 @@ button.chip:hover { border-color: var(--fg-mute); color: var(--fg); }
    scrolling independently, so the matched header and the canonical SPDX
    text sit side by side. */
 .modal-license-compare { width: 80vw; }
+/* Scan-evidence modal: deduped unknown snippets, one block each. */
+.modal-scan-detail { width: 70vw; }
+.scan-detail-body { max-height: 70vh; overflow-y: auto; }
+.scan-detail-body .scan-unknown { margin-top: 1em; }
+.scan-detail-body .scan-unknown-head { font-size: 0.95em; }
+.scan-detail-body .scan-unknown-head .mono { font-family: var(--mono); }
+.scan-detail-body .scan-suggestion { color: var(--warn); font-family: var(--mono); }
+.scan-detail-body .compare-text {
+  margin: 0.3em 0 0;
+  padding: 0.5em;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 0.85em;
+  white-space: pre-wrap;
+  max-height: 16em;
+  overflow-y: auto;
+}
+.scan-detail-body .scan-unknown-labels { font-size: 0.8em; font-family: var(--mono); }
 .compare-body {
   display: flex;
   gap: 1px;
