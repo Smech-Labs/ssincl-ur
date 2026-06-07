@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use askalono::TextData;
+use askalono::{ScanMode, ScanStrategy, TextData};
 use walkdir::WalkDir;
 
 use crate::aggregate::{aggregate_spdx, find_conflicts};
@@ -71,6 +71,53 @@ pub fn match_text_with_thresholds(store: &Store, bytes: &[u8], low: f32, high: f
     } else {
         MatchOutcome::None
     }
+}
+
+/// Find every license CONTAINED in `bytes` -- the concatenated-file
+/// case (a NOTICE that is a custom preamble plus one or more full
+/// license texts appended). Whole-text `analyze` scores such files
+/// near zero against every single template because the regions
+/// dilute each other; askalono's Elimination strategy with
+/// `optimize` instead iteratively locates the highest-scoring
+/// region, subtracts it, and repeats. Returns the deduped
+/// `(name, score)` per contained license at or above `confidence`;
+/// empty on no hits / non-UTF-8 / empty store. Markedly more
+/// expensive than `analyze` -- callers should gate it (e.g. only
+/// run on license-shaped text that fell through direct matching).
+pub fn scan_contained(store: &Store, bytes: &[u8], confidence: f32) -> Vec<(String, f32)> {
+    if store.is_empty() {
+        return Vec::new();
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let strategy = ScanStrategy::new(store.inner())
+        .mode(ScanMode::Elimination)
+        .confidence_threshold(confidence)
+        .optimize(true)
+        .max_passes(10);
+    let Ok(result) = strategy.scan(&TextData::from(text)) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, f32)> = Vec::new();
+    for c in result.containing {
+        if c.score >= confidence
+            && !out.iter().any(|(name, _)| name == c.license.name)
+        {
+            out.push((c.license.name.to_string(), c.score));
+        }
+    }
+    // A plain single-license file may report only the overall match
+    // with nothing in `containing`.
+    if out.is_empty() {
+        if let Some(license) = result.license {
+            if result.score >= confidence {
+                out.push((license.name.to_string(), result.score));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 /// Detect licenses across `source_tree` using the bundled template store.
@@ -201,6 +248,48 @@ mod tests {
 
     fn p(s: &str) -> &Path {
         Path::new(s)
+    }
+
+    #[test]
+    fn scan_contained_finds_licenses_in_a_concatenated_notice() {
+        // The e2fsprogs-NOTICE shape: a custom multi-license notice
+        // paragraph followed by one or more full license texts.
+        // Whole-text analyze dilutes below every threshold; the
+        // containment scan must still identify the appended bodies.
+        let store = crate::builtin_store();
+        let mit = crate::CORPUS
+            .iter()
+            .find(|(n, _)| *n == "MIT")
+            .map(|(_, t)| *t)
+            .unwrap();
+        let notice = "This package is made available under the GNU Public \
+License version 2, except for the lib/foo library which is under an \
+MIT-style license. Please see COPYING for details. Contact the \
+maintainer before shipping alpha versions.\n\n\
+----------------------------------------------------------------------\n\n";
+        let combined = format!("{notice}{mit}");
+
+        // The direct whole-text match must NOT already solve this
+        // (otherwise the containment rung is pointless here).
+        let direct = match_text(&store, combined.as_bytes());
+        assert!(
+            !matches!(direct, MatchOutcome::Found { .. }),
+            "expected the concatenated text to defeat whole-text matching, got {direct:?}"
+        );
+
+        let contained = scan_contained(&store, combined.as_bytes(), HIGH_CONFIDENCE);
+        assert!(
+            contained.iter().any(|(name, _)| name == "MIT"),
+            "expected MIT among contained licenses, got {contained:?}"
+        );
+    }
+
+    #[test]
+    fn scan_contained_empty_store_and_binary_are_empty() {
+        let empty = Store::empty();
+        assert!(scan_contained(&empty, b"text", HIGH_CONFIDENCE).is_empty());
+        let store = crate::builtin_store();
+        assert!(scan_contained(&store, &[0xff, 0xfe, 0x00], HIGH_CONFIDENCE).is_empty());
     }
 
     #[test]
