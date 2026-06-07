@@ -2,8 +2,43 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-06-06"
+last_updated = "2026-06-07"
 notes = """
+2026-06-07: license scan completion enforced at promotion.
+
+license-mcp went operational (first full drive: libbsd 404-file
+scan, 2026-06-06), so scan completion is now a hard promotion gate
+-- the third, after the required-closure guard and the lint gate.
+Maintainer-decided design: the record lives in the designer journal
+(new license_scans table, migration 0012, schema v12), keyed by
+(recipe_name, source sha-set) so it survives re-proposals across
+closures and goes stale exactly when sources change (version bump
+-> new sha -> re-scan required). Error from day one, no warn phase.
+
+Pieces: promote::source_sha_set (shared by gate + attach so they
+cannot disagree on staleness); refuse_without_license_scan in
+promote_proposal (single content-landing chokepoint -- TUI and
+designer-api both route through it); new decide-class MCP tool
+license_attach (resolution ladder: explicit path -> latest attempt
+-> target seed -> canonical tree; duplicate (recipe, sha-set)
+refused, append-only audit); new CLI `designer license-gaps`
+(registry walk, exit 1 while gaps remain). scan_id is an audit
+pointer into license-mcp's journal; designer never opens it.
+unknown_unresolved is advisory: completion is the gate, not zero
+unknowns (tier-3 0.9 threshold still under calibration).
+
+Live state: license-gaps on pc-dad reports 99/99 canonical recipes
+never scanned -- the backfill sweep is the open follow-up, plus
+re-promotions (e.g. the paused meta-seed-20260606 wave) will now
+queue behind scans. reconcile's Proposed->Promoted sync is
+journal-state-only for recipes already in the registry; it does not
+bypass the gate (no files land there).
+
+Docs updated first: designer.md (schema v12 block, license_attach
+tool, promotion ceremony gates), license-mcp.md (enforcement
+cross-ref). 13 new tests (5 journal, 6 promote/gate + 2 sha-set,
+6 MCP contract); 643 lib tests green; clippy clean.
+
 2026-06-07: designer redo grows --homepage / --summary-file.
 
 Operator-supplied human-facing metadata now lands through a designer
