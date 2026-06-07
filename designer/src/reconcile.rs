@@ -93,7 +93,9 @@ pub fn reconcile_registry_with_targets(
 /// doesn't wedge the reconcile pass.
 ///
 /// Returns `Ok(None)` when the file is missing or empty.
-fn read_registered_recipe_names(registry: &Path) -> Result<Option<Vec<String>>, Error> {
+/// Pub for the `license-gaps` CLI, which walks the same registry
+/// listing the reconcile pass uses.
+pub fn read_registered_recipe_names(registry: &Path) -> Result<Option<Vec<String>>, Error> {
     let text = match fs::read_to_string(registry) {
         Ok(s) => s,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),

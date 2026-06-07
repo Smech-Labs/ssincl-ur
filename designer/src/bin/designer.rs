@@ -33,6 +33,7 @@ fn main() -> ExitCode {
         Some("seed-classification-corpus") => seed_classification_corpus(args),
         Some("rule-export") => rule_export(args),
         Some("rule-import") => rule_import(args),
+        Some("license-gaps") => license_gaps(args),
         Some("dashboard") => dashboard(args),
         Some("review") => review(args),
         Some("fmt") => fmt(args, false),
@@ -144,6 +145,18 @@ usage:
                                                       candidates with zeroed scores (trust is
                                                       re-earned locally); curation rules land
                                                       active. Idempotent over slug.
+    designer license-gaps <data-dir> [--registry PATH]
+                                                      walk the canonical registry and report
+                                                      every recipe whose current source
+                                                      sha-set has no completed license scan
+                                                      recorded (never scanned, or stale
+                                                      after a source change). These recipes
+                                                      will refuse to promote until a scan is
+                                                      attached via designer-mcp
+                                                      license_attach. PATH defaults to
+                                                      config.toml's canonical_recipes_root.
+                                                      Exits non-zero while gaps remain, so
+                                                      the backfill loop terminates cleanly.
     designer dashboard    <data-dir>                  print a one-screen progress snapshot
                                                       (per-closure target counts, pending
                                                       proposals, open blocks, pending
@@ -1498,6 +1511,146 @@ fn rule_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    let lead = leading_count(&args, 1);
+    let data_dir = if lead == 1 {
+        args[0].clone()
+    } else {
+        match implied_data_dir("license-gaps") {
+            Ok(d) => d,
+            Err(code) => return code,
+        }
+    };
+    let mut registry_arg: Option<String> = None;
+    let mut i = lead;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--registry" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => registry_arg = Some(v.clone()),
+                    None => {
+                        eprintln!("designer license-gaps: --registry needs a value");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            other => {
+                eprintln!("designer license-gaps: unknown flag {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+
+    let dirs = DataDirs::at(&data_dir);
+    // Read path: refuse to conjure an empty journal where none
+    // exists -- a typo'd data dir would otherwise report every
+    // recipe as a gap.
+    if !dirs.journal_path.is_file() {
+        eprintln!(
+            "designer license-gaps: no journal at {}; run `designer init` first \
+             or pass the right <data-dir>",
+            dirs.journal_path.display()
+        );
+        return ExitCode::from(2);
+    }
+    let journal = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer license-gaps: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let registry_root = match registry_arg {
+        Some(p) => std::path::PathBuf::from(p),
+        None => {
+            let from_cfg = Config::read(&dirs.config_path)
+                .ok()
+                .and_then(|c| c.canonical_recipes_root.clone())
+                .map(std::path::PathBuf::from);
+            match from_cfg {
+                Some(p) => p,
+                None => {
+                    eprintln!(
+                        "designer license-gaps: no canonical_recipes_root in {} and no \
+                         --registry given; pass --registry <canonical-root>",
+                        dirs.config_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    };
+
+    let registry_toml = registry_root.join("registry.toml");
+    let names = match designer::reconcile::read_registered_recipe_names(&registry_toml) {
+        Ok(Some(n)) if !n.is_empty() => n,
+        Ok(_) => {
+            eprintln!(
+                "designer license-gaps: {} lists no recipes (missing or empty); \
+                 nothing to check",
+                registry_toml.display()
+            );
+            return ExitCode::from(2);
+        }
+        Err(e) => {
+            eprintln!("designer license-gaps: read {}: {e}", registry_toml.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut covered = 0usize;
+    let mut gaps = 0usize;
+    for name in &names {
+        let recipe_toml = registry_root.join("recipes").join(name).join("recipe.toml");
+        if !recipe_toml.is_file() {
+            gaps += 1;
+            println!("  {name:<24} recipe.toml missing under {}", registry_root.display());
+            continue;
+        }
+        let sha_set = match designer::promote::source_sha_set(&recipe_toml) {
+            Ok(s) => s,
+            Err(e) => {
+                gaps += 1;
+                println!("  {name:<24} unreadable: {e}");
+                continue;
+            }
+        };
+        match journal.license_scan_for(name, &sha_set) {
+            Ok(Some(_)) => covered += 1,
+            Ok(None) => {
+                gaps += 1;
+                let prior = journal.list_license_scans_for(name).unwrap_or_default();
+                if prior.is_empty() {
+                    println!("  {name:<24} never scanned");
+                } else {
+                    println!("  {name:<24} stale (sources changed since last scan)");
+                }
+            }
+            Err(e) => {
+                eprintln!("designer license-gaps: query journal for {name}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    println!(
+        "checked {} recipe(s): {covered} covered, {gaps} gap(s)",
+        names.len()
+    );
+    if gaps > 0 {
+        eprintln!(
+            "license-gaps: scan each gap's sources via license-mcp `scan`, then \
+             record it with designer-mcp `license_attach`; promotion refuses \
+             unscanned recipes"
+        );
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
 
 fn dashboard<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
