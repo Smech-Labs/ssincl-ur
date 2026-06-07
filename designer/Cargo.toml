@@ -65,6 +65,10 @@ similar = "2"
 # autobuilder-core's unpack stack + license-mcp's base64, so none
 # of these adds new supply-chain surface beyond the workspace lock.
 tar = { workspace = true }
+# Path-source payload digests for the license-scan sha-set (in-tree
+# recipes have no [[source]].sha256; without a content hash their
+# key never rotates and stale verdicts stick to new bytes).
+sha2 = { workspace = true }
 zstd = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 lzma-rs = { version = "0.3", default-features = false }

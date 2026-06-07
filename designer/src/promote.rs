@@ -324,32 +324,75 @@ fn refuse_on_lint_errors(candidate_dir: &Path) -> Result<(), Error> {
     })
 }
 
-/// The candidate's source sha-set: every `[[source]].sha256`,
-/// sorted and comma-joined. "" for recipes with no fetched sources
-/// (in-tree baselines; `path =` sources carry no sha256). This is
-/// the key `license_scans` records are matched on -- the same
-/// computation runs at attach time (`license_attach`) and at the
-/// promotion gate, so the two can never disagree on staleness.
+/// The candidate's source sha-set: every `[[source]].sha256`, plus
+/// a `path:<sha256>` content digest per `path =` source (hashing
+/// the payload tree -- relative paths and bytes, sorted walk), all
+/// sorted and comma-joined. "" only for recipes with no sources at
+/// all. This is the key `license_scans` records are matched on --
+/// the gate and the promotion check share this computation, so the
+/// two can never disagree on staleness. The path digest is what
+/// makes in-tree edits behave like version bumps: change the
+/// payload and the old verdict stops matching, so the daemon
+/// re-scans the new bytes instead of letting a stale verdict vouch
+/// for content it never saw.
 pub fn source_sha_set(recipe_toml: &Path) -> Result<String, Error> {
     let text = fs::read_to_string(recipe_toml).map_err(io_err("read recipe.toml", recipe_toml))?;
     let doc: toml::Value = toml::from_str(&text).map_err(|e| Error::ConfigInvalid {
         field: "recipe.toml",
         reason: format!("parse {}: {e}", recipe_toml.display()),
     })?;
-    let mut shas: Vec<String> = doc
-        .get("source")
-        .and_then(|s| s.as_array())
-        .map(|sources| {
-            sources
-                .iter()
-                .filter_map(|s| s.get("sha256"))
-                .filter_map(|v| v.as_str())
-                .map(|s| s.to_string())
-                .collect()
-        })
-        .unwrap_or_default();
+    let recipe_dir = recipe_toml.parent().unwrap_or(Path::new("."));
+    let mut shas: Vec<String> = Vec::new();
+    if let Some(sources) = doc.get("source").and_then(|s| s.as_array()) {
+        for src in sources {
+            if let Some(sha) = src.get("sha256").and_then(|v| v.as_str()) {
+                shas.push(sha.to_string());
+            } else if let Some(rel) = src.get("path").and_then(|v| v.as_str()) {
+                shas.push(format!("path:{}", path_payload_digest(&recipe_dir.join(rel))?));
+            }
+        }
+    }
     shas.sort();
     Ok(shas.join(","))
+}
+
+/// Deterministic sha256 over a path-source payload: relative paths
+/// and file bytes in sorted-walk order. Missing payloads hash as
+/// the marker string `absent` rather than erroring -- a candidate
+/// mid-construction must still compute a key (and will simply not
+/// match any recorded scan).
+fn path_payload_digest(payload: &Path) -> Result<String, Error> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    fn walk(root: &Path, dir: &Path, hasher: &mut sha2::Sha256) -> Result<(), Error> {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .map_err(io_err("read_dir", dir))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io_err("read_dir entry", dir))?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let ft = entry.file_type().map_err(io_err("file_type", &path))?;
+            if ft.is_dir() {
+                walk(root, &path, hasher)?;
+            } else if ft.is_file() {
+                let rel = path.strip_prefix(root).unwrap_or(&path);
+                hasher.update(rel.to_string_lossy().as_bytes());
+                hasher.update([0u8]);
+                hasher.update(fs::read(&path).map_err(io_err("read", &path))?);
+                hasher.update([0u8]);
+            }
+        }
+        Ok(())
+    }
+    if payload.is_dir() {
+        walk(payload, payload, &mut hasher)?;
+    } else if payload.is_file() {
+        hasher.update(fs::read(payload).map_err(io_err("read", payload))?);
+    } else {
+        hasher.update(b"absent");
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Promotion gate: refuse a candidate whose (name, source sha-set)
@@ -1023,10 +1066,15 @@ mod tests {
     }
 
     #[test]
-    fn source_sha_set_skips_path_sources() {
-        // In-tree `path =` sources carry no sha256; they don't
-        // poison the set.
+    fn source_sha_set_hashes_path_sources() {
+        // In-tree `path =` sources contribute a content digest --
+        // without it their key never rotates, and a stale verdict
+        // keeps vouching for bytes the daemon never scanned (the
+        // filesystem-recipe case: payload fixed, NOASSERTION row
+        // stuck).
         let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("files")).unwrap();
+        fs::write(tmp.path().join("files/extra.conf"), b"v1").unwrap();
         let recipe = tmp.path().join("recipe.toml");
         fs::write(
             &recipe,
@@ -1035,7 +1083,29 @@ mod tests {
              [[source]]\nname = \"intree\"\npath = \"files/extra.conf\"\n",
         )
         .unwrap();
-        assert_eq!(source_sha_set(&recipe).unwrap(), "aa");
+        let set1 = source_sha_set(&recipe).unwrap();
+        assert!(set1.contains("aa"), "{set1}");
+        assert!(set1.contains("path:"), "{set1}");
+        // Deterministic for unchanged content...
+        assert_eq!(set1, source_sha_set(&recipe).unwrap());
+        // ...and the key rotates when the payload changes.
+        fs::write(tmp.path().join("files/extra.conf"), b"v2 -- now with SPDX header").unwrap();
+        let set2 = source_sha_set(&recipe).unwrap();
+        assert_ne!(set1, set2, "payload edit must rotate the sha-set");
+        // A directory payload hashes its tree the same way.
+        fs::create_dir_all(tmp.path().join("payload")).unwrap();
+        fs::write(tmp.path().join("payload/a.conf"), b"a").unwrap();
+        let recipe2 = tmp.path().join("recipe2.toml");
+        fs::write(
+            &recipe2,
+            "[recipe]\nname = \"y\"\nversion = \"1\"\nrelease = 1\n\n\
+             [[source]]\nname = \"main\"\npath = \"payload\"\n",
+        )
+        .unwrap();
+        let dir_set = source_sha_set(&recipe2).unwrap();
+        assert!(dir_set.starts_with("path:"), "{dir_set}");
+        fs::write(tmp.path().join("payload/a.conf"), b"b").unwrap();
+        assert_ne!(dir_set, source_sha_set(&recipe2).unwrap());
     }
 
     #[test]
