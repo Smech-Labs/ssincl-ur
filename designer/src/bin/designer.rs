@@ -156,18 +156,22 @@ usage:
                                                       candidates with zeroed scores (trust is
                                                       re-earned locally); curation rules land
                                                       active. Idempotent over slug.
-    designer license-gaps <data-dir> [--registry PATH]
+    designer license-gaps <data-dir> [--registry PATH] [--scan]
                                                       walk the canonical registry and report
                                                       every recipe whose current source
                                                       sha-set has no completed license scan
                                                       recorded (never scanned, or stale
                                                       after a source change). These recipes
-                                                      will refuse to promote until a scan is
-                                                      attached via designer-mcp
-                                                      license_attach. PATH defaults to
-                                                      config.toml's canonical_recipes_root.
-                                                      Exits non-zero while gaps remain, so
-                                                      the backfill loop terminates cleanly.
+                                                      refuse to promote until scanned. With
+                                                      --scan, each gap's sources are fetched
+                                                      and run through license-mcp on the
+                                                      spot (config.toml license_api_socket +
+                                                      dispatcher_token), recording auto /
+                                                      needs_review verdicts -- the backfill
+                                                      sweep. PATH defaults to config.toml's
+                                                      canonical_recipes_root. Exits non-zero
+                                                      while gaps remain, so the backfill
+                                                      loop terminates cleanly.
     designer dashboard    <data-dir>                  print a one-screen progress snapshot
                                                       (per-closure target counts, pending
                                                       proposals, open blocks, pending
@@ -1538,6 +1542,7 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
     let mut registry_arg: Option<String> = None;
+    let mut do_scan = false;
     let mut i = lead;
     while i < args.len() {
         match args[i].as_str() {
@@ -1551,6 +1556,7 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
                     }
                 }
             }
+            "--scan" => do_scan = true,
             other => {
                 eprintln!("designer license-gaps: unknown flag {other:?}");
                 return ExitCode::from(2);
@@ -1599,6 +1605,37 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
 
+    // --scan: the daemon-side backfill sweep. Same code path as
+    // the runner's pre-build gate -- designer fetches + scans the
+    // sources itself and records the verdict; no agent in the
+    // chain of custody.
+    let scan_client = if do_scan {
+        let cfg = match Config::read(&dirs.config_path) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("designer license-gaps: read {}: {e}", dirs.config_path.display());
+                return ExitCode::from(2);
+            }
+        };
+        let Some(socket) = cfg.license_api_socket.as_deref() else {
+            eprintln!(
+                "designer license-gaps: --scan needs `license_api_socket` in {}",
+                dirs.config_path.display()
+            );
+            return ExitCode::from(2);
+        };
+        let token = match designer::dispatcher::resolve_token(&cfg.dispatcher_token) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("designer license-gaps: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        Some(designer::license_scan::LicenseScanClient::new(socket, token))
+    } else {
+        None
+    };
+
     let registry_toml = registry_root.join("registry.toml");
     let names = match designer::reconcile::read_registered_recipe_names(&registry_toml) {
         Ok(Some(n)) if !n.is_empty() => n,
@@ -1618,6 +1655,7 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
 
     let mut covered = 0usize;
     let mut gaps = 0usize;
+    let mut scanned = 0usize;
     for name in &names {
         let recipe_toml = registry_root.join("recipes").join(name).join("recipe.toml");
         if !recipe_toml.is_file() {
@@ -1636,12 +1674,54 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         match journal.license_scan_for(name, &sha_set) {
             Ok(Some(_)) => covered += 1,
             Ok(None) => {
-                gaps += 1;
                 let prior = journal.list_license_scans_for(name).unwrap_or_default();
-                if prior.is_empty() {
-                    println!("  {name:<24} never scanned");
+                let why = if prior.is_empty() {
+                    "never scanned"
                 } else {
-                    println!("  {name:<24} stale (sources changed since last scan)");
+                    "stale (sources changed since last scan)"
+                };
+                let Some(client) = scan_client.as_ref() else {
+                    gaps += 1;
+                    println!("  {name:<24} {why}");
+                    continue;
+                };
+                let recipe_dir = registry_root.join("recipes").join(name);
+                match client.scan_recipe_sources(&recipe_dir, &dirs.work) {
+                    Ok(outcome) => {
+                        let (status, review_reason) =
+                            designer::license_scan::verdict(&outcome);
+                        let note = format!(
+                            "license-gaps --scan backfill: {} files, {} low-confidence, {} unknowns",
+                            outcome.submitted, outcome.low_confidence, outcome.unknowns,
+                        );
+                        if let Err(e) =
+                            journal.insert_license_scan(&designer::rows::NewLicenseScan {
+                                recipe_name: name.clone(),
+                                source_sha256s: sha_set.clone(),
+                                scan_id: outcome.scan_id.clone(),
+                                aggregate: outcome.aggregate.clone(),
+                                unknown_unresolved: outcome.unknowns as i64,
+                                attached_by: "license-gaps".into(),
+                                note: Some(note),
+                                status,
+                                review_reason,
+                            })
+                        {
+                            gaps += 1;
+                            println!("  {name:<24} {why}; scan recorded ERROR: {e}");
+                            continue;
+                        }
+                        scanned += 1;
+                        println!(
+                            "  {name:<24} {why}; scanned -> {} ({})",
+                            outcome.aggregate,
+                            status.as_str()
+                        );
+                    }
+                    Err(e) => {
+                        gaps += 1;
+                        println!("  {name:<24} {why}; scan FAILED: {e}");
+                    }
                 }
             }
             Err(e) => {
@@ -1652,14 +1732,14 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
     }
 
     println!(
-        "checked {} recipe(s): {covered} covered, {gaps} gap(s)",
+        "checked {} recipe(s): {covered} covered, {scanned} scanned now, {gaps} gap(s)",
         names.len()
     );
     if gaps > 0 {
         eprintln!(
-            "license-gaps: scan each gap's sources via license-mcp `scan`, then \
-             record it with designer-mcp `license_attach`; promotion refuses \
-             unscanned recipes"
+            "license-gaps: re-run with --scan to backfill (designer fetches + \
+             scans the sources itself; needs license_api_socket in config.toml); \
+             promotion refuses unscanned recipes"
         );
         return ExitCode::FAILURE;
     }
