@@ -227,6 +227,7 @@ fn run_end_to_end_with_no_probes_fails_empty_install() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
 
     match run(&tree, &probes, &config, None) {
@@ -257,6 +258,7 @@ fn run_surfaces_duplicate_probe_names_at_dispatch() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
 
     match run(&tree, &probes, &config, None) {
@@ -332,6 +334,7 @@ fn run_collects_build_plans_with_per_probe_staging() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
 
     let tree = UpstreamTree::load(&tree_root).unwrap();
@@ -397,6 +400,7 @@ unused-probe = ["--should-not-reach-anyone"]
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -437,6 +441,7 @@ fn run_best_probe_wins_runs_only_the_winner() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -485,6 +490,7 @@ fn run_preferred_probe_overrides_precedence() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -531,6 +537,7 @@ fn run_preferred_probe_that_does_not_apply_errors() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     match run(&tree, &probes, &config, None) {
@@ -613,6 +620,7 @@ fn run_build_makefile_forces_make_and_threads_flag() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -718,6 +726,7 @@ fn run_accepts_disjoint_probe_owned_files() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
     let _result = run(&tree, &probes, &config, None).expect("disjoint probes should pass overlap");
 }
@@ -746,6 +755,7 @@ fn run_rejects_overlapping_probe_owned_files() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
     match run(&tree, &probes, &config, None) {
         Err(Error::ProbeOverlap {
@@ -821,6 +831,7 @@ fn run_reaches_classify_after_install() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
 
     let _result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -865,6 +876,7 @@ fn run_merges_per_probe_staging_into_one_tree() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
 
     let _result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -903,6 +915,7 @@ fn run_fails_closed_when_two_probes_stage_the_same_file() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
 
     match run(&tree, &probes, &config, None) {
@@ -938,6 +951,7 @@ fn run_end_to_end_emits_manifest_and_payload() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
 
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -1001,6 +1015,7 @@ fn run_with_signing_key_emits_verifiable_signatures() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
     let (pubkey, privkey) = pkg_sign::generate();
 
@@ -1044,6 +1059,7 @@ fn run_with_signing_key_signs_canonical_bytes_with_value_cleared() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
     let (pubkey, privkey) = pkg_sign::generate();
 
@@ -1085,6 +1101,7 @@ fn run_uses_recipe_identity_when_no_hint() {
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
     let m = &result.manifests[0];
@@ -1132,6 +1149,7 @@ sha256 = "{sha}"
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
     // Manifest's package.arch comes from per-file detection (noarch
@@ -1172,6 +1190,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
     };
 
     match run(&tree, &probes, &config, None) {

@@ -6,7 +6,7 @@ use autobuilder_patch::{PatchStage, apply_stage};
 use std::collections::{BTreeMap, BTreeSet};
 
 use autobuilder_classify::{default_classifier, from_overrides};
-use autobuilder_license::{LicenseReport, detect as detect_license};
+use autobuilder_license::{LicenseReport, builtin_store, detect_with_store};
 use pkg_build::{BuildOutput, Phase, StripPolicy};
 use pkg_format::{
     Capability, Deps, Drops, FileEntry, License, LicenseFileEntry, Manifest, Meta,
@@ -83,6 +83,12 @@ pub struct RunConfig {
     /// whether the host happens to ship eu-strip. See
     /// `docs/design/debuginfo.md`.
     pub strip: StripPolicy,
+    /// Optional directory of SPDX reference texts (`<id>.txt`,
+    /// operator-seeded via `make license-corpus` -- the same set
+    /// license-api loads) that extends the bundled license-template
+    /// corpus for license discovery. `None` scans with the bundled
+    /// corpus only.
+    pub license_reference_dir: Option<PathBuf>,
 }
 
 /// End-to-end autobuilder pipeline.
@@ -322,7 +328,8 @@ pub fn run(
         subpackages.keys().cloned().collect::<Vec<_>>().join(", ")
     );
 
-    let licenses = discover_licenses(&config.work_root)?;
+    let licenses =
+        discover_licenses(&config.work_root, config.license_reference_dir.as_deref())?;
     eprintln!(
         "autobuilder-core: license aggregate {} ({} file(s))",
         licenses.aggregate.as_str(),
@@ -1324,8 +1331,22 @@ fn strip_leading_slash(p: &str) -> String {
 /// low-confidence list). Mapped to `Error::LicenseDiscovery` on
 /// failure; an empty source tree yields a `NOASSERTION` aggregate
 /// without erroring.
-fn discover_licenses(source_tree: &PathBuf) -> Result<LicenseReport, Error> {
-    detect_license(source_tree).map_err(|e| Error::LicenseDiscovery {
+fn discover_licenses(
+    source_tree: &PathBuf,
+    reference_dir: Option<&Path>,
+) -> Result<LicenseReport, Error> {
+    let mut store = builtin_store();
+    if let Some(dir) = reference_dir {
+        let loaded = store.extend_from_reference_dir(dir);
+        if loaded > 0 {
+            eprintln!(
+                "autobuilder-core: license corpus extended with {loaded} \
+                 reference texts from {}",
+                dir.display()
+            );
+        }
+    }
+    detect_with_store(source_tree, &store).map_err(|e| Error::LicenseDiscovery {
         message: e.to_string(),
     })
 }
@@ -2404,7 +2425,7 @@ mod skeleton_prune_tests {
             arch: "x86_64".into(),
         };
         let src = tempfile::tempdir().unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf()).unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None).unwrap();
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
         let skeleton: BTreeSet<String> = ["/usr", "/usr/lib", "/usr/lib64", "/usr/share"]
@@ -2462,7 +2483,7 @@ mod skeleton_prune_tests {
             arch: "x86_64".into(),
         };
         let src = tempfile::tempdir().unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf()).unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None).unwrap();
         assert_eq!(licenses.aggregate.as_str(), "NOASSERTION");
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
@@ -2511,7 +2532,7 @@ mod skeleton_prune_tests {
             arch: "x86_64".into(),
         };
         let src = tempfile::tempdir().unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf()).unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None).unwrap();
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
         let skeleton: BTreeSet<String> =
@@ -2562,7 +2583,7 @@ mod skeleton_prune_tests {
             arch: "x86_64".into(),
         };
         let src = tempfile::tempdir().unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf()).unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None).unwrap();
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
         let meta = Meta {
