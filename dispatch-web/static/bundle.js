@@ -7388,15 +7388,31 @@
               const stem = id.toLowerCase().replace(/[-._]?[0-9.]+(only|or later)?$/g, "");
               return stem.length >= 3 && lower.includes(stem);
             }).slice(0, 25);
+            // The scan's own suggestion is ALWAYS a candidate --
+            // FSFULLR-class ids never name themselves in their
+            // text, so the self-naming heuristic alone would leave
+            // the most likely answer out of the toggle.
+            const candidates = [...new Set(refIds.concat(selfNamed))];
+            const sid = (u.suggested_spdx || "").trim();
+            if (sid && /^[A-Za-z0-9.+_-]+$/.test(sid) && !candidates.includes(sid)) {
+              candidates.push(sid);
+            }
             const ranked = [];
-            for (const id of refIds.concat(selfNamed)) {
+            for (const id of candidates) {
               let text = refTexts.get(id);
               if (text == null) {
-                const dd = await apiGet(
-                  `/license/v1/reference/${encodeURIComponent(id)}`);
-                text = cmpWrap(dd.text || "", CMP_WRAP_COLS);
+                // One missing reference must not abort the whole
+                // ranking; it just doesn't compete.
+                try {
+                  const dd = await apiGet(
+                    `/license/v1/reference/${encodeURIComponent(id)}`);
+                  text = cmpWrap(dd.text || "", CMP_WRAP_COLS);
+                } catch (_e) {
+                  text = "";
+                }
                 refTexts.set(id, text);
               }
+              if (!text) continue;
               const { segA, segB } = cmpHighlight(snippet, text);
               // Rank on BOTH directions (harmonic mean): a BSD-3
               // snippet covers itself equally against BSD-3 and
