@@ -1235,12 +1235,16 @@ version = "0.0.0"
 dependencies = [
  "autobuilder-api",
  "autobuilder-core",
+ "base64",
+ "bzip2",
  "crossterm",
  "deploy-env",
  "dispatch-token",
  "ed25519-dalek",
+ "flate2",
  "hex",
  "libc",
+ "lzma-rs",
  "mcp-stdio",
  "pgp",
  "pkg-fetch",
@@ -1253,6 +1257,7 @@ dependencies = [
  "serde_json",
  "similar",
  "smallvec",
+ "tar",
  "tempfile",
  "thiserror 1.0.69",
  "time",
@@ -1260,6 +1265,7 @@ dependencies = [
  "toml_edit 0.22.27",
  "uds-http",
  "ulid",
+ "zstd",
 ]
 
 [[package]]
@@ -4351,9 +4357,11 @@ dependencies = [
 name = "upstream-watcher"
 version = "0.0.0"
 dependencies = [
+ "hex",
  "repo-layout",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 1.0.69",
  "toml",

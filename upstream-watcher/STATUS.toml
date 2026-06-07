@@ -1,9 +1,21 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 50
+progress_pct = 55
 last_updated = "2026-06-07"
 notes = """
+2026-06-07 (2): artifact fetch + sha256 landed (src/artifact.rs,
+pub mod artifact). ByteSource trait (streaming reader access,
+mockable) + UreqByteSource real impl; fetch_sha256 streams the
+download through the hasher in 64 KiB chunks -- never buffers the
+tarball -- with a byte cap (DEFAULT_MAX_ARTIFACT_BYTES = 4 GiB)
+that aborts runaway responses as BadResponse. Kept separate from
+Fetcher on purpose: that trait's String body is sized for JSON API
+responses. Non-2xx on an artifact URL is a hard HttpStatus error
+(no 404-as-empty case). New deps: sha2, hex (both workspace-
+pinned). This is the new_sha256 input feeding bump::bump_recipe.
+57 tests green; clippy clean.
+
 2026-06-07: bump rewriter landed (src/bump.rs, pub mod bump). The
 recipe.toml half of the bump pipeline: bump::plan analyses a recipe
 against an observed upstream version (idempotent -- already-at-version
@@ -20,12 +32,9 @@ deliberately ignored); targeted line edits keep inline comments
 machine prevents a 'version =' line inside summary from being
 rewritten; the rewrite is verified by reparse before being
 returned. Minimal local schema (version/release/url/sha256), no
-autobuilder-core coupling. New Error::Bump variant. new_sha256 is
-an input (64-hex validated); downloading + hashing the new artifact
-is NOT here yet -- it needs a binary/streaming fetch path (today's
-Fetcher carries a String body for JSON APIs) and lands with the git
-plumbing. 50 tests green (was 31); clippy clean; llvm-cov 92%
-regions / 93.5% lines (fetcher.rs network impl excluded by design).
+autobuilder-core coupling. New Error::Bump variant. llvm-cov after
+this slice: 92% regions / 93.5% lines (fetcher.rs network impl
+excluded by design).
 
 2026-06-06: state.toml writer routed through
 repo_layout::atomic_write (foundations.md migration). Deleted the
@@ -56,27 +65,26 @@ State summary:
     Fetcher / UreqFetcher / HttpResponse, Forge / PrRequest /
     PrInfo / RecordingForge, TreeState + load/store/state_path,
     watch / poll_once / poll_once_with, bump::{plan, apply,
-    bump_recipe, recipe_path, BumpPlan}, full Error enum.
+    bump_recipe, recipe_path, BumpPlan}, artifact::{ByteSource,
+    UreqByteSource, fetch_sha256, DEFAULT_MAX_ARTIFACT_BYTES},
+    full Error enum.
   - poll_once is end-to-end for GithubReleases; the other four
     source kinds return Error::NotImplemented.
-  - bump module rewrites recipe.toml for an observed NewVersion
-    (see 2026-06-07 note).
+  - bump module rewrites recipe.toml for an observed NewVersion;
+    artifact module downloads + hashes the new tarball to feed it.
   - Forge trait + RecordingForge in place; no concrete forge
     backend yet. watch() still returns Error::NotImplemented.
-  - 50 unit tests green; cargo test never hits the network.
+  - 57 unit tests green; cargo test never hits the network.
 
 Next, in order:
 
-  1. Artifact fetch + sha256: a binary download path (streaming
-     hash, size-capped) feeding bump_recipe's new_sha256 input.
-     Brings in workspace sha2/hex.
-  2. Git plumbing: branch + commit the bump in the per-upstream
+  1. Git plumbing: branch + commit the bump in the per-upstream
      tree (subprocess git, consistent with the autobuilder-via-
      subprocess philosophy -- no git2 dependency).
-  3. Concrete Forge backend (gitea/forgejo API is the most
+  2. Concrete Forge backend (gitea/forgejo API is the most
      permissive for testing), then wire watch() end-to-end:
-     poll -> bump -> commit -> PR -> store_state.
-  4. Remaining poll backends: GitlabReleases, Anitya, FtpIndex,
+     poll -> fetch_sha256 -> bump -> commit -> PR -> store_state.
+  3. Remaining poll backends: GitlabReleases, Anitya, FtpIndex,
      Rss (each also triggers the String -> url::Url / Regex
      typing migration noted in CLAUDE.md).
 """
