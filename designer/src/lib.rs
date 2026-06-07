@@ -31,6 +31,7 @@ pub mod http;
 pub mod id;
 pub mod journal;
 pub mod layout;
+pub mod license_scan;
 pub mod manifest_scan;
 pub mod mcp;
 pub mod model;
@@ -46,6 +47,7 @@ pub mod rows;
 pub mod rule_bundle;
 pub mod runner;
 pub mod seed_corpus;
+pub mod source_scan;
 pub mod wake;
 
 pub use closure::{ClosureHeader, ClosureSeed, ClosureSpec, load_to_journal};

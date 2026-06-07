@@ -45,4 +45,7 @@ pub enum Error {
 
     #[error("waited too long for job {job_id} to finish (last state: {state:?})")]
     DispatcherWaitTimeout { job_id: String, state: String },
+
+    #[error("license scan: {0}")]
+    LicenseScan(String),
 }

@@ -255,6 +255,29 @@ string_enum!(
     }
 );
 
+string_enum!(
+    /// `license_scans.status` -- who recorded the scan verdict and
+    /// whether it still needs a human. The promotion gate accepts
+    /// everything except `NeedsReview`.
+    LicenseScanStatus {
+        /// Legacy agent-attached row (pre-0013 `license_attach`),
+        /// grandfathered as valid at promotion.
+        Attached    = "attached",
+        /// Daemon-run scan, unambiguous verdict. The runner fetched
+        /// the sources itself and recorded the computed aggregate;
+        /// no agent was in the chain of custody.
+        Auto        = "auto",
+        /// Daemon-run scan, ambiguous (NOASSERTION aggregate,
+        /// low-confidence hits, or a [license_scan] policy block in
+        /// the recipe). Builds proceed; promotion refuses until a
+        /// curator resolves the aggregate.
+        NeedsReview = "needs_review",
+        /// A curator decided the final aggregate via the RBAC'd
+        /// designer-api route; resolved_by is the token sub.
+        Resolved    = "resolved",
+    }
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +308,10 @@ mod tests {
             ("mutation", |s| RuleKind::from_str(s).is_ok()),
             ("classification", |s| RuleKind::from_str(s).is_ok()),
             ("helped", |s| RuleApplicationOutcome::from_str(s).is_ok()),
+            ("attached", |s| LicenseScanStatus::from_str(s).is_ok()),
+            ("auto", |s| LicenseScanStatus::from_str(s).is_ok()),
+            ("needs_review", |s| LicenseScanStatus::from_str(s).is_ok()),
+            ("resolved", |s| LicenseScanStatus::from_str(s).is_ok()),
         ];
         for (s, f) in pairs {
             assert!(f(s), "round-trip {s:?} failed");

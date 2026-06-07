@@ -2076,6 +2076,8 @@ fn tool_license_attach(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
             unknown_unresolved,
             attached_by: decided_by,
             note,
+            status: crate::model::LicenseScanStatus::Attached,
+            review_reason: None,
         })
         .map_err(|e| format!("{e}"))?;
 

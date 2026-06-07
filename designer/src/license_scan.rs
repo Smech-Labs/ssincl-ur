@@ -1,0 +1,496 @@
+//! Daemon-side license scanning: the designer half of the
+//! pre-build license gate.
+//!
+//! Trust model (docs/components/designer.md "license scan gate"):
+//! the agent or person who crafts a recipe hands off an upstream
+//! URL and can only query status afterwards. Designer fetches the
+//! tarball itself (verifying the recipe's sha256), enumerates the
+//! entries in memory ([`crate::source_scan`]), streams the bytes
+//! to license-mcp's scan-session API over UDS, and records the
+//! verdict in its own journal keyed by the sha-set it computed
+//! from those same bytes. At no point does the submitting agent
+//! hold the pen.
+//!
+//! The verdict is mechanical: a clean scan (computed aggregate,
+//! no low-confidence hits, no policy knobs in play) records as
+//! `auto`; anything ambiguous records as `needs_review` for a
+//! curator to resolve through the RBAC'd designer-api route.
+//! Residue unknowns stay advisory -- completion is the gate, not
+//! zero unknowns (binaries and headerless files would otherwise
+//! make every scan dirty).
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::error::Error;
+use crate::model::LicenseScanStatus;
+use crate::source_scan;
+
+/// Raw-byte budget per scan/chunk POST. Base64 inflates by ~4/3;
+/// 4 MiB raw keeps each request comfortably small while holding
+/// round-trips for a big tree to a few dozen.
+const CHUNK_BYTES_BUDGET: usize = 4 << 20;
+/// File-count budget per chunk -- bounds JSON array size when a
+/// tree is thousands of tiny files.
+const CHUNK_FILES_BUDGET: usize = 256;
+
+/// What one whole-recipe scan settled on. `aggregate` is the
+/// computed SPDX expression (possibly `NOASSERTION`); the status
+/// decision happens in [`verdict`].
+#[derive(Debug, Clone)]
+pub struct ScanRunOutcome {
+    /// license-mcp journal scan id (audit pointer).
+    pub scan_id: String,
+    /// Computed aggregate SPDX expression.
+    pub aggregate: String,
+    pub submitted: usize,
+    pub low_confidence: usize,
+    /// Persisted resolvable unknowns (residue + low-confidence).
+    pub unknowns: usize,
+    /// The recipe carries a `[license_scan]` policy block. The
+    /// daemon scans with the DEFAULT policy regardless (the knobs
+    /// are agent-writable, so honoring them would reopen the trust
+    /// hole); their presence forces human review instead.
+    pub recipe_has_policy: bool,
+}
+
+/// Decide the journal status for a finished scan. Ambiguity goes
+/// to a human; everything else records as `auto`.
+pub fn verdict(outcome: &ScanRunOutcome) -> (LicenseScanStatus, Option<String>) {
+    if outcome.aggregate == "NOASSERTION" {
+        (LicenseScanStatus::NeedsReview, Some("noassertion".into()))
+    } else if outcome.low_confidence > 0 {
+        (LicenseScanStatus::NeedsReview, Some("low_confidence".into()))
+    } else if outcome.recipe_has_policy {
+        (LicenseScanStatus::NeedsReview, Some("recipe_policy".into()))
+    } else {
+        (LicenseScanStatus::Auto, None)
+    }
+}
+
+/// Minimal client for license-api's `/license/v1/scan/*` session
+/// surface. Same transport stack as the dispatcher client
+/// (uds-http over a Unix socket, bearer token).
+pub struct LicenseScanClient {
+    socket: PathBuf,
+    token: String,
+    timeout: Duration,
+}
+
+impl LicenseScanClient {
+    pub fn new(socket: impl Into<PathBuf>, token: impl Into<String>) -> Self {
+        Self {
+            socket: socket.into(),
+            token: token.into(),
+            // Generous: a chunk scan is CPU-bound on the server
+            // (askalono over up to 256 files).
+            timeout: Duration::from_secs(300),
+        }
+    }
+
+    fn post(&self, path: &str, body: &Value) -> Result<Value, Error> {
+        let auth = format!("Bearer {}", self.token);
+        let headers = [
+            ("authorization", auth.as_str()),
+            ("accept", "application/json"),
+            ("content-type", "application/json"),
+        ];
+        let resp = uds_http::Client::new(&self.socket)
+            .timeout(self.timeout)
+            .request("POST", path, &headers, Some(body.to_string().as_bytes()))
+            .map_err(|e| Error::LicenseScan(format!("license-api {path}: {e}")))?;
+        let parsed: Value = serde_json::from_slice(&resp.body).unwrap_or_else(|_| {
+            json!({ "error": String::from_utf8_lossy(&resp.body).into_owned() })
+        });
+        if resp.status != 200 {
+            let msg = parsed
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("(no error body)");
+            return Err(Error::LicenseScan(format!(
+                "license-api {path} returned HTTP {}: {msg}",
+                resp.status
+            )));
+        }
+        Ok(parsed)
+    }
+
+    fn begin(&self) -> Result<String, Error> {
+        let v = self.post("/license/v1/scan/begin", &json!({}))?;
+        v.get("session_id")
+            .and_then(|s| s.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| Error::LicenseScan("scan/begin response missing session_id".into()))
+    }
+
+    fn chunk(&self, session_id: &str, files: &[(String, Vec<u8>)]) -> Result<(), Error> {
+        use base64::Engine as _;
+        let subs: Vec<Value> = files
+            .iter()
+            .map(|(label, bytes)| {
+                json!({
+                    "label": label,
+                    "bytes_base64":
+                        base64::engine::general_purpose::STANDARD.encode(bytes),
+                })
+            })
+            .collect();
+        self.post(
+            "/license/v1/scan/chunk",
+            &json!({ "session_id": session_id, "submissions": subs }),
+        )?;
+        Ok(())
+    }
+
+    fn finish(&self, session_id: &str) -> Result<Value, Error> {
+        self.post("/license/v1/scan/finish", &json!({ "session_id": session_id }))
+    }
+
+    fn abort(&self, session_id: &str) {
+        let _ = self.post("/license/v1/scan/abort", &json!({ "session_id": session_id }));
+    }
+
+    /// Scan every source of the recipe at `recipe_dir`: fetched
+    /// `[[source]]` tarballs are downloaded to `work_dir` (verified
+    /// against the recipe sha256, deleted afterwards) and
+    /// enumerated in memory; `path =` sources are walked from the
+    /// recipe directory. Returns the finished-scan outcome; the
+    /// caller records it in the journal.
+    pub fn scan_recipe_sources(
+        &self,
+        recipe_dir: &Path,
+        work_dir: &Path,
+    ) -> Result<ScanRunOutcome, Error> {
+        let recipe_toml = recipe_dir.join("recipe.toml");
+        let text = std::fs::read_to_string(&recipe_toml)?;
+        let doc: toml::Value = toml::from_str(&text).map_err(|e| {
+            Error::LicenseScan(format!("parse {}: {e}", recipe_toml.display()))
+        })?;
+        let recipe_has_policy = doc.get("license_scan").is_some();
+        let sources: Vec<&toml::Value> = doc
+            .get("source")
+            .and_then(|s| s.as_array())
+            .map(|a| a.iter().collect())
+            .unwrap_or_default();
+
+        let session_id = self.begin()?;
+        let result = (|| {
+            let mut batch: Vec<(String, Vec<u8>)> = Vec::new();
+            let mut batch_bytes = 0usize;
+            let mut total = 0usize;
+            {
+                let mut sink = |label: String, bytes: Vec<u8>| -> Result<(), Error> {
+                    batch_bytes += bytes.len();
+                    batch.push((label, bytes));
+                    total += 1;
+                    if batch.len() >= CHUNK_FILES_BUDGET || batch_bytes >= CHUNK_BYTES_BUDGET {
+                        self.chunk(&session_id, &batch)?;
+                        batch.clear();
+                        batch_bytes = 0;
+                    }
+                    Ok(())
+                };
+
+                for src in &sources {
+                    if let Some(url) = src.get("url").and_then(|v| v.as_str()) {
+                        let sha256 = src
+                            .get("sha256")
+                            .and_then(|v| v.as_str())
+                            .ok_or_else(|| {
+                                Error::LicenseScan(format!(
+                                    "source {url:?} has no sha256; refusing to scan \
+                                     unverifiable bytes"
+                                ))
+                            })?;
+                        std::fs::create_dir_all(work_dir)?;
+                        let tmp = work_dir.join(format!("{}.src", ulid::Ulid::new()));
+                        let fetch_result = pkg_fetch::fetch(&pkg_fetch::FetchRequest {
+                            url,
+                            verification: pkg_fetch::Verification::KnownSha256 { sha256 },
+                            destination: &tmp,
+                            max_bytes: None,
+                        });
+                        let walk = fetch_result
+                            .map_err(|e| Error::LicenseScan(format!("fetch {url}: {e}")))
+                            .and_then(|_| {
+                                source_scan::for_each_archive_file(&tmp, work_dir, &mut sink)
+                            });
+                        let _ = std::fs::remove_file(&tmp);
+                        walk?;
+                    } else if let Some(rel) = src.get("path").and_then(|v| v.as_str()) {
+                        let dir = recipe_dir.join(rel);
+                        if dir.is_dir() {
+                            source_scan::for_each_dir_file(&dir, &mut sink)?;
+                        } else if dir.is_file() {
+                            let bytes = std::fs::read(&dir)?;
+                            let capped =
+                                bytes[..bytes.len().min(source_scan::MAX_SCAN_FILE_BYTES)]
+                                    .to_vec();
+                            sink(rel.to_string(), capped)?;
+                        } else {
+                            return Err(Error::LicenseScan(format!(
+                                "source path {:?} does not exist under {}",
+                                rel,
+                                recipe_dir.display()
+                            )));
+                        }
+                    }
+                }
+
+                if !batch.is_empty() {
+                    self.chunk(&session_id, &batch)?;
+                }
+            }
+
+            let finished = self.finish(&session_id)?;
+            let scan_id = finished
+                .get("scan_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    Error::LicenseScan("scan/finish response missing scan_id".into())
+                })?
+                .to_string();
+            let aggregate = finished
+                .pointer("/aggregate/spdx")
+                .and_then(|v| v.as_str())
+                .unwrap_or("NOASSERTION")
+                .to_string();
+            let low_confidence = finished
+                .pointer("/stats/low_confidence")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            let unknowns = finished
+                .get("unknowns")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let _ = total;
+            let submitted = finished
+                .pointer("/stats/submitted")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            Ok(ScanRunOutcome {
+                scan_id,
+                aggregate,
+                submitted,
+                low_confidence,
+                unknowns,
+                recipe_has_policy,
+            })
+        })();
+        if result.is_err() {
+            self.abort(&session_id);
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outcome(aggregate: &str, low_confidence: usize, policy: bool) -> ScanRunOutcome {
+        ScanRunOutcome {
+            scan_id: "01SCAN".into(),
+            aggregate: aggregate.into(),
+            submitted: 10,
+            low_confidence,
+            unknowns: 3,
+            recipe_has_policy: policy,
+        }
+    }
+
+    #[test]
+    fn clean_scan_is_auto_even_with_unknowns() {
+        // Residue unknowns are advisory: binaries and headerless
+        // files must not force review when the aggregate is solid.
+        let (status, reason) = verdict(&outcome("MIT", 0, false));
+        assert_eq!(status, LicenseScanStatus::Auto);
+        assert!(reason.is_none());
+    }
+
+    #[test]
+    fn noassertion_needs_review() {
+        let (status, reason) = verdict(&outcome("NOASSERTION", 0, false));
+        assert_eq!(status, LicenseScanStatus::NeedsReview);
+        assert_eq!(reason.as_deref(), Some("noassertion"));
+    }
+
+    #[test]
+    fn low_confidence_needs_review() {
+        let (status, reason) = verdict(&outcome("MIT", 2, false));
+        assert_eq!(status, LicenseScanStatus::NeedsReview);
+        assert_eq!(reason.as_deref(), Some("low_confidence"));
+    }
+
+    #[test]
+    fn recipe_policy_block_needs_review() {
+        // [license_scan] knobs are agent-writable; the daemon scans
+        // with the default policy and routes the final call to a
+        // human instead of honoring them silently.
+        let (status, reason) = verdict(&outcome("MIT", 0, true));
+        assert_eq!(status, LicenseScanStatus::NeedsReview);
+        assert_eq!(reason.as_deref(), Some("recipe_policy"));
+    }
+
+    // ---- end-to-end against a stub license-api ----
+
+    use std::io::{BufRead, BufReader, Read as _, Write as _};
+    use std::os::unix::net::UnixListener;
+    use std::sync::mpsc::{Receiver, channel};
+
+    /// Minimal canned license-api: accepts connections until the
+    /// socket file is unlinked, answers by path, and reports each
+    /// request's (path, body) on a channel for assertions.
+    fn stub_license_api(socket: std::path::PathBuf) -> Receiver<(String, Value)> {
+        let (tx, rx) = channel();
+        let listener = UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let mut reader = BufReader::new(stream);
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).is_err() {
+                    continue;
+                }
+                let path = request_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_string();
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:")
+                    {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                let _ = reader.read_exact(&mut body);
+                let body_json: Value =
+                    serde_json::from_slice(&body).unwrap_or(Value::Null);
+
+                let response = match path.as_str() {
+                    "/license/v1/scan/begin" => {
+                        json!({ "session_id": "S1", "started_at": "t0" })
+                    }
+                    "/license/v1/scan/chunk" => {
+                        json!({ "session_id": "S1", "received": 1, "total_submitted": 1 })
+                    }
+                    "/license/v1/scan/finish" => json!({
+                        "scan_id": "01STUBSCAN",
+                        "aggregate": { "spdx": "ISC", "used_override": false },
+                        "stats": { "submitted": 2, "low_confidence": 0 },
+                        "unknowns": [],
+                    }),
+                    _ => json!({ "error": format!("no such route: {path}") }),
+                };
+                let body = response.to_string();
+                let mut stream = reader.into_inner();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = tx.send((path, body_json));
+            }
+        });
+        rx
+    }
+
+    #[test]
+    fn scan_recipe_sources_walks_local_payload_and_finishes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("license-api.sock");
+        let rx = stub_license_api(socket.clone());
+
+        // A path-source recipe: no network involved.
+        let recipe_dir = tmp.path().join("recipe");
+        std::fs::create_dir_all(recipe_dir.join("payload")).unwrap();
+        std::fs::write(
+            recipe_dir.join("recipe.toml"),
+            "[recipe]\nname = \"local\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"ISC\"\n\n\
+             [[source]]\nname = \"main\"\npath = \"payload\"\n",
+        )
+        .unwrap();
+        std::fs::write(recipe_dir.join("payload/LICENSE"), b"ISC license text").unwrap();
+        std::fs::write(recipe_dir.join("payload/x.c"), b"int x;").unwrap();
+
+        let client = LicenseScanClient::new(&socket, "tok");
+        let outcome = client
+            .scan_recipe_sources(&recipe_dir, &tmp.path().join("work"))
+            .unwrap();
+        assert_eq!(outcome.scan_id, "01STUBSCAN");
+        assert_eq!(outcome.aggregate, "ISC");
+        assert_eq!(outcome.submitted, 2);
+        assert_eq!(outcome.low_confidence, 0);
+        assert!(!outcome.recipe_has_policy);
+
+        // begin, one chunk (2 small files fit one batch), finish.
+        let calls: Vec<(String, Value)> = rx.try_iter().collect();
+        let paths: Vec<&str> = calls.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/license/v1/scan/begin",
+                "/license/v1/scan/chunk",
+                "/license/v1/scan/finish"
+            ]
+        );
+        let subs = calls[1].1["submissions"].as_array().unwrap();
+        assert_eq!(subs.len(), 2);
+        assert_eq!(subs[0]["label"], "LICENSE");
+        assert_eq!(subs[1]["label"], "x.c");
+    }
+
+    #[test]
+    fn scan_recipe_sources_detects_policy_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("license-api.sock");
+        let _rx = stub_license_api(socket.clone());
+
+        let recipe_dir = tmp.path().join("recipe");
+        std::fs::create_dir_all(recipe_dir.join("payload")).unwrap();
+        std::fs::write(
+            recipe_dir.join("recipe.toml"),
+            "[recipe]\nname = \"local\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"ISC\"\n\n\
+             [license_scan]\nextra_skip = [\"docs/\"]\n\n\
+             [[source]]\nname = \"main\"\npath = \"payload\"\n",
+        )
+        .unwrap();
+        std::fs::write(recipe_dir.join("payload/LICENSE"), b"ISC").unwrap();
+
+        let client = LicenseScanClient::new(&socket, "tok");
+        let outcome = client
+            .scan_recipe_sources(&recipe_dir, &tmp.path().join("work"))
+            .unwrap();
+        assert!(outcome.recipe_has_policy);
+        let (status, reason) = verdict(&outcome);
+        assert_eq!(status, LicenseScanStatus::NeedsReview);
+        assert_eq!(reason.as_deref(), Some("recipe_policy"));
+    }
+
+    #[test]
+    fn unreachable_license_api_is_a_typed_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe_dir = tmp.path().join("recipe");
+        std::fs::create_dir_all(&recipe_dir).unwrap();
+        std::fs::write(
+            recipe_dir.join("recipe.toml"),
+            "[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"MIT\"\n",
+        )
+        .unwrap();
+        let client = LicenseScanClient::new(tmp.path().join("absent.sock"), "tok");
+        let err = client
+            .scan_recipe_sources(&recipe_dir, &tmp.path().join("work"))
+            .unwrap_err();
+        assert!(matches!(err, Error::LicenseScan(_)), "{err}");
+    }
+}

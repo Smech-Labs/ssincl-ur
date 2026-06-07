@@ -328,6 +328,15 @@ pub struct LicenseScan {
     pub attached_by: String,
     pub attached_at: String,
     pub note: Option<String>,
+    /// Lifecycle: who recorded the verdict, and whether a human
+    /// still needs to decide the aggregate. Promotion accepts
+    /// everything except `NeedsReview`.
+    pub status: crate::model::LicenseScanStatus,
+    /// Why a `needs_review` row needs review: 'noassertion',
+    /// 'low_confidence', or 'recipe_policy'. None otherwise.
+    pub review_reason: Option<String>,
+    pub resolved_by: Option<String>,
+    pub resolved_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,6 +348,8 @@ pub struct NewLicenseScan {
     pub unknown_unresolved: i64,
     pub attached_by: String,
     pub note: Option<String>,
+    pub status: crate::model::LicenseScanStatus,
+    pub review_reason: Option<String>,
 }
 
 /// Projection emitted by `Journal::list_blocked_targets_with_dep_hints`:

@@ -89,6 +89,20 @@ pub struct Config {
     /// stays None and the landing dispatch is skipped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_registry_name: Option<String>,
+
+    /// license-api's Unix socket (license-mcp's scan-session
+    /// surface). When set, the runner refuses to dispatch the
+    /// first build of any recipe whose (name, source sha-set) has
+    /// no license_scans record: it fetches the sources itself,
+    /// streams them through license-mcp, and records the verdict
+    /// before the build -- the submitting agent never holds the
+    /// pen (see docs/components/designer.md "license scan gate").
+    /// Scan-infrastructure failures block the target (fail
+    /// closed). When unset, the pre-build scan is skipped; the
+    /// promotion gate still refuses unscanned candidates.
+    /// Authenticates with `dispatcher_token` (needs Operator).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_api_socket: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -307,6 +321,7 @@ impl Config {
             scratch_stage_repo_root: None,
             canonical_recipes_root: Some("data/recipes/dev".to_string()),
             canonical_registry_name: None,
+            license_api_socket: Some("data/license/license-api.sock".to_string()),
             dispatcher_token: TokenSource::File {
                 path: "data/keys/designer.token".to_string(),
             },
@@ -403,6 +418,18 @@ scratch_stage_repo = "stage-dev"
 # tree remains the operator's job. The default below matches the
 # tree the Makefile lays out and primes.
 canonical_recipes_root = "data/recipes/dev"
+
+# license-api's Unix socket (license-mcp's scan-session surface).
+# When set, the runner refuses to dispatch the FIRST build of any
+# recipe whose (name, source sha-set) has no license_scans record:
+# it fetches the sources itself, streams them through license-mcp,
+# and records the verdict before the build. The agent that crafted
+# the recipe never holds the pen -- it can only query status. Scan
+# infrastructure failures block the target (fail closed). Comment
+# out to skip the pre-build scan; the promotion gate still refuses
+# unscanned candidates either way. Authenticates with
+# `dispatcher_token` (the token role must be operator or above).
+license_api_socket = "data/license/license-api.sock"
 
 # Maximum number of targets to keep `building` at once.
 # Independent of the dispatcher's worker pool; designer

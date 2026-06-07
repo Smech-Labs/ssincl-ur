@@ -59,6 +59,17 @@ regex = { version = "1", default-features = false, features = ["std"] }
 # (recipe + pkg-meta diffs). Already in the workspace lock as a
 # transitive dep, so this adds no new supply-chain surface.
 similar = "2"
+# Pre-build license scan (source_scan + license_scan modules): the
+# runner enumerates archive entries IN MEMORY (no extraction to
+# disk) and streams bytes to license-mcp over UDS. Same pins as
+# autobuilder-core's unpack stack + license-mcp's base64, so none
+# of these adds new supply-chain surface beyond the workspace lock.
+tar = { workspace = true }
+zstd = { workspace = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+lzma-rs = { version = "0.3", default-features = false }
+bzip2 = "0.4"
+base64 = { version = "0.22", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

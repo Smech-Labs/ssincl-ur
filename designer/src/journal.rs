@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -48,6 +48,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (10, include_str!("../migrations/0010_attempt_job_id.sql")),
     (11, include_str!("../migrations/0011_closure_reaped_at.sql")),
     (12, include_str!("../migrations/0012_license_scans.sql")),
+    (13, include_str!("../migrations/0013_license_scan_status.sql")),
 ];
 
 /// Thin wrapper around a `rusqlite::Connection`.
@@ -1903,8 +1904,9 @@ impl Journal {
         let inserted = self.conn.execute(
             "INSERT OR IGNORE INTO license_scans \
                 (id, recipe_name, source_sha256s, scan_id, aggregate, \
-                 unknown_unresolved, attached_by, attached_at, note) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 unknown_unresolved, attached_by, attached_at, note, \
+                 status, review_reason) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 &id,
                 &new.recipe_name,
@@ -1915,6 +1917,8 @@ impl Journal {
                 &new.attached_by,
                 &now,
                 &new.note,
+                new.status.as_str(),
+                &new.review_reason,
             ],
         )?;
         if inserted == 0 {
@@ -1943,10 +1947,10 @@ impl Journal {
     ) -> Result<Option<LicenseScan>, Error> {
         self.conn
             .query_row(
-                "SELECT id, recipe_name, source_sha256s, scan_id, aggregate, \
-                        unknown_unresolved, attached_by, attached_at, note \
-                 FROM license_scans \
-                 WHERE recipe_name = ?1 AND source_sha256s = ?2",
+                &format!(
+                    "SELECT {LICENSE_SCAN_COLUMNS} FROM license_scans \
+                     WHERE recipe_name = ?1 AND source_sha256s = ?2"
+                ),
                 params![recipe_name, source_sha256s],
                 row_to_license_scan,
             )
@@ -1960,18 +1964,106 @@ impl Journal {
         &self,
         recipe_name: &str,
     ) -> Result<Vec<LicenseScan>, Error> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, recipe_name, source_sha256s, scan_id, aggregate, \
-                    unknown_unresolved, attached_by, attached_at, note \
-             FROM license_scans WHERE recipe_name = ?1 \
-             ORDER BY attached_at DESC",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {LICENSE_SCAN_COLUMNS} FROM license_scans \
+             WHERE recipe_name = ?1 ORDER BY attached_at DESC"
+        ))?;
         let rows = stmt
             .query_map(params![recipe_name], row_to_license_scan)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+
+    /// Every license-scan record, optionally filtered by status,
+    /// newest first. Powers the license review surface.
+    pub fn list_license_scans(
+        &self,
+        status: Option<LicenseScanStatus>,
+    ) -> Result<Vec<LicenseScan>, Error> {
+        let rows = match status {
+            Some(s) => {
+                let mut stmt = self.conn.prepare(&format!(
+                    "SELECT {LICENSE_SCAN_COLUMNS} FROM license_scans \
+                     WHERE status = ?1 ORDER BY attached_at DESC"
+                ))?;
+                let rows = stmt
+                    .query_map(params![s.as_str()], row_to_license_scan)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows
+            }
+            None => {
+                let mut stmt = self.conn.prepare(&format!(
+                    "SELECT {LICENSE_SCAN_COLUMNS} FROM license_scans \
+                     ORDER BY attached_at DESC"
+                ))?;
+                let rows = stmt
+                    .query_map([], row_to_license_scan)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows
+            }
+        };
+        Ok(rows)
+    }
+
+    /// One license-scan record by id, or None.
+    pub fn get_license_scan(&self, id: &LicenseScanId) -> Result<Option<LicenseScan>, Error> {
+        self.conn
+            .query_row(
+                &format!("SELECT {LICENSE_SCAN_COLUMNS} FROM license_scans WHERE id = ?1"),
+                params![id],
+                row_to_license_scan,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Curator decision on a `needs_review` scan: record the final
+    /// aggregate and flip the row to `resolved`. Only needs_review
+    /// rows are resolvable -- auto/attached rows don't need a
+    /// human, and re-deciding a resolved row should be a visible
+    /// re-scan, not a silent overwrite.
+    pub fn resolve_license_scan(
+        &self,
+        id: &LicenseScanId,
+        aggregate: &str,
+        decided_by: &str,
+        note: Option<&str>,
+    ) -> Result<LicenseScan, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE license_scans \
+             SET aggregate = ?2, status = 'resolved', resolved_by = ?3, \
+                 resolved_at = ?4, note = COALESCE(?5, note) \
+             WHERE id = ?1 AND status = 'needs_review'",
+            params![id, aggregate, decided_by, &now, note],
+        )?;
+        if updated == 0 {
+            let reason = match self.get_license_scan(id)? {
+                Some(row) => format!(
+                    "license scan {id} is {:?}, not needs_review; only \
+                     needs_review rows are resolvable",
+                    row.status.as_str(),
+                    id = id.as_str(),
+                ),
+                None => format!("license scan {:?} not found", id.as_str()),
+            };
+            return Err(Error::ConfigInvalid {
+                field: "license_scans",
+                reason,
+            });
+        }
+        Ok(self
+            .get_license_scan(id)?
+            .expect("row updated above must exist"))
+    }
 }
+
+/// Column list shared by every license_scans SELECT so the row
+/// mapper's indices can't drift between queries.
+const LICENSE_SCAN_COLUMNS: &str =
+    "id, recipe_name, source_sha256s, scan_id, aggregate, \
+     unknown_unresolved, attached_by, attached_at, note, \
+     status, review_reason, resolved_by, resolved_at";
 
 // ---- row mapping helpers ----
 
@@ -2074,6 +2166,10 @@ fn row_to_license_scan(row: &rusqlite::Row<'_>) -> rusqlite::Result<LicenseScan>
         attached_by: row.get(6)?,
         attached_at: row.get(7)?,
         note: row.get(8)?,
+        status: parse_state_column(row.get::<_, String>(9)?, "license_scans.status")?,
+        review_reason: row.get(10)?,
+        resolved_by: row.get(11)?,
+        resolved_at: row.get(12)?,
     })
 }
 
@@ -3265,12 +3361,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_twelve() {
+    fn schema_version_is_thirteen() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(12));
+        assert_eq!(j.schema_version().unwrap(), Some(13));
     }
 
     #[test]
@@ -3879,6 +3975,8 @@ mod tests {
             unknown_unresolved: 0,
             attached_by: "auke".into(),
             note: None,
+            status: LicenseScanStatus::Attached,
+            review_reason: None,
         }
     }
 
@@ -3935,5 +4033,77 @@ mod tests {
         let rows = j.list_license_scans_for("libbsd").unwrap();
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|r| r.recipe_name == "libbsd"));
+    }
+
+    fn needs_review_scan(recipe: &str, shas: &str) -> NewLicenseScan {
+        NewLicenseScan {
+            status: LicenseScanStatus::NeedsReview,
+            review_reason: Some("noassertion".into()),
+            aggregate: "NOASSERTION".into(),
+            ..new_license_scan(recipe, shas)
+        }
+    }
+
+    #[test]
+    fn license_scan_status_round_trips() {
+        let j = open();
+        let id = j.insert_license_scan(&needs_review_scan("zlib", "ddd")).unwrap();
+        let got = j.get_license_scan(&id).unwrap().unwrap();
+        assert_eq!(got.status, LicenseScanStatus::NeedsReview);
+        assert_eq!(got.review_reason.as_deref(), Some("noassertion"));
+        assert!(got.resolved_by.is_none());
+        assert!(got.resolved_at.is_none());
+    }
+
+    #[test]
+    fn list_license_scans_filters_by_status() {
+        let j = open();
+        j.insert_license_scan(&new_license_scan("libbsd", "aaa")).unwrap();
+        j.insert_license_scan(&needs_review_scan("zlib", "ddd")).unwrap();
+        let all = j.list_license_scans(None).unwrap();
+        assert_eq!(all.len(), 2);
+        let pending = j
+            .list_license_scans(Some(LicenseScanStatus::NeedsReview))
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].recipe_name, "zlib");
+    }
+
+    #[test]
+    fn resolve_license_scan_records_curator_decision() {
+        let j = open();
+        let id = j.insert_license_scan(&needs_review_scan("zlib", "ddd")).unwrap();
+        let resolved = j
+            .resolve_license_scan(&id, "Zlib", "sofar", Some("upstream COPYING is Zlib"))
+            .unwrap();
+        assert_eq!(resolved.status, LicenseScanStatus::Resolved);
+        assert_eq!(resolved.aggregate, "Zlib");
+        assert_eq!(resolved.resolved_by.as_deref(), Some("sofar"));
+        assert!(resolved.resolved_at.is_some());
+        assert_eq!(resolved.note.as_deref(), Some("upstream COPYING is Zlib"));
+    }
+
+    #[test]
+    fn resolve_license_scan_refuses_non_needs_review_rows() {
+        let j = open();
+        // An auto row doesn't need a human; re-deciding it must be
+        // a visible re-scan, not a silent overwrite.
+        let auto_id = j
+            .insert_license_scan(&NewLicenseScan {
+                status: LicenseScanStatus::Auto,
+                ..new_license_scan("libbsd", "aaa")
+            })
+            .unwrap();
+        let err = j.resolve_license_scan(&auto_id, "MIT", "sofar", None).unwrap_err();
+        assert!(format!("{err}").contains("not needs_review"), "{err}");
+        // Resolving twice is refused for the same reason.
+        let id = j.insert_license_scan(&needs_review_scan("zlib", "ddd")).unwrap();
+        j.resolve_license_scan(&id, "Zlib", "sofar", None).unwrap();
+        let err = j.resolve_license_scan(&id, "MIT", "sofar", None).unwrap_err();
+        assert!(format!("{err}").contains("not needs_review"), "{err}");
+        // And a missing id names itself.
+        let ghost = LicenseScanId::new();
+        let err = j.resolve_license_scan(&ghost, "MIT", "sofar", None).unwrap_err();
+        assert!(format!("{err}").contains("not found"), "{err}");
     }
 }

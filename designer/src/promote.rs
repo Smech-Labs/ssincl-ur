@@ -655,6 +655,8 @@ mod tests {
             unknown_unresolved: 0,
             attached_by: "test".into(),
             note: None,
+            status: crate::model::LicenseScanStatus::Attached,
+            review_reason: None,
         })
         .unwrap();
     }
@@ -881,6 +883,8 @@ mod tests {
             unknown_unresolved: 0,
             attached_by: "test".into(),
             note: None,
+            status: crate::model::LicenseScanStatus::Attached,
+            review_reason: None,
         })
         .unwrap();
 
@@ -921,6 +925,8 @@ mod tests {
             unknown_unresolved: 3,
             attached_by: "test".into(),
             note: None,
+            status: crate::model::LicenseScanStatus::Attached,
+            review_reason: None,
         })
         .unwrap();
 
