@@ -23,6 +23,7 @@ mod config;
 mod error;
 mod fetcher;
 mod github;
+pub mod handoff;
 mod state;
 mod version;
 mod watch;

@@ -74,6 +74,12 @@ pub enum Error {
     #[error("recipe dir {path}: no terminal name to key watcher state by")]
     RecipeDirName { path: PathBuf },
 
+    /// The designer handoff failed: the designer-mcp server could
+    /// not be spawned or spoken to, the tool refused the candidate,
+    /// or the receipt was malformed.
+    #[error("designer handoff: {message}")]
+    Handoff { message: String },
+
     /// The recipe.toml bump rewriter could not plan or perform a
     /// clean four-line rewrite (no url-bearing source, version
     /// absent from the url, a field line it could not locate, a
