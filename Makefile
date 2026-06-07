@@ -698,6 +698,7 @@ init: build designer-init
 	state_dir   = \"$(STATE)\"
 	worker_mode = \"subprocess\"
 	worker_run_pipeline = true
+	license_reference_dir = \"$(DATA_ROOT)/license/reference\"
 	auth_verify_key_hex = \"$$auth_pub_hex\"
 
 	[[registries]]

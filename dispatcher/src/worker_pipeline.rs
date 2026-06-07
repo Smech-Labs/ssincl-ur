@@ -168,6 +168,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             &publisher,
             &publish_target,
             &job.run_id,
+            cfg.license_reference_dir.as_deref(),
         )
         .inspect_err(|e| {
             // Classify before propagating so the executor's
@@ -469,6 +470,7 @@ fn run_real_pipeline(
     publisher: &FilesystemPublisher,
     publish_target: &autobuilder_api::StageRepoName,
     run_id: &autobuilder_api::RunId,
+    license_reference_dir: Option<&Path>,
 ) -> Result<Vec<ArtifactRef>, Error> {
     let seed_hex = stage_cfg
         .signing_key_seed_hex
@@ -536,6 +538,7 @@ fn run_real_pipeline(
             identity_hint: identity_hint.clone(),
             closure_manifests: closure_manifests.clone(),
             strip: run_strip,
+            license_reference_dir: license_reference_dir.map(Path::to_path_buf),
         },
         Some(&privkey),
     )?;
@@ -595,6 +598,7 @@ fn run_real_pipeline(
             identity_hint: identity_hint.clone(),
             closure_manifests: closure_manifests.clone(),
             strip: run_strip,
+            license_reference_dir: license_reference_dir.map(Path::to_path_buf),
         },
         Some(&privkey),
     )?;

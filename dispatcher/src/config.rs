@@ -94,6 +94,13 @@ pub struct Config {
     /// [`Config::resolved_scratch_repo_root`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scratch_repo_root: Option<PathBuf>,
+    /// Optional directory of SPDX reference texts (`<id>.txt`, the
+    /// operator-seeded `make license-corpus` set -- the same one
+    /// license-api loads) that extends the bundled license-template
+    /// corpus during the pipeline's license discovery. Omitted =
+    /// bundled corpus only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_reference_dir: Option<PathBuf>,
     /// Builder garbage-collection policy for `<state_dir>/work/` and
     /// `<state_dir>/logs/`. Defaults are sane for a single dev host;
     /// the section may be omitted entirely.
@@ -374,6 +381,7 @@ mod tests {
             registries: vec![],
             stage_repos: vec![],
             scratch_repo_root: scratch,
+            license_reference_dir: None,
             gc: GcConfig::default(),
             interrupt_retry_cap: default_interrupt_retry_cap(),
             converge: ConvergeConfig::default(),
