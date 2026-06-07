@@ -3,12 +3,20 @@
 //! method dispatch and tool semantics stay with the consumer's
 //! handler. Extracted from designer/src/mcp.rs (canonical copy;
 //! license-mcp and upstream-resolver carried verbatim siblings).
+//!
+//! The [`client`] module is the other end of the wire: a
+//! synchronous request/response client plus a spawned-child wrapper
+//! ([`SpawnedClient`]) for daemons that drive a workspace MCP
+//! server (first consumer: upstream-watcher -> designer-mcp).
 
 #![forbid(unsafe_code)]
 
 use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
+
+pub mod client;
+pub use client::{Client, ClientError, SpawnedClient};
 
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;

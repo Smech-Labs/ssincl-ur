@@ -2,8 +2,8 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/mcp-stdio.md"
 progress_pct = 100
-last_updated = "2026-06-06"
-notes = "Scaffolded as extraction of the designer/src/mcp.rs transport (license-mcp and upstream-resolver carried verbatim siblings). Full spec API implemented + 14 unit tests; build/test/clippy/fmt green standalone. Frozen transport, api_stable from birth. Pending (maintainer-sequenced): workspace-members join commit, then per-consumer migration commits."
+last_updated = "2026-06-07"
+notes = "Scaffolded as extraction of the designer/src/mcp.rs transport (license-mcp and upstream-resolver carried verbatim siblings). Full spec API implemented + 14 unit tests; build/test/clippy/fmt green standalone. Frozen transport, api_stable from birth. Consumer migrations done (designer, license-mcp, upstream-resolver). 2026-06-07: client half added (maintainer-approved): client::Client (generic, sync, id-matched request/notify + MCP initialize handshake + tools/call content-envelope unwrap) and SpawnedClient (child-process server over stdin/stdout, EOF-shutdown contract on drop). Additive only; server surface untouched. First consumer: upstream-watcher -> designer-mcp candidate handoff. 26 unit tests."
 
 [blockers]
 internal = []

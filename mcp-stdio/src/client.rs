@@ -1,0 +1,422 @@
+//! Client half of the line-delimited JSON-RPC 2.0 stdio transport:
+//! the mirror image of [`crate::serve`]. Owns request framing, id
+//! matching, the MCP initialize handshake, and unwrapping the
+//! `tools/call` content envelope; tool names and argument schemas
+//! stay with the caller.
+//!
+//! Calls are strictly sequential (send one request, read its
+//! response); the servers in this workspace answer in order, so an
+//! out-of-order id is a protocol error, not something to wait out.
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde_json::{Value, json};
+
+#[derive(Debug)]
+pub enum ClientError {
+    Io(std::io::Error),
+    /// The server closed its output before answering a request.
+    Eof,
+    Parse {
+        line: String,
+        source: serde_json::Error,
+    },
+    /// JSON-RPC error envelope from the server.
+    Rpc {
+        code: i64,
+        message: String,
+    },
+    /// A `tools/call` answered with `isError: true`; `message` is
+    /// the tool's error text.
+    Tool {
+        message: String,
+    },
+    /// Structurally valid JSON that violates the response contract
+    /// (wrong id, missing result, missing content text).
+    Protocol {
+        message: String,
+    },
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "io: {e}"),
+            Self::Eof => write!(f, "server closed the stream mid-request"),
+            Self::Parse { line, source } => write!(f, "unparseable response {line:?}: {source}"),
+            Self::Rpc { code, message } => write!(f, "rpc error {code}: {message}"),
+            Self::Tool { message } => write!(f, "tool error: {message}"),
+            Self::Protocol { message } => write!(f, "protocol violation: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            Self::Parse { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for ClientError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// A synchronous JSON-RPC client over any line-oriented byte pair.
+/// Generic so tests drive it over in-process pipes; production use
+/// goes through [`SpawnedClient`].
+pub struct Client<R: BufRead, W: Write> {
+    reader: R,
+    writer: W,
+    next_id: u64,
+}
+
+impl<R: BufRead, W: Write> Client<R, W> {
+    pub fn new(reader: R, writer: W) -> Self {
+        Self {
+            reader,
+            writer,
+            next_id: 1,
+        }
+    }
+
+    fn send(&mut self, msg: &Value) -> Result<(), ClientError> {
+        self.writer.write_all(msg.to_string().as_bytes())?;
+        self.writer.write_all(b"\n")?;
+        self.writer.flush()?;
+        Ok(())
+    }
+
+    /// Send a notification (no id, no response expected).
+    pub fn notify(&mut self, method: &str, params: Value) -> Result<(), ClientError> {
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        }))
+    }
+
+    /// Send one request and block for its response. Returns the
+    /// `result` value, or [`ClientError::Rpc`] for an error
+    /// envelope.
+    pub fn request(&mut self, method: &str, params: Value) -> Result<Value, ClientError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }))?;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if self.reader.read_line(&mut line)? == 0 {
+                return Err(ClientError::Eof);
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let v: Value = serde_json::from_str(trimmed).map_err(|source| ClientError::Parse {
+                line: trimmed.to_string(),
+                source,
+            })?;
+            if v.get("id") != Some(&json!(id)) {
+                return Err(ClientError::Protocol {
+                    message: format!(
+                        "response id {:?} does not match request id {id}",
+                        v.get("id")
+                    ),
+                });
+            }
+            if let Some(err) = v.get("error") {
+                return Err(ClientError::Rpc {
+                    code: err.get("code").and_then(Value::as_i64).unwrap_or(0),
+                    message: err
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+            return v.get("result").cloned().ok_or(ClientError::Protocol {
+                message: "response carries neither result nor error".to_string(),
+            });
+        }
+    }
+
+    /// Perform the MCP initialize handshake: an `initialize` request
+    /// followed by the `notifications/initialized` notification.
+    /// Returns the server's initialize result.
+    pub fn initialize(&mut self, name: &str, version: &str) -> Result<Value, ClientError> {
+        let result = self.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-03-26",
+                "clientInfo": { "name": name, "version": version },
+                "capabilities": {},
+            }),
+        )?;
+        self.notify("notifications/initialized", json!({}))?;
+        Ok(result)
+    }
+
+    /// Call an MCP tool and unwrap the content envelope. The first
+    /// content entry's text is parsed as JSON when possible (the
+    /// workspace's servers emit JSON payloads as text), otherwise
+    /// returned as a JSON string. `isError: true` becomes
+    /// [`ClientError::Tool`] carrying the tool's message.
+    pub fn tool_call(&mut self, tool: &str, arguments: Value) -> Result<Value, ClientError> {
+        let result = self.request(
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        )?;
+        let text = result
+            .get("content")
+            .and_then(|c| c.get(0))
+            .and_then(|e| e.get("text"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| ClientError::Protocol {
+                message: format!("tools/call result for {tool:?} has no content text"),
+            })?;
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            return Err(ClientError::Tool {
+                message: text.to_string(),
+            });
+        }
+        Ok(serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_string())))
+    }
+}
+
+/// A [`Client`] wired to a spawned MCP server process over its
+/// stdin/stdout. Dropping it closes the server's stdin and waits for
+/// exit -- the workspace's servers all return from their serve loop
+/// at EOF, which is the shutdown contract.
+pub struct SpawnedClient {
+    client: Option<Client<BufReader<ChildStdout>, ChildStdin>>,
+    child: Child,
+}
+
+impl SpawnedClient {
+    pub fn spawn(cmd: &mut Command) -> std::io::Result<Self> {
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let stdin = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        Ok(Self {
+            client: Some(Client::new(BufReader::new(stdout), stdin)),
+            child,
+        })
+    }
+
+    pub fn client(&mut self) -> &mut Client<BufReader<ChildStdout>, ChildStdin> {
+        self.client.as_mut().expect("present until drop")
+    }
+}
+
+impl Drop for SpawnedClient {
+    fn drop(&mut self) {
+        // Drop the client first so the child sees stdin EOF and
+        // exits; only then reap it.
+        self.client = None;
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Request, error_response, serve, success_response};
+
+    /// Run `handle` as a serve loop on a background thread, wired to
+    /// the returned client over two in-process pipes.
+    fn paired(
+        handle: impl FnMut(Request) -> Option<String> + Send + 'static,
+    ) -> Client<BufReader<std::io::PipeReader>, std::io::PipeWriter> {
+        let (server_rx, client_tx) = std::io::pipe().unwrap();
+        let (client_rx, server_tx) = std::io::pipe().unwrap();
+        std::thread::spawn(move || {
+            let _ = serve(BufReader::new(server_rx), server_tx, handle);
+        });
+        Client::new(BufReader::new(client_rx), client_tx)
+    }
+
+    #[test]
+    fn request_round_trips_result() {
+        let mut c = paired(|req| {
+            let id = req.id?;
+            Some(success_response(
+                &id,
+                json!({ "method": req.method, "params": req.params }),
+            ))
+        });
+        let v = c.request("ping", json!({ "k": 1 })).unwrap();
+        assert_eq!(v["method"], "ping");
+        assert_eq!(v["params"]["k"], 1);
+        // ids advance per request
+        let v2 = c.request("pong", json!(null)).unwrap();
+        assert_eq!(v2["method"], "pong");
+    }
+
+    #[test]
+    fn rpc_error_envelope_surfaces_as_rpc_error() {
+        let mut c = paired(|req| Some(error_response(req.id.as_ref(), -32601, "nope")));
+        match c.request("missing", json!({})).unwrap_err() {
+            ClientError::Rpc { code, message } => {
+                assert_eq!(code, -32601);
+                assert_eq!(message, "nope");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn mismatched_id_is_a_protocol_error() {
+        let mut c = paired(|req| {
+            req.id.as_ref()?;
+            Some(success_response(&json!(999), json!({})))
+        });
+        match c.request("ping", json!({})).unwrap_err() {
+            ClientError::Protocol { message } => assert!(message.contains("999"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn missing_result_is_a_protocol_error() {
+        let mut c = paired(|req| {
+            let id = req.id?;
+            Some(json!({ "jsonrpc": "2.0", "id": id }).to_string())
+        });
+        match c.request("ping", json!({})).unwrap_err() {
+            ClientError::Protocol { message } => {
+                assert!(message.contains("neither result nor error"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn eof_before_response_is_eof_error() {
+        let mut c = Client::new(&b""[..], Vec::new());
+        match c.request("ping", json!({})).unwrap_err() {
+            ClientError::Eof => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn unparseable_response_line_is_a_parse_error() {
+        let mut c = Client::new(&b"}}garbage\n"[..], Vec::new());
+        match c.request("ping", json!({})).unwrap_err() {
+            ClientError::Parse { line, .. } => assert_eq!(line, "}}garbage"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn initialize_handshake_sends_initialized_notification() {
+        let (server_rx, client_tx) = std::io::pipe().unwrap();
+        let (client_rx, server_tx) = std::io::pipe().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_srv = seen.clone();
+        std::thread::spawn(move || {
+            let _ = serve(BufReader::new(server_rx), server_tx, move |req| {
+                seen_srv
+                    .lock()
+                    .unwrap()
+                    .push((req.method.clone(), req.id.is_some()));
+                let id = req.id?;
+                Some(success_response(&id, json!({ "serverInfo": {} })))
+            });
+        });
+        let mut c = Client::new(BufReader::new(client_rx), client_tx);
+        let v = c.initialize("test-client", "0.0.0").unwrap();
+        assert!(v.get("serverInfo").is_some());
+        // request a second time so the notification has definitely
+        // been consumed by the serve loop before we assert
+        c.request("ping", json!({})).unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0], ("initialize".to_string(), true));
+        assert_eq!(seen[1], ("notifications/initialized".to_string(), false));
+    }
+
+    #[test]
+    fn tool_call_unwraps_json_text_payload() {
+        let mut c = paired(|req| {
+            let id = req.id?;
+            assert_eq!(req.method, "tools/call");
+            assert_eq!(req.params["name"], "frob");
+            assert_eq!(req.params["arguments"]["x"], 7);
+            Some(success_response(
+                &id,
+                json!({
+                    "content": [ { "type": "text", "text": "{\"ok\": true}" } ],
+                    "isError": false,
+                }),
+            ))
+        });
+        let v = c.tool_call("frob", json!({ "x": 7 })).unwrap();
+        assert_eq!(v["ok"], true);
+    }
+
+    #[test]
+    fn tool_call_error_envelope_carries_tool_message() {
+        let mut c = paired(|req| {
+            let id = req.id?;
+            Some(success_response(
+                &id,
+                json!({
+                    "content": [ { "type": "text", "text": "frob: it broke" } ],
+                    "isError": true,
+                }),
+            ))
+        });
+        match c.tool_call("frob", json!({})).unwrap_err() {
+            ClientError::Tool { message } => assert_eq!(message, "frob: it broke"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn tool_call_non_json_text_passes_through_as_string() {
+        let mut c = paired(|req| {
+            let id = req.id?;
+            Some(success_response(
+                &id,
+                json!({ "content": [ { "type": "text", "text": "plain words" } ] }),
+            ))
+        });
+        assert_eq!(c.tool_call("t", json!({})).unwrap(), json!("plain words"));
+    }
+
+    #[test]
+    fn tool_call_without_content_text_is_a_protocol_error() {
+        let mut c = paired(|req| {
+            let id = req.id?;
+            Some(success_response(&id, json!({ "content": [] })))
+        });
+        match c.tool_call("t", json!({})).unwrap_err() {
+            ClientError::Protocol { message } => assert!(message.contains("\"t\""), "{message}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn spawned_client_round_trips_and_reaps_on_drop() {
+        let mut sc = SpawnedClient::spawn(Command::new("sh").args([
+            "-c",
+            r#"read line; printf '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n'"#,
+        ]))
+        .unwrap();
+        let v = sc.client().request("ping", json!({})).unwrap();
+        assert_eq!(v["ok"], true);
+        drop(sc);
+    }
+}
