@@ -154,6 +154,12 @@ pub fn handle_request(
         ("GET", ["scans", id]) => guarded(state, auth_header, Role::Viewer, |_c, st| {
             scan_detail(st, id)
         }),
+        ("GET", ["reference"]) => {
+            guarded(state, auth_header, Role::Viewer, |_c, _st| reference_list())
+        }
+        ("GET", ["reference", id]) => {
+            guarded(state, auth_header, Role::Viewer, |_c, _st| reference_detail(id))
+        }
         ("POST", ["patterns", id, "promote"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
                 pattern_promote(st, claims, id, &body_json)
@@ -408,6 +414,62 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
         "stats": stats_json,
         "unknowns": unknowns_json,
     }))
+}
+
+/// Bundled reference licenses, most-common first -- the order a
+/// human toggles through when comparing an unidentified snippet
+/// ("is it MIT? Apache? GPL-2?..."). Ids not in this list (new
+/// corpus additions) sort after it alphabetically, so the endpoint
+/// never silently drops a bundled license.
+const REFERENCE_POPULARITY: &[&str] = &[
+    "MIT",
+    "Apache-2.0",
+    "GPL-2.0-only",
+    "GPL-3.0-only",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "LGPL-2.1-only",
+    "LGPL-3.0-only",
+    "ISC",
+    "MPL-2.0",
+    "Zlib",
+    "0BSD",
+    "Unlicense",
+    "BSD-4-Clause-UC",
+];
+
+/// The bundled reference license ids, popularity-ordered. Drives
+/// the compare-and-book toggle in the scan-evidence UI.
+fn reference_list() -> HttpResponse {
+    let mut ordered: Vec<&str> = REFERENCE_POPULARITY
+        .iter()
+        .copied()
+        .filter(|id| {
+            autobuilder_license::CORPUS
+                .iter()
+                .any(|(name, _)| name == id)
+        })
+        .collect();
+    let mut rest: Vec<&str> = autobuilder_license::CORPUS
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| !REFERENCE_POPULARITY.contains(name))
+        .collect();
+    rest.sort_unstable();
+    ordered.extend(rest);
+    HttpResponse::ok(json!({ "licenses": ordered }))
+}
+
+/// One bundled reference text by SPDX id (the -only/-or-later
+/// usage modifier normalizes to the shared body).
+fn reference_detail(id: &str) -> HttpResponse {
+    match reference_text_for(id) {
+        Some(text) => HttpResponse::ok(json!({ "spdx": id, "text": text })),
+        None => HttpResponse::err(
+            404,
+            format!("no reference template bundled for {id:?}"),
+        ),
+    }
 }
 
 /// One scan's full record: the counts row plus every unknown it
@@ -1240,6 +1302,41 @@ mod tests {
     fn get_viewer(st: &ApiState, path: &str) -> HttpResponse {
         let tok = token(Role::Viewer, "alice");
         handle_request(st, "GET", path, Some(&tok), "")
+    }
+
+    #[test]
+    fn reference_list_is_popularity_ordered_and_complete() {
+        let st = state();
+        let r = get_viewer(&st, "/license/v1/reference");
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let ids: Vec<&str> = r.body["licenses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(&ids[..3], &["MIT", "Apache-2.0", "GPL-2.0-only"]);
+        // Complete: every bundled corpus entry appears exactly once.
+        assert_eq!(ids.len(), autobuilder_license::CORPUS.len());
+        for (name, _) in autobuilder_license::CORPUS {
+            assert!(ids.contains(name), "{name} missing from reference list");
+        }
+    }
+
+    #[test]
+    fn reference_detail_returns_body_or_404() {
+        let st = state();
+        let r = get_viewer(&st, "/license/v1/reference/ISC");
+        assert_eq!(r.status, 200);
+        assert!(
+            r.body["text"].as_str().unwrap().to_lowercase().contains("permission to use"),
+            "expected the ISC body"
+        );
+        // -or-later normalizes onto the bundled -only body.
+        let r = get_viewer(&st, "/license/v1/reference/GPL-2.0-or-later");
+        assert_eq!(r.status, 200);
+        let r = get_viewer(&st, "/license/v1/reference/EUPL-1.2");
+        assert_eq!(r.status, 404);
     }
 
     #[test]

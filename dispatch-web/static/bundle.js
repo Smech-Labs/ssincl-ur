@@ -7216,28 +7216,11 @@
                 "button",
                 {
                   class: "act ok scan-book",
-                  onclick: async () => {
-                    const v = await modalForm({
-                      title: `book ${labels[0]} as`,
-                      submitLabel: "book pattern",
-                      fields: [{
-                        key: "spdx",
-                        label: "SPDX expression this snippet declares",
-                        required: true,
-                        canned: u.suggested_spdx ? [u.suggested_spdx] : [],
-                      }],
-                    });
-                    if (!v) return;
-                    try {
-                      await apiPost(
-                        `/license/v1/unknowns/${encodeURIComponent(u.id)}/resolve`,
-                        { spdx: v.spdx.trim() },
-                      );
+                  onclick: () => {
+                    openBookCompareModal(u, labels, () => {
                       u.resolved_at = "just now";
                       renderTabs();
-                    } catch (e) {
-                      await modalInfo("book failed", String((e && e.message) || e));
-                    }
+                    });
                   },
                 },
                 "book as...",
@@ -7273,6 +7256,187 @@
       .catch((e) => {
         clear(body);
         body.appendChild(renderError(e));
+      });
+  }
+
+  // Compare-and-book: the unidentified snippet side by side with a
+  // bundled reference license, toggling through candidates ordered
+  // by popularity (suggestion first when the scan made one). The
+  // SPDX field follows the toggle but stays editable for compound
+  // expressions ("BSD-3-Clause OR GPL-2.0-only"); booking posts to
+  // the unknowns resolve route.
+  function openBookCompareModal(u, labels, onBooked) {
+    let closed = false;
+    const teardown = () => {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("hashchange", onHashChange);
+    };
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      teardown();
+      backdrop.remove();
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        close();
+      }
+    };
+    const onHashChange = () => {
+      closed = true;
+      teardown();
+      backdrop.remove();
+    };
+    const backdrop = h("div", {
+      class: "modal-backdrop",
+      onclick: (ev) => {
+        if (ev.target === ev.currentTarget) close();
+      },
+    });
+
+    let candidates = [];
+    let idx = 0;
+    const textCache = new Map();
+
+    const spdxInput = h("input", {
+      type: "text",
+      class: "book-spdx",
+      value: u.suggested_spdx || "",
+      placeholder: "SPDX expression",
+    });
+    const navLabel = h("span", { class: "mono book-nav-label" }, "loading...");
+    const referencePre = h("pre", { class: "compare-text" }, "loading...");
+
+    async function showCandidate() {
+      if (!candidates.length) return;
+      const id = candidates[idx];
+      navLabel.textContent = `${id}  (${idx + 1}/${candidates.length})`;
+      spdxInput.value = id;
+      referencePre.textContent = "loading...";
+      try {
+        let text = textCache.get(id);
+        if (text == null) {
+          const d = await apiGet(`/license/v1/reference/${encodeURIComponent(id)}`);
+          text = d.text || "";
+          textCache.set(id, text);
+        }
+        referencePre.textContent = text;
+        referencePre.scrollTop = 0;
+      } catch (e) {
+        referencePre.textContent = `reference unavailable: ${(e && e.message) || e}`;
+      }
+    }
+    const step = (delta) => {
+      if (!candidates.length) return;
+      idx = (idx + delta + candidates.length) % candidates.length;
+      showCandidate();
+    };
+
+    const bookBtn = h(
+      "button",
+      {
+        class: "act ok",
+        onclick: async (ev) => {
+          const btn = ev.currentTarget;
+          const spdx = spdxInput.value.trim();
+          if (!spdx) return;
+          btn.disabled = true;
+          try {
+            await apiPost(
+              `/license/v1/unknowns/${encodeURIComponent(u.id)}/resolve`,
+              { spdx },
+            );
+            close();
+            onBooked();
+          } catch (e) {
+            btn.disabled = false;
+            await modalInfo("book failed", String((e && e.message) || e));
+          }
+        },
+      },
+      "book pattern",
+    );
+
+    const header = h(
+      "div",
+      { class: "modal-header" },
+      h("h2", null, `book ${labels[0]}`),
+      h(
+        "a",
+        {
+          class: "modal-close",
+          href: "#",
+          title: "close",
+          "aria-label": "close",
+          onclick: (ev) => {
+            ev.preventDefault();
+            close();
+          },
+        },
+        "x",
+      ),
+    );
+    const body = h(
+      "div",
+      { class: "compare-body" },
+      h(
+        "div",
+        { class: "compare-pane" },
+        h("h3", null, "unidentified snippet"),
+        h("pre", { class: "compare-text" }, u.snippet || "(empty / binary)"),
+      ),
+      h(
+        "div",
+        { class: "compare-pane" },
+        h(
+          "div",
+          { class: "book-nav" },
+          h("button", { class: "act scan-tab-nav", onclick: () => step(-1) }, "<"),
+          navLabel,
+          h("button", { class: "act scan-tab-nav", onclick: () => step(1) }, ">"),
+        ),
+        referencePre,
+      ),
+    );
+    const footer = h(
+      "div",
+      { class: "book-footer" },
+      h("span", { class: "muted" }, "book as: "),
+      spdxInput,
+      bookBtn,
+    );
+    const dialog = h(
+      "div",
+      { class: "modal-dialog modal-license-compare", role: "dialog" },
+      header,
+      body,
+      footer,
+    );
+    backdrop.appendChild(dialog);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("hashchange", onHashChange);
+    document.body.appendChild(backdrop);
+
+    apiGet("/license/v1/reference")
+      .then((d) => {
+        candidates = (d && d.licenses) || [];
+        // The scan's own suggestion leads when it names a bundled
+        // reference (match on the base id so -or-later forms hit).
+        if (u.suggested_spdx) {
+          const base = u.suggested_spdx
+            .replace(/-or-later$/, "-only")
+            .replace(/\+$/, "");
+          const i = candidates.findIndex((c) => c === u.suggested_spdx || c === base);
+          if (i > 0) {
+            const [hit] = candidates.splice(i, 1);
+            candidates.unshift(hit);
+          }
+        }
+        showCandidate();
+      })
+      .catch((e) => {
+        navLabel.textContent = `reference list unavailable: ${(e && e.message) || e}`;
       });
   }
 
