@@ -6,10 +6,10 @@
 //! the file untouched, so the resulting PR diff is exactly the four
 //! churn lines. The primary source is the first `[[source]]` table
 //! carrying a `url`; the new url is derived by substituting the old
-//! version string inside the old url (recipes pin a specific
-//! artifact style -- tag tarball, release asset, ... -- which
-//! substitution preserves and a backend-reported artifact URL would
-//! not).
+//! tag and version strings inside the old url (recipes pin a
+//! specific artifact style -- tag tarball, release asset, ... --
+//! which substitution preserves and a backend-reported artifact URL
+//! would not).
 //!
 //! Two-step API: [`plan`] is read-only analysis (idempotent: a
 //! recipe already at the observed version plans to `None`); [`apply`]
@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::error::Error;
-use crate::version::{NewVersion, normalize};
+use crate::version::{NewVersion, TagTemplate, normalize};
 
 #[derive(Deserialize)]
 struct RecipeDoc {
@@ -66,11 +66,13 @@ pub struct BumpPlan {
     pub source_ordinal: usize,
 }
 
-/// Analyse `recipe_text` against an observed upstream version
-/// (`observed_raw`, as reported -- a leading tag-style `v` is
-/// stripped). Returns `Ok(None)` when the recipe is already at that
-/// version: polling twice for the same version must not produce two
-/// bumps. `path` is error context only; nothing is read or written.
+/// Analyse `recipe_text` against an observed upstream tag
+/// (`observed_raw`, as reported -- the dotted version is extracted
+/// via [`TagTemplate`]: `v1.2.3`, `openssl-4.0.0`, `R_2_8_1`,
+/// `libnl3_12_0` all normalize). Returns `Ok(None)` when the recipe
+/// is already at that version: polling twice for the same version
+/// must not produce two bumps. `path` is error context only;
+/// nothing is read or written.
 pub fn plan(recipe_text: &str, path: &Path, observed_raw: &str) -> Result<Option<BumpPlan>, Error> {
     let doc: RecipeDoc = toml::from_str(recipe_text).map_err(|source| Error::Parse {
         path: path.to_path_buf(),
@@ -80,13 +82,13 @@ pub fn plan(recipe_text: &str, path: &Path, observed_raw: &str) -> Result<Option
     if new_version.is_empty() {
         return Err(bump_err(path, "observed version is empty"));
     }
-    if !new_version
+    if !observed_raw
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
     {
         return Err(bump_err(
             path,
-            format!("observed version {new_version:?} contains unexpected characters"),
+            format!("observed tag {observed_raw:?} contains unexpected characters"),
         ));
     }
     if doc.recipe.version == new_version {
@@ -102,19 +104,36 @@ pub fn plan(recipe_text: &str, path: &Path, observed_raw: &str) -> Result<Option
     if source.sha256.is_none() {
         return Err(bump_err(path, "primary [[source]] has no sha256"));
     }
-    if !old_url.contains(&doc.recipe.version) {
+    // Two-stage substitution. The url usually embeds the old TAG
+    // (release-asset path components like /download/libnl3_11_0/),
+    // not just the bare version, so first render the recipe's old
+    // version into the observed tag's template and swap whole tags;
+    // then swap any remaining bare-version occurrences (filenames
+    // like libnl-3.11.0.tar.gz).
+    let old_tag =
+        TagTemplate::parse(observed_raw).map(|(template, _)| template.render(&doc.recipe.version));
+    let mut new_url = old_url.clone();
+    let mut matched = false;
+    if let Some(old_tag) = old_tag.filter(|t| old_url.contains(t.as_str())) {
+        new_url = new_url.replace(old_tag.as_str(), observed_raw);
+        matched = true;
+    }
+    if new_url.contains(&doc.recipe.version) {
+        new_url = new_url.replace(&doc.recipe.version, &new_version);
+        matched = true;
+    }
+    if !matched {
         return Err(bump_err(
             path,
             format!(
-                "version {:?} not found in primary source url {old_url:?}",
+                "version {:?} not found in primary source url {old_url:?} (tag form also absent)",
                 doc.recipe.version
             ),
         ));
     }
-    let new_url = old_url.replace(&doc.recipe.version, new_version);
     Ok(Some(BumpPlan {
         old_version: doc.recipe.version,
-        new_version: new_version.to_string(),
+        new_version,
         old_release: doc.recipe.release,
         old_url,
         new_url,
@@ -410,6 +429,109 @@ needed = [
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    // Corpus regressions: each of the following reproduces a failure
+    // from the 2026-06-07 live sweep (upstream-sweep-2026-06-07.md).
+
+    fn corpus_recipe(version: &str, release: u32, url: &str) -> String {
+        format!(
+            "[recipe]\nname = \"x\"\nversion = \"{version}\"\nrelease = {release}\n\n[[source]]\nurl = \"{url}\"\nsha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n"
+        )
+    }
+
+    #[test]
+    fn plan_name_prefixed_tag_when_current_is_idempotent() {
+        // libpwquality 1.4.5 vs tag libpwquality-1.4.5: was a false
+        // positive (and openssl/pcre2 share the shape).
+        let text = corpus_recipe(
+            "1.4.5",
+            2,
+            "https://github.com/libpwquality/libpwquality/releases/download/libpwquality-1.4.5/libpwquality-1.4.5.tar.bz2",
+        );
+        assert_eq!(
+            plan(&text, Path::new("r"), "libpwquality-1.4.5").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn plan_underscore_tag_when_current_is_idempotent() {
+        // expat 2.8.1 vs tag R_2_8_1: was a false positive.
+        let text = corpus_recipe(
+            "2.8.1",
+            3,
+            "https://github.com/libexpat/libexpat/releases/download/R_2_8_1/expat-2.8.1.tar.xz",
+        );
+        assert_eq!(plan(&text, Path::new("r"), "R_2_8_1").unwrap(), None);
+    }
+
+    #[test]
+    fn plan_name_prefixed_tag_substitutes_whole_tag_in_url() {
+        // openssl 3.5.6 -> openssl-4.0.0: the derived url doubled the
+        // prefix (openssl-openssl-4.0.0) before tag templates.
+        let text = corpus_recipe(
+            "3.5.6",
+            5,
+            "https://github.com/openssl/openssl/releases/download/openssl-3.5.6/openssl-3.5.6.tar.gz",
+        );
+        let p = plan(&text, Path::new("r"), "openssl-4.0.0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.new_version, "4.0.0");
+        assert_eq!(
+            p.new_url,
+            "https://github.com/openssl/openssl/releases/download/openssl-4.0.0/openssl-4.0.0.tar.gz"
+        );
+    }
+
+    #[test]
+    fn plan_embedded_underscore_tag_rewrites_path_and_filename() {
+        // libnl 3.11.0 -> libnl3_12_0: the derived url kept the old
+        // /download/libnl3_11_0/ path component before tag templates.
+        let text = corpus_recipe(
+            "3.11.0",
+            2,
+            "https://github.com/thom311/libnl/releases/download/libnl3_11_0/libnl-3.11.0.tar.gz",
+        );
+        let p = plan(&text, Path::new("r"), "libnl3_12_0").unwrap().unwrap();
+        assert_eq!(p.new_version, "3.12.0");
+        assert_eq!(
+            p.new_url,
+            "https://github.com/thom311/libnl/releases/download/libnl3_12_0/libnl-3.12.0.tar.gz"
+        );
+    }
+
+    #[test]
+    fn plan_underscore_tag_rewrites_stale_recipe() {
+        // expat-style bump: tag and dotted version both appear.
+        let text = corpus_recipe(
+            "2.8.0",
+            1,
+            "https://github.com/libexpat/libexpat/releases/download/R_2_8_0/expat-2.8.0.tar.xz",
+        );
+        let p = plan(&text, Path::new("r"), "R_2_8_1").unwrap().unwrap();
+        assert_eq!(p.new_version, "2.8.1");
+        assert_eq!(
+            p.new_url,
+            "https://github.com/libexpat/libexpat/releases/download/R_2_8_1/expat-2.8.1.tar.xz"
+        );
+    }
+
+    #[test]
+    fn plan_date_stamped_tag_still_works() {
+        // iana-etc: the one shape that was already correct.
+        let text = corpus_recipe(
+            "20260511",
+            5,
+            "https://github.com/Mic92/iana-etc/releases/download/20260511/iana-etc-20260511.tar.gz",
+        );
+        let p = plan(&text, Path::new("r"), "20260529").unwrap().unwrap();
+        assert_eq!(p.new_version, "20260529");
+        assert_eq!(
+            p.new_url,
+            "https://github.com/Mic92/iana-etc/releases/download/20260529/iana-etc-20260529.tar.gz"
+        );
     }
 
     #[test]
