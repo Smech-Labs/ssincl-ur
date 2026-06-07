@@ -952,7 +952,15 @@ async fn serve_style_css() -> Response {
 fn static_asset(bytes: &'static [u8], content_type: &'static str) -> Response {
     (
         StatusCode::OK,
-        [(header::CONTENT_TYPE, HeaderValue::from_static(content_type))],
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
+            // No validators were sent at all, so browsers cached the
+            // bundle heuristically and UI fixes appeared (or not) at
+            // the whim of the cache. This is a LAN-local operator
+            // tool whose assets change on every `make restart`:
+            // always revalidate, never serve stale.
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+        ],
         bytes,
     )
         .into_response()
