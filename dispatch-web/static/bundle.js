@@ -7104,6 +7104,15 @@
         let tabs = evidence;
         let idx = 0;
         let noiseShown = false;
+        // Book mode folds the compare-and-book flow into this same
+        // dialog (no second modal): the panel swaps to snippet vs
+        // reference panes. Reference list/texts cache at modal
+        // scope; license toggling mutates text content only, so the
+        // fixed-size dialog never reflows or jumps.
+        let booking = false;
+        let refIds = null;
+        let refIdx = 0;
+        const refTexts = new Map();
 
         const strip = h("div", { class: "scan-tabs" });
         const panel = h("div", { class: "scan-tab-panel" });
@@ -7139,6 +7148,7 @@
               disabled: tabs.length < 2,
               onclick: () => {
                 idx = (idx - 1 + tabs.length) % tabs.length;
+                booking = false;
                 renderTabs();
               },
             },
@@ -7160,6 +7170,7 @@
                 title: g.labels[0],
                 onclick: () => {
                   idx = i;
+                  booking = false;
                   renderTabs();
                 },
               },
@@ -7176,6 +7187,7 @@
               disabled: tabs.length < 2,
               onclick: () => {
                 idx = (idx + 1) % tabs.length;
+                booking = false;
                 renderTabs();
               },
             },
@@ -7205,27 +7217,7 @@
             return;
           }
           const { u, labels } = g;
-          // "Book as": resolve this unknown into a Candidate
-          // pattern (the human half of the curation loop) -- a
-          // dual-license Makefile header like zstd's IS license
-          // evidence the corpus simply has no pattern for yet;
-          // booking it teaches future scans to match it.
-          const bookBtn = u.resolved_at
-            ? null
-            : h(
-                "button",
-                {
-                  class: "act ok scan-book",
-                  onclick: () => {
-                    openBookCompareModal(u, labels, () => {
-                      u.resolved_at = "just now";
-                      renderTabs();
-                    });
-                  },
-                },
-                "book as...",
-              );
-          panel.appendChild(h(
+          const head = h(
             "div",
             { class: "scan-unknown-head" },
             h("span", { class: "mono" },
@@ -7239,13 +7231,151 @@
             u.resolved_at
               ? h("span", { class: "scan-booked" }, " booked as pattern")
               : null,
-            bookBtn,
+            u.resolved_at
+              ? null
+              : h(
+                  "button",
+                  {
+                    class: "act scan-book" + (booking ? "" : " ok"),
+                    onclick: () => {
+                      booking = !booking;
+                      renderPanel();
+                    },
+                  },
+                  booking ? "back to evidence" : "book as...",
+                ),
+          );
+          panel.appendChild(head);
+
+          if (!booking) {
+            panel.appendChild(
+              h("pre", { class: "compare-text" }, u.snippet || "(empty / binary)"));
+            if (labels.length > 1) {
+              panel.appendChild(h("div", { class: "muted scan-unknown-labels" },
+                ellipsize(labels.join("  "), 400)));
+            }
+            return;
+          }
+
+          // Book mode: snippet vs reference, toggling by
+          // popularity. Only text content mutates on toggle.
+          const spdxInput = h("input", {
+            type: "text",
+            class: "book-spdx",
+            value: u.suggested_spdx || "",
+            placeholder: "SPDX expression",
+          });
+          const navLabel = h("span", { class: "mono book-nav-label" }, "loading...");
+          const referencePre = h("pre", { class: "compare-text" }, "loading...");
+
+          async function showCandidate() {
+            if (!refIds || !refIds.length) return;
+            const id = refIds[refIdx];
+            navLabel.textContent = `${id}  (${refIdx + 1}/${refIds.length})`;
+            spdxInput.value = id;
+            referencePre.textContent = "loading...";
+            try {
+              let text = refTexts.get(id);
+              if (text == null) {
+                const dd = await apiGet(
+                  `/license/v1/reference/${encodeURIComponent(id)}`);
+                text = dd.text || "";
+                refTexts.set(id, text);
+              }
+              referencePre.textContent = text;
+              referencePre.scrollTop = 0;
+            } catch (e) {
+              referencePre.textContent =
+                `reference unavailable: ${(e && e.message) || e}`;
+            }
+          }
+          const step = (delta) => {
+            if (!refIds || !refIds.length) return;
+            refIdx = (refIdx + delta + refIds.length) % refIds.length;
+            showCandidate();
+          };
+
+          panel.appendChild(h(
+            "div",
+            { class: "compare-body scan-book-body" },
+            h(
+              "div",
+              { class: "compare-pane" },
+              h("h3", null, "unidentified snippet"),
+              h("pre", { class: "compare-text" }, u.snippet || "(empty / binary)"),
+            ),
+            h(
+              "div",
+              { class: "compare-pane" },
+              h(
+                "div",
+                { class: "book-nav" },
+                h("button", { class: "act scan-tab-nav", onclick: () => step(-1) }, "<"),
+                navLabel,
+                h("button", { class: "act scan-tab-nav", onclick: () => step(1) }, ">"),
+              ),
+              referencePre,
+            ),
           ));
-          panel.appendChild(
-            h("pre", { class: "compare-text" }, u.snippet || "(empty / binary)"));
-          if (labels.length > 1) {
-            panel.appendChild(h("div", { class: "muted scan-unknown-labels" },
-              ellipsize(labels.join("  "), 400)));
+          panel.appendChild(h(
+            "div",
+            { class: "book-footer" },
+            h("span", { class: "muted" }, "book as: "),
+            spdxInput,
+            h(
+              "button",
+              {
+                class: "act ok",
+                onclick: async (ev) => {
+                  const btn = ev.currentTarget;
+                  const spdx = spdxInput.value.trim();
+                  if (!spdx) return;
+                  btn.disabled = true;
+                  try {
+                    await apiPost(
+                      `/license/v1/unknowns/${encodeURIComponent(u.id)}/resolve`,
+                      { spdx },
+                    );
+                    u.resolved_at = "just now";
+                    booking = false;
+                    renderTabs();
+                  } catch (e) {
+                    btn.disabled = false;
+                    await modalInfo("book failed", String((e && e.message) || e));
+                  }
+                },
+              },
+              "book pattern",
+            ),
+          ));
+
+          const startCandidates = () => {
+            // The scan's own suggestion leads when it names a
+            // bundled reference (base id so -or-later forms hit).
+            if (u.suggested_spdx) {
+              const base = u.suggested_spdx
+                .replace(/-or-later$/, "-only")
+                .replace(/\+$/, "");
+              const i = refIds.findIndex(
+                (c) => c === u.suggested_spdx || c === base);
+              refIdx = i > 0 ? i : 0;
+            } else {
+              refIdx = 0;
+            }
+            showCandidate();
+          };
+          if (refIds) {
+            startCandidates();
+          } else {
+            apiGet("/license/v1/reference")
+              .then((dd) => {
+                refIds = (dd && dd.licenses) || [];
+                startCandidates();
+              })
+              .catch((e) => {
+                navLabel.textContent =
+                  `reference list unavailable: ${(e && e.message) || e}`;
+              });
           }
         }
 
@@ -7256,187 +7386,6 @@
       .catch((e) => {
         clear(body);
         body.appendChild(renderError(e));
-      });
-  }
-
-  // Compare-and-book: the unidentified snippet side by side with a
-  // bundled reference license, toggling through candidates ordered
-  // by popularity (suggestion first when the scan made one). The
-  // SPDX field follows the toggle but stays editable for compound
-  // expressions ("BSD-3-Clause OR GPL-2.0-only"); booking posts to
-  // the unknowns resolve route.
-  function openBookCompareModal(u, labels, onBooked) {
-    let closed = false;
-    const teardown = () => {
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("hashchange", onHashChange);
-    };
-    const close = () => {
-      if (closed) return;
-      closed = true;
-      teardown();
-      backdrop.remove();
-    };
-    const onKey = (ev) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        close();
-      }
-    };
-    const onHashChange = () => {
-      closed = true;
-      teardown();
-      backdrop.remove();
-    };
-    const backdrop = h("div", {
-      class: "modal-backdrop",
-      onclick: (ev) => {
-        if (ev.target === ev.currentTarget) close();
-      },
-    });
-
-    let candidates = [];
-    let idx = 0;
-    const textCache = new Map();
-
-    const spdxInput = h("input", {
-      type: "text",
-      class: "book-spdx",
-      value: u.suggested_spdx || "",
-      placeholder: "SPDX expression",
-    });
-    const navLabel = h("span", { class: "mono book-nav-label" }, "loading...");
-    const referencePre = h("pre", { class: "compare-text" }, "loading...");
-
-    async function showCandidate() {
-      if (!candidates.length) return;
-      const id = candidates[idx];
-      navLabel.textContent = `${id}  (${idx + 1}/${candidates.length})`;
-      spdxInput.value = id;
-      referencePre.textContent = "loading...";
-      try {
-        let text = textCache.get(id);
-        if (text == null) {
-          const d = await apiGet(`/license/v1/reference/${encodeURIComponent(id)}`);
-          text = d.text || "";
-          textCache.set(id, text);
-        }
-        referencePre.textContent = text;
-        referencePre.scrollTop = 0;
-      } catch (e) {
-        referencePre.textContent = `reference unavailable: ${(e && e.message) || e}`;
-      }
-    }
-    const step = (delta) => {
-      if (!candidates.length) return;
-      idx = (idx + delta + candidates.length) % candidates.length;
-      showCandidate();
-    };
-
-    const bookBtn = h(
-      "button",
-      {
-        class: "act ok",
-        onclick: async (ev) => {
-          const btn = ev.currentTarget;
-          const spdx = spdxInput.value.trim();
-          if (!spdx) return;
-          btn.disabled = true;
-          try {
-            await apiPost(
-              `/license/v1/unknowns/${encodeURIComponent(u.id)}/resolve`,
-              { spdx },
-            );
-            close();
-            onBooked();
-          } catch (e) {
-            btn.disabled = false;
-            await modalInfo("book failed", String((e && e.message) || e));
-          }
-        },
-      },
-      "book pattern",
-    );
-
-    const header = h(
-      "div",
-      { class: "modal-header" },
-      h("h2", null, `book ${labels[0]}`),
-      h(
-        "a",
-        {
-          class: "modal-close",
-          href: "#",
-          title: "close",
-          "aria-label": "close",
-          onclick: (ev) => {
-            ev.preventDefault();
-            close();
-          },
-        },
-        "x",
-      ),
-    );
-    const body = h(
-      "div",
-      { class: "compare-body" },
-      h(
-        "div",
-        { class: "compare-pane" },
-        h("h3", null, "unidentified snippet"),
-        h("pre", { class: "compare-text" }, u.snippet || "(empty / binary)"),
-      ),
-      h(
-        "div",
-        { class: "compare-pane" },
-        h(
-          "div",
-          { class: "book-nav" },
-          h("button", { class: "act scan-tab-nav", onclick: () => step(-1) }, "<"),
-          navLabel,
-          h("button", { class: "act scan-tab-nav", onclick: () => step(1) }, ">"),
-        ),
-        referencePre,
-      ),
-    );
-    const footer = h(
-      "div",
-      { class: "book-footer" },
-      h("span", { class: "muted" }, "book as: "),
-      spdxInput,
-      bookBtn,
-    );
-    const dialog = h(
-      "div",
-      { class: "modal-dialog modal-license-compare", role: "dialog" },
-      header,
-      body,
-      footer,
-    );
-    backdrop.appendChild(dialog);
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("hashchange", onHashChange);
-    document.body.appendChild(backdrop);
-
-    apiGet("/license/v1/reference")
-      .then((d) => {
-        candidates = (d && d.licenses) || [];
-        // The scan's own suggestion leads when it names a bundled
-        // reference (match on the base id so -or-later forms hit).
-        if (u.suggested_spdx) {
-          const base = u.suggested_spdx
-            .replace(/-or-later$/, "-only")
-            .replace(/\+$/, "");
-          const i = candidates.findIndex((c) => c === u.suggested_spdx || c === base);
-          if (i > 0) {
-            const [hit] = candidates.splice(i, 1);
-            candidates.unshift(hit);
-          }
-        }
-        showCandidate();
-      })
-      .catch((e) => {
-        navLabel.textContent = `reference list unavailable: ${(e && e.message) || e}`;
       });
   }
 

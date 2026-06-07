@@ -1188,3 +1188,24 @@ details.lang-section > summary {
 details.lang-section > summary:hover { color: var(--link); }
 /* Inline "lang/* (N)" summary in comma-list cells (#/packages, repos) */
 .subs-lang { color: var(--fg-mute); font-style: italic; }
+
+/* Book mode inside the scan-evidence dialog: the compare panes fill
+   the fixed-height panel and scroll internally, so toggling through
+   reference licenses mutates text only -- the dialog never reflows
+   or jumps. (Late in the file on purpose: outranks the equal-
+   specificity .compare-pane .compare-text sizing meant for the
+   standalone pattern-compare modal.) */
+.scan-detail-body .scan-book-body { flex: 1; min-height: 0; margin-top: 0.5em; }
+.scan-detail-body .scan-book-body .compare-pane { min-height: 0; }
+.scan-detail-body .scan-book-body .compare-text {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  white-space: pre-wrap;
+}
+.scan-detail-body .scan-book-body .book-nav {
+  margin: 0;
+  padding: 0.4em 1em;
+  border-bottom: 1px solid var(--border);
+}
+.scan-detail-body .book-footer { padding: 0.5em 0; border-top: none; }
