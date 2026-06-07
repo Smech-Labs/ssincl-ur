@@ -20,6 +20,9 @@
 //!   L8  key-orphan       WARN   -- upstream-key.asc but no remote source
 //!   L9  homepage-missing WARN   -- [recipe].homepage absent or empty
 //!                                   (silent when every source is in-tree)
+//!   L10 description-missing    WARN -- [recipe].description absent or empty
+//!   L11 description-provenance WARN -- description reads like provenance
+//!                                   or build notes, not end-user text
 //!
 //! L9 was born at info severity during the 2026-06 metadata seeding
 //! transition and graduated to a warning once the wave landed. It is
@@ -27,6 +30,15 @@
 //! urlinux-own packaging construct has no upstream project to point
 //! at. Missing `summary` is deliberately not linted -- genuinely
 //! optional.
+//!
+//! L10/L11 enforce the content contract in docs/design/recipes.md:
+//! description is one line of end-user text answering "what does
+//! this package do" (pkg info/search render [meta] verbatim). The
+//! 2026-06 tree audit found ~58/99 descriptions carrying the
+//! verification trail (GPG fingerprints, sha mentions, TOFU dates),
+//! dep-rationale ("cmake dep", "Wave E"), or the "canonical X
+//! release of Y" tautology instead; L11's markers are exactly those
+//! observed misfile shapes. Heuristic, hence a warning not an error.
 //!
 //! The loader's own hard rejections (empty name, bad sha256 shape,
 //! url+path ambiguity, reserved env keys, ...) are deliberately not
@@ -111,6 +123,7 @@ pub fn lint_recipe_dir(dir: &Path) -> Result<Vec<Diagnostic>, Error> {
     check_placeholders(&doc, &mut out);
     check_upstream_key(dir, &doc, &mut out);
     check_homepage(&doc, &mut out);
+    check_description(&doc, &mut out);
     Ok(out)
 }
 
@@ -318,6 +331,126 @@ fn check_homepage(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     }
 }
 
+/// L10 / L11: `[recipe].description` must be present and must be
+/// end-user text ("what does this package do"), not provenance or
+/// build notes. The markers are the misfile shapes the 2026-06 tree
+/// audit actually observed; see the module doc.
+fn check_description(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
+    let description = doc
+        .get("recipe")
+        .and_then(|r| str_field(r, "description"))
+        .unwrap_or("")
+        .trim();
+    if description.is_empty() {
+        out.push(Diagnostic::warn(
+            "description-missing",
+            "[recipe] has no description; add one line of end-user text \
+             (what does this package do)"
+                .to_string(),
+        ));
+        return;
+    }
+    if let Some(marker) = provenance_marker(description) {
+        out.push(Diagnostic::warn(
+            "description-provenance",
+            format!(
+                "[recipe].description contains {marker}; description is end-user \
+                 text (what does this package do) -- provenance and build notes \
+                 belong in [[source]] comments or the commit message"
+            ),
+        ));
+    }
+}
+
+/// Returns what kind of provenance/build-note content the
+/// description carries, or `None` when it reads clean.
+fn provenance_marker(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    for needle in ["gpg-verified", "pgp-verified", "gpg verified", "goodsig"] {
+        if lower.contains(needle) {
+            return Some("a signature-verification note");
+        }
+    }
+    for needle in ["sha256", "sha512", "sha-256", "sha-512"] {
+        if lower.contains(needle) {
+            return Some("a checksum note");
+        }
+    }
+    if has_word(&lower, "tofu") {
+        return Some("a trust-on-first-use note");
+    }
+    if has_hex_fingerprint(text) {
+        return Some("a key fingerprint");
+    }
+    if has_wave_label(text) {
+        return Some("a build-wave label");
+    }
+    if lower.contains(" release of ") || lower.contains("release tarball") {
+        return Some("a \"release of\" tautology (where the tarball came from, not what it does)");
+    }
+    if has_word(&lower, "dep") || has_word(&lower, "deps") {
+        return Some("dependency rationale");
+    }
+    None
+}
+
+/// Word match with non-alphanumeric boundaries on both sides.
+fn has_word(lower: &str, word: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find(word) {
+        let start = from + pos;
+        let end = start + word.len();
+        let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
+/// A maximal alphanumeric run of >= 8 chars that is entirely hex and
+/// mixes digits with a-f letters -- the abbreviated-fingerprint /
+/// key-id / inline-hash shape ("325B54E4..426A38E9",
+/// "022166C0FF3C84E3"). Pure words ("deadline") and pure numbers
+/// ("20260605") don't qualify.
+fn has_hex_fingerprint(text: &str) -> bool {
+    for token in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if token.len() >= 8
+            && token.bytes().all(|b| b.is_ascii_hexdigit())
+            && token.bytes().any(|b| b.is_ascii_digit())
+            && token.bytes().any(|b| matches!(b, b'a'..=b'f' | b'A'..=b'F'))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The seeding waves' internal labels: the word "wave" followed by a
+/// single capital letter ("Wave D", "Wave E; ...").
+fn has_wave_label(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find("wave ") {
+        let start = from + pos;
+        let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let letter = start + 5;
+        if left_ok
+            && letter < bytes.len()
+            && bytes[letter].is_ascii_uppercase()
+            && (letter + 1 == bytes.len() || !bytes[letter + 1].is_ascii_alphanumeric())
+        {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,7 +464,7 @@ mod tests {
         diags.iter().map(|d| d.code).collect()
     }
 
-    const HEADER: &str = "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\nhomepage = \"https://www.gnu.org/software/m4/\"\nlicense_hint = \"GPL-3.0-or-later\"\n";
+    const HEADER: &str = "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\ndescription = \"GNU m4 macro processor\"\nhomepage = \"https://www.gnu.org/software/m4/\"\nlicense_hint = \"GPL-3.0-or-later\"\n";
 
     #[test]
     fn clean_recipe_has_no_diagnostics() {
@@ -469,7 +602,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_recipe(
             dir.path(),
-            "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\nlicense_hint = \"GPL-3.0-or-later\"\n\n[[source]]\nname = \"main\"\nurl = \"https://x/m4-1.4.19.tar.gz\"\nsha256 = \"abc\"\n",
+            "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\ndescription = \"GNU m4 macro processor\"\nlicense_hint = \"GPL-3.0-or-later\"\n\n[[source]]\nname = \"main\"\nurl = \"https://x/m4-1.4.19.tar.gz\"\nsha256 = \"abc\"\n",
         );
         let diags = lint_recipe_dir(dir.path()).unwrap();
         assert_eq!(codes(&diags), vec!["homepage-missing"]);
@@ -482,7 +615,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_recipe(
             dir.path(),
-            "[recipe]\nname = \"m4\"\nversion = \"9.9.9\"\nrelease = 1\nhomepage = \"\"\nlicense_hint = \"GPL-3.0-or-later\"\n\n[[source]]\nname = \"main\"\nurl = \"https://x/m4-9.9.9.tar.gz\"\nsha256 = \"abc\"\n",
+            "[recipe]\nname = \"m4\"\nversion = \"9.9.9\"\nrelease = 1\ndescription = \"GNU m4 macro processor\"\nhomepage = \"\"\nlicense_hint = \"GPL-3.0-or-later\"\n\n[[source]]\nname = \"main\"\nurl = \"https://x/m4-9.9.9.tar.gz\"\nsha256 = \"abc\"\n",
         );
         let diags = lint_recipe_dir(dir.path()).unwrap();
         assert_eq!(codes(&diags), vec!["homepage-missing"]);
@@ -496,7 +629,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_recipe(
             dir.path(),
-            "[recipe]\nname = \"os-release\"\nversion = \"0.1.0\"\nrelease = 1\nlicense_hint = \"Apache-2.0\"\n\n[[source]]\npath = \"source\"\n",
+            "[recipe]\nname = \"os-release\"\nversion = \"0.1.0\"\nrelease = 1\ndescription = \"Distro identity strings (os-release(5))\"\nlicense_hint = \"Apache-2.0\"\n\n[[source]]\npath = \"source\"\n",
         );
         let diags = lint_recipe_dir(dir.path()).unwrap();
         assert!(diags.is_empty(), "{diags:?}");
@@ -515,6 +648,79 @@ mod tests {
         );
         let diags = lint_recipe_dir(dir.path()).unwrap();
         assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    fn lint_description(desc: &str) -> Vec<Diagnostic> {
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            &format!(
+                "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\ndescription = \"{desc}\"\nhomepage = \"https://x\"\nlicense_hint = \"GPL-3.0-or-later\"\n\n[[source]]\nname = \"main\"\nurl = \"https://x/m4-1.4.19.tar.gz\"\nsha256 = \"abc\"\n"
+            ),
+        );
+        lint_recipe_dir(dir.path()).unwrap()
+    }
+
+    #[test]
+    fn description_missing_is_warn() {
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\nhomepage = \"https://x\"\nlicense_hint = \"GPL-3.0-or-later\"\n\n[[source]]\nname = \"main\"\nurl = \"https://x/m4-1.4.19.tar.gz\"\nsha256 = \"abc\"\n",
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert_eq!(codes(&diags), vec!["description-missing"]);
+        assert_eq!(diags[0].severity, Severity::Warn);
+    }
+
+    #[test]
+    fn description_empty_is_warn() {
+        let diags = lint_description("  ");
+        assert_eq!(codes(&diags), vec!["description-missing"]);
+    }
+
+    #[test]
+    fn description_provenance_markers_warn() {
+        // One probe per marker class, all lifted from the 2026-06
+        // tree audit's real misfiles.
+        for (desc, marker) in [
+            ("GPG-verified Werner Koch dist key", "signature-verification"),
+            ("signed tarball, GOODSIG from upstream", "signature-verification"),
+            ("sha512 matches fc43 sources, github archive", "checksum"),
+            ("sha256 cross-checked against maintainer signature", "checksum"),
+            ("pinned via TOFU off python.org TLS", "trust-on-first-use"),
+            ("verified against key 325B54E4 of the maintainer", "key fingerprint"),
+            ("subkey 022166C0FF3C84E3 of the release manager", "key fingerprint"),
+            ("Wave E; latest stable tag", "build-wave"),
+            ("canonical GNU release of bash", "tautology"),
+            ("release tarball from upstream besser82", "tautology"),
+            ("cmake dep; fast hashing for cmake's self-test", "dependency rationale"),
+            ("kernel build dep", "dependency rationale"),
+        ] {
+            let diags = lint_description(desc);
+            assert_eq!(codes(&diags), vec!["description-provenance"], "{desc:?}");
+            assert_eq!(diags[0].severity, Severity::Warn, "{desc:?}");
+            assert!(diags[0].message.contains(marker), "{desc:?} -> {}", diags[0].message);
+        }
+    }
+
+    #[test]
+    fn description_functional_text_is_clean() {
+        // Real descriptions from the tree that must NOT trip L11:
+        // tool lists ("depmod" is not the word "dep"), hash-library
+        // wording, version-ish tokens, pure-numeric dates.
+        for desc in [
+            "Linux kernel module loading utilities (modprobe, insmod, rmmod, depmod, lsmod)",
+            "message digest functions (MD5/SHA/etc.) split out of the BSD source tree",
+            "GNU C Library -- C runtime + dynamic linker, the foundation of every userland binary",
+            "Perl-compatible regular expressions v2 (libpcre2)",
+            "general-purpose data compression with the LZMA / LZMA2 algorithm",
+            "Distro identity strings (os-release(5))",
+            "IANA registered services and protocols, snapshot 20260605",
+        ] {
+            let diags = lint_description(desc);
+            assert!(diags.is_empty(), "{desc:?} -> {diags:?}");
+        }
     }
 
     #[test]
