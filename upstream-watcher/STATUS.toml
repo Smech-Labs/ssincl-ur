@@ -1,9 +1,28 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 65
+progress_pct = 70
 last_updated = "2026-06-07"
 notes = """
+2026-06-07 (8): Anitya backend + non-GitHub data (report
+../upstream-anitya-2026-06-07.md). ReleaseMonitoringOrg source kind
+is LIVE (7b81dec): /api/v2/packages/ with the Fedora distro mapping
+as disambiguator; CLI --anitya mode. Live sweep of all 71
+non-GitHub recipes: 40 current, 23 genuine drift, 8 name-mapping
+configs (incl. 2 collision traps: Fedora gnupg = legacy 1.4 branch,
+mpc = music player client -- HEAD 200 is no semantic guard, human
+review is). Anitya release-history back-test (committed dataset
+tests/data/backtest-anitya, 69 recipes): 977/977 idempotent,
+908/908 transitions, HEAD 131/138. The harness caught a REAL
+double-substitution bug (old version prefix of new, readline
+8.2 -> 8.2.13.13) -- FIXED via single-pass substitute_all
+(e06f781). Known url-derivation gaps recorded: major.minor
+directory components (util-linux /v2.41/, libxml2 /2.13/) = next
+url family; sqlite MMmmppcc year-dir scheme = un-derivable, fails
+loud, needs per-recipe handling; libcap-ng = dead hosting.
+Combined scorecard both backends: 1279/1279 idempotent, 1185/1185
+transitions, zero silent corruptions. 70 unit tests; clippy clean.
+
 2026-06-07 (7): release-history back-test landed
 (tests/backtest.rs, #[ignore]; committed dataset
 tests/data/backtest-releases, slimmed 2026-06-07 snapshot; report
@@ -130,8 +149,9 @@ State summary:
     bump_recipe, recipe_path, BumpPlan}, artifact::{ByteSource,
     UreqByteSource, fetch_sha256, DEFAULT_MAX_ARTIFACT_BYTES},
     full Error enum. Plus the one-shot CLI binary (poll).
-  - poll_once is end-to-end for GithubReleases (validated live);
-    the other four source kinds return Error::NotImplemented.
+  - poll_once is end-to-end for GithubReleases + Anitya (both
+    validated live); GitlabReleases / FtpIndex / Rss return
+    Error::NotImplemented.
   - bump module rewrites recipe.toml for an observed NewVersion;
     artifact module downloads + hashes the new tarball to feed it.
   - Designer handoff not started; watch() still returns
@@ -151,9 +171,10 @@ Next, in order:
      config; one file per upstream).
   3. watch() loop: poll -> fetch_sha256 -> bump (working copy) ->
      designer handoff -> store_state; rate-limit backoff.
-  4. Remaining poll backends: GitlabReleases, Anitya, FtpIndex,
-     Rss (each also triggers the String -> url::Url / Regex
-     typing migration noted in CLAUDE.md).
+  4. Remaining poll backends: GitlabReleases, FtpIndex, Rss
+     (each also triggers the String -> url::Url / Regex typing
+     migration noted in CLAUDE.md). Plus the major.minor-dir url
+     family from the Anitya data.
   5. Auth-token support on UreqFetcher (GitHub Authorization
      header) -- needed for production polling above 60 req/hr.
 """

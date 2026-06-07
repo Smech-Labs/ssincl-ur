@@ -1,0 +1,92 @@
+[
+{
+"tag_name": "6.5",
+"draft": false,
+"prerelease": false,
+"published_at": "0000"
+},
+{
+"tag_name": "6_5_91",
+"draft": false,
+"prerelease": false,
+"published_at": "0001"
+},
+{
+"tag_name": "6_5_92",
+"draft": false,
+"prerelease": false,
+"published_at": "0002"
+},
+{
+"tag_name": "6_5_93",
+"draft": false,
+"prerelease": false,
+"published_at": "0003"
+},
+{
+"tag_name": "6.6",
+"draft": false,
+"prerelease": false,
+"published_at": "0004"
+},
+{
+"tag_name": "6.7",
+"draft": false,
+"prerelease": false,
+"published_at": "0005"
+},
+{
+"tag_name": "6.8",
+"draft": false,
+"prerelease": false,
+"published_at": "0006"
+},
+{
+"tag_name": "7.0",
+"draft": false,
+"prerelease": false,
+"published_at": "0007"
+},
+{
+"tag_name": "7.0.1",
+"draft": false,
+"prerelease": false,
+"published_at": "0008"
+},
+{
+"tag_name": "7.0.2",
+"draft": false,
+"prerelease": false,
+"published_at": "0009"
+},
+{
+"tag_name": "7.0.3",
+"draft": false,
+"prerelease": false,
+"published_at": "0010"
+},
+{
+"tag_name": "7.1",
+"draft": false,
+"prerelease": false,
+"published_at": "0011"
+},
+{
+"tag_name": "7.1.1",
+"draft": false,
+"prerelease": false,
+"published_at": "0012"
+},
+{
+"tag_name": "7.2",
+"draft": false,
+"prerelease": false,
+"published_at": "0013"
+},
+{
+"tag_name": "7.3",
+"draft": false,
+"prerelease": false,
+"published_at": "0014"
+}
+]

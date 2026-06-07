@@ -1,0 +1,56 @@
+[
+{
+"tag_name": "1.03",
+"draft": false,
+"prerelease": false,
+"published_at": "0000"
+},
+{
+"tag_name": "1.04",
+"draft": false,
+"prerelease": false,
+"published_at": "0001"
+},
+{
+"tag_name": "1.05a",
+"draft": false,
+"prerelease": false,
+"published_at": "0002"
+},
+{
+"tag_name": "1.06",
+"draft": false,
+"prerelease": false,
+"published_at": "0003"
+},
+{
+"tag_name": "1.07",
+"draft": false,
+"prerelease": false,
+"published_at": "0004"
+},
+{
+"tag_name": "1.07.1",
+"draft": false,
+"prerelease": false,
+"published_at": "0005"
+},
+{
+"tag_name": "1.08.0",
+"draft": false,
+"prerelease": false,
+"published_at": "0006"
+},
+{
+"tag_name": "1.08.1",
+"draft": false,
+"prerelease": false,
+"published_at": "0007"
+},
+{
+"tag_name": "1.08.2",
+"draft": false,
+"prerelease": false,
+"published_at": "0008"
+}
+]
