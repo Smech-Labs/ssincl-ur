@@ -7334,7 +7334,16 @@
                 refTexts.set(id, text);
               }
               const { segA, segB } = cmpHighlight(snippet, text);
-              ranked.push({ id, score: commonalityScore(segA), segA, segB });
+              // Rank on BOTH directions (harmonic mean): a BSD-3
+              // snippet covers itself equally against BSD-3 and
+              // BSD-4 references (BSD-3 is a subset), but only the
+              // BSD-3 reference is itself ~fully consumed -- the
+              // unmatched advertising clause must count against
+              // BSD-4 or the worse match wins ties.
+              const a = commonalityScore(segA);
+              const b = commonalityScore(segB);
+              const score = a + b > 0 ? (2 * a * b) / (a + b) : 0;
+              ranked.push({ id, a, b, score, segA, segB });
             }
             ranked.sort((a, b) => b.score - a.score);
             rankCache.set(u.id, ranked);
@@ -7354,7 +7363,8 @@
               refTexts.set(id, text);
               const { segA, segB } = cmpHighlight(u.snippet || "", text);
               navLabel.textContent =
-                `${id}  ${Math.round(commonalityScore(segA) * 100)}% common  (typed)`;
+                `${id}  ${Math.round(commonalityScore(segA) * 100)}% of snippet / ` +
+                `${Math.round(commonalityScore(segB) * 100)}% of reference  (typed)`;
               renderCompareSegments(snippetPre, segA);
               renderCompareSegments(referencePre, segB);
               scrollToFirstHit(snippetPre);
@@ -7381,7 +7391,8 @@
             if (!ranked || !ranked.length) return;
             const c = ranked[refIdx];
             navLabel.textContent =
-              `${c.id}  ${Math.round(c.score * 100)}% common  (${refIdx + 1}/${ranked.length})`;
+              `${c.id}  ${Math.round(c.a * 100)}% of snippet / ` +
+              `${Math.round(c.b * 100)}% of reference  (${refIdx + 1}/${ranked.length})`;
             spdxInput.value = c.id;
             refPrev.disabled = refIdx === 0;
             refNext.disabled = refIdx >= ranked.length - 1;
