@@ -214,19 +214,27 @@
     window.addEventListener("hashchange", dismiss);
     document.body.appendChild(backdrop);
     if (lastPointer) {
-      const r = dialog.getBoundingClientRect();
-      const pad = 8;
-      const x = Math.max(
-        pad,
-        Math.min(lastPointer.x - 24, window.innerWidth - r.width - pad),
-      );
-      const y = Math.max(
-        pad,
-        Math.min(lastPointer.y - 16, window.innerHeight - r.height - pad),
-      );
-      dialog.style.position = "fixed";
-      dialog.style.left = `${x}px`;
-      dialog.style.top = `${y}px`;
+      const place = () => {
+        const r = dialog.getBoundingClientRect();
+        const pad = 8;
+        const x = Math.max(
+          pad,
+          Math.min(lastPointer.x - 24, window.innerWidth - r.width - pad),
+        );
+        const y = Math.max(
+          pad,
+          Math.min(lastPointer.y - 16, window.innerHeight - r.height - pad),
+        );
+        dialog.style.position = "fixed";
+        dialog.style.left = `${x}px`;
+        dialog.style.top = `${y}px`;
+      };
+      place();
+      // The caller appends the form fields AFTER this shell
+      // returns, so the first clamp measured a header-only dialog;
+      // re-clamp next frame against the real size or a pointer
+      // near the viewport edge leaves half the form off-screen.
+      requestAnimationFrame(place);
     }
     return { body, finish, dismiss };
   }
