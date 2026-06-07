@@ -549,9 +549,18 @@ CREATE TABLE license_scans (               -- (0012) completed license-mcp scans
     scan_id            TEXT NOT NULL,       -- license-mcp journal scan ULID (audit pointer)
     aggregate          TEXT NOT NULL,       -- SPDX expression the scan settled on
     unknown_unresolved INTEGER NOT NULL,    -- unknowns left open when attached (advisory)
-    attached_by        TEXT NOT NULL,
+    attached_by        TEXT NOT NULL,       -- 'designer-run' / 'license-gaps' (daemon paths)
     attached_at        TEXT NOT NULL,
     note               TEXT,
+    status             TEXT NOT NULL,       -- (0013) 'attached' (legacy agent rows, grand-
+                                            -- fathered) | 'auto' (daemon scan, unambiguous)
+                                            -- | 'needs_review' (daemon scan, ambiguous --
+                                            -- builds proceed, promotion refuses) |
+                                            -- 'resolved' (curator decided the aggregate)
+    review_reason      TEXT,                -- (0013) why needs_review: 'noassertion' |
+                                            -- 'low_confidence' | 'recipe_policy'
+    resolved_by        TEXT,                -- (0013) verified token sub of the curator
+    resolved_at        TEXT,                -- (0013)
     UNIQUE(recipe_name, source_sha256s)
 );
 
@@ -763,16 +772,13 @@ suggestion_accept(id: &SuggestionId, note: Option<String>, force: bool) -> ()
 //   the operator (or claude-session) as `decided_by`.
 suggestion_reject(id: &SuggestionId, note: Option<String>) -> ()
 
-license_attach(recipe: &str, scan_id: &str, aggregate: &str,
-               decided_by: &str, unknown_unresolved: u32,
-               note: Option<String>) -> LicenseScanId
-//   Records a completed license-mcp scan for a recipe. Designer
-//   resolves the recipe's current source sha-set (latest target
-//   recipe_path, falling back to the canonical tree) and inserts a
-//   license_scans row keyed by (recipe_name, sha-set). Promotion
-//   refuses any candidate without a matching row -- see "license
-//   scan gate" under the promotion ceremony. The scan itself runs
-//   over license-mcp; this tool only attaches the verdict.
+// license_attach -- RETIRED. The agent-callable attach path let the
+//   submitting agent fabricate an aggregate (or attach one
+//   tarball's scan to another) without anything verifying the
+//   bytes. license_scans rows are daemon-written only: the
+//   runner's pre-build gate (see "License scan gate") and the
+//   `designer license-gaps --scan` backfill sweep. Agents query
+//   status via journal_query / the dispatch-web License view.
 
 curation_rule_add(spec: CurationRuleSpec)         -> CurationRuleId
 //   Inserts an active rule and applies it retroactively to all
@@ -871,11 +877,17 @@ the required-closure guard (a non-stage0 recipe with empty
 error-severity `recipe_lint` diagnostic on the candidate), and
 the **license scan gate**: the journal must hold a
 `license_scans` row whose `(recipe_name, source sha-set)` matches
-the candidate's `[[source]]` entries. A missing row means the
-recipe's sources were never scanned through license-mcp (or were
-scanned at a different version -- a version bump goes stale
-automatically); the refusal names the `license_attach` flow as
-the remedy. Then the ceremony proper:
+the candidate's `[[source]]` entries, with a status other than
+`needs_review`. A missing row means the recipe's sources were
+never scanned through license-mcp (or were scanned at a different
+version -- a version bump goes stale automatically); the runner's
+pre-build gate normally guarantees a row exists long before a
+proposal does, and `designer license-gaps --scan` backfills
+already-built recipes. A `needs_review` row means the daemon's
+scan was ambiguous; a curator must resolve the final aggregate in
+the dispatch-web License view (or POST
+`/designer/v1/license-scans/{id}/resolve`) first. Then the
+ceremony proper:
 the winning candidate directory is copied to
 `<root>/recipes/<target.name>/` (replacing any existing
 directory wholesale), a `[[recipe]] path = "recipes/<name>"`
@@ -998,6 +1010,65 @@ verdict once the job reaches a genuine terminal state. The cap on
 dispatcher-side restarts (after which the job becomes
 `Failed`/`Interrupted`) is what bounds this; designer treats that
 terminal `Failed` like any other.
+
+## License scan gate
+
+Package licenses must be KNOWN before urlinux compiles a single
+line of a package's source. The gate enforcing that has a precise
+trust boundary: **the agent or person who submits a recipe hands
+off an upstream URL and can only query status afterwards** -- it
+must have no way to influence or fabricate the scan verdict a
+reviewer later relies on.
+
+Mechanics, in dispatch order:
+
+1. **Hand-off.** An agent crafts a recipe (`seed_attach_upstream`,
+   `redo`, a closure seed). It supplies a URL and an expected
+   sha256; nothing it writes can create or modify a
+   `license_scans` row (the old agent-callable `license_attach`
+   tool is retired for exactly this reason).
+2. **Daemon scan, pre-build.** When the runner picks the target up
+   and the journal has no `license_scans` row for
+   `(recipe_name, source sha-set)`, the runner -- before creating
+   the attempt row, before any dispatch -- fetches the sources
+   itself (verifying the recipe sha256 via pkg-fetch), enumerates
+   the archive entries **in memory** (`source_scan`; nothing the
+   archive says ever touches the filesystem), and streams the
+   bytes to license-mcp's chunked scan-session API over the
+   `license_api_socket` UDS, authenticating with
+   `dispatcher_token`. The verdict is recorded keyed by the
+   sha-set the daemon computed from the bytes it scanned: the
+   chain of custody never includes the submitting agent.
+3. **Mechanical verdict.** A clean scan records as `auto`.
+   Ambiguity -- a `NOASSERTION` aggregate, low-confidence matches,
+   or a `[license_scan]` policy block in the recipe (those knobs
+   are agent-writable, so the daemon scans with the DEFAULT policy
+   and routes the final call to a human instead of honoring them)
+   -- records as `needs_review` with a `review_reason`. Residue
+   unknowns stay advisory: completion is the gate, not zero
+   unknowns. Scan-infrastructure failures (license-api down,
+   unreachable upstream, unreadable archive) open a
+   `license_unclear` block and the target goes `blocked` without
+   dispatch -- fail closed.
+4. **Build proceeds either way** (`auto` or `needs_review`):
+   ambiguity must not waste build cycles waiting on a curator.
+5. **Review and resolve.** `needs_review` rows surface in the
+   dispatch-web License view (GET `/designer/v1/license-scans`,
+   viewer). A curator decides the final aggregate via POST
+   `/designer/v1/license-scans/{id}/resolve` (curator role; actor
+   stamped from the verified token sub). Promotion refuses a
+   `needs_review` candidate until then -- see the promotion
+   ceremony's license scan gate.
+6. **Backfill.** Recipes that predate the gate (or were built with
+   `license_api_socket` unset) are swept by
+   `designer license-gaps --scan`: same fetch-scan-record path,
+   `attached_by = "license-gaps"`.
+
+Future work hangs off the same record: a BDFL license policy
+(deny specific licenses, require OSI-approved, require FSF
+free/libre) becomes a check over `license_scans.aggregate` at the
+same promotion gate -- the scan data is already trustworthy by
+construction.
 
 ## Key invariants
 

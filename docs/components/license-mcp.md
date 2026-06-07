@@ -121,15 +121,19 @@ These are policy, not deductions:
   fuzzy-match machinery handles whitespace, comment-marker, and
   Unicode-normalization variance. License-mcp does not invent its
   own canonicalization rules.
-- **Scan completion is enforced at promotion, by designer.** The
-  `scan_id` a scan returns is the correlation handle: the operator
-  (or agent) passes it to designer's `license_attach` tool, which
-  records the completed scan against the recipe's source sha-set
-  in designer's journal. Designer refuses to promote a candidate
-  whose sources have no matching record (see
-  [`designer.md`](designer.md), promotion ceremony). License-mcp
-  itself stays a consultant; it neither knows about recipes nor
-  blocks anything.
+- **Scan completion is enforced by designer, before the first
+  build and again at promotion.** Designer's runner is the caller:
+  it fetches + verifies a recipe's sources itself, streams the
+  bytes through the scan-session API below, and records the
+  verdict (with the returned `scan_id` as the audit pointer)
+  against the recipe's source sha-set in its own journal. The
+  submitting agent never holds the pen -- the old designer-mcp
+  `license_attach` tool is retired. Designer refuses to dispatch a
+  first build without a record and refuses to promote a candidate
+  whose record is missing or still `needs_review` (see
+  [`designer.md`](designer.md), "License scan gate" + promotion
+  ceremony). License-mcp itself stays a consultant; it neither
+  knows about recipes nor blocks anything.
 
 ## Aggregation policy (separate layer)
 
@@ -244,10 +248,22 @@ never the request body.
 | `GET /license/v1/patterns/{id}` | viewer | one pattern, full snippet + event history |
 | `POST /license/v1/patterns/{id}/promote` | curator | candidate -> proposed -> curated (same hit-count gate as the MCP boundary) |
 | `POST /license/v1/patterns/{id}/retire` | curator | retire with a mandatory `reason` |
+| `POST /license/v1/scan/begin` | operator | open a chunked scan session; snapshots the custom corpus (one frozen store per session) |
+| `POST /license/v1/scan/chunk` | operator | `{session_id, submissions: [{label, bytes_base64}]}` -- run the ladder over one chunk; same 1 MiB per-file cap as the MCP scan tool |
+| `POST /license/v1/scan/finish` | operator | aggregate (optional `policy`), persist the scans row + unknowns, bump tier-3 hit counts; returns `{scan_id, aggregate, stats, unknowns}` |
+| `POST /license/v1/scan/abort` | operator | drop a session without persisting |
 
-This is the read+decide subset the human gate needs; the richer
-agent-only operations (scan, resolve_unknown, blacklist/translation
-curation) stay on the MCP surface.
+The pattern routes are the read+decide subset the human gate needs;
+the richer agent-only curation operations (resolve_unknown,
+blacklist/translation curation) stay on the MCP surface. The
+`scan/*` session routes are the machine-caller surface: designer's
+daemon scans whole source trees through them chunk by chunk (one
+JSON POST cannot carry a gcc-sized tree). Sessions accumulate
+in-memory and persist nothing until finish; chunks for one session
+are sequential by contract (the session is popped during CPU-bound
+matching); at the cap (8 open sessions) a new begin evicts the
+oldest -- a crashed caller's leftover, since live sessions finish
+in seconds-to-minutes.
 
 ## Scan flow per file
 
