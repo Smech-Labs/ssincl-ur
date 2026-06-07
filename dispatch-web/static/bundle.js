@@ -7226,7 +7226,10 @@
                 : `${labels[0]} (+${labels.length - 1} identical)`),
             u.suggested_spdx
               ? h("span", { class: "scan-suggestion" },
-                  ` suggested: ${u.suggested_spdx}`)
+                  ` suggested: ${u.suggested_spdx}` +
+                  (u.suggested_score != null
+                    ? ` (${Math.round(u.suggested_score * 100)}%)`
+                    : ""))
               : h("span", { class: "muted" }, " no corpus match"),
             u.resolved_at
               ? h("span", { class: "scan-booked" }, " booked as pattern")

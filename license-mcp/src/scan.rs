@@ -137,6 +137,9 @@ pub struct Unknown {
     /// determine the SPDX from the snippet).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggested_spdx: Option<String>,
+    /// The suggestion's askalono score; `None` for residue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_score: Option<f32>,
 }
 
 /// Counts a [`ScanReport`] consumer can render without walking
@@ -361,7 +364,7 @@ fn scan_one(
                     }),
                     template_name: None,
                 },
-                Some(low_confidence_unknown(sub, spdx)),
+                Some(low_confidence_unknown(sub, spdx.clone(), score)),
             );
         }
         StoreMatchOutcome::None => {}
@@ -412,7 +415,7 @@ fn scan_one(
                     }),
                     template_name: None,
                 },
-                Some(low_confidence_unknown(sub, resolved_spdx)),
+                Some(low_confidence_unknown(sub, resolved_spdx.clone(), score)),
             );
         }
         StoreMatchOutcome::None => {}
@@ -449,6 +452,7 @@ fn scan_one(
             label: sub.label.to_string(),
             snippet,
             suggested_spdx: None,
+            suggested_score: None,
         }),
     )
 }
@@ -509,12 +513,13 @@ fn looks_license_shaped(bytes: &[u8]) -> bool {
 /// the match as-is (seeding a tier-3 header-snippet pattern) or
 /// correct it. The snippet is the file head, same as residue, so
 /// the resulting pattern matches future copies of that header.
-fn low_confidence_unknown(sub: &Submission<'_>, suggested_spdx: String) -> Unknown {
+fn low_confidence_unknown(sub: &Submission<'_>, suggested_spdx: String, score: f32) -> Unknown {
     Unknown {
         id: ulid::Ulid::new().to_string(),
         label: sub.label.to_string(),
         snippet: header_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES),
         suggested_spdx: Some(suggested_spdx),
+        suggested_score: Some(score),
     }
 }
 
@@ -1053,6 +1058,7 @@ size_t strlcpy(char *dst, const char *src, size_t siz) { return 0; }\n";
         let u = low_confidence_unknown(
             &sub("src/strlcpy.c", b"/* ISC permission grant header */\nint code;\n"),
             "ISC".to_string(),
+            0.63,
         );
         assert_eq!(u.label, "src/strlcpy.c");
         assert_eq!(u.suggested_spdx.as_deref(), Some("ISC"));

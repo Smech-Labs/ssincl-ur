@@ -89,7 +89,7 @@ pub struct Scan {
 /// later picks an SPDX expression for the snippet via
 /// `resolve_unknown`, which inserts a Candidate pattern AND
 /// fills in `resolved_by_pattern_id` + `resolved_at`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UnknownRow {
     pub id: UnknownId,
     pub scan_id: ScanId,
@@ -103,6 +103,9 @@ pub struct UnknownRow {
     /// The low-confidence askalono suggestion captured at scan
     /// time ("probably MIT, confirm"); NULL for true residue.
     pub suggested_spdx: Option<String>,
+    /// The suggestion's confidence score (0.0..1.0); NULL when
+    /// there is no suggestion.
+    pub suggested_score: Option<f32>,
 }
 
 /// A row from the `blacklist` table -- vague SPDX-looking

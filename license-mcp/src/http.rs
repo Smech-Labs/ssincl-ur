@@ -376,7 +376,7 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
         Err(e) => return HttpResponse::err(500, format!("insert scan row: {e}")),
     };
     for u in session.report.unknowns.iter_mut() {
-        match j.insert_unknown(&scan_id, &u.label, &u.snippet, u.suggested_spdx.as_deref()) {
+        match j.insert_unknown(&scan_id, &u.label, &u.snippet, u.suggested_spdx.as_deref(), u.suggested_score) {
             Ok(row_id) => u.id = row_id.to_string(),
             Err(e) => return HttpResponse::err(500, format!("insert unknown row: {e}")),
         }
@@ -500,6 +500,7 @@ fn scan_detail(state: &ApiState, id: &str) -> HttpResponse {
             "label": u.label,
             "snippet": u.snippet,
             "suggested_spdx": u.suggested_spdx,
+            "suggested_score": u.suggested_score,
             "resolved_by_pattern_id": u.resolved_by_pattern_id.as_ref().map(|p| p.to_string()),
             "resolved_at": u.resolved_at,
         })).collect::<Vec<_>>(),
@@ -1281,6 +1282,7 @@ mod tests {
                 "src/header.c",
                 "/* ISC-ish permission grant */",
                 Some("ISC"),
+                Some(0.74),
             )
             .unwrap();
 
@@ -1293,6 +1295,8 @@ mod tests {
         assert!(unknowns[0]["suggested_spdx"].is_null());
         assert!(unknowns[0]["snippet"].as_str().unwrap().contains("return 7"));
         assert_eq!(unknowns[1]["suggested_spdx"], "ISC");
+        assert!((unknowns[1]["suggested_score"].as_f64().unwrap() - 0.74).abs() < 1e-6);
+        assert!(unknowns[0]["suggested_score"].is_null());
         assert!(unknowns[1]["resolved_at"].is_null());
 
         let missing = get_viewer(&st, "/license/v1/scans/01ZZZZZZZZZZZZZZZZZZZZZZZZ");

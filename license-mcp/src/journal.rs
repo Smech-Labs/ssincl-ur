@@ -40,7 +40,7 @@ use crate::store_match::TemplateStore;
 /// as a read-only foreign artifact -- the binary refuses to
 /// downgrade-modify it. Today's value is 1; bump in lockstep
 /// with each new migration file.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -50,6 +50,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         include_str!("../migrations/0003_blacklist_and_translations.sql"),
     ),
     (4, include_str!("../migrations/0004_unknown_suggestion.sql")),
+    (5, include_str!("../migrations/0005_unknown_score.sql")),
 ];
 
 /// Snapshot returned by [`Journal::materialize_store`].
@@ -446,13 +447,15 @@ impl Journal {
         label: &str,
         snippet: &str,
         suggested_spdx: Option<&str>,
+        suggested_score: Option<f32>,
     ) -> Result<UnknownId, Error> {
         let id = UnknownId::new();
         let now = now_rfc3339(&self.conn)?;
         self.conn.execute(
-            "INSERT INTO unknowns (id, scan_id, label, snippet, created_at, suggested_spdx) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![&id, scan_id, label, snippet, &now, suggested_spdx],
+            "INSERT INTO unknowns (id, scan_id, label, snippet, created_at, \
+                                   suggested_spdx, suggested_score) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![&id, scan_id, label, snippet, &now, suggested_spdx, suggested_score],
         )?;
         Ok(id)
     }
@@ -464,7 +467,7 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, scan_id, label, snippet, created_at, \
-                        resolved_by_pattern_id, resolved_at, suggested_spdx \
+                        resolved_by_pattern_id, resolved_at, suggested_spdx, suggested_score \
                  FROM unknowns WHERE id = ?1",
                 params![id],
                 row_to_unknown,
@@ -482,7 +485,7 @@ impl Journal {
     pub fn list_unknowns_for_scan(&self, scan_id: &ScanId) -> Result<Vec<UnknownRow>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, scan_id, label, snippet, created_at, \
-                    resolved_by_pattern_id, resolved_at, suggested_spdx \
+                    resolved_by_pattern_id, resolved_at, suggested_spdx, suggested_score \
              FROM unknowns WHERE scan_id = ?1 \
              ORDER BY created_at ASC, rowid ASC",
         )?;
@@ -565,7 +568,7 @@ impl Journal {
     pub fn list_unresolved_unknowns(&self) -> Result<Vec<UnknownRow>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, scan_id, label, snippet, created_at, \
-                    resolved_by_pattern_id, resolved_at, suggested_spdx \
+                    resolved_by_pattern_id, resolved_at, suggested_spdx, suggested_score \
              FROM unknowns WHERE resolved_at IS NULL \
              ORDER BY created_at ASC, rowid ASC",
         )?;
@@ -938,6 +941,7 @@ fn row_to_unknown(row: &rusqlite::Row<'_>) -> rusqlite::Result<UnknownRow> {
         resolved_by_pattern_id: row.get(5)?,
         resolved_at: row.get(6)?,
         suggested_spdx: row.get(7)?,
+        suggested_score: row.get(8)?,
     })
 }
 
@@ -1469,7 +1473,7 @@ See the accompanying LICENSE file for the full text.
         let j = fresh();
         let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
         let uid = j
-            .insert_unknown(&scan_id, "src/main.c", "some snippet text here", None)
+            .insert_unknown(&scan_id, "src/main.c", "some snippet text here", None, None)
             .unwrap();
         let row = j.get_unknown(&uid).unwrap().expect("unknown row");
         assert_eq!(row.id, uid);
@@ -1486,9 +1490,9 @@ See the accompanying LICENSE file for the full text.
     fn list_unresolved_unknowns_returns_only_open_rows_oldest_first() {
         let j = fresh();
         let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
-        let u1 = j.insert_unknown(&scan_id, "a", "snippet a", None).unwrap();
-        let u2 = j.insert_unknown(&scan_id, "b", "snippet b", None).unwrap();
-        let u3 = j.insert_unknown(&scan_id, "c", "snippet c", None).unwrap();
+        let u1 = j.insert_unknown(&scan_id, "a", "snippet a", None, None).unwrap();
+        let u2 = j.insert_unknown(&scan_id, "b", "snippet b", None, None).unwrap();
+        let u3 = j.insert_unknown(&scan_id, "c", "snippet c", None, None).unwrap();
 
         // Resolve u2 so it disappears from the list.
         let pid = j
@@ -1520,7 +1524,7 @@ See the accompanying LICENSE file for the full text.
     fn mark_unknown_resolved_twice_errors() {
         let j = fresh();
         let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
-        let uid = j.insert_unknown(&scan_id, "a", "snippet", None).unwrap();
+        let uid = j.insert_unknown(&scan_id, "a", "snippet", None, None).unwrap();
         let pid = j.insert_pattern(&new_pattern("any text", "MIT")).unwrap();
         j.mark_unknown_resolved(&uid, &pid).unwrap();
         let err = j.mark_unknown_resolved(&uid, &pid).unwrap_err();
@@ -1538,7 +1542,7 @@ See the accompanying LICENSE file for the full text.
     fn mark_unknown_resolved_sets_pattern_id_and_timestamp() {
         let j = fresh();
         let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
-        let uid = j.insert_unknown(&scan_id, "a", "snippet", None).unwrap();
+        let uid = j.insert_unknown(&scan_id, "a", "snippet", None, None).unwrap();
         let pid = j.insert_pattern(&new_pattern("any text", "MIT")).unwrap();
         j.mark_unknown_resolved(&uid, &pid).unwrap();
         let row = j.get_unknown(&uid).unwrap().unwrap();
