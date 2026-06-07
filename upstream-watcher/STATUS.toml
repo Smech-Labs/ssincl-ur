@@ -1,9 +1,31 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 70
+progress_pct = 75
 last_updated = "2026-06-07"
 notes = """
+2026-06-07 (9): state relocation + major.minor url family (8b4eb66,
+a338222). Watcher state moved OUT of the watched recipe tree:
+load/store/state_path take (state_root, name), one <name>.toml per
+upstream keyed by the recipe dir's terminal name; WatchConfig gains
+state_root, recipe_dir is now strictly read-only (closes the open
+item from note (6)); CLI poll gains --state-root with an XDG
+default; new Error::RecipeDirName. url derivation is now
+segment-wise (bump::derive_url): dir segments equal to MM / vMM of
+the old version track the major.minor truncation and are shielded
+from pair substitution (util-linux /v2.41/ -> /v2.42/ for 2.42.1,
+libxml2 /2.13/ -> /2.15/, and the patch-bump shape /v2.42/ stays
+put for 2.42 -> 2.42.1); release-asset dirs behind a /download/
+segment are exempt -- they carry the full tag (GitHub /download/
+v8.2/ -> /v8.2.13/). Back-tests re-run with HEAD ground truth:
+GitHub 302/302 + 277/277, HEAD 49/50 (flex: upstream never uploaded
+assets); Anitya 977/977 + 908/908, HEAD 135/138 (up from 131 --
+util-linux x2 + libxml2 x2 now correct; remaining = libcap-ng dead
+hosting x2, zlib historic-only). 80 unit + 4 transport tests;
+clippy clean. Gitlab/FtpIndex/Rss backends deliberately stay parked
+(Anitya covers every non-GitHub recipe except isl); next major
+slice is the designer handoff.
+
 2026-06-07 (8): Anitya backend + non-GitHub data (report
 ../upstream-anitya-2026-06-07.md). ReleaseMonitoringOrg source kind
 is LIVE (7b81dec): /api/v2/packages/ with the Fedora distro mapping
@@ -154,9 +176,12 @@ State summary:
     Error::NotImplemented.
   - bump module rewrites recipe.toml for an observed NewVersion;
     artifact module downloads + hashes the new tarball to feed it.
+  - Watcher state lives in a watcher-owned state_root (one
+    <name>.toml per upstream), never inside the recipe tree.
   - Designer handoff not started; watch() still returns
     Error::NotImplemented.
-  - 62 tests; cargo test stays offline (live test is #[ignore]).
+  - 84 tests; cargo test stays offline (live + back-tests are
+    #[ignore]).
 
 Next, in order:
 
@@ -167,15 +192,14 @@ Next, in order:
      queueing a version-bump candidate (today seeds queue via the
      `designer add-seed` CLI) -- designer-side change, coordinate
      with the maintainer before touching that component.
-  2. Move watcher state out of the watched recipe dir (state_root
-     config; one file per upstream).
-  3. watch() loop: poll -> fetch_sha256 -> bump (working copy) ->
+  2. watch() loop: poll -> fetch_sha256 -> bump (working copy) ->
      designer handoff -> store_state; rate-limit backoff.
-  4. Remaining poll backends: GitlabReleases, FtpIndex, Rss
+  3. Remaining poll backends: GitlabReleases, FtpIndex, Rss
      (each also triggers the String -> url::Url / Regex typing
-     migration noted in CLAUDE.md). Plus the major.minor-dir url
-     family from the Anitya data.
-  5. Auth-token support on UreqFetcher (GitHub Authorization
+     migration noted in CLAUDE.md) -- parked until a recipe needs
+     one (Anitya covers all current non-GitHub recipes except isl,
+     which needs an Anitya project-level lookup fallback).
+  4. Auth-token support on UreqFetcher (GitHub Authorization
      header) -- needed for production polling above 60 req/hr.
 """
 
