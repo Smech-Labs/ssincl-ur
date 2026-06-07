@@ -7078,39 +7078,138 @@
         }
         // Identical snippets collapse to one entry (a tree full of
         // the same unheadered boilerplate reads as one decision, not
-        // a hundred rows); labels list under each snippet.
+        // a hundred rows).
         const bySnippet = new Map();
         for (const u of unknowns) {
-          const key = `${u.suggested_spdx || ""} ${u.snippet}`;
+          const key = `${u.suggested_spdx || ""} ${u.snippet}`;
           if (!bySnippet.has(key)) bySnippet.set(key, { u, labels: [] });
           bySnippet.get(key).labels.push(u.label);
         }
-        for (const { u, labels } of bySnippet.values()) {
-          body.appendChild(h(
-            "div",
-            { class: "scan-unknown" },
-            h(
-              "div",
-              { class: "scan-unknown-head" },
-              h("span", { class: "mono" },
-                labels.length === 1
-                  ? labels[0]
-                  : `${labels[0]} (+${labels.length - 1} identical)`),
-              u.suggested_spdx
-                ? h("span", { class: "scan-suggestion" },
-                    ` suggested: ${u.suggested_spdx}`)
-                : h("span", { class: "muted" }, " no suggestion (residue)"),
-              u.resolved_at
-                ? h("span", { class: "muted" }, " resolved")
-                : null,
-            ),
-            h("pre", { class: "compare-text" }, u.snippet || "(empty / binary)"),
-            labels.length > 1
-              ? h("div", { class: "muted scan-unknown-labels" },
-                  ellipsize(labels.join("  "), 400))
-              : null,
+        // Triage: a snippet with no license-shaped language at all
+        // (no copyright line, no grant wording, no SPDX/license
+        // names) carries zero signal for the aggregate decision --
+        // the aggregator already counts those files as no-signal.
+        // They default to hidden so the reviewer reads evidence,
+        // not a hundred headerless docstrings. Hidden, not
+        // discarded: the rows stay persisted for the pattern-
+        // curation loop and a toggle folds them into the tabs.
+        const LICENSE_SIGNAL =
+          /copyright|licen[cs]e|permission|warranty|public domain|all rights reserved|spdx|\bgpl\b|\bbsd\b|apache|\(c\)/i;
+        const hasSignal = (g) =>
+          !!g.u.suggested_spdx || LICENSE_SIGNAL.test(g.u.snippet || "");
+        const groups = [...bySnippet.values()];
+        const evidence = groups.filter(hasSignal);
+        const noise = groups.filter((g) => !hasSignal(g));
+
+        let tabs = evidence;
+        let idx = 0;
+        let noiseShown = false;
+
+        const strip = h("div", { class: "scan-tabs" });
+        const panel = h("div", { class: "scan-tab-panel" });
+        const noiseFiles = noise.reduce((n, g) => n + g.labels.length, 0);
+        const noiseBtn = noise.length
+          ? h(
+              "button",
+              {
+                class: "act scan-noise-toggle",
+                onclick: () => {
+                  noiseShown = !noiseShown;
+                  tabs = noiseShown ? evidence.concat(noise) : evidence;
+                  if (idx >= tabs.length) idx = Math.max(0, tabs.length - 1);
+                  renderTabs();
+                },
+              },
+              "",
+            )
+          : null;
+
+        function renderTabs() {
+          clear(strip);
+          strip.appendChild(h(
+            "button",
+            {
+              class: "act scan-tab-nav",
+              disabled: tabs.length < 2,
+              onclick: () => {
+                idx = (idx - 1 + tabs.length) % tabs.length;
+                renderTabs();
+              },
+            },
+            "<",
           ));
+          tabs.forEach((g, i) => {
+            strip.appendChild(h(
+              "button",
+              {
+                class:
+                  "act scan-tab" +
+                  (i === idx ? " active" : "") +
+                  (hasSignal(g) ? "" : " noise"),
+                title: g.labels[0],
+                onclick: () => {
+                  idx = i;
+                  renderTabs();
+                },
+              },
+              String(i + 1),
+            ));
+          });
+          strip.appendChild(h(
+            "button",
+            {
+              class: "act scan-tab-nav",
+              disabled: tabs.length < 2,
+              onclick: () => {
+                idx = (idx + 1) % tabs.length;
+                renderTabs();
+              },
+            },
+            ">",
+          ));
+          if (noiseBtn) {
+            noiseBtn.textContent = noiseShown
+              ? "hide no-signal"
+              : `show ${noise.length} no-signal (${noiseFiles} files)`;
+            strip.appendChild(noiseBtn);
+          }
+          renderPanel();
         }
+
+        function renderPanel() {
+          clear(panel);
+          const g = tabs[idx];
+          if (!g) {
+            panel.appendChild(h("p", { class: "empty" },
+              "no license-shaped content among the unidentified files -- " +
+              "nothing here changes the aggregate"));
+            return;
+          }
+          const { u, labels } = g;
+          panel.appendChild(h(
+            "div",
+            { class: "scan-unknown-head" },
+            h("span", { class: "mono" },
+              labels.length === 1
+                ? labels[0]
+                : `${labels[0]} (+${labels.length - 1} identical)`),
+            u.suggested_spdx
+              ? h("span", { class: "scan-suggestion" },
+                  ` suggested: ${u.suggested_spdx}`)
+              : h("span", { class: "muted" }, " no suggestion"),
+            u.resolved_at ? h("span", { class: "muted" }, " resolved") : null,
+          ));
+          panel.appendChild(
+            h("pre", { class: "compare-text" }, u.snippet || "(empty / binary)"));
+          if (labels.length > 1) {
+            panel.appendChild(h("div", { class: "muted scan-unknown-labels" },
+              ellipsize(labels.join("  "), 400)));
+          }
+        }
+
+        body.appendChild(strip);
+        body.appendChild(panel);
+        renderTabs();
       })
       .catch((e) => {
         clear(body);

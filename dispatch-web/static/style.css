@@ -819,6 +819,25 @@ button.chip:hover { border-color: var(--fg-mute); color: var(--fg); }
   overflow-y: auto;
 }
 .scan-detail-body .scan-unknown-labels { font-size: 0.8em; font-family: var(--mono); }
+/* Snippet tabs: numbered buttons (filename on hover + in the panel
+   head), [<] [>] nav at the ends, no-signal tabs hue-muted. */
+.scan-detail-body .scan-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2em;
+  margin-top: 0.8em;
+  align-items: center;
+}
+.scan-detail-body .scan-tab,
+.scan-detail-body .scan-tab-nav { min-width: 2em; padding: 0.1em 0.4em; }
+.scan-detail-body .scan-tab.active {
+  border-color: var(--link);
+  color: var(--link);
+  font-weight: 600;
+}
+.scan-detail-body .scan-tab.noise { color: var(--fg-mute); font-style: italic; }
+.scan-detail-body .scan-noise-toggle { margin-left: 0.8em; color: var(--fg-mute); }
+.scan-detail-body .scan-tab-panel { margin-top: 0.6em; }
 .compare-body {
   display: flex;
   gap: 1px;
