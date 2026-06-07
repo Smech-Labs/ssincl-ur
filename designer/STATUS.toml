@@ -4,6 +4,29 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-07"
 notes = """
+2026-06-07 (later): license scan gate flipped to daemon-side --
+the trust-boundary rework. The agent-callable license_attach MCP
+tool is RETIRED (it let the submitting agent fabricate an
+aggregate); license_scans rows are daemon-written only. New:
+source_scan (in-memory tar enumeration, gz/xz/bz2/zst/plain, 1 MiB
+per-file head cap), license_scan (chunked session client against
+license-api's new /license/v1/scan/* routes + mechanical
+auto/needs_review verdict; recipe [license_scan] policy blocks
+force review since the knobs are agent-writable), migration 0013
+(status/review_reason/resolved_by/resolved_at; legacy rows
+grandfather as 'attached'), config license_api_socket (fail closed
+when set; default-on for fresh inits), begin_target pre-build gate
+(scan before the attempt row exists; infra failure -> blocked,
+license_unclear), promotion refuses needs_review with a pointer at
+the resolve route, designer-api GET /designer/v1/license-scans
+(+?status=) and POST /designer/v1/license-scans/{id}/resolve
+(curator, actor from token sub), and license-gaps --scan (the
+99-recipe backfill sweep; attached_by=license-gaps). dispatch-web
+License view leads with the needs-review queue + resolve modal.
+675 lib tests green. DEPLOY: needs license-api running + designer
+config license_api_socket + designer-run restart; designer token
+role must be operator+.
+
 2026-06-07: L9 homepage-missing graduated info -> warn; in-tree
 carve-out.
 
