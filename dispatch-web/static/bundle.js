@@ -6868,7 +6868,20 @@
   // it the lists read back 401 and the panel shows the reason.
   async function viewLicenseCorpus() {
     const root = h("section");
-    root.appendChild(h("h1", null, "License corpus"));
+    root.appendChild(h("h1", null, "License"));
+    // Scans (designer journal) and the pattern corpus (license-mcp
+    // journal) live behind different sockets; each half fails alone.
+    const scanSlot = h("div");
+    root.appendChild(scanSlot);
+    scanSlot.appendChild(renderLoading());
+    try {
+      const scans = await apiGet("/designer/v1/license-scans");
+      clear(scanSlot);
+      scanSlot.appendChild(renderLicenseScans((scans && scans.license_scans) || []));
+    } catch (e) {
+      clear(scanSlot);
+      scanSlot.appendChild(renderError(e));
+    }
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
@@ -6884,6 +6897,100 @@
       slot.appendChild(renderError(e));
     }
     return root;
+  }
+
+  // -- License scans (recipe verdicts) -------------------------------
+
+  // Daemon-recorded scan verdicts, keyed (recipe, source sha-set).
+  // needs_review rows are the curator queue: the daemon's scan was
+  // ambiguous and promotion refuses the recipe until a human decides
+  // the final aggregate here. Everything else is the audit record.
+  function renderLicenseScans(scans) {
+    const wrap = h("div", { class: "license-corpus" });
+    const pending = scans.filter((s) => s.status === "needs_review");
+    const decided = scans.filter((s) => s.status !== "needs_review");
+    wrap.appendChild(
+      h("p", { class: "corpus-stats" },
+        `scans: needs review ${pending.length}  |  recorded ${decided.length}` +
+        `  |  total ${scans.length}`),
+    );
+    pending.sort((a, b) =>
+      String(a.attached_at).localeCompare(String(b.attached_at)));
+    decided.sort((a, b) =>
+      String(b.attached_at).localeCompare(String(a.attached_at)));
+
+    if (!pending.length) {
+      wrap.appendChild(h(
+        "div",
+        { class: "license-section" },
+        h("h3", null, "scans needing review (0)"),
+        h("p", { class: "empty" }, "no ambiguous scans -- queue clear"),
+      ));
+    } else {
+      const body = pending.map((s) =>
+        h(
+          "tr",
+          null,
+          h("td", { class: "actions" }, [
+            decideBtn("resolve", "ok", () => licenseScanResolve(s)),
+          ]),
+          h("td", null, s.recipe),
+          h("td", { class: "mono" }, s.aggregate),
+          h("td", null, s.review_reason || "--"),
+          h("td", null, String(s.unknown_unresolved != null ? s.unknown_unresolved : 0)),
+          h("td", { class: "muted", title: s.note || "" }, s.attached_by || "?"),
+          whenCell(s.attached_at),
+        ),
+      );
+      wrap.appendChild(licenseSection("scans needing review", pending.length,
+        ["actions", "recipe", "computed aggregate", "reason", "unknowns", "scanned by", "when"],
+        body));
+    }
+
+    if (decided.length) {
+      const body = decided.map((s) =>
+        h(
+          "tr",
+          null,
+          h("td", null, s.recipe),
+          h("td", { class: "mono" }, s.aggregate),
+          h("td", null, h("span", { class: `scan-status ${s.status}` }, s.status)),
+          h("td", { class: "muted", title: s.note || "" },
+            s.status === "resolved" ? (s.resolved_by || "?") : (s.attached_by || "?")),
+          whenCell(s.status === "resolved" ? s.resolved_at : s.attached_at),
+          h("td", { class: "mono muted", title: s.source_sha256s || "" },
+            ellipsize(s.source_sha256s || "(sourceless)", 16)),
+        ),
+      );
+      wrap.appendChild(licenseSection("recorded scans", decided.length,
+        ["recipe", "aggregate", "status", "by", "when", "sha-set"], body));
+    }
+    return wrap;
+  }
+
+  // Curator decision on an ambiguous scan: the final SPDX aggregate.
+  // The computed value is offered as a canned chip when the scan
+  // produced one (low-confidence case); NOASSERTION never is.
+  async function licenseScanResolve(s) {
+    const canned = [];
+    if (s.aggregate && s.aggregate !== "NOASSERTION") canned.push(s.aggregate);
+    const v = await modalForm({
+      title: `resolve license for ${s.recipe}`,
+      submitLabel: "resolve",
+      fields: [
+        {
+          key: "aggregate",
+          label: `final SPDX aggregate (computed: ${s.aggregate}; reason: ${s.review_reason || "?"})`,
+          required: true,
+          canned,
+        },
+        { key: "note", label: "note", required: false },
+      ],
+    });
+    if (!v) return false;
+    const body = { aggregate: v.aggregate.trim() };
+    if (v.note && v.note.trim()) body.note = v.note.trim();
+    return apiPost(`/designer/v1/license-scans/${encodeURIComponent(s.id)}/resolve`, body);
   }
 
   // Review buckets, in the operator's vocabulary. "pending" is the work

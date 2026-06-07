@@ -203,6 +203,15 @@ table.license-patterns td.snippet { width: 100%; color: var(--fg-mute); font-fam
 .license-corpus .muted { color: var(--fg-mute); font-style: italic; }
 .license-corpus td.muted { color: var(--fg-mute); font-style: italic; }
 .license-corpus .license-section { margin-top: 1.4em; }
+/* Scan-verdict status word: hue carries the distinction (Dark Reader
+   remaps lightness), no backgrounds. auto = machine-clean (green),
+   resolved = human-decided (blue), attached = legacy grandfathered
+   (purple); needs_review rows live in their own queue section. */
+.license-corpus .scan-status { font-family: var(--mono); }
+.license-corpus .scan-status.auto { color: var(--ok); }
+.license-corpus .scan-status.resolved { color: var(--link); }
+.license-corpus .scan-status.attached { color: var(--blocked); }
+.license-corpus td.mono { font-family: var(--mono); }
 .license-corpus .license-section h3 {
   font-family: var(--mono);
   font-size: 0.95em;
