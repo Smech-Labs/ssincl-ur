@@ -498,27 +498,42 @@ fn reference_list(state: &ApiState) -> HttpResponse {
     HttpResponse::ok(json!({ "licenses": ordered, "extra": extra }))
 }
 
-/// One reference text by SPDX id: the bundled corpus first (the
-/// -only/-or-later usage modifier normalizes to the shared body),
-/// then the on-disk `make license-corpus` assets.
-fn reference_detail(state: &ApiState, id: &str) -> HttpResponse {
-    if let Some(text) = reference_text_for(id) {
-        return HttpResponse::ok(json!({ "spdx": id, "text": text }));
+/// Resolve a reference body for an SPDX id: the bundled corpus
+/// first (the -only/-or-later usage modifier normalizes to the
+/// shared body), then the on-disk `make license-corpus` assets --
+/// exact id, then the base id. The id doubles as a filename
+/// component, so anything outside the SPDX id alphabet is refused
+/// (no traversal).
+fn resolve_reference_text(state: &ApiState, spdx: &str) -> Option<String> {
+    if let Some(text) = reference_text_for(spdx) {
+        return Some(text.to_string());
     }
-    // On-disk fallback. The id doubles as a filename component, so
-    // refuse anything outside the SPDX id alphabet (no traversal).
-    if !id.is_empty()
-        && id
+    if spdx.is_empty()
+        || !spdx
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '+' | '_'))
     {
-        if let Some(dir) = state.reference_dir.as_ref() {
-            if let Ok(text) = std::fs::read_to_string(dir.join(format!("{id}.txt"))) {
-                return HttpResponse::ok(json!({ "spdx": id, "text": text }));
-            }
+        return None;
+    }
+    let dir = state.reference_dir.as_ref()?;
+    if let Ok(text) = std::fs::read_to_string(dir.join(format!("{spdx}.txt"))) {
+        return Some(text);
+    }
+    let base = license_base_id(spdx);
+    if base != spdx {
+        if let Ok(text) = std::fs::read_to_string(dir.join(format!("{base}.txt"))) {
+            return Some(text);
         }
     }
-    HttpResponse::err(404, format!("no reference text available for {id:?}"))
+    None
+}
+
+/// One reference text by SPDX id, bundled or on-disk.
+fn reference_detail(state: &ApiState, id: &str) -> HttpResponse {
+    match resolve_reference_text(state, id) {
+        Some(text) => HttpResponse::ok(json!({ "spdx": id, "text": text })),
+        None => HttpResponse::err(404, format!("no reference text available for {id:?}")),
+    }
 }
 
 /// One scan's full record: the counts row plus every unknown it
@@ -669,7 +684,8 @@ fn pattern_detail(state: &ApiState, id: &str) -> HttpResponse {
         Ok(v) => v,
         Err(e) => return HttpResponse::err(500, format!("sqlite: {e}")),
     };
-    HttpResponse::ok(pattern_detail_json(&pattern, &events))
+    let reference = resolve_reference_text(state, &pattern.spdx);
+    HttpResponse::ok(pattern_detail_json(&pattern, &events, reference))
 }
 
 fn pattern_promote(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
@@ -697,7 +713,8 @@ fn pattern_promote(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
     match j.promote_pattern(&pid, &claims.sub, note) {
         Ok(p) => {
             let events = j.list_pattern_events(&pid).unwrap_or_default();
-            HttpResponse::ok(pattern_detail_json(&p, &events))
+            let reference = resolve_reference_text(state, &p.spdx);
+            HttpResponse::ok(pattern_detail_json(&p, &events, reference))
         }
         Err(e) => HttpResponse::err(409, e.to_string()),
     }
@@ -713,7 +730,8 @@ fn pattern_retire(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value
     match j.retire_pattern(&pid, &claims.sub, reason) {
         Ok(p) => {
             let events = j.list_pattern_events(&pid).unwrap_or_default();
-            HttpResponse::ok(pattern_detail_json(&p, &events))
+            let reference = resolve_reference_text(state, &p.spdx);
+            HttpResponse::ok(pattern_detail_json(&p, &events, reference))
         }
         Err(e) => {
             // Not-found is a 404; an illegal transition (already
@@ -770,7 +788,7 @@ fn pattern_summary_json(p: &Pattern) -> Value {
     })
 }
 
-fn pattern_detail_json(p: &Pattern, events: &[PatternEvent]) -> Value {
+fn pattern_detail_json(p: &Pattern, events: &[PatternEvent], reference: Option<String>) -> Value {
     json!({
         "id": p.id.to_string(),
         "spdx": p.spdx,
@@ -783,7 +801,7 @@ fn pattern_detail_json(p: &Pattern, events: &[PatternEvent]) -> Value {
         "retired_at": p.retired_at,
         "retire_reason": p.retire_reason,
         "snippet_text": p.snippet_text,
-        "reference_text": reference_text_for(&p.spdx),
+        "reference_text": reference,
         "events": events.iter().map(event_json).collect::<Vec<_>>(),
     })
 }
