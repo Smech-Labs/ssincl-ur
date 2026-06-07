@@ -463,7 +463,7 @@ fn scan_one(
 /// Some(per_file) on success, None to fall back to the ladder's
 /// original outcome.
 fn try_contained(sub: &Submission<'_>, builtin: &TemplateStore) -> Option<PerFile> {
-    if !looks_license_shaped(sub.bytes) {
+    if !containment_candidate(sub) {
         return None;
     }
     let contained =
@@ -483,6 +483,39 @@ fn try_contained(sub: &Submission<'_>, builtin: &TemplateStore) -> Option<PerFil
         low_confidence: None,
         template_name: None,
     })
+}
+
+/// Cap on non-document files eligible for the containment scan.
+/// Small files are cheap to scan regardless of name; above this, a
+/// license-worded file must LOOK like a license document by name.
+const CONTAINMENT_SMALL_FILE_BYTES: usize = 8 * 1024;
+
+/// Gate in front of the containment scan. The scan exists for
+/// concatenated license DOCUMENTS (a NOTICE that is a preamble
+/// plus full license texts); it is far too expensive to run on
+/// every license-worded source file -- gcc has ~100k files whose
+/// GPL header notice trips the keyword check, and Elimination over
+/// each multi-hundred-KB file turns one scan into hours. Eligible:
+/// license-ish basename (LICENSE/COPYING/NOTICE/...) at any size,
+/// or any small file -- bounded LCS cost -- that carries
+/// license-shaped language. Big source files with header notices
+/// are tier-3 pattern territory (the curation loop), not
+/// containment territory.
+fn containment_candidate(sub: &Submission<'_>) -> bool {
+    let base = sub
+        .label
+        .rsplit('/')
+        .next()
+        .unwrap_or(sub.label)
+        .to_ascii_lowercase();
+    const DOC_NAMES: &[&str] = &[
+        "license", "licence", "copying", "notice", "copyright", "legal", "readme",
+    ];
+    let doc_shaped = DOC_NAMES.iter().any(|n| base.contains(n));
+    if !doc_shaped && sub.bytes.len() > CONTAINMENT_SMALL_FILE_BYTES {
+        return false;
+    }
+    looks_license_shaped(sub.bytes)
 }
 
 /// Cheap gate in front of the containment scan: does the text
@@ -877,6 +910,24 @@ distribution, that's the one you should use.\n\n\
         assert!(!looks_license_shaped(b"int main(void) { return 7; }\n"));
         assert!(looks_license_shaped(b"# Copyright (c) Example\n"));
         assert!(!looks_license_shaped(&[0xff, 0xfe]));
+    }
+
+    #[test]
+    fn containment_gate_is_doc_name_or_small_file() {
+        let header = b"/* Copyright (c) Example. Licensed under the GPL. */\n";
+        // A small license-worded file qualifies whatever its name.
+        assert!(containment_candidate(&sub("src/util.c", header)));
+        // A BIG license-worded file qualifies only under a document
+        // name -- gcc-class source headers must not pay for the
+        // Elimination scan.
+        let mut big = header.to_vec();
+        big.resize(CONTAINMENT_SMALL_FILE_BYTES + 1, b'x');
+        assert!(!containment_candidate(&sub("gcc/expr.cc", &big)));
+        assert!(containment_candidate(&sub("e2fsprogs-1.47.4/NOTICE", &big)));
+        assert!(containment_candidate(&sub("lib/uuid/COPYING", &big)));
+        assert!(containment_candidate(&sub("README.md", &big)));
+        // Document-named but no license language at all: still skipped.
+        assert!(!containment_candidate(&sub("NOTICE", b"hello world\n")));
     }
 
     #[test]
