@@ -4,6 +4,19 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 60
 last_updated = "2026-06-07"
 notes = """
+2026-06-07 (4): layer-4 corpus drift sweep RUN (read-only, 25/25
+GitHub-sourced dev recipes, unauthenticated, report at
+../upstream-sweep-2026-06-07.md). 19 current + correctly
+idempotent; 4 genuinely stale (iana-etc CORRECT plan; openssl,
+pcre2, libnl corrupt urls); 2 false positives (expat R_2_8_1,
+libpwquality name-prefixed tag). Tag-shape taxonomy: v-prefix and
+date-stamped handled; <name>-X.Y.Z and underscore-separator tags
+are NOT -- normalize needs tag templates (strip name/alpha prefix,
+map _ to ., remember the span) and plan must substitute old-tag ->
+new-tag in the url, not just old-version -> new-version. The
+filter_new string-equality placeholder now has its calibration
+corpus. This is now next-item 1.
+
 2026-06-07 (3): validation layers landed. (1) tests/transport.rs:
 poll_once end-to-end through the REAL UreqFetcher against a
 loopback tiny_http fixture server (agent, user-agent header,
@@ -84,16 +97,20 @@ State summary:
 
 Next, in order:
 
-  1. Git plumbing: branch + commit the bump in the per-upstream
+  1. Tag-template normalization (from the 2026-06-07 sweep): teach
+     version::normalize the <name>-X.Y.Z and underscore tag shapes
+     and make bump::plan substitute old-tag -> new-tag in the url.
+     Fixes 2 false positives + 3 corrupt plans out of 25 live repos.
+  2. Git plumbing: branch + commit the bump in the per-upstream
      tree (subprocess git, consistent with the autobuilder-via-
      subprocess philosophy -- no git2 dependency).
-  2. Concrete Forge backend (gitea/forgejo API is the most
+  3. Concrete Forge backend (gitea/forgejo API is the most
      permissive for testing), then wire watch() end-to-end:
      poll -> fetch_sha256 -> bump -> commit -> PR -> store_state.
-  3. Remaining poll backends: GitlabReleases, Anitya, FtpIndex,
+  4. Remaining poll backends: GitlabReleases, Anitya, FtpIndex,
      Rss (each also triggers the String -> url::Url / Regex
      typing migration noted in CLAUDE.md).
-  4. Auth-token support on UreqFetcher (GitHub Authorization
+  5. Auth-token support on UreqFetcher (GitHub Authorization
      header) -- prerequisite for the layer-4 corpus drift sweep
      and for production polling above 60 req/hr.
 """
