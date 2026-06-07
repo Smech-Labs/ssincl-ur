@@ -7136,12 +7136,11 @@
         let tabs = evidence;
         let idx = 0;
         let noiseShown = false;
-        // Book mode folds the compare-and-book flow into this same
-        // dialog (no second modal): the panel swaps to snippet vs
-        // reference panes. Reference list/texts cache at modal
-        // scope; license toggling mutates text content only, so the
-        // fixed-size dialog never reflows or jumps.
-        let booking = false;
+        // Every tab IS a comparison: snippet vs the best-matching
+        // reference, ranked immediately on view (cheap; cached per
+        // file). Reference list/texts cache at modal scope; license
+        // toggling mutates text content only, so the fixed-size
+        // dialog never reflows or jumps.
         let refIds = null;
         let refExtra = [];
         let refIdx = 0;
@@ -7186,7 +7185,6 @@
               disabled: tabs.length < 2,
               onclick: () => {
                 idx = (idx - 1 + tabs.length) % tabs.length;
-                booking = false;
                 renderTabs();
               },
             },
@@ -7208,7 +7206,6 @@
                 title: g.labels[0],
                 onclick: () => {
                   idx = i;
-                  booking = false;
                   renderTabs();
                 },
               },
@@ -7225,7 +7222,6 @@
               disabled: tabs.length < 2,
               onclick: () => {
                 idx = (idx + 1) % tabs.length;
-                booking = false;
                 renderTabs();
               },
             },
@@ -7255,7 +7251,7 @@
             return;
           }
           const { u, labels } = g;
-          const head = h(
+          panel.appendChild(h(
             "div",
             { class: "scan-unknown-head" },
             h("span", { class: "mono" },
@@ -7272,36 +7268,8 @@
             u.resolved_at
               ? h("span", { class: "scan-booked" }, " booked as pattern")
               : null,
-            u.resolved_at
-              ? null
-              : h(
-                  "button",
-                  {
-                    class: "act scan-book" + (booking ? "" : " ok"),
-                    onclick: () => {
-                      booking = !booking;
-                      renderPanel();
-                    },
-                  },
-                  booking ? "back to evidence" : "book as...",
-                ),
-          );
-          panel.appendChild(head);
+          ));
 
-          if (!booking) {
-            panel.appendChild(
-              h("pre", { class: "compare-text" }, u.snippet || "(empty / binary)"));
-            if (labels.length > 1) {
-              panel.appendChild(h("div", { class: "muted scan-unknown-labels" },
-                ellipsize(labels.join("  "), 400)));
-            }
-            return;
-          }
-
-          // Book mode: snippet vs reference with the commonality
-          // highlighter, references ordered best-match first. Only
-          // pane contents mutate on toggle -- fixed pane sizes, no
-          // reflow.
           const spdxInput = h("input", {
             type: "text",
             class: "book-spdx",
@@ -7422,37 +7390,51 @@
               referencePre,
             ),
           ));
-          panel.appendChild(h(
-            "div",
-            { class: "book-footer" },
-            h("span", { class: "muted" }, "book as: "),
-            spdxInput,
-            h(
-              "button",
-              {
-                class: "act ok",
-                onclick: async (ev) => {
-                  const btn = ev.currentTarget;
-                  const spdx = spdxInput.value.trim();
-                  if (!spdx) return;
-                  btn.disabled = true;
-                  try {
-                    await apiPost(
-                      `/license/v1/unknowns/${encodeURIComponent(u.id)}/resolve`,
-                      { spdx },
-                    );
-                    u.resolved_at = "just now";
-                    booking = false;
-                    renderTabs();
-                  } catch (e) {
-                    btn.disabled = false;
-                    await modalInfo("book failed", String((e && e.message) || e));
-                  }
+          if (labels.length > 1) {
+            panel.appendChild(h("div", { class: "muted scan-unknown-labels" },
+              ellipsize(labels.join("  "), 400)));
+          }
+          if (u.resolved_at) {
+            panel.appendChild(h(
+              "div",
+              { class: "book-footer" },
+              h("span", { class: "muted" },
+                "booked as a candidate pattern -- it matches future scans once " +
+                "promoted; this row's computed aggregate updates on the next " +
+                "re-scan, or resolve the row to set the final SPDX now"),
+            ));
+          } else {
+            panel.appendChild(h(
+              "div",
+              { class: "book-footer" },
+              h("span", { class: "muted" }, "book as: "),
+              spdxInput,
+              h(
+                "button",
+                {
+                  class: "act ok",
+                  onclick: async (ev) => {
+                    const btn = ev.currentTarget;
+                    const spdx = spdxInput.value.trim();
+                    if (!spdx) return;
+                    btn.disabled = true;
+                    try {
+                      await apiPost(
+                        `/license/v1/unknowns/${encodeURIComponent(u.id)}/resolve`,
+                        { spdx },
+                      );
+                      u.resolved_at = "just now";
+                      renderTabs();
+                    } catch (e) {
+                      btn.disabled = false;
+                      await modalInfo("book failed", String((e && e.message) || e));
+                    }
+                  },
                 },
-              },
-              "book pattern",
-            ),
-          ));
+                "book pattern",
+              ),
+            ));
+          }
 
           ensureRanking()
             .then((r) => {
