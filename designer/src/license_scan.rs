@@ -261,10 +261,20 @@ impl LicenseScanClient {
                 .pointer("/stats/low_confidence")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as usize;
+            // Post-triage finish carries counts, not bodies (a
+            // gcc-class scan emits >100k unknowns; shipping them
+            // blew the body cap). Fall back to the legacy array
+            // shape for an old license-api.
             let unknowns = finished
-                .get("unknowns")
-                .and_then(|v| v.as_array())
-                .map(|a| a.len())
+                .get("unknowns_persisted")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .or_else(|| {
+                    finished
+                        .get("unknowns")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.len())
+                })
                 .unwrap_or(0);
             let _ = total;
             let submitted = finished
@@ -342,7 +352,8 @@ pub(crate) mod testutil {
                         "scan_id": "01STUBSCAN",
                         "aggregate": { "spdx": "ISC", "used_override": false },
                         "stats": { "submitted": 2, "low_confidence": 0 },
-                        "unknowns": [],
+                        "unknowns_persisted": 0,
+                        "unknowns_discarded_no_signal": 0,
                     }),
                     _ => json!({ "error": format!("no such route: {path}") }),
                 };

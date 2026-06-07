@@ -354,6 +354,19 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
 
     let agg = aggregate(&session.report, &policy);
 
+    // Persistence triage (session surface only -- the MCP scan
+    // tool keeps its small interactive batches intact): no-signal
+    // residue is counted, never stored. And the response carries
+    // COUNTS, not unknown bodies -- a gcc-class scan emits >100k
+    // unknowns and shipping them back blew the client body cap;
+    // the review surface reads them via GET /scans/{id}.
+    let unknowns_total = session.report.unknowns.len();
+    session
+        .report
+        .unknowns
+        .retain(crate::scan::unknown_worth_persisting);
+    let unknowns_discarded = unknowns_total - session.report.unknowns.len();
+
     let j = state.journal();
     let finished_at = match crate::journal::now_rfc3339(j.conn()) {
         Ok(t) => t,
@@ -404,15 +417,12 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
         Ok(v) => v,
         Err(e) => return HttpResponse::err(500, format!("serialize stats: {e}")),
     };
-    let unknowns_json = match serde_json::to_value(&session.report.unknowns) {
-        Ok(v) => v,
-        Err(e) => return HttpResponse::err(500, format!("serialize unknowns: {e}")),
-    };
     HttpResponse::ok(json!({
         "scan_id": scan_id.to_string(),
         "aggregate": aggregate_json,
         "stats": stats_json,
-        "unknowns": unknowns_json,
+        "unknowns_persisted": session.report.unknowns.len(),
+        "unknowns_discarded_no_signal": unknowns_discarded,
     }))
 }
 
@@ -484,10 +494,15 @@ fn scan_detail(state: &ApiState, id: &str) -> HttpResponse {
         Ok(None) => return HttpResponse::err(404, format!("scan {id:?} not found")),
         Err(e) => return HttpResponse::err(500, format!("sqlite: {e}")),
     };
-    let unknowns = match j.list_unknowns_for_scan(&sid) {
+    let mut unknowns = match j.list_unknowns_for_scan(&sid) {
         Ok(u) => u,
         Err(e) => return HttpResponse::err(500, format!("sqlite: {e}")),
     };
+    // Backstop for pre-triage fat scans: never ship an unbounded
+    // body. Post-triage scans persist few rows and never hit this.
+    const SCAN_DETAIL_UNKNOWNS_MAX: usize = 2000;
+    let unknowns_total = unknowns.len();
+    unknowns.truncate(SCAN_DETAIL_UNKNOWNS_MAX);
     HttpResponse::ok(json!({
         "id": scan.id.to_string(),
         "started_at": scan.started_at,
@@ -495,6 +510,8 @@ fn scan_detail(state: &ApiState, id: &str) -> HttpResponse {
         "submission_count": scan.submission_count,
         "matched_count": scan.matched_count,
         "unknown_count": scan.unknown_count,
+        "unknowns_total": unknowns_total,
+        "unknowns_truncated": unknowns_total > unknowns.len(),
         "unknowns": unknowns.iter().map(|u| json!({
             "id": u.id.to_string(),
             "label": u.label,
@@ -1131,19 +1148,18 @@ mod tests {
         assert_eq!(f.status, 200, "{:?}", f.body);
         assert_eq!(f.body["aggregate"]["spdx"], "MIT");
         assert_eq!(f.body["stats"]["submitted"], 3);
-        let unknowns = f.body["unknowns"].as_array().unwrap();
-        assert_eq!(unknowns.len(), 1);
-        assert_eq!(unknowns[0]["label"], "src/mystery.c");
+        // mystery.c is no-signal residue: counted, never persisted,
+        // and the finish response carries counts, not bodies.
+        assert_eq!(f.body["unknowns_persisted"], 0);
+        assert_eq!(f.body["unknowns_discarded_no_signal"], 1);
+        assert!(f.body.get("unknowns").is_none());
 
-        // The scans row + the unknown were persisted with journal ids.
         let scan_id = crate::id::ScanId::from(f.body["scan_id"].as_str().unwrap());
         let scan = st.journal().get_scan(&scan_id).unwrap().unwrap();
         assert_eq!(scan.submission_count, 3);
         assert_eq!(scan.matched_count, 2);
-        assert_eq!(scan.unknown_count, 1);
-        let uid = crate::id::UnknownId::from(unknowns[0]["id"].as_str().unwrap());
-        let row = st.journal().get_unknown(&uid).unwrap().unwrap();
-        assert_eq!(row.label, "src/mystery.c");
+        assert_eq!(scan.unknown_count, 0);
+        assert!(st.journal().list_unknowns_for_scan(&scan_id).unwrap().is_empty());
 
         // The session is gone: a second finish is a 404.
         let again = post_op(
@@ -1267,7 +1283,10 @@ mod tests {
         post_op(
             &st,
             "/license/v1/scan/chunk",
-            &chunk_body(&sid, &[("src/mystery.c", b"int main(void) { return 7; }\n")]),
+            &chunk_body(&sid, &[(
+                "src/mystery.c",
+                b"/* Copyright (c) Example. Use permitted under weird terms. */\nint x;\n",
+            )]),
         );
         let f = post_op(
             &st,
@@ -1275,6 +1294,7 @@ mod tests {
             &json!({ "session_id": sid }).to_string(),
         );
         assert_eq!(f.status, 200, "{:?}", f.body);
+        assert_eq!(f.body["unknowns_persisted"], 1);
         let scan_id = f.body["scan_id"].as_str().unwrap().to_string();
         st.journal()
             .insert_unknown(
@@ -1293,7 +1313,7 @@ mod tests {
         assert_eq!(unknowns.len(), 2);
         assert_eq!(unknowns[0]["label"], "src/mystery.c");
         assert!(unknowns[0]["suggested_spdx"].is_null());
-        assert!(unknowns[0]["snippet"].as_str().unwrap().contains("return 7"));
+        assert!(unknowns[0]["snippet"].as_str().unwrap().contains("Copyright"));
         assert_eq!(unknowns[1]["suggested_spdx"], "ISC");
         assert!((unknowns[1]["suggested_score"].as_f64().unwrap() - 0.74).abs() < 1e-6);
         assert!(unknowns[0]["suggested_score"].is_null());
@@ -1360,7 +1380,10 @@ mod tests {
             "/license/v1/scan/finish",
             &json!({ "session_id": sid }).to_string(),
         );
-        let uid = f.body["unknowns"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(f.body["unknowns_persisted"], 1, "{:?}", f.body);
+        let scan_id = f.body["scan_id"].as_str().unwrap();
+        let d = get_viewer(&st, &format!("/license/v1/scans/{scan_id}"));
+        let uid = d.body["unknowns"][0]["id"].as_str().unwrap().to_string();
 
         // Viewer cannot book.
         let viewer = handle_request(

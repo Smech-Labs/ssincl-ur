@@ -529,6 +529,17 @@ fn try_contained(sub: &Submission<'_>, builtin: &TemplateStore) -> Option<PerFil
     })
 }
 
+/// Is this unknown worth a journal row? A suggestion is always
+/// evidence; otherwise the snippet must carry license-shaped
+/// language. The rest -- headerless source files, data, binaries
+/// -- are no-signal by construction (the aggregator already
+/// ignores them) and a gcc-class tree emits >100k of them per
+/// scan; persisting those is pure bloat the curation loop will
+/// never read. Counted, not stored.
+pub fn unknown_worth_persisting(u: &Unknown) -> bool {
+    u.suggested_spdx.is_some() || looks_license_shaped(u.snippet.as_bytes())
+}
+
 /// Cap on non-document files eligible for the containment scan.
 /// Small files are cheap to scan regardless of name; above this, a
 /// license-worded file must LOOK like a license document by name.
