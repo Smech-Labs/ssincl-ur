@@ -512,6 +512,27 @@ pub fn redo_from_recipe(
     Ok((candidate_dir, bumped))
 }
 
+/// Set homepage/summary on a cloned candidate's `recipe.toml` via
+/// [`crate::recipe_fmt::set_recipe_meta`], rewriting it atomically in
+/// canonical form. No-op when both are `None`.
+pub fn set_candidate_meta(
+    candidate_dir: &Path,
+    homepage: Option<&str>,
+    summary: Option<&str>,
+) -> Result<(), Error> {
+    if homepage.is_none() && summary.is_none() {
+        return Ok(());
+    }
+    let path = candidate_dir.join("recipe.toml");
+    let bytes = std::fs::read(&path)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("{} is not UTF-8", path.display()),
+    })?;
+    let out = crate::recipe_fmt::set_recipe_meta(text, homepage, summary)?;
+    write_atomic(&path, out.as_bytes())
+}
+
 /// Increment `[recipe].release` by one in `doc`, returning the new
 /// value.
 fn bump_recipe_release(doc: &mut toml::Value, candidate_dir: &Path) -> Result<u32, Error> {
@@ -1185,6 +1206,44 @@ needed = "not an array"
         let a = add_build_dep(&dirs, &src, "m4", "readline").unwrap();
         let b = add_build_dep(&dirs, &src, "m4", "ncurses").unwrap();
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn set_candidate_meta_writes_canonical_keys_into_clone() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, BASE_RECIPE);
+
+        let (out, _) = redo_from_recipe(&dirs, "m4", &src, true).expect("redo");
+        set_candidate_meta(
+            &out,
+            Some("https://www.gnu.org/software/m4/"),
+            Some("GNU M4 is an implementation of the traditional\nUnix macro processor.\n"),
+        )
+        .expect("meta");
+
+        let text = read(&out.join("recipe.toml"));
+        assert!(text.contains("homepage = \"https://www.gnu.org/software/m4/\""), "{text}");
+        assert!(text.contains("summary = \"\"\"\nGNU M4"), "{text}");
+        let canonical = crate::recipe_fmt::format_recipe(&text).unwrap();
+        assert_eq!(text, canonical, "candidate must already be canonical");
+        let h = text.find("homepage = ").unwrap();
+        let l = text.find("license_hint = ").unwrap();
+        let s = text.find("summary = ").unwrap();
+        assert!(h < l && l < s, "F1 prefix order violated: {text}");
+    }
+
+    #[test]
+    fn set_candidate_meta_none_none_is_a_no_op() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, BASE_RECIPE);
+
+        let (out, _) = redo_from_recipe(&dirs, "m4", &src, false).expect("redo");
+        set_candidate_meta(&out, None, None).expect("meta");
+        assert_eq!(read(&out.join("recipe.toml")), BASE_RECIPE, "untouched");
     }
 
     #[test]

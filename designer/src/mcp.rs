@@ -17,6 +17,7 @@
 use std::path::PathBuf;
 
 use mcp_stdio::{INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, Request};
+use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
 use crate::error::Error;
@@ -621,6 +622,25 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "license_attach",
+                "description":
+                    "Record a completed license-mcp scan for a recipe, satisfying the promotion gate. Designer computes the recipe's source sha-set (every [[source]].sha256, sorted) from the recipe's current recipe.toml -- resolved from `path` when given, else the latest attempt's candidate dir, else the target's seed recipe, else the canonical tree -- and inserts a license_scans row keyed by (recipe, sha-set). Promotion refuses a candidate without a matching row; a version bump changes the sha-set so the record goes stale automatically and a re-scan + re-attach is required. scan_id is the ULID license-mcp's `scan` tool returned (audit pointer; designer never opens that journal). aggregate is the SPDX expression the scan settled on (after [license_scan] overrides, if any). unknown_unresolved is advisory -- completion is the gate, not zero unknowns. Refuses a duplicate (recipe, sha-set) attach: the record is append-only audit state.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "recipe":             { "type": "string" },
+                        "scan_id":            { "type": "string" },
+                        "aggregate":          { "type": "string" },
+                        "decided_by":         { "type": "string" },
+                        "unknown_unresolved": { "type": "integer", "minimum": 0 },
+                        "note":               { "type": "string" },
+                        "path":               { "type": "string" }
+                    },
+                    "required": ["recipe", "scan_id", "aggregate", "decided_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "attempt_replay",
                 "description":
                     "Re-dispatch the same recipe as an existing attempt. Inserts a fresh child attempt (parent_id = the original), submits a scratch build to the dispatcher, and returns the new run_id. Does not change the target's state -- the runner's main loop isn't aware of the replayed dispatch's verdict (operator inspects via the dispatcher's own audit surface). Returns a tool error when the dispatcher isn't configured.",
@@ -702,6 +722,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "curation_rule_inspect" => tool_curation_rule_inspect(journal, &args),
         "curation_rule_retire" => tool_curation_rule_retire(ctx, &args),
         "seed_attach_upstream" => tool_seed_attach_upstream(ctx, &args),
+        "license_attach" => tool_license_attach(ctx, &args),
         "attempt_replay" => tool_attempt_replay(ctx, &args),
         "journal_query" => tool_journal_query(journal, &args),
         "recipe_lint" => tool_recipe_lint(&args),
@@ -1562,7 +1583,16 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     }
 
     let outcome =
-        crate::closure::redo_into_closure(dirs, ctx.journal, &closure, &name, &src, None, bump_release)
+        crate::closure::redo_into_closure(
+            dirs,
+            ctx.journal,
+            &closure,
+            &name,
+            &src,
+            None,
+            bump_release,
+            &crate::closure::RedoMeta::default(),
+        )
             .map_err(|e| e.to_string())?;
     let woken = wake_designer_if_configured(ctx);
 
@@ -2004,6 +2034,111 @@ fn tool_seed_attach_upstream(ctx: &Context<'_>, args: &Value) -> Result<Value, S
         "resolved_block_id": resolved_block_id,
         "designer_woken": woken,
     }))
+}
+
+fn tool_license_attach(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let recipe = arg_string(args, "recipe")?;
+    let scan_id = arg_string(args, "scan_id")?;
+    let aggregate = arg_string(args, "aggregate")?;
+    let decided_by = arg_string(args, "decided_by")?;
+    if aggregate.trim().is_empty() {
+        return Err("aggregate is required (the SPDX expression the scan settled on)".to_string());
+    }
+    let unknown_unresolved = args
+        .get("unknown_unresolved")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let note = opt_arg_string(args, "note");
+    let path_arg = opt_arg_string(args, "path");
+
+    let recipe_toml = resolve_recipe_toml_for_license(ctx, &recipe, path_arg.as_deref())?;
+    let sha_set = crate::promote::source_sha_set(&recipe_toml)
+        .map_err(|e| format!("source sha-set from {}: {e}", recipe_toml.display()))?;
+
+    let id = ctx
+        .journal
+        .insert_license_scan(&crate::rows::NewLicenseScan {
+            recipe_name: recipe.clone(),
+            source_sha256s: sha_set.clone(),
+            scan_id,
+            aggregate: aggregate.clone(),
+            unknown_unresolved,
+            attached_by: decided_by,
+            note,
+        })
+        .map_err(|e| format!("{e}"))?;
+
+    Ok(json!({
+        "license_scan_id": id,
+        "recipe": recipe,
+        "source_sha256s": sha_set,
+        "aggregate": aggregate,
+        "unknown_unresolved": unknown_unresolved,
+        "resolved_from": recipe_toml.display().to_string(),
+    }))
+}
+
+/// The recipe.toml whose [[source]] sha-set a license_attach is
+/// recorded against. Ladder, most-specific first: explicit `path`
+/// arg (dir or recipe.toml) -> latest attempt's candidate dir ->
+/// latest target's seed recipe_path -> canonical tree. Entries
+/// whose recipe.toml no longer exists (reaped closures) fall
+/// through to the next rung.
+fn resolve_recipe_toml_for_license(
+    ctx: &Context<'_>,
+    recipe: &str,
+    path_arg: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
+    if let Some(p) = path_arg {
+        let p = std::path::PathBuf::from(p);
+        let toml = if p.is_dir() { p.join("recipe.toml") } else { p };
+        if !toml.is_file() {
+            return Err(format!("path {:?} has no recipe.toml", toml.display()));
+        }
+        return Ok(toml);
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    let from_attempt: Option<String> = ctx
+        .journal
+        .conn()
+        .query_row(
+            "SELECT a.recipe_path FROM attempts a \
+             JOIN targets t ON a.target_id = t.id \
+             WHERE t.name = ?1 ORDER BY a.created_at DESC LIMIT 1",
+            rusqlite::params![recipe],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("sqlite: {e}"))?;
+    candidates.extend(from_attempt);
+    let from_target: Option<String> = ctx
+        .journal
+        .conn()
+        .query_row(
+            "SELECT recipe_path FROM targets \
+             WHERE name = ?1 AND recipe_path IS NOT NULL \
+             ORDER BY created_at DESC LIMIT 1",
+            rusqlite::params![recipe],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("sqlite: {e}"))?;
+    candidates.extend(from_target);
+    if let Some(root) = ctx.canonical_recipes_root.as_ref() {
+        candidates.push(
+            root.join("recipes").join(recipe).display().to_string(),
+        );
+    }
+    for c in &candidates {
+        let toml = std::path::Path::new(c).join("recipe.toml");
+        if toml.is_file() {
+            return Ok(toml);
+        }
+    }
+    Err(format!(
+        "could not resolve a recipe directory for {recipe:?} (no attempt, \
+         target, or canonical recipe found on disk); pass `path` explicitly"
+    ))
 }
 
 fn tool_attempt_replay(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
@@ -2553,6 +2688,7 @@ mod tests {
                 "curation_rule_inspect",
                 "curation_rule_retire",
                 "seed_attach_upstream",
+                "license_attach",
                 "attempt_replay",
                 "journal_query",
                 "recipe_lint",

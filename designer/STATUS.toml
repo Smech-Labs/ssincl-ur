@@ -4,6 +4,37 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-06"
 notes = """
+2026-06-07: designer redo grows --homepage / --summary-file.
+
+Operator-supplied human-facing metadata now lands through a designer
+verb instead of hand-edits to the candidate: redo clones the
+canonical recipe (release bump as before), then applies
+recipe_fmt::set_recipe_meta -- homepage validated as an absolute
+http(s) URL in printable ASCII, summary as ASCII prose
+(newline-only control chars, no embedded triple-quote) -- and
+rewrites the candidate atomically in canonical F1-F6 form. The
+summary is authored as a triple-quoted TOML string (repr built
+directly, toml_edit preserves it through the format pass), so the
+candidate reads like a hand-written recipe. --summary-file takes a
+path (multi-line values do not survive argv well).
+
+Plumbing: new closure::RedoMeta { homepage, summary } parameter on
+redo_into_closure (CLI passes parsed flags; the redo MCP tool passes
+RedoMeta::default() -- MCP arg surface unchanged for now); new pub
+recipe_gen::set_candidate_meta; new pub recipe_fmt::set_recipe_meta.
+
+Motivation: the 2026-06-06 meta-seed wave (closure
+meta-seed-20260606, 97 candidates) needed a scoped one-off exception
+to write candidate recipe.toml directly; these flags close that
+tooling gap so the laptop-registry repeat is a pure designer
+transcript.
+
+Tests: 7 new (5 set_recipe_meta: pinned key positions, overwrite,
+None-identity, homepage/summary rejection tables; 2
+set_candidate_meta: canonical clone write, None/None no-op). 637
+lib tests green; clippy clean (too_many_arguments allowed on
+redo_into_closure, matching the crate's existing 8-arg helpers).
+
 2026-06-06: recipe homepage/summary -- fmt key order + relaxed L9
 lint.
 

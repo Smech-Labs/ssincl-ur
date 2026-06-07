@@ -78,6 +78,7 @@ usage:
                                                       --license is REQUIRED with --from-url
                                                       (SPDX expression; no placeholder accepted).
     designer redo         <data-dir> <closure> <name> --recipe-path PATH [--no-release-bump]
+                          [--homepage URL] [--summary-file PATH]
                                                       re-run designer over an existing
                                                       curated recipe. PATH is the canonical
                                                       recipe directory (e.g.
@@ -798,6 +799,8 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let seed_name = &args[2];
     let mut recipe_path_arg: Option<String> = None;
     let mut upstream: Option<String> = None;
+    let mut homepage: Option<String> = None;
+    let mut summary_file: Option<String> = None;
     let mut bump_release = true;
     let mut i = 3;
     while i < args.len() {
@@ -813,6 +816,8 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         let next = match flag {
             "--recipe-path" => take_value(&mut recipe_path_arg, &args, i),
             "--upstream" => take_value(&mut upstream, &args, i),
+            "--homepage" => take_value(&mut homepage, &args, i),
+            "--summary-file" => take_value(&mut summary_file, &args, i),
             "--no-release-bump" => {
                 bump_release = false;
                 Ok(i)
@@ -843,6 +848,18 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         return ExitCode::from(2);
     }
 
+    let summary = match summary_file.as_deref() {
+        None => None,
+        Some(f) => match std::fs::read_to_string(f) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("designer redo: --summary-file {f}: {e}");
+                return ExitCode::from(2);
+            }
+        },
+    };
+    let meta = closure::RedoMeta { homepage, summary };
+
     let dirs = DataDirs::at(data_dir);
     if let Err(e) = init_data_dir(&dirs) {
         eprintln!("designer redo: layout: {e}");
@@ -865,6 +882,7 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         &src,
         upstream.as_deref(),
         bump_release,
+        &meta,
     ) {
         Ok(o) => o,
         Err(e) => {

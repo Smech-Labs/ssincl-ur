@@ -52,6 +52,79 @@ const PATCH_KEYS: &[&str] = &["file", "strip", "stage"];
 
 const INDENT: &str = "    ";
 
+/// Set (or overwrite) the human-facing metadata keys in a recipe's
+/// `[recipe]` section: `homepage` (absolute http(s) URL) and `summary`
+/// (multi-line prose, emitted as a triple-quoted TOML string). Either
+/// may be `None` to leave the existing value untouched. Returns the
+/// recipe in canonical F1-F6 form, so the new keys land in their
+/// pinned positions (homepage after description, summary last in the
+/// prefix). Validation mirrors the pkg-meta `[meta]` rules in
+/// docs/design/format.md so a candidate never carries a value the
+/// wire format would reject.
+pub fn set_recipe_meta(
+    input: &str,
+    homepage: Option<&str>,
+    summary: Option<&str>,
+) -> Result<String, Error> {
+    if let Some(h) = homepage {
+        let ok = (h.strip_prefix("https://").or_else(|| h.strip_prefix("http://")))
+            .is_some_and(|rest| !rest.is_empty())
+            && h.chars().all(|c| c.is_ascii_graphic());
+        if !ok {
+            return Err(Error::ConfigInvalid {
+                field: "homepage",
+                reason: format!(
+                    "{h:?} must be an absolute http(s) URL in printable ASCII with no whitespace"
+                ),
+            });
+        }
+    }
+    if let Some(s) = summary {
+        if s.contains("\"\"\"") {
+            return Err(Error::ConfigInvalid {
+                field: "summary",
+                reason: "must not contain a triple-quote sequence".to_string(),
+            });
+        }
+        if let Some(c) = s
+            .chars()
+            .find(|c| !c.is_ascii() || (c.is_ascii_control() && *c != '\n'))
+        {
+            return Err(Error::ConfigInvalid {
+                field: "summary",
+                reason: format!("must be ASCII prose (newline only); got {c:?}"),
+            });
+        }
+    }
+
+    let mut doc = input.parse::<DocumentMut>().map_err(|e| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("parse: {e}"),
+    })?;
+    let recipe = doc
+        .get_mut("recipe")
+        .and_then(Item::as_table_mut)
+        .ok_or(Error::ConfigInvalid {
+            field: "recipe.toml",
+            reason: "[recipe] section missing".to_string(),
+        })?;
+    if let Some(h) = homepage {
+        recipe["homepage"] = toml_edit::value(h);
+    }
+    if let Some(s) = summary {
+        // Author the triple-quoted repr directly so the candidate
+        // reads like a hand-written recipe; toml_edit preserves the
+        // parsed repr through the format pass.
+        let raw = format!("\"\"\"\n{}\n\"\"\"", s.trim_end_matches('\n'));
+        let val = raw.parse::<Value>().map_err(|e| Error::ConfigInvalid {
+            field: "summary",
+            reason: format!("not representable as a TOML string: {e}"),
+        })?;
+        recipe["summary"] = Item::Value(val);
+    }
+    format_recipe(&doc.to_string())
+}
+
 /// Rewrite `input` (a `recipe.toml`) into canonical F1-F6 form.
 pub fn format_recipe(input: &str) -> Result<String, Error> {
     let mut doc = input.parse::<DocumentMut>().map_err(|e| Error::ConfigInvalid {
@@ -373,6 +446,73 @@ host_only = []
                 "arch"
             ],
         );
+    }
+
+    #[test]
+    fn set_recipe_meta_inserts_keys_in_pinned_positions() {
+        let src = "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 2\ndescription = \"d\"\nlicense_hint = \"GPL-3.0-or-later\"\n\n[[source]]\nname = \"main\"\nurl = \"u\"\nsha256 = \"a\"\n";
+        let out = set_recipe_meta(
+            src,
+            Some("https://www.gnu.org/software/m4/"),
+            Some("GNU M4 is an implementation of the traditional\nUnix macro processor.\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            keys_after(&out, "[recipe]"),
+            vec![
+                "name",
+                "version",
+                "release",
+                "description",
+                "homepage",
+                "license_hint",
+                "summary"
+            ],
+        );
+        assert!(
+            out.contains("summary = \"\"\"\nGNU M4 is an implementation of the traditional\nUnix macro processor.\n\"\"\""),
+            "summary must be triple-quoted: {out}"
+        );
+        assert_eq!(fmt(&out), out, "result must be canonical already");
+    }
+
+    #[test]
+    fn set_recipe_meta_overwrites_existing_values() {
+        let src = "[recipe]\nname = \"m4\"\nversion = \"1\"\nrelease = 1\nhomepage = \"https://old/\"\nlicense_hint = \"L\"\n";
+        let out = set_recipe_meta(src, Some("https://new.example.org/"), None).unwrap();
+        assert!(out.contains("homepage = \"https://new.example.org/\""), "{out}");
+        assert!(!out.contains("https://old/"), "{out}");
+    }
+
+    #[test]
+    fn set_recipe_meta_none_is_identity_modulo_fmt() {
+        let src = "[recipe]\nname = \"m4\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n";
+        let out = set_recipe_meta(src, None, None).unwrap();
+        assert_eq!(out, fmt(src));
+        assert!(!out.contains("homepage"));
+        assert!(!out.contains("summary"));
+    }
+
+    #[test]
+    fn set_recipe_meta_rejects_bad_homepage() {
+        let src = "[recipe]\nname = \"m4\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n";
+        for bad in ["ftp://x/", "https://", "http://", "https://a b", "x"] {
+            assert!(
+                set_recipe_meta(src, Some(bad), None).is_err(),
+                "homepage {bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn set_recipe_meta_rejects_bad_summary() {
+        let src = "[recipe]\nname = \"m4\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n";
+        for bad in ["smart \u{2019} quote", "tab\there", "tri \"\"\" ple"] {
+            assert!(
+                set_recipe_meta(src, None, Some(bad)).is_err(),
+                "summary {bad:?} must be rejected"
+            );
+        }
     }
 
     #[test]

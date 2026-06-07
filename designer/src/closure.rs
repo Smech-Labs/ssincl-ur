@@ -284,6 +284,15 @@ pub struct RedoOutcome {
     pub build_deps_seeded: u32,
 }
 
+/// Operator-supplied human-facing metadata applied to the cloned
+/// candidate (the `redo --homepage` / `--summary-file` flags). `None`
+/// fields leave the recipe's existing values untouched.
+#[derive(Debug, Clone, Default)]
+pub struct RedoMeta {
+    pub homepage: Option<String>,
+    pub summary: Option<String>,
+}
+
 /// Clone a canonical recipe into a fresh candidate (release bumped by
 /// default) and file it as a target in `closure_name`, creating the
 /// closure if absent. If a same-name target already exists in the
@@ -292,6 +301,7 @@ pub struct RedoOutcome {
 /// on the `(closure_id, name)` unique key). This is the journal half
 /// of `designer redo`; both the CLI and the `redo` MCP tool call it so
 /// the two paths stay byte-for-byte identical.
+#[allow(clippy::too_many_arguments)]
 pub fn redo_into_closure(
     dirs: &DataDirs,
     journal: &Journal,
@@ -300,9 +310,15 @@ pub fn redo_into_closure(
     src_recipe_dir: &Path,
     upstream: Option<&str>,
     bump_release: bool,
+    meta: &RedoMeta,
 ) -> Result<RedoOutcome, Error> {
     let (candidate_dir, bumped) =
         crate::recipe_gen::redo_from_recipe(dirs, name, src_recipe_dir, bump_release)?;
+    crate::recipe_gen::set_candidate_meta(
+        &candidate_dir,
+        meta.homepage.as_deref(),
+        meta.summary.as_deref(),
+    )?;
 
     let closure_id = match journal.closure_by_name(closure_name)? {
         Some(c) => c.id,
