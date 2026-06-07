@@ -6935,16 +6935,16 @@
             decideBtn("resolve", "ok", () => licenseScanResolve(s)),
           ]),
           h("td", null, scanDetailLink(s, s.recipe)),
-          h("td", { class: "mono" }, s.aggregate),
           h("td", null, s.review_reason || "--"),
           h("td", null, scanDetailLink(
             s, String(s.unknown_unresolved != null ? s.unknown_unresolved : 0))),
           h("td", { class: "muted", title: s.note || "" }, s.attached_by || "?"),
           whenCell(s.attached_at),
+          aggregateCell(s.aggregate),
         ),
       );
       wrap.appendChild(licenseSection("scans needing review", pending.length,
-        ["actions", "recipe", "computed aggregate", "reason", "unknowns", "scanned by", "when"],
+        ["actions", "recipe", "reason", "unknowns", "scanned by", "when", "computed aggregate"],
         body));
     }
 
@@ -6954,19 +6954,30 @@
           "tr",
           null,
           h("td", null, scanDetailLink(s, s.recipe)),
-          h("td", { class: "mono" }, s.aggregate),
           h("td", null, h("span", { class: `scan-status ${s.status}` }, s.status)),
           h("td", { class: "muted", title: s.note || "" },
             s.status === "resolved" ? (s.resolved_by || "?") : (s.attached_by || "?")),
           whenCell(s.status === "resolved" ? s.resolved_at : s.attached_at),
           h("td", { class: "mono muted", title: s.source_sha256s || "" },
             ellipsize(s.source_sha256s || "(sourceless)", 16)),
+          aggregateCell(s.aggregate),
         ),
       );
       wrap.appendChild(licenseSection("recorded scans", decided.length,
-        ["recipe", "aggregate", "status", "by", "when", "sha-set"], body));
+        ["recipe", "status", "by", "when", "sha-set", "aggregate"], body));
     }
     return wrap;
+  }
+
+  // Aggregate SPDX cell, rightmost in both scan tables: capped at
+  // 100 chars (xz-class aggregates run far longer); full expression
+  // on hover.
+  function aggregateCell(aggregate) {
+    return h(
+      "td",
+      { class: "mono", title: aggregate || "" },
+      ellipsize(aggregate || "--", 100),
+    );
   }
 
   // Click-through from a scan row to its evidence modal.
