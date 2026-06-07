@@ -105,25 +105,26 @@ pub fn plan(recipe_text: &str, path: &Path, observed_raw: &str) -> Result<Option
     if source.sha256.is_none() {
         return Err(bump_err(path, "primary [[source]] has no sha256"));
     }
-    // Two-stage substitution. The url usually embeds the old TAG
-    // (release-asset path components like /download/libnl3_11_0/),
-    // not just the bare version, so first render the recipe's old
-    // version into the observed tag's template and swap whole tags;
-    // then swap any remaining bare-version occurrences (filenames
-    // like libnl-3.11.0.tar.gz).
+    // Single-pass substitution over the url, trying the old TAG
+    // before the bare old version at every position (urls embed the
+    // tag in release-asset path components like /download/
+    // libnl3_11_0/ and the bare version in filenames like
+    // libnl-3.11.0.tar.gz). One left-to-right pass that never
+    // rescans replaced text: a sequential replace() pair re-replaced
+    // inside its own output whenever the old version was a prefix of
+    // the new one (readline 8.2 -> 8.2.13 derived
+    // readline-8.2.13.13.tar.gz in the Anitya back-test).
     let old_tag =
         TagTemplate::parse(observed_raw).map(|(template, _)| template.render(&doc.recipe.version));
-    let mut new_url = old_url.clone();
-    let mut matched = false;
-    if let Some(old_tag) = old_tag.filter(|t| old_url.contains(t.as_str())) {
-        new_url = new_url.replace(old_tag.as_str(), observed_raw);
-        matched = true;
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    if let Some(tag) = old_tag.as_deref() {
+        if tag != doc.recipe.version {
+            pairs.push((tag, observed_raw));
+        }
     }
-    if new_url.contains(&doc.recipe.version) {
-        new_url = new_url.replace(&doc.recipe.version, &new_version);
-        matched = true;
-    }
-    if !matched {
+    pairs.push((&doc.recipe.version, &new_version));
+    let new_url = substitute_all(&old_url, &pairs);
+    if new_url == old_url {
         return Err(bump_err(
             path,
             format!(
@@ -267,6 +268,24 @@ struct Rewrites {
     release: bool,
     url: bool,
     sha256: bool,
+}
+
+fn substitute_all(input: &str, pairs: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    'outer: while !rest.is_empty() {
+        for (pat, rep) in pairs {
+            if let Some(tail) = rest.strip_prefix(pat) {
+                out.push_str(rep);
+                rest = tail;
+                continue 'outer;
+            }
+        }
+        let c = rest.chars().next().expect("non-empty");
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 
 fn bump_err(path: &Path, message: impl Into<String>) -> Error {
@@ -517,6 +536,28 @@ needed = [
             p.new_url,
             "https://github.com/libexpat/libexpat/releases/download/R_2_8_1/expat-2.8.1.tar.xz"
         );
+    }
+
+    #[test]
+    fn plan_version_prefix_extension_does_not_double_substitute() {
+        // readline 8.2 -> 8.2.13 (found by the Anitya back-test):
+        // the old version is a prefix of the new one; sequential
+        // replace() derived readline-8.2.13.13.tar.gz.
+        let text = corpus_recipe(
+            "8.2",
+            1,
+            "https://ftp.gnu.org/gnu/readline/readline-8.2.tar.gz",
+        );
+        let p = plan(&text, Path::new("r"), "8.2.13").unwrap().unwrap();
+        assert_eq!(
+            p.new_url,
+            "https://ftp.gnu.org/gnu/readline/readline-8.2.13.tar.gz"
+        );
+        // Same shape with a v-prefixed tag: the tag pair must also
+        // substitute exactly once.
+        let text = corpus_recipe("8.2", 1, "https://x/dl/v8.2/readline-8.2.tar.gz");
+        let p = plan(&text, Path::new("r"), "v8.2.13").unwrap().unwrap();
+        assert_eq!(p.new_url, "https://x/dl/v8.2.13/readline-8.2.13.tar.gz");
     }
 
     #[test]
