@@ -7117,16 +7117,16 @@
           if (!bySnippet.has(key)) bySnippet.set(key, { u, labels: [] });
           bySnippet.get(key).labels.push(u.label);
         }
-        // Triage: a snippet with no license-shaped language at all
-        // (no copyright line, no grant wording, no SPDX/license
-        // names) carries zero signal for the aggregate decision --
-        // the aggregator already counts those files as no-signal.
-        // They default to hidden so the reviewer reads evidence,
-        // not a hundred headerless docstrings. Hidden, not
-        // discarded: the rows stay persisted for the pattern-
-        // curation loop and a toggle folds them into the tabs.
+        // Triage: evidence is a suggestion or GRANT language
+        // ("licensed under", "permission", "redistribute", "public
+        // domain", ...). A bare copyright line or the word
+        // "license" in prose matches nothing and teaches nothing --
+        // three highlighted words against MIT is not a review item.
+        // Mirrors the server-side persistence gate, and
+        // retroactively buries the weak rows persisted before that
+        // gate tightened. Hidden behind the toggle, not discarded.
         const LICENSE_SIGNAL =
-          /copyright|licen[cs]e|permission|warranty|public domain|all rights reserved|spdx|\bgpl\b|\bbsd\b|apache|\(c\)/i;
+          /permission|permitted|redistribut|licensed under|license as published|terms of the|public domain|warranty|free software|spdx-license-identifier/i;
         const hasSignal = (g) =>
           !!g.u.suggested_spdx || LICENSE_SIGNAL.test(g.u.snippet || "");
         const groups = [...bySnippet.values()];
