@@ -149,11 +149,13 @@ endpoint but not the keys themselves.
 
 ```
 1. Upstream releases a new tarball.
-2. upstream-watcher opens a PR against the relevant urlinux-pkg-<name>
-   recipe repo (bumping recipe.toml's [recipe] version + [[source]]).
-3. PR review + merge in the recipe repo.
-4. Recipe-registry CI updates registry.toml version + sha256 (or, in
-   the federated shape, bumps the [[recipe]] ref).
+2. upstream-watcher observes it, downloads + hashes the tarball, and
+   submits a bumped recipe.toml candidate to the designer via
+   designer-mcp ([recipe] version + [[source]] url/sha256).
+3. The designer builds the candidate in a closure (probes, license
+   scan gate, rules); the curator reviews in dispatch-web.
+4. Human-gated promotion lands the bump in the canonical recipe tree
+   and updates the registry (version + sha256).
 5. Registry CI notifies the daemon via the API (registry push).
 6. Daemon calls autobuilder-deps::order, layers the affected closure,
    dispatches per-recipe builds.

@@ -56,7 +56,7 @@ urlinux-pkg-<name>/
 
 - **Independent cadence.** Each upstream releases on its own schedule. Glibc has its rhythm; some niche library hasn't released in five years. Coupling thousands of unrelated cadences into one repo would be operational noise.
 - **Independent maintainership.** Different people will eventually own different package recipes. Per-repo permissions are the natural mechanism.
-- **Bot-driven updates.** The `upstream-watcher` opens PRs against per-upstream repos when upstream releases. PR-per-bump, isolated per package. Trivial to manage at scale.
+- **Bot-driven updates.** The `upstream-watcher` submits a per-package bump candidate through the designer when upstream releases. One bump, one candidate, one review -- isolated per package. Trivial to manage at scale.
 - **Per-upstream history is a useful changelog.** "When did we bump glibc to 2.40 and why?" answered by reading that one repo's git log. Not buried in a monorepo with thousands of unrelated commits per day.
 - **Scaling clones.** A maintainer working on one package clones one small repo, not the universe.
 

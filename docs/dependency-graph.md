@@ -75,7 +75,7 @@ Can all start on day one, in parallel.
 | `autobuilder-probe-*` (x11) | autobuilder-core, pkg-build, pkg-format |
 | `autobuilder-deps` | autobuilder-core (recipe parsing), pkg-format |
 | `compose-registry` | compose-core, pkg-format, pkg-resolve, pkg-tuf |
-| `upstream-watcher` | autobuilder-core (CLI) |
+| `upstream-watcher` | designer (designer-mcp tool surface) |
 | `dispatcher` | autobuilder-core, autobuilder-deps, autobuilder-api, pkg-format, pkg-sign, pkg-tuf |
 | `submission-ui` | autobuilder-core, manifest-diff-ui |
 | `removal-workflow` | pkg-resolve, repo-server |

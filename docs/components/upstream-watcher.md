@@ -2,16 +2,18 @@
 
 **Layer:** Ops infrastructure
 **Sizing:** M (~5 weeks)
-**Status:** Not started
+**Status:** Implementing
 
 ## Purpose
 
-Polls upstream release feeds (release-monitoring.org, GitHub/GitLab releases, FTP indices, RSS) and opens PRs against per-upstream git trees with a bumped `recipe.toml` (the [recipe] version + release and the primary [[source]] url + sha256, all in one contiguous diff at the top of the file). Fully automated; humans review the resulting PR diffs.
+Polls upstream release feeds (release-monitoring.org, GitHub/GitLab releases, FTP indices, RSS) and, on an observed new version, produces a bumped `recipe.toml` candidate (the `[recipe]` version + release and the primary `[[source]]` url + sha256, all in one contiguous diff at the top of the file) and submits it to the designer through the designer-mcp tool surface. The designer's existing machinery takes it from there: candidate build in a closure, license scan gate, curator review in dispatch-web, human-gated promotion into the canonical recipe tree. Fully automated up to the handoff; humans review where they already review everything else.
+
+The watcher never writes the canonical recipe tree. Its bump output is candidate content for the designer; promotion is the designer's job and stays human-gated.
 
 ## Position in architecture
 
-- **Depends on:** autobuilder-core (CLI; the watcher invokes it via subprocess on PR creation).
-- **Depended on by:** the maintainer workflow -- upstream releases -> bot opens PR -> CI runs autobuilder -> maintainer reviews diff.
+- **Depends on:** designer (the designer-mcp tool surface is the handoff contract); foundation crates for transport. No library coupling to autobuilder-core: the build of a bumped candidate is triggered by the designer/dispatcher, not by the watcher.
+- **Depended on by:** the maintainer workflow -- upstream releases -> watcher submits a bump candidate -> designer builds and gates it -> maintainer reviews and approves in dispatch-web.
 
 ## Public API surface (CLI / service config)
 
@@ -19,7 +21,7 @@ Polls upstream release feeds (release-monitoring.org, GitHub/GitLab releases, FT
 pub struct WatchConfig {
     pub source_kind: SourceKind,
     pub upstream_url: Url,
-    pub git_tree: PathBuf,
+    pub recipe_dir: PathBuf,      // canonical recipe location; read-only input
     pub poll_interval: Duration,
 }
 
@@ -35,23 +37,27 @@ pub fn watch(config: WatchConfig) -> Result<(), Error>;     // long-running serv
 pub fn poll_once(config: &WatchConfig) -> Result<Option<NewVersion>, Error>;
 ```
 
+The designer handoff is a trait (mockable in tests, mirroring the
+fetcher pattern); the concrete client speaks MCP to designer-mcp.
+
 ## Key invariants
 
-- Stateless polling: no in-memory cache that affects correctness. State lives in the git tree (last-seen-version recorded in a metadata file).
-- Idempotent: polling twice for the same version doesn't open two PRs.
+- Stateless polling: no in-memory cache that affects correctness. Last-seen-version state lives in a per-upstream state file owned by the watcher (outside the canonical recipe tree).
+- Idempotent: polling twice for the same version doesn't submit two candidates. Two layers: the watcher's last-seen state, and the designer's own same-NVR dedup.
+- Read-only on the recipe tree: the watcher reads `recipe.toml` to plan a bump; the bumped text goes to the designer as candidate content. Nothing under the canonical tree is ever written by the watcher.
 - Rate-limited: respects upstream API rate limits (especially GitHub).
 - Failures are observable (logged + reported); polling continues despite transient failures.
 
 ## Test requirements
 
-- **Unit:** version comparison logic per source kind; new-version detection.
-- **Integration:** real polls against test upstreams (GitHub releases test repo, FTP index fixture).
-- **Edge cases:** version-string oddities (release candidates, date-stamped, hash-suffixed); rate-limiting backoff.
+- **Unit:** version comparison logic per source kind; tag-template normalization; new-version detection; bump planning against corpus-derived tag shapes.
+- **Integration:** real polls against test upstreams (GitHub releases test repo, FTP index fixture); a recorded designer handoff (mock) driven end-to-end from a poll.
+- **Edge cases:** version-string oddities (release candidates, date-stamped, hash-suffixed, name-prefixed, underscore-separated); rate-limiting backoff.
 
 ## Acceptance criteria for MVP
 
 - [ ] All source-kind types work end-to-end.
-- [ ] PR opening via gitea/forgejo/gitlab API works.
+- [ ] Designer handoff via designer-mcp works; repeat polls dedup.
 - [ ] Idempotent on repeated polls.
 - [ ] Rate-limiting respected.
 - [ ] Coverage >=85%.
@@ -59,3 +65,4 @@ pub fn poll_once(config: &WatchConfig) -> Result<Option<NewVersion>, Error>;
 ## References
 
 - release-monitoring.org: https://release-monitoring.org/
+- Designer flow: [`../design/recipes.md`](../design/recipes.md), [`designer.md`](designer.md)

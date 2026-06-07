@@ -350,11 +350,11 @@ Images are deployment-facing: how to turn a curated package set into
 a system. The two registries are independent and have their own
 cadence, maintainership, and bot-driven updates.
 
-[`upstream-watcher`](../components/upstream-watcher.md) opens PRs
-against recipe repos when upstream releases. An analogous service
-opens PRs against image repos when a pinned `repo_snapshot` rolls
-forward (e.g., daily promotion to release). Same polyrepo automation
-pattern; different trigger.
+[`upstream-watcher`](../components/upstream-watcher.md) submits
+bump candidates through the designer when upstream releases. An
+analogous service proposes image-definition bumps when a pinned
+`repo_snapshot` rolls forward (e.g., daily promotion to release).
+Same human-gated automation pattern; different trigger.
 
 ## What's deliberately not here
 

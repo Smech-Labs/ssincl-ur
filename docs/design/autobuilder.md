@@ -84,7 +84,7 @@ Per-file SPDX matching via askalono. Aggregated to package-level SPDX expression
 
 ## Upstream tracking
 
-A separate service (the `upstream-watcher` component) polls release-monitoring.org, GitHub/GitLab releases, FTP indices, RSS feeds. On detected new version: open a PR against the per-upstream git tree bumping the recipe's `[recipe]` version and the `[[source]]` url + sha256 (a contiguous diff at the top of `recipe.toml`). CI runs the autobuilder; the manifest-diff UI shows what would change. Maintainer reviews, merges, signing farm publishes.
+A separate service (the `upstream-watcher` component) polls release-monitoring.org, GitHub/GitLab releases, FTP indices, RSS feeds. On detected new version: download + hash the artifact, bump the recipe's `[recipe]` version and the `[[source]]` url + sha256 (a contiguous diff at the top of `recipe.toml`), and submit the candidate to the designer via designer-mcp. The designer builds and gates it (license scan, probes, rules); dispatch-web shows what would change. Maintainer reviews and approves; promotion is human-gated as for every other recipe change.
 
 ## Directory co-ownership and runtime requires
 

@@ -183,7 +183,7 @@ Functional split via path-glob classify rules:
 default                           -> <name>/data
 ```
 
-License discovery via askalono. Upstream tracking via release-monitoring.org -> opens PRs against the per-upstream git tree.
+License discovery via askalono. Upstream tracking via release-monitoring.org -> bumped recipe candidates submitted to the designer (designer-mcp) for human-gated promotion.
 
 A **recipe registry** (see [`design/recipes.md`](design/recipes.md)) names N recipes plus a seed sysroot pin and lets an automated runner walk them in build-time-dep order. Each recipe is self-describing (its `recipe.toml` carries its name, version, release, and `[build_deps]`); the registry just references and optionally pins. The `autobuilder-deps` crate produces the topologically ordered, parallel-layer-grouped `BuildOrder` the runner consumes.
 
