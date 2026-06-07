@@ -92,7 +92,11 @@ impl Forge for RecordingForge {
         *n += 1;
         self.recorded.lock().unwrap().push(request.clone());
         Ok(PrInfo {
-            url: format!("{}/pull/{}", request.remote_url.trim_end_matches('/'), number),
+            url: format!(
+                "{}/pull/{}",
+                request.remote_url.trim_end_matches('/'),
+                number
+            ),
             number,
         })
     }
@@ -149,7 +153,10 @@ mod tests {
     fn recording_forge_can_simulate_failure() {
         let f = RecordingForge::new();
         f.fail_next(Error::NotImplemented);
-        assert!(matches!(f.open_pr(&req()).unwrap_err(), Error::NotImplemented));
+        assert!(matches!(
+            f.open_pr(&req()).unwrap_err(),
+            Error::NotImplemented
+        ));
         // Recovery on next call: failure was one-shot.
         assert_eq!(f.open_pr(&req()).unwrap().number, 1);
         // Failed request was not recorded.

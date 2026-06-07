@@ -46,8 +46,10 @@ pub(crate) fn poll(
             status: resp.status,
         });
     }
-    let parsed: ReleaseJson = serde_json::from_str(&resp.body)
-        .map_err(|source| Error::Json { url: url.clone(), source })?;
+    let parsed: ReleaseJson = serde_json::from_str(&resp.body).map_err(|source| Error::Json {
+        url: url.clone(),
+        source,
+    })?;
     if parsed.tag_name.is_empty() {
         return Err(Error::BadResponse {
             url,
@@ -83,7 +85,10 @@ mod tests {
             Self {
                 responses: Mutex::new(vec![(
                     String::new(),
-                    Ok(HttpResponse { status, body: body.into() }),
+                    Ok(HttpResponse {
+                        status,
+                        body: body.into(),
+                    }),
                 )]),
                 last_url: Mutex::new(None),
             }
@@ -149,7 +154,10 @@ mod tests {
     #[test]
     fn returns_none_on_404() {
         let m = MockFetcher::ok(404, "{\"message\":\"Not Found\"}");
-        assert_eq!(poll("https://api.github.com", "owner/repo", &m).unwrap(), None);
+        assert_eq!(
+            poll("https://api.github.com", "owner/repo", &m).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -203,10 +211,7 @@ mod tests {
 
     #[test]
     fn rejects_empty_tarball_url() {
-        let m = MockFetcher::ok(
-            200,
-            r#"{"tag_name": "v1.0", "tarball_url": ""}"#,
-        );
+        let m = MockFetcher::ok(200, r#"{"tag_name": "v1.0", "tarball_url": ""}"#);
         let err = poll("https://api.github.com", "owner/repo", &m).unwrap_err();
         match err {
             Error::BadResponse { message, .. } => {

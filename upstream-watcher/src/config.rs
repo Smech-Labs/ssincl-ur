@@ -37,13 +37,7 @@ pub enum SourceKind {
     /// FTP / HTTP directory index; `version_regex` selects version
     /// strings from filenames. Stored as a string until the polling
     /// backend lands and the regex is compiled once at watch start.
-    FtpIndex {
-        url: String,
-        version_regex: String,
-    },
+    FtpIndex { url: String, version_regex: String },
     /// RSS feed with an XPath expression picking the version field.
-    Rss {
-        url: String,
-        version_xpath: String,
-    },
+    Rss { url: String, version_xpath: String },
 }

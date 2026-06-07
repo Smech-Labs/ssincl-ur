@@ -63,10 +63,7 @@ fn poll_source(
     }
 }
 
-fn filter_new(
-    prior: Option<&TreeState>,
-    observed: Option<NewVersion>,
-) -> Option<NewVersion> {
+fn filter_new(prior: Option<&TreeState>, observed: Option<NewVersion>) -> Option<NewVersion> {
     let observed = observed?;
     match prior {
         Some(p) if p.last_seen == observed.raw => None,
@@ -108,7 +105,9 @@ mod tests {
 
     fn github_cfg(git_tree: PathBuf) -> WatchConfig {
         WatchConfig {
-            source_kind: SourceKind::GithubReleases { repo: "owner/repo".into() },
+            source_kind: SourceKind::GithubReleases {
+                repo: "owner/repo".into(),
+            },
             upstream_url: "https://api.github.com".into(),
             git_tree,
             poll_interval: Duration::from_secs(60),
@@ -117,7 +116,9 @@ mod tests {
 
     fn gitlab_cfg(git_tree: PathBuf) -> WatchConfig {
         WatchConfig {
-            source_kind: SourceKind::GitlabReleases { project: "g/p".into() },
+            source_kind: SourceKind::GitlabReleases {
+                project: "g/p".into(),
+            },
             upstream_url: "https://gitlab.example".into(),
             git_tree,
             poll_interval: Duration::from_secs(60),
@@ -155,9 +156,18 @@ mod tests {
     #[test]
     fn poll_once_filters_against_prior_state() {
         let dir = tempdir().unwrap();
-        store(dir.path(), &TreeState { last_seen: "v1.2.3".into() }).unwrap();
+        store(
+            dir.path(),
+            &TreeState {
+                last_seen: "v1.2.3".into(),
+            },
+        )
+        .unwrap();
         let m = MockFetcher::new(200, RELEASE_OK);
-        assert_eq!(poll_once_with(&github_cfg(dir.path().into()), &m).unwrap(), None);
+        assert_eq!(
+            poll_once_with(&github_cfg(dir.path().into()), &m).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -170,7 +180,9 @@ mod tests {
 
     #[test]
     fn filter_new_drops_observed_matching_last_seen() {
-        let prior = TreeState { last_seen: "1.2.3".into() };
+        let prior = TreeState {
+            last_seen: "1.2.3".into(),
+        };
         let observed = NewVersion {
             raw: "1.2.3".into(),
             artifact_url: "u".into(),
@@ -180,12 +192,17 @@ mod tests {
 
     #[test]
     fn filter_new_keeps_observed_differing_from_last_seen() {
-        let prior = TreeState { last_seen: "1.2.3".into() };
+        let prior = TreeState {
+            last_seen: "1.2.3".into(),
+        };
         let observed = NewVersion {
             raw: "1.2.4".into(),
             artifact_url: "u".into(),
         };
-        assert_eq!(filter_new(Some(&prior), Some(observed.clone())), Some(observed));
+        assert_eq!(
+            filter_new(Some(&prior), Some(observed.clone())),
+            Some(observed)
+        );
     }
 
     #[test]
@@ -199,7 +216,9 @@ mod tests {
 
     #[test]
     fn filter_new_returns_none_when_backend_observed_nothing() {
-        let prior = TreeState { last_seen: "1.0".into() };
+        let prior = TreeState {
+            last_seen: "1.0".into(),
+        };
         assert_eq!(filter_new(Some(&prior), None), None);
         assert_eq!(filter_new(None, None), None);
     }
