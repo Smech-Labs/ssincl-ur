@@ -6155,8 +6155,8 @@
           "tr",
           null,
           h("th", null, "when"),
-          showRepo ? h("th", null, "repo") : null,
           h("th", null, "run id"),
+          showRepo ? h("th", null, "repo") : null,
           h("th", null, "recipes"),
           h("th", null, "manifest"),
           h("th", null, "signed"),
@@ -6171,17 +6171,6 @@
             "tr",
             null,
             h("td", { class: "ts", title: iso }, iso ? fmtAgo(iso) : "--"),
-            showRepo
-              ? h(
-                  "td",
-                  null,
-                  h(
-                    "a",
-                    { class: "id-repo", href: repoHref(r.repo) },
-                    r.repo,
-                  ),
-                )
-              : null,
             h(
               "td",
               null,
@@ -6194,7 +6183,18 @@
                 r.run_id,
               ),
             ),
-            h("td", null, renderRunRecipes(r)),
+            showRepo
+              ? h(
+                  "td",
+                  null,
+                  h(
+                    "a",
+                    { class: "id-repo", href: repoHref(r.repo) },
+                    r.repo,
+                  ),
+                )
+              : null,
+            h("td", { class: "run-recipes" }, renderRunRecipes(r)),
             h("td", null, r.manifest_present ? "yes" : "no"),
             h("td", null, r.manifest_sig_present ? "yes" : "no"),
           );
