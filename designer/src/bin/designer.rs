@@ -156,7 +156,7 @@ usage:
                                                       candidates with zeroed scores (trust is
                                                       re-earned locally); curation rules land
                                                       active. Idempotent over slug.
-    designer license-gaps <data-dir> [--registry PATH] [--scan]
+    designer license-gaps <data-dir> [--registry PATH] [--scan | --rescan-needs-review]
                                                       walk the canonical registry and report
                                                       every recipe whose current source
                                                       sha-set has no completed license scan
@@ -171,7 +171,15 @@ usage:
                                                       sweep. PATH defaults to config.toml's
                                                       canonical_recipes_root. Exits non-zero
                                                       while gaps remain, so the backfill
-                                                      loop terminates cleanly.
+                                                      loop terminates cleanly. With
+                                                      --rescan-needs-review (exclusive
+                                                      mode), every needs_review row whose
+                                                      sources are unchanged is re-scanned
+                                                      and superseded in place -- run after
+                                                      scanner improvements to shrink the
+                                                      review queue; auto rows and human
+                                                      (resolved) decisions are never
+                                                      touched.
     designer dashboard    <data-dir>                  print a one-screen progress snapshot
                                                       (per-closure target counts, pending
                                                       proposals, open blocks, pending
@@ -1543,6 +1551,7 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
     };
     let mut registry_arg: Option<String> = None;
     let mut do_scan = false;
+    let mut do_rescan = false;
     let mut i = lead;
     while i < args.len() {
         match args[i].as_str() {
@@ -1557,6 +1566,7 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
                 }
             }
             "--scan" => do_scan = true,
+            "--rescan-needs-review" => do_rescan = true,
             other => {
                 eprintln!("designer license-gaps: unknown flag {other:?}");
                 return ExitCode::from(2);
@@ -1609,7 +1619,7 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // the runner's pre-build gate -- designer fetches + scans the
     // sources itself and records the verdict; no agent in the
     // chain of custody.
-    let scan_client = if do_scan {
+    let scan_client = if do_scan || do_rescan {
         let cfg = match Config::read(&dirs.config_path) {
             Ok(c) => c,
             Err(e) => {
@@ -1619,7 +1629,8 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         };
         let Some(socket) = cfg.license_api_socket.as_deref() else {
             eprintln!(
-                "designer license-gaps: --scan needs `license_api_socket` in {}",
+                "designer license-gaps: --scan/--rescan-needs-review need \
+                 `license_api_socket` in {}",
                 dirs.config_path.display()
             );
             return ExitCode::from(2);
@@ -1652,6 +1663,94 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    // --rescan-needs-review: supersede stale MACHINE verdicts with a
+    // fresh daemon scan (the scanner improved between sweeps; the
+    // sources did not). Exclusive mode: runs instead of the gap walk.
+    // Human-resolved rows are never touched (journal refuses).
+    if do_rescan {
+        let client = scan_client.as_ref().expect("checked above");
+        let rows = match journal.list_license_scans(Some(
+            designer::model::LicenseScanStatus::NeedsReview,
+        )) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("designer license-gaps: query journal: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if rows.is_empty() {
+            println!("no needs_review scans; review queue is clear");
+            return ExitCode::SUCCESS;
+        }
+        let (mut now_auto, mut still_review, mut skipped, mut failed) =
+            (0usize, 0usize, 0usize, 0usize);
+        for row in &rows {
+            let name = &row.recipe_name;
+            let recipe_dir = registry_root.join("recipes").join(name);
+            let recipe_toml = recipe_dir.join("recipe.toml");
+            let current_sha = if recipe_toml.is_file() {
+                designer::promote::source_sha_set(&recipe_toml).ok()
+            } else {
+                None
+            };
+            if current_sha.as_deref() != Some(row.source_sha256s.as_str()) {
+                skipped += 1;
+                println!(
+                    "  {name:<24} skipped (sources changed since this scan; \
+                     the normal gap path re-scans the new sha-set)"
+                );
+                continue;
+            }
+            match client.scan_recipe_sources(&recipe_dir, &dirs.work) {
+                Ok(outcome) => {
+                    let (status, review_reason) =
+                        designer::license_scan::verdict(&outcome);
+                    match journal.supersede_license_scan(
+                        &row.id,
+                        &designer::rows::SupersedeLicenseScan {
+                            scan_id: outcome.scan_id.clone(),
+                            aggregate: outcome.aggregate.clone(),
+                            unknown_unresolved: outcome.unknowns as i64,
+                            attached_by: "license-gaps --rescan".into(),
+                            status,
+                            review_reason,
+                        },
+                    ) {
+                        Ok(_) => {
+                            if status
+                                == designer::model::LicenseScanStatus::Auto
+                            {
+                                now_auto += 1;
+                            } else {
+                                still_review += 1;
+                            }
+                            println!(
+                                "  {name:<24} {:?} -> {} ({})",
+                                row.aggregate,
+                                outcome.aggregate,
+                                status.as_str(),
+                            );
+                        }
+                        Err(e) => {
+                            failed += 1;
+                            println!("  {name:<24} supersede ERROR: {e}");
+                        }
+                    }
+                }
+                Err(e) => {
+                    failed += 1;
+                    println!("  {name:<24} re-scan FAILED: {e}");
+                }
+            }
+        }
+        println!(
+            "re-scanned {} needs_review row(s): {now_auto} now auto, \
+             {still_review} still need review, {skipped} skipped, {failed} failed",
+            rows.len()
+        );
+        return if failed > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS };
+    }
 
     let mut covered = 0usize;
     let mut gaps = 0usize;

@@ -2017,6 +2017,64 @@ impl Journal {
             .map_err(Into::into)
     }
 
+    /// Replace a `needs_review` row's machine verdict with a fresh
+    /// daemon re-scan -- the scanner improved, the sources did not
+    /// (same sha-set, so the append-only key cannot take a second
+    /// row). Only needs_review rows are supersedable: auto rows
+    /// don't need it and resolved rows are HUMAN decisions a
+    /// machine must never overwrite. The note records what was
+    /// replaced; the old scan's full report survives in
+    /// license-mcp's journal under the old scan_id.
+    pub fn supersede_license_scan(
+        &self,
+        id: &LicenseScanId,
+        new: &SupersedeLicenseScan,
+    ) -> Result<LicenseScan, Error> {
+        let old = self.get_license_scan(id)?.ok_or_else(|| Error::ConfigInvalid {
+            field: "license_scans",
+            reason: format!("license scan {:?} not found", id.as_str()),
+        })?;
+        if old.status != LicenseScanStatus::NeedsReview {
+            return Err(Error::ConfigInvalid {
+                field: "license_scans",
+                reason: format!(
+                    "license scan {} is {:?}, not needs_review; only machine \
+                     verdicts still awaiting review are supersedable",
+                    id.as_str(),
+                    old.status.as_str(),
+                ),
+            });
+        }
+        let now = now_rfc3339();
+        let note = format!(
+            "superseded scan {} (was {:?}, reason {})",
+            old.scan_id,
+            old.aggregate,
+            old.review_reason.as_deref().unwrap_or("unspecified"),
+        );
+        self.conn.execute(
+            "UPDATE license_scans \
+             SET scan_id = ?2, aggregate = ?3, unknown_unresolved = ?4, \
+                 attached_by = ?5, attached_at = ?6, status = ?7, \
+                 review_reason = ?8, note = ?9 \
+             WHERE id = ?1 AND status = 'needs_review'",
+            params![
+                id,
+                &new.scan_id,
+                &new.aggregate,
+                new.unknown_unresolved,
+                &new.attached_by,
+                &now,
+                new.status.as_str(),
+                &new.review_reason,
+                &note,
+            ],
+        )?;
+        Ok(self
+            .get_license_scan(id)?
+            .expect("row checked above must exist"))
+    }
+
     /// Curator decision on a `needs_review` scan: record the final
     /// aggregate and flip the row to `resolved`. Only needs_review
     /// rows are resolvable -- auto/attached rows don't need a
@@ -4081,6 +4139,65 @@ mod tests {
         assert_eq!(resolved.resolved_by.as_deref(), Some("sofar"));
         assert!(resolved.resolved_at.is_some());
         assert_eq!(resolved.note.as_deref(), Some("upstream COPYING is Zlib"));
+    }
+
+    #[test]
+    fn supersede_license_scan_replaces_machine_verdict_in_place() {
+        let j = open();
+        let id = j.insert_license_scan(&needs_review_scan("zlib", "ddd")).unwrap();
+        let updated = j
+            .supersede_license_scan(&id, &crate::rows::SupersedeLicenseScan {
+                scan_id: "01NEWSCAN0000000000000000".into(),
+                aggregate: "Zlib".into(),
+                unknown_unresolved: 2,
+                attached_by: "license-gaps --rescan".into(),
+                status: LicenseScanStatus::Auto,
+                review_reason: None,
+            })
+            .unwrap();
+        assert_eq!(updated.status, LicenseScanStatus::Auto);
+        assert_eq!(updated.aggregate, "Zlib");
+        assert_eq!(updated.scan_id, "01NEWSCAN0000000000000000");
+        assert_eq!(updated.attached_by, "license-gaps --rescan");
+        // The note records what was replaced.
+        let note = updated.note.as_deref().unwrap();
+        assert!(note.contains("superseded scan 01KTDMPGCJ4BF90K8G4N2EREM7"), "{note}");
+        assert!(note.contains("NOASSERTION"), "{note}");
+        // Same (recipe, sha-set) key still resolves to the one row.
+        let by_key = j.license_scan_for("zlib", "ddd").unwrap().unwrap();
+        assert_eq!(by_key.id, updated.id);
+    }
+
+    #[test]
+    fn supersede_license_scan_refuses_human_and_auto_rows() {
+        let j = open();
+        let payload = crate::rows::SupersedeLicenseScan {
+            scan_id: "01NEWSCAN0000000000000000".into(),
+            aggregate: "MIT".into(),
+            unknown_unresolved: 0,
+            attached_by: "license-gaps --rescan".into(),
+            status: LicenseScanStatus::Auto,
+            review_reason: None,
+        };
+        // Resolved = a curator's decision; the machine must not touch it.
+        let id = j.insert_license_scan(&needs_review_scan("zlib", "ddd")).unwrap();
+        j.resolve_license_scan(&id, "Zlib", "sofar", None).unwrap();
+        let err = j.supersede_license_scan(&id, &payload).unwrap_err();
+        assert!(format!("{err}").contains("not needs_review"), "{err}");
+        // Auto rows don't need a re-scan.
+        let auto_id = j
+            .insert_license_scan(&NewLicenseScan {
+                status: LicenseScanStatus::Auto,
+                ..new_license_scan("libbsd", "aaa")
+            })
+            .unwrap();
+        let err = j.supersede_license_scan(&auto_id, &payload).unwrap_err();
+        assert!(format!("{err}").contains("not needs_review"), "{err}");
+        // Missing id names itself.
+        let err = j
+            .supersede_license_scan(&LicenseScanId::new(), &payload)
+            .unwrap_err();
+        assert!(format!("{err}").contains("not found"), "{err}");
     }
 
     #[test]

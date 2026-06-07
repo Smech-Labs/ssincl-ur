@@ -339,6 +339,21 @@ pub struct LicenseScan {
     pub resolved_at: Option<String>,
 }
 
+/// Payload for [`crate::journal::Journal::supersede_license_scan`]:
+/// a fresh daemon re-scan replacing a needs_review verdict in
+/// place (scanner improvements land between scans; sources are
+/// unchanged so the append-only (recipe, sha-set) key cannot take
+/// a second row). Human-decided rows are never superseded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupersedeLicenseScan {
+    pub scan_id: String,
+    pub aggregate: String,
+    pub unknown_unresolved: i64,
+    pub attached_by: String,
+    pub status: crate::model::LicenseScanStatus,
+    pub review_reason: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewLicenseScan {
     pub recipe_name: String,
