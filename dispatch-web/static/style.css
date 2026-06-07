@@ -801,9 +801,16 @@ button.chip:hover { border-color: var(--fg-mute); color: var(--fg); }
    scrolling independently, so the matched header and the canonical SPDX
    text sit side by side. */
 .modal-license-compare { width: 80vw; }
-/* Scan-evidence modal: deduped unknown snippets, one block each. */
-.modal-scan-detail { width: 70vw; }
-.scan-detail-body { max-height: 70vh; overflow-y: auto; }
+/* Scan-evidence modal: windowed snippet tabs, one panel at a time.
+   Tall on purpose -- the snippet is the work surface. */
+.modal-scan-detail { width: 75vw; height: 88vh; }
+.scan-detail-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
 .scan-detail-body .scan-unknown { margin-top: 1em; }
 .scan-detail-body .scan-unknown-head { font-size: 0.95em; }
 .scan-detail-body .scan-unknown-head .mono { font-family: var(--mono); }
@@ -815,19 +822,30 @@ button.chip:hover { border-color: var(--fg-mute); color: var(--fg); }
   border: 1px solid var(--border);
   font-size: 0.85em;
   white-space: pre-wrap;
-  max-height: 16em;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+}
+.scan-detail-body .scan-tab-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 .scan-detail-body .scan-unknown-labels { font-size: 0.8em; font-family: var(--mono); }
 /* Snippet tabs: numbered buttons (filename on hover + in the panel
    head), [<] [>] nav at the ends, no-signal tabs hue-muted. */
 .scan-detail-body .scan-tabs {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 0.2em;
   margin-top: 0.8em;
   align-items: center;
+  overflow: hidden;
 }
+.scan-detail-body .scan-tab-pos { font-family: var(--mono); white-space: nowrap; }
+.scan-detail-body .scan-book { margin-left: 0.8em; }
+.scan-detail-body .scan-booked { color: var(--ok); font-family: var(--mono); }
 .scan-detail-body .scan-tab,
 .scan-detail-body .scan-tab-nav { min-width: 2em; padding: 0.1em 0.4em; }
 .scan-detail-body .scan-tab.active {

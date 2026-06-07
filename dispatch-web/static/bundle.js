@@ -7124,6 +7124,12 @@
             )
           : null;
 
+        // At most this many numbered buttons; the strip stays a
+        // single row and slides as a window around the active tab
+        // (gcc-class scans have thousands of groups -- rendering a
+        // button per group is neither navigable nor cheap).
+        const MAX_TAB_BUTTONS = 15;
+
         function renderTabs() {
           clear(strip);
           strip.appendChild(h(
@@ -7138,7 +7144,12 @@
             },
             "<",
           ));
-          tabs.forEach((g, i) => {
+          let start = Math.max(0, idx - Math.floor(MAX_TAB_BUTTONS / 2));
+          const end = Math.min(tabs.length, start + MAX_TAB_BUTTONS);
+          start = Math.max(0, end - MAX_TAB_BUTTONS);
+          if (start > 0) strip.appendChild(h("span", { class: "muted" }, "..."));
+          for (let i = start; i < end; i++) {
+            const g = tabs[i];
             strip.appendChild(h(
               "button",
               {
@@ -7154,7 +7165,10 @@
               },
               String(i + 1),
             ));
-          });
+          }
+          if (end < tabs.length) {
+            strip.appendChild(h("span", { class: "muted" }, "..."));
+          }
           strip.appendChild(h(
             "button",
             {
@@ -7166,6 +7180,11 @@
               },
             },
             ">",
+          ));
+          strip.appendChild(h(
+            "span",
+            { class: "muted scan-tab-pos" },
+            tabs.length ? `${idx + 1}/${tabs.length}` : "0/0",
           ));
           if (noiseBtn) {
             noiseBtn.textContent = noiseShown
@@ -7186,6 +7205,43 @@
             return;
           }
           const { u, labels } = g;
+          // "Book as": resolve this unknown into a Candidate
+          // pattern (the human half of the curation loop) -- a
+          // dual-license Makefile header like zstd's IS license
+          // evidence the corpus simply has no pattern for yet;
+          // booking it teaches future scans to match it.
+          const bookBtn = u.resolved_at
+            ? null
+            : h(
+                "button",
+                {
+                  class: "act ok scan-book",
+                  onclick: async () => {
+                    const v = await modalForm({
+                      title: `book ${labels[0]} as`,
+                      submitLabel: "book pattern",
+                      fields: [{
+                        key: "spdx",
+                        label: "SPDX expression this snippet declares",
+                        required: true,
+                        canned: u.suggested_spdx ? [u.suggested_spdx] : [],
+                      }],
+                    });
+                    if (!v) return;
+                    try {
+                      await apiPost(
+                        `/license/v1/unknowns/${encodeURIComponent(u.id)}/resolve`,
+                        { spdx: v.spdx.trim() },
+                      );
+                      u.resolved_at = "just now";
+                      renderTabs();
+                    } catch (e) {
+                      await modalInfo("book failed", String((e && e.message) || e));
+                    }
+                  },
+                },
+                "book as...",
+              );
           panel.appendChild(h(
             "div",
             { class: "scan-unknown-head" },
@@ -7196,8 +7252,11 @@
             u.suggested_spdx
               ? h("span", { class: "scan-suggestion" },
                   ` suggested: ${u.suggested_spdx}`)
-              : h("span", { class: "muted" }, " no suggestion"),
-            u.resolved_at ? h("span", { class: "muted" }, " resolved") : null,
+              : h("span", { class: "muted" }, " no corpus match"),
+            u.resolved_at
+              ? h("span", { class: "scan-booked" }, " booked as pattern")
+              : null,
+            bookBtn,
           ));
           panel.appendChild(
             h("pre", { class: "compare-text" }, u.snippet || "(empty / binary)"));
