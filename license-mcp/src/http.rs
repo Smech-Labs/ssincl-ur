@@ -59,10 +59,14 @@ struct ScanSession {
 pub struct ApiState {
     pub journal: Mutex<Journal>,
     pub verifier: PasetoVerifier,
-    /// Bundled SPDX templates for tier 2. The API binary loads
-    /// the real corpus; tests may pass an empty store (tier-1
-    /// SPDX tags still resolve).
+    /// Tier-2 templates: the bundled corpus, plus -- when the
+    /// operator ran `make license-corpus` -- every official SPDX
+    /// reference text from the on-disk reference dir.
     pub builtin_store: TemplateStore,
+    /// `<data-dir>/reference/` holding `<SPDX-id>.txt` bodies
+    /// (the `make license-corpus` assets). Serves the
+    /// compare-and-book picker beyond the bundled set.
+    pub reference_dir: Option<std::path::PathBuf>,
     sessions: Mutex<HashMap<String, ScanSession>>,
 }
 
@@ -72,8 +76,14 @@ impl ApiState {
             journal: Mutex::new(journal),
             verifier,
             builtin_store,
+            reference_dir: None,
             sessions: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn with_reference_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.reference_dir = Some(dir.into());
+        self
     }
 
     /// Acquire the single-writer journal, recovering from a poisoned
@@ -155,10 +165,10 @@ pub fn handle_request(
             scan_detail(st, id)
         }),
         ("GET", ["reference"]) => {
-            guarded(state, auth_header, Role::Viewer, |_c, _st| reference_list())
+            guarded(state, auth_header, Role::Viewer, |_c, st| reference_list(st))
         }
         ("GET", ["reference", id]) => {
-            guarded(state, auth_header, Role::Viewer, |_c, _st| reference_detail(id))
+            guarded(state, auth_header, Role::Viewer, |_c, st| reference_detail(st, id))
         }
         ("POST", ["patterns", id, "promote"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
@@ -448,38 +458,67 @@ const REFERENCE_POPULARITY: &[&str] = &[
     "BSD-4-Clause-UC",
 ];
 
-/// The bundled reference license ids, popularity-ordered. Drives
-/// the compare-and-book toggle in the scan-evidence UI.
-fn reference_list() -> HttpResponse {
-    let mut ordered: Vec<&str> = REFERENCE_POPULARITY
+/// Reference license ids: the bundled set popularity-ordered in
+/// `licenses` (the commonality-ranked toggle set), plus every
+/// on-disk `make license-corpus` text not already bundled in
+/// `extra` (alphabetical; reachable by name in the picker).
+fn reference_list(state: &ApiState) -> HttpResponse {
+    let mut ordered: Vec<String> = REFERENCE_POPULARITY
         .iter()
-        .copied()
         .filter(|id| {
             autobuilder_license::CORPUS
                 .iter()
-                .any(|(name, _)| name == id)
+                .any(|(name, _)| name == *id)
         })
+        .map(|s| s.to_string())
         .collect();
-    let mut rest: Vec<&str> = autobuilder_license::CORPUS
+    let mut rest: Vec<String> = autobuilder_license::CORPUS
         .iter()
-        .map(|(name, _)| *name)
-        .filter(|name| !REFERENCE_POPULARITY.contains(name))
+        .map(|(name, _)| name.to_string())
+        .filter(|name| !ordered.contains(name))
         .collect();
     rest.sort_unstable();
     ordered.extend(rest);
-    HttpResponse::ok(json!({ "licenses": ordered }))
+
+    let mut extra: Vec<String> = Vec::new();
+    if let Some(dir) = state.reference_dir.as_ref() {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if let Some(id) = name.strip_suffix(".txt") {
+                    if !id.starts_with("deprecated_") && !ordered.iter().any(|o| o == id) {
+                        extra.push(id.to_string());
+                    }
+                }
+            }
+        }
+        extra.sort_unstable();
+    }
+    HttpResponse::ok(json!({ "licenses": ordered, "extra": extra }))
 }
 
-/// One bundled reference text by SPDX id (the -only/-or-later
-/// usage modifier normalizes to the shared body).
-fn reference_detail(id: &str) -> HttpResponse {
-    match reference_text_for(id) {
-        Some(text) => HttpResponse::ok(json!({ "spdx": id, "text": text })),
-        None => HttpResponse::err(
-            404,
-            format!("no reference template bundled for {id:?}"),
-        ),
+/// One reference text by SPDX id: the bundled corpus first (the
+/// -only/-or-later usage modifier normalizes to the shared body),
+/// then the on-disk `make license-corpus` assets.
+fn reference_detail(state: &ApiState, id: &str) -> HttpResponse {
+    if let Some(text) = reference_text_for(id) {
+        return HttpResponse::ok(json!({ "spdx": id, "text": text }));
     }
+    // On-disk fallback. The id doubles as a filename component, so
+    // refuse anything outside the SPDX id alphabet (no traversal).
+    if !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '+' | '_'))
+    {
+        if let Some(dir) = state.reference_dir.as_ref() {
+            if let Ok(text) = std::fs::read_to_string(dir.join(format!("{id}.txt"))) {
+                return HttpResponse::ok(json!({ "spdx": id, "text": text }));
+            }
+        }
+    }
+    HttpResponse::err(404, format!("no reference text available for {id:?}"))
 }
 
 /// One scan's full record: the counts row plus every unknown it

@@ -127,7 +127,34 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         let _ = std::fs::create_dir_all(parent);
     }
 
-    let state = Arc::new(ApiState::new(journal, verifier, license_mcp::builtin_store()));
+    // Tier-2 store: the bundled corpus, extended with every official
+    // SPDX reference text the operator seeded via `make license-corpus`
+    // (<data-dir>/reference/<id>.txt). With the full list loaded, a
+    // verbatim license body (bzip2-1.0.6, GFDL-1.3, FSFAP, ...) matches
+    // at scan time instead of landing in the review queue.
+    let mut store = license_mcp::builtin_store();
+    let reference_dir = Path::new(&data_dir).join("reference");
+    let mut loaded = 0usize;
+    if let Ok(entries) = std::fs::read_dir(&reference_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(id) = name.strip_suffix(".txt") else { continue };
+            if id.starts_with("deprecated_") {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(entry.path()) {
+                store.add(id, &text);
+                loaded += 1;
+            }
+        }
+    }
+    if loaded > 0 {
+        eprintln!("license-api serve: loaded {loaded} SPDX reference texts from {}", reference_dir.display());
+    }
+    let state = Arc::new(
+        ApiState::new(journal, verifier, store).with_reference_dir(&reference_dir),
+    );
 
     eprintln!("license-api serve: listening on {}", socket.display());
     if let Err(e) = serve_unix(&socket, state) {

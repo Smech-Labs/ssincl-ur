@@ -6869,32 +6869,45 @@
   async function viewLicenseCorpus() {
     const root = h("section");
     root.appendChild(h("h1", null, "License"));
-    // Scans (designer journal) and the pattern corpus (license-mcp
-    // journal) live behind different sockets; each half fails alone.
-    const scanSlot = h("div");
-    root.appendChild(scanSlot);
-    scanSlot.appendChild(renderLoading());
+    // Review work sits ABOVE the audit record: both needs-review
+    // sections (scan verdicts, then pattern candidates) come
+    // first; recorded scans and decided patterns follow. The two
+    // halves live behind different sockets and fail alone, so
+    // each fills its own pair of slots.
+    const scanReviewSlot = h("div");
+    const corpusReviewSlot = h("div");
+    const scanAuditSlot = h("div");
+    const corpusAuditSlot = h("div");
+    root.appendChild(scanReviewSlot);
+    root.appendChild(corpusReviewSlot);
+    root.appendChild(scanAuditSlot);
+    root.appendChild(corpusAuditSlot);
+    scanReviewSlot.appendChild(renderLoading());
+    corpusReviewSlot.appendChild(renderLoading());
     try {
       const scans = await apiGet("/designer/v1/license-scans");
-      clear(scanSlot);
-      scanSlot.appendChild(renderLicenseScans((scans && scans.license_scans) || []));
+      clear(scanReviewSlot);
+      clear(scanAuditSlot);
+      const parts = renderLicenseScans((scans && scans.license_scans) || []);
+      scanReviewSlot.appendChild(parts.review);
+      scanAuditSlot.appendChild(parts.audit);
     } catch (e) {
-      clear(scanSlot);
-      scanSlot.appendChild(renderError(e));
+      clear(scanReviewSlot);
+      scanReviewSlot.appendChild(renderError(e));
     }
-    const slot = h("div");
-    root.appendChild(slot);
-    slot.appendChild(renderLoading());
     try {
       const [stats, list] = await Promise.all([
         apiGet("/license/v1/corpus_stats"),
         apiGet("/license/v1/patterns"),
       ]);
-      clear(slot);
-      slot.appendChild(renderLicenseCorpus(stats, (list && list.patterns) || []));
+      clear(corpusReviewSlot);
+      clear(corpusAuditSlot);
+      const parts = renderLicenseCorpus(stats, (list && list.patterns) || []);
+      corpusReviewSlot.appendChild(parts.review);
+      corpusAuditSlot.appendChild(parts.audit);
     } catch (e) {
-      clear(slot);
-      slot.appendChild(renderError(e));
+      clear(corpusReviewSlot);
+      corpusReviewSlot.appendChild(renderError(e));
     }
     return root;
   }
@@ -6907,6 +6920,7 @@
   // the final aggregate here. Everything else is the audit record.
   function renderLicenseScans(scans) {
     const wrap = h("div", { class: "license-corpus" });
+    const audit = h("div", { class: "license-corpus" });
     const pending = scans.filter((s) => s.status === "needs_review");
     const decided = scans.filter((s) => s.status !== "needs_review");
     wrap.appendChild(
@@ -6963,10 +6977,10 @@
           aggregateCell(s.aggregate),
         ),
       );
-      wrap.appendChild(licenseSection("recorded scans", decided.length,
+      audit.appendChild(licenseSection("recorded scans", decided.length,
         ["recipe", "status", "by", "when", "sha-set", "aggregate"], body));
     }
-    return wrap;
+    return { review: wrap, audit };
   }
 
   // Aggregate SPDX cell, rightmost in both scan tables: capped at
@@ -7111,6 +7125,7 @@
         // fixed-size dialog never reflows or jumps.
         let booking = false;
         let refIds = null;
+        let refExtra = [];
         let refIdx = 0;
         const refTexts = new Map();
         // Per-unknown commonality ranking: every bundled reference
@@ -7295,10 +7310,20 @@
             if (!refIds) {
               const dd = await apiGet("/license/v1/reference");
               refIds = (dd && dd.licenses) || [];
+              refExtra = (dd && dd.extra) || [];
             }
             const snippet = u.snippet || "";
+            // Rank the bundled set, plus any full-corpus reference
+            // that names itself in the snippet (a bzip2 LICENSE
+            // mentions bzip2; GFDL text says "Free Documentation").
+            // The remaining ~700 stay reachable by typing the id.
+            const lower = snippet.toLowerCase();
+            const selfNamed = refExtra.filter((id) => {
+              const stem = id.toLowerCase().replace(/[-._]?[0-9.]+(only|or later)?$/g, "");
+              return stem.length >= 3 && lower.includes(stem);
+            }).slice(0, 25);
             const ranked = [];
-            for (const id of refIds) {
+            for (const id of refIds.concat(selfNamed)) {
               let text = refTexts.get(id);
               if (text == null) {
                 const dd = await apiGet(
@@ -7313,6 +7338,31 @@
             rankCache.set(u.id, ranked);
             return ranked;
           }
+
+          // Typing any SPDX id into the field pulls that reference
+          // into the pane directly -- the full `make license-corpus`
+          // set is addressable without toggling through it.
+          spdxInput.addEventListener("change", async () => {
+            const id = spdxInput.value.trim();
+            if (!id) return;
+            try {
+              const dd = await apiGet(
+                `/license/v1/reference/${encodeURIComponent(id)}`);
+              const text = cmpWrap(dd.text || "", CMP_WRAP_COLS);
+              refTexts.set(id, text);
+              const { segA, segB } = cmpHighlight(u.snippet || "", text);
+              navLabel.textContent =
+                `${id}  ${Math.round(commonalityScore(segA) * 100)}% common  (typed)`;
+              renderCompareSegments(snippetPre, segA);
+              renderCompareSegments(referencePre, segB);
+              scrollToFirstHit(snippetPre);
+              scrollToFirstHit(referencePre);
+            } catch (_e) {
+              navLabel.textContent = `${id}  (no reference text)`;
+              referencePre.textContent =
+                "no reference text for this id -- run `make license-corpus` to seed the full SPDX set";
+            }
+          });
 
           let ranked = null;
           function showCandidate() {
@@ -7451,9 +7501,10 @@
 
   function renderLicenseCorpus(_stats, patterns) {
     const wrap = h("div", { class: "license-corpus" });
+    const audit = h("div", { class: "license-corpus" });
     if (!patterns.length) {
       wrap.appendChild(h("p", { class: "corpus-stats" }, "no patterns yet"));
-      return wrap;
+      return { review: wrap, audit };
     }
     const buckets = { pending: [], active: [], rejected: [], retired: [] };
     for (const p of patterns) buckets[licenseBucket(p)].push(p);
@@ -7476,12 +7527,12 @@
     buckets.retired.sort(byDecided);
 
     wrap.appendChild(renderPendingSection(buckets.pending));
-    if (buckets.active.length) wrap.appendChild(renderActiveSection(buckets.active));
+    if (buckets.active.length) audit.appendChild(renderActiveSection(buckets.active));
     if (buckets.rejected.length)
-      wrap.appendChild(renderTerminalSection("rejected", buckets.rejected));
+      audit.appendChild(renderTerminalSection("rejected", buckets.rejected));
     if (buckets.retired.length)
-      wrap.appendChild(renderTerminalSection("retired", buckets.retired));
-    return wrap;
+      audit.appendChild(renderTerminalSection("retired", buckets.retired));
+    return { review: wrap, audit };
   }
 
   function licensePromote(p) {

@@ -119,7 +119,7 @@ export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key designer-init prime-recipes \
         seed-recipes seed-suggest init import-stage0 mcp install-units enable restart shutdown build \
-        web-auth-token designer-token gpg-cache-bootstrap export clean-work clean
+        web-auth-token designer-token gpg-cache-bootstrap license-corpus export clean-work clean
 
 # --- help (default) --------------------------------------------------
 
@@ -336,6 +336,31 @@ designer-init:
 	    -e 's|^# scratch_stage_repo_root = "data/repo/stage-dev"$$|# scratch_stage_repo_root = "$(STAGE_REPO)"|' \
 	    "$$cfg" > "$$cfg.tmp"
 	mv "$$cfg.tmp" "$$cfg"
+
+# --- license-corpus: seed the full SPDX reference texts -------------
+#
+# Downloads the official SPDX license-list-data plain texts into
+# $(DATA_ROOT)/license/reference/ (uncommitted assets, ~700 files).
+# license-api loads them at startup: every text joins the tier-2
+# scanning store (so a verbatim bzip2-1.0.6 / GFDL / FSFAP body
+# matches at scan time instead of landing in review) and the
+# compare-and-book reference picker (so no eyeball dance against
+# spdx.org). Idempotent; re-run to refresh. Restart license-api
+# afterwards to pick the texts up.
+
+LICENSE_LIST_TARBALL := https://github.com/spdx/license-list-data/archive/refs/heads/main.tar.gz
+
+license-corpus:
+	mkdir -p "$(DATA_ROOT)/license/reference"
+	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	echo "fetching SPDX license-list-data..."; \
+	curl -fsSL "$(LICENSE_LIST_TARBALL)" -o "$$tmp/spdx.tar.gz"; \
+	tar -C "$$tmp" -xzf "$$tmp/spdx.tar.gz" --wildcards '*/text/*.txt'; \
+	count=$$(find "$$tmp" -path '*/text/*.txt' | wc -l); \
+	if [ "$$count" -eq 0 ]; then echo "license-corpus: no texts extracted" >&2; exit 1; fi; \
+	find "$$tmp" -path '*/text/*.txt' -exec cp -t "$(DATA_ROOT)/license/reference/" {} +; \
+	echo "license-corpus: $$count reference texts in $(DATA_ROOT)/license/reference/"; \
+	echo "restart license-api to load them: systemctl --user restart license-api.service"
 
 # --- prime-recipes: (re)register data/recipes/dev into the cache ----
 #
