@@ -285,6 +285,7 @@
         if (field.value) input.value = field.value;
         const wrap = h("div", { class: "modal-field" });
         if (field.label) wrap.appendChild(h("label", null, field.label));
+        if (field.hint) wrap.appendChild(field.hint);
         if (field.canned && field.canned.length) {
           wrap.appendChild(
             h(
@@ -7279,6 +7280,7 @@
                 class:
                   "act scan-tab" +
                   (i === idx ? " active" : "") +
+                  (g.u.resolved_at ? " booked" : "") +
                   (hasSignal(g) ? "" : " noise"),
                 title: g.labels[0],
                 onclick: () => {
@@ -7569,9 +7571,10 @@
     // from this scan's evidence (each booked unknown points at its
     // pattern's SPDX) -- the review session's conclusions, assembled.
     let prefill = s.aggregate !== "NOASSERTION" ? s.aggregate : "";
+    let bookedTerms = [];
     try {
       const d = await apiGet(`/license/v1/scans/${encodeURIComponent(s.scan_id)}`);
-      const booked = [...new Set(
+      bookedTerms = [...new Set(
         (d.unknowns || [])
           .map((u) => u.resolved_spdx)
           .filter(Boolean)
@@ -7580,12 +7583,26 @@
           // Compound expressions need parens inside an AND chain.
           .map((spdx) => (/\sOR\s/.test(spdx) ? `(${spdx})` : spdx)),
       )];
-      if (booked.length) {
-        prefill = prefill ? `${prefill} AND ${booked.join(" AND ")}` : booked.join(" AND ");
+      if (bookedTerms.length) {
+        prefill = prefill
+          ? `${prefill} AND ${bookedTerms.join(" AND ")}`
+          : bookedTerms.join(" AND ");
       }
     } catch (_e) {
       /* detail unavailable -- fall back to the computed value */
     }
+    // The composition, booked contributions highlighted: the
+    // reviewer sees which parts of the prefill are their own
+    // session's bookings vs the machine's computed value.
+    const hint = h(
+      "div",
+      { class: "resolve-mix mono" },
+      s.aggregate !== "NOASSERTION" ? h("span", null, s.aggregate) : null,
+      bookedTerms.flatMap((t, i) => [
+        s.aggregate !== "NOASSERTION" || i > 0 ? h("span", null, " AND ") : null,
+        h("mark", { class: "booked-term", title: "booked this session" }, t),
+      ]),
+    );
     const canned = [];
     if (prefill) canned.push(prefill);
     if (s.aggregate && s.aggregate !== "NOASSERTION" && s.aggregate !== prefill) {
@@ -7597,7 +7614,8 @@
       fields: [
         {
           key: "aggregate",
-          label: `final SPDX aggregate (computed: ${s.aggregate}; reason: ${s.review_reason || "?"})`,
+          label: `final SPDX aggregate (reason: ${s.review_reason || "?"})`,
+          hint,
           required: true,
           value: prefill,
           canned,

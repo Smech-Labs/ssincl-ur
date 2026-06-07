@@ -1228,3 +1228,10 @@ details.lang-section > summary:hover { color: var(--link); }
   padding: 0.5em 0.8em;
   border-top: 1px solid var(--border);
 }
+
+/* Booked markers: classic highlighter yellow (hue-distinct under
+   Dark Reader). Tabs whose unknown was booked this session, and the
+   booked terms inside the resolve dialog's prefill composition. */
+.scan-detail-body .scan-tab.booked { background: #fff3a8; border-color: #d9c247; }
+.resolve-mix { margin: 0.2em 0 0.4em; font-size: 0.9em; }
+.resolve-mix mark.booked-term { background: #fff3a8; padding: 0 0.2em; }
