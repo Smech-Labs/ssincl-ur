@@ -489,7 +489,7 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     for u in report.unknowns.iter_mut() {
         let row_id = ctx
             .journal
-            .insert_unknown(&scan_id, &u.label, &u.snippet)
+            .insert_unknown(&scan_id, &u.label, &u.snippet, u.suggested_spdx.as_deref())
             .map_err(|e| format!("insert unknown row: {e}"))?;
         u.id = row_id.to_string();
     }

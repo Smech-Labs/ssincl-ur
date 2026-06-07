@@ -151,6 +151,9 @@ pub fn handle_request(
         ("GET", ["patterns", id]) => guarded(state, auth_header, Role::Viewer, |_c, st| {
             pattern_detail(st, id)
         }),
+        ("GET", ["scans", id]) => guarded(state, auth_header, Role::Viewer, |_c, st| {
+            scan_detail(st, id)
+        }),
         ("POST", ["patterns", id, "promote"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
                 pattern_promote(st, claims, id, &body_json)
@@ -360,7 +363,7 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
         Err(e) => return HttpResponse::err(500, format!("insert scan row: {e}")),
     };
     for u in session.report.unknowns.iter_mut() {
-        match j.insert_unknown(&scan_id, &u.label, &u.snippet) {
+        match j.insert_unknown(&scan_id, &u.label, &u.snippet, u.suggested_spdx.as_deref()) {
             Ok(row_id) => u.id = row_id.to_string(),
             Err(e) => return HttpResponse::err(500, format!("insert unknown row: {e}")),
         }
@@ -397,6 +400,40 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
         "aggregate": aggregate_json,
         "stats": stats_json,
         "unknowns": unknowns_json,
+    }))
+}
+
+/// One scan's full record: the counts row plus every unknown it
+/// emitted (label, snippet, low-confidence suggestion, resolution
+/// state). The human-facing "what did this scan fail to identify"
+/// view -- designer's needs_review queue links here by scan_id.
+fn scan_detail(state: &ApiState, id: &str) -> HttpResponse {
+    let sid = crate::id::ScanId::from(id);
+    let j = state.journal();
+    let scan = match j.get_scan(&sid) {
+        Ok(Some(s)) => s,
+        Ok(None) => return HttpResponse::err(404, format!("scan {id:?} not found")),
+        Err(e) => return HttpResponse::err(500, format!("sqlite: {e}")),
+    };
+    let unknowns = match j.list_unknowns_for_scan(&sid) {
+        Ok(u) => u,
+        Err(e) => return HttpResponse::err(500, format!("sqlite: {e}")),
+    };
+    HttpResponse::ok(json!({
+        "id": scan.id.to_string(),
+        "started_at": scan.started_at,
+        "finished_at": scan.finished_at,
+        "submission_count": scan.submission_count,
+        "matched_count": scan.matched_count,
+        "unknown_count": scan.unknown_count,
+        "unknowns": unknowns.iter().map(|u| json!({
+            "id": u.id.to_string(),
+            "label": u.label,
+            "snippet": u.snippet,
+            "suggested_spdx": u.suggested_spdx,
+            "resolved_by_pattern_id": u.resolved_by_pattern_id.as_ref().map(|p| p.to_string()),
+            "resolved_at": u.resolved_at,
+        })).collect::<Vec<_>>(),
     }))
 }
 
@@ -1110,6 +1147,55 @@ mod tests {
         assert_eq!(f.status, 200, "{:?}", f.body);
         assert_eq!(f.body["aggregate"]["spdx"], "NOASSERTION");
         assert_eq!(f.body["stats"]["submitted"], 0);
+    }
+
+    #[test]
+    fn scan_detail_returns_unknowns_with_suggestions() {
+        let st = state();
+        let sid = open_session(&st);
+        // A no-match residue file persists as an unknown; the live
+        // suggestion (low-confidence) path is exercised in the scan
+        // module -- here we pin the persistence + detail plumbing by
+        // inserting one suggested row directly too.
+        post_op(
+            &st,
+            "/license/v1/scan/chunk",
+            &chunk_body(&sid, &[("src/mystery.c", b"int main(void) { return 7; }\n")]),
+        );
+        let f = post_op(
+            &st,
+            "/license/v1/scan/finish",
+            &json!({ "session_id": sid }).to_string(),
+        );
+        assert_eq!(f.status, 200, "{:?}", f.body);
+        let scan_id = f.body["scan_id"].as_str().unwrap().to_string();
+        st.journal()
+            .insert_unknown(
+                &crate::id::ScanId::from(scan_id.as_str()),
+                "src/header.c",
+                "/* ISC-ish permission grant */",
+                Some("ISC"),
+            )
+            .unwrap();
+
+        let d = get_viewer(&st, &format!("/license/v1/scans/{scan_id}"));
+        assert_eq!(d.status, 200, "{:?}", d.body);
+        assert_eq!(d.body["submission_count"], 1);
+        let unknowns = d.body["unknowns"].as_array().unwrap();
+        assert_eq!(unknowns.len(), 2);
+        assert_eq!(unknowns[0]["label"], "src/mystery.c");
+        assert!(unknowns[0]["suggested_spdx"].is_null());
+        assert!(unknowns[0]["snippet"].as_str().unwrap().contains("return 7"));
+        assert_eq!(unknowns[1]["suggested_spdx"], "ISC");
+        assert!(unknowns[1]["resolved_at"].is_null());
+
+        let missing = get_viewer(&st, "/license/v1/scans/01ZZZZZZZZZZZZZZZZZZZZZZZZ");
+        assert_eq!(missing.status, 404);
+    }
+
+    fn get_viewer(st: &ApiState, path: &str) -> HttpResponse {
+        let tok = token(Role::Viewer, "alice");
+        handle_request(st, "GET", path, Some(&tok), "")
     }
 
     #[test]

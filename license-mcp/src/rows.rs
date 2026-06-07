@@ -100,6 +100,9 @@ pub struct UnknownRow {
     /// this id.
     pub resolved_by_pattern_id: Option<PatternId>,
     pub resolved_at: Option<String>,
+    /// The low-confidence askalono suggestion captured at scan
+    /// time ("probably MIT, confirm"); NULL for true residue.
+    pub suggested_spdx: Option<String>,
 }
 
 /// A row from the `blacklist` table -- vague SPDX-looking
