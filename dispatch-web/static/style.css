@@ -810,6 +810,7 @@ button.chip:hover { border-color: var(--fg-mute); color: var(--fg); }
   overflow-y: auto;
   display: flex;
   flex-direction: column;
+  padding: 0 1.5em 1em;
 }
 .scan-detail-body .scan-unknown { margin-top: 1em; }
 .scan-detail-body .scan-unknown-head { font-size: 0.95em; }
