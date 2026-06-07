@@ -21,3 +21,4 @@ ureq = { workspace = true, features = ["json"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+tiny_http = { workspace = true }
