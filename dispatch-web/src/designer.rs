@@ -318,6 +318,45 @@ pub struct TargetDetailView {
     /// that config (or the key) is unreadable; the SPA then keeps the
     /// review diff collapsed instead of guessing.
     pub recipe_kind: Option<String>,
+    /// Every `license_scans` row recorded for this target's recipe
+    /// name, newest first. Usually one row; version bumps leave the
+    /// prior sha-set's row behind as history. Empty when the daemon
+    /// has not scanned yet (it scans at first dispatch) or the
+    /// journal predates migration 0012.
+    pub license_scans: Vec<LicenseScanView>,
+}
+
+/// One license-scan verdict. Field names deliberately mirror
+/// designer-api's `license_scan_json` (designer/src/http.rs), the
+/// shape `GET /designer/v1/license-scans` serves the #/license
+/// view -- so the SPA hands rows from EITHER source to the same
+/// evidence modal / resolve flow (bundle.js openScanDetailModal /
+/// licenseScanResolve). Renaming a field here or there breaks the
+/// other consumer; keep the two in lockstep.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LicenseScanView {
+    pub id: String,
+    pub recipe: String,
+    pub source_sha256s: String,
+    pub scan_id: String,
+    pub aggregate: String,
+    pub status: String,
+    pub review_reason: Option<String>,
+    pub unknown_unresolved: i64,
+    pub attached_by: String,
+    pub attached_at: String,
+    pub note: Option<String>,
+    pub resolved_by: Option<String>,
+    pub resolved_at: Option<String>,
+    /// Whether this row's sha-set matches the recipe's CURRENT
+    /// `[[source]]` sha-set -- `Some(false)` means the verdict was
+    /// recorded for different sources (stale; the daemon will
+    /// re-scan). `None` when the comparison is indeterminate: no
+    /// recipe_path, unreadable recipe.toml, or a `path =` source
+    /// (designer hashes those payloads into the set; replicating
+    /// that walk here would duplicate the digest, so we abstain
+    /// rather than risk disagreeing with it).
+    pub matches_sources: Option<bool>,
 }
 
 /// Single-row target projection. Strict superset of [`TargetView`]: adds
@@ -496,6 +535,9 @@ pub fn load_target_detail(
     let decided_proposals = load_decided_proposals_for_target(&conn, target_id)
         .map_err(|e| format!("decided proposals: {e}"))?;
     let recipe_kind = classify_recipe_kind(journal_path, &target.name);
+    let license_scans =
+        load_license_scans_for_recipe(&conn, &target.name, target.recipe_path.as_deref())
+            .map_err(|e| format!("license scans: {e}"))?;
 
     Ok(TargetDetailView {
         target,
@@ -506,7 +548,78 @@ pub fn load_target_detail(
         pending_proposal,
         decided_proposals,
         recipe_kind,
+        license_scans,
     })
+}
+
+/// All scan verdicts recorded under this recipe name, newest first.
+/// Tolerates a pre-0012 journal (no `license_scans` table) by
+/// returning empty rather than erroring the whole target page.
+fn load_license_scans_for_recipe(
+    conn: &Connection,
+    recipe_name: &str,
+    recipe_path: Option<&str>,
+) -> rusqlite::Result<Vec<LicenseScanView>> {
+    let table_exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'license_scans'",
+        [],
+        |row| row.get(0),
+    )?;
+    if table_exists == 0 {
+        return Ok(Vec::new());
+    }
+    let current = recipe_path.and_then(current_source_sha_set);
+    let mut stmt = conn.prepare(
+        "SELECT id, recipe_name, source_sha256s, scan_id, aggregate, status,
+                review_reason, unknown_unresolved, attached_by, attached_at,
+                note, resolved_by, resolved_at
+         FROM license_scans WHERE recipe_name = ?1
+         ORDER BY attached_at DESC",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![recipe_name], |row| {
+        let source_sha256s: String = row.get(2)?;
+        let matches_sources = current.as_deref().map(|c| c == source_sha256s);
+        Ok(LicenseScanView {
+            id: row.get(0)?,
+            recipe: row.get(1)?,
+            source_sha256s,
+            scan_id: row.get(3)?,
+            aggregate: row.get(4)?,
+            status: row.get(5)?,
+            review_reason: row.get(6)?,
+            unknown_unresolved: row.get(7)?,
+            attached_by: row.get(8)?,
+            attached_at: row.get(9)?,
+            note: row.get(10)?,
+            resolved_by: row.get(11)?,
+            resolved_at: row.get(12)?,
+            matches_sources,
+        })
+    })?;
+    rows.collect()
+}
+
+/// The recipe's current sha-set in the framing of designer's
+/// `source_sha_set` (designer/src/promote.rs -- the canonical
+/// computation the promotion gate and scan daemon share): every
+/// `[[source]].sha256`, sorted, comma-joined ("" for sourceless
+/// recipes). Designer additionally hashes `path =` payloads into
+/// `path:<digest>` entries; any path-source here returns None
+/// (indeterminate) instead of recomputing that digest -- a partial
+/// reimplementation that could drift would be worse than
+/// abstaining. If designer ever changes the key shape, this
+/// comparison (not the rows themselves) is what goes stale.
+fn current_source_sha_set(recipe_path: &str) -> Option<String> {
+    let text = std::fs::read_to_string(Path::new(recipe_path).join("recipe.toml")).ok()?;
+    let doc: toml::Value = text.parse().ok()?;
+    let mut shas: Vec<String> = Vec::new();
+    if let Some(sources) = doc.get("source").and_then(|s| s.as_array()) {
+        for src in sources {
+            shas.push(src.get("sha256")?.as_str()?.to_string());
+        }
+    }
+    shas.sort();
+    Some(shas.join(","))
 }
 
 /// Mirror designer `proposal_diff`'s new-vs-update classification:
@@ -1803,6 +1916,152 @@ release = 1
         assert!(v.open_blocks.is_empty());
         assert!(v.pending_proposal.is_none());
         assert!(v.decided_proposals.is_empty());
+        // The fixture journal predates migration 0012 (no
+        // license_scans table); the page degrades to "no scans"
+        // instead of erroring.
+        assert!(v.license_scans.is_empty());
+    }
+
+    /// license_scans table per migrations 0012 + 0013, pared to the
+    /// columns load_license_scans_for_recipe SELECTs.
+    fn add_license_scans_table(p: &Path) {
+        let conn = Connection::open(p).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE license_scans (
+                 id TEXT PRIMARY KEY,
+                 recipe_name TEXT NOT NULL,
+                 source_sha256s TEXT NOT NULL,
+                 scan_id TEXT NOT NULL,
+                 aggregate TEXT NOT NULL,
+                 unknown_unresolved INTEGER NOT NULL,
+                 attached_by TEXT NOT NULL,
+                 attached_at TEXT NOT NULL,
+                 note TEXT,
+                 status TEXT NOT NULL DEFAULT 'attached',
+                 review_reason TEXT,
+                 resolved_by TEXT,
+                 resolved_at TEXT);",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn load_target_detail_collects_license_scans_by_recipe_name_newest_first() {
+        let (_tmp, p) = empty_target_detail_journal();
+        add_license_scans_table(&p);
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('t1', 'c1', 'patch', 'building');
+                 INSERT INTO license_scans (id, recipe_name, source_sha256s, scan_id, aggregate,
+                                            unknown_unresolved, attached_by, attached_at, status, review_reason)
+                     VALUES ('ls1', 'patch', 'aaa', 'scan-old', 'GPL-3.0-or-later', 0,
+                             'designer', '2026-06-01T00:00:00Z', 'auto', NULL),
+                            ('ls2', 'patch', 'bbb', 'scan-new', 'NOASSERTION', 3,
+                             'designer', '2026-06-06T00:00:00Z', 'needs_review', 'noassertion'),
+                            ('ls3', 'tar',   'ccc', 'scan-tar', 'GPL-3.0-or-later', 0,
+                             'designer', '2026-06-05T00:00:00Z', 'auto', NULL);",
+            )
+            .unwrap();
+        }
+        let v = load_target_detail(&p, "t1").unwrap();
+        let ids: Vec<&str> = v.license_scans.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["ls2", "ls1"], "this recipe only, newest first");
+        let s = &v.license_scans[0];
+        assert_eq!(s.recipe, "patch");
+        assert_eq!(s.scan_id, "scan-new");
+        assert_eq!(s.aggregate, "NOASSERTION");
+        assert_eq!(s.status, "needs_review");
+        assert_eq!(s.review_reason.as_deref(), Some("noassertion"));
+        assert_eq!(s.unknown_unresolved, 3);
+        // No recipe_path on the target -> sha-set comparison abstains.
+        assert!(v.license_scans.iter().all(|s| s.matches_sources.is_none()));
+    }
+
+    #[test]
+    fn license_scan_sha_set_comparison_flags_current_vs_stale() {
+        let (tmp, p) = empty_target_detail_journal();
+        add_license_scans_table(&p);
+        let recipe_dir = tmp.path().join("candidates").join("patch");
+        std::fs::create_dir_all(&recipe_dir).unwrap();
+        // Two sources, deliberately out of sorted order in the file:
+        // the computed set must sort before joining, like designer's
+        // source_sha_set does.
+        std::fs::write(
+            recipe_dir.join("recipe.toml"),
+            "[recipe]\nname = \"patch\"\nversion = \"2.8\"\nrelease = 1\n\
+             [[source]]\nurl = \"https://x/2.tar\"\nsha256 = \"bbb\"\n\
+             [[source]]\nurl = \"https://x/1.tar\"\nsha256 = \"aaa\"\n",
+        )
+        .unwrap();
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute(
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO targets (id, closure_id, name, state, recipe_path)
+                 VALUES ('t1', 'c1', 'patch', 'building', ?1)",
+                rusqlite::params![recipe_dir.display().to_string()],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO license_scans (id, recipe_name, source_sha256s, scan_id, aggregate,
+                                            unknown_unresolved, attached_by, attached_at, status)
+                     VALUES ('ls1', 'patch', 'aaa,bbb', 'scan-cur', 'GPL-3.0-or-later', 0,
+                             'designer', '2026-06-06T00:00:00Z', 'auto'),
+                            ('ls2', 'patch', 'old-sha', 'scan-old', 'GPL-3.0-or-later', 0,
+                             'designer', '2026-06-01T00:00:00Z', 'auto');",
+            )
+            .unwrap();
+        }
+        let v = load_target_detail(&p, "t1").unwrap();
+        assert_eq!(v.license_scans[0].id, "ls1");
+        assert_eq!(v.license_scans[0].matches_sources, Some(true));
+        assert_eq!(v.license_scans[1].matches_sources, Some(false));
+    }
+
+    #[test]
+    fn license_scan_sha_set_abstains_on_path_sources() {
+        let (tmp, p) = empty_target_detail_journal();
+        add_license_scans_table(&p);
+        let recipe_dir = tmp.path().join("candidates").join("filesystem");
+        std::fs::create_dir_all(&recipe_dir).unwrap();
+        // A path-source carries no sha256; designer hashes the payload
+        // into the set, which we do not replicate -- comparison must
+        // come back None, not Some(false).
+        std::fs::write(
+            recipe_dir.join("recipe.toml"),
+            "[recipe]\nname = \"filesystem\"\nversion = \"1\"\nrelease = 1\n\
+             [[source]]\npath = \"payload\"\n",
+        )
+        .unwrap();
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute(
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO targets (id, closure_id, name, state, recipe_path)
+                 VALUES ('t1', 'c1', 'filesystem', 'building', ?1)",
+                rusqlite::params![recipe_dir.display().to_string()],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO license_scans (id, recipe_name, source_sha256s, scan_id, aggregate,
+                                            unknown_unresolved, attached_by, attached_at, status)
+                     VALUES ('ls1', 'filesystem', 'path:deadbeef', 'scan-1', 'MIT', 0,
+                             'designer', '2026-06-06T00:00:00Z', 'auto');",
+            )
+            .unwrap();
+        }
+        let v = load_target_detail(&p, "t1").unwrap();
+        assert_eq!(v.license_scans[0].matches_sources, None);
     }
 
     #[test]

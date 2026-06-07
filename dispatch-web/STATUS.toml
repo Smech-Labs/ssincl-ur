@@ -5,7 +5,23 @@ progress_pct = 97
 last_invocation_works = true
 last_updated = "2026-06-07"
 notes = """
-2026-06-07 (latest): native popups replaced with modal dialogs.
+2026-06-07 (latest): license-scan verdict on the designer target
+page. TargetDetailView grows license_scans (LicenseScanView rows,
+field names mirroring designer-api's license_scan_json so the SPA
+feeds the existing #/license evidence modal + resolve flow without
+translation), loaded by recipe name from the journal's
+license_scans table (pre-0012 journals degrade to empty). Each row
+carries matches_sources: the recipe's current [[source]] sha-set
+(designer source_sha_set framing; path-sources abstain to None
+rather than re-implement the payload digest) compared against the
+row's recorded set, so the page can flag a stale verdict after a
+version bump. SPA: new "license" row in the target meta dl --
+status word (scan-status hues extended to .target-meta, plus amber
+for inline needs_review), aggregate + unknown-count click through
+to the shared openScanDetailModal. Three unit tests (newest-first
+by recipe name, current-vs-stale sha-set, path-source abstention).
+
+2026-06-07: native popups replaced with modal dialogs.
 window.prompt / confirm / alert across the SPA are gone; a shared
 dialogShell + modalForm / modalConfirm / modalInfo (promise-based,
 resolve null/false on Esc / backdrop / [x] / hashchange) now back

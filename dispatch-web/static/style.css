@@ -206,11 +206,15 @@ table.license-patterns td.snippet { width: 100%; color: var(--fg-mute); font-fam
 /* Scan-verdict status word: hue carries the distinction (Dark Reader
    remaps lightness), no backgrounds. auto = machine-clean (green),
    resolved = human-decided (blue), attached = legacy grandfathered
-   (purple); needs_review rows live in their own queue section. */
-.license-corpus .scan-status { font-family: var(--mono); }
-.license-corpus .scan-status.auto { color: var(--ok); }
-.license-corpus .scan-status.resolved { color: var(--link); }
-.license-corpus .scan-status.attached { color: var(--blocked); }
+   (purple); needs_review rows live in their own queue section on
+   #/license, but the same word also renders inline on the designer
+   target page's license row (.target-meta), where it needs the
+   amber. */
+.license-corpus .scan-status, .target-meta .scan-status { font-family: var(--mono); }
+.license-corpus .scan-status.auto, .target-meta .scan-status.auto { color: var(--ok); }
+.license-corpus .scan-status.resolved, .target-meta .scan-status.resolved { color: var(--link); }
+.license-corpus .scan-status.attached, .target-meta .scan-status.attached { color: var(--blocked); }
+.target-meta .scan-status.needs_review { color: var(--warn); }
 .license-corpus td.mono { font-family: var(--mono); }
 .license-corpus .license-section h3 {
   font-family: var(--mono);
@@ -973,6 +977,11 @@ table.license-patterns a.snippet-link:hover { color: var(--fg); text-decoration:
 }
 .designer-target-detail .target-meta dd { margin: 0; }
 .designer-target-detail .target-meta dd.empty { color: var(--fg-mute); }
+/* The license row reuses the License view's cell vocabulary
+   (.scan-status hues live with their siblings next to
+   .license-corpus above). */
+.designer-target-detail .target-meta .mono { font-family: var(--mono); }
+.designer-target-detail .target-meta .muted { color: var(--fg-mute); }
 .recipe-path-link {
   margin-left: 0.3em;
   color: var(--fg-mute);
