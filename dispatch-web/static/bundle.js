@@ -7034,11 +7034,20 @@
       teardown();
       backdrop.remove();
     };
+    let arrowNav = null; // set once the evidence body renders
     const onKey = (ev) => {
       if (ev.key === "Escape") {
         ev.preventDefault();
         close();
+        return;
       }
+      if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+      // Leave cursor keys alone inside text fields.
+      const t = ev.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+      if (!arrowNav) return;
+      ev.preventDefault();
+      arrowNav(ev.key === "ArrowLeft" ? -1 : 1, ev.shiftKey);
     };
     const onHashChange = () => {
       closed = true;
@@ -7153,6 +7162,16 @@
 
         const strip = h("div", { class: "scan-tabs" });
         const panel = h("div", { class: "scan-tab-panel" });
+        // Keyboard: ArrowLeft/Right steps the reference candidates,
+        // Shift+Arrow steps the file tabs. Set by renderPanel.
+        let stepRef = null;
+        function stepTab(delta) {
+          const ni = Math.max(0, Math.min(tabs.length - 1, idx + delta));
+          if (ni !== idx) {
+            idx = ni;
+            renderTabs();
+          }
+        }
         const noiseFiles = noise.reduce((n, g) => n + g.labels.length, 0);
         const noiseBtn = noise.length
           ? h(
@@ -7182,11 +7201,9 @@
             "button",
             {
               class: "act scan-tab-nav",
-              disabled: tabs.length < 2,
-              onclick: () => {
-                idx = (idx - 1 + tabs.length) % tabs.length;
-                renderTabs();
-              },
+              disabled: idx === 0,
+              title: "previous file (Shift+Left)",
+              onclick: () => stepTab(-1),
             },
             "<",
           ));
@@ -7219,11 +7236,9 @@
             "button",
             {
               class: "act scan-tab-nav",
-              disabled: tabs.length < 2,
-              onclick: () => {
-                idx = (idx + 1) % tabs.length;
-                renderTabs();
-              },
+              disabled: idx >= tabs.length - 1,
+              title: "next file (Shift+Right)",
+              onclick: () => stepTab(1),
             },
             ">",
           ));
@@ -7245,6 +7260,7 @@
           clear(panel);
           const g = tabs[idx];
           if (!g) {
+            stepRef = null;
             panel.appendChild(h("p", { class: "empty" },
               "no license-shaped content among the unidentified files -- " +
               "nothing here changes the aggregate"));
@@ -7351,12 +7367,24 @@
           });
 
           let ranked = null;
+          const refPrev = h(
+            "button",
+            { class: "act scan-tab-nav", title: "previous reference (Left)" },
+            "<",
+          );
+          const refNext = h(
+            "button",
+            { class: "act scan-tab-nav", title: "next reference (Right)" },
+            ">",
+          );
           function showCandidate() {
             if (!ranked || !ranked.length) return;
             const c = ranked[refIdx];
             navLabel.textContent =
               `${c.id}  ${Math.round(c.score * 100)}% common  (${refIdx + 1}/${ranked.length})`;
             spdxInput.value = c.id;
+            refPrev.disabled = refIdx === 0;
+            refNext.disabled = refIdx >= ranked.length - 1;
             renderCompareSegments(snippetPre, c.segA);
             renderCompareSegments(referencePre, c.segB);
             scrollToFirstHit(snippetPre);
@@ -7364,9 +7392,14 @@
           }
           const step = (delta) => {
             if (!ranked || !ranked.length) return;
-            refIdx = (refIdx + delta + ranked.length) % ranked.length;
+            const ni = Math.max(0, Math.min(ranked.length - 1, refIdx + delta));
+            if (ni === refIdx) return;
+            refIdx = ni;
             showCandidate();
           };
+          stepRef = step;
+          refPrev.onclick = () => step(-1);
+          refNext.onclick = () => step(1);
 
           panel.appendChild(h(
             "div",
@@ -7380,13 +7413,7 @@
             h(
               "div",
               { class: "compare-pane" },
-              h(
-                "div",
-                { class: "book-nav" },
-                h("button", { class: "act scan-tab-nav", onclick: () => step(-1) }, "<"),
-                navLabel,
-                h("button", { class: "act scan-tab-nav", onclick: () => step(1) }, ">"),
-              ),
+              h("div", { class: "book-nav" }, refPrev, navLabel, refNext),
               referencePre,
             ),
           ));
@@ -7451,6 +7478,10 @@
 
         body.appendChild(strip);
         body.appendChild(panel);
+        arrowNav = (delta, shifted) => {
+          if (shifted) stepTab(delta);
+          else if (stepRef) stepRef(delta);
+        };
         renderTabs();
       })
       .catch((e) => {
