@@ -234,6 +234,18 @@ free-form.
   it is genuinely optional. (Born at info severity during the
   2026-06 metadata seeding transition; graduated to warning once the
   wave landed.)
+- **L10 -- description-missing (warning).** `[recipe].description`
+  absent or empty. Unlike `homepage`, every scaffold has written the
+  field since day one, so this warns immediately -- no transition
+  parking.
+- **L11 -- description-provenance (warning).** The description reads
+  like provenance or build notes instead of end-user text: a
+  signature-verification note ("GPG-verified", "GOODSIG"), a checksum
+  mention (`sha256`/`sha512`), "TOFU", a key fingerprint, a wave
+  label ("Wave E"), dependency rationale ("cmake dep"), or the
+  "canonical X release of Y" tautology. Heuristic, hence a warning,
+  but every match in the 2026-06 tree audit was a real misfile. The
+  content contract lives under `[recipe]` below.
 
 ### `[recipe]` -- identity
 
@@ -256,9 +268,22 @@ would otherwise be unavailable to them.
   verbatim on the produced pkg-meta manifests' `[package]` block.
 - `release` is an integer that increments when the recipe changes
   without an upstream version bump (same convention as RPM's Release).
-- `description` is a one-line summary. It propagates verbatim into
-  the `[meta]` table of every pkg-meta manifest the build emits (see
-  [`format.md`](format.md)). `license_hint` is required (a SPDX
+- `description` is one line of **end-user text**. It answers "what
+  does this package do for me" for someone reading `pkg info` or
+  `pkg search` output -- pkg-cli renders `[meta]` verbatim (see
+  [`../components/pkg-cli.md`](../components/pkg-cli.md)).
+  Functionality is the content: say what the thing does, plainly.
+  Good: `"GNU Compiler Collection"`, `"Linux kernel module loading
+  utilities (modprobe, insmod, rmmod, depmod, lsmod)"`. Not
+  descriptions: provenance ("canonical GNU release of foo"), the
+  verification trail ("GPG-verified <fingerprint>", "sha256 TOFU
+  2026-06-05"), dependency rationale ("cmake dep", "Wave E"), or
+  release-bump history ("r2: + gmp build dep"). The verification
+  trail belongs in a TOML comment next to the `[[source]]` it
+  verifies; the rest belongs in the proposal note or commit message.
+  L10/L11 above lint the field. `description` propagates verbatim
+  into the `[meta]` table of every pkg-meta manifest the build emits
+  (see [`format.md`](format.md)). `license_hint` is required (a SPDX
   expression; the loader rejects a recipe with the field missing or
   empty). autobuilder-license still scans the source tree on every
   build and may emit a refinement proposal; the hint is the
@@ -267,8 +292,10 @@ would otherwise be unavailable to them.
   `http(s)` URL -- distinct from any tarball `url` in `[[source]]`.
   Propagates to `[meta]` like `description`.
 - `summary` is optional: longer multi-line prose (a TOML multi-line
-  string), the package's "extended description". Propagates to
-  `[meta]` like `description`. ASCII only, as everywhere.
+  string), the package's "extended description". Same audience and
+  content contract as `description` -- end-user functionality, never
+  provenance or build notes. Propagates to `[meta]` like
+  `description`. ASCII only, as everywhere.
 - `arch` is an optional override (string). Omit it -- the pipeline
   resolves architecture from the build target. Set it only for a
   recipe that is genuinely arch-locked.
