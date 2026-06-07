@@ -7113,6 +7113,11 @@
         let refIds = null;
         let refIdx = 0;
         const refTexts = new Map();
+        // Per-unknown commonality ranking: every bundled reference
+        // scored against the snippet with the same LCS machinery
+        // the highlighter uses, best match first. Cached so
+        // re-entering book mode is instant.
+        const rankCache = new Map();
 
         const strip = h("div", { class: "scan-tabs" });
         const panel = h("div", { class: "scan-tab-panel" });
@@ -7260,41 +7265,70 @@
             return;
           }
 
-          // Book mode: snippet vs reference, toggling by
-          // popularity. Only text content mutates on toggle.
+          // Book mode: snippet vs reference with the commonality
+          // highlighter, references ordered best-match first. Only
+          // pane contents mutate on toggle -- fixed pane sizes, no
+          // reflow.
           const spdxInput = h("input", {
             type: "text",
             class: "book-spdx",
             value: u.suggested_spdx || "",
             placeholder: "SPDX expression",
           });
-          const navLabel = h("span", { class: "mono book-nav-label" }, "loading...");
-          const referencePre = h("pre", { class: "compare-text" }, "loading...");
+          const navLabel = h("span", { class: "mono book-nav-label" }, "ranking...");
+          const snippetPre = h(
+            "pre", { class: "compare-text" }, u.snippet || "(empty / binary)");
+          const referencePre = h("pre", { class: "compare-text" }, "ranking...");
 
-          async function showCandidate() {
-            if (!refIds || !refIds.length) return;
-            const id = refIds[refIdx];
-            navLabel.textContent = `${id}  (${refIdx + 1}/${refIds.length})`;
-            spdxInput.value = id;
-            referencePre.textContent = "loading...";
-            try {
+          function commonalityScore(segs) {
+            let hit = 0;
+            let total = 0;
+            for (const seg of segs) {
+              total += seg.text.length;
+              if (seg.hit) hit += seg.text.length;
+            }
+            return total ? hit / total : 0;
+          }
+
+          async function ensureRanking() {
+            if (rankCache.has(u.id)) return rankCache.get(u.id);
+            if (!refIds) {
+              const dd = await apiGet("/license/v1/reference");
+              refIds = (dd && dd.licenses) || [];
+            }
+            const snippet = u.snippet || "";
+            const ranked = [];
+            for (const id of refIds) {
               let text = refTexts.get(id);
               if (text == null) {
                 const dd = await apiGet(
                   `/license/v1/reference/${encodeURIComponent(id)}`);
-                text = dd.text || "";
+                text = cmpWrap(dd.text || "", CMP_WRAP_COLS);
                 refTexts.set(id, text);
               }
-              referencePre.textContent = text;
-              referencePre.scrollTop = 0;
-            } catch (e) {
-              referencePre.textContent =
-                `reference unavailable: ${(e && e.message) || e}`;
+              const { segA, segB } = cmpHighlight(snippet, text);
+              ranked.push({ id, score: commonalityScore(segA), segA, segB });
             }
+            ranked.sort((a, b) => b.score - a.score);
+            rankCache.set(u.id, ranked);
+            return ranked;
+          }
+
+          let ranked = null;
+          function showCandidate() {
+            if (!ranked || !ranked.length) return;
+            const c = ranked[refIdx];
+            navLabel.textContent =
+              `${c.id}  ${Math.round(c.score * 100)}% common  (${refIdx + 1}/${ranked.length})`;
+            spdxInput.value = c.id;
+            renderCompareSegments(snippetPre, c.segA);
+            renderCompareSegments(referencePre, c.segB);
+            scrollToFirstHit(snippetPre);
+            scrollToFirstHit(referencePre);
           }
           const step = (delta) => {
-            if (!refIds || !refIds.length) return;
-            refIdx = (refIdx + delta + refIds.length) % refIds.length;
+            if (!ranked || !ranked.length) return;
+            refIdx = (refIdx + delta + ranked.length) % ranked.length;
             showCandidate();
           };
 
@@ -7305,7 +7339,7 @@
               "div",
               { class: "compare-pane" },
               h("h3", null, "unidentified snippet"),
-              h("pre", { class: "compare-text" }, u.snippet || "(empty / binary)"),
+              snippetPre,
             ),
             h(
               "div",
@@ -7352,34 +7386,17 @@
             ),
           ));
 
-          const startCandidates = () => {
-            // The scan's own suggestion leads when it names a
-            // bundled reference (base id so -or-later forms hit).
-            if (u.suggested_spdx) {
-              const base = u.suggested_spdx
-                .replace(/-or-later$/, "-only")
-                .replace(/\+$/, "");
-              const i = refIds.findIndex(
-                (c) => c === u.suggested_spdx || c === base);
-              refIdx = i > 0 ? i : 0;
-            } else {
-              refIdx = 0;
-            }
-            showCandidate();
-          };
-          if (refIds) {
-            startCandidates();
-          } else {
-            apiGet("/license/v1/reference")
-              .then((dd) => {
-                refIds = (dd && dd.licenses) || [];
-                startCandidates();
-              })
-              .catch((e) => {
-                navLabel.textContent =
-                  `reference list unavailable: ${(e && e.message) || e}`;
-              });
-          }
+          ensureRanking()
+            .then((r) => {
+              ranked = r;
+              refIdx = 0; // best commonality first
+              showCandidate();
+            })
+            .catch((e) => {
+              navLabel.textContent =
+                `reference ranking unavailable: ${(e && e.message) || e}`;
+              referencePre.textContent = "";
+            });
         }
 
         body.appendChild(strip);
