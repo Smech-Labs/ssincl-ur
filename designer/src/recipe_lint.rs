@@ -18,14 +18,15 @@
 //!   L6  placeholder      WARN   -- a source still carries a "TODO" url/sha256
 //!   L7  key-armor        WARN   -- upstream-key.asc is not a PGP pubkey block
 //!   L8  key-orphan       WARN   -- upstream-key.asc but no remote source
-//!   L9  homepage-missing INFO   -- [recipe].homepage absent or empty
+//!   L9  homepage-missing WARN   -- [recipe].homepage absent or empty
+//!                                   (silent when every source is in-tree)
 //!
-//! L9 is info-level during the metadata TRANSITION: the live recipe
-//! tree predates the homepage key and is being seeded; gating or even
-//! warning now would paint every recipe red for a known, planned gap.
-//! Once the seeding wave has landed, L9 graduates to a warning
-//! (docs/design/recipes.md records the same transition note).
-//! Missing `summary` is deliberately not linted -- genuinely optional.
+//! L9 was born at info severity during the 2026-06 metadata seeding
+//! transition and graduated to a warning once the wave landed. It is
+//! silent for in-tree-only recipes (same shape as L5/L8): a
+//! urlinux-own packaging construct has no upstream project to point
+//! at. Missing `summary` is deliberately not linted -- genuinely
+//! optional.
 //!
 //! The loader's own hard rejections (empty name, bad sha256 shape,
 //! url+path ambiguity, reserved env keys, ...) are deliberately not
@@ -73,9 +74,6 @@ impl Diagnostic {
     }
     fn warn(code: &'static str, message: String) -> Self {
         Diagnostic { severity: Severity::Warn, code, message }
-    }
-    fn info(code: &'static str, message: String) -> Self {
-        Diagnostic { severity: Severity::Info, code, message }
     }
     pub fn is_error(&self) -> bool {
         self.severity == Severity::Error
@@ -300,16 +298,20 @@ fn check_upstream_key(dir: &Path, doc: &toml::Value, out: &mut Vec<Diagnostic>) 
     }
 }
 
-/// L9: `[recipe].homepage` absent or empty. Info-level during the
-/// metadata transition (the tree is being seeded; see the module doc);
-/// graduates to `Diagnostic::warn` once the seeding wave has landed.
+/// L9: `[recipe].homepage` absent or empty. Silent when every source
+/// is in-tree -- a urlinux-own packaging construct has no upstream
+/// project to point at (the L5/L8 in-tree-silence shape).
 fn check_homepage(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
+    let has_remote = sources(doc).iter().any(|s| s.get("url").is_some());
+    if !has_remote {
+        return;
+    }
     let homepage = doc
         .get("recipe")
         .and_then(|r| str_field(r, "homepage"))
         .unwrap_or("");
     if homepage.trim().is_empty() {
-        out.push(Diagnostic::info(
+        out.push(Diagnostic::warn(
             "homepage-missing",
             "[recipe] has no homepage; add the project landing page (https://...)".to_string(),
         ));
@@ -463,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn homepage_missing_is_info() {
+    fn homepage_missing_is_warn() {
         let dir = tempfile::tempdir().unwrap();
         write_recipe(
             dir.path(),
@@ -471,20 +473,33 @@ mod tests {
         );
         let diags = lint_recipe_dir(dir.path()).unwrap();
         assert_eq!(codes(&diags), vec!["homepage-missing"]);
-        assert_eq!(diags[0].severity, Severity::Info);
+        assert_eq!(diags[0].severity, Severity::Warn);
         assert!(!diags[0].is_error());
     }
 
     #[test]
-    fn homepage_empty_is_info() {
+    fn homepage_empty_is_warn() {
         let dir = tempfile::tempdir().unwrap();
         write_recipe(
             dir.path(),
-            "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\nhomepage = \"\"\nlicense_hint = \"GPL-3.0-or-later\"\n\n[[source]]\npath = \"source\"\n",
+            "[recipe]\nname = \"m4\"\nversion = \"9.9.9\"\nrelease = 1\nhomepage = \"\"\nlicense_hint = \"GPL-3.0-or-later\"\n\n[[source]]\nname = \"main\"\nurl = \"https://x/m4-9.9.9.tar.gz\"\nsha256 = \"abc\"\n",
         );
         let diags = lint_recipe_dir(dir.path()).unwrap();
         assert_eq!(codes(&diags), vec!["homepage-missing"]);
-        assert_eq!(diags[0].severity, Severity::Info);
+        assert_eq!(diags[0].severity, Severity::Warn);
+    }
+
+    #[test]
+    fn homepage_missing_silent_for_intree_only() {
+        // urlinux-own packaging constructs (filesystem, os-release,
+        // sysusers) fetch nothing; no upstream means no homepage nag.
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            "[recipe]\nname = \"os-release\"\nversion = \"0.1.0\"\nrelease = 1\nlicense_hint = \"Apache-2.0\"\n\n[[source]]\npath = \"source\"\n",
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
     }
 
     #[test]

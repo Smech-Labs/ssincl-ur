@@ -4,6 +4,30 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-07"
 notes = """
+2026-06-07: L9 homepage-missing graduated info -> warn; in-tree
+carve-out.
+
+The metadata seeding wave landed (97/97 promoted), ending the
+transition: check_homepage now emits Diagnostic::warn. New
+carve-out, same shape as L5/L8: silent when every source is
+in-tree, because a urlinux-own packaging construct (filesystem,
+os-release, sysusers -- currently the only three) has no upstream
+project to point at. No name list; the signal is structural.
+
+Severity::Info stays (documented parking severity for future
+transitions; CLI still counts infos) but the private
+Diagnostic::info constructor is gone with its last user.
+docs/design/recipes.md updated first (beba1c2).
+
+Live sweep: designer fmt --check over the 99 canonical recipes =
+0 errors, 0 homepage warnings, 0 infos (one pre-existing unrelated
+L5 version-drift on sqlite: upstream encodes 3.53.2 as 3530200 in
+the tarball URL).
+
+Tests: homepage_missing_is_warn, homepage_empty_is_warn (remote
+fixture), homepage_missing_silent_for_intree_only. 644 lib tests
+green.
+
 2026-06-07: license scan completion enforced at promotion.
 
 license-mcp went operational (first full drive: libbsd 404-file
