@@ -44,8 +44,12 @@ pub struct StubRecipe<'a> {
     pub url: &'a str,
     pub sha256: &'a str,
     pub size: u64,
-    /// Optional one-line description. Empty if the operator didn't
-    /// provide one.
+    /// Optional one-line description: end-user text answering "what
+    /// does this package do" (`pkg info`/`pkg search` render it
+    /// verbatim). Functionality only -- provenance, verification
+    /// notes, and dep-rationale belong in [[source]] comments or the
+    /// commit message, never here (docs/design/recipes.md, L10/L11).
+    /// Empty if the operator didn't provide one.
     pub description: &'a str,
     /// Required SPDX license expression. Operators must supply a
     /// real value -- the scaffolder refuses an empty string. No
@@ -74,6 +78,8 @@ pub struct FetchSpec<'a> {
     pub sha256: Option<&'a str>,
     pub verify: VerifyMode<'a>,
     pub version: Option<&'a str>,
+    /// Same contract as [`StubRecipe::description`]: end-user
+    /// functionality, never provenance.
     pub description: &'a str,
     pub license_hint: &'a str,
 }

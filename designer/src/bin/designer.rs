@@ -78,6 +78,11 @@ usage:
                                                       under data/designer/candidates/<name>/<id>/.
                                                       --license is REQUIRED with --from-url
                                                       (SPDX expression; no placeholder accepted).
+                                                      --description is one line of END-USER text:
+                                                      what does this package do. Functionality
+                                                      only -- provenance, GPG/sha verification
+                                                      notes, and dep-rationale go in [[source]]
+                                                      comments or the commit message, not here.
     designer redo         <data-dir> <closure> <name> --recipe-path PATH [--no-release-bump]
                           [--homepage URL] [--summary-file PATH]
                                                       re-run designer over an existing
@@ -94,7 +99,11 @@ usage:
                                                       to clone verbatim without bumping.
                                                       Output is reviewed via `designer
                                                       review` exactly like a from-scratch
-                                                      designer attempt.
+                                                      designer attempt. --homepage and
+                                                      --summary-file fill [recipe] metadata:
+                                                      end-user content only (what does this
+                                                      package do), never provenance or
+                                                      verification notes.
     designer reap         <data-dir> <closure> [--dry-run]
                                                       reclaim a terminal (abandoned/completed)
                                                       closure's on-disk iteration artifacts
