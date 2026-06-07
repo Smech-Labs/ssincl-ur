@@ -7565,8 +7565,32 @@
   // The computed value is offered as a canned chip when the scan
   // produced one (low-confidence case); NOASSERTION never is.
   async function licenseScanResolve(s) {
+    // Pre-fill = computed aggregate + everything the curator BOOKED
+    // from this scan's evidence (each booked unknown points at its
+    // pattern's SPDX) -- the review session's conclusions, assembled.
+    let prefill = s.aggregate !== "NOASSERTION" ? s.aggregate : "";
+    try {
+      const d = await apiGet(`/license/v1/scans/${encodeURIComponent(s.scan_id)}`);
+      const booked = [...new Set(
+        (d.unknowns || [])
+          .map((u) => u.resolved_spdx)
+          .filter(Boolean)
+          // Skip ids the computed aggregate already carries.
+          .filter((spdx) => !(s.aggregate || "").includes(spdx))
+          // Compound expressions need parens inside an AND chain.
+          .map((spdx) => (/\sOR\s/.test(spdx) ? `(${spdx})` : spdx)),
+      )];
+      if (booked.length) {
+        prefill = prefill ? `${prefill} AND ${booked.join(" AND ")}` : booked.join(" AND ");
+      }
+    } catch (_e) {
+      /* detail unavailable -- fall back to the computed value */
+    }
     const canned = [];
-    if (s.aggregate && s.aggregate !== "NOASSERTION") canned.push(s.aggregate);
+    if (prefill) canned.push(prefill);
+    if (s.aggregate && s.aggregate !== "NOASSERTION" && s.aggregate !== prefill) {
+      canned.push(s.aggregate);
+    }
     const v = await modalForm({
       title: `resolve license for ${s.recipe}`,
       submitLabel: "resolve",
@@ -7575,6 +7599,7 @@
           key: "aggregate",
           label: `final SPDX aggregate (computed: ${s.aggregate}; reason: ${s.review_reason || "?"})`,
           required: true,
+          value: prefill,
           canned,
         },
         { key: "note", label: "note", required: false },

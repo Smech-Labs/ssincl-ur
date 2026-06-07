@@ -557,6 +557,19 @@ fn scan_detail(state: &ApiState, id: &str) -> HttpResponse {
     const SCAN_DETAIL_UNKNOWNS_MAX: usize = 2000;
     let unknowns_total = unknowns.len();
     unknowns.truncate(SCAN_DETAIL_UNKNOWNS_MAX);
+    // For booked unknowns, surface WHAT they were booked as -- the
+    // resolve flow pre-fills "computed + booked" from this.
+    let mut booked_spdx: HashMap<String, String> = HashMap::new();
+    for u in &unknowns {
+        if let Some(pid) = u.resolved_by_pattern_id.as_ref() {
+            let key = pid.to_string();
+            if !booked_spdx.contains_key(&key) {
+                if let Ok(Some(p)) = j.get_pattern(pid) {
+                    booked_spdx.insert(key, p.spdx);
+                }
+            }
+        }
+    }
     HttpResponse::ok(json!({
         "id": scan.id.to_string(),
         "started_at": scan.started_at,
@@ -573,6 +586,10 @@ fn scan_detail(state: &ApiState, id: &str) -> HttpResponse {
             "suggested_spdx": u.suggested_spdx,
             "suggested_score": u.suggested_score,
             "resolved_by_pattern_id": u.resolved_by_pattern_id.as_ref().map(|p| p.to_string()),
+            "resolved_spdx": u
+                .resolved_by_pattern_id
+                .as_ref()
+                .and_then(|p| booked_spdx.get(&p.to_string())),
             "resolved_at": u.resolved_at,
         })).collect::<Vec<_>>(),
     }))
@@ -1466,6 +1483,13 @@ mod tests {
         let p = st.journal().get_pattern(&pid).unwrap().unwrap();
         assert_eq!(p.created_by, "sofar");
         assert!(p.snippet_text.contains("Example Corp"));
+
+        // The detail now names what the unknown was booked as -- the
+        // scan-resolve pre-fill consumes this.
+        const BOOKED: &str = "BSD-3-Clause OR GPL-2.0-only";
+        let d2 = get_viewer(&st, &format!("/license/v1/scans/{scan_id}"));
+        assert_eq!(d2.body["unknowns"][0]["resolved_spdx"], BOOKED, "{:?}", d2.body);
+        assert!(!d2.body["unknowns"][0]["resolved_at"].is_null());
 
         // Re-resolution refused; vague value blacklist-shaped errors are 400.
         let again = handle_request(
