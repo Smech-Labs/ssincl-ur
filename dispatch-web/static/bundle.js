@@ -6920,7 +6920,7 @@
           key: "reason",
           label: "reason",
           required: true,
-          canned: ["bad match", "too generic", "license rejected"],
+          canned: ["bad match", "too generic"],
         },
       ],
     });
