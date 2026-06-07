@@ -71,6 +71,49 @@ pub struct RunSummaryView {
     /// is empty or stat fails -- callers should treat this as
     /// "unknown timestamp" rather than 1970.
     pub mtime_ms: u64,
+    /// Recipe names from the manifest's [[jobs]], capped at
+    /// RECIPE_HINT_MAX entries. Empty when the manifest is absent or
+    /// unparseable; recipes_total carries the uncapped count.
+    pub recipes: Vec<String>,
+    pub recipes_total: u64,
+    pub recipes_ok: u64,
+    pub recipes_fail: u64,
+}
+
+/// Cap on the recipe-name hint per run. The SPA shows up to three
+/// names plus a "+N" tail computed from recipes_total; shipping every
+/// name for a full-rebuild run (~100 jobs) would bloat the timeline
+/// payload for no rendered benefit.
+const RECIPE_HINT_MAX: usize = 6;
+
+#[derive(Debug, Default, Deserialize)]
+struct RunManifest {
+    #[serde(default)]
+    run: RunManifestRun,
+    #[serde(default)]
+    jobs: Vec<RunManifestJob>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RunManifestRun {
+    #[serde(default)]
+    summary: RunManifestSummary,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RunManifestSummary {
+    #[serde(default)]
+    recipes_total: u64,
+    #[serde(default)]
+    recipes_ok: u64,
+    #[serde(default)]
+    recipes_fail: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RunManifestJob {
+    #[serde(default)]
+    recipe: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -223,12 +266,18 @@ fn load_recent_runs(repo: &str, stage_root: &Path) -> Vec<RunSummaryView> {
         let manifest_present = manifest_path.is_file();
         let manifest_sig_present = sig_path.is_file();
         let mtime_ms = newest_mtime_ms(&[&path, &manifest_path, &sig_path]);
+        let (recipes, recipes_total, recipes_ok, recipes_fail) =
+            read_manifest_summary(&manifest_path);
         out.push(RunSummaryView {
             run_id,
             repo: repo.to_string(),
             manifest_present,
             manifest_sig_present,
             mtime_ms,
+            recipes,
+            recipes_total,
+            recipes_ok,
+            recipes_fail,
         });
     }
     // Newest first. mtime_ms is the canonical anchor; ties broken by
@@ -236,6 +285,30 @@ fn load_recent_runs(repo: &str, stage_root: &Path) -> Vec<RunSummaryView> {
     // stable order even when filesystem mtimes round-trip identically.
     out.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms).then(b.run_id.cmp(&a.run_id)));
     out
+}
+
+/// Best-effort recipe hint from a run's manifest.toml: (capped recipe
+/// names, total, ok, fail). All-empty/zero when the manifest is
+/// missing or malformed -- the run row still renders, just without
+/// the hint.
+fn read_manifest_summary(manifest_path: &Path) -> (Vec<String>, u64, u64, u64) {
+    let Ok(raw) = std::fs::read_to_string(manifest_path) else {
+        return (Vec::new(), 0, 0, 0);
+    };
+    let Ok(m) = toml::from_str::<RunManifest>(&raw) else {
+        return (Vec::new(), 0, 0, 0);
+    };
+    let mut recipes: Vec<String> = m
+        .jobs
+        .into_iter()
+        .map(|j| j.recipe)
+        .filter(|r| !r.is_empty())
+        .collect();
+    // Older manifests may lack [run.summary]; fall back to the job
+    // count so the SPA's "+N" tail never goes negative.
+    let total = m.run.summary.recipes_total.max(recipes.len() as u64);
+    recipes.truncate(RECIPE_HINT_MAX);
+    (recipes, total, m.run.summary.recipes_ok, m.run.summary.recipes_fail)
 }
 
 fn newest_mtime_ms(paths: &[&Path]) -> u64 {
@@ -474,6 +547,80 @@ mod tests {
         assert!(v.recent_runs[0].manifest_sig_present);
         for r in &v.recent_runs {
             assert_eq!(r.repo, "stage-dev");
+        }
+    }
+
+    const MANIFEST_TWO_JOBS: &str = r#"
+[run]
+id = "01HZ000000000000000000000A"
+mode = "release"
+
+[run.summary]
+recipes_total = 2
+recipes_ok = 1
+recipes_fail = 1
+
+[[jobs]]
+id = "01HZ00000000000000000000J1"
+recipe = "filesystem"
+state = "succeeded"
+
+[[jobs]]
+id = "01HZ00000000000000000000J2"
+recipe = "zlib"
+state = "failed"
+"#;
+
+    #[test]
+    fn run_summary_carries_recipe_hint_from_manifest() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "stage-dev", TARGETS_HELLO);
+        let run = d.path().join("stage-dev").join("runs").join("01HZ000000000000000000000A");
+        fs::create_dir_all(&run).unwrap();
+        fs::write(run.join("manifest.toml"), MANIFEST_TWO_JOBS).unwrap();
+        let v = load_detail(d.path(), "stage-dev").unwrap();
+        let r = &v.recent_runs[0];
+        assert_eq!(r.recipes, vec!["filesystem".to_string(), "zlib".to_string()]);
+        assert_eq!(r.recipes_total, 2);
+        assert_eq!(r.recipes_ok, 1);
+        assert_eq!(r.recipes_fail, 1);
+    }
+
+    #[test]
+    fn run_summary_caps_recipe_hint_but_keeps_total() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "stage-dev", TARGETS_HELLO);
+        let run = d.path().join("stage-dev").join("runs").join("01HZ000000000000000000000B");
+        fs::create_dir_all(&run).unwrap();
+        let mut body = String::from("[run]\nid = \"x\"\n");
+        for i in 0..10 {
+            body.push_str(&format!("[[jobs]]\nrecipe = \"pkg-{i}\"\n"));
+        }
+        fs::write(run.join("manifest.toml"), body).unwrap();
+        let v = load_detail(d.path(), "stage-dev").unwrap();
+        let r = &v.recent_runs[0];
+        assert_eq!(r.recipes.len(), RECIPE_HINT_MAX);
+        assert_eq!(r.recipes[0], "pkg-0");
+        // no [run.summary] -- total falls back to the job count.
+        assert_eq!(r.recipes_total, 10);
+    }
+
+    #[test]
+    fn run_summary_tolerates_missing_or_malformed_manifest() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "stage-dev", TARGETS_HELLO);
+        let runs = d.path().join("stage-dev").join("runs");
+        fs::create_dir_all(runs.join("01HZ000000000000000000000C")).unwrap();
+        let bad = runs.join("01HZ000000000000000000000D");
+        fs::create_dir_all(&bad).unwrap();
+        fs::write(bad.join("manifest.toml"), "not toml [").unwrap();
+        let v = load_detail(d.path(), "stage-dev").unwrap();
+        assert_eq!(v.recent_runs.len(), 2);
+        for r in &v.recent_runs {
+            assert!(r.recipes.is_empty());
+            assert_eq!(r.recipes_total, 0);
+            assert_eq!(r.recipes_ok, 0);
+            assert_eq!(r.recipes_fail, 0);
         }
     }
 

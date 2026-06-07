@@ -3,9 +3,20 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 97
 last_invocation_works = true
-last_updated = "2026-06-06"
+last_updated = "2026-06-07"
 notes = """
-2026-06-06 (latest): designer target review page streamlining.
+2026-06-07 (latest): runs timeline de-crypticized. /local/runs
+(and per-repo recent runs) now parse each run's manifest.toml
+best-effort: RunSummaryView carries recipes (name hint capped at 6),
+recipes_total/ok/fail; missing/malformed manifests degrade to
+empty/zero. SPA runs table: run id links to #/builds/<run_id> (the
+existing build detail view -- verified the dispatcher serves
+/api/v1/runs/<id> for the oldest on-disk run dirs), new recipes
+column with the builds-list 3-names-plus-N hint and a red "N
+failed" marker, and the when column switched from raw ISO to
+fmtAgo-with-ISO-title matching every other view. last_updated bumped.
+
+2026-06-06: designer target review page streamlining.
 (1) review diff section: omitted for NEW recipes (degenerates to
 "everything added", duplicating the recipe-files section) and
 auto-opened for UPDATEs (open flag fires the lazy fetch on first

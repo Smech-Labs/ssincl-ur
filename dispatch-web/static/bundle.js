@@ -6122,6 +6122,24 @@
     return wrap;
   }
 
+  // Recipe hint for a run row: single-recipe runs show just the name,
+  // larger runs show up to three names plus a +N tail. The server caps
+  // the shipped list, so the tail count comes from recipes_total, not
+  // the list length. A failing run appends a red "N failed" marker.
+  function renderRunRecipes(r) {
+    if (!r.recipes || r.recipes.length === 0) {
+      return h("span", { class: "fg-mute" }, "--");
+    }
+    const total = r.recipes_total || r.recipes.length;
+    const head = r.recipes.slice(0, 3).join(", ");
+    const label =
+      total <= 3 ? head : `${head} +${total - 3}`;
+    const fail = r.recipes_fail
+      ? h("span", { class: "s-failed" }, ` ${r.recipes_fail} failed`)
+      : null;
+    return h("span", { title: r.recipes.join(", ") }, label, fail);
+  }
+
   // Shared: render a runs table. `showRepo: true` adds a repo column
   // (used by /#/runs cross-repo view); false omits it (per-repo
   // dashboard already names the repo in the header).
@@ -6139,6 +6157,7 @@
           h("th", null, "when"),
           showRepo ? h("th", null, "repo") : null,
           h("th", null, "run id"),
+          h("th", null, "recipes"),
           h("th", null, "manifest"),
           h("th", null, "signed"),
         ),
@@ -6146,11 +6165,12 @@
       h(
         "tbody",
         null,
-        runs.map((r) =>
-          h(
+        runs.map((r) => {
+          const iso = fmtMtime(r.mtime_ms);
+          return h(
             "tr",
             null,
-            h("td", { class: "ts" }, fmtMtime(r.mtime_ms)),
+            h("td", { class: "ts", title: iso }, iso ? fmtAgo(iso) : "--"),
             showRepo
               ? h(
                   "td",
@@ -6165,18 +6185,26 @@
             h(
               "td",
               null,
-              h("code", null, r.run_id),
+              h(
+                "a",
+                {
+                  class: "id-build",
+                  href: `#/builds/${encodeURIComponent(r.run_id)}`,
+                },
+                r.run_id,
+              ),
             ),
+            h("td", null, renderRunRecipes(r)),
             h("td", null, r.manifest_present ? "yes" : "no"),
             h("td", null, r.manifest_sig_present ? "yes" : "no"),
-          ),
-        ),
+          );
+        }),
       ),
     );
   }
 
   function fmtMtime(ms) {
-    if (!ms) return "(unknown)";
+    if (!ms) return "";
     return new Date(ms).toISOString();
   }
 
