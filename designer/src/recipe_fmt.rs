@@ -53,19 +53,36 @@ const PATCH_KEYS: &[&str] = &["file", "strip", "stage"];
 const INDENT: &str = "    ";
 
 /// Set (or overwrite) the human-facing metadata keys in a recipe's
-/// `[recipe]` section: `homepage` (absolute http(s) URL) and `summary`
-/// (multi-line prose, emitted as a triple-quoted TOML string). Either
-/// may be `None` to leave the existing value untouched. Returns the
-/// recipe in canonical F1-F6 form, so the new keys land in their
-/// pinned positions (homepage after description, summary last in the
-/// prefix). Validation mirrors the pkg-meta `[meta]` rules in
-/// docs/design/format.md so a candidate never carries a value the
-/// wire format would reject.
+/// `[recipe]` section: `description` (one line of end-user text:
+/// what does this package do -- never provenance or build notes, see
+/// docs/design/recipes.md L10/L11), `homepage` (absolute http(s)
+/// URL), and `summary` (multi-line prose, emitted as a triple-quoted
+/// TOML string). Any may be `None` to leave the existing value
+/// untouched. Returns the recipe in canonical F1-F6 form, so the new
+/// keys land in their pinned positions (description before homepage,
+/// summary last in the prefix). Validation mirrors the pkg-meta
+/// `[meta]` rules in docs/design/format.md so a candidate never
+/// carries a value the wire format would reject.
 pub fn set_recipe_meta(
     input: &str,
+    description: Option<&str>,
     homepage: Option<&str>,
     summary: Option<&str>,
 ) -> Result<String, Error> {
+    if let Some(d) = description {
+        if d.trim().is_empty() {
+            return Err(Error::ConfigInvalid {
+                field: "description",
+                reason: "must not be empty (one line of end-user text)".to_string(),
+            });
+        }
+        if let Some(c) = d.chars().find(|c| !c.is_ascii() || c.is_ascii_control()) {
+            return Err(Error::ConfigInvalid {
+                field: "description",
+                reason: format!("must be one line of printable ASCII; got {c:?}"),
+            });
+        }
+    }
     if let Some(h) = homepage {
         let ok = (h.strip_prefix("https://").or_else(|| h.strip_prefix("http://")))
             .is_some_and(|rest| !rest.is_empty())
@@ -108,6 +125,9 @@ pub fn set_recipe_meta(
             field: "recipe.toml",
             reason: "[recipe] section missing".to_string(),
         })?;
+    if let Some(d) = description {
+        recipe["description"] = toml_edit::value(d);
+    }
     if let Some(h) = homepage {
         recipe["homepage"] = toml_edit::value(h);
     }
@@ -453,6 +473,7 @@ host_only = []
         let src = "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 2\ndescription = \"d\"\nlicense_hint = \"GPL-3.0-or-later\"\n\n[[source]]\nname = \"main\"\nurl = \"u\"\nsha256 = \"a\"\n";
         let out = set_recipe_meta(
             src,
+            None,
             Some("https://www.gnu.org/software/m4/"),
             Some("GNU M4 is an implementation of the traditional\nUnix macro processor.\n"),
         )
@@ -479,15 +500,35 @@ host_only = []
     #[test]
     fn set_recipe_meta_overwrites_existing_values() {
         let src = "[recipe]\nname = \"m4\"\nversion = \"1\"\nrelease = 1\nhomepage = \"https://old/\"\nlicense_hint = \"L\"\n";
-        let out = set_recipe_meta(src, Some("https://new.example.org/"), None).unwrap();
+        let out = set_recipe_meta(src, None, Some("https://new.example.org/"), None).unwrap();
         assert!(out.contains("homepage = \"https://new.example.org/\""), "{out}");
         assert!(!out.contains("https://old/"), "{out}");
     }
 
     #[test]
+    fn set_recipe_meta_overwrites_description() {
+        let src = "[recipe]\nname = \"bash\"\nversion = \"5.3\"\nrelease = 1\ndescription = \"canonical GNU release of bash\"\nhomepage = \"https://x/\"\nlicense_hint = \"L\"\n";
+        let out = set_recipe_meta(src, Some("GNU Bourne Again shell"), None, None).unwrap();
+        assert!(out.contains("description = \"GNU Bourne Again shell\""), "{out}");
+        assert!(!out.contains("canonical GNU release"), "{out}");
+        assert_eq!(fmt(&out), out, "result must be canonical already");
+    }
+
+    #[test]
+    fn set_recipe_meta_rejects_bad_description() {
+        let src = "[recipe]\nname = \"m4\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n";
+        for bad in ["", "  ", "two\nlines", "tab\there", "smart \u{2019} quote"] {
+            assert!(
+                set_recipe_meta(src, Some(bad), None, None).is_err(),
+                "description {bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
     fn set_recipe_meta_none_is_identity_modulo_fmt() {
         let src = "[recipe]\nname = \"m4\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n";
-        let out = set_recipe_meta(src, None, None).unwrap();
+        let out = set_recipe_meta(src, None, None, None).unwrap();
         assert_eq!(out, fmt(src));
         assert!(!out.contains("homepage"));
         assert!(!out.contains("summary"));
@@ -498,7 +539,7 @@ host_only = []
         let src = "[recipe]\nname = \"m4\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n";
         for bad in ["ftp://x/", "https://", "http://", "https://a b", "x"] {
             assert!(
-                set_recipe_meta(src, Some(bad), None).is_err(),
+                set_recipe_meta(src, None, Some(bad), None).is_err(),
                 "homepage {bad:?} must be rejected"
             );
         }
@@ -509,7 +550,7 @@ host_only = []
         let src = "[recipe]\nname = \"m4\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n";
         for bad in ["smart \u{2019} quote", "tab\there", "tri \"\"\" ple"] {
             assert!(
-                set_recipe_meta(src, None, Some(bad)).is_err(),
+                set_recipe_meta(src, None, None, Some(bad)).is_err(),
                 "summary {bad:?} must be rejected"
             );
         }

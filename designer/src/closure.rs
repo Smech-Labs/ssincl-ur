@@ -285,10 +285,15 @@ pub struct RedoOutcome {
 }
 
 /// Operator-supplied human-facing metadata applied to the cloned
-/// candidate (the `redo --homepage` / `--summary-file` flags). `None`
-/// fields leave the recipe's existing values untouched.
+/// candidate (the `redo --description` / `--homepage` /
+/// `--summary-file` flags and the MCP `redo` tool's matching
+/// arguments). `None` fields leave the recipe's existing values
+/// untouched. All three are end-user text ("what does this package
+/// do"); see docs/design/recipes.md L10/L11 for the content
+/// contract.
 #[derive(Debug, Clone, Default)]
 pub struct RedoMeta {
+    pub description: Option<String>,
     pub homepage: Option<String>,
     pub summary: Option<String>,
 }
@@ -316,6 +321,7 @@ pub fn redo_into_closure(
         crate::recipe_gen::redo_from_recipe(dirs, name, src_recipe_dir, bump_release)?;
     crate::recipe_gen::set_candidate_meta(
         &candidate_dir,
+        meta.description.as_deref(),
         meta.homepage.as_deref(),
         meta.summary.as_deref(),
     )?;

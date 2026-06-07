@@ -418,14 +418,17 @@ fn tools_list_result() -> Value {
             {
                 "name": "redo",
                 "description":
-                    "Re-file an existing canonical recipe as a fresh build target. Clones the recipe from `registry`'s `recipes/<name>/` into a new candidate under data/designer/candidates/<name>/<ulid>/, bumps its [recipe].release by +1 (unless no_release_bump=true), and files it into the named closure (creating the closure if absent). If a same-name target already exists in the closure -- including a terminal `promoted` one -- it is reopened against the new candidate instead of inserted (the (closure_id, name) key is unique). The release bump is what actually forces a rebuild: convergence skips an already-built N-V-R, so without it the target would no-op. The canonical recipe is never modified -- only the candidate clone is bumped (canonical changes stay human-gated via proposal_decide approve). build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir and a configured canonical_recipes_root.",
+                    "Re-file an existing canonical recipe as a fresh build target. Clones the recipe from `registry`'s `recipes/<name>/` into a new candidate under data/designer/candidates/<name>/<ulid>/, bumps its [recipe].release by +1 (unless no_release_bump=true), and files it into the named closure (creating the closure if absent). If a same-name target already exists in the closure -- including a terminal `promoted` one -- it is reopened against the new candidate instead of inserted (the (closure_id, name) key is unique). The release bump is what actually forces a rebuild: convergence skips an already-built N-V-R, so without it the target would no-op. The canonical recipe is never modified -- only the candidate clone is bumped (canonical changes stay human-gated via proposal_decide approve). Optional description/homepage/summary overwrite the candidate's [recipe] metadata (description one line, summary multi-line; omitted fields keep the recipe's existing values). All metadata is END-USER text answering 'what does this package do' -- functionality only; provenance, GPG/sha verification notes, TOFU dates, and dep-rationale belong in [[source]] comments or the commit message (docs/design/recipes.md L10/L11). build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir and a configured canonical_recipes_root.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "name":            { "type": "string" },
                         "registry":        { "type": "string" },
                         "closure":         { "type": "string" },
-                        "no_release_bump": { "type": "boolean" }
+                        "no_release_bump": { "type": "boolean" },
+                        "description":     { "type": "string" },
+                        "homepage":        { "type": "string" },
+                        "summary":         { "type": "string" }
                     },
                     "required": ["name", "registry", "closure"],
                     "additionalProperties": false
@@ -1557,6 +1560,14 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let registry = arg_string(args, "registry")?;
     let closure = arg_string(args, "closure")?;
     let bump_release = args.get("no_release_bump").and_then(Value::as_bool) != Some(true);
+    let meta = crate::closure::RedoMeta {
+        description: args
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        homepage: args.get("homepage").and_then(Value::as_str).map(str::to_string),
+        summary: args.get("summary").and_then(Value::as_str).map(str::to_string),
+    };
 
     let dirs = ctx
         .data_dirs
@@ -1591,7 +1602,7 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
             &src,
             None,
             bump_release,
-            &crate::closure::RedoMeta::default(),
+            &meta,
         )
             .map_err(|e| e.to_string())?;
     let woken = wake_designer_if_configured(ctx);
@@ -4314,6 +4325,71 @@ host_only = []
         )
         .unwrap();
         assert!(canon.contains("release = 2"), "{canon}");
+    }
+
+    #[test]
+    fn redo_applies_metadata_to_candidate_only() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path().join("designer"));
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let recipes_root = plant_registry_recipe(&tmp.path().join("recipes"), "dev", "widget", 2);
+
+        let ctx = Context::read_only(&j)
+            .with_data_dirs_inline(dirs)
+            .with_canonical_root(recipes_root);
+        let v = call_with_ctx(&ctx, "redo", json!({
+            "name": "widget",
+            "registry": "dev",
+            "closure": "rebuild",
+            "description": "doodad for widgeting things",
+            "homepage": "https://widget.example.org/",
+            "summary": "A widget does widget things.\nAll day long.\n",
+        }));
+        assert_eq!(v["result"]["isError"], json!(false), "{}", tool_text(&v));
+        let p = payload(&v);
+
+        let cand = std::path::PathBuf::from(p["candidate_dir"].as_str().unwrap());
+        let cand_toml = std::fs::read_to_string(cand.join("recipe.toml")).unwrap();
+        assert!(cand_toml.contains("description = \"doodad for widgeting things\""), "{cand_toml}");
+        assert!(cand_toml.contains("homepage = \"https://widget.example.org/\""), "{cand_toml}");
+        assert!(cand_toml.contains("summary = \"\"\"\nA widget does widget things."), "{cand_toml}");
+        assert!(cand_toml.contains("release = 3"), "{cand_toml}");
+
+        // The canonical recipe is untouched -- promotion stays human-gated.
+        let canon = std::fs::read_to_string(
+            tmp.path().join("recipes/dev/recipes/widget/recipe.toml"),
+        )
+        .unwrap();
+        assert!(!canon.contains("doodad"), "{canon}");
+        assert!(!canon.contains("widget.example.org"), "{canon}");
+    }
+
+    #[test]
+    fn redo_rejects_bad_metadata() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path().join("designer"));
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let recipes_root = plant_registry_recipe(&tmp.path().join("recipes"), "dev", "widget", 2);
+
+        let ctx = Context::read_only(&j)
+            .with_data_dirs_inline(dirs)
+            .with_canonical_root(recipes_root);
+        for (key, bad) in [
+            ("description", "two\nlines"),
+            ("description", ""),
+            ("homepage", "ftp://nope/"),
+            ("summary", "tri \"\"\" ple"),
+        ] {
+            let v = call_with_ctx(&ctx, "redo", json!({
+                "name": "widget",
+                "registry": "dev",
+                "closure": "rebuild",
+                key: bad,
+            }));
+            assert_eq!(v["result"]["isError"], json!(true), "{key}={bad:?} must be rejected");
+        }
     }
 
     #[test]

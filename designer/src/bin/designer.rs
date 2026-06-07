@@ -84,7 +84,8 @@ usage:
                                                       notes, and dep-rationale go in [[source]]
                                                       comments or the commit message, not here.
     designer redo         <data-dir> <closure> <name> --recipe-path PATH [--no-release-bump]
-                          [--homepage URL] [--summary-file PATH]
+                          [--description TEXT] [--homepage URL]
+                          [--summary-file PATH]
                                                       re-run designer over an existing
                                                       curated recipe. PATH is the canonical
                                                       recipe directory (e.g.
@@ -99,11 +100,12 @@ usage:
                                                       to clone verbatim without bumping.
                                                       Output is reviewed via `designer
                                                       review` exactly like a from-scratch
-                                                      designer attempt. --homepage and
-                                                      --summary-file fill [recipe] metadata:
-                                                      end-user content only (what does this
-                                                      package do), never provenance or
-                                                      verification notes.
+                                                      designer attempt. --description,
+                                                      --homepage, and --summary-file fill
+                                                      [recipe] metadata: end-user content
+                                                      only (what does this package do),
+                                                      never provenance or verification
+                                                      notes.
     designer reap         <data-dir> <closure> [--dry-run]
                                                       reclaim a terminal (abandoned/completed)
                                                       closure's on-disk iteration artifacts
@@ -821,6 +823,7 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let seed_name = &args[2];
     let mut recipe_path_arg: Option<String> = None;
     let mut upstream: Option<String> = None;
+    let mut description: Option<String> = None;
     let mut homepage: Option<String> = None;
     let mut summary_file: Option<String> = None;
     let mut bump_release = true;
@@ -838,6 +841,7 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         let next = match flag {
             "--recipe-path" => take_value(&mut recipe_path_arg, &args, i),
             "--upstream" => take_value(&mut upstream, &args, i),
+            "--description" => take_value(&mut description, &args, i),
             "--homepage" => take_value(&mut homepage, &args, i),
             "--summary-file" => take_value(&mut summary_file, &args, i),
             "--no-release-bump" => {
@@ -880,7 +884,7 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
             }
         },
     };
-    let meta = closure::RedoMeta { homepage, summary };
+    let meta = closure::RedoMeta { description, homepage, summary };
 
     let dirs = DataDirs::at(data_dir);
     if let Err(e) = init_data_dir(&dirs) {

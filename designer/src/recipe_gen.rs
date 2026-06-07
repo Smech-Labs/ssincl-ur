@@ -518,15 +518,17 @@ pub fn redo_from_recipe(
     Ok((candidate_dir, bumped))
 }
 
-/// Set homepage/summary on a cloned candidate's `recipe.toml` via
-/// [`crate::recipe_fmt::set_recipe_meta`], rewriting it atomically in
-/// canonical form. No-op when both are `None`.
+/// Set description/homepage/summary on a cloned candidate's
+/// `recipe.toml` via [`crate::recipe_fmt::set_recipe_meta`],
+/// rewriting it atomically in canonical form. No-op when all are
+/// `None`.
 pub fn set_candidate_meta(
     candidate_dir: &Path,
+    description: Option<&str>,
     homepage: Option<&str>,
     summary: Option<&str>,
 ) -> Result<(), Error> {
-    if homepage.is_none() && summary.is_none() {
+    if description.is_none() && homepage.is_none() && summary.is_none() {
         return Ok(());
     }
     let path = candidate_dir.join("recipe.toml");
@@ -535,7 +537,7 @@ pub fn set_candidate_meta(
         field: "recipe.toml",
         reason: format!("{} is not UTF-8", path.display()),
     })?;
-    let out = crate::recipe_fmt::set_recipe_meta(text, homepage, summary)?;
+    let out = crate::recipe_fmt::set_recipe_meta(text, description, homepage, summary)?;
     write_atomic(&path, out.as_bytes())
 }
 
@@ -1224,12 +1226,14 @@ needed = "not an array"
         let (out, _) = redo_from_recipe(&dirs, "m4", &src, true).expect("redo");
         set_candidate_meta(
             &out,
+            Some("GNU m4 macro processor"),
             Some("https://www.gnu.org/software/m4/"),
             Some("GNU M4 is an implementation of the traditional\nUnix macro processor.\n"),
         )
         .expect("meta");
 
         let text = read(&out.join("recipe.toml"));
+        assert!(text.contains("description = \"GNU m4 macro processor\""), "{text}");
         assert!(text.contains("homepage = \"https://www.gnu.org/software/m4/\""), "{text}");
         assert!(text.contains("summary = \"\"\"\nGNU M4"), "{text}");
         let canonical = crate::recipe_fmt::format_recipe(&text).unwrap();
@@ -1248,7 +1252,7 @@ needed = "not an array"
         let src = make_recipe_dir(&tmp, BASE_RECIPE);
 
         let (out, _) = redo_from_recipe(&dirs, "m4", &src, false).expect("redo");
-        set_candidate_meta(&out, None, None).expect("meta");
+        set_candidate_meta(&out, None, None, None).expect("meta");
         assert_eq!(read(&out.join("recipe.toml")), BASE_RECIPE, "untouched");
     }
 
