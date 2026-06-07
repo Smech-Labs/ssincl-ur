@@ -67,4 +67,11 @@ pub enum Error {
     /// a hard error (rather than e.g. 404-as-empty).
     #[error("http {status} from {url}")]
     HttpStatus { url: String, status: u16 },
+
+    /// The recipe.toml bump rewriter could not plan or perform a
+    /// clean four-line rewrite (no url-bearing source, version
+    /// absent from the url, a field line it could not locate, a
+    /// rewrite that failed post-verification, ...).
+    #[error("bump {path}: {message}")]
+    Bump { path: PathBuf, message: String },
 }

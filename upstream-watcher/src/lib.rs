@@ -14,6 +14,7 @@
 //!
 //! Authoritative spec: `docs/components/upstream-watcher.md`.
 
+pub mod bump;
 mod config;
 mod error;
 mod fetcher;

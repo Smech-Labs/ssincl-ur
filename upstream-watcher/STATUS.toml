@@ -1,9 +1,32 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 40
-last_updated = "2026-06-06"
+progress_pct = 50
+last_updated = "2026-06-07"
 notes = """
+2026-06-07: bump rewriter landed (src/bump.rs, pub mod bump). The
+recipe.toml half of the bump pipeline: bump::plan analyses a recipe
+against an observed upstream version (idempotent -- already-at-version
+plans to None; leading tag-style 'v' stripped via the new
+version::normalize), bump::apply performs a format-preserving
+four-line rewrite ([recipe] version + release-reset-to-1, primary
+[[source]] url + sha256), bump::bump_recipe wires both to
+<git_tree>/recipe.toml with repo_layout::atomic_write. Design
+points: primary source = first [[source]] with a url; new url
+derived by substituting the old version inside the old url (recipes
+pin an artifact style; the backend-reported tarball_url is
+deliberately ignored); targeted line edits keep inline comments
+(TOFU trail) and all other bytes intact; a multiline-string state
+machine prevents a 'version =' line inside summary from being
+rewritten; the rewrite is verified by reparse before being
+returned. Minimal local schema (version/release/url/sha256), no
+autobuilder-core coupling. New Error::Bump variant. new_sha256 is
+an input (64-hex validated); downloading + hashing the new artifact
+is NOT here yet -- it needs a binary/streaming fetch path (today's
+Fetcher carries a String body for JSON APIs) and lands with the git
+plumbing. 50 tests green (was 31); clippy clean; llvm-cov 92%
+regions / 93.5% lines (fetcher.rs network impl excluded by design).
+
 2026-06-06: state.toml writer routed through
 repo_layout::atomic_write (foundations.md migration). Deleted the
 hand-rolled tmp+fsync+rename body of store() (fixed state.toml.tmp
@@ -27,41 +50,35 @@ that comes later will write recipe.toml directly.
 
 2026-05-15: Joined the workspace.
 
-Temporary [workspace] block dropped (commit aa62efa) and the
-crate is now a member of the root workspace (commit 66d95df).
-Per-crate commands are now:
-
-  cargo build -p upstream-watcher
-  cargo test  -p upstream-watcher
-  cargo llvm-cov -p upstream-watcher
-
 State summary:
 
-  - Public surface pinned: WatchConfig, SourceKind (x5),
-    NewVersion, Fetcher / UreqFetcher / HttpResponse,
-    Forge / PrRequest / PrInfo / RecordingForge, TreeState +
-    load/store/state_path, watch / poll_once /
-    poll_once_with, full Error enum.
-  - poll_once is end-to-end for GithubReleases: load state,
-    fetch via Fetcher, parse releases/latest, filter against
-    last_seen (string-equality placeholder).
-  - GitlabReleases / ReleaseMonitoringOrg / FtpIndex / Rss
-    backends still return Error::NotImplemented.
+  - Public surface: WatchConfig, SourceKind (x5), NewVersion,
+    Fetcher / UreqFetcher / HttpResponse, Forge / PrRequest /
+    PrInfo / RecordingForge, TreeState + load/store/state_path,
+    watch / poll_once / poll_once_with, bump::{plan, apply,
+    bump_recipe, recipe_path, BumpPlan}, full Error enum.
+  - poll_once is end-to-end for GithubReleases; the other four
+    source kinds return Error::NotImplemented.
+  - bump module rewrites recipe.toml for an observed NewVersion
+    (see 2026-06-07 note).
   - Forge trait + RecordingForge in place; no concrete forge
-    backend yet.
-  - watch() still returns Error::NotImplemented.
-  - 31 unit tests green; cargo test never hits the network.
+    backend yet. watch() still returns Error::NotImplemented.
+  - 50 unit tests green; cargo test never hits the network.
 
-Next: the bump pipeline -- read sources.toml from the git
-tree, rewrite the version (and source URL / sha256) for the
-observed NewVersion, commit on a fresh branch, push, then call
-the Forge. The bump module keeps a local minimal sources.toml
-schema (just enough to locate the version / url / sha256
-fields) rather than depending on autobuilder-core, per the
-crate's no-coupling-to-autobuilder-core invariant.
+Next, in order:
 
-After that, a concrete forge backend (gitea is the most
-permissive API for testing) wires watch() end-to-end.
+  1. Artifact fetch + sha256: a binary download path (streaming
+     hash, size-capped) feeding bump_recipe's new_sha256 input.
+     Brings in workspace sha2/hex.
+  2. Git plumbing: branch + commit the bump in the per-upstream
+     tree (subprocess git, consistent with the autobuilder-via-
+     subprocess philosophy -- no git2 dependency).
+  3. Concrete Forge backend (gitea/forgejo API is the most
+     permissive for testing), then wire watch() end-to-end:
+     poll -> bump -> commit -> PR -> store_state.
+  4. Remaining poll backends: GitlabReleases, Anitya, FtpIndex,
+     Rss (each also triggers the String -> url::Url / Regex
+     typing migration noted in CLAUDE.md).
 """
 
 [blockers]
