@@ -536,14 +536,15 @@ fn try_contained(sub: &Submission<'_>, builtin: &TemplateStore) -> Option<PerFil
 }
 
 /// Is this unknown worth a journal row? A suggestion is always
-/// evidence; otherwise the snippet must carry license-shaped
-/// language. The rest -- headerless source files, data, binaries
-/// -- are no-signal by construction (the aggregator already
-/// ignores them) and a gcc-class tree emits >100k of them per
-/// scan; persisting those is pure bloat the curation loop will
-/// never read. Counted, not stored.
+/// evidence; otherwise the snippet must carry GRANT language --
+/// "licensed under", "permission", "redistribute", "public
+/// domain" -- not merely a copyright line or the word "license".
+/// A bare `Copyright (C) 2007 Someone` header matches nothing,
+/// teaches nothing, and burns reviewer time three highlighted
+/// words at a time; it is no-signal collateral the aggregator
+/// already ignores. Counted, not stored.
 pub fn unknown_worth_persisting(u: &Unknown) -> bool {
-    u.suggested_spdx.is_some() || looks_license_shaped(u.snippet.as_bytes())
+    u.suggested_spdx.is_some() || has_grant_language(u.snippet.as_bytes())
 }
 
 /// Cap on non-document files eligible for the containment scan.
@@ -576,29 +577,33 @@ fn containment_candidate(sub: &Submission<'_>) -> bool {
     if !doc_shaped && sub.bytes.len() > CONTAINMENT_SMALL_FILE_BYTES {
         return false;
     }
-    looks_license_shaped(sub.bytes)
+    has_grant_language(sub.bytes)
 }
 
-/// Cheap gate in front of the containment scan: does the text
-/// carry any license-shaped language at all? Headerless source
-/// files (the bulk of residue) fail this in microseconds; only
-/// notice/COPYING-shaped text pays for the Elimination scan.
-fn looks_license_shaped(bytes: &[u8]) -> bool {
+/// Cheap gate shared by the containment scan and persistence
+/// triage: does the text GRANT anything? License bodies and
+/// notices always carry grant verbs; a bare copyright line, a
+/// "see the LICENSE file" aside, or the word "license" in prose
+/// do not. Headerless source files (the bulk of residue) fail in
+/// microseconds.
+fn has_grant_language(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
     let lower = text.to_lowercase();
-    const SIGNALS: &[&str] = &[
-        "copyright",
-        "license",
-        "licence",
-        "permission is hereby",
-        "warranty",
+    const GRANTS: &[&str] = &[
+        "permission",
+        "permitted",
+        "redistribut",
+        "licensed under",
+        "license as published",
+        "terms of the",
         "public domain",
-        "all rights reserved",
-        "spdx",
+        "warranty",
+        "free software",
+        "spdx-license-identifier",
     ];
-    SIGNALS.iter().any(|sig| lower.contains(sig))
+    GRANTS.iter().any(|sig| lower.contains(sig))
 }
 
 /// Build the resolvable [`Unknown`] for a low-confidence askalono
@@ -977,9 +982,12 @@ distribution, that's the one you should use.\n\n\
         // No license-shaped language at all: the keyword gate must
         // short-circuit straight to residue (the containment scan is
         // too expensive to run on every plain source file).
-        assert!(!looks_license_shaped(b"int main(void) { return 7; }\n"));
-        assert!(looks_license_shaped(b"# Copyright (c) Example\n"));
-        assert!(!looks_license_shaped(&[0xff, 0xfe]));
+        assert!(!has_grant_language(b"int main(void) { return 7; }\n"));
+        // A bare copyright line grants nothing -- noise, not evidence.
+        assert!(!has_grant_language(b"# Copyright (c) Example\n"));
+        assert!(has_grant_language(b"# Copyright (c) Example. Licensed under the MIT license.\n"));
+        assert!(has_grant_language(b"/* This code is in the public domain. */\n"));
+        assert!(!has_grant_language(&[0xff, 0xfe]));
     }
 
     #[test]
