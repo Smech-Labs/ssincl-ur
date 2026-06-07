@@ -291,8 +291,10 @@
             h(
               "div",
               { class: "canned" },
-              field.canned.map((text) =>
-                h(
+              field.canned.map((entry) => {
+                const text = typeof entry === "string" ? entry : entry.text;
+                const face = typeof entry === "string" ? entry : entry.node;
+                return h(
                   "button",
                   {
                     type: "button",
@@ -303,9 +305,9 @@
                       input.focus();
                     },
                   },
-                  text,
-                ),
-              ),
+                  face,
+                );
+              }),
             ),
           );
         }
@@ -7593,18 +7595,23 @@
     }
     // The composition, booked contributions highlighted: the
     // reviewer sees which parts of the prefill are their own
-    // session's bookings vs the machine's computed value.
-    const hint = h(
-      "div",
-      { class: "resolve-mix mono" },
-      s.aggregate !== "NOASSERTION" ? h("span", null, s.aggregate) : null,
-      bookedTerms.flatMap((t, i) => [
-        s.aggregate !== "NOASSERTION" || i > 0 ? h("span", null, " AND ") : null,
-        h("mark", { class: "booked-term", title: "booked this session" }, t),
-      ]),
-    );
+    // session's bookings vs the machine's computed value. Fresh
+    // node per use (hint line + canned chip face).
+    const mixNode = () =>
+      h(
+        "span",
+        { class: "mono" },
+        s.aggregate !== "NOASSERTION" ? h("span", null, s.aggregate) : null,
+        bookedTerms.flatMap((t, i) => [
+          s.aggregate !== "NOASSERTION" || i > 0 ? h("span", null, " AND ") : null,
+          h("mark", { class: "booked-term", title: "booked this session" }, t),
+        ]),
+      );
+    const hint = h("div", { class: "resolve-mix" }, mixNode());
     const canned = [];
-    if (prefill) canned.push(prefill);
+    if (prefill) {
+      canned.push(bookedTerms.length ? { text: prefill, node: mixNode() } : prefill);
+    }
     if (s.aggregate && s.aggregate !== "NOASSERTION" && s.aggregate !== prefill) {
       canned.push(s.aggregate);
     }

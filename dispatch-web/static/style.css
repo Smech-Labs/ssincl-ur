@@ -1234,4 +1234,5 @@ details.lang-section > summary:hover { color: var(--link); }
    booked terms inside the resolve dialog's prefill composition. */
 .scan-detail-body .scan-tab.booked { background: #fff3a8; border-color: #d9c247; }
 .resolve-mix { margin: 0.2em 0 0.4em; font-size: 0.9em; }
-.resolve-mix mark.booked-term { background: #fff3a8; padding: 0 0.2em; }
+mark.booked-term { background: #fff3a8; padding: 0 0.2em; }
+button.chip mark.booked-term { font-size: inherit; }
