@@ -373,6 +373,135 @@ pub fn redo_into_closure(
     })
 }
 
+/// Outcome of [`submit_candidate_into_closure`].
+pub struct SubmitOutcome {
+    pub closure_id: ClosureId,
+    pub target_id: TargetId,
+    /// The candidate dir filed against the target: the fresh clone
+    /// on a real submission, the target's existing recipe_path on a
+    /// dedup.
+    pub candidate_dir: PathBuf,
+    /// True when the closure already held a same-name target whose
+    /// current candidate has the same version+release: nothing was
+    /// cloned or reopened, the existing target is the answer.
+    pub deduped: bool,
+    pub reopened: bool,
+    pub prior_state: Option<String>,
+    pub build_deps_seeded: u32,
+}
+
+/// `[recipe]` name/version/release of the recipe.toml in `dir`.
+fn recipe_nvr(dir: &Path) -> Result<(String, String, i64), Error> {
+    let path = dir.join("recipe.toml");
+    let text = std::fs::read_to_string(&path)?;
+    let doc: toml::Value = toml::from_str(&text).map_err(|e| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("parse {}: {e}", path.display()),
+    })?;
+    let recipe = doc
+        .get("recipe")
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| Error::ConfigInvalid {
+            field: "recipe.toml [recipe]",
+            reason: format!("[recipe] in {} is missing or not a table", path.display()),
+        })?;
+    let field = |key: &'static str| {
+        recipe
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .map(str::to_string)
+            .ok_or(Error::ConfigInvalid {
+                field: "recipe.toml [recipe]",
+                reason: format!(
+                    "[recipe].{key} in {} is missing or not a string",
+                    path.display()
+                ),
+            })
+    };
+    let release = recipe
+        .get("release")
+        .and_then(toml::Value::as_integer)
+        .ok_or_else(|| Error::ConfigInvalid {
+            field: "recipe.toml [recipe].release",
+            reason: format!(
+                "[recipe].release in {} is missing or not an integer",
+                path.display()
+            ),
+        })?;
+    Ok((field("name")?, field("version")?, release))
+}
+
+/// File an externally-produced candidate recipe dir (e.g. an
+/// upstream-watcher version bump) as a target in `closure_name`.
+///
+/// The submitted dir is cloned into a designer-owned candidate via
+/// [`redo_into_closure`] with no release bump -- the producer
+/// already stamped the version/release it wants built. Designer-side
+/// idempotency: when the closure already holds a same-name target
+/// whose current candidate carries the same version+release, the
+/// submission is a no-op returning that target (`deduped = true`),
+/// so a producer that re-submits after losing its own state never
+/// stacks duplicate work or resets an in-flight target.
+pub fn submit_candidate_into_closure(
+    dirs: &DataDirs,
+    journal: &Journal,
+    closure_name: &str,
+    name: &str,
+    src_recipe_dir: &Path,
+    upstream: &str,
+) -> Result<SubmitOutcome, Error> {
+    let (recipe_name, version, release) = recipe_nvr(src_recipe_dir)?;
+    if recipe_name != name {
+        return Err(Error::ConfigInvalid {
+            field: "recipe.toml [recipe].name",
+            reason: format!(
+                "candidate at {} is named {recipe_name:?}, submitted as {name:?}",
+                src_recipe_dir.display()
+            ),
+        });
+    }
+
+    if let Some(closure) = journal.closure_by_name(closure_name)? {
+        if let Some(target) = journal.target_by_name_in_closure(&closure.id, name)? {
+            if let Some(existing_dir) = target.recipe_path.as_deref() {
+                if let Ok((_, v, r)) = recipe_nvr(Path::new(existing_dir)) {
+                    if v == version && r == release {
+                        return Ok(SubmitOutcome {
+                            closure_id: closure.id,
+                            target_id: target.id,
+                            candidate_dir: PathBuf::from(existing_dir),
+                            deduped: true,
+                            reopened: false,
+                            prior_state: Some(target.state.as_str().to_string()),
+                            build_deps_seeded: 0,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let outcome = redo_into_closure(
+        dirs,
+        journal,
+        closure_name,
+        name,
+        src_recipe_dir,
+        Some(upstream),
+        false,
+        &RedoMeta::default(),
+    )?;
+    Ok(SubmitOutcome {
+        closure_id: outcome.closure_id,
+        target_id: outcome.target_id,
+        candidate_dir: outcome.candidate_dir,
+        deduped: false,
+        reopened: outcome.reopened,
+        prior_state: outcome.prior_state,
+        build_deps_seeded: outcome.build_deps_seeded,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

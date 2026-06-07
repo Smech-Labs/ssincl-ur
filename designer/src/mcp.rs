@@ -434,6 +434,22 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "candidate_submit",
+                "description":
+                    "File an externally-produced candidate recipe as a build target (the upstream-watcher version-bump handoff). `recipe_path` is an absolute dir holding a complete recipe.toml whose [recipe].name matches `name`; it is cloned into a fresh candidate under data/designer/candidates/<name>/<ulid>/ verbatim -- no release bump, the producer already stamped the version/release it wants built. Files the clone into the named closure (creating the closure if absent); a same-name target is reopened against the new candidate. Designer-side idempotency: if the closure's same-name target already carries a candidate with the same version+release, nothing is cloned or reopened and the existing target is returned with deduped=true -- safe for producers that re-submit after losing their own dedup state. `upstream` (optional) records provenance on the target row. The submitted dir is read-only input; promotion into the canonical tree stays human-gated via proposal_decide. build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "closure":     { "type": "string" },
+                        "name":        { "type": "string" },
+                        "recipe_path": { "type": "string" },
+                        "upstream":    { "type": "string" }
+                    },
+                    "required": ["closure", "name", "recipe_path"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "suggestion_accept",
                 "description":
                     "Accept a pending seed suggestion. If the suggestion's source_attempt_id points at an attempt whose target has a recipe_path, designer clones that recipe into a fresh candidate dir with the suggestion's name appended to [build_deps].needed, updates the target's recipe_path, and (if the target is non-terminal) transitions it back to building so the next iteration picks up the mutated recipe. Wakes designer. Set force=true to override an auto-curation rejection (state=rejected, decided_by='auto-curation:<rule>'); the rule itself stays active.",
@@ -692,6 +708,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "target_abandon" => tool_target_abandon(ctx, &args),
         "target_retry" => tool_target_retry(ctx, &args),
         "redo" => tool_redo(ctx, &args),
+        "candidate_submit" => tool_candidate_submit(ctx, &args),
         "suggestion_accept" => tool_suggestion_accept(ctx, &args),
         "suggestion_reject" => tool_suggestion_reject(ctx, &args),
         "rule_list" => tool_rule_list(journal, &args),
@@ -1594,6 +1611,60 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         "registry": registry,
         "candidate_dir": outcome.candidate_dir.display().to_string(),
         "release_bumped_to": outcome.bumped,
+        "reopened": outcome.reopened,
+        "prior_state": outcome.prior_state,
+        "build_deps_seeded": outcome.build_deps_seeded,
+        "designer_woken": woken,
+    }))
+}
+
+fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let closure = arg_string(args, "closure")?;
+    let name = arg_string(args, "name")?;
+    let recipe_path = arg_string(args, "recipe_path")?;
+    let upstream = args
+        .get("upstream")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("(candidate_submit of {recipe_path})"));
+
+    let dirs = ctx.data_dirs.as_ref().ok_or_else(|| {
+        "candidate_submit: designer-mcp was started without a data dir".to_string()
+    })?;
+    let src = std::path::Path::new(&recipe_path);
+    if !src.is_absolute() {
+        return Err(format!(
+            "candidate_submit: recipe_path {recipe_path:?} must be absolute (the server does not share the producer's cwd)"
+        ));
+    }
+    if !src.join("recipe.toml").is_file() {
+        return Err(format!(
+            "candidate_submit: {recipe_path}/recipe.toml not found"
+        ));
+    }
+
+    let outcome = crate::closure::submit_candidate_into_closure(
+        dirs,
+        ctx.journal,
+        &closure,
+        &name,
+        src,
+        &upstream,
+    )
+    .map_err(|e| e.to_string())?;
+    let woken = if outcome.deduped {
+        false
+    } else {
+        wake_designer_if_configured(ctx)
+    };
+
+    Ok(json!({
+        "closure": closure,
+        "closure_id": outcome.closure_id,
+        "target_id": outcome.target_id,
+        "name": name,
+        "candidate_dir": outcome.candidate_dir.display().to_string(),
+        "deduped": outcome.deduped,
         "reopened": outcome.reopened,
         "prior_state": outcome.prior_state,
         "build_deps_seeded": outcome.build_deps_seeded,
@@ -2560,6 +2631,7 @@ mod tests {
                 "target_abandon",
                 "target_retry",
                 "redo",
+                "candidate_submit",
                 "suggestion_accept",
                 "suggestion_reject",
                 "rule_list",
@@ -4356,6 +4428,198 @@ host_only = []
         }));
         assert_eq!(v["result"]["isError"], json!(true));
         assert!(tool_text(&v).contains("canonical_recipes_root"), "{}", tool_text(&v));
+    }
+
+    // ---- candidate_submit ----
+
+    /// Plant an external candidate recipe dir (what upstream-watcher
+    /// hands over) and return its absolute path.
+    fn plant_candidate(
+        root: &std::path::Path,
+        name: &str,
+        version: &str,
+        release: u32,
+    ) -> std::path::PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            format!(
+                "[recipe]\nname = {name:?}\nversion = {version:?}\nrelease = {release}\nlicense_hint = \"MIT\"\n\n[[source]]\nurl = \"https://example.org/{name}-{version}.tar.gz\"\nsha256 = \"{}\"\n",
+                "a".repeat(64)
+            ),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn submit_ctx<'a>(j: &'a Journal, tmp: &std::path::Path) -> Context<'a> {
+        let dirs = crate::layout::DataDirs::at(tmp.join("designer"));
+        crate::layout::init_data_dir(&dirs).unwrap();
+        Context::read_only(j).with_data_dirs_inline(dirs)
+    }
+
+    #[test]
+    fn candidate_submit_files_target_without_release_bump() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = submit_ctx(&j, tmp.path());
+        let src = plant_candidate(&tmp.path().join("work"), "widget", "2.0.0", 1);
+
+        let v = call_with_ctx(&ctx, "candidate_submit", json!({
+            "closure": "upstream-bumps",
+            "name": "widget",
+            "recipe_path": src.display().to_string(),
+            "upstream": "https://example.org/widget/releases",
+        }));
+        assert_eq!(v["result"]["isError"], json!(false), "{}", tool_text(&v));
+        let p = payload(&v);
+        assert_eq!(p["deduped"], json!(false));
+        assert_eq!(p["reopened"], json!(false));
+
+        let closure = j.closure_by_name("upstream-bumps").unwrap().unwrap();
+        let target = j
+            .target_by_name_in_closure(&closure.id, "widget")
+            .unwrap()
+            .unwrap();
+        assert_eq!(target.state, TargetState::Pending);
+        assert_eq!(target.upstream, "https://example.org/widget/releases");
+
+        // Cloned verbatim (release untouched), into designer's own
+        // candidates area; the submitted dir is left alone.
+        let cand = std::path::PathBuf::from(p["candidate_dir"].as_str().unwrap());
+        assert_ne!(cand, src);
+        assert!(cand.starts_with(tmp.path().join("designer")));
+        let cand_toml = std::fs::read_to_string(cand.join("recipe.toml")).unwrap();
+        assert!(cand_toml.contains("version = \"2.0.0\""), "{cand_toml}");
+        assert!(cand_toml.contains("release = 1"), "{cand_toml}");
+    }
+
+    #[test]
+    fn candidate_submit_same_nvr_dedups() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = submit_ctx(&j, tmp.path());
+        let src = plant_candidate(&tmp.path().join("work"), "widget", "2.0.0", 1);
+        let args = json!({
+            "closure": "upstream-bumps",
+            "name": "widget",
+            "recipe_path": src.display().to_string(),
+        });
+
+        let first = payload(&call_with_ctx(&ctx, "candidate_submit", args.clone()));
+        assert_eq!(first["deduped"], json!(false));
+        let second = payload(&call_with_ctx(&ctx, "candidate_submit", args));
+        assert_eq!(second["deduped"], json!(true));
+        assert_eq!(second["target_id"], first["target_id"]);
+        assert_eq!(second["candidate_dir"], first["candidate_dir"]);
+        assert_eq!(second["reopened"], json!(false));
+        assert_eq!(second["designer_woken"], json!(false));
+
+        // The dedup must not have reset the target's recipe_path to
+        // a second clone.
+        let closure = j.closure_by_name("upstream-bumps").unwrap().unwrap();
+        let target = j
+            .target_by_name_in_closure(&closure.id, "widget")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            target.recipe_path.as_deref(),
+            first["candidate_dir"].as_str()
+        );
+    }
+
+    #[test]
+    fn candidate_submit_new_nvr_reopens_target() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = submit_ctx(&j, tmp.path());
+        let work = tmp.path().join("work");
+        let src = plant_candidate(&work, "widget", "2.0.0", 1);
+        let args = |path: &std::path::Path| json!({
+            "closure": "upstream-bumps",
+            "name": "widget",
+            "recipe_path": path.display().to_string(),
+        });
+
+        let first = payload(&call_with_ctx(&ctx, "candidate_submit", args(&src)));
+
+        // A newer upstream version arrives: same name, new NVR.
+        let src2 = plant_candidate(&work, "widget", "2.1.0", 1);
+        let second = payload(&call_with_ctx(&ctx, "candidate_submit", args(&src2)));
+        assert_eq!(second["deduped"], json!(false));
+        assert_eq!(second["reopened"], json!(true));
+        assert_eq!(second["prior_state"], json!("pending"));
+        assert_eq!(second["target_id"], first["target_id"]);
+
+        let closure = j.closure_by_name("upstream-bumps").unwrap().unwrap();
+        let target = j
+            .target_by_name_in_closure(&closure.id, "widget")
+            .unwrap()
+            .unwrap();
+        let cand_toml = std::fs::read_to_string(
+            std::path::Path::new(target.recipe_path.as_deref().unwrap()).join("recipe.toml"),
+        )
+        .unwrap();
+        assert!(cand_toml.contains("version = \"2.1.0\""), "{cand_toml}");
+    }
+
+    #[test]
+    fn candidate_submit_rejects_name_mismatch() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = submit_ctx(&j, tmp.path());
+        let src = plant_candidate(&tmp.path().join("work"), "widget", "2.0.0", 1);
+        let v = call_with_ctx(&ctx, "candidate_submit", json!({
+            "closure": "upstream-bumps",
+            "name": "gadget",
+            "recipe_path": src.display().to_string(),
+        }));
+        assert_eq!(v["result"]["isError"], json!(true));
+        assert!(tool_text(&v).contains("named \"widget\""), "{}", tool_text(&v));
+    }
+
+    #[test]
+    fn candidate_submit_rejects_relative_path() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = submit_ctx(&j, tmp.path());
+        let v = call_with_ctx(&ctx, "candidate_submit", json!({
+            "closure": "upstream-bumps",
+            "name": "widget",
+            "recipe_path": "work/widget",
+        }));
+        assert_eq!(v["result"]["isError"], json!(true));
+        assert!(tool_text(&v).contains("must be absolute"), "{}", tool_text(&v));
+    }
+
+    #[test]
+    fn candidate_submit_refuses_when_recipe_missing() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = submit_ctx(&j, tmp.path());
+        let v = call_with_ctx(&ctx, "candidate_submit", json!({
+            "closure": "upstream-bumps",
+            "name": "widget",
+            "recipe_path": tmp.path().join("nosuch").display().to_string(),
+        }));
+        assert_eq!(v["result"]["isError"], json!(true));
+        assert!(tool_text(&v).contains("recipe.toml not found"), "{}", tool_text(&v));
+    }
+
+    #[test]
+    fn candidate_submit_requires_data_dir() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let src = plant_candidate(&tmp.path().join("work"), "widget", "2.0.0", 1);
+        let ctx = Context::read_only(&j);
+        let v = call_with_ctx(&ctx, "candidate_submit", json!({
+            "closure": "upstream-bumps",
+            "name": "widget",
+            "recipe_path": src.display().to_string(),
+        }));
+        assert_eq!(v["result"]["isError"], json!(true));
+        assert!(tool_text(&v).contains("without a data dir"), "{}", tool_text(&v));
     }
 
     // ---- seed_attach_upstream ----
