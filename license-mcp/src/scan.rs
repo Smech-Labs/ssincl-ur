@@ -253,20 +253,64 @@ pub fn merge_reports(into: &mut ScanReport, chunk: ScanReport) {
 /// custom store is empty; missing entries fall back to using
 /// the template name verbatim, which keeps the function usable
 /// in standalone tests.
+/// Worker-thread cap for the per-chunk scan. The per-file ladder is
+/// pure over shared read-only stores, so files in a chunk scan
+/// concurrently; results merge in submission order (determinism).
+/// Capped so a scan never starves the co-hosted build farm.
+const SCAN_WORKERS_MAX: usize = 8;
+
 pub fn scan_submissions(
     submissions: &[Submission<'_>],
     builtin_store: &TemplateStore,
     custom_store: &TemplateStore,
     custom_spdx_by_template: &HashMap<String, String>,
 ) -> ScanReport {
+    let workers = std::thread::available_parallelism()
+        .map(|p| p.get())
+        .unwrap_or(1)
+        .min(SCAN_WORKERS_MAX)
+        .min(submissions.len().max(1));
+
+    let results: Vec<(PerFile, Option<Unknown>)> = if workers <= 1 {
+        submissions
+            .iter()
+            .map(|sub| scan_one(sub, builtin_store, custom_store, custom_spdx_by_template))
+            .collect()
+    } else {
+        // Contiguous slices, one thread each; concatenating the
+        // slice results preserves submission order exactly.
+        let per_thread = submissions.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = submissions
+                .chunks(per_thread)
+                .map(|slice| {
+                    scope.spawn(move || {
+                        slice
+                            .iter()
+                            .map(|sub| {
+                                scan_one(
+                                    sub,
+                                    builtin_store,
+                                    custom_store,
+                                    custom_spdx_by_template,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().expect("scan worker panicked"))
+                .collect()
+        })
+    };
+
     let mut per_file = Vec::with_capacity(submissions.len());
     let mut unknowns = Vec::new();
     let mut stats = ScanStats::default();
     stats.submitted = submissions.len();
-
-    for sub in submissions {
-        let (entry, maybe_unknown) =
-            scan_one(sub, builtin_store, custom_store, custom_spdx_by_template);
+    for (entry, maybe_unknown) in results {
         match entry.source {
             DetectionSource::SpdxTag => stats.spdx_tag += 1,
             DetectionSource::SpdxTagConflict => stats.spdx_tag_conflict += 1,
