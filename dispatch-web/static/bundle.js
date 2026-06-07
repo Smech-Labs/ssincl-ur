@@ -140,6 +140,20 @@
   // router is about to replace the page). Dismissal resolves with the
   // cancel value so a pending decideBtn run() aborts quietly.
 
+  // Dialogs open over the spot that was clicked (clamped to the
+  // viewport), not viewport-center -- the operator's eyes and pointer
+  // are already there. Tracked document-wide on capture so it works
+  // regardless of which handler opens the dialog; keyboard activation
+  // falls back to wherever the pointer last was.
+  let lastPointer = null;
+  document.addEventListener(
+    "mousedown",
+    (ev) => {
+      lastPointer = { x: ev.clientX, y: ev.clientY };
+    },
+    true,
+  );
+
   function dialogShell(title, onDismiss) {
     let settled = false;
     const teardown = () => {
@@ -199,6 +213,21 @@
     document.addEventListener("keydown", onKey);
     window.addEventListener("hashchange", dismiss);
     document.body.appendChild(backdrop);
+    if (lastPointer) {
+      const r = dialog.getBoundingClientRect();
+      const pad = 8;
+      const x = Math.max(
+        pad,
+        Math.min(lastPointer.x - 24, window.innerWidth - r.width - pad),
+      );
+      const y = Math.max(
+        pad,
+        Math.min(lastPointer.y - 16, window.innerHeight - r.height - pad),
+      );
+      dialog.style.position = "fixed";
+      dialog.style.left = `${x}px`;
+      dialog.style.top = `${y}px`;
+    }
     return { body, finish, dismiss };
   }
 

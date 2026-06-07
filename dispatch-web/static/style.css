@@ -731,7 +731,7 @@ a.modal-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--fg); }
    alert (token paste, abandon / retire / reject reasons, mutation
    bodies, reap confirm). Same surface vocabulary as the contents
    modal. Canned-reason chips fill the input -- they don't submit. */
-.modal-action { width: 34em; }
+.modal-action { width: 34em; font-size: 1.15em; }
 .modal-action .modal-body {
   display: flex;
   flex-direction: column;
@@ -750,7 +750,7 @@ a.modal-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--fg); }
   width: 100%;
   box-sizing: border-box;
   font: inherit;
-  font-size: 0.9em;
+  font-size: 1em;
   padding: 0.25em 0.4em;
   border: 1px solid var(--border);
   border-radius: 3px;
