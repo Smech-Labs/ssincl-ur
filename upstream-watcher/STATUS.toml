@@ -1,9 +1,37 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 75
+progress_pct = 85
 last_updated = "2026-06-07"
 notes = """
+2026-06-07 (10): DESIGNER HANDOFF LANDED -- the component's reason
+to exist is now wired end-to-end and live-validated. Three slices:
+(a) mcp-stdio grew the client half (cc19aa2, maintainer-approved
+shared-crate edit): sync id-matched Client + SpawnedClient
+(child-process server, EOF shutdown). (b) designer grew the
+candidate_submit MCP tool (8fb58d8, maintainer-approved): files an
+external candidate recipe dir as a target via redo_into_closure
+with no release bump, closure auto-create, same-name reopen, and
+designer-side same-NVR dedup (deduped=true, no clone/reopen/wake).
+(c) this crate: src/handoff.rs -- DesignerHandoff trait (mockable
+seam) + McpHandoff (spawn designer-mcp per submission, initialize,
+candidate_submit, receipt parse) + stage_candidate working-copy
+staging; CLI submit subcommand runs the full single-iteration
+pipeline (poll -> plan -> fetch_sha256 -> stage -> bump -> handoff
+-> advance last_seen); new Error::Handoff (3eadd0c).
+
+Live validation on pc-dad against /data/designer (scratch closure
+uw-handoff-smoke-20260607): util-linux 2.41.4 -> 2.42.1 polled
+from Anitya, /v2.42/ dir derived by the new major.minor logic,
+real tarball fetched + hashed from kernel.org, target
+01KTHXG1SFTJXX9PAGA03R58PS filed with candidate clone under
+/data/designer/candidates/util-linux/. Repeat run with state
+intact: watcher-side filter, nothing submitted. Repeat run with
+state wiped: designer-side dedup returned the same target,
+deduped=true. Acceptance "handoff works; repeat polls dedup" is
+validated live at both layers. 85 unit + 6 integration tests;
+clippy clean.
+
 2026-06-07 (9): state relocation + major.minor url family (8b4eb66,
 a338222). Watcher state moved OUT of the watched recipe tree:
 load/store/state_path take (state_root, name), one <name>.toml per
@@ -178,28 +206,28 @@ State summary:
     artifact module downloads + hashes the new tarball to feed it.
   - Watcher state lives in a watcher-owned state_root (one
     <name>.toml per upstream), never inside the recipe tree.
-  - Designer handoff not started; watch() still returns
+  - Designer handoff live: handoff::McpHandoff speaks MCP to a
+    spawned designer-mcp (candidate_submit tool); CLI submit runs
+    the whole pipeline once. watch() still returns
     Error::NotImplemented.
-  - 84 tests; cargo test stays offline (live + back-tests are
+  - 91 tests; cargo test stays offline (live + back-tests are
     #[ignore]).
 
 Next, in order:
 
-  1. Designer handoff: an MCP client (consume the mcp-stdio /
-     uds-http foundations -- never re-implement) speaking to
-     designer-mcp; trait + recording test impl mirroring the
-     fetcher pattern. Note: designer-mcp may need a tool for
-     queueing a version-bump candidate (today seeds queue via the
-     `designer add-seed` CLI) -- designer-side change, coordinate
-     with the maintainer before touching that component.
-  2. watch() loop: poll -> fetch_sha256 -> bump (working copy) ->
-     designer handoff -> store_state; rate-limit backoff.
-  3. Remaining poll backends: GitlabReleases, FtpIndex, Rss
+  1. watch() loop: the CLI submit pipeline, looped on
+     poll_interval across many WatchConfigs, with rate-limit
+     backoff and per-upstream error isolation (failures logged,
+     polling continues). Plus a watch-config file format (which
+     upstreams, which backend, which closure) -- the Anitya
+     name-mapping table from the 2026-06-07 sweep (gnupg2, libmpc,
+     python3.14, python-* prefixes) lands there.
+  2. Remaining poll backends: GitlabReleases, FtpIndex, Rss
      (each also triggers the String -> url::Url / Regex typing
      migration noted in CLAUDE.md) -- parked until a recipe needs
      one (Anitya covers all current non-GitHub recipes except isl,
      which needs an Anitya project-level lookup fallback).
-  4. Auth-token support on UreqFetcher (GitHub Authorization
+  3. Auth-token support on UreqFetcher (GitHub Authorization
      header) -- needed for production polling above 60 req/hr.
 """
 
