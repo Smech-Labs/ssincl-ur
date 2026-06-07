@@ -1478,6 +1478,31 @@ See the accompanying LICENSE file for the full text.
     }
 
     #[test]
+    fn resolve_unknown_curation_bare_exception_gets_the_with_hint() {
+        let j = Journal::open_in_memory().unwrap();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let uid = j
+            .insert_unknown(&scan_id, "ltmain.sh", "libtool license block", None, None)
+            .unwrap();
+        let err = j
+            .resolve_unknown_curation(&uid, "Libtool-exception", "sofar", None)
+            .unwrap_err();
+        assert!(err.contains("EXCEPTION"), "{err}");
+        assert!(err.contains("WITH Libtool-exception"), "{err}");
+        // The correct compound form books fine.
+        let (pid, spdx) = j
+            .resolve_unknown_curation(
+                &uid,
+                "GPL-2.0-or-later WITH Libtool-exception",
+                "sofar",
+                None,
+            )
+            .unwrap();
+        assert_eq!(spdx, "GPL-2.0-or-later WITH Libtool-exception");
+        assert!(j.get_pattern(&pid).unwrap().is_some());
+    }
+
+    #[test]
     fn insert_unknown_attaches_to_scan_and_round_trips() {
         let j = fresh();
         let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
