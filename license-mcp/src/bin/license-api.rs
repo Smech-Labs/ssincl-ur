@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use dispatch_token::verify::PasetoVerifier;
 use license_mcp::Journal;
@@ -127,10 +127,7 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         let _ = std::fs::create_dir_all(parent);
     }
 
-    let state = Arc::new(ApiState {
-        journal: Mutex::new(journal),
-        verifier,
-    });
+    let state = Arc::new(ApiState::new(journal, verifier, license_mcp::builtin_store()));
 
     eprintln!("license-api serve: listening on {}", socket.display());
     if let Err(e) = serve_unix(&socket, state) {

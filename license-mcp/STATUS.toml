@@ -2,8 +2,31 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-06-06"
+last_updated = "2026-06-07"
 notes = """
+2026-06-07: chunked scan-session HTTP API. /license/v1 grows the
+machine-caller surface for whole-source-tree scans: POST scan/begin
+-> scan/chunk (repeat) -> scan/finish (+ scan/abort), all
+Operator-gated. begin snapshots the custom corpus once per session
+(deterministic across chunks) and at the cap (8) evicts the oldest
+open session; chunk runs the ladder per chunk and accumulates
+per-file/unknowns/stats in memory (the session is popped during
+CPU-bound matching, so same-session chunks are sequential by
+contract); finish runs the aggregation policy (optional `policy`
+body field), persists the scans row + every unknown with journal
+ids, bumps tier-3 hit counts, and returns scan_id + aggregate +
+stats + unknowns. Nothing persists before finish. ApiState::new
+constructor (sessions map is private; bin + tests updated);
+builtin_store now loaded in license-api too. decode_submissions +
+merge_reports factored into scan.rs and shared with the MCP scan
+tool (same MAX_FILE_BYTES enforcement on both surfaces). 8 new http
+tests (happy path persists scan+unknowns, viewer 403, unknown
+session 404s, oversize 400 leaves session usable, abort, override
+policy flagged, empty session -> NOASSERTION, cap eviction). 188
+lib + 10 bin tests green. Consumer: designer's daemon-side
+pre-build license scan (the trust-boundary flip -- agents no longer
+hand-attach scan results).
+
 2026-06-06: deploy-env wiring -- serve's <data-dir> may be omitted in
 both binaries; it resolves like the systemd units do
 ($URLINUX_DATA_ROOT, then ~/.config/urlinux/deploy.env), suffixed

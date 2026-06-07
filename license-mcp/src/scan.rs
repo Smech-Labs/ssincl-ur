@@ -170,6 +170,59 @@ pub const MAX_FILE_BYTES: usize = 1 << 20; // 1 MiB
 // than this; commented source is trimmed to its header well under it.
 const UNKNOWN_SNIPPET_BYTES: usize = 4096;
 
+/// Decode a wire-form submissions array (`[{label, bytes_base64}]`)
+/// into owned `(label, bytes)` pairs, enforcing [`MAX_FILE_BYTES`]
+/// per file. Shared by the MCP `scan` tool and the HTTP
+/// scan-session chunks so both surfaces enforce the same shape and
+/// limits.
+pub fn decode_submissions(
+    subs_array: &[serde_json::Value],
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    use base64::Engine as _;
+    let mut decoded: Vec<(String, Vec<u8>)> = Vec::with_capacity(subs_array.len());
+    for (i, item) in subs_array.iter().enumerate() {
+        let label = item
+            .get("label")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| format!("submission[{i}] missing string \"label\""))?;
+        let b64 = item
+            .get("bytes_base64")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                format!("submission[{i}] ({label:?}) missing string \"bytes_base64\"")
+            })?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| {
+                format!("submission[{i}] ({label:?}) bytes_base64 not valid standard base64: {e}")
+            })?;
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(format!(
+                "submission[{i}] ({label:?}) is {bytes_len} bytes; max per-file is {max} (license text never approaches this)",
+                bytes_len = bytes.len(),
+                max = MAX_FILE_BYTES,
+            ));
+        }
+        decoded.push((label.to_string(), bytes));
+    }
+    Ok(decoded)
+}
+
+/// Merge `chunk` into `into`: append per-file rows + unknowns and
+/// sum the stats counters. Used by the HTTP scan-session surface,
+/// which scans chunk-by-chunk and aggregates once at finish.
+pub fn merge_reports(into: &mut ScanReport, chunk: ScanReport) {
+    into.per_file.extend(chunk.per_file);
+    into.unknowns.extend(chunk.unknowns);
+    into.stats.submitted += chunk.stats.submitted;
+    into.stats.spdx_tag += chunk.stats.spdx_tag;
+    into.stats.spdx_tag_conflict += chunk.stats.spdx_tag_conflict;
+    into.stats.askalono_builtin += chunk.stats.askalono_builtin;
+    into.stats.askalono_custom += chunk.stats.askalono_custom;
+    into.stats.low_confidence += chunk.stats.low_confidence;
+    into.stats.unknowns += chunk.stats.unknowns;
+}
+
 /// Apply the full per-file detection ladder to every
 /// submission. Returns a [`ScanReport`].
 ///

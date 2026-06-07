@@ -35,7 +35,6 @@
 
 use std::collections::HashMap;
 
-use base64::Engine;
 use mcp_stdio::Request;
 use serde_json::{Value, json};
 
@@ -46,7 +45,7 @@ use crate::id::{PatternId, UnknownId};
 use crate::journal::Journal;
 use crate::model::PatternStatus;
 use crate::rows::{BlacklistEntry, NewPattern, NewScan, Pattern, PatternEvent, TranslationEntry};
-use crate::scan::{DetectionSource, MAX_FILE_BYTES, ScanReport, Submission, scan_submissions};
+use crate::scan::{DetectionSource, ScanReport, Submission, scan_submissions};
 
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
 pub const SERVER_NAME: &str = "license-mcp";
@@ -426,32 +425,7 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     // Decode every submission up front; carry an owned Vec<u8>
     // per file because the Submission borrow needs a stable
     // slice and scan_submissions runs over the whole batch.
-    let mut decoded: Vec<(String, Vec<u8>)> = Vec::with_capacity(subs_array.len());
-    for (i, item) in subs_array.iter().enumerate() {
-        let label = item
-            .get("label")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| format!("submission[{i}] missing string \"label\""))?;
-        let b64 = item
-            .get("bytes_base64")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                format!("submission[{i}] ({label:?}) missing string \"bytes_base64\"")
-            })?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .map_err(|e| {
-                format!("submission[{i}] ({label:?}) bytes_base64 not valid standard base64: {e}")
-            })?;
-        if bytes.len() > MAX_FILE_BYTES {
-            return Err(format!(
-                "submission[{i}] ({label:?}) is {bytes_len} bytes; max per-file is {max} (license text never approaches this)",
-                bytes_len = bytes.len(),
-                max = MAX_FILE_BYTES,
-            ));
-        }
-        decoded.push((label.to_string(), bytes));
-    }
+    let decoded = crate::scan::decode_submissions(subs_array)?;
 
     let started_at =
         crate::journal::now_rfc3339(ctx.journal.conn()).map_err(|e| format!("clock: {e}"))?;
@@ -907,6 +881,7 @@ fn pattern_event_json(e: &PatternEvent) -> Value {
 mod tests {
     use super::*;
     use crate::rows::NewPattern;
+    use crate::scan::MAX_FILE_BYTES;
 
     fn fresh() -> Journal {
         Journal::open_in_memory().unwrap()
@@ -1087,6 +1062,7 @@ mod tests {
     // ---- scan ----
 
     fn b64(bytes: &[u8]) -> String {
+        use base64::Engine as _;
         base64::engine::general_purpose::STANDARD.encode(bytes)
     }
 

@@ -12,16 +12,23 @@
 //! [`handle_request`] is pure (state + request -> response) so routing,
 //! authz, and actor-stamping are testable without sockets.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use autobuilder_api::{Role, TokenClaims};
 use dispatch_token::verify::{AuthorizationDecision, PasetoVerifier};
 use serde_json::{Value, json};
 
+use crate::aggregate::{AggregationPolicy, aggregate};
 use crate::id::PatternId;
-use crate::journal::Journal;
+use crate::journal::{CustomStoreSnapshot, Journal};
 use crate::model::PatternStatus;
-use crate::rows::{Pattern, PatternEvent};
+use crate::rows::{NewScan, Pattern, PatternEvent};
+use crate::scan::{
+    DetectionSource, ScanReport, ScanStats, Submission, decode_submissions, merge_reports,
+    scan_submissions,
+};
+use crate::TemplateStore;
 
 /// hit_count gate for Proposed -> Curated. Mirrors the same constant at
 /// the MCP boundary (`mcp::PROPOSED_TO_CURATED_MIN_HITS`): a pattern
@@ -32,19 +39,53 @@ const PROPOSED_TO_CURATED_MIN_HITS: i64 = 5;
 /// text comes back only from the per-pattern detail endpoint).
 const SNIPPET_HEAD_CHARS: usize = 200;
 
+/// Cap on concurrently-open scan sessions. A begin past the cap
+/// evicts the oldest open session (sessions are short-lived; a
+/// crashed client's leftover gets displaced rather than leaking).
+const MAX_SCAN_SESSIONS: usize = 8;
+
+/// One in-flight chunked scan. The custom-store snapshot is taken
+/// at begin time so a whole session scans against one frozen
+/// corpus (determinism); per-chunk results accumulate here and
+/// nothing touches the journal until finish.
+struct ScanSession {
+    started_at: String,
+    snapshot: CustomStoreSnapshot,
+    spdx_by_template: HashMap<String, String>,
+    report: ScanReport,
+}
+
 /// Server state shared across worker threads.
 pub struct ApiState {
     pub journal: Mutex<Journal>,
     pub verifier: PasetoVerifier,
+    /// Bundled SPDX templates for tier 2. The API binary loads
+    /// the real corpus; tests may pass an empty store (tier-1
+    /// SPDX tags still resolve).
+    pub builtin_store: TemplateStore,
+    sessions: Mutex<HashMap<String, ScanSession>>,
 }
 
 impl ApiState {
+    pub fn new(journal: Journal, verifier: PasetoVerifier, builtin_store: TemplateStore) -> Self {
+        ApiState {
+            journal: Mutex::new(journal),
+            verifier,
+            builtin_store,
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+
     /// Acquire the single-writer journal, recovering from a poisoned
     /// lock rather than panicking (mirrors designer-api): a panic in a
     /// prior handler would otherwise take the whole worker pool down,
     /// and the journal's writes are individually transactional.
     fn journal(&self) -> std::sync::MutexGuard<'_, Journal> {
         self.journal.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, ScanSession>> {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -120,6 +161,28 @@ pub fn handle_request(
                 pattern_retire(st, claims, id, &body_json)
             })
         }
+        // Chunked scan sessions: the machine-caller surface
+        // (designer's daemon) for running a whole source tree
+        // through the detection ladder. begin -> chunk* -> finish;
+        // nothing persists until finish.
+        ("POST", ["scan", "begin"]) => {
+            guarded(state, auth_header, Role::Operator, |_c, st| scan_begin(st))
+        }
+        ("POST", ["scan", "chunk"]) => {
+            guarded(state, auth_header, Role::Operator, |_c, st| {
+                scan_chunk(st, &body_json)
+            })
+        }
+        ("POST", ["scan", "finish"]) => {
+            guarded(state, auth_header, Role::Operator, |_c, st| {
+                scan_finish(st, &body_json)
+            })
+        }
+        ("POST", ["scan", "abort"]) => {
+            guarded(state, auth_header, Role::Operator, |_c, st| {
+                scan_abort(st, &body_json)
+            })
+        }
         _ => HttpResponse::err(404, format!("no such route: {method} {path}")),
     }
 }
@@ -144,6 +207,208 @@ fn guarded(
     match dispatch_token::verify::authorize(&claims, required, None, None) {
         AuthorizationDecision::Granted => f(&claims, state),
         AuthorizationDecision::Denied { reason } => HttpResponse::err(403, reason),
+    }
+}
+
+/// Open a new scan session: snapshot the custom corpus (one
+/// frozen store per session, for determinism across chunks) and
+/// hand back the session id. At the cap, the oldest open session
+/// is evicted -- a crashed caller's leftover, not a live one,
+/// since live sessions finish in seconds-to-minutes.
+fn scan_begin(state: &ApiState) -> HttpResponse {
+    let (started_at, snapshot) = {
+        let j = state.journal();
+        let started_at = match crate::journal::now_rfc3339(j.conn()) {
+            Ok(t) => t,
+            Err(e) => return HttpResponse::err(500, format!("clock: {e}")),
+        };
+        let snapshot = match j.materialize_store() {
+            Ok(s) => s,
+            Err(e) => return HttpResponse::err(500, format!("materialize custom store: {e}")),
+        };
+        (started_at, snapshot)
+    };
+    let spdx_by_template: HashMap<String, String> = snapshot
+        .by_template_name
+        .iter()
+        .map(|(name, (_pid, spdx))| (name.clone(), spdx.clone()))
+        .collect();
+
+    let session_id = ulid::Ulid::new().to_string();
+    let mut sessions = state.sessions();
+    if sessions.len() >= MAX_SCAN_SESSIONS {
+        if let Some(oldest) = sessions
+            .iter()
+            .min_by(|a, b| a.1.started_at.cmp(&b.1.started_at))
+            .map(|(k, _)| k.clone())
+        {
+            sessions.remove(&oldest);
+        }
+    }
+    sessions.insert(
+        session_id.clone(),
+        ScanSession {
+            started_at: started_at.clone(),
+            snapshot,
+            spdx_by_template,
+            report: ScanReport {
+                per_file: Vec::new(),
+                unknowns: Vec::new(),
+                stats: ScanStats::default(),
+            },
+        },
+    );
+    HttpResponse::ok(json!({ "session_id": session_id, "started_at": started_at }))
+}
+
+/// Run one chunk of submissions through the ladder and fold the
+/// results into the session. The session is popped for the
+/// duration of the scan so the lock isn't held over CPU-bound
+/// matching; chunks for one session must be sent sequentially (a
+/// concurrent chunk for the same session sees "not found").
+fn scan_chunk(state: &ApiState, body: &Value) -> HttpResponse {
+    let session_id = match body.get("session_id").and_then(|v| v.as_str()) {
+        Some(s) => s.to_string(),
+        None => return HttpResponse::err(400, "missing required string field \"session_id\""),
+    };
+    let subs_array = match body.get("submissions").and_then(|v| v.as_array()) {
+        Some(a) => a,
+        None => return HttpResponse::err(400, "missing required array field \"submissions\""),
+    };
+    let decoded = match decode_submissions(subs_array) {
+        Ok(d) => d,
+        Err(e) => return HttpResponse::err(400, e),
+    };
+
+    let mut session = match state.sessions().remove(&session_id) {
+        Some(s) => s,
+        None => {
+            return HttpResponse::err(
+                404,
+                format!("scan session {session_id:?} not found (finished, aborted, evicted, or a chunk is already in flight)"),
+            );
+        }
+    };
+
+    let submissions: Vec<Submission<'_>> = decoded
+        .iter()
+        .map(|(label, bytes)| Submission { label, bytes })
+        .collect();
+    let chunk_report = scan_submissions(
+        &submissions,
+        &state.builtin_store,
+        &session.snapshot.store,
+        &session.spdx_by_template,
+    );
+    merge_reports(&mut session.report, chunk_report);
+
+    let total = session.report.stats.submitted;
+    state.sessions().insert(session_id.clone(), session);
+    HttpResponse::ok(json!({
+        "session_id": session_id,
+        "received": subs_array.len(),
+        "total_submitted": total,
+    }))
+}
+
+/// Close a session: aggregate the accumulated report, persist the
+/// scans row + every unknown, bump tier-3 hit counts, and return
+/// the verdict. The session is gone afterwards either way; a
+/// persistence error means the caller re-runs the whole scan.
+fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
+    let session_id = match body.get("session_id").and_then(|v| v.as_str()) {
+        Some(s) => s.to_string(),
+        None => return HttpResponse::err(400, "missing required string field \"session_id\""),
+    };
+    let policy: AggregationPolicy = match body.get("policy") {
+        Some(p) if !p.is_null() => match serde_json::from_value(p.clone()) {
+            Ok(p) => p,
+            Err(e) => return HttpResponse::err(400, format!("invalid policy: {e}")),
+        },
+        _ => AggregationPolicy::default(),
+    };
+
+    let mut session = match state.sessions().remove(&session_id) {
+        Some(s) => s,
+        None => {
+            return HttpResponse::err(
+                404,
+                format!("scan session {session_id:?} not found (finished, aborted, or evicted)"),
+            );
+        }
+    };
+
+    let agg = aggregate(&session.report, &policy);
+
+    let j = state.journal();
+    let finished_at = match crate::journal::now_rfc3339(j.conn()) {
+        Ok(t) => t,
+        Err(e) => return HttpResponse::err(500, format!("clock: {e}")),
+    };
+    let stats = &session.report.stats;
+    let matched_count =
+        (stats.spdx_tag + stats.spdx_tag_conflict + stats.askalono_builtin + stats.askalono_custom)
+            as i64;
+    let scan_id = match j.insert_scan(&NewScan {
+        started_at: session.started_at.clone(),
+        finished_at,
+        submission_count: stats.submitted as i64,
+        matched_count,
+        unknown_count: session.report.unknowns.len() as i64,
+    }) {
+        Ok(id) => id,
+        Err(e) => return HttpResponse::err(500, format!("insert scan row: {e}")),
+    };
+    for u in session.report.unknowns.iter_mut() {
+        match j.insert_unknown(&scan_id, &u.label, &u.snippet) {
+            Ok(row_id) => u.id = row_id.to_string(),
+            Err(e) => return HttpResponse::err(500, format!("insert unknown row: {e}")),
+        }
+    }
+    for pf in &session.report.per_file {
+        if pf.source == DetectionSource::AskalonoCustom {
+            if let Some(name) = &pf.template_name {
+                if let Some((pattern_id, _)) = session.snapshot.by_template_name.get(name) {
+                    if let Err(e) = j.increment_pattern_hit_count(pattern_id) {
+                        return HttpResponse::err(
+                            500,
+                            format!("increment hit_count for {pattern_id}: {e}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let aggregate_json = match serde_json::to_value(&agg) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::err(500, format!("serialize aggregate: {e}")),
+    };
+    let stats_json = match serde_json::to_value(&session.report.stats) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::err(500, format!("serialize stats: {e}")),
+    };
+    let unknowns_json = match serde_json::to_value(&session.report.unknowns) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::err(500, format!("serialize unknowns: {e}")),
+    };
+    HttpResponse::ok(json!({
+        "scan_id": scan_id.to_string(),
+        "aggregate": aggregate_json,
+        "stats": stats_json,
+        "unknowns": unknowns_json,
+    }))
+}
+
+/// Drop a session without persisting anything.
+fn scan_abort(state: &ApiState, body: &Value) -> HttpResponse {
+    let session_id = match body.get("session_id").and_then(|v| v.as_str()) {
+        Some(s) => s.to_string(),
+        None => return HttpResponse::err(400, "missing required string field \"session_id\""),
+    };
+    match state.sessions().remove(&session_id) {
+        Some(_) => HttpResponse::ok(json!({ "session_id": session_id, "aborted": true })),
+        None => HttpResponse::err(404, format!("scan session {session_id:?} not found")),
     }
 }
 
@@ -394,10 +659,11 @@ mod tests {
     }
 
     fn state() -> ApiState {
-        ApiState {
-            journal: Mutex::new(Journal::open_in_memory().unwrap()),
-            verifier: verifier(),
-        }
+        ApiState::new(
+            Journal::open_in_memory().unwrap(),
+            verifier(),
+            TemplateStore::empty(),
+        )
     }
 
     fn seed_candidate(st: &ApiState, spdx: &str) -> String {
@@ -659,5 +925,202 @@ mod tests {
             "",
         );
         assert_eq!(r.status, 404);
+    }
+
+    // ---- scan sessions ----
+
+    fn b64(bytes: &[u8]) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn post_op(st: &ApiState, path: &str, body: &str) -> HttpResponse {
+        handle_request(st, "POST", path, Some(&token(Role::Operator, "designer")), body)
+    }
+
+    fn open_session(st: &ApiState) -> String {
+        let r = post_op(st, "/license/v1/scan/begin", "{}");
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        r.body["session_id"].as_str().unwrap().to_string()
+    }
+
+    fn chunk_body(session_id: &str, files: &[(&str, &[u8])]) -> String {
+        let subs: Vec<Value> = files
+            .iter()
+            .map(|(label, bytes)| json!({ "label": label, "bytes_base64": b64(bytes) }))
+            .collect();
+        json!({ "session_id": session_id, "submissions": subs }).to_string()
+    }
+
+    #[test]
+    fn scan_session_happy_path_persists_scan_and_unknowns() {
+        let st = state();
+        let sid = open_session(&st);
+
+        let c1 = post_op(
+            &st,
+            "/license/v1/scan/chunk",
+            &chunk_body(&sid, &[(
+                "src/a.c",
+                b"// SPDX-License-Identifier: MIT\nint a;\n",
+            )]),
+        );
+        assert_eq!(c1.status, 200, "{:?}", c1.body);
+        assert_eq!(c1.body["total_submitted"], 1);
+
+        let c2 = post_op(
+            &st,
+            "/license/v1/scan/chunk",
+            &chunk_body(&sid, &[
+                ("src/b.c", b"// SPDX-License-Identifier: MIT\nint b;\n".as_slice()),
+                ("src/mystery.c", b"int main(void) { return 7; }\n".as_slice()),
+            ]),
+        );
+        assert_eq!(c2.status, 200, "{:?}", c2.body);
+        assert_eq!(c2.body["total_submitted"], 3);
+
+        let f = post_op(
+            &st,
+            "/license/v1/scan/finish",
+            &json!({ "session_id": sid }).to_string(),
+        );
+        assert_eq!(f.status, 200, "{:?}", f.body);
+        assert_eq!(f.body["aggregate"]["spdx"], "MIT");
+        assert_eq!(f.body["stats"]["submitted"], 3);
+        let unknowns = f.body["unknowns"].as_array().unwrap();
+        assert_eq!(unknowns.len(), 1);
+        assert_eq!(unknowns[0]["label"], "src/mystery.c");
+
+        // The scans row + the unknown were persisted with journal ids.
+        let scan_id = crate::id::ScanId::from(f.body["scan_id"].as_str().unwrap());
+        let scan = st.journal().get_scan(&scan_id).unwrap().unwrap();
+        assert_eq!(scan.submission_count, 3);
+        assert_eq!(scan.matched_count, 2);
+        assert_eq!(scan.unknown_count, 1);
+        let uid = crate::id::UnknownId::from(unknowns[0]["id"].as_str().unwrap());
+        let row = st.journal().get_unknown(&uid).unwrap().unwrap();
+        assert_eq!(row.label, "src/mystery.c");
+
+        // The session is gone: a second finish is a 404.
+        let again = post_op(
+            &st,
+            "/license/v1/scan/finish",
+            &json!({ "session_id": sid }).to_string(),
+        );
+        assert_eq!(again.status, 404);
+    }
+
+    #[test]
+    fn viewer_cannot_open_scan_session() {
+        let st = state();
+        let r = handle_request(
+            &st,
+            "POST",
+            "/license/v1/scan/begin",
+            Some(&token(Role::Viewer, "alice")),
+            "{}",
+        );
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn scan_chunk_and_finish_unknown_session_are_404() {
+        let st = state();
+        let c = post_op(
+            &st,
+            "/license/v1/scan/chunk",
+            &chunk_body("01NOPE", &[("a", b"x")]),
+        );
+        assert_eq!(c.status, 404);
+        let f = post_op(
+            &st,
+            "/license/v1/scan/finish",
+            &json!({ "session_id": "01NOPE" }).to_string(),
+        );
+        assert_eq!(f.status, 404);
+    }
+
+    #[test]
+    fn scan_chunk_oversize_submission_is_400_and_session_survives() {
+        let st = state();
+        let sid = open_session(&st);
+        let big = vec![b'a'; crate::scan::MAX_FILE_BYTES + 1];
+        let r = post_op(&st, "/license/v1/scan/chunk", &chunk_body(&sid, &[("big", &big)]));
+        assert_eq!(r.status, 400);
+        // Decode failure happens before the session is popped; the
+        // session is still usable.
+        let ok = post_op(
+            &st,
+            "/license/v1/scan/chunk",
+            &chunk_body(&sid, &[("a.c", b"// SPDX-License-Identifier: ISC\nint a;\n")]),
+        );
+        assert_eq!(ok.status, 200, "{:?}", ok.body);
+    }
+
+    #[test]
+    fn scan_abort_drops_the_session() {
+        let st = state();
+        let sid = open_session(&st);
+        let a = post_op(
+            &st,
+            "/license/v1/scan/abort",
+            &json!({ "session_id": sid }).to_string(),
+        );
+        assert_eq!(a.status, 200);
+        let c = post_op(&st, "/license/v1/scan/chunk", &chunk_body(&sid, &[("a", b"x")]));
+        assert_eq!(c.status, 404);
+    }
+
+    #[test]
+    fn scan_finish_applies_override_policy_and_flags_it() {
+        let st = state();
+        let sid = open_session(&st);
+        post_op(
+            &st,
+            "/license/v1/scan/chunk",
+            &chunk_body(&sid, &[("a.c", b"// SPDX-License-Identifier: GPL-3.0-or-later\nint a;\n")]),
+        );
+        let f = post_op(
+            &st,
+            "/license/v1/scan/finish",
+            &json!({
+                "session_id": sid,
+                "policy": { "override_aggregate": "MIT" },
+            })
+            .to_string(),
+        );
+        assert_eq!(f.status, 200, "{:?}", f.body);
+        assert_eq!(f.body["aggregate"]["spdx"], "MIT");
+        assert_eq!(f.body["aggregate"]["used_override"], true);
+        assert_eq!(
+            f.body["aggregate"]["computed_spdx_before_override"],
+            "GPL-3.0-or-later"
+        );
+    }
+
+    #[test]
+    fn scan_finish_empty_session_aggregates_to_noassertion() {
+        let st = state();
+        let sid = open_session(&st);
+        let f = post_op(
+            &st,
+            "/license/v1/scan/finish",
+            &json!({ "session_id": sid }).to_string(),
+        );
+        assert_eq!(f.status, 200, "{:?}", f.body);
+        assert_eq!(f.body["aggregate"]["spdx"], "NOASSERTION");
+        assert_eq!(f.body["stats"]["submitted"], 0);
+    }
+
+    #[test]
+    fn scan_begin_evicts_oldest_session_at_cap() {
+        let st = state();
+        let first = open_session(&st);
+        for _ in 0..MAX_SCAN_SESSIONS {
+            open_session(&st);
+        }
+        // The cap displaced the oldest (first) session.
+        let c = post_op(&st, "/license/v1/scan/chunk", &chunk_body(&first, &[("a", b"x")]));
+        assert_eq!(c.status, 404, "{:?}", c.body);
     }
 }
