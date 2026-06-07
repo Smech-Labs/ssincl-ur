@@ -4,6 +4,15 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-07"
 notes = """
+2026-06-07 (PM, candidate_submit): new MCP tool candidate_submit
+(8fb58d8, maintainer-approved cross-component change for the
+upstream-watcher handoff): files an externally-produced candidate
+recipe dir as a target -- clone via redo_into_closure with no
+release bump, closure auto-create, same-name reopen, and a
+designer-side same-NVR dedup (existing target returned with
+deduped=true; no clone, no reopen, no wake). Core in
+closure::submit_candidate_into_closure; 7 MCP contract tests.
+
 2026-06-07 (PM, follow-up): license-gaps grows
 --rescan-needs-review (journal supersede_license_scan: machine
 verdicts replaced in place when the scanner improves; resolved
