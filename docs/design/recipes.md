@@ -227,11 +227,13 @@ free-form.
 - **L8 -- key-orphan (warning).** An `upstream-key.asc` alongside a
   recipe whose every source is in-tree: nothing is fetched, so the key
   verifies nothing.
-- **L9 -- homepage-missing (info).** `[recipe].homepage` absent or
-  empty. **Transition note:** info-level while the existing recipe
-  tree is being seeded with metadata; graduates to a warning once the
-  seeding wave has landed. Missing `summary` is deliberately not
-  linted -- it is genuinely optional.
+- **L9 -- homepage-missing (warning).** `[recipe].homepage` absent or
+  empty. Silent when every source is in-tree: a urlinux-own packaging
+  construct (`filesystem`, `os-release`, `sysusers`) has no upstream
+  project to point at. Missing `summary` is deliberately not linted --
+  it is genuinely optional. (Born at info severity during the
+  2026-06 metadata seeding transition; graduated to warning once the
+  wave landed.)
 
 ### `[recipe]` -- identity
 
