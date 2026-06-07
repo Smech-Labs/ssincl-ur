@@ -1,0 +1,92 @@
+[
+{
+"tag_name": "4.19.4",
+"draft": false,
+"prerelease": false,
+"published_at": "2026-03-02T14:14:22Z"
+},
+{
+"tag_name": "4.19.3",
+"draft": false,
+"prerelease": false,
+"published_at": "2026-02-01T21:44:24Z"
+},
+{
+"tag_name": "4.19.2",
+"draft": false,
+"prerelease": false,
+"published_at": "2026-01-19T13:32:11Z"
+},
+{
+"tag_name": "4.19.1",
+"draft": false,
+"prerelease": false,
+"published_at": "2026-01-18T22:08:03Z"
+},
+{
+"tag_name": "4.19.0",
+"draft": false,
+"prerelease": false,
+"published_at": "2025-12-30T17:09:23Z"
+},
+{
+"tag_name": "4.19.0-rc1",
+"draft": false,
+"prerelease": true,
+"published_at": "2025-12-07T16:55:25Z"
+},
+{
+"tag_name": "4.18.0",
+"draft": false,
+"prerelease": false,
+"published_at": "2025-06-24T20:40:53Z"
+},
+{
+"tag_name": "4.18.0-rc2",
+"draft": false,
+"prerelease": true,
+"published_at": "2025-06-23T17:41:02Z"
+},
+{
+"tag_name": "4.18.0-rc1",
+"draft": false,
+"prerelease": true,
+"published_at": "2025-06-08T18:29:25Z"
+},
+{
+"tag_name": "4.17.4",
+"draft": false,
+"prerelease": false,
+"published_at": "2025-03-19T19:12:10Z"
+},
+{
+"tag_name": "4.17.3",
+"draft": false,
+"prerelease": false,
+"published_at": "2025-02-24T14:16:48Z"
+},
+{
+"tag_name": "4.17.2",
+"draft": false,
+"prerelease": false,
+"published_at": "2025-01-11T16:00:02Z"
+},
+{
+"tag_name": "4.17.1",
+"draft": false,
+"prerelease": false,
+"published_at": "2024-12-31T19:40:56Z"
+},
+{
+"tag_name": "4.17.0",
+"draft": false,
+"prerelease": false,
+"published_at": "2024-12-25T22:49:39Z"
+},
+{
+"tag_name": "4.17.0-rc1",
+"draft": false,
+"prerelease": true,
+"published_at": "2024-12-06T06:08:59Z"
+}
+]

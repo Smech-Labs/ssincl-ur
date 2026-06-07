@@ -1,0 +1,92 @@
+[
+{
+"tag_name": "v1.13.2",
+"draft": false,
+"prerelease": false,
+"published_at": "2025-11-20T16:51:20Z"
+},
+{
+"tag_name": "v1.13.1",
+"draft": false,
+"prerelease": false,
+"published_at": "2025-07-10T20:49:52Z"
+},
+{
+"tag_name": "v1.13.0",
+"draft": false,
+"prerelease": false,
+"published_at": "2025-06-18T12:22:35Z"
+},
+{
+"tag_name": "v1.12.1",
+"draft": false,
+"prerelease": false,
+"published_at": "2024-05-11T12:40:11Z"
+},
+{
+"tag_name": "v1.12.0",
+"draft": false,
+"prerelease": false,
+"published_at": "2024-04-11T16:47:06Z"
+},
+{
+"tag_name": "v1.11.1",
+"draft": false,
+"prerelease": false,
+"published_at": "2022-08-30T19:58:10Z"
+},
+{
+"tag_name": "v1.11.0",
+"draft": false,
+"prerelease": false,
+"published_at": "2022-05-15T15:56:08Z"
+},
+{
+"tag_name": "v1.10.2",
+"draft": false,
+"prerelease": false,
+"published_at": "2020-11-28T12:03:05Z"
+},
+{
+"tag_name": "v1.10.1",
+"draft": false,
+"prerelease": false,
+"published_at": "2020-08-18T19:32:24Z"
+},
+{
+"tag_name": "v1.10.0",
+"draft": false,
+"prerelease": false,
+"published_at": "2020-01-28T08:05:28Z"
+},
+{
+"tag_name": "v1.9.0",
+"draft": false,
+"prerelease": false,
+"published_at": "2019-01-30T19:06:30Z"
+},
+{
+"tag_name": "v1.8.2",
+"draft": false,
+"prerelease": false,
+"published_at": "2017-09-13T01:32:37Z"
+},
+{
+"tag_name": "v1.7.2",
+"draft": false,
+"prerelease": false,
+"published_at": "2016-11-07T18:53:07Z"
+},
+{
+"tag_name": "v1.7.1",
+"draft": false,
+"prerelease": false,
+"published_at": "2016-04-28T15:43:08Z"
+},
+{
+"tag_name": "v1.6.0",
+"draft": false,
+"prerelease": false,
+"published_at": "2015-06-29T18:41:54Z"
+}
+]

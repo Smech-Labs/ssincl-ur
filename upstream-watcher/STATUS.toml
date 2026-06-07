@@ -4,6 +4,20 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 65
 last_updated = "2026-06-07"
 notes = """
+2026-06-07 (7): release-history back-test landed
+(tests/backtest.rs, #[ignore]; committed dataset
+tests/data/backtest-releases, slimmed 2026-06-07 snapshot; report
+../upstream-backtest-2026-06-07.md). Detection reliability DATA
+across the real release history of all 25 GitHub-sourced dev
+recipes: 302/302 tags idempotent, 277/277 real adjacent
+transitions detected + cleanly planned + apply-verified (incl.
+openssl cross-branch downgrades and every corpus tag family),
+72/75 derived urls HEAD 200 (the 3 misses are upstream releases
+that never uploaded the source-tarball asset -- flex 2014/2015,
+lz4 v1.9.3 win-only; newest-transition urls 25/25). Runs offline
+from the committed snapshot; UW_BACKTEST_REGISTRY points at a
+recipes dir; re-snapshot costs 25 API calls.
+
 2026-06-07 (6): DESIGN RETARGET (maintainer decision): the
 PR-against-git-tree workflow is dropped; the watcher's output is a
 bumped recipe.toml candidate submitted to the designer via the
