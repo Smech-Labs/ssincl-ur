@@ -33,6 +33,7 @@ fn main() -> ExitCode {
         Some("seed-classification-corpus") => seed_classification_corpus(args),
         Some("rule-export") => rule_export(args),
         Some("rule-import") => rule_import(args),
+        Some("license-export") => license_export(args),
         Some("license-gaps") => license_gaps(args),
         Some("dashboard") => dashboard(args),
         Some("review") => review(args),
@@ -156,6 +157,21 @@ usage:
                                                       candidates with zeroed scores (trust is
                                                       re-earned locally); curation rules land
                                                       active. Idempotent over slug.
+    designer license-export <data-dir> [--out PATH] [--include-needs-review]
+                                                      write the journal's license-scan verdicts
+                                                      as a portable TOML bundle. Default
+                                                      destination is the shared exchange folder
+                                                      data/knowledge/license-scans.toml; --out
+                                                      overrides (use /dev/stdout to pipe).
+                                                      Verdicts travel with full provenance
+                                                      (status, resolver, timestamps) keyed by
+                                                      (recipe, source sha-set), so an importing
+                                                      node skips re-scan and re-review for
+                                                      unchanged sources. needs_review rows are
+                                                      excluded unless --include-needs-review
+                                                      (they regenerate on first dispatch).
+                                                      Deterministic (sorted by recipe + sha-set)
+                                                      modulo the meta timestamp.
     designer license-gaps <data-dir> [--registry PATH] [--scan | --rescan-needs-review]
                                                       walk the canonical registry and report
                                                       every recipe whose current source
@@ -1415,6 +1431,116 @@ fn rule_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
     eprintln!(
         "designer rule-export: wrote {} ({nk} knowledge, {nc} curation)",
         out_file.display()
+    );
+    ExitCode::SUCCESS
+}
+
+fn license_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let mut args: Vec<String> = args.collect();
+    if leading_count(&args, 1) == 0 {
+        match implied_data_dir("license-export") {
+            Ok(d) => args.insert(0, d),
+            Err(code) => return code,
+        }
+    }
+    let data_dir = &args[0];
+    let mut out_path: Option<String> = None;
+    let mut include_needs_review = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                i += 1;
+                match args.get(i) {
+                    Some(p) => out_path = Some(p.clone()),
+                    None => {
+                        eprintln!("designer license-export: --out needs a value");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--include-needs-review" => include_needs_review = true,
+            other => {
+                eprintln!("designer license-export: unknown flag {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+    let dirs = DataDirs::at(data_dir);
+    // Refuse to conjure an empty journal: a missing one almost always
+    // means the wrong data dir was given, and open_or_init would
+    // silently create it and export nothing.
+    if !dirs.journal_path.exists() {
+        eprintln!(
+            "designer license-export: no journal at {} -- wrong data dir? \
+             designer's journal usually lives at data/designer (you gave {:?}).",
+            dirs.journal_path.display(),
+            data_dir
+        );
+        return ExitCode::from(1);
+    }
+    let journal = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer license-export: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let bundle = match designer::build_license_bundle(
+        &journal,
+        designer::LicenseExportOptions { include_needs_review },
+    ) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("designer license-export: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if bundle.scan_count() == 0 {
+        eprintln!(
+            "designer license-export: 0 exportable license scans in the journal at {} -- \
+             nothing to export.\n  Wrong data dir? designer's journal usually lives at \
+             data/designer.\n  (needs_review rows are excluded by default; \
+             --include-needs-review carries them too.)",
+            dirs.journal_path.display()
+        );
+        return ExitCode::from(1);
+    }
+    let text = match bundle.to_toml() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("designer license-export: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Default destination is the shared exchange folder's snapshot
+    // file (data/knowledge/license-scans.toml). --out overrides with
+    // an explicit path; use `--out /dev/stdout` to pipe.
+    let out_file = match out_path {
+        Some(p) => PathBuf::from(p),
+        None => designer::default_bundle_dir(&dirs.root)
+            .join(designer::license_bundle::SNAPSHOT_FILE),
+    };
+    if let Some(parent) = out_file.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            eprintln!("designer license-export: create {}: {e}", parent.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    if let Err(e) = std::fs::write(&out_file, &text) {
+        eprintln!("designer license-export: write {}: {e}", out_file.display());
+        return ExitCode::FAILURE;
+    }
+    let resolved = bundle
+        .license_scans
+        .iter()
+        .filter(|e| e.status == "resolved")
+        .count();
+    eprintln!(
+        "designer license-export: wrote {} ({} scan(s), {resolved} curator-resolved)",
+        out_file.display(),
+        bundle.scan_count(),
     );
     ExitCode::SUCCESS
 }

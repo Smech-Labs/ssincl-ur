@@ -966,9 +966,11 @@ gpg-cache-bootstrap:
 # or clones: the recipe registries (data/recipes/, including each
 # recipe's in-tree upstream-key.asc -- trust-per-recipe is the model),
 # catalog.toml, closure specs (data/closures/), the probe policy
-# (config/probes.toml), the rule-exchange bundles (data/knowledge/,
-# refreshed from the live designer journal when one exists), and the
-# license corpus journal. Deliberately excluded: urlinux key material
+# (config/probes.toml), the exchange bundles (data/knowledge/ --
+# rules.toml plus license-scans.toml, both refreshed from the live
+# designer journal when one exists; the scan bundle carries the
+# auto/resolved verdicts so an importing node skips re-scan and
+# re-review for unchanged sources), and the license corpus journal. Deliberately excluded: urlinux key material
 # and everything embedding it (data/keys/, config/dispatch.toml,
 # catalog.toml.sig, trust/*.root.json, the upstream-keys-cache +
 # bootstrap list) and machine state (designer journal, repo/, state/,
@@ -1010,6 +1012,11 @@ export:
 	        echo "  refreshed $(DATA_ROOT)/knowledge/rules.toml from the designer journal"
 	    else
 	        echo "  rule-export skipped (journal has no exportable rules)"
+	    fi
+	    if "$(REPO)/target/debug/designer" license-export "$(DESIGNER)" >/dev/null 2>&1; then
+	        echo "  refreshed $(DATA_ROOT)/knowledge/license-scans.toml from the designer journal"
+	    else
+	        echo "  license-export skipped (journal has no exportable license scans)"
 	    fi
 	fi
 	if [ -d "$(DATA_ROOT)/knowledge" ] && [ -n "$$(ls -A "$(DATA_ROOT)/knowledge" 2>/dev/null)" ]; then

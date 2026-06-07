@@ -4,6 +4,17 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-07"
 notes = """
+2026-06-07 (later still): license-export landed -- the export half
+of cross-node verdict transfer. New license_bundle module
+(designer-license-scan-bundle TOML, sorted by recipe + sha-set,
+full provenance incl. resolved_by/resolved_at; needs_review
+excluded by default since those regenerate on first dispatch) and
+a `designer license-export` subcommand defaulting to
+data/knowledge/license-scans.toml. rule_bundle::import_dir now
+skips foreign-format bundles so both bundle kinds coexist in the
+exchange folder. Makefile export refreshes the scan bundle next to
+rules.toml. Import half not yet built. 683 lib tests green.
+
 2026-06-07 (later): license scan gate flipped to daemon-side --
 the trust-boundary rework. The agent-callable license_attach MCP
 tool is RETIRED (it let the submitting agent fabricate an

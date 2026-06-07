@@ -31,6 +31,7 @@ pub mod http;
 pub mod id;
 pub mod journal;
 pub mod layout;
+pub mod license_bundle;
 pub mod license_scan;
 pub mod manifest_scan;
 pub mod mcp;
@@ -68,6 +69,10 @@ pub use review::{RebuildDispatcher, run_review};
 pub use rule_bundle::{
     ExportOptions, ImportOptions, ImportOutcome, RuleBundle, SNAPSHOT_FILE, build_bundle,
     default_bundle_dir, export_rules, import_dir, import_rules,
+};
+pub use license_bundle::{
+    LicenseExportOptions, LicenseScanBundle, LicenseScanEntry, build_license_bundle,
+    export_license_scans,
 };
 pub use seed_corpus::{BUNDLED_CORPUS, SeedOutcome, seed_classification_corpus};
 pub use runner::{LoopParams, RunSummary, Runner, Step};

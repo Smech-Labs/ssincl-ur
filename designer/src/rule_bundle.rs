@@ -394,6 +394,22 @@ pub fn import_dir(
     let mut acc = ImportOutcome::default();
     for f in &files {
         let text = std::fs::read_to_string(f)?;
+        // The exchange folder holds more than one bundle kind
+        // (license-scans.toml travels next to rules.toml). A file
+        // that declares a DIFFERENT format is someone else's
+        // bundle -- skip it. A file with no parseable [meta].format
+        // still errors below: the stray-TOML typo guard stands.
+        if let Ok(other) = toml::from_str::<toml::Value>(&text) {
+            if let Some(fmt) = other
+                .get("meta")
+                .and_then(|m| m.get("format"))
+                .and_then(|v| v.as_str())
+            {
+                if fmt != FORMAT_TAG {
+                    continue;
+                }
+            }
+        }
         let out = import_rules(journal, &text, opts).map_err(|e| match e {
             Error::ConfigInvalid { field, reason } => Error::ConfigInvalid {
                 field,
@@ -634,6 +650,28 @@ mod tests {
         assert!(dst.rule_by_slug("add-readline").unwrap().is_some());
         assert!(dst.rule_by_slug("second").unwrap().is_some());
         assert!(out.knowledge_inserted.iter().any(|(s, _)| s == "second"));
+    }
+
+    #[test]
+    fn import_dir_skips_foreign_format_bundles() {
+        // license-scans.toml lives in the same exchange folder;
+        // rule-import must walk past it, not reject the whole dir.
+        let src = Journal::open_in_memory().unwrap();
+        seed_one_of_each(&src);
+        let bundle = export_rules(&src, ExportOptions::default()).unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("rules.toml"), &bundle).unwrap();
+        std::fs::write(
+            tmp.path().join("license-scans.toml"),
+            "[meta]\nformat = \"designer-license-scan-bundle\"\nversion = 1\n",
+        )
+        .unwrap();
+
+        let dst = Journal::open_in_memory().unwrap();
+        let out = import_dir(&dst, tmp.path(), ImportOptions::default()).unwrap();
+        assert_eq!(out.knowledge_inserted.len(), 1);
+        assert!(dst.rule_by_slug("add-readline").unwrap().is_some());
     }
 
     #[test]
