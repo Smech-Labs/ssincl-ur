@@ -4588,6 +4588,146 @@ host_only = []
         assert!(tool_text(&v).contains("terminal state"));
     }
 
+    // ---- license_attach ----
+
+    fn write_recipe_with_source(dir: &std::path::Path, name: &str, sha: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            format!(
+                "[recipe]\nname = \"{name}\"\nversion = \"1.0\"\nrelease = 1\nlicense_hint = \"MIT\"\n\n\
+                 [[source]]\nname = \"main\"\nurl = \"https://example.org/{name}.tar.gz\"\nsha256 = \"{sha}\"\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn seed_target_with_recipe(j: &Journal, name: &str, recipe_dir: &std::path::Path) {
+        let c = j.insert_closure(&crate::rows::NewClosure {
+            name: "lic".into(),
+            spec_path: "/tmp/lic.toml".into(),
+        }).unwrap();
+        j.insert_target(&crate::rows::NewTarget {
+            closure_id: c,
+            name: name.into(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: Some(recipe_dir.to_str().unwrap().into()),
+        }).unwrap();
+    }
+
+    #[test]
+    fn license_attach_happy_path_resolves_target_recipe() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("cand/libbsd");
+        write_recipe_with_source(&dir, "libbsd", "abc123");
+        seed_target_with_recipe(&j, "libbsd", &dir);
+
+        let v = call(&j, "license_attach", json!({
+            "recipe":     "libbsd",
+            "scan_id":    "01KTDMPGCJ4BF90K8G4N2EREM7",
+            "aggregate":  "BSD-3-Clause",
+            "decided_by": "auke",
+            "unknown_unresolved": 7,
+        }));
+        assert_eq!(v["result"]["isError"], json!(false), "{}", tool_text(&v));
+        let body = payload(&v);
+        assert_eq!(body["recipe"], json!("libbsd"));
+        assert_eq!(body["source_sha256s"], json!("abc123"));
+        assert_eq!(body["aggregate"], json!("BSD-3-Clause"));
+        assert_eq!(body["unknown_unresolved"], json!(7));
+
+        // The journal row satisfies the promotion gate's query.
+        let row = j.license_scan_for("libbsd", "abc123").unwrap().unwrap();
+        assert_eq!(row.scan_id, "01KTDMPGCJ4BF90K8G4N2EREM7");
+        assert_eq!(row.attached_by, "auke");
+    }
+
+    #[test]
+    fn license_attach_explicit_path_wins() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("elsewhere/zlib");
+        write_recipe_with_source(&dir, "zlib", "feed");
+        // No target row at all; path carries the resolution.
+        let v = call(&j, "license_attach", json!({
+            "recipe":     "zlib",
+            "scan_id":    "01KTDMPGCJ4BF90K8G4N2EREM7",
+            "aggregate":  "Zlib",
+            "decided_by": "auke",
+            "path":       dir.to_str().unwrap(),
+        }));
+        assert_eq!(v["result"]["isError"], json!(false), "{}", tool_text(&v));
+        assert!(j.license_scan_for("zlib", "feed").unwrap().is_some());
+    }
+
+    #[test]
+    fn license_attach_falls_back_to_canonical_tree() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = tmp.path().join("recipes/dev");
+        write_recipe_with_source(&canon.join("recipes/m4"), "m4", "cafe");
+
+        let mut ctx = Context::read_only(&j);
+        ctx.canonical_recipes_root = Some(canon);
+        let v = call_with_ctx(&ctx, "license_attach", json!({
+            "recipe":     "m4",
+            "scan_id":    "01KTDMPGCJ4BF90K8G4N2EREM7",
+            "aggregate":  "GPL-3.0-or-later",
+            "decided_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], json!(false), "{}", tool_text(&v));
+        assert!(j.license_scan_for("m4", "cafe").unwrap().is_some());
+    }
+
+    #[test]
+    fn license_attach_duplicate_refused() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("cand/libbsd");
+        write_recipe_with_source(&dir, "libbsd", "abc123");
+        seed_target_with_recipe(&j, "libbsd", &dir);
+
+        let args = json!({
+            "recipe":     "libbsd",
+            "scan_id":    "01KTDMPGCJ4BF90K8G4N2EREM7",
+            "aggregate":  "BSD-3-Clause",
+            "decided_by": "auke",
+        });
+        let v = call(&j, "license_attach", args.clone());
+        assert_eq!(v["result"]["isError"], json!(false), "{}", tool_text(&v));
+        let v = call(&j, "license_attach", args);
+        assert_eq!(v["result"]["isError"], json!(true));
+        assert!(tool_text(&v).contains("already attached"), "{}", tool_text(&v));
+    }
+
+    #[test]
+    fn license_attach_unresolvable_recipe_is_tool_error() {
+        let j = fresh();
+        let v = call(&j, "license_attach", json!({
+            "recipe":     "ghost",
+            "scan_id":    "01KTDMPGCJ4BF90K8G4N2EREM7",
+            "aggregate":  "MIT",
+            "decided_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], json!(true));
+        assert!(tool_text(&v).contains("pass `path` explicitly"), "{}", tool_text(&v));
+    }
+
+    #[test]
+    fn license_attach_refuses_empty_aggregate() {
+        let j = fresh();
+        let v = call(&j, "license_attach", json!({
+            "recipe":     "libbsd",
+            "scan_id":    "01KTDMPGCJ4BF90K8G4N2EREM7",
+            "aggregate":  "   ",
+            "decided_by": "auke",
+        }));
+        assert_eq!(v["result"]["isError"], json!(true));
+        assert!(tool_text(&v).contains("aggregate is required"), "{}", tool_text(&v));
+    }
+
     #[test]
     fn seed_attach_upstream_refuses_when_no_data_dir() {
         let j = fresh();
