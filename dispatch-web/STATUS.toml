@@ -5,7 +5,22 @@ progress_pct = 97
 last_invocation_works = true
 last_updated = "2026-06-07"
 notes = """
-2026-06-07 (latest): runs timeline de-crypticized. /local/runs
+2026-06-07 (latest): native popups replaced with modal dialogs.
+window.prompt / confirm / alert across the SPA are gone; a shared
+dialogShell + modalForm / modalConfirm / modalInfo (promise-based,
+resolve null/false on Esc / backdrop / [x] / hashchange) now back
+every decision flow: token paste, closure abandon + reap
+estimate/confirm/result, proposal + suggestion reject, rule retire,
+candidate graduate, deny-rule retire, block mutate / abandon /
+propose_rule, license pattern retire, and decideBtn's error alert.
+Recurring reasons get canned chips (e.g. abandon: "completed work" /
+"superseded" / "no longer needed") that fill the input without
+submitting; mutation/condition bodies get mono textareas (multiline,
+which window.prompt never allowed); propose_rule's four sequential
+prompts collapsed into one form. CSS: .modal-action block reusing the
+contents-modal surface vocabulary.
+
+2026-06-07: runs timeline de-crypticized. /local/runs
 (and per-repo recent runs) now parse each run's manifest.toml
 best-effort: RunSummaryView carries recipes (name hint capped at 6),
 recipes_total/ok/fail; missing/malformed manifests degrade to
@@ -123,7 +138,7 @@ test blocks). The ?subpkg= contents handler now calls
 pkg_format::contents::build_subpkg_contents_view (logical subpkg
 name in, encoding inside). Byte-parity verified before deletion
 with a temporary equality test across five scenarios (missing
-dir, multi-segment lang/af, encoded lang/en\x40boldquot, deps +
+dir, multi-segment lang/af, encoded lang/en\\x40boldquot, deps +
 license block, parse-error surfacing) -- mirror and upstream
 renderer produced identical bytes in all five. Rendering
 coverage now lives in pkg-format's own tests. 110 lib + 32
@@ -270,9 +285,9 @@ subpackages (lang/en@boldquot).
 
 elfutils ships gettext quote locales whose logical subpkg name
 carries an `@` (lang/en@boldquot, lang/en@quot). On disk the
-directory is the repo_layout-encoded form (lang/en\x40boldquot).
+directory is the repo_layout-encoded form (lang/en\\x40boldquot).
 Two dispatch-web bugs made the target/scratch SPA fail the
-contents fetch with 400 invalid subpkg lang/en\x40boldquot:
+contents fetch with 400 invalid subpkg lang/en\\x40boldquot:
 
   (1) scratch.rs::read_pkg reconstructed the subpkg by joining the
       raw on-disk path segments, so the SPA got the encoded form

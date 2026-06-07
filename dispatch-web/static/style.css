@@ -727,6 +727,67 @@ a.modal-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--fg); }
 .fa-sz10 { color: #d2570f; font-weight: 600; }
 .fa-sz100 { color: var(--fail); font-weight: 600; }
 
+/* Action dialogs: modal replacements for window.prompt / confirm /
+   alert (token paste, abandon / retire / reject reasons, mutation
+   bodies, reap confirm). Same surface vocabulary as the contents
+   modal. Canned-reason chips fill the input -- they don't submit. */
+.modal-action { width: 34em; }
+.modal-action .modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7em;
+  padding: 0.8em 1em;
+  overflow: auto;
+}
+.modal-action label {
+  display: block;
+  font-size: 0.85em;
+  color: var(--fg-mute);
+  margin-bottom: 0.25em;
+}
+.modal-action input[type="text"],
+.modal-action textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 0.9em;
+  padding: 0.25em 0.4em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-panel);
+  color: var(--fg);
+}
+.modal-action textarea { resize: vertical; }
+.modal-action .mono { font-family: var(--mono); }
+.modal-action .invalid { border-color: var(--fail); }
+.modal-action .canned {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3em;
+  margin-bottom: 0.3em;
+}
+button.chip {
+  font: inherit;
+  font-size: 0.8em;
+  padding: 0.1em 0.6em;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  color: var(--fg-mute);
+  cursor: pointer;
+}
+button.chip:hover { border-color: var(--fg-mute); color: var(--fg); }
+.modal-action .modal-msg {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.modal-action .modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.4em;
+}
+
 /* License snippet-vs-reference compare modal: two equal panes, each
    scrolling independently, so the matched header and the canonical SPDX
    text sit side by side. */

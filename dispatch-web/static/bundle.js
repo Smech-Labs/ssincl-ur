@@ -132,11 +132,220 @@
     return json;
   }
 
+  // -- Modal dialogs ---------------------------------------------------
+  //
+  // Promise-based replacements for window.prompt/confirm/alert. All
+  // three build on one shell: backdrop + dialog + header; Esc,
+  // backdrop-click, and the [x] dismiss, as does a hashchange (the
+  // router is about to replace the page). Dismissal resolves with the
+  // cancel value so a pending decideBtn run() aborts quietly.
+
+  function dialogShell(title, onDismiss) {
+    let settled = false;
+    const teardown = () => {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("hashchange", dismiss);
+    };
+    // Marks the dialog settled and removes it; returns false when it
+    // already was (so a submit racing a dismiss resolves only once).
+    const finish = () => {
+      if (settled) return false;
+      settled = true;
+      teardown();
+      backdrop.remove();
+      return true;
+    };
+    const dismiss = () => {
+      if (finish()) onDismiss();
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        dismiss();
+      }
+    };
+    const backdrop = h("div", {
+      class: "modal-backdrop",
+      onclick: (ev) => {
+        if (ev.target === ev.currentTarget) dismiss();
+      },
+    });
+    const body = h("div", { class: "modal-body" });
+    const dialog = h(
+      "div",
+      { class: "modal-dialog modal-action", role: "dialog" },
+      h(
+        "div",
+        { class: "modal-header" },
+        h("h2", null, title),
+        h(
+          "a",
+          {
+            class: "modal-close",
+            href: "#",
+            title: "close",
+            "aria-label": "close",
+            onclick: (ev) => {
+              ev.preventDefault();
+              dismiss();
+            },
+          },
+          "x",
+        ),
+      ),
+      body,
+    );
+    backdrop.appendChild(dialog);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("hashchange", dismiss);
+    document.body.appendChild(backdrop);
+    return { body, finish, dismiss };
+  }
+
+  // modalForm({title, submitLabel, danger, fields}) resolves to a
+  // {key: value} object on submit, or null on cancel. Field spec:
+  // {key, label, kind: "text"|"textarea", required, placeholder,
+  // value, mono, rows, canned}. `canned` entries render as chips that
+  // fill the input -- pick one verbatim or edit it before submitting.
+  // Enter submits from a text input; required fields block submit
+  // until non-blank.
+  function modalForm(opts) {
+    return new Promise((resolve) => {
+      const shell = dialogShell(opts.title, () => resolve(null));
+      const inputs = [];
+      const submit = () => {
+        const values = {};
+        for (const { field, input } of inputs) {
+          if (field.required && !input.value.trim()) {
+            input.classList.add("invalid");
+            input.focus();
+            return;
+          }
+          input.classList.remove("invalid");
+          values[field.key] = input.value;
+        }
+        if (shell.finish()) resolve(values);
+      };
+      for (const field of opts.fields) {
+        const input =
+          field.kind === "textarea"
+            ? h("textarea", {
+                rows: String(field.rows || 6),
+                placeholder: field.placeholder || "",
+                class: field.mono ? "mono" : null,
+              })
+            : h("input", {
+                type: "text",
+                placeholder: field.placeholder || "",
+                class: field.mono ? "mono" : null,
+                onkeydown: (ev) => {
+                  if (ev.key === "Enter") {
+                    ev.preventDefault();
+                    submit();
+                  }
+                },
+              });
+        if (field.value) input.value = field.value;
+        const wrap = h("div", { class: "modal-field" });
+        if (field.label) wrap.appendChild(h("label", null, field.label));
+        if (field.canned && field.canned.length) {
+          wrap.appendChild(
+            h(
+              "div",
+              { class: "canned" },
+              field.canned.map((text) =>
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "chip",
+                    onclick: () => {
+                      input.value = text;
+                      input.classList.remove("invalid");
+                      input.focus();
+                    },
+                  },
+                  text,
+                ),
+              ),
+            ),
+          );
+        }
+        wrap.appendChild(input);
+        inputs.push({ field, input });
+        shell.body.appendChild(wrap);
+      }
+      shell.body.appendChild(
+        h(
+          "div",
+          { class: "modal-foot" },
+          h("button", { class: "act", type: "button", onclick: shell.dismiss }, "cancel"),
+          h(
+            "button",
+            { class: opts.danger ? "act no" : "act ok", type: "button", onclick: submit },
+            opts.submitLabel || "ok",
+          ),
+        ),
+      );
+      if (inputs.length) inputs[0].input.focus();
+    });
+  }
+
+  // modalConfirm({title, message, confirmLabel, danger}) resolves
+  // true on confirm, false on any dismissal.
+  function modalConfirm(opts) {
+    return new Promise((resolve) => {
+      const shell = dialogShell(opts.title, () => resolve(false));
+      const okBtn = h(
+        "button",
+        {
+          class: opts.danger ? "act no" : "act ok",
+          type: "button",
+          onclick: () => {
+            if (shell.finish()) resolve(true);
+          },
+        },
+        opts.confirmLabel || "confirm",
+      );
+      shell.body.appendChild(h("p", { class: "modal-msg" }, opts.message));
+      shell.body.appendChild(
+        h(
+          "div",
+          { class: "modal-foot" },
+          h("button", { class: "act", type: "button", onclick: shell.dismiss }, "cancel"),
+          okBtn,
+        ),
+      );
+      okBtn.focus();
+    });
+  }
+
+  // modalInfo(title, message) -- alert replacement; resolves on dismiss.
+  function modalInfo(title, message) {
+    return new Promise((resolve) => {
+      const shell = dialogShell(title, () => resolve());
+      const okBtn = h(
+        "button",
+        {
+          class: "act",
+          type: "button",
+          onclick: () => {
+            if (shell.finish()) resolve();
+          },
+        },
+        "ok",
+      );
+      shell.body.appendChild(h("p", { class: "modal-msg" }, message));
+      shell.body.appendChild(h("div", { class: "modal-foot" }, okBtn));
+      okBtn.focus();
+    });
+  }
+
   // A decision-action button. On click it runs `run()` (which POSTs
   // to designer-api), then re-renders the current view -- or runs
   // `after()` instead when given (e.g. navigate elsewhere). `run()`
   // may resolve to the sentinel `false` to abort quietly (e.g. the
-  // operator cancelled a prompt). Errors are shown via alert with the
+  // operator cancelled a dialog). Errors are shown in a modal with the
   // server's message -- a viewer token hitting a curator endpoint
   // reads back as a 403 here.
   function decideBtn(label, cls, run, after) {
@@ -159,7 +368,7 @@
               await route({ keepScroll: true });
             }
           } catch (e) {
-            window.alert(String((e && e.message) || e));
+            await modalInfo("action failed", String((e && e.message) || e));
             btn.disabled = false;
           }
         },
@@ -2815,13 +3024,22 @@
       const setBtn = h(
         "button",
         {
-          onclick: () => {
-            const v = window.prompt(
-              "Paste your designer approval token (PASETO, v4.public...):",
-              "",
-            );
+          onclick: async () => {
+            const v = await modalForm({
+              title: "set designer token",
+              submitLabel: "set",
+              fields: [
+                {
+                  key: "token",
+                  label: "designer approval token",
+                  placeholder: "v4.public....",
+                  required: true,
+                  mono: true,
+                },
+              ],
+            });
             if (v === null) return;
-            setDesignerToken(v.trim());
+            setDesignerToken(v.token.trim());
             refreshTokenBox();
             route({ keepScroll: true });
           },
@@ -2917,10 +3135,22 @@
   function closureActions(c) {
     const enc = encodeURIComponent(c.name);
     const post = (action) => apiPost(`/designer/v1/closures/${enc}/${action}`, {});
-    const abandon = decideBtn("abandon", "no", () => {
-      const reason = window.prompt(`abandon ${c.name} -- reason:`);
-      if (reason === null || !reason.trim()) return false;
-      return apiPost(`/designer/v1/closures/${enc}/abandon`, { reason: reason.trim() });
+    const abandon = decideBtn("abandon", "no", async () => {
+      const v = await modalForm({
+        title: `abandon ${c.name}`,
+        submitLabel: "abandon",
+        danger: true,
+        fields: [
+          {
+            key: "reason",
+            label: "reason",
+            required: true,
+            canned: ["completed work", "superseded", "no longer needed"],
+          },
+        ],
+      });
+      if (!v) return false;
+      return apiPost(`/designer/v1/closures/${enc}/abandon`, { reason: v.reason.trim() });
     });
     if (c.state === "active") {
       return [decideBtn("pause", null, () => post("pause")), abandon];
@@ -2935,7 +3165,10 @@
           try {
             const est = await apiGet(`/designer/v1/closures/${enc}/reclaimable`);
             if (est && est.eligible === false) {
-              window.alert(`${c.name} is not reap-eligible (state ${est.state}).`);
+              await modalInfo(
+                "not reap-eligible",
+                `${c.name} is not reap-eligible (state ${est.state}).`,
+              );
               return false;
             }
             if (est && typeof est.reclaimable_bytes === "number") bytes = est.reclaimable_bytes;
@@ -2943,17 +3176,19 @@
             /* estimate is best-effort; fall through to a generic confirm */
           }
           const sz = bytes != null ? fmtBytes(bytes) : "an unknown amount";
-          if (
-            !window.confirm(
-              `Reap ${c.name}? Frees ~${sz} of candidate dirs + build logs. ` +
-                `Journal history is kept, but the on-disk artifacts cannot be restored.`,
-            )
-          ) {
-            return false;
-          }
+          const go = await modalConfirm({
+            title: `reap ${c.name}`,
+            message:
+              `Frees ~${sz} of candidate dirs + build logs. ` +
+              `Journal history is kept, but the on-disk artifacts cannot be restored.`,
+            confirmLabel: "reap",
+            danger: true,
+          });
+          if (!go) return false;
           const r = await post("reap");
-          window.alert(
-            `Reaped ${c.name}: freed ${fmtBytes((r && r.bytes_freed) || 0)} ` +
+          await modalInfo(
+            `reaped ${c.name}`,
+            `Freed ${fmtBytes((r && r.bytes_freed) || 0)} ` +
               `(${(r && r.candidate_dirs_removed) || 0} dirs, ${(r && r.logs_removed) || 0} logs).`,
           );
           return r;
@@ -3166,10 +3401,21 @@
           const actionCell = p.state === "pending"
             ? [
                 decideBtn("approve", "ok", () => decide({ decision: "approve" }), afterDecide),
-                decideBtn("reject", "no", () => {
-                  const note = window.prompt("reject -- reason (optional):");
-                  if (note === null) return false;
-                  return decide({ decision: "reject", note: note || null });
+                decideBtn("reject", "no", async () => {
+                  const v = await modalForm({
+                    title: "reject proposal",
+                    submitLabel: "reject",
+                    danger: true,
+                    fields: [
+                      {
+                        key: "note",
+                        label: "reason (optional)",
+                        canned: ["not needed", "wrong approach", "duplicate"],
+                      },
+                    ],
+                  });
+                  if (!v) return false;
+                  return decide({ decision: "reject", note: v.note || null });
                 }, afterDecide),
                 decideBtn("withdraw", null, () => decide({ decision: "withdraw" }), afterDecide),
               ]
@@ -3229,10 +3475,21 @@
           const actionCell = s.state === "pending"
             ? [
                 decideBtn("accept", "ok", () => apiPost(path("accept"), {})),
-                decideBtn("reject", "no", () => {
-                  const note = window.prompt("reject -- reason (optional):");
-                  if (note === null) return false;
-                  return apiPost(path("reject"), { note: note || null });
+                decideBtn("reject", "no", async () => {
+                  const v = await modalForm({
+                    title: "reject suggestion",
+                    submitLabel: "reject",
+                    danger: true,
+                    fields: [
+                      {
+                        key: "note",
+                        label: "reason (optional)",
+                        canned: ["not needed", "wrong approach", "duplicate"],
+                      },
+                    ],
+                  });
+                  if (!v) return false;
+                  return apiPost(path("reject"), { note: v.note || null });
                 }),
               ]
             : h(
@@ -3298,12 +3555,24 @@
               // reads back 403 here. graduate (classification ->
               // mutation) is also admin but needs the rule kind +
               // a new mutation body -- left to a richer form / MCP.
-              decideBtn("retire", "no", () => {
-                const reason = window.prompt("retire rule -- reason (required):");
-                if (reason === null || reason.trim() === "") return false;
+              decideBtn("retire", "no", async () => {
+                const v = await modalForm({
+                  title: `retire rule ${r.slug || ""}`,
+                  submitLabel: "retire",
+                  danger: true,
+                  fields: [
+                    {
+                      key: "reason",
+                      label: "reason",
+                      required: true,
+                      canned: ["harmful", "superseded", "no longer applies"],
+                    },
+                  ],
+                });
+                if (!v) return false;
                 return apiPost(
                   `/designer/v1/rules/${encodeURIComponent(r.id)}/retire`,
-                  { reason },
+                  { reason: v.reason },
                 );
               }),
             ),
@@ -3364,14 +3633,24 @@
               decideBtn("promote", "ok", () =>
                 apiPost(`/designer/v1/rules/${encodeURIComponent(r.id)}/promote`, {}),
               ),
-              decideBtn("graduate", null, () => {
-                const m = window.prompt(
-                  "graduate (classification -> mutation) -- new mutation body:",
-                );
-                if (m === null || m.trim() === "") return false;
+              decideBtn("graduate", null, async () => {
+                const v = await modalForm({
+                  title: `graduate ${r.slug || ""}`,
+                  submitLabel: "graduate",
+                  fields: [
+                    {
+                      key: "new_mutation",
+                      label: "new mutation body (classification -> mutation)",
+                      kind: "textarea",
+                      required: true,
+                      mono: true,
+                    },
+                  ],
+                });
+                if (!v) return false;
                 return apiPost(
                   `/designer/v1/rules/${encodeURIComponent(r.id)}/graduate`,
-                  { new_mutation: m },
+                  { new_mutation: v.new_mutation },
                 );
               }),
             ),
@@ -3445,12 +3724,24 @@
             h(
               "td",
               { class: "actions" },
-              decideBtn("retire", "no", () => {
-                const note = window.prompt("retire deny-rule -- note (required):");
-                if (note === null || note.trim() === "") return false;
+              decideBtn("retire", "no", async () => {
+                const v = await modalForm({
+                  title: `retire deny-rule ${r.slug || ""}`,
+                  submitLabel: "retire",
+                  danger: true,
+                  fields: [
+                    {
+                      key: "note",
+                      label: "note",
+                      required: true,
+                      canned: ["superseded", "no longer applies"],
+                    },
+                  ],
+                });
+                if (!v) return false;
                 return apiPost(
                   `/designer/v1/curation-rules/${encodeURIComponent(r.id)}/retire`,
-                  { note },
+                  { note: v.note },
                 );
               }),
             ),
@@ -3500,33 +3791,72 @@
               "td",
               { class: "actions" },
               decideBtn("retry", "ok", () => resolve({ instruction: "retry" })),
-              decideBtn("mutate", null, () => {
-                const mutation = window.prompt("try_mutation -- TOML mutation body:");
-                if (mutation === null || mutation.trim() === "") return false;
-                return resolve({ instruction: "try_mutation", mutation });
+              decideBtn("mutate", null, async () => {
+                const v = await modalForm({
+                  title: "resolve block -- try_mutation",
+                  submitLabel: "mutate",
+                  fields: [
+                    {
+                      key: "mutation",
+                      label: "TOML mutation body",
+                      kind: "textarea",
+                      required: true,
+                      mono: true,
+                    },
+                  ],
+                });
+                if (!v) return false;
+                return resolve({ instruction: "try_mutation", mutation: v.mutation });
               }),
-              decideBtn("abandon", "no", () => {
-                const reason = window.prompt("abandon -- reason (required):");
-                if (reason === null || reason.trim() === "") return false;
-                return resolve({ instruction: "abandon", reason });
+              decideBtn("abandon", "no", async () => {
+                const v = await modalForm({
+                  title: "abandon target",
+                  submitLabel: "abandon",
+                  danger: true,
+                  fields: [
+                    {
+                      key: "reason",
+                      label: "reason",
+                      required: true,
+                      canned: ["completed work", "not needed", "superseded"],
+                    },
+                  ],
+                });
+                if (!v) return false;
+                return resolve({ instruction: "abandon", reason: v.reason });
               }),
-              decideBtn("rule", null, () => {
-                // propose_rule needs four fields; collect them in
-                // sequence. Any cancel aborts the whole action.
-                const slug = window.prompt("propose_rule -- slug:");
-                if (slug === null || slug.trim() === "") return false;
-                const description = window.prompt("propose_rule -- description:");
-                if (description === null) return false;
-                const condition = window.prompt("propose_rule -- condition (JSON):");
-                if (condition === null || condition.trim() === "") return false;
-                const mutation = window.prompt("propose_rule -- mutation:");
-                if (mutation === null || mutation.trim() === "") return false;
+              decideBtn("rule", null, async () => {
+                const v = await modalForm({
+                  title: "resolve block -- propose_rule",
+                  submitLabel: "propose",
+                  fields: [
+                    { key: "slug", label: "slug", required: true, mono: true },
+                    { key: "description", label: "description" },
+                    {
+                      key: "condition",
+                      label: "condition (JSON)",
+                      kind: "textarea",
+                      rows: 4,
+                      required: true,
+                      mono: true,
+                    },
+                    {
+                      key: "mutation",
+                      label: "mutation",
+                      kind: "textarea",
+                      rows: 4,
+                      required: true,
+                      mono: true,
+                    },
+                  ],
+                });
+                if (!v) return false;
                 return resolve({
                   instruction: "propose_rule",
-                  rule_slug: slug,
-                  rule_description: description,
-                  rule_condition: condition,
-                  rule_mutation: mutation,
+                  rule_slug: v.slug,
+                  rule_description: v.description,
+                  rule_condition: v.condition,
+                  rule_mutation: v.mutation,
                 });
               }),
             ),
@@ -6580,11 +6910,23 @@
   function licensePromote(p) {
     return apiPost(`/license/v1/patterns/${encodeURIComponent(p.id)}/promote`, {});
   }
-  function licenseRetire(p) {
-    const reason = window.prompt("retire -- reason (required):");
-    if (reason === null || !reason.trim()) return false;
+  async function licenseRetire(p) {
+    const v = await modalForm({
+      title: `retire pattern ${p.spdx || ""}`,
+      submitLabel: "retire",
+      danger: true,
+      fields: [
+        {
+          key: "reason",
+          label: "reason",
+          required: true,
+          canned: ["bad match", "too generic", "duplicate"],
+        },
+      ],
+    });
+    if (!v) return false;
     return apiPost(`/license/v1/patterns/${encodeURIComponent(p.id)}/retire`, {
-      reason: reason.trim(),
+      reason: v.reason.trim(),
     });
   }
   function licenseSnippetCell(p) {
