@@ -39,7 +39,7 @@ pub mod watchfile;
 
 pub use config::{SourceKind, WatchConfig};
 pub use error::Error;
-pub use fetcher::{Fetcher, HttpResponse, UreqFetcher};
+pub use fetcher::{Fetcher, HttpResponse, UreqFetcher, github_token_from_env};
 pub use state::{
     TreeState, default_state_root, load as load_state, state_path, store as store_state,
 };

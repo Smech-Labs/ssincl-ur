@@ -35,16 +35,55 @@ pub trait Fetcher: Send + Sync {
 /// Real fetcher backed by ureq.
 pub struct UreqFetcher {
     agent: ureq::Agent,
+    /// GitHub API token, attached only to `api.github.com` requests.
+    token: Option<String>,
 }
 
 impl UreqFetcher {
+    /// Read the GitHub token from the environment (see
+    /// [`github_token_from_env`]). Unauthenticated when unset.
     pub fn new() -> Self {
+        Self::with_token(github_token_from_env())
+    }
+
+    /// Construct with an explicit token (`None` = unauthenticated).
+    pub fn with_token(token: Option<String>) -> Self {
         Self {
             agent: ureq::AgentBuilder::new()
                 .user_agent(concat!("upstream-watcher/", env!("CARGO_PKG_VERSION")))
                 .build(),
+            token,
         }
     }
+}
+
+/// The GitHub API token from the environment: `GITHUB_TOKEN`, then
+/// `GH_TOKEN` (the `gh` CLI's variable). Empty values count as unset.
+/// Authenticated polling lifts GitHub's 60 req/hr unauthenticated
+/// ceiling to 5000 req/hr -- set it in the service `deploy.env`.
+pub fn github_token_from_env() -> Option<String> {
+    for var in ["GITHUB_TOKEN", "GH_TOKEN"] {
+        if let Ok(v) = std::env::var(var) {
+            if !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// Host of an `http(s)://` URL (no port stripping needed for the one
+/// host this gates on).
+fn host_of(url: &str) -> Option<&str> {
+    let after_scheme = url.split_once("://")?.1;
+    Some(after_scheme.split(['/', '?', '#']).next().unwrap_or(after_scheme))
+}
+
+/// Is this a GitHub REST API request? The token is attached ONLY to
+/// these -- never to Anitya, a directory-index host, or (above all) an
+/// artifact mirror, where leaking a credential would be a real bug.
+fn is_github_api(url: &str) -> bool {
+    host_of(url) == Some("api.github.com")
 }
 
 impl Default for UreqFetcher {
@@ -55,7 +94,13 @@ impl Default for UreqFetcher {
 
 impl Fetcher for UreqFetcher {
     fn get(&self, url: &str) -> Result<HttpResponse, Error> {
-        let resp = match self.agent.get(url).call() {
+        let mut req = self.agent.get(url);
+        if let Some(token) = &self.token {
+            if is_github_api(url) {
+                req = req.set("Authorization", &format!("Bearer {token}"));
+            }
+        }
+        let resp = match req.call() {
             Ok(r) => r,
             // ureq returns Err(Status(code, response)) for non-2xx,
             // which we want to surface as a real HttpResponse so
@@ -74,5 +119,42 @@ impl Fetcher for UreqFetcher {
             source: Box::new(source),
         })?;
         Ok(HttpResponse { status, body })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_gates_on_the_github_api_host_only() {
+        assert!(is_github_api("https://api.github.com/repos/o/r/tags?per_page=100"));
+        assert!(is_github_api("http://api.github.com/repos/o/r/releases/latest"));
+        // NOT the API: tarball mirror, the web host, Anitya, a listing.
+        assert!(!is_github_api("https://github.com/o/r/releases/download/v1/x.tar.gz"));
+        assert!(!is_github_api("https://codeload.github.com/o/r/tar.gz/v1"));
+        assert!(!is_github_api("https://release-monitoring.org/api/v2/projects/?name=x"));
+        assert!(!is_github_api("https://libisl.sourceforge.io/"));
+        assert!(!is_github_api("https://kernel.org/pub/x.tar.xz"));
+        // A look-alike host must not match.
+        assert!(!is_github_api("https://api.github.com.evil.example/x"));
+        assert!(!is_github_api("not a url"));
+    }
+
+    #[test]
+    fn host_of_extracts_the_authority() {
+        assert_eq!(host_of("https://api.github.com/x"), Some("api.github.com"));
+        assert_eq!(host_of("https://h/"), Some("h"));
+        assert_eq!(host_of("https://h"), Some("h"));
+        assert_eq!(host_of("https://h?q"), Some("h"));
+        assert_eq!(host_of("no-scheme"), None);
+    }
+
+    #[test]
+    fn with_token_constructs_either_way() {
+        // Smoke: constructs without panicking; the host-scoping above
+        // is the security-critical part.
+        let _ = UreqFetcher::with_token(None);
+        let _ = UreqFetcher::with_token(Some("ghp_x".into()));
     }
 }
