@@ -40,6 +40,7 @@ mod scheduler;
 mod scheduler_local;
 mod signing;
 mod signing_hot;
+mod source_diff;
 mod state;
 mod state_sqlite;
 mod worker;

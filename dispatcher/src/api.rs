@@ -24,9 +24,9 @@ use std::sync::Arc;
 
 use autobuilder_api::{
     ApiError, ERR_BAD_REQUEST, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
-    ERR_NOT_IMPLEMENTED, ERR_UNAUTHORIZED, Job, JobState, JobSubmitRequest, RecipeDetail,
-    RecipeFile, RecipeName, RecipeSummary, RegistryName, RegistrySummary, Role, Run, RunId,
-    TokenClaims,
+    ERR_NOT_IMPLEMENTED, ERR_SOURCE_NOT_CACHED, ERR_UNAUTHORIZED, Job, JobState, JobSubmitRequest,
+    RecipeDetail, RecipeFile, RecipeName, RecipeSummary, RegistryName, RegistrySummary, Role, Run,
+    RunId, SourceDiffFile, SourceDiffStat, TokenClaims,
     Trigger,
 };
 use axum::{
@@ -73,6 +73,9 @@ pub struct AppState {
     /// `<state_dir>/logs/<job-id>.log` from here -- the same path
     /// the SubprocessWorkerHarness writes to.
     pub state_dir: std::path::PathBuf,
+    /// Materializer for the `/source-diff/*` endpoints: unpacks cached
+    /// tarball pairs into an LRU-bounded scratch root and diffs them.
+    pub source_diff: Arc<crate::source_diff::SourceDiffCache>,
 }
 
 /// Build the API router with all v1 endpoints attached.
@@ -101,6 +104,8 @@ pub fn routes(state: AppState) -> Router {
             axum::routing::post(refresh_registry),
         )
         .route("/api/v1/audit", get(audit_tail))
+        .route("/api/v1/source-diff/stat", get(source_diff_stat))
+        .route("/api/v1/source-diff/file", get(source_diff_file))
         .with_state(state)
 }
 
@@ -157,6 +162,13 @@ impl From<Error> for ApiErr {
             Error::RegistryUnknown(_) | Error::StageRepoUnknown(_) => {
                 ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, e.to_string())
             }
+            Error::SourceDiffPathMissing { .. } => {
+                ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, e.to_string())
+            }
+            Error::SourceNotCached { .. } => {
+                ApiErr::new(StatusCode::NOT_FOUND, ERR_SOURCE_NOT_CACHED, e.to_string())
+            }
+            Error::SourceDiffPathInvalid { .. } => ApiErr::bad_request(e.to_string()),
             Error::Unauthorized { message } => ApiErr::unauthorized(message),
             Error::Forbidden { message } => ApiErr::forbidden(message),
             Error::Conflict { message } => {
@@ -915,6 +927,76 @@ fn next_complete_lines(buf: &[u8], start_offset: u64) -> (Vec<(u64, String)>, us
         }
     }
     (out, consumed)
+}
+
+// -- source-diff ----------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct SourceDiffStatQuery {
+    old: String,
+    new: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SourceDiffFileQuery {
+    old: String,
+    new: String,
+    path: String,
+}
+
+/// 64 lowercase-hex chars -- the shape `[[source]].sha256` parsing
+/// already enforces upstream. A malformed sha is a client error, not
+/// an internal one.
+fn validate_source_sha(label: &str, sha: &str) -> Result<(), ApiErr> {
+    let ok = sha.len() == 64
+        && sha
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if ok {
+        Ok(())
+    } else {
+        Err(ApiErr::bad_request(format!(
+            "{label} must be a 64-char lowercase-hex sha256"
+        )))
+    }
+}
+
+/// Cheap diffstat between two cached source tarballs. Always-rendered
+/// review surface; never the full per-file diffs.
+async fn source_diff_stat(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<SourceDiffStatQuery>,
+) -> Result<Json<SourceDiffStat>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    validate_source_sha("old", &q.old)?;
+    validate_source_sha("new", &q.new)?;
+
+    let cache = app.source_diff.clone();
+    let stat = tokio::task::spawn_blocking(move || cache.stat(&q.old, &q.new))
+        .await
+        .map_err(|e| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, e.to_string()))?
+        .map_err(ApiErr::from)?;
+    Ok(Json(stat))
+}
+
+/// On-demand unified diff for exactly one path between two cached
+/// source tarballs.
+async fn source_diff_file(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<SourceDiffFileQuery>,
+) -> Result<Json<SourceDiffFile>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    validate_source_sha("old", &q.old)?;
+    validate_source_sha("new", &q.new)?;
+
+    let cache = app.source_diff.clone();
+    let file = tokio::task::spawn_blocking(move || cache.file(&q.old, &q.new, &q.path))
+        .await
+        .map_err(|e| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, e.to_string()))?
+        .map_err(ApiErr::from)?;
+    Ok(Json(file))
 }
 
 #[cfg(test)]

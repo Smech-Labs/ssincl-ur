@@ -116,6 +116,9 @@ impl Daemon {
             converge: config.converge.clone(),
             events: bus,
             state_dir: config.state_dir.clone(),
+            source_diff: Arc::new(crate::source_diff::SourceDiffCache::new(
+                &config.state_dir,
+            )),
         };
 
         Ok(Daemon { config, app_state })

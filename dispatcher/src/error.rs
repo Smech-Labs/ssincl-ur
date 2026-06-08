@@ -43,6 +43,15 @@ pub enum Error {
     #[error("stage repo {0} not configured")]
     StageRepoUnknown(String),
 
+    #[error("source {sha} not in cache; re-fetch via rebuild")]
+    SourceNotCached { sha: String },
+
+    #[error("source-diff path {path} absent from both trees")]
+    SourceDiffPathMissing { path: String },
+
+    #[error("source-diff path {path} is not a valid relative path")]
+    SourceDiffPathInvalid { path: String },
+
     #[error("unauthorized: {message}")]
     Unauthorized { message: String },
 
