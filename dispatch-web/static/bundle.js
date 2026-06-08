@@ -7195,15 +7195,42 @@
             }
           }
         }
+        const unknowns = d.unknowns || [];
         body.appendChild(h(
           "p",
           { class: "corpus-stats" },
           ["computed: ", ...aggregateNodes,
            `  |  reason: ${s.review_reason || "?"}` +
            `  |  ${d.submission_count} files scanned, ${d.matched_count} matched,` +
-           ` ${(d.unknowns || []).length} unidentified`],
+           ` ${unknowns.length} unidentified`],
         ));
-        const unknowns = d.unknowns || [];
+        // The SPDX expressions booked against this scan's unknowns,
+        // distinct, in book order. Refreshed live as the reviewer
+        // books more in this session.
+        const bookedLine = h("p", { class: "corpus-stats" });
+        body.appendChild(bookedLine);
+        function renderBookedLine() {
+          clear(bookedLine);
+          const seen = new Set();
+          const booked = [];
+          for (const u of unknowns) {
+            const spdx = u.resolved_at && (u.resolved_spdx || u.suggested_spdx);
+            if (spdx && !seen.has(spdx)) {
+              seen.add(spdx);
+              booked.push(spdx);
+            }
+          }
+          appendChildren(bookedLine, [
+            "booked patterns: ",
+            booked.length
+              ? booked.map((spdx, i) => [
+                  i ? ", " : "",
+                  h("mark", { class: "booked-term" }, spdx),
+                ])
+              : h("span", { class: "muted" }, "none yet"),
+          ]);
+        }
+        renderBookedLine();
         if (!unknowns.length) {
           body.appendChild(h("p", { class: "empty" },
             "no unidentified files persisted for this scan"));
@@ -7630,6 +7657,8 @@
                         { spdx },
                       );
                       u.resolved_at = "just now";
+                      u.resolved_spdx = spdx;
+                      renderBookedLine();
                       renderTabs();
                     } catch (e) {
                       btn.disabled = false;
