@@ -1,9 +1,48 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 85
-last_updated = "2026-06-07"
+progress_pct = 92
+last_updated = "2026-06-08"
 notes = """
+2026-06-08 (11): WATCH LOOP LANDED -- the long-running service mode
+the component was building toward. Three pieces (1a10aa2):
+(a) src/watchfile.rs: the watch-config file format. One TOML file
+drives the service -- top-level state_root/recipe_root/closure/
+designer_mcp/poll_interval defaults plus [[upstream]] entries with
+per-entry overrides. The Anitya name-mapping table from the
+2026-06-07 sweep lands here as DATA: an entry's name is the recipe
+(and state key + designer target name), its anitya key is the
+release-monitoring.org package, and they differ exactly where the
+mapping is non-trivial (gnupg -> gnupg2, mpc -> libmpc, python ->
+python3.14, the python-* prefixes). All paths absolute; duplicate
+names rejected; tree must end in the upstream name. (b) src/watch.rs:
+submit_once(_with) lifts the CLI submit pipeline into the library
+(poll -> plan -> fetch+hash -> stage -> bump -> handoff -> advance
+last_seen; state advances ONLY after a successful handoff, so any
+failure retries the whole iteration and the designer NVR dedup
+absorbs a lost-receipt double-submit); Scheduler gives every
+upstream its own next-due instant + exponential failure backoff
+(2x/failure capped at 8x interval) + per-upstream error isolation;
+watch() loops over both forever. (c) CLI watch subcommand (--config
+FILE, --once for a single loud pass). submit now drives the shared
+submit_once. New SourceKind::{default_api_base,provenance},
+default_state_root moved to lib, Error::{WatchFile,NoWatches}.
+
+Live-validated on pc-dad (watch --config, closure
+uw-watchloop-smoke-20260608, state /tmp/uw-live-state): one --once
+pass over util-linux/gnupg/rhash hit all three outcomes at once --
+util-linux Unchanged (watcher last_seen filter, keyed by name),
+gnupg Submitted via the gnupg->gnupg2 NAME MAPPING (real bump 2.4.9
+-> 2.5.20, url gnupg.org/ftp/gcrypt derived, tarball fetched +
+hashed, target 01KTJK0P556TPND4H0YX1ZTYA9 filed), rhash
+AlreadyCurrent via the GitHub backend. Second pass: all three
+unchanged, 0 submitted (idempotent). Wiped gnupg state + re-ran:
+designer-side dedup returned the SAME target, deduped -- both dedup
+layers now proven through the watch path. 115 unit + 6 integration
+tests; clippy clean. Remaining: rate-limit BACKOFF is implemented +
+tested (the acceptance criterion); GitHub auth-token (>60 req/hr)
+and the parked Gitlab/Ftp/Rss backends are the only open items.
+
 2026-06-07 (10): DESIGNER HANDOFF LANDED -- the component's reason
 to exist is now wired end-to-end and live-validated. Three slices:
 (a) mcp-stdio grew the client half (cc19aa2, maintainer-approved
@@ -192,13 +231,16 @@ recipe format; no separate sources.toml).
 
 State summary:
 
-  - Public surface: WatchConfig, SourceKind (x5), NewVersion,
-    Fetcher / UreqFetcher / HttpResponse,
-    TreeState + load/store/state_path,
-    watch / poll_once / poll_once_with, bump::{plan, apply,
-    bump_recipe, recipe_path, BumpPlan}, artifact::{ByteSource,
-    UreqByteSource, fetch_sha256, DEFAULT_MAX_ARTIFACT_BYTES},
-    full Error enum. Plus the one-shot CLI binary (poll).
+  - Public surface: WatchConfig, SourceKind (x5) +
+    default_api_base/provenance, NewVersion, Fetcher / UreqFetcher /
+    HttpResponse, TreeState + load/store/state_path/
+    default_state_root, watch / poll_once / poll_once_with /
+    submit_once(_with) / Scheduler / Outcome / Report,
+    watchfile::{load, parse, WatchSet, WatchEntry}, bump::{plan,
+    apply, bump_recipe, recipe_path, BumpPlan}, handoff::{...},
+    artifact::{ByteSource, UreqByteSource, fetch_sha256,
+    DEFAULT_MAX_ARTIFACT_BYTES}, full Error enum. Plus the CLI
+    binary (poll / submit / watch).
   - poll_once is end-to-end for GithubReleases + Anitya (both
     validated live); GitlabReleases / FtpIndex / Rss return
     Error::NotImplemented.
@@ -207,28 +249,27 @@ State summary:
   - Watcher state lives in a watcher-owned state_root (one
     <name>.toml per upstream), never inside the recipe tree.
   - Designer handoff live: handoff::McpHandoff speaks MCP to a
-    spawned designer-mcp (candidate_submit tool); CLI submit runs
-    the whole pipeline once. watch() still returns
-    Error::NotImplemented.
-  - 91 tests; cargo test stays offline (live + back-tests are
-    #[ignore]).
+    spawned designer-mcp (candidate_submit tool).
+  - watch() is LIVE: Scheduler runs submit_once for every
+    watchfile entry on its own interval, with failure backoff and
+    per-upstream error isolation. CLI watch --config FILE [--once].
+  - 115 unit + 6 integration tests; cargo test stays offline (live
+    + back-tests are #[ignore]).
 
 Next, in order:
 
-  1. watch() loop: the CLI submit pipeline, looped on
-     poll_interval across many WatchConfigs, with rate-limit
-     backoff and per-upstream error isolation (failures logged,
-     polling continues). Plus a watch-config file format (which
-     upstreams, which backend, which closure) -- the Anitya
-     name-mapping table from the 2026-06-07 sweep (gnupg2, libmpc,
-     python3.14, python-* prefixes) lands there.
+  1. GitHub auth-token support on UreqFetcher (Authorization
+     header) -- needed for production polling above 60 req/hr. The
+     one remaining MVP acceptance gap now that rate-limit backoff
+     ships (Scheduler exponential backoff, tested).
   2. Remaining poll backends: GitlabReleases, FtpIndex, Rss
      (each also triggers the String -> url::Url / Regex typing
      migration noted in CLAUDE.md) -- parked until a recipe needs
      one (Anitya covers all current non-GitHub recipes except isl,
      which needs an Anitya project-level lookup fallback).
-  3. Auth-token support on UreqFetcher (GitHub Authorization
-     header) -- needed for production polling above 60 req/hr.
+  3. Service packaging: a systemd unit + a committed example
+     watch-config; whether the watcher runs as its own daemon or
+     a designer-run sibling is a maintainer call.
 """
 
 [blockers]
