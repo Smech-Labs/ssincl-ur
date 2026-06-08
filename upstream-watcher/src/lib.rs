@@ -28,6 +28,7 @@ mod fetcher;
 mod github;
 pub mod handoff;
 mod state;
+pub mod track;
 mod version;
 mod watch;
 pub mod watchfile;
@@ -38,6 +39,7 @@ pub use fetcher::{Fetcher, HttpResponse, UreqFetcher};
 pub use state::{
     TreeState, default_state_root, load as load_state, state_path, store as store_state,
 };
+pub use track::Track;
 pub use version::NewVersion;
 pub use watch::{
     Outcome, Report, Scheduler, poll_once, poll_once_with, submit_once, submit_once_with, watch,

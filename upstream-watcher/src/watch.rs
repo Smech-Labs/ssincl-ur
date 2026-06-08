@@ -17,6 +17,11 @@ use crate::watchfile::WatchEntry;
 pub enum Outcome {
     /// Upstream unchanged since last_seen, or nothing observable.
     Unchanged,
+    /// A newer version was observed but it falls off the entry's
+    /// version track (e.g. a development release when the recipe
+    /// follows a stable series); skipped without bumping or
+    /// advancing last_seen, so an on-track release still lands.
+    OffTrack { observed: String, track: String },
     /// recipe.toml already carries the observed version (bumped by
     /// hand, or via another node); last_seen advanced to quiet
     /// future polls.
@@ -81,6 +86,18 @@ pub fn submit_once_with(
         "observed: {} ({})",
         observed.raw, observed.artifact_url
     ));
+    if let Some(track) = &entry.track {
+        if !track.matches(&observed.raw) {
+            progress(&format!(
+                "off track: {} does not match {track}; skipped",
+                observed.raw
+            ));
+            return Ok(Outcome::OffTrack {
+                observed: observed.raw,
+                track: track.to_string(),
+            });
+        }
+    }
     let recipe = bump::recipe_path(&config.recipe_dir);
     let text = std::fs::read_to_string(&recipe).map_err(|source| Error::Read {
         path: recipe.clone(),
@@ -236,6 +253,9 @@ impl Scheduler {
 fn describe(outcome: &Outcome) -> String {
     match outcome {
         Outcome::Unchanged => "unchanged".into(),
+        Outcome::OffTrack { observed, track } => {
+            format!("{observed} off track {track}; skipped")
+        }
         Outcome::AlreadyCurrent { observed } => {
             format!("recipe already at {observed}; last_seen advanced")
         }
@@ -664,6 +684,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             name: "repo".into(),
             closure: "upstream-bumps".into(),
             upstream_note: "https://github.com/owner/repo (releases)".into(),
+            track: None,
             config: github_cfg(base),
         }
     }
@@ -716,6 +737,45 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         for needle in ["observed: v1.2.3", "bump:", "repo-1.2.3.tar.gz", "sha256:"] {
             assert!(all.contains(needle), "missing {needle:?} in {all}");
         }
+    }
+
+    #[test]
+    fn submit_once_skips_off_track_version_without_handoff_or_state() {
+        let dir = tempdir().unwrap();
+        let mut e = entry(dir.path());
+        e.track = Some(crate::Track::parse("{int}.{even}").unwrap());
+        // Observed an odd-minor (development) release.
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.3.0"))]);
+        let h = MockHandoff::new();
+        let mut lines = Vec::new();
+        let outcome = submit_once_with(&e, &fetcher, &StaticBytes(b""), &h, &mut |l| {
+            lines.push(l.to_string())
+        })
+        .unwrap();
+        match outcome {
+            Outcome::OffTrack { observed, track } => {
+                assert_eq!(observed, "v1.3.0");
+                assert_eq!(track, "{int}.{even}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(h.count(), 0);
+        assert_eq!(load(&e.config.state_root, "repo").unwrap(), None);
+        assert!(lines.iter().any(|l| l.contains("off track")), "{lines:?}");
+    }
+
+    #[test]
+    fn submit_once_proceeds_for_on_track_version() {
+        let dir = tempdir().unwrap();
+        let mut e = entry(dir.path());
+        e.track = Some(crate::Track::parse("{int}.{even}").unwrap());
+        // Even-minor (stable) release -> full pipeline runs.
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.4.0"))]);
+        let h = MockHandoff::new();
+        let outcome =
+            submit_once_with(&e, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap();
+        assert!(matches!(outcome, Outcome::Submitted { .. }));
+        assert_eq!(h.count(), 1);
     }
 
     #[test]

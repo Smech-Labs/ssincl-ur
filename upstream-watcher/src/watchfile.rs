@@ -46,6 +46,7 @@ use serde::Deserialize;
 use crate::config::{SourceKind, WatchConfig};
 use crate::error::Error;
 use crate::state::default_state_root;
+use crate::track::Track;
 
 /// Default poll cadence when the file sets none: 6 hours.
 pub const DEFAULT_POLL_INTERVAL_SECS: u64 = 6 * 60 * 60;
@@ -69,6 +70,10 @@ pub struct WatchEntry {
     pub closure: String,
     /// Provenance recorded on the designer's target row.
     pub upstream_note: String,
+    /// Optional version-track filter: observed versions off the
+    /// track are skipped instead of bumped (e.g. `{int}.{even}`
+    /// keeps a recipe on a stable even-minor series).
+    pub track: Option<Track>,
     pub config: WatchConfig,
 }
 
@@ -95,6 +100,7 @@ struct RawUpstream {
     closure: Option<String>,
     poll_interval: Option<u64>,
     api_base: Option<String>,
+    track: Option<String>,
 }
 
 /// Read and parse the watch-config file at `path`.
@@ -227,6 +233,13 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
         };
         let poll_interval = interval(u.poll_interval, &format!("upstream {:?} poll_interval", u.name), &bad)?
             .unwrap_or(default_interval);
+        let track = match u.track {
+            Some(t) => Some(
+                Track::parse(&t)
+                    .map_err(|e| bad(format!("upstream {:?}: {e}", u.name)))?,
+            ),
+            None => None,
+        };
         let upstream_url = u
             .api_base
             .unwrap_or_else(|| source_kind.default_api_base().to_string());
@@ -234,6 +247,7 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
             name: u.name,
             closure,
             upstream_note: source_kind.provenance(),
+            track,
             config: WatchConfig {
                 source_kind,
                 upstream_url,
@@ -350,6 +364,42 @@ api_base = "https://github.example"
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_a_track_template_per_upstream() {
+        let set = parse_str(
+            r#"
+state_root = "/s"
+recipe_root = "/r"
+closure = "c"
+designer_mcp = "d"
+
+[[upstream]]
+name = "gnupg"
+anitya = "gnupg2"
+track = "{int}.{even}"
+
+[[upstream]]
+name = "zlib"
+github = "madler/zlib"
+"#,
+        )
+        .unwrap();
+        let g = &set.entries[0];
+        let track = g.track.as_ref().expect("gnupg has a track");
+        assert_eq!(track.to_string(), "{int}.{even}");
+        assert!(track.matches("2.4.9"));
+        assert!(!track.matches("2.5.20"));
+        assert!(set.entries[1].track.is_none());
+    }
+
+    #[test]
+    fn rejects_a_malformed_track_template() {
+        let err =
+            parse_str(&one_upstream("name = \"z\"\ngithub = \"a/z\"\ntrack = \"2.{prime}\"")).unwrap_err();
+        let m = message(err);
+        assert!(m.contains("{prime}"), "{m}");
     }
 
     #[test]

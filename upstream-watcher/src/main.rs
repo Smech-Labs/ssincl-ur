@@ -305,6 +305,7 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
         name: name.to_string(),
         closure: closure.to_string(),
         upstream_note: config.source_kind.provenance(),
+        track: None,
         config,
     };
     let mcp = McpHandoff::new(designer_cmd).map_err(runtime)?;
@@ -313,6 +314,9 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
     match outcome {
         Outcome::Unchanged => {
             println!("verdict:  upstream unchanged; nothing to submit");
+        }
+        Outcome::OffTrack { observed, track } => {
+            println!("verdict:  {observed} is off track {track}; nothing submitted");
         }
         Outcome::AlreadyCurrent { observed } => {
             println!("verdict:  recipe.toml is already at {observed}; last_seen advanced");
