@@ -1040,6 +1040,7 @@
         source: "designer",
         outcome,
         kind: `seed.${s.state || "?"}`,
+        actor: s.decided_by,
         entity: recipeOrPackageEntity(s.name, ctx),
         href: "#/designer",
         id: null,
@@ -1096,6 +1097,7 @@
         source: "designer",
         outcome,
         kind: `proposal.${p.state || "?"}`,
+        actor: p.decided_by,
         entity: {
           kind: "target",
           label: proposalLabel(p),
@@ -1139,6 +1141,7 @@
         source: "designer",
         outcome: "ok",
         kind: "rule",
+        actor: r.promoted_by,
         entity: { kind: "rule", label: r.slug },
         href: "#/designer",
         id: r.id ? { text: r.id, cls: "id-target" } : null,
@@ -1195,11 +1198,25 @@
           renderOutcome(e.outcome),
           h("span", { class: chip.cls, title: e.source }, chip.text),
           h("span", { class: "activity-kind" }, e.kind || ""),
+          renderActor(e.actor),
           renderActivityId(e.id),
           renderEntity(e.entity, e.href),
         );
       }),
     );
+  }
+
+  // Who performed the action, when it was a person (or named
+  // autonomous loop) rather than the subsystem itself. The source
+  // chip names the subsystem the event belongs to ("designer"); this
+  // names the actor who decided, so a web approval reads as the
+  // operator's name, not "designer". Empty slot when an event has no
+  // distinct actor, matching the always-present id column.
+  function renderActor(actor) {
+    if (!actor) {
+      return h("span", { class: "activity-actor activity-actor-empty" }, "");
+    }
+    return h("span", { class: "activity-actor", title: `by ${actor}` }, actor);
   }
 
   // Every row gets an id slot, even if empty -- keeps the grid
@@ -6732,6 +6749,32 @@
     return h("span", { class: `health health-${health.cls}` }, health.label);
   }
 
+  // Force a single-recipe build of a suppressed recipe, bypassing the
+  // convergence failure backoff. POSTs the same JobSubmitRequest the
+  // `dispatch-cli rebuild` verb sends (registry + recipe, release
+  // mode) to the Operator-gated /api/v1/jobs; the proxy forwards the
+  // pasted operator token unchanged, so a missing/insufficient token
+  // reads back as 401/403 in the alert. Server-side this routes to
+  // dispatch_single_recipe, which never consults the backoff.
+  function rebuildBtn(registry, recipe) {
+    return decideBtn("rebuild now", null, async () => {
+      const go = await modalConfirm({
+        title: `rebuild ${recipe}`,
+        message:
+          `Dispatch a single-recipe release build of ${recipe} from ` +
+          `registry ${registry}, bypassing the convergence backoff.`,
+        confirmLabel: "rebuild",
+      });
+      if (!go) return false;
+      const run = await apiPost("/api/v1/jobs", { registry, recipe, mode: "release" });
+      await modalInfo(
+        "rebuild dispatched",
+        `run ${(run && run.id) || "?"} -- ${recipe} building now.`,
+      );
+      return run;
+    });
+  }
+
   function renderConvergenceRegistry(reg, buildingSet) {
     const wrap = h("div", { class: "converge-registry" });
     if (reg.error) {
@@ -6763,7 +6806,13 @@
           h(
             "thead",
             null,
-            h("tr", null, h("th", null, "recipe"), h("th", null, "why")),
+            h(
+              "tr",
+              null,
+              h("th", null, "recipe"),
+              h("th", null, "why"),
+              h("th", null, "action"),
+            ),
           ),
           h(
             "tbody",
@@ -6775,6 +6824,7 @@
                 null,
                 h("td", null, s.name),
                 h("td", { class: r.cls }, r.text),
+                h("td", null, rebuildBtn(reg.registry, s.name)),
               );
             }),
           ),

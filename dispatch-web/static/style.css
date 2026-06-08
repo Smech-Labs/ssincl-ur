@@ -549,7 +549,7 @@ ul.activity-list {
 }
 ul.activity-list li.activity-item {
   display: grid;
-  grid-template-columns: 6.5em 1.5em 5em 11em 16em 1fr;
+  grid-template-columns: 6.5em 1.5em 5em 11em 7em 16em 1fr;
   gap: 0 0.6em;
   padding: 0.35em 0.7em;
   border-bottom: 1px solid #f0f0f0;
@@ -608,6 +608,13 @@ ul.activity-list li.activity-item:last-child { border-bottom: none; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.activity-actor {
+  color: var(--fg);
+  font-size: 0.9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.activity-actor-empty { color: var(--fg-mute); }
 .activity-entity {
   color: var(--fg);
   overflow: hidden;
@@ -1055,6 +1062,7 @@ table.converge-suppressed { margin-bottom: 0.8em; }
 table.converge-suppressed td:first-child { font-family: var(--mono); }
 .converge-suppressed .reason-exhausted { color: var(--fail); }
 .converge-suppressed .reason-awaiting { color: var(--warn); }
+table.converge-suppressed td:last-child { white-space: nowrap; text-align: right; }
 .converge-registry { margin-bottom: 1.5em; }
 .converge-list {
   font-family: var(--mono);
