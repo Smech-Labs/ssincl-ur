@@ -4756,6 +4756,35 @@
     return det;
   }
 
+  // The target's `upstream` provenance may carry a `branch-flag:`
+  // line the upstream-watcher appends when a bump crosses a release
+  // series (e.g. stable 2.4.x -> dev 2.5.x). Split it out and render
+  // it as an amber "branch flag" row so the reviewer sees the
+  // decision where they approve.
+  function renderUpstreamRows(upstream) {
+    const text = upstream || "--";
+    const marker = "branch-flag:";
+    const idx = text.indexOf(marker);
+    if (idx < 0) {
+      return [h("dt", null, "upstream"), h("dd", null, text)];
+    }
+    const provenance = text.slice(0, idx).trim() || "--";
+    const flag = text.slice(idx + marker.length).trim();
+    return [
+      h("dt", null, "upstream"),
+      h("dd", null, provenance),
+      h("dt", { class: "up-flag" }, "branch flag"),
+      h(
+        "dd",
+        {
+          class: "up-flag",
+          title: "the upstream-watcher flagged this bump as crossing a release-series boundary -- set a track or accept the cross",
+        },
+        flag,
+      ),
+    ];
+  }
+
   function renderTargetDetail(d, targetId, onSubpkgClick) {
     const wrap = h("div", { class: "designer-target-detail" });
     const t = d.target;
@@ -4778,8 +4807,7 @@
       h("dd", null, h("a", { href: "#/designer" }, d.closure_name)),
       h("dt", null, "topo rank"),
       h("dd", null, String(t.topo_rank)),
-      h("dt", null, "upstream"),
-      h("dd", null, t.upstream || "--"),
+      renderUpstreamRows(t.upstream),
       h("dt", null, "recipe path"),
       h(
         "dd",
