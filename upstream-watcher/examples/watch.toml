@@ -67,3 +67,14 @@ name = "zlib"
 github = "madler/zlib"
 closure = "zlib-bumps"
 poll_interval = 3600
+
+# Generic directory-index backend: for upstreams neither GitHub nor
+# Anitya covers (here isl, which has no Fedora Anitya mapping). The
+# watcher fetches `index`, matches release filenames, and picks the
+# highest version numerically. `pattern` is a regex with one capture
+# group around the version; omit it and the watcher auto-derives it
+# from the recipe's current source filename.
+[[upstream]]
+name = "isl"
+index = "https://libisl.sourceforge.io/"
+pattern = "isl-([0-9][0-9.]*[0-9])\\.tar\\.xz"

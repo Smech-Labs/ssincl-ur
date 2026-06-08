@@ -808,8 +808,10 @@ github = "madler/zlib"
     fn shipped_example_config_parses() {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/watch.toml");
         let set = load(&p).unwrap();
-        assert_eq!(set.entries.len(), 4);
+        assert_eq!(set.entries.len(), 5);
         let gnupg = set.entries.iter().find(|e| e.name == "gnupg").unwrap();
         assert_eq!(gnupg.track.as_ref().unwrap().to_string(), "{int}.{even}");
+        let isl = set.entries.iter().find(|e| e.name == "isl").unwrap();
+        assert!(matches!(isl.config.source_kind, SourceKind::FtpIndex { .. }));
     }
 }
