@@ -321,7 +321,7 @@ impl Config {
             scratch_stage_repo_root: None,
             canonical_recipes_root: Some("data/recipes/dev".to_string()),
             canonical_registry_name: None,
-            license_api_socket: Some("data/license/license-api.sock".to_string()),
+            license_api_socket: Some("data/state/license-api.sock".to_string()),
             dispatcher_token: TokenSource::File {
                 path: "data/keys/designer.token".to_string(),
             },
@@ -429,7 +429,7 @@ canonical_recipes_root = "data/recipes/dev"
 # out to skip the pre-build scan; the promotion gate still refuses
 # unscanned candidates either way. Authenticates with
 # `dispatcher_token` (the token role must be operator or above).
-license_api_socket = "data/license/license-api.sock"
+license_api_socket = "data/state/license-api.sock"
 
 # Maximum number of targets to keep `building` at once.
 # Independent of the dispatcher's worker pool; designer
