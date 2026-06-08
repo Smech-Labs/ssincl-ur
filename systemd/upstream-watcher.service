@@ -10,12 +10,13 @@ Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
 # The watch-config (which upstreams, which backend, which closure;
 # the Anitya name-mapping and version-track templates) is operator
-# content -- copy upstream-watcher/examples/watch.toml and edit the
-# absolute paths. Override the location in deploy.env if it lives
-# elsewhere.
-Environment=URLINUX_WATCH_CONFIG=%h/git/urlinux/data/config/upstream-watch.toml
+# content -- copy upstream-watcher/examples/watch.toml to
+# ${URLINUX_DATA_ROOT}/config/upstream-watch.toml (next to
+# probes.toml) and edit the absolute paths. Like the sibling units
+# the path derives from URLINUX_DATA_ROOT, so deploy.env's DATA_ROOT
+# moves it in lockstep with the rest of the tree.
 EnvironmentFile=-%h/.config/urlinux/deploy.env
-ExecStart=%h/.cargo/bin/cargo run -p upstream-watcher -- watch --config ${URLINUX_WATCH_CONFIG}
+ExecStart=%h/.cargo/bin/cargo run -p upstream-watcher -- watch --config ${URLINUX_DATA_ROOT}/config/upstream-watch.toml
 Restart=on-failure
 RestartSec=30
 KillSignal=SIGTERM
