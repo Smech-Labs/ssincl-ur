@@ -7238,12 +7238,17 @@
         }
         // Identical snippets collapse to one entry (a tree full of
         // the same unheadered boilerplate reads as one decision, not
-        // a hundred rows).
+        // a hundred rows). The server already dedups at persistence
+        // and reports the file count per row in `occurrences`; sum
+        // it here so the count is right whether the rows arrive
+        // pre-collapsed or one-per-file from an older daemon.
         const bySnippet = new Map();
         for (const u of unknowns) {
           const key = `${u.suggested_spdx || ""} ${u.snippet}`;
-          if (!bySnippet.has(key)) bySnippet.set(key, { u, labels: [] });
-          bySnippet.get(key).labels.push(u.label);
+          if (!bySnippet.has(key)) bySnippet.set(key, { u, labels: [], files: 0 });
+          const g = bySnippet.get(key);
+          g.labels.push(u.label);
+          g.files += u.occurrences || 1;
         }
         // Triage: evidence is a suggestion or GRANT language
         // ("licensed under", "permission", "redistribute", "public
@@ -7291,7 +7296,7 @@
             renderTabs();
           }
         }
-        const noiseFiles = noise.reduce((n, g) => n + g.labels.length, 0);
+        const noiseFiles = noise.reduce((n, g) => n + g.files, 0);
         const noiseBtn = noise.length
           ? h(
               "button",
@@ -7392,9 +7397,9 @@
             "div",
             { class: "scan-unknown-head" },
             h("span", { class: "mono" },
-              labels.length === 1
-                ? labels[0]
-                : `${labels[0]} (+${labels.length - 1} identical)`),
+              g.files > 1
+                ? `${labels[0]} (+${g.files - 1} more files, identical)`
+                : labels[0]),
             u.suggested_spdx
               ? h("span", { class: "scan-suggestion" },
                   ` suggested: ${u.suggested_spdx}` +
