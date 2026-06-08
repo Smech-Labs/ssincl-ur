@@ -2,8 +2,24 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-06-07"
+last_updated = "2026-06-08"
 notes = """
+2026-06-08: recipe_lint L12 license-invalid-spdx (warning). New
+check_license parses [recipe].license_hint with the `spdx` crate
+(the canonical validator) -- the authoring-time half of the
+"validate in publisher tooling, check at consumer" split
+(autobuilder-core cross-checks the same field at build time;
+pkg-format is the lenient consumer). Fires only on a non-empty value
+that is not valid SPDX -- a typo (mit), a deprecated id (GPL-3.0,
+LGPL-2.1+), or a free-string; the loader already hard-rejects a
+missing/empty hint. The SPDX LicenseRef-<id> escape hatch validates
+cleanly and is exempt by construction. Warn, not error: the manifest
+carries the hint verbatim regardless. New dep spdx 0.13 (same pin as
+autobuilder-license/license-mcp, already in the lock, no new
+supply-chain surface). +4 recipe_lint tests; two mcp recipe_lint
+path-test fixtures bumped from license_hint="L" to "MIT". docs/design/
+recipes.md documents L12.
+
 2026-06-07 (PM, candidate_submit): new MCP tool candidate_submit
 (8fb58d8, maintainer-approved cross-component change for the
 upstream-watcher handoff): files an externally-produced candidate

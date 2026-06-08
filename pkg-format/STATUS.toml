@@ -2,8 +2,24 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-06-06"
+last_updated = "2026-06-08"
 notes = """
+2026-06-08: SPDX escape hatch accepted in the license validator.
+
+The license.spdx validator now recognizes the SPDX LicenseRef-<id>
+escape hatch and the cross-document DocumentRef-<id>:LicenseRef-<id>
+form (idstring [A-Za-z0-9.-]+) as license atoms. Previously the ':'
+in the DocumentRef form was rejected as an invalid token -- an
+asymmetry with the strict `spdx`-crate validation on the publisher
+side (recipe lint, autobuilder build-time cross-check), which accepts
+both, that could hard-fail a manifest the autobuilder already
+green-lit -- breaking the consumer over a valid SPDX expression. The
+validator stays lenient on id spelling (no SPDX-list membership
+check); slashes and other non-idstring chars are still rejected,
+matching the spdx crate. +4 unit tests (spdx.rs). docs/design/
+format.md gains a "License ([license])" section stating the
+escape-hatch grammar and the lenient-consumer rule.
+
 2026-06-06: Manifest gains [meta] -- description/homepage/summary.
 
 New pub struct Meta { description, homepage, summary: String } with

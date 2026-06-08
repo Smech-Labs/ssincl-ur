@@ -246,6 +246,20 @@ free-form.
   "canonical X release of Y" tautology. Heuristic, hence a warning,
   but every match in the 2026-06 tree audit was a real misfile. The
   content contract lives under `[recipe]` below.
+- **L12 -- license-invalid-spdx (warning).** `[recipe].license_hint`
+  is present but does not parse as a valid SPDX expression (validated
+  with the `spdx` crate, the canonical validator). Only fires on a
+  non-empty value -- the loader already hard-rejects a missing or
+  empty hint -- so the trigger is a typo (`mit`), a deprecated id
+  (`GPL-3.0`, `LGPL-2.1+`), or a free-string. The SPDX
+  `LicenseRef-<id>` escape hatch (and the cross-document
+  `DocumentRef-<id>:LicenseRef-<id>` form) parses cleanly and is the
+  right way to name a license the SPDX list cannot. A warning, not an
+  error: the manifest carries the author's hint verbatim regardless,
+  and the back-catalogue cannot re-declare overnight -- this is the
+  authoring-time half of the "validate in publisher tooling, check at
+  consumer" split (autobuilder-core cross-checks the same field at
+  build time; the pkg-format manifest parser is the lenient consumer).
 
 ### `[recipe]` -- identity
 
@@ -285,7 +299,10 @@ would otherwise be unavailable to them.
   into the `[meta]` table of every pkg-meta manifest the build emits
   (see [`format.md`](format.md)). `license_hint` is required (a SPDX
   expression; the loader rejects a recipe with the field missing or
-  empty). autobuilder-license still scans the source tree on every
+  empty, and L12 above warns when a present value is not valid SPDX).
+  A custom license the SPDX list cannot name uses the standard
+  `LicenseRef-<id>` escape hatch -- this is part of SPDX, not a
+  workaround. autobuilder-license still scans the source tree on every
   build and may emit a refinement proposal; the hint is the
   operator-authoritative starting point.
 - `homepage` is optional: the project's landing page as an absolute

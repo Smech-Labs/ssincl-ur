@@ -120,6 +120,28 @@ anchor (and nothing under it), so a deps-free manifest's canonical
 bytes are identical to the pre-namespace format; a non-empty relation
 emits only its `[deps.<rel>.<ns>]` sub-tables.
 
+## License (`[license]`)
+
+`spdx` is an SPDX license expression: a single id (`MIT`), a compound
+expression (`Apache-2.0 OR MIT`, `GPL-2.0-only AND MIT`), an exception
+(`... WITH GCC-exception-3.1`), or the SPDX `LicenseRef-<id>` escape
+hatch (and cross-document `DocumentRef-<id>:LicenseRef-<id>`) for a
+custom license the SPDX list cannot name. The escape hatch is part of
+the SPDX standard, not a workaround. `files` is the per-file map from
+askalono; the package-level `spdx` is the recipe's authoritative
+`license_hint` carried verbatim.
+
+The manifest parser validates `spdx` **syntactically** -- balanced
+expression structure, valid token shapes, the escape-hatch forms --
+but is deliberately lenient on id spelling: it does **not** check
+membership against the SPDX license list, so an unknown or
+not-yet-listed id parses. License-list validation is a publisher
+concern (the recipe lint and the autobuilder's build-time cross-check
+run the strict `spdx`-crate check); the consumer must never reject a
+manifest over an id the autobuilder already accepted. The parser must
+accept every expression the strict validator does -- a syntactically
+well-formed expression is never an install-time hard failure.
+
 ## Human-facing metadata (`[meta]`)
 
 The optional `[meta]` table carries the recipe's human-facing text:
