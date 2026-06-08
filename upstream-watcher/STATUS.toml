@@ -4,6 +4,25 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 99
 last_updated = "2026-06-08"
 notes = """
+2026-06-08 (19): BRANCH-DETECTOR PHASE 5 -- flags reach review.
+The anomaly evidence now travels with the candidate to the designer
+and renders where the reviewer decides, completing the branch
+detector. Watcher (f5b22c0): a flagged bump appends a recognized
+`branch-flag:` line (BranchEvidence::summary_line) to the candidate
+provenance submitted via candidate_submit -- NO designer change, it
+rides the existing upstream field (stored verbatim, already
+surfaced). dispatch-web (420d4b9): renderTargetDetail splits the
+provenance and renders the flag as an amber "branch flag" row
+(renderUpstreamRows). Live e2e on pc-dad: submit gnupg 2.4.9 ->
+2.5.20 (no track) filed target 01KTMNFZ4E2WCM5AZ15WCRZGDX in scratch
+closure uw-phase5-smoke-20260608 with upstream carrying "branch-flag:
+series-cross ... suggested track {int}.{even}"; dispatch-web serves
+it and (after restart) the renderer is live. 181 unit + 6 integration
+tests; clippy clean. Branch detector is now end-to-end (detect ->
+evidence -> flag travels -> renders in review). Remaining: phase 4
+(GitHub tags history) + the GitHub auth-token are the last in-crate
+items; everything cross-component is done.
+
 2026-06-08 (18): dispatch-web UPSTREAMS VIEW landed (commit 2db1177,
 cross-lane with maintainer go-ahead) -- the watcher status data now
 has a web surface, NOT a separate SPA. New GET /local/upstreams +
