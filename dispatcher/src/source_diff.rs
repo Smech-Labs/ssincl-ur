@@ -552,3 +552,276 @@ fn compute_file(
         note,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    /// Build a zstd-compressed tar (the unpacker sniffs by magic; a
+    /// plain tar is not a recognized format).
+    fn tarball(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut tar_bytes = Vec::new();
+        {
+            let mut b = tar::Builder::new(&mut tar_bytes);
+            for (path, content) in entries {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(content.len() as u64);
+                h.set_mode(0o644);
+                h.set_cksum();
+                b.append_data(&mut h, path, *content).unwrap();
+            }
+            b.finish().unwrap();
+        }
+        zstd::stream::encode_all(&tar_bytes[..], 0).unwrap()
+    }
+
+    fn seed(cache_root: &Path, entries: &[(&str, &[u8])]) -> String {
+        let bytes = tarball(entries);
+        let sha = hex::encode(Sha256::digest(&bytes));
+        let p = autobuilder_core::cache_path(cache_root, &sha).unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, &bytes).unwrap();
+        sha
+    }
+
+    fn setup() -> (tempfile::TempDir, SourceDiffCache, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let cache_root = dir.join("cache");
+        std::fs::create_dir_all(&cache_root).unwrap();
+        let cache = SourceDiffCache::new(&dir);
+        (tmp, cache, cache_root)
+    }
+
+    fn entry<'a>(stat: &'a SourceDiffStat, path: &str) -> &'a SourceDiffEntry {
+        stat.entries.iter().find(|e| e.path == path).unwrap()
+    }
+
+    #[test]
+    fn modified_file_counts_added_lines_under_stripped_prefix() {
+        let (_t, cache, cr) = setup();
+        // Version-prefixed top dirs are stripped by the unpacker, so
+        // a.txt lines up across the two tarballs.
+        let old = seed(&cr, &[("pkg-1.0/a.txt", b"one\ntwo\n"), ("pkg-1.0/b.txt", b"x\n")]);
+        let new = seed(
+            &cr,
+            &[("pkg-1.1/a.txt", b"one\ntwo\nthree\n"), ("pkg-1.1/b.txt", b"x\n")],
+        );
+        let s = cache.stat(&old, &new).unwrap();
+        assert_eq!(s.files_changed, 1);
+        let e = entry(&s, "a.txt");
+        assert!(matches!(e.status, SourceDiffStatus::Modified));
+        assert_eq!(e.added_lines, 1);
+        assert_eq!(e.removed_lines, 0);
+        assert!(!e.binary);
+        assert_eq!(s.added_lines, 1);
+        assert_eq!(s.removed_lines, 0);
+        assert!(!s.renames_truncated);
+    }
+
+    #[test]
+    fn added_and_removed_files_carry_line_counts() {
+        let (_t, cache, cr) = setup();
+        let old = seed(
+            &cr,
+            &[("pkg-1.0/keep.txt", b"k\n"), ("pkg-1.0/gone.txt", b"g1\ng2\n")],
+        );
+        let new = seed(
+            &cr,
+            &[("pkg-1.1/keep.txt", b"k\n"), ("pkg-1.1/added.txt", b"a1\na2\na3\n")],
+        );
+        let s = cache.stat(&old, &new).unwrap();
+        assert_eq!(s.files_changed, 2);
+        let gone = entry(&s, "gone.txt");
+        assert!(matches!(gone.status, SourceDiffStatus::Removed));
+        assert_eq!(gone.removed_lines, 2);
+        assert_eq!(gone.new_bytes, 0);
+        let added = entry(&s, "added.txt");
+        assert!(matches!(added.status, SourceDiffStatus::Added));
+        assert_eq!(added.added_lines, 3);
+        assert_eq!(added.old_bytes, 0);
+    }
+
+    #[test]
+    fn rename_detected_above_threshold() {
+        let (_t, cache, cr) = setup();
+        let old = seed(
+            &cr,
+            &[("pkg-1.0/keep.txt", b"k\n"), ("pkg-1.0/old.txt", b"l1\nl2\nl3\nl4\n")],
+        );
+        let new = seed(
+            &cr,
+            &[("pkg-1.1/keep.txt", b"k\n"), ("pkg-1.1/new.txt", b"l1\nl2\nl3\nl4\nl5\n")],
+        );
+        let s = cache.stat(&old, &new).unwrap();
+        assert_eq!(s.files_changed, 1, "rename must not read as delete+add");
+        let e = entry(&s, "new.txt");
+        assert!(matches!(e.status, SourceDiffStatus::Renamed));
+        assert_eq!(e.old_path.as_deref(), Some("old.txt"));
+        assert_eq!(e.added_lines, 1);
+        assert!(!s.entries.iter().any(|e| matches!(e.status, SourceDiffStatus::Removed)));
+    }
+
+    #[test]
+    fn identical_trees_yield_zero_summary() {
+        let (_t, cache, cr) = setup();
+        let old = seed(&cr, &[("pkg-1.0/a.txt", b"same\n")]);
+        let new = seed(&cr, &[("pkg-1.1/a.txt", b"same\n")]);
+        let s = cache.stat(&old, &new).unwrap();
+        assert_eq!(s.files_changed, 0);
+        assert!(s.entries.is_empty());
+        assert_eq!(s.added_lines, 0);
+        assert_eq!(s.removed_lines, 0);
+        assert!(!s.renames_truncated);
+    }
+
+    #[test]
+    fn binary_modification_flagged_without_line_counts() {
+        let (_t, cache, cr) = setup();
+        let old = seed(
+            &cr,
+            &[("pkg-1.0/keep.txt", b"k\n"), ("pkg-1.0/bin.dat", b"\x00\x01\x02")],
+        );
+        let new = seed(
+            &cr,
+            &[("pkg-1.1/keep.txt", b"k\n"), ("pkg-1.1/bin.dat", b"\x00\x01\x03")],
+        );
+        let s = cache.stat(&old, &new).unwrap();
+        let e = entry(&s, "bin.dat");
+        assert!(matches!(e.status, SourceDiffStatus::Modified));
+        assert!(e.binary);
+        assert_eq!(e.added_lines, 0);
+        assert_eq!(e.removed_lines, 0);
+    }
+
+    #[test]
+    fn cache_miss_is_distinct_error() {
+        let (_t, cache, cr) = setup();
+        let old = seed(&cr, &[("pkg-1.0/a.txt", b"x\n")]);
+        let absent = "f".repeat(64);
+        let err = cache.stat(&old, &absent).unwrap_err();
+        match err {
+            Error::SourceNotCached { sha } => assert_eq!(sha, absent),
+            other => panic!("expected SourceNotCached, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn file_endpoint_returns_unified_diff() {
+        let (_t, cache, cr) = setup();
+        let old = seed(&cr, &[("pkg-1.0/a.txt", b"one\ntwo\n")]);
+        let new = seed(&cr, &[("pkg-1.1/a.txt", b"one\ntwo\nthree\n")]);
+        let f = cache.file(&old, &new, "a.txt").unwrap();
+        assert!(matches!(f.status, SourceDiffStatus::Modified));
+        let diff = f.diff.expect("text diff");
+        assert!(diff.contains("+three"), "diff was: {diff}");
+        assert!(f.note.is_none());
+    }
+
+    #[test]
+    fn file_endpoint_caps_large_files() {
+        let (_t, cache, cr) = setup();
+        let big_old = vec![b'a'; (FILE_DIFF_MAX_BYTES + 10) as usize];
+        let mut big_new = big_old.clone();
+        big_new[0] = b'b';
+        let old = seed(&cr, &[("pkg-1.0/big.txt", &big_old)]);
+        let new = seed(&cr, &[("pkg-1.1/big.txt", &big_new)]);
+        let f = cache.file(&old, &new, "big.txt").unwrap();
+        assert!(f.diff.is_none());
+        assert!(f.note.unwrap().contains("cap"));
+        assert!(f.new_bytes > FILE_DIFF_MAX_BYTES);
+    }
+
+    #[test]
+    fn file_endpoint_binary_fallback() {
+        let (_t, cache, cr) = setup();
+        let old = seed(&cr, &[("pkg-1.0/b.dat", b"\x00a")]);
+        let new = seed(&cr, &[("pkg-1.1/b.dat", b"\x00b")]);
+        let f = cache.file(&old, &new, "b.dat").unwrap();
+        assert!(f.diff.is_none());
+        assert!(f.note.unwrap().contains("binary"));
+    }
+
+    #[test]
+    fn file_endpoint_missing_path_is_loud() {
+        let (_t, cache, cr) = setup();
+        let old = seed(&cr, &[("pkg-1.0/a.txt", b"x\n")]);
+        let new = seed(&cr, &[("pkg-1.1/a.txt", b"x\n")]);
+        let err = cache.file(&old, &new, "nope.txt").unwrap_err();
+        assert!(matches!(err, Error::SourceDiffPathMissing { .. }));
+    }
+
+    #[test]
+    fn file_endpoint_added_and_removed_status() {
+        let (_t, cache, cr) = setup();
+        let old = seed(&cr, &[("pkg-1.0/keep.txt", b"k\n"), ("pkg-1.0/gone.txt", b"g\n")]);
+        let new = seed(&cr, &[("pkg-1.1/keep.txt", b"k\n"), ("pkg-1.1/born.txt", b"b\n")]);
+        let added = cache.file(&old, &new, "born.txt").unwrap();
+        assert!(matches!(added.status, SourceDiffStatus::Added));
+        assert_eq!(added.old_bytes, 0);
+        let removed = cache.file(&old, &new, "gone.txt").unwrap();
+        assert!(matches!(removed.status, SourceDiffStatus::Removed));
+        assert_eq!(removed.new_bytes, 0);
+    }
+
+    #[test]
+    fn sanitize_rel_guards_traversal() {
+        assert!(sanitize_rel("a/b").is_ok());
+        assert!(sanitize_rel("foo.txt").is_ok());
+        assert!(sanitize_rel("").is_err());
+        assert!(sanitize_rel("/a").is_err());
+        assert!(sanitize_rel("../a").is_err());
+        assert!(sanitize_rel("a/../b").is_err());
+        assert!(sanitize_rel("a//b").is_err());
+        assert!(sanitize_rel("a/./b").is_err());
+    }
+
+    #[test]
+    fn lru_evicts_oldest_past_cap() {
+        let (_t, cache, cr) = setup();
+        let mut pairs = Vec::new();
+        for i in 0..(MAX_PAIRS + 1) {
+            let o = seed(&cr, &[("pkg-1.0/a.txt", format!("old{i}\n").as_bytes())]);
+            let n = seed(&cr, &[("pkg-1.1/a.txt", format!("new{i}\n").as_bytes())]);
+            cache.stat(&o, &n).unwrap();
+            pairs.push((o, n));
+        }
+        let live = std::fs::read_dir(&cache.root).unwrap().count();
+        assert_eq!(live, MAX_PAIRS, "scratch dirs must stay bounded");
+        let (o0, n0) = &pairs[0];
+        assert!(
+            !cache.root.join(format!("{o0}.{n0}")).exists(),
+            "the least-recently-used pair must be reaped"
+        );
+        // Re-requesting the evicted pair re-materializes cleanly.
+        assert!(cache.stat(o0, n0).is_ok());
+    }
+
+    #[test]
+    fn rename_detection_truncates_on_huge_candidate_set() {
+        let (_t, cache, cr) = setup();
+        // 63 removed * 64 added = 4032 > RENAME_PAIR_BUDGET, so detection
+        // is skipped (short-circuits before any ratio work).
+        let mut old_entries: Vec<(String, Vec<u8>)> =
+            vec![("pkg-1.0/keep.txt".into(), b"k\n".to_vec())];
+        for i in 0..63 {
+            old_entries.push((format!("pkg-1.0/r{i}.txt"), format!("r{i}\n").into_bytes()));
+        }
+        let mut new_entries: Vec<(String, Vec<u8>)> =
+            vec![("pkg-1.1/keep.txt".into(), b"k\n".to_vec())];
+        for i in 0..64 {
+            new_entries.push((format!("pkg-1.1/a{i}.txt"), format!("a{i}\n").into_bytes()));
+        }
+        let old_slice: Vec<(&str, &[u8])> =
+            old_entries.iter().map(|(p, c)| (p.as_str(), c.as_slice())).collect();
+        let new_slice: Vec<(&str, &[u8])> =
+            new_entries.iter().map(|(p, c)| (p.as_str(), c.as_slice())).collect();
+        let old = seed(&cr, &old_slice);
+        let new = seed(&cr, &new_slice);
+        let s = cache.stat(&old, &new).unwrap();
+        assert!(s.renames_truncated);
+        assert!(s.entries.iter().any(|e| matches!(e.status, SourceDiffStatus::Removed)));
+        assert!(s.entries.iter().any(|e| matches!(e.status, SourceDiffStatus::Added)));
+    }
+}

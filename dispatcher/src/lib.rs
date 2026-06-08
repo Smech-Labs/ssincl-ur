@@ -81,6 +81,7 @@ pub use worker_subprocess::{SubprocessWorkerHarness, log_path_for_job};
 pub use autobuilder_api::{
     ArtifactRef, BuildMode, Job, JobEvent, JobId, JobState, JobSubmitRequest, LogEvent, LogStream,
     RecipeDetail, RecipeName, RecipeSummary, RegistryName, RegistryOrder, RegistrySummary, Role,
-    Run, RunId, RunSummary, Scope, StageRepoIndex, StageRepoName, TOKEN_AUDIENCE, TokenClaims,
+    Run, RunId, RunSummary, Scope, SourceDiffEntry, SourceDiffFile, SourceDiffStat,
+    SourceDiffStatus, StageRepoIndex, StageRepoName, TOKEN_AUDIENCE, TokenClaims,
     Trigger,
 };

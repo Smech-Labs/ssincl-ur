@@ -20,8 +20,8 @@ use dispatcher::{
     AppState, BuildMode, Job, JobEvent, JobId, JobState, JobSubmitRequest, LayerExecutor,
     LocalScheduler, NoopWorkerHarness, PasetoTokenVerifier, RecipeDetail, RecipeName,
     RecipeSummary, RegistryConfig, RegistryName, RegistrySummary, Role, Run, RunId, RunSummary,
-    Scope, SourceDiffCache, SqliteStateStore, StageRepoConfig, StageRepoName, StateStore,
-    TOKEN_AUDIENCE, TokenClaims, Trigger, routes,
+    Scope, SourceDiffCache, SourceDiffFile, SourceDiffStat, SqliteStateStore, StageRepoConfig,
+    StageRepoName, StateStore, TOKEN_AUDIENCE, TokenClaims, Trigger, routes,
 };
 use rusty_paseto::core::{Key, Paseto, PasetoAsymmetricPrivateKey, Payload, Public, V4};
 use tower::ServiceExt;
@@ -1929,4 +1929,118 @@ async fn slots_reports_capacity_and_running_pending_counts() {
     assert_eq!(slots["capacity"].as_u64(), Some(usize::MAX as u64));
     assert_eq!(slots["running"].as_u64(), Some(2));
     assert_eq!(slots["pending"].as_u64(), Some(1));
+}
+
+// -- source-diff ----------------------------------------------------
+
+fn sd_tarball(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut tar_bytes = Vec::new();
+    {
+        let mut b = tar::Builder::new(&mut tar_bytes);
+        for (path, content) in entries {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(content.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append_data(&mut h, path, *content).unwrap();
+        }
+        b.finish().unwrap();
+    }
+    zstd::stream::encode_all(&tar_bytes[..], 0).unwrap()
+}
+
+fn seed_source(state_dir: &Path, entries: &[(&str, &[u8])]) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = sd_tarball(entries);
+    let sha = hex::encode(Sha256::digest(&bytes));
+    let p = autobuilder_core::cache_path(&state_dir.join("cache"), &sha).unwrap();
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(&p, &bytes).unwrap();
+    sha
+}
+
+#[tokio::test]
+async fn source_diff_stat_without_auth_returns_401() {
+    let fx = build_fixture();
+    let req = Request::builder()
+        .uri(format!("/api/v1/source-diff/stat?old={SHA}&new={SHA}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn source_diff_stat_rejects_malformed_sha() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri(format!("/api/v1/source-diff/stat?old=not-a-sha&new={SHA}"))
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn source_diff_stat_cache_miss_is_distinct_code() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    let old = "a".repeat(64);
+    let new = "b".repeat(64);
+    let req = Request::builder()
+        .uri(format!("/api/v1/source-diff/stat?old={old}&new={new}"))
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let err: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(err["code"], "source-not-cached");
+}
+
+#[tokio::test]
+async fn source_diff_stat_happy_path() {
+    let fx = build_fixture();
+    let old = seed_source(&fx.state_dir, &[("pkg-1.0/a.txt", b"one\ntwo\n")]);
+    let new = seed_source(&fx.state_dir, &[("pkg-1.1/a.txt", b"one\ntwo\nthree\n")]);
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri(format!("/api/v1/source-diff/stat?old={old}&new={new}"))
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let stat: SourceDiffStat = serde_json::from_slice(&body).unwrap();
+    assert_eq!(stat.files_changed, 1);
+    assert_eq!(stat.entries[0].path, "a.txt");
+    assert_eq!(stat.added_lines, 1);
+}
+
+#[tokio::test]
+async fn source_diff_file_happy_path_and_missing_path() {
+    let fx = build_fixture();
+    let old = seed_source(&fx.state_dir, &[("pkg-1.0/a.txt", b"one\n")]);
+    let new = seed_source(&fx.state_dir, &[("pkg-1.1/a.txt", b"one\ntwo\n")]);
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri(format!("/api/v1/source-diff/file?old={old}&new={new}&path=a.txt"))
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let file: SourceDiffFile = serde_json::from_slice(&body).unwrap();
+    assert!(file.diff.unwrap().contains("+two"));
+
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri(format!("/api/v1/source-diff/file?old={old}&new={new}&path=nope.txt"))
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
