@@ -71,10 +71,38 @@ fn flush_buf(buf: &mut String, out: &mut Vec<Tok>) -> Result<(), String> {
         "AND" => out.push(Tok::And),
         "OR" => out.push(Tok::Or),
         "WITH" => out.push(Tok::With),
+        s if is_license_ref(s) => out.push(Tok::Id(s.to_string())),
         s if is_license_id(s) => out.push(Tok::Id(s.to_string())),
         s => return Err(format!("invalid SPDX token {s:?}")),
     }
     Ok(())
+}
+
+/// The SPDX license-ref escape hatch: `LicenseRef-<idstring>` or the
+/// cross-document `DocumentRef-<idstring>:LicenseRef-<idstring>` form,
+/// where idstring is one or more of `[A-Za-z0-9.-]`. This is part of the
+/// SPDX standard, not a workaround -- it is how a package names a custom
+/// license the SPDX list cannot. The strict `spdx`-crate validation on the
+/// publisher side (recipe lint, build-time cross-check) accepts these, so
+/// the manifest parser must too: rejecting one here would hard-fail a
+/// manifest the autobuilder already green-lit -- breaking the consumer over
+/// an expression that is valid SPDX.
+///
+/// A plain `LicenseRef-Foo` already tokenizes as a generic id; the reason
+/// this exists is the `DocumentRef-...:LicenseRef-...` form, whose `:` is
+/// not a license-id char.
+fn is_license_ref(s: &str) -> bool {
+    if let Some((doc, lic)) = s.split_once(':') {
+        return doc.strip_prefix("DocumentRef-").is_some_and(is_idstring)
+            && lic.strip_prefix("LicenseRef-").is_some_and(is_idstring);
+    }
+    s.strip_prefix("LicenseRef-").is_some_and(is_idstring)
+}
+
+fn is_idstring(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }
 
 fn is_license_id(s: &str) -> bool {
@@ -201,6 +229,30 @@ mod tests {
     #[test]
     fn accepts_plus_suffix() {
         check("LGPL-2.1+").unwrap();
+    }
+
+    #[test]
+    fn accepts_licenseref_escape_hatch() {
+        check("LicenseRef-MyCustom").unwrap();
+        check("LicenseRef-licenses-custom.txt").unwrap();
+    }
+
+    #[test]
+    fn accepts_licenseref_in_expression() {
+        check("MIT OR LicenseRef-MyCustom").unwrap();
+        check("(LicenseRef-Foo OR MIT) AND Apache-2.0").unwrap();
+    }
+
+    #[test]
+    fn accepts_documentref_licenseref() {
+        check("DocumentRef-spdx-tool:LicenseRef-MyCustom").unwrap();
+    }
+
+    #[test]
+    fn rejects_licenseref_with_invalid_char() {
+        // A slash is not a valid SPDX idstring char; the canonical `spdx`
+        // crate rejects it too. The valid escape hatch uses '-' / '.'.
+        assert!(check("LicenseRef-licenses/custom.txt").is_err());
     }
 
     #[test]
