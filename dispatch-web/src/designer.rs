@@ -963,6 +963,11 @@ fn load_targets_grouped(
     Ok(grouped)
 }
 
+/// Pending proposals are the operator's actionable approval backlog,
+/// not a history feed: at most one pending row per target, so the
+/// volume is bounded by closure size. Unlike `recent_*` history,
+/// this returns all of them -- a cap here would silently hide
+/// approvable rows (and make `totals.pending_proposals` lie).
 fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalView>> {
     let mut stmt = conn.prepare(
         "SELECT p.id, p.target_id, p.winning_attempt_id, p.rationale, p.state, p.created_at,
@@ -970,10 +975,9 @@ fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalVie
          FROM proposals p
          LEFT JOIN targets t ON t.id = p.target_id
          WHERE p.state = 'pending'
-         ORDER BY p.created_at DESC
-         LIMIT ?1",
+         ORDER BY p.created_at DESC",
     )?;
-    let rows = stmt.query_map([RECENT_LIMIT as i64], |row| {
+    let rows = stmt.query_map([], |row| {
         let target_name: Option<String> = row.get(6)?;
         let recipe_path: Option<String> = row.get(7)?;
         let (target_version, target_release) = recipe_path
@@ -1519,6 +1523,47 @@ mod tests {
         assert_eq!(v.recent_proposal_decisions[1].id, "p3");
         assert_eq!(v.recent_proposal_decisions[2].id, "p2");
         assert_eq!(v.recent_proposal_decisions[2].decision_note.as_deref(), Some("LGTM"));
+    }
+
+    #[test]
+    fn pending_proposals_are_not_capped_at_recent_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        let n = RECENT_LIMIT + 47; // a wave bigger than the old cap
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (7, 'x');
+                 CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
+                 CREATE TABLE targets (id TEXT, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0,
+                                       recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0,
+                                       blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
+                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT);",
+            )
+            .unwrap();
+            for i in 0..n {
+                conn.execute(
+                    "INSERT INTO proposals VALUES (?1, ?2, 'a', 'r', 'pending', ?3, NULL, NULL, NULL)",
+                    rusqlite::params![
+                        format!("p{i}"),
+                        format!("t{i}"),
+                        format!("2026-05-18T00:{:02}:{:02}Z", i / 60, i % 60)
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        let v = load_view(&p).unwrap();
+        assert_eq!(v.pending_proposals.len(), n);
+        assert_eq!(v.totals.pending_proposals, n as i64);
     }
 
     #[test]
