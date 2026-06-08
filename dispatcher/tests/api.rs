@@ -20,8 +20,8 @@ use dispatcher::{
     AppState, BuildMode, Job, JobEvent, JobId, JobState, JobSubmitRequest, LayerExecutor,
     LocalScheduler, NoopWorkerHarness, PasetoTokenVerifier, RecipeDetail, RecipeName,
     RecipeSummary, RegistryConfig, RegistryName, RegistrySummary, Role, Run, RunId, RunSummary,
-    Scope, SqliteStateStore, StageRepoConfig, StageRepoName, StateStore, TOKEN_AUDIENCE,
-    TokenClaims, Trigger, routes,
+    Scope, SourceDiffCache, SqliteStateStore, StageRepoConfig, StageRepoName, StateStore,
+    TOKEN_AUDIENCE, TokenClaims, Trigger, routes,
 };
 use rusty_paseto::core::{Key, Paseto, PasetoAsymmetricPrivateKey, Payload, Public, V4};
 use tower::ServiceExt;
@@ -157,6 +157,7 @@ fn build_fixture() -> Fixture {
         registries: Arc::new(registries),
         stage_repos: Arc::new(Vec::new()),
         converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         state_dir: state_dir.clone(),
     };
     let router = routes(app_state);
@@ -441,6 +442,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
             signing_key_seed_hex: None,
         }]),
         converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         state_dir,
     };
     let router = routes(app_state);
@@ -503,6 +505,7 @@ async fn converge_status_reports_built_buildable_blocked() {
             signing_key_seed_hex: None,
         }]),
         converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         state_dir,
     };
     let router = routes(app_state);
@@ -880,6 +883,7 @@ unpack_to = "."
         registries: Arc::new(registries),
         stage_repos: Arc::new(Vec::new()),
         converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         state_dir,
     };
     let router = routes(app_state);
