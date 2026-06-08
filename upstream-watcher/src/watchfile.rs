@@ -1,0 +1,600 @@
+//! Watch-config file: which upstreams to watch, with which backend,
+//! into which designer closure.
+//!
+//! One TOML file drives the whole service. Top-level keys set the
+//! shared defaults (state root, recipe root, closure, designer-mcp
+//! command, poll interval); each `[[upstream]]` entry names one
+//! watched recipe and its feed. The Anitya name-mapping table lives
+//! here as data: an entry's `name` is the recipe (and state key),
+//! its `anitya` key is the release-monitoring.org package, and the
+//! two differ exactly where the mapping is non-trivial (`gnupg` ->
+//! `gnupg2`, `mpc` -> `libmpc`, `python` -> `python3.14`, the
+//! `python-*` prefixes).
+//!
+//! ```toml
+//! state_root = "/var/lib/upstream-watcher"   # optional; XDG default
+//! recipe_root = "/data/recipes/dev/recipes"
+//! closure = "upstream-bumps"
+//! designer_mcp = "designer-mcp serve /data/designer"
+//! poll_interval = 21600                      # seconds; default 6h
+//!
+//! [[upstream]]
+//! name = "util-linux"
+//! anitya = "util-linux"
+//!
+//! [[upstream]]
+//! name = "gnupg"
+//! anitya = "gnupg2"        # Fedora "gnupg" is the legacy 1.4 branch
+//!
+//! [[upstream]]
+//! name = "rhash"
+//! github = "rhash/RHash"
+//! closure = "rhash-bumps"  # per-upstream overrides
+//! poll_interval = 3600
+//! ```
+//!
+//! All configured paths must be absolute: the service may run as a
+//! daemon with an arbitrary cwd, and candidate dirs travel to the
+//! designer-mcp server as absolute paths.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::config::{SourceKind, WatchConfig};
+use crate::error::Error;
+use crate::state::default_state_root;
+
+/// Default poll cadence when the file sets none: 6 hours.
+pub const DEFAULT_POLL_INTERVAL_SECS: u64 = 6 * 60 * 60;
+
+/// A parsed, fully resolved watch-config file.
+#[derive(Debug, Clone)]
+pub struct WatchSet {
+    /// designer-mcp server command, whitespace-split.
+    pub designer_mcp: Vec<String>,
+    pub entries: Vec<WatchEntry>,
+}
+
+/// One watched upstream, resolved against the file's defaults:
+/// everything a single submit iteration needs.
+#[derive(Debug, Clone)]
+pub struct WatchEntry {
+    /// Recipe name. Keys the state file, names the designer target,
+    /// and must equal the recipe dir's terminal directory name.
+    pub name: String,
+    /// Designer closure the bump candidate is filed into.
+    pub closure: String,
+    /// Provenance recorded on the designer's target row.
+    pub upstream_note: String,
+    pub config: WatchConfig,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFile {
+    state_root: Option<PathBuf>,
+    recipe_root: Option<PathBuf>,
+    closure: Option<String>,
+    designer_mcp: String,
+    poll_interval: Option<u64>,
+    #[serde(default)]
+    upstream: Vec<RawUpstream>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawUpstream {
+    name: String,
+    github: Option<String>,
+    anitya: Option<String>,
+    distro: Option<String>,
+    tree: Option<PathBuf>,
+    closure: Option<String>,
+    poll_interval: Option<u64>,
+    api_base: Option<String>,
+}
+
+/// Read and parse the watch-config file at `path`.
+pub fn load(path: &Path) -> Result<WatchSet, Error> {
+    let text = std::fs::read_to_string(path).map_err(|source| Error::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    parse(&text, path)
+}
+
+/// Parse watch-config `text` (`path` is for error reporting only).
+pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
+    let raw: RawFile = toml::from_str(text).map_err(|source| Error::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let bad = |message: String| Error::WatchFile {
+        path: path.to_path_buf(),
+        message,
+    };
+
+    let designer_mcp: Vec<String> = raw
+        .designer_mcp
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    if designer_mcp.is_empty() {
+        return Err(bad("designer_mcp command is empty".into()));
+    }
+    if raw.upstream.is_empty() {
+        return Err(bad("no [[upstream]] entries".into()));
+    }
+    let state_root = match raw.state_root.or_else(default_state_root) {
+        Some(r) => r,
+        None => {
+            return Err(bad(
+                "state_root is required (no XDG_STATE_HOME or HOME set)".into(),
+            ));
+        }
+    };
+    for (key, p) in [
+        ("state_root", Some(&state_root)),
+        ("recipe_root", raw.recipe_root.as_ref()),
+    ] {
+        if let Some(p) = p {
+            if !p.is_absolute() {
+                return Err(bad(format!("{key} {} must be absolute", p.display())));
+            }
+        }
+    }
+    let default_interval = interval(raw.poll_interval, "poll_interval", &bad)?
+        .unwrap_or(Duration::from_secs(DEFAULT_POLL_INTERVAL_SECS));
+
+    let mut seen = BTreeSet::new();
+    let mut entries = Vec::with_capacity(raw.upstream.len());
+    for u in raw.upstream {
+        if u.name.is_empty() {
+            return Err(bad("[[upstream]] with empty name".into()));
+        }
+        if !seen.insert(u.name.clone()) {
+            return Err(bad(format!(
+                "duplicate upstream name {:?} (names key state files and designer targets)",
+                u.name
+            )));
+        }
+        let source_kind = match (u.github, u.anitya) {
+            (Some(repo), None) => {
+                if repo.split('/').filter(|p| !p.is_empty()).count() != 2 {
+                    return Err(bad(format!(
+                        "upstream {:?}: github wants OWNER/REPO, got {repo:?}",
+                        u.name
+                    )));
+                }
+                if u.distro.is_some() {
+                    return Err(bad(format!(
+                        "upstream {:?}: distro only applies to anitya",
+                        u.name
+                    )));
+                }
+                SourceKind::GithubReleases { repo }
+            }
+            (None, Some(package)) => SourceKind::ReleaseMonitoringOrg {
+                distro: u.distro.unwrap_or_else(|| "Fedora".into()),
+                package,
+            },
+            _ => {
+                return Err(bad(format!(
+                    "upstream {:?}: exactly one of github / anitya is required",
+                    u.name
+                )));
+            }
+        };
+        let tree = match u.tree {
+            Some(t) => {
+                if !t.is_absolute() {
+                    return Err(bad(format!(
+                        "upstream {:?}: tree {} must be absolute",
+                        u.name,
+                        t.display()
+                    )));
+                }
+                t
+            }
+            None => match &raw.recipe_root {
+                Some(root) => root.join(&u.name),
+                None => {
+                    return Err(bad(format!(
+                        "upstream {:?} has no tree and no top-level recipe_root",
+                        u.name
+                    )));
+                }
+            },
+        };
+        if tree.file_name().and_then(|n| n.to_str()) != Some(u.name.as_str()) {
+            return Err(bad(format!(
+                "upstream {:?}: tree {} must end in the upstream name (it keys state and the designer target)",
+                u.name,
+                tree.display()
+            )));
+        }
+        let closure = match u.closure.or_else(|| raw.closure.clone()) {
+            Some(c) => c,
+            None => {
+                return Err(bad(format!(
+                    "upstream {:?} has no closure and no top-level closure",
+                    u.name
+                )));
+            }
+        };
+        let poll_interval = interval(u.poll_interval, &format!("upstream {:?} poll_interval", u.name), &bad)?
+            .unwrap_or(default_interval);
+        let upstream_url = u
+            .api_base
+            .unwrap_or_else(|| source_kind.default_api_base().to_string());
+        entries.push(WatchEntry {
+            name: u.name,
+            closure,
+            upstream_note: source_kind.provenance(),
+            config: WatchConfig {
+                source_kind,
+                upstream_url,
+                recipe_dir: tree,
+                state_root: state_root.clone(),
+                poll_interval,
+            },
+        });
+    }
+    Ok(WatchSet {
+        designer_mcp,
+        entries,
+    })
+}
+
+fn interval(
+    secs: Option<u64>,
+    what: &str,
+    bad: &impl Fn(String) -> Error,
+) -> Result<Option<Duration>, Error> {
+    match secs {
+        Some(0) => Err(bad(format!("{what} must be > 0 seconds"))),
+        Some(s) => Ok(Some(Duration::from_secs(s))),
+        None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_str(text: &str) -> Result<WatchSet, Error> {
+        parse(text, Path::new("/etc/uw/watch.toml"))
+    }
+
+    fn message(err: Error) -> String {
+        match err {
+            Error::WatchFile { message, .. } => message,
+            other => panic!("expected WatchFile, got {other:?}"),
+        }
+    }
+
+    const FULL: &str = r#"
+state_root = "/var/lib/uw"
+recipe_root = "/data/recipes/dev/recipes"
+closure = "upstream-bumps"
+designer_mcp = "designer-mcp serve /data/designer"
+poll_interval = 7200
+
+[[upstream]]
+name = "util-linux"
+anitya = "util-linux"
+
+[[upstream]]
+name = "gnupg"
+anitya = "gnupg2"
+distro = "Fedora"
+
+[[upstream]]
+name = "rhash"
+github = "rhash/RHash"
+tree = "/elsewhere/rhash"
+closure = "rhash-bumps"
+poll_interval = 3600
+api_base = "https://github.example"
+"#;
+
+    #[test]
+    fn parses_full_file_with_defaults_and_overrides() {
+        let set = parse_str(FULL).unwrap();
+        assert_eq!(
+            set.designer_mcp,
+            vec!["designer-mcp", "serve", "/data/designer"]
+        );
+        assert_eq!(set.entries.len(), 3);
+
+        let ul = &set.entries[0];
+        assert_eq!(ul.name, "util-linux");
+        assert_eq!(ul.closure, "upstream-bumps");
+        assert_eq!(
+            ul.config.recipe_dir,
+            Path::new("/data/recipes/dev/recipes/util-linux")
+        );
+        assert_eq!(ul.config.state_root, Path::new("/var/lib/uw"));
+        assert_eq!(ul.config.poll_interval, Duration::from_secs(7200));
+        assert_eq!(ul.config.upstream_url, "https://release-monitoring.org");
+        assert_eq!(
+            ul.upstream_note,
+            "https://release-monitoring.org/ (Fedora package util-linux)"
+        );
+
+        let rh = &set.entries[2];
+        assert_eq!(rh.closure, "rhash-bumps");
+        assert_eq!(rh.config.recipe_dir, Path::new("/elsewhere/rhash"));
+        assert_eq!(rh.config.poll_interval, Duration::from_secs(3600));
+        assert_eq!(rh.config.upstream_url, "https://github.example");
+        assert_eq!(rh.upstream_note, "https://github.com/rhash/RHash (releases)");
+    }
+
+    #[test]
+    fn anitya_name_mapping_keeps_recipe_name_as_state_key() {
+        // The mapping table case: recipe "gnupg", Anitya "gnupg2".
+        let set = parse_str(FULL).unwrap();
+        let g = &set.entries[1];
+        assert_eq!(g.name, "gnupg");
+        assert_eq!(
+            g.config.recipe_dir,
+            Path::new("/data/recipes/dev/recipes/gnupg")
+        );
+        match &g.config.source_kind {
+            SourceKind::ReleaseMonitoringOrg { distro, package } => {
+                assert_eq!(distro, "Fedora");
+                assert_eq!(package, "gnupg2");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn poll_interval_defaults_to_six_hours() {
+        let set = parse_str(
+            r#"
+state_root = "/s"
+recipe_root = "/r"
+closure = "c"
+designer_mcp = "d"
+
+[[upstream]]
+name = "zlib"
+github = "madler/zlib"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            set.entries[0].config.poll_interval,
+            Duration::from_secs(DEFAULT_POLL_INTERVAL_SECS)
+        );
+    }
+
+    #[test]
+    fn toml_syntax_error_surfaces_as_parse() {
+        let err = parse_str("designer_mcp = =").unwrap_err();
+        assert!(matches!(err, Error::Parse { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        let err = parse_str(
+            r#"
+state_root = "/s"
+closure = "c"
+designer_mcp = "d"
+surprise = true
+
+[[upstream]]
+name = "zlib"
+github = "madler/zlib"
+tree = "/r/zlib"
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::Parse { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn rejects_empty_upstream_list() {
+        let err = parse_str(r#"state_root = "/s"
+designer_mcp = "d""#)
+            .unwrap_err();
+        assert!(message(err).contains("no [[upstream]]"));
+    }
+
+    #[test]
+    fn rejects_empty_designer_mcp() {
+        let err = parse_str(
+            r#"
+state_root = "/s"
+designer_mcp = "  "
+
+[[upstream]]
+name = "zlib"
+github = "madler/zlib"
+tree = "/r/zlib"
+closure = "c"
+"#,
+        )
+        .unwrap_err();
+        assert!(message(err).contains("designer_mcp"));
+    }
+
+    fn one_upstream(body: &str) -> String {
+        format!(
+            r#"
+state_root = "/s"
+recipe_root = "/r"
+closure = "c"
+designer_mcp = "d"
+
+[[upstream]]
+{body}
+"#
+        )
+    }
+
+    #[test]
+    fn rejects_both_or_neither_source() {
+        for body in [
+            "name = \"z\"\ngithub = \"a/b\"\nanitya = \"z\"",
+            "name = \"z\"",
+        ] {
+            let err = parse_str(&one_upstream(body)).unwrap_err();
+            assert!(message(err).contains("exactly one of github / anitya"));
+        }
+    }
+
+    #[test]
+    fn rejects_bad_github_shape() {
+        let err = parse_str(&one_upstream("name = \"z\"\ngithub = \"justowner\"")).unwrap_err();
+        assert!(message(err).contains("OWNER/REPO"));
+    }
+
+    #[test]
+    fn rejects_distro_on_github_entries() {
+        let err = parse_str(&one_upstream(
+            "name = \"z\"\ngithub = \"a/z\"\ndistro = \"Fedora\"",
+        ))
+        .unwrap_err();
+        assert!(message(err).contains("distro only applies to anitya"));
+    }
+
+    #[test]
+    fn rejects_duplicate_names() {
+        let err = parse_str(
+            r#"
+state_root = "/s"
+recipe_root = "/r"
+closure = "c"
+designer_mcp = "d"
+
+[[upstream]]
+name = "zlib"
+github = "madler/zlib"
+
+[[upstream]]
+name = "zlib"
+anitya = "zlib"
+"#,
+        )
+        .unwrap_err();
+        assert!(message(err).contains("duplicate upstream name"));
+    }
+
+    #[test]
+    fn rejects_missing_closure() {
+        let err = parse_str(
+            r#"
+state_root = "/s"
+recipe_root = "/r"
+designer_mcp = "d"
+
+[[upstream]]
+name = "zlib"
+github = "madler/zlib"
+"#,
+        )
+        .unwrap_err();
+        assert!(message(err).contains("no closure"));
+    }
+
+    #[test]
+    fn rejects_missing_tree_without_recipe_root() {
+        let err = parse_str(
+            r#"
+state_root = "/s"
+closure = "c"
+designer_mcp = "d"
+
+[[upstream]]
+name = "zlib"
+github = "madler/zlib"
+"#,
+        )
+        .unwrap_err();
+        assert!(message(err).contains("no tree and no top-level recipe_root"));
+    }
+
+    #[test]
+    fn rejects_relative_paths() {
+        let err = parse_str(&one_upstream(
+            "name = \"z\"\ngithub = \"a/z\"\ntree = \"rel/z\"",
+        ))
+        .unwrap_err();
+        assert!(message(err).contains("must be absolute"));
+
+        let err = parse_str(
+            r#"
+state_root = "rel"
+recipe_root = "/r"
+closure = "c"
+designer_mcp = "d"
+
+[[upstream]]
+name = "zlib"
+github = "madler/zlib"
+"#,
+        )
+        .unwrap_err();
+        assert!(message(err).contains("state_root rel must be absolute"));
+    }
+
+    #[test]
+    fn rejects_tree_not_ending_in_name() {
+        let err = parse_str(&one_upstream(
+            "name = \"z\"\ngithub = \"a/z\"\ntree = \"/r/other\"",
+        ))
+        .unwrap_err();
+        assert!(message(err).contains("must end in the upstream name"));
+    }
+
+    #[test]
+    fn rejects_zero_poll_intervals() {
+        let err = parse_str(
+            r#"
+state_root = "/s"
+recipe_root = "/r"
+closure = "c"
+designer_mcp = "d"
+poll_interval = 0
+
+[[upstream]]
+name = "zlib"
+github = "madler/zlib"
+"#,
+        )
+        .unwrap_err();
+        assert!(message(err).contains("> 0 seconds"));
+
+        let err = parse_str(&one_upstream(
+            "name = \"z\"\ngithub = \"a/z\"\npoll_interval = 0",
+        ))
+        .unwrap_err();
+        assert!(message(err).contains("> 0 seconds"));
+    }
+
+    #[test]
+    fn rejects_empty_upstream_name() {
+        let err = parse_str(&one_upstream("name = \"\"\ngithub = \"a/z\"")).unwrap_err();
+        assert!(message(err).contains("empty name"));
+    }
+
+    #[test]
+    fn load_surfaces_missing_file_as_read_error() {
+        let err = load(Path::new("/nonexistent/watch.toml")).unwrap_err();
+        assert!(matches!(err, Error::Read { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn load_reads_a_real_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("watch.toml");
+        std::fs::write(&p, FULL).unwrap();
+        assert_eq!(load(&p).unwrap().entries.len(), 3);
+    }
+}

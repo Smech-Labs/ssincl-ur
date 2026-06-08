@@ -10,9 +10,12 @@
 //! never writes the canonical recipe tree.
 //!
 //! [`poll_once`] is live for GithubReleases and
-//! ReleaseMonitoringOrg (Anitya); the other source-kind backends,
-//! the designer handoff, and the [`watch`] loop return
-//! [`Error::NotImplemented`] until they land.
+//! ReleaseMonitoringOrg (Anitya); the parked source-kind backends
+//! (GitlabReleases, FtpIndex, Rss) return [`Error::NotImplemented`]
+//! until a recipe needs one. The [`watch`] loop drives the full
+//! pipeline (poll -> fetch + hash -> bump -> designer handoff) for
+//! every entry in a [`watchfile`] config, each on its own interval
+//! with failure backoff.
 //!
 //! Authoritative spec: `docs/components/upstream-watcher.md`.
 
@@ -27,10 +30,16 @@ pub mod handoff;
 mod state;
 mod version;
 mod watch;
+pub mod watchfile;
 
 pub use config::{SourceKind, WatchConfig};
 pub use error::Error;
 pub use fetcher::{Fetcher, HttpResponse, UreqFetcher};
-pub use state::{TreeState, load as load_state, state_path, store as store_state};
+pub use state::{
+    TreeState, default_state_root, load as load_state, state_path, store as store_state,
+};
 pub use version::NewVersion;
-pub use watch::{poll_once, poll_once_with, watch};
+pub use watch::{
+    Outcome, Report, Scheduler, poll_once, poll_once_with, submit_once, submit_once_with, watch,
+};
+pub use watchfile::{WatchEntry, WatchSet};

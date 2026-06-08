@@ -5,11 +5,10 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
-    /// The polling backend, designer handoff, or watch loop has
-    /// not been written yet. Returned by [`watch`] and [`poll_once`]
-    /// while their backends are being filled in.
+    /// The polling backend has not been written yet. Returned by
+    /// [`poll_once`] for the parked source kinds (GitlabReleases,
+    /// FtpIndex, Rss).
     ///
-    /// [`watch`]: crate::watch
     /// [`poll_once`]: crate::poll_once
     #[error("not implemented")]
     NotImplemented,
@@ -86,4 +85,15 @@ pub enum Error {
     /// rewrite that failed post-verification, ...).
     #[error("bump {path}: {message}")]
     Bump { path: PathBuf, message: String },
+
+    /// A semantically invalid watch-config file (TOML syntax errors
+    /// surface as [`Error::Parse`]).
+    #[error("watch config {path}: {message}")]
+    WatchFile { path: PathBuf, message: String },
+
+    /// The watch scheduler was handed an empty upstream list --
+    /// there is nothing to poll, which is loud-failure territory
+    /// rather than a forever-idle loop.
+    #[error("no upstreams to watch")]
+    NoWatches,
 }

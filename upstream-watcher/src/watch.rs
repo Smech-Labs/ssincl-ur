@@ -1,20 +1,277 @@
+use std::time::{Duration, Instant};
+
 use crate::anitya;
+use crate::artifact::{self, ByteSource, UreqByteSource};
+use crate::bump;
 use crate::config::{SourceKind, WatchConfig};
 use crate::error::Error;
 use crate::fetcher::{Fetcher, UreqFetcher};
 use crate::github;
-use crate::state::{TreeState, load};
+use crate::handoff::{self, CandidateSubmission, DesignerHandoff, SubmitReceipt};
+use crate::state::{TreeState, load, store};
 use crate::version::NewVersion;
+use crate::watchfile::WatchEntry;
 
-/// Run the watcher as a long-lived service: poll forever on the
-/// configured interval, submitting a bump candidate to the designer
-/// when a new version appears.
+/// What one submit iteration did for one upstream.
+#[derive(Debug)]
+pub enum Outcome {
+    /// Upstream unchanged since last_seen, or nothing observable.
+    Unchanged,
+    /// recipe.toml already carries the observed version (bumped by
+    /// hand, or via another node); last_seen advanced to quiet
+    /// future polls.
+    AlreadyCurrent { observed: String },
+    /// A bump candidate was staged and handed to the designer;
+    /// last_seen advanced.
+    Submitted {
+        observed: String,
+        receipt: SubmitReceipt,
+    },
+}
+
+/// One scheduler iteration's result for one upstream.
+#[derive(Debug)]
+pub struct Report {
+    pub name: String,
+    pub result: Result<Outcome, Error>,
+}
+
+/// Run one full submit iteration for `entry`: poll -> plan ->
+/// fetch and hash -> stage working copy -> bump -> designer
+/// handoff -> advance last_seen. Real network and a real
+/// designer-mcp spawn; `progress` receives human-readable step
+/// lines as they happen.
+pub fn submit_once(
+    entry: &WatchEntry,
+    handoff: &dyn DesignerHandoff,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Outcome, Error> {
+    submit_once_with(
+        entry,
+        &UreqFetcher::new(),
+        &UreqByteSource::new(),
+        handoff,
+        progress,
+    )
+}
+
+/// [`submit_once`] with injected transport seams (tests).
 ///
-/// Scaffold: returns [`Error::NotImplemented`] -- the per-iteration
-/// flow (sleep, poll_once, fetch + hash, bump, designer handoff,
-/// persist state) lands once the designer-mcp client exists.
-pub fn watch(_config: WatchConfig) -> Result<(), Error> {
-    Err(Error::NotImplemented)
+/// State is advanced only after a successful handoff -- any failure
+/// leaves last_seen untouched, so the next poll retries the whole
+/// iteration (the designer's same-NVR dedup absorbs a handoff that
+/// succeeded but whose receipt was lost).
+pub fn submit_once_with(
+    entry: &WatchEntry,
+    fetcher: &dyn Fetcher,
+    bytes: &dyn ByteSource,
+    handoff_to: &dyn DesignerHandoff,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Outcome, Error> {
+    let config = &entry.config;
+    // The state/work key, derived exactly like poll_once derives it.
+    // Equal to entry.name for every watchfile-built entry; the
+    // designer's own recipe-name check catches a mismatched
+    // hand-built one.
+    let name = upstream_name(config)?;
+    let Some(observed) = poll_once_with(config, fetcher)? else {
+        return Ok(Outcome::Unchanged);
+    };
+    progress(&format!(
+        "observed: {} ({})",
+        observed.raw, observed.artifact_url
+    ));
+    let recipe = bump::recipe_path(&config.recipe_dir);
+    let text = std::fs::read_to_string(&recipe).map_err(|source| Error::Read {
+        path: recipe.clone(),
+        source,
+    })?;
+    let Some(plan) = bump::plan(&text, &recipe, &observed.raw)? else {
+        store(
+            &config.state_root,
+            name,
+            &TreeState {
+                last_seen: observed.raw.clone(),
+            },
+        )?;
+        return Ok(Outcome::AlreadyCurrent {
+            observed: observed.raw,
+        });
+    };
+    progress(&format!(
+        "bump:     {} -> {} (release {} -> 1)",
+        plan.old_version, plan.new_version, plan.old_release
+    ));
+    progress(&format!("fetch:    {}", plan.new_url));
+    let sha = artifact::fetch_sha256(&plan.new_url, bytes, artifact::DEFAULT_MAX_ARTIFACT_BYTES)?;
+    progress(&format!("sha256:   {sha}"));
+
+    let work = config.state_root.join("work").join(name);
+    handoff::stage_candidate(&config.recipe_dir, &work)?;
+    bump::bump_recipe(&work, &observed, &sha)?;
+    let work_abs = std::path::absolute(&work).map_err(|source| Error::Write {
+        path: work.clone(),
+        source,
+    })?;
+
+    let receipt = handoff_to.submit(&CandidateSubmission {
+        closure: entry.closure.clone(),
+        name: name.to_string(),
+        recipe_dir: work_abs,
+        upstream: entry.upstream_note.clone(),
+    })?;
+    store(
+        &config.state_root,
+        name,
+        &TreeState {
+            last_seen: observed.raw.clone(),
+        },
+    )?;
+    Ok(Outcome::Submitted {
+        observed: observed.raw,
+        receipt,
+    })
+}
+
+/// Failures double the wait, capped at 2^3 = 8x the poll interval:
+/// transient 429/5xx (and anything else) back off instead of
+/// hammering a struggling upstream, but a dead upstream still gets
+/// re-checked on a bounded cadence and stays visible in the logs.
+const MAX_BACKOFF_DOUBLINGS: u32 = 3;
+
+fn backoff(interval: Duration, failures: u32) -> Duration {
+    interval * 2u32.pow(failures.min(MAX_BACKOFF_DOUBLINGS))
+}
+
+#[derive(Debug)]
+struct Slot {
+    entry: WatchEntry,
+    due: Instant,
+    failures: u32,
+}
+
+/// Per-upstream poll scheduler: every entry carries its own next-due
+/// instant and failure-backoff state. Errors are isolated -- one
+/// upstream failing never stops the others.
+#[derive(Debug)]
+pub struct Scheduler {
+    slots: Vec<Slot>,
+}
+
+impl Scheduler {
+    /// All entries start due at `start` (first pass polls everything).
+    pub fn new(entries: Vec<WatchEntry>, start: Instant) -> Result<Self, Error> {
+        if entries.is_empty() {
+            return Err(Error::NoWatches);
+        }
+        Ok(Self {
+            slots: entries
+                .into_iter()
+                .map(|entry| Slot {
+                    entry,
+                    due: start,
+                    failures: 0,
+                })
+                .collect(),
+        })
+    }
+
+    /// The earliest instant any upstream wants polling again.
+    pub fn next_due(&self) -> Instant {
+        self.slots
+            .iter()
+            .map(|s| s.due)
+            .min()
+            .expect("non-empty by construction")
+    }
+
+    /// Run a submit iteration for every due upstream. Real network.
+    pub fn run_due(
+        &mut self,
+        now: Instant,
+        handoff: &dyn DesignerHandoff,
+        emit: &mut dyn FnMut(&str),
+    ) -> Vec<Report> {
+        self.run_due_with(now, &UreqFetcher::new(), &UreqByteSource::new(), handoff, emit)
+    }
+
+    /// [`Scheduler::run_due`] with injected transport seams (tests).
+    pub fn run_due_with(
+        &mut self,
+        now: Instant,
+        fetcher: &dyn Fetcher,
+        bytes: &dyn ByteSource,
+        handoff: &dyn DesignerHandoff,
+        emit: &mut dyn FnMut(&str),
+    ) -> Vec<Report> {
+        let mut reports = Vec::new();
+        for slot in &mut self.slots {
+            if slot.due > now {
+                continue;
+            }
+            let name = slot.entry.name.clone();
+            let result = {
+                let mut progress = |line: &str| emit(&format!("{name}: {line}"));
+                submit_once_with(&slot.entry, fetcher, bytes, handoff, &mut progress)
+            };
+            match &result {
+                Ok(outcome) => {
+                    slot.failures = 0;
+                    slot.due = now + slot.entry.config.poll_interval;
+                    emit(&format!("{name}: {}", describe(outcome)));
+                }
+                Err(e) => {
+                    slot.failures += 1;
+                    let wait = backoff(slot.entry.config.poll_interval, slot.failures);
+                    slot.due = now + wait;
+                    emit(&format!("{name}: error: {e}; backing off {}s", wait.as_secs()));
+                }
+            }
+            reports.push(Report { name, result });
+        }
+        reports
+    }
+}
+
+fn describe(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Unchanged => "unchanged".into(),
+        Outcome::AlreadyCurrent { observed } => {
+            format!("recipe already at {observed}; last_seen advanced")
+        }
+        Outcome::Submitted { observed, receipt } => format!(
+            "{observed} -> target {} ({}); last_seen advanced",
+            receipt.target_id,
+            if receipt.deduped {
+                "deduped"
+            } else if receipt.reopened {
+                "reopened"
+            } else {
+                "new"
+            }
+        ),
+    }
+}
+
+/// Run the watcher as a long-lived service: poll every entry on its
+/// own interval forever, submitting bump candidates to the designer
+/// as new versions appear. Per-upstream failures are reported via
+/// `emit` and backed off, never fatal; only an empty entry list
+/// errors.
+pub fn watch(
+    entries: Vec<WatchEntry>,
+    handoff: &dyn DesignerHandoff,
+    emit: &mut dyn FnMut(&str),
+) -> Result<(), Error> {
+    let mut scheduler = Scheduler::new(entries, Instant::now())?;
+    loop {
+        scheduler.run_due(Instant::now(), handoff, emit);
+        let now = Instant::now();
+        let due = scheduler.next_due();
+        if due > now {
+            std::thread::sleep(due - now);
+        }
+    }
 }
 
 /// Poll the configured upstream exactly once.
@@ -290,5 +547,379 @@ mod tests {
         };
         assert_eq!(filter_new(Some(&prior), None), None);
         assert_eq!(filter_new(None, None), None);
+    }
+
+    // --- submit_once + scheduler ---
+
+    use std::collections::VecDeque;
+
+    /// Multi-call fetcher: pops one queued (status, body) per get.
+    struct SeqFetcher {
+        responses: Mutex<VecDeque<(u16, String)>>,
+    }
+
+    impl SeqFetcher {
+        fn new(responses: &[(u16, &str)]) -> Self {
+            Self {
+                responses: Mutex::new(
+                    responses
+                        .iter()
+                        .map(|(s, b)| (*s, b.to_string()))
+                        .collect(),
+                ),
+            }
+        }
+    }
+
+    impl Fetcher for SeqFetcher {
+        fn get(&self, _url: &str) -> Result<HttpResponse, Error> {
+            let (status, body) = self
+                .responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("fetcher called more times than queued");
+            Ok(HttpResponse { status, body })
+        }
+    }
+
+    struct StaticBytes(&'static [u8]);
+
+    impl ByteSource for StaticBytes {
+        fn open(&self, _url: &str) -> Result<Box<dyn std::io::Read>, Error> {
+            Ok(Box::new(self.0))
+        }
+    }
+
+    struct FailingBytes;
+
+    impl ByteSource for FailingBytes {
+        fn open(&self, url: &str) -> Result<Box<dyn std::io::Read>, Error> {
+            Err(Error::HttpStatus {
+                url: url.into(),
+                status: 503,
+            })
+        }
+    }
+
+    /// Recording mock designer handoff; optionally refuses.
+    struct MockHandoff {
+        submissions: Mutex<Vec<CandidateSubmission>>,
+        refuse: bool,
+    }
+
+    impl MockHandoff {
+        fn new() -> Self {
+            Self {
+                submissions: Mutex::new(Vec::new()),
+                refuse: false,
+            }
+        }
+
+        fn refusing() -> Self {
+            Self {
+                submissions: Mutex::new(Vec::new()),
+                refuse: true,
+            }
+        }
+
+        fn count(&self) -> usize {
+            self.submissions.lock().unwrap().len()
+        }
+    }
+
+    impl DesignerHandoff for MockHandoff {
+        fn submit(&self, submission: &CandidateSubmission) -> Result<SubmitReceipt, Error> {
+            self.submissions.lock().unwrap().push(submission.clone());
+            if self.refuse {
+                return Err(Error::Handoff {
+                    message: "refused".into(),
+                });
+            }
+            Ok(SubmitReceipt {
+                target_id: "01TGT".into(),
+                candidate_dir: "/d/candidates/repo/01C".into(),
+                deduped: false,
+                reopened: false,
+            })
+        }
+    }
+
+    const RECIPE: &str = r#"[recipe]
+name = "repo"
+version = "1.2.2"
+release = 3
+summary = "fixture"
+
+[[source]]
+name = "main"
+url = "https://example.org/repo-1.2.2.tar.gz"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+"#;
+
+    fn entry(base: &std::path::Path) -> WatchEntry {
+        std::fs::create_dir_all(base.join("repo")).unwrap();
+        std::fs::write(base.join("repo/recipe.toml"), RECIPE).unwrap();
+        WatchEntry {
+            name: "repo".into(),
+            closure: "upstream-bumps".into(),
+            upstream_note: "https://github.com/owner/repo (releases)".into(),
+            config: github_cfg(base),
+        }
+    }
+
+    fn release(tag: &str) -> String {
+        format!(r#"{{"tag_name": "{tag}", "tarball_url": "t"}}"#)
+    }
+
+    #[test]
+    fn submit_once_runs_the_full_pipeline() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3"))]);
+        let h = MockHandoff::new();
+        let mut lines = Vec::new();
+        let outcome = submit_once_with(&e, &fetcher, &StaticBytes(b"tarball"), &h, &mut |l| {
+            lines.push(l.to_string())
+        })
+        .unwrap();
+
+        let Outcome::Submitted { observed, receipt } = outcome else {
+            panic!("expected Submitted");
+        };
+        assert_eq!(observed, "v1.2.3");
+        assert_eq!(receipt.target_id, "01TGT");
+
+        // The handoff saw an absolute work dir under the state root,
+        // holding the bumped copy; the watched tree is untouched.
+        let subs = h.submissions.lock().unwrap();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].closure, "upstream-bumps");
+        assert_eq!(subs[0].name, "repo");
+        assert!(subs[0].recipe_dir.is_absolute());
+        assert_eq!(
+            subs[0].recipe_dir,
+            std::path::absolute(e.config.state_root.join("work/repo")).unwrap()
+        );
+        let staged = std::fs::read_to_string(subs[0].recipe_dir.join("recipe.toml")).unwrap();
+        assert!(staged.contains("version = \"1.2.3\""), "{staged}");
+        assert!(staged.contains("repo-1.2.3.tar.gz"), "{staged}");
+        assert_eq!(
+            std::fs::read_to_string(e.config.recipe_dir.join("recipe.toml")).unwrap(),
+            RECIPE
+        );
+
+        // State advanced; progress narrated every step.
+        let state = load(&e.config.state_root, "repo").unwrap().unwrap();
+        assert_eq!(state.last_seen, "v1.2.3");
+        let all = lines.join("\n");
+        for needle in ["observed: v1.2.3", "bump:", "repo-1.2.3.tar.gz", "sha256:"] {
+            assert!(all.contains(needle), "missing {needle:?} in {all}");
+        }
+    }
+
+    #[test]
+    fn submit_once_unchanged_short_circuits() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        store(
+            &e.config.state_root,
+            "repo",
+            &TreeState {
+                last_seen: "v1.2.3".into(),
+            },
+        )
+        .unwrap();
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3"))]);
+        let h = MockHandoff::new();
+        let outcome =
+            submit_once_with(&e, &fetcher, &StaticBytes(b""), &h, &mut |_| {}).unwrap();
+        assert!(matches!(outcome, Outcome::Unchanged));
+        assert_eq!(h.count(), 0);
+    }
+
+    #[test]
+    fn submit_once_already_current_advances_state_without_handoff() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        // Recipe already carries the observed version.
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.2"))]);
+        let h = MockHandoff::new();
+        let outcome =
+            submit_once_with(&e, &fetcher, &StaticBytes(b""), &h, &mut |_| {}).unwrap();
+        match outcome {
+            Outcome::AlreadyCurrent { observed } => assert_eq!(observed, "v1.2.2"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(h.count(), 0);
+        let state = load(&e.config.state_root, "repo").unwrap().unwrap();
+        assert_eq!(state.last_seen, "v1.2.2");
+    }
+
+    #[test]
+    fn submit_once_handoff_failure_leaves_state_untouched() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3"))]);
+        let h = MockHandoff::refusing();
+        let err = submit_once_with(&e, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap_err();
+        assert!(matches!(err, Error::Handoff { .. }), "{err:?}");
+        assert_eq!(h.count(), 1);
+        // Untouched state -> the next poll retries the iteration.
+        assert_eq!(load(&e.config.state_root, "repo").unwrap(), None);
+    }
+
+    #[test]
+    fn submit_once_fetch_failure_stops_before_handoff() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3"))]);
+        let h = MockHandoff::new();
+        let err = submit_once_with(&e, &fetcher, &FailingBytes, &h, &mut |_| {}).unwrap_err();
+        assert!(matches!(err, Error::HttpStatus { status: 503, .. }), "{err:?}");
+        assert_eq!(h.count(), 0);
+        assert_eq!(load(&e.config.state_root, "repo").unwrap(), None);
+    }
+
+    #[test]
+    fn scheduler_rejects_empty_entry_list() {
+        let err = Scheduler::new(Vec::new(), Instant::now()).unwrap_err();
+        assert!(matches!(err, Error::NoWatches), "{err:?}");
+    }
+
+    #[test]
+    fn scheduler_runs_due_slots_and_skips_not_due() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let interval = e.config.poll_interval;
+        let t0 = Instant::now();
+        let mut s = Scheduler::new(vec![e], t0).unwrap();
+        assert_eq!(s.next_due(), t0);
+
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.2")), (200, &release("v1.2.2"))]);
+        let h = MockHandoff::new();
+        let r = s.run_due_with(t0, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
+        assert_eq!(r.len(), 1);
+        assert!(matches!(r[0].result, Ok(Outcome::AlreadyCurrent { .. })));
+        assert_eq!(s.next_due(), t0 + interval);
+
+        // Same instant again: nothing due, fetcher not consumed.
+        let r = s.run_due_with(t0, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
+        assert!(r.is_empty());
+
+        // One interval later it polls again (now Unchanged: state
+        // was advanced by the AlreadyCurrent pass).
+        let r = s.run_due_with(t0 + interval, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
+        assert_eq!(r.len(), 1);
+        assert!(matches!(r[0].result, Ok(Outcome::Unchanged)));
+    }
+
+    #[test]
+    fn scheduler_backs_off_on_failure_capped_then_resets_on_success() {
+        let dir = tempdir().unwrap();
+        let mut e = entry(dir.path());
+        e.config.poll_interval = Duration::from_secs(10);
+        let t0 = Instant::now();
+        let mut s = Scheduler::new(vec![e], t0).unwrap();
+
+        // Four consecutive 5xx polls: waits 20, 40, 80, 80 (capped).
+        let fetcher = SeqFetcher::new(&[
+            (500, ""),
+            (500, ""),
+            (500, ""),
+            (500, ""),
+            (200, &release("v1.2.2")),
+        ]);
+        let h = MockHandoff::new();
+        let mut emit_lines = Vec::new();
+        let mut emit = |l: &str| emit_lines.push(l.to_string());
+
+        let mut t = t0;
+        for expected_wait in [20u64, 40, 80, 80] {
+            let r = s.run_due_with(t, &fetcher, &StaticBytes(b""), &h, &mut emit);
+            assert_eq!(r.len(), 1);
+            assert!(r[0].result.is_err());
+            assert_eq!(s.next_due(), t + Duration::from_secs(expected_wait));
+            t += Duration::from_secs(expected_wait);
+        }
+        // Success resets the backoff to the plain interval.
+        let r = s.run_due_with(t, &fetcher, &StaticBytes(b""), &h, &mut emit);
+        assert!(r[0].result.is_ok());
+        assert_eq!(s.next_due(), t + Duration::from_secs(10));
+
+        assert!(
+            emit_lines
+                .iter()
+                .any(|l| l.contains("error:") && l.contains("backing off 80s")),
+            "{emit_lines:?}"
+        );
+    }
+
+    #[test]
+    fn scheduler_isolates_failures_between_upstreams() {
+        let dir = tempdir().unwrap();
+        let mut broken = entry(dir.path());
+        broken.name = "broken".into();
+        broken.config.recipe_dir = dir.path().join("broken");
+        std::fs::create_dir_all(dir.path().join("broken")).unwrap();
+        // No recipe.toml in broken/ -> Read error after the poll.
+        let healthy = entry(dir.path());
+
+        let t0 = Instant::now();
+        let mut s = Scheduler::new(vec![broken, healthy], t0).unwrap();
+        let fetcher = SeqFetcher::new(&[
+            (200, &release("v1.2.3")),
+            (200, &release("v1.2.2")),
+        ]);
+        let h = MockHandoff::new();
+        let mut lines = Vec::new();
+        let r = s.run_due_with(t0, &fetcher, &StaticBytes(b""), &h, &mut |l| {
+            lines.push(l.to_string())
+        });
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].name, "broken");
+        assert!(r[0].result.is_err());
+        assert_eq!(r[1].name, "repo");
+        assert!(r[1].result.is_ok(), "{:?}", r[1].result);
+        assert!(
+            lines.iter().any(|l| l.starts_with("broken: error:")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.starts_with("repo: recipe already at")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn describe_covers_every_outcome() {
+        assert_eq!(describe(&Outcome::Unchanged), "unchanged");
+        assert!(
+            describe(&Outcome::AlreadyCurrent {
+                observed: "v2".into()
+            })
+            .contains("already at v2")
+        );
+        let submitted = |deduped, reopened| Outcome::Submitted {
+            observed: "v2".into(),
+            receipt: SubmitReceipt {
+                target_id: "01T".into(),
+                candidate_dir: "/c".into(),
+                deduped,
+                reopened,
+            },
+        };
+        assert!(describe(&submitted(false, false)).contains("(new)"));
+        assert!(describe(&submitted(false, true)).contains("(reopened)"));
+        assert!(describe(&submitted(true, false)).contains("(deduped)"));
+    }
+
+    #[test]
+    fn backoff_doubles_and_caps() {
+        let i = Duration::from_secs(100);
+        assert_eq!(backoff(i, 1), Duration::from_secs(200));
+        assert_eq!(backoff(i, 2), Duration::from_secs(400));
+        assert_eq!(backoff(i, 3), Duration::from_secs(800));
+        assert_eq!(backoff(i, 9), Duration::from_secs(800));
     }
 }

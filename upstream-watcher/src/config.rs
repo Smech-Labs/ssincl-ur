@@ -46,3 +46,34 @@ pub enum SourceKind {
     /// RSS feed with an XPath expression picking the version field.
     Rss { url: String, version_xpath: String },
 }
+
+impl SourceKind {
+    /// The feed root a [`WatchConfig`] uses when no explicit
+    /// `upstream_url` override is configured.
+    pub fn default_api_base(&self) -> &str {
+        match self {
+            SourceKind::GithubReleases { .. } => "https://api.github.com",
+            SourceKind::GitlabReleases { .. } => "https://gitlab.com",
+            SourceKind::ReleaseMonitoringOrg { .. } => "https://release-monitoring.org",
+            SourceKind::FtpIndex { url, .. } | SourceKind::Rss { url, .. } => url,
+        }
+    }
+
+    /// Human provenance string recorded on the designer's target row
+    /// (which feed observed the version).
+    pub fn provenance(&self) -> String {
+        match self {
+            SourceKind::GithubReleases { repo } => {
+                format!("https://github.com/{repo} (releases)")
+            }
+            SourceKind::GitlabReleases { project } => {
+                format!("https://gitlab.com/{project} (releases)")
+            }
+            SourceKind::ReleaseMonitoringOrg { distro, package } => {
+                format!("https://release-monitoring.org/ ({distro} package {package})")
+            }
+            SourceKind::FtpIndex { url, .. } => format!("{url} (directory index)"),
+            SourceKind::Rss { url, .. } => format!("{url} (rss)"),
+        }
+    }
+}

@@ -11,20 +11,27 @@
 //! runs the full single-iteration pipeline: poll, fetch + hash the
 //! new artifact, stage a bumped working copy under the state root,
 //! hand the candidate to the designer via designer-mcp, and advance
-//! last_seen on success. The long-running service mode arrives with
-//! `watch()`.
+//! last_seen on success.
+//!
+//! `upstream-watcher watch --config FILE` is the long-running
+//! service: the submit pipeline for every `[[upstream]]` entry in
+//! the watch-config file, each on its own poll interval, with
+//! failure backoff and per-upstream error isolation. `--once` runs
+//! a single pass over all entries and exits (loud on any failure).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use upstream_watcher::handoff::{CandidateSubmission, DesignerHandoff, McpHandoff};
+use upstream_watcher::handoff::McpHandoff;
 use upstream_watcher::{
-    SourceKind, TreeState, WatchConfig, artifact, bump, handoff, load_state, poll_once, store_state,
+    Outcome, Scheduler, SourceKind, WatchConfig, WatchEntry, bump, default_state_root, load_state,
+    poll_once, submit_once, watch, watchfile,
 };
 
 const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
        upstream-watcher submit (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR --closure NAME --designer-mcp 'CMD [ARGS...]' [--state-root DIR] [--api-base URL]
+       upstream-watcher watch  --config FILE [--once]
 
 poll runs one read-only poll of an upstream and reports what it
 observed, printing the recipe.toml bump a new version would produce
@@ -34,7 +41,10 @@ submit it to the designer via designer-mcp (e.g. --designer-mcp
 'designer-mcp serve /data/designer'), and advance last_seen. State
 lives in --state-root (default: $XDG_STATE_HOME/upstream-watcher or
 ~/.local/state/upstream-watcher), keyed by the --tree directory's
-name; never inside the tree.";
+name; never inside the tree. watch runs submit for every
+[[upstream]] entry in a watch-config file, forever (each on its own
+poll interval, failures backed off and isolated) -- or exactly once
+over all entries with --once.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -69,6 +79,10 @@ fn run(args: &[String]) -> Result<(), Failure> {
             let opts = PollOpts::parse(rest, true)?;
             submit(&opts)
         }
+        "watch" => {
+            let opts = WatchOpts::parse(rest)?;
+            watch_cmd(&opts)
+        }
         other => Err(Failure::Usage(format!("unknown subcommand {other:?}"))),
     }
 }
@@ -84,16 +98,31 @@ struct PollOpts {
     designer_mcp: Option<Vec<String>>,
 }
 
-fn default_state_root() -> Option<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
-        if !xdg.is_empty() {
-            return Some(PathBuf::from(xdg).join("upstream-watcher"));
+struct WatchOpts {
+    config: PathBuf,
+    once: bool,
+}
+
+impl WatchOpts {
+    fn parse(args: &[String]) -> Result<Self, Failure> {
+        let mut config = None;
+        let mut once = false;
+        let mut it = args.iter();
+        while let Some(flag) = it.next() {
+            match flag.as_str() {
+                "--config" => {
+                    config = Some(PathBuf::from(it.next().cloned().ok_or_else(|| {
+                        Failure::Usage("--config needs a value".into())
+                    })?));
+                }
+                "--once" => once = true,
+                other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
+            }
         }
+        let config =
+            config.ok_or_else(|| Failure::Usage("watch requires --config FILE".into()))?;
+        Ok(Self { config, once })
     }
-    std::env::var("HOME")
-        .ok()
-        .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".local/state/upstream-watcher"))
 }
 
 enum Source {
@@ -201,34 +230,25 @@ fn tree_name(opts: &PollOpts) -> Result<&str, Failure> {
         })
 }
 
-/// The backend config plus a human provenance string for the
-/// designer's target row.
-fn source_setup(opts: &PollOpts) -> (SourceKind, &'static str, String) {
+fn source_kind(opts: &PollOpts) -> SourceKind {
     match &opts.source {
-        Source::Github(repo) => (
-            SourceKind::GithubReleases { repo: repo.clone() },
-            "https://api.github.com",
-            format!("https://github.com/{repo} (releases)"),
-        ),
-        Source::Anitya { distro, package } => (
-            SourceKind::ReleaseMonitoringOrg {
-                distro: distro.clone(),
-                package: package.clone(),
-            },
-            "https://release-monitoring.org",
-            format!("https://release-monitoring.org/ ({distro} package {package})"),
-        ),
+        Source::Github(repo) => SourceKind::GithubReleases { repo: repo.clone() },
+        Source::Anitya { distro, package } => SourceKind::ReleaseMonitoringOrg {
+            distro: distro.clone(),
+            package: package.clone(),
+        },
     }
 }
 
 fn watch_config(opts: &PollOpts) -> WatchConfig {
-    let (source_kind, default_base, _) = source_setup(opts);
+    let source_kind = source_kind(opts);
+    let upstream_url = opts
+        .api_base
+        .clone()
+        .unwrap_or_else(|| source_kind.default_api_base().to_string());
     WatchConfig {
         source_kind,
-        upstream_url: opts
-            .api_base
-            .clone()
-            .unwrap_or_else(|| default_base.to_string()),
+        upstream_url,
         recipe_dir: opts.tree.clone(),
         state_root: opts.state_root.clone(),
         poll_interval: Duration::from_secs(0),
@@ -281,83 +301,70 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
         None => println!("state:    none (never polled)"),
     }
     let config = watch_config(opts);
-    let (_, _, upstream_note) = source_setup(opts);
-
-    let Some(observed) = poll_once(&config).map_err(runtime)? else {
-        println!("verdict:  upstream unchanged; nothing to submit");
-        return Ok(());
+    let entry = WatchEntry {
+        name: name.to_string(),
+        closure: closure.to_string(),
+        upstream_note: config.source_kind.provenance(),
+        config,
     };
-    println!("observed: {} ({})", observed.raw, observed.artifact_url);
-
-    let recipe = bump::recipe_path(&opts.tree);
-    let text = std::fs::read_to_string(&recipe)
-        .map_err(|e| Failure::Runtime(format!("read {}: {e}", recipe.display())))?;
-    let Some(plan) = bump::plan(&text, &recipe, &observed.raw).map_err(runtime)? else {
-        // The recipe already carries this version (bumped by hand,
-        // or via another node). Quiet future polls.
-        store_state(
-            &opts.state_root,
-            name,
-            &TreeState {
-                last_seen: observed.raw.clone(),
-            },
-        )
-        .map_err(runtime)?;
-        println!(
-            "verdict:  recipe.toml is already at {}; last_seen advanced",
-            observed.raw
-        );
-        return Ok(());
-    };
-    println!(
-        "bump:     {} -> {} (release {} -> 1)",
-        plan.old_version, plan.new_version, plan.old_release
-    );
-    println!("fetch:    {}", plan.new_url);
-    let sha = artifact::fetch_sha256(
-        &plan.new_url,
-        &artifact::UreqByteSource::new(),
-        artifact::DEFAULT_MAX_ARTIFACT_BYTES,
-    )
-    .map_err(runtime)?;
-    println!("sha256:   {sha}");
-
-    let work = opts.state_root.join("work").join(name);
-    handoff::stage_candidate(&opts.tree, &work).map_err(runtime)?;
-    bump::bump_recipe(&work, &observed, &sha).map_err(runtime)?;
-    let work_abs = std::path::absolute(&work)
-        .map_err(|e| Failure::Runtime(format!("absolutize {}: {e}", work.display())))?;
-
     let mcp = McpHandoff::new(designer_cmd).map_err(runtime)?;
-    let receipt = mcp
-        .submit(&CandidateSubmission {
-            closure: closure.to_string(),
-            name: name.to_string(),
-            recipe_dir: work_abs,
-            upstream: upstream_note,
-        })
-        .map_err(runtime)?;
-    println!(
-        "designer: target {} ({})",
-        receipt.target_id,
-        if receipt.deduped {
-            "deduped: already holds this version+release"
-        } else if receipt.reopened {
-            "reopened existing target"
-        } else {
-            "new target filed"
+    let outcome =
+        submit_once(&entry, &mcp, &mut |line| println!("{line}")).map_err(runtime)?;
+    match outcome {
+        Outcome::Unchanged => {
+            println!("verdict:  upstream unchanged; nothing to submit");
         }
-    );
-    println!("          candidate {}", receipt.candidate_dir);
-
-    store_state(
-        &opts.state_root,
-        name,
-        &TreeState {
-            last_seen: observed.raw.clone(),
-        },
-    )
-    .map_err(runtime)?;
-    println!("state:    last_seen advanced to {}", observed.raw);
+        Outcome::AlreadyCurrent { observed } => {
+            println!("verdict:  recipe.toml is already at {observed}; last_seen advanced");
+        }
+        Outcome::Submitted { observed, receipt } => {
+            println!(
+                "designer: target {} ({})",
+                receipt.target_id,
+                if receipt.deduped {
+                    "deduped: already holds this version+release"
+                } else if receipt.reopened {
+                    "reopened existing target"
+                } else {
+                    "new target filed"
+                }
+            );
+            println!("          candidate {}", receipt.candidate_dir);
+            println!("state:    last_seen advanced to {observed}");
+        }
+    }
     Ok(())
+}
+
+fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
+    let set = watchfile::load(&opts.config).map_err(runtime)?;
+    let mcp = McpHandoff::new(set.designer_mcp.clone()).map_err(runtime)?;
+    println!(
+        "watching {} upstream(s) from {}",
+        set.entries.len(),
+        opts.config.display()
+    );
+    let mut emit = |line: &str| println!("{line}");
+    if opts.once {
+        let now = Instant::now();
+        let mut scheduler = Scheduler::new(set.entries, now).map_err(runtime)?;
+        let reports = scheduler.run_due(now, &mcp, &mut emit);
+        let submitted = reports
+            .iter()
+            .filter(|r| matches!(r.result, Ok(Outcome::Submitted { .. })))
+            .count();
+        let failed = reports.iter().filter(|r| r.result.is_err()).count();
+        println!(
+            "once: {} polled, {} submitted, {} failed",
+            reports.len(),
+            submitted,
+            failed
+        );
+        if failed > 0 {
+            return Err(Failure::Runtime(format!("{failed} upstream(s) failed")));
+        }
+        Ok(())
+    } else {
+        watch(set.entries, &mcp, &mut emit).map_err(runtime)
+    }
 }

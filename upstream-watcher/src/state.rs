@@ -28,6 +28,22 @@ pub fn state_path(state_root: &Path, name: &str) -> PathBuf {
     state_root.join(format!("{name}.toml"))
 }
 
+/// The conventional state root when none is configured:
+/// `$XDG_STATE_HOME/upstream-watcher`, falling back to
+/// `~/.local/state/upstream-watcher`. `None` when neither
+/// `XDG_STATE_HOME` nor `HOME` is set.
+pub fn default_state_root() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
+        if !xdg.is_empty() {
+            return Some(PathBuf::from(xdg).join("upstream-watcher"));
+        }
+    }
+    std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".local/state/upstream-watcher"))
+}
+
 /// Load the state file for the upstream `name`.
 ///
 /// Returns `Ok(None)` when the file does not exist -- the natural
