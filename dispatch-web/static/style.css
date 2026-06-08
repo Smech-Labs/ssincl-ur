@@ -1236,3 +1236,8 @@ details.lang-section > summary:hover { color: var(--link); }
 .resolve-mix { margin: 0.2em 0 0.4em; font-size: 0.9em; }
 mark.booked-term { background: #fff3a8; padding: 0 0.2em; }
 button.chip mark.booked-term { font-size: inherit; }
+
+/* The aggregate license-id matching the reference panel's current
+   pick lights up in the computed line; the rest stay muted. */
+.corpus-stats .agg-id { color: var(--fg); }
+.corpus-stats .agg-id.agg-id-active { background: #fff3a8; padding: 0 0.2em; }

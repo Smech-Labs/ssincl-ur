@@ -7167,12 +7167,41 @@
     apiGet(`/license/v1/scans/${encodeURIComponent(s.scan_id)}`)
       .then((d) => {
         clear(body);
+        // The computed aggregate is an SPDX expression; render each
+        // license-id token as its own span so the one currently in
+        // the reference panel can be lit up (and only it). Operators
+        // (AND/OR/WITH) and punctuation stay plain text.
+        const aggSpans = new Map(); // lowercased id -> [span, ...]
+        const aggregateNodes = (s.aggregate || "--")
+          .split(/(\s+|\(|\))/)
+          .filter((p) => p !== "")
+          .map((p) => {
+            if (!/^[A-Za-z0-9.+_-]+$/.test(p) || /^(AND|OR|WITH)$/i.test(p)) {
+              return p;
+            }
+            const span = h("span", { class: "agg-id" }, p);
+            const key = p.toLowerCase();
+            if (!aggSpans.has(key)) aggSpans.set(key, []);
+            aggSpans.get(key).push(span);
+            return span;
+          });
+        // Light up the aggregate token matching `id` (and only it);
+        // a no-match id (or null) clears every highlight.
+        function highlightAggregate(id) {
+          const key = (id || "").toLowerCase();
+          for (const [k, spans] of aggSpans) {
+            for (const span of spans) {
+              span.classList.toggle("agg-id-active", k === key);
+            }
+          }
+        }
         body.appendChild(h(
           "p",
           { class: "corpus-stats" },
-          `computed: ${s.aggregate}  |  reason: ${s.review_reason || "?"}` +
-          `  |  ${d.submission_count} files scanned, ${d.matched_count} matched,` +
-          ` ${(d.unknowns || []).length} unidentified`,
+          ["computed: ", ...aggregateNodes,
+           `  |  reason: ${s.review_reason || "?"}` +
+           `  |  ${d.submission_count} files scanned, ${d.matched_count} matched,` +
+           ` ${(d.unknowns || []).length} unidentified`],
         ));
         const unknowns = d.unknowns || [];
         if (!unknowns.length) {
@@ -7322,6 +7351,7 @@
 
         function renderPanel() {
           clear(panel);
+          highlightAggregate(null); // cleared until this file's ranking resolves
           const g = tabs[idx];
           if (!g) {
             stepRef = null;
@@ -7474,6 +7504,7 @@
               const text = cmpWrap(dd.text || "", CMP_WRAP_COLS);
               refTexts.set(id, text);
               const { segA, segB } = cmpHighlight(u.snippet || "", text);
+              highlightAggregate(id);
               navLabel.textContent =
                 `${id}  ${Math.round(commonalityScore(segA) * 100)}% of snippet / ` +
                 `${Math.round(commonalityScore(segB) * 100)}% of reference  (typed)`;
@@ -7504,8 +7535,12 @@
           const isException = (id) =>
             /exception/i.test(id) || /^Linux-syscall-note$/.test(id);
           function showCandidate() {
-            if (!ranked || !ranked.length) return;
+            if (!ranked || !ranked.length) {
+              highlightAggregate(null);
+              return;
+            }
             const c = ranked[refIdx];
+            highlightAggregate(c.id);
             const exc = isException(c.id);
             navLabel.textContent =
               `${c.id}  ${Math.round(c.a * 100)}% of snippet / ` +
