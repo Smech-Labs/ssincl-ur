@@ -1,9 +1,38 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 92
+progress_pct = 94
 last_updated = "2026-06-08"
 notes = """
+2026-06-08 (12): version-track constraint + service packaging.
+(a) src/track.rs (6eb3fdb): a templatable filter deciding whether an
+observed version belongs to the series a recipe follows. Dot-
+separated segments, each constraining one leading dotted-version
+component -- {int} (any), {even}, {odd}, or a literal integer;
+trailing components past the template are free. The observed tag is
+normalized (v-strip, _-to-.) before matching. Per-[[upstream]]
+`track = "..."` in the watch-config; an off-track version yields the
+new Outcome::OffTrack -- skipped without fetch/stage/handoff and
+WITHOUT advancing last_seen, so a later on-track release still lands.
+Motivating case: gnupg ships stable on even minors (2.4.x) and dev
+on odd minors (2.5.x), and release-monitoring.org reports 2.5.20 as
+latest; `track = "{int}.{even}"` keeps the recipe on stable.
+Live-validated on pc-dad: gnupg + track={int}.{even} observed
+2.5.20, skipped off-track, 0 submitted, no state advance. Caveat
+(unchanged): Anitya only reports the single highest version, so
+while upstream's newest is off-track nothing is proposed -- correct
++ conservative, not a regression.
+(b) service packaging (e6a0b91, d07df15): systemd/
+upstream-watcher.service runs `watch --config ${URLINUX_WATCH_CONFIG}`
+via cargo run like the other ops units; added to Makefile UNITS
+(install-units installs it) but DELIBERATELY NOT in UNIT_NAMES --
+opt-in, since it needs a curated watch-config and files candidates
+continuously (enable explicitly: systemctl --user enable --now
+upstream-watcher). examples/watch.toml ships the full documented
+config (defaults, gnupg->gnupg2 name map, {int}.{even} track,
+per-upstream overrides); a unit test parses it so it cannot rot.
+132 unit + 6 integration tests; clippy clean.
+
 2026-06-08 (11): WATCH LOOP LANDED -- the long-running service mode
 the component was building toward. Three pieces (1a10aa2):
 (a) src/watchfile.rs: the watch-config file format. One TOML file
@@ -267,9 +296,10 @@ Next, in order:
      migration noted in CLAUDE.md) -- parked until a recipe needs
      one (Anitya covers all current non-GitHub recipes except isl,
      which needs an Anitya project-level lookup fallback).
-  3. Service packaging: a systemd unit + a committed example
-     watch-config; whether the watcher runs as its own daemon or
-     a designer-run sibling is a maintainer call.
+  3. Service packaging DONE (note 12): opt-in systemd unit +
+     example config. Open sub-decision deferred to the maintainer:
+     whether to promote the unit into the default UNIT_NAMES enable
+     set once a curated production watch-config exists.
 """
 
 [blockers]
