@@ -23,6 +23,7 @@ mod scratch;
 mod server;
 mod stages;
 mod trust;
+mod upstreams;
 
 pub use catalog::{CatalogView, LocalCatalog};
 pub use config::{Config, load_config};
@@ -38,3 +39,4 @@ pub use scratch::{LocalScratch, ScratchView};
 pub use server::Server;
 pub use stages::{LocalStages, StageChainView};
 pub use trust::{LocalTrust, TrustView};
+pub use upstreams::{CoverageView, LocalUpstreams, UpstreamRow, UpstreamsView};

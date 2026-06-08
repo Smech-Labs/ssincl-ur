@@ -16,6 +16,7 @@ use crate::assets;
 use crate::catalog::{LocalCatalog, load_view as load_catalog_view};
 use crate::config::Config;
 use crate::diskfree::{LocalDiskFree, load_diskfree};
+use crate::upstreams::{LocalUpstreams, load_upstreams, now_unix as upstreams_now};
 use crate::designer::{
     LocalDesigner, load_run_index as load_designer_run_index,
     load_target_detail as load_designer_target_detail, load_view as load_designer_view,
@@ -57,6 +58,7 @@ pub struct Server {
     local_stages: LocalStages,
     local_trust: LocalTrust,
     local_diskfree: LocalDiskFree,
+    local_upstreams: LocalUpstreams,
 }
 
 impl Server {
@@ -80,6 +82,7 @@ impl Server {
             local_stages: LocalStages::default(),
             local_trust: LocalTrust::default(),
             local_diskfree: LocalDiskFree::default(),
+            local_upstreams: LocalUpstreams::default(),
         })
     }
 
@@ -100,6 +103,7 @@ impl Server {
             local_stages: LocalStages::default(),
             local_trust: LocalTrust::default(),
             local_diskfree: LocalDiskFree::default(),
+            local_upstreams: LocalUpstreams::default(),
         }
     }
 
@@ -191,6 +195,14 @@ impl Server {
         self
     }
 
+    /// Attach a data-dir for the upstream-watcher view. When `Some`
+    /// and `config/upstream-watch.toml` exists, `GET /local/upstreams`
+    /// reports per-upstream status + registry coverage; otherwise 404.
+    pub fn with_local_upstreams(mut self, up: LocalUpstreams) -> Self {
+        self.local_upstreams = up;
+        self
+    }
+
     /// Synchronous entrypoint. Builds a tokio runtime and runs the
     /// server to completion (graceful shutdown on SIGINT/SIGTERM).
     pub fn run(self) -> Result<(), Error> {
@@ -239,6 +251,7 @@ impl Server {
             self.local_stages,
             self.local_trust,
             self.local_diskfree,
+            self.local_upstreams,
         );
 
         let listener = tokio::net::TcpListener::bind(config.listen)
@@ -311,6 +324,7 @@ fn router(
     local_stages: LocalStages,
     local_trust: LocalTrust,
     local_diskfree: LocalDiskFree,
+    local_upstreams: LocalUpstreams,
 ) -> Router {
     let api = Router::new()
         .route("/api/v1/{*rest}", any(proxy::handler))
@@ -357,6 +371,9 @@ fn router(
     let local_df = Router::new()
         .route("/local/diskfree", get(serve_local_diskfree))
         .with_state(local_diskfree);
+    let local_ups = Router::new()
+        .route("/local/upstreams", get(serve_local_upstreams))
+        .with_state(local_upstreams);
     let designer_api = designer_target.map(|t| {
         Router::new()
             .route("/designer/v1/{*rest}", any(proxy::handler))
@@ -380,7 +397,8 @@ fn router(
         .merge(local_stg)
         .merge(local_tst)
         .merge(local_rnvr)
-        .merge(local_df);
+        .merge(local_df)
+        .merge(local_ups);
     if let Some(designer_api) = designer_api {
         app = app.merge(designer_api);
     }
@@ -388,6 +406,25 @@ fn router(
         app = app.merge(license_api);
     }
     app.fallback(get(not_found))
+}
+
+async fn serve_local_upstreams(State(up): State<LocalUpstreams>) -> Response {
+    let Some(dir) = up.data_dir.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "upstreams not configured",
+            "dispatch-web was launched without a data-dir, so it has no upstream-watch config to report",
+        );
+    };
+    match load_upstreams(dir, upstreams_now()) {
+        Ok(Some(v)) => json_ok(&v),
+        Ok(None) => json_error_static(
+            StatusCode::NOT_FOUND,
+            "no upstream-watch config",
+            "no config/upstream-watch.toml under the data tree -- run `upstream-watcher gen-config`",
+        ),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "upstreams", &reason),
+    }
 }
 
 async fn serve_local_diskfree(State(df): State<LocalDiskFree>) -> Response {

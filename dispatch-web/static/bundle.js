@@ -8582,6 +8582,8 @@
         view = await viewStages();
       } else if (parts[0] === "trust") {
         view = await viewTrust();
+      } else if (parts[0] === "upstreams") {
+        view = await viewUpstreams();
       } else {
         view = h(
           "section",
@@ -8597,6 +8599,135 @@
     main.appendChild(view);
     if (keepScroll || soft) window.scrollTo(0, y);
     scheduleAutoRefresh(parts);
+  }
+
+  // -- Upstreams (upstream-watcher health + coverage) ----------------
+
+  // dispatch-web-local endpoint (not proxied): the watcher's
+  // per-upstream poll status + registry coverage, read from
+  // <data-dir>/config/upstream-watch.toml + the watcher state dir.
+  // 404 when no data-dir or no watch-config.
+  async function fetchUpstreams() {
+    const r = await fetch("/local/upstreams", {
+      headers: { Accept: "application/json" },
+    });
+    if (r.status === 404) {
+      const detail = await r.json().catch(() => ({ reason: "not configured" }));
+      return { ok: false, status: 404, reason: detail.reason || "not configured" };
+    }
+    if (!r.ok) {
+      const body = await r.json().catch(() => null);
+      return {
+        ok: false,
+        status: r.status,
+        reason: (body && body.reason) || r.statusText,
+      };
+    }
+    return { ok: true, data: await r.json() };
+  }
+
+  async function viewUpstreams() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Upstreams"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    const res = await fetchUpstreams();
+    clear(slot);
+    if (!res.ok && res.status === 404) {
+      slot.appendChild(h("p", { class: "empty" }, `no upstream-watch config: ${res.reason}`));
+      return root;
+    }
+    if (!res.ok) {
+      slot.appendChild(h("div", { class: "err" }, `upstreams read failed: ${res.reason}`));
+      return root;
+    }
+    slot.appendChild(renderUpstreams(res.data));
+    return root;
+  }
+
+  function upstreamOutcomeClass(u) {
+    if (u.outcome === "error") return "s-failed";
+    if (u.flagged) return "up-flag";
+    if (u.outcome === "submitted" || u.outcome === "already-current" || u.outcome === "unchanged") {
+      return "s-succeeded";
+    }
+    return "fg-mute";
+  }
+
+  function renderUpstreams(d) {
+    const wrap = h("div");
+    const c = d.coverage;
+    if (c) {
+      wrap.appendChild(
+        h(
+          "p",
+          { class: c.drift.length ? "s-failed" : "fg-mute" },
+          `coverage: ${c.watched} watched, ${c.drift.length} drift, ` +
+            `${c.excluded.length} excluded, ${c.unwatchable.length} unwatchable`,
+        ),
+      );
+      if (c.drift.length) {
+        wrap.appendChild(
+          h("p", { class: "fg-mute" }, `drift (unwatched but watchable): ${c.drift.join(" ")}`),
+        );
+      }
+    }
+
+    const flagged = d.upstreams.filter((u) => u.flagged);
+    if (flagged.length) {
+      wrap.appendChild(h("h2", null, "flagged -- branch decision needed"));
+      wrap.appendChild(
+        h(
+          "ul",
+          { class: "up-flagged" },
+          flagged.map((u) =>
+            h("li", null, h("span", { class: "up-flag" }, u.name), `: ${u.detail}`),
+          ),
+        ),
+      );
+    }
+
+    if (!d.upstreams.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "no upstreams configured"));
+      return wrap;
+    }
+
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "upstreams" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "upstream"),
+            h("th", null, "backend"),
+            h("th", null, "last poll"),
+            h("th", null, "age"),
+            h("th", null, "fails"),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          d.upstreams.map((u) =>
+            h(
+              "tr",
+              null,
+              h("td", null, u.name, u.flagged ? h("span", { class: "up-flag", title: u.detail }, " !") : null),
+              h("td", { class: "fg-mute backend" }, u.backend),
+              h("td", { class: upstreamOutcomeClass(u), title: u.detail }, u.outcome),
+              h("td", { class: "fg-mute" }, u.age),
+              h("td", { class: u.failures ? "s-failed" : "fg-mute" }, String(u.failures)),
+            ),
+          ),
+        ),
+      ),
+    );
+    return wrap;
   }
 
   function buildNav() {
@@ -8630,6 +8761,8 @@
       h("a", { href: "#/convergence" }, "convergence"),
       " | ",
       h("a", { href: "#/audit" }, "audit"),
+      " | ",
+      h("a", { href: "#/upstreams" }, "upstreams"),
     );
   }
 

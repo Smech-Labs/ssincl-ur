@@ -1,0 +1,333 @@
+//! `GET /local/upstreams`: the upstream-watcher health + coverage
+//! view. Reads the watcher's canonical watch-config
+//! (`<data-dir>/config/upstream-watch.toml`), the per-upstream status
+//! records the watch scheduler writes, and the registry coverage
+//! diff, and projects them into one wire shape for the SPA.
+//!
+//! Self-contained on purpose: like the local-designer endpoint reads
+//! the journal schema directly rather than depending on the (unstable)
+//! designer crate, this reads the watch-config / status TOML shapes
+//! with minimal local structs rather than pulling upstream-watcher's
+//! whole dependency tree (ureq/regex/mcp-stdio) into the web build.
+//! The shapes are small and reviewable against
+//! upstream-watcher/src/{watchfile,status,generate}.rs.
+//!
+//! Local read, like the other `/local/*` endpoints: launched without
+//! a data-dir, or with no watch-config present, returns 404.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+/// Axum state: the data-dir holding `config/upstream-watch.toml`.
+#[derive(Clone, Default)]
+pub struct LocalUpstreams {
+    pub data_dir: Option<Arc<PathBuf>>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct UpstreamsView {
+    pub config_path: String,
+    pub upstreams: Vec<UpstreamRow>,
+    pub coverage: Option<CoverageView>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct UpstreamRow {
+    pub name: String,
+    /// e.g. `github rhash/RHash`, `anitya gnupg2`, `index <url>`.
+    pub backend: String,
+    /// Last poll outcome, or `never polled`.
+    pub outcome: String,
+    pub detail: String,
+    /// Humanized age of the last poll (`3h`, `5m`), or `-`.
+    pub age: String,
+    pub failures: u32,
+    pub flagged: bool,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct CoverageView {
+    pub watched: usize,
+    pub drift: Vec<String>,
+    pub excluded: Vec<String>,
+    pub unwatchable: Vec<String>,
+}
+
+// --- minimal mirrors of the watcher's on-disk shapes ---
+
+#[derive(Deserialize)]
+struct WatchConfig {
+    state_root: Option<PathBuf>,
+    recipe_root: Option<PathBuf>,
+    #[serde(default)]
+    exclude: Vec<String>,
+    #[serde(default)]
+    upstream: Vec<RawUpstream>,
+}
+
+#[derive(Deserialize)]
+struct RawUpstream {
+    name: String,
+    github: Option<String>,
+    anitya: Option<String>,
+    index: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct StatusRecord {
+    name: String,
+    last_poll: u64,
+    outcome: String,
+    #[serde(default)]
+    detail: String,
+    #[serde(default)]
+    flagged: bool,
+    #[serde(default)]
+    consecutive_failures: u32,
+}
+
+#[derive(Deserialize)]
+struct RecipeDoc {
+    #[serde(default, rename = "source")]
+    sources: Vec<RecipeSource>,
+}
+
+#[derive(Deserialize)]
+struct RecipeSource {
+    url: Option<String>,
+}
+
+/// Resolve and project the upstreams view under `data_dir`. `now` is
+/// unix seconds (injected for testability).
+pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>, String> {
+    let config_path = data_dir.join("config/upstream-watch.toml");
+    let text = match std::fs::read_to_string(&config_path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("read {}: {e}", config_path.display())),
+    };
+    let cfg: WatchConfig = toml::from_str(&text)
+        .map_err(|e| format!("parse {}: {e}", config_path.display()))?;
+
+    let state_root = cfg.state_root.clone().or_else(default_state_root);
+    let status = state_root
+        .as_deref()
+        .map(load_status)
+        .unwrap_or_default();
+
+    let watched: BTreeSet<&str> = cfg.upstream.iter().map(|u| u.name.as_str()).collect();
+    let upstreams = cfg
+        .upstream
+        .iter()
+        .map(|u| {
+            let st = status.iter().find(|s| s.name == u.name);
+            UpstreamRow {
+                name: u.name.clone(),
+                backend: backend_label(u),
+                outcome: st.map(|s| s.outcome.clone()).unwrap_or_else(|| "never polled".into()),
+                detail: st.map(|s| s.detail.clone()).unwrap_or_default(),
+                age: st.map(|s| age(now, s.last_poll)).unwrap_or_else(|| "-".into()),
+                failures: st.map(|s| s.consecutive_failures).unwrap_or(0),
+                flagged: st.map(|s| s.flagged).unwrap_or(false),
+            }
+        })
+        .collect();
+
+    let coverage = cfg
+        .recipe_root
+        .as_deref()
+        .map(|root| coverage(root, &watched, &cfg.exclude));
+
+    Ok(Some(UpstreamsView {
+        config_path: config_path.display().to_string(),
+        upstreams,
+        coverage,
+    }))
+}
+
+fn backend_label(u: &RawUpstream) -> String {
+    if let Some(repo) = &u.github {
+        format!("github {repo}")
+    } else if let Some(pkg) = &u.anitya {
+        format!("anitya {pkg}")
+    } else if let Some(url) = &u.index {
+        format!("index {url}")
+    } else {
+        "?".into()
+    }
+}
+
+fn load_status(state_root: &Path) -> Vec<StatusRecord> {
+    let dir = state_root.join("status");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(rec) = toml::from_str::<StatusRecord>(&text) {
+                out.push(rec);
+            }
+        }
+    }
+    out
+}
+
+fn coverage(recipe_root: &Path, watched: &BTreeSet<&str>, exclude: &[String]) -> CoverageView {
+    let excluded_set: BTreeSet<&str> = exclude.iter().map(String::as_str).collect();
+    let mut cov = CoverageView {
+        watched: 0,
+        drift: Vec::new(),
+        excluded: Vec::new(),
+        unwatchable: Vec::new(),
+    };
+    let Ok(entries) = std::fs::read_dir(recipe_root) else {
+        return cov;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if watched.contains(name.as_str()) {
+            cov.watched += 1;
+            continue;
+        }
+        if excluded_set.contains(name.as_str()) {
+            cov.excluded.push(name);
+            continue;
+        }
+        if recipe_has_source(&entry.path()) {
+            cov.drift.push(name);
+        } else {
+            cov.unwatchable.push(name);
+        }
+    }
+    cov.drift.sort();
+    cov.excluded.sort();
+    cov.unwatchable.sort();
+    cov
+}
+
+fn recipe_has_source(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("recipe.toml"))
+        .ok()
+        .and_then(|t| toml::from_str::<RecipeDoc>(&t).ok())
+        .map(|d| d.sources.iter().any(|s| s.url.is_some()))
+        .unwrap_or(false)
+}
+
+/// `$XDG_STATE_HOME/upstream-watcher` else
+/// `~/.local/state/upstream-watcher` -- mirrors the watcher's default
+/// so a config that omits `state_root` still finds the status dir.
+fn default_state_root() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
+        if !xdg.is_empty() {
+            return Some(PathBuf::from(xdg).join("upstream-watcher"));
+        }
+    }
+    std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".local/state/upstream-watcher"))
+}
+
+/// Now in unix seconds.
+pub fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn age(now: u64, then: u64) -> String {
+    let s = now.saturating_sub(then);
+    if s < 60 {
+        format!("{s}s")
+    } else if s < 3600 {
+        format!("{}m", s / 60)
+    } else if s < 86400 {
+        format!("{}h", s / 3600)
+    } else {
+        format!("{}d", s / 86400)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn write(p: &Path, body: &str) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+
+    #[test]
+    fn missing_config_is_none() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(load_upstreams(d.path(), 1000).unwrap(), None);
+    }
+
+    #[test]
+    fn projects_upstreams_status_and_coverage() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        // registry: a watched recipe, a drifter, an excluded one, a synthetic.
+        write(&root.join("recipes/rhash/recipe.toml"), "[[source]]\nurl = \"https://github.com/rhash/RHash/x.tar.gz\"\n");
+        write(&root.join("recipes/drifter/recipe.toml"), "[[source]]\nurl = \"https://x/d.tar.gz\"\n");
+        write(&root.join("recipes/zlib/recipe.toml"), "[[source]]\nurl = \"https://zlib.net/z.tar.gz\"\n");
+        write(&root.join("recipes/filesystem/recipe.toml"), "[recipe]\nname = \"filesystem\"\n");
+        // watch-config
+        write(
+            &root.join("config/upstream-watch.toml"),
+            &format!(
+                "state_root = \"{0}/state\"\nrecipe_root = \"{0}/recipes\"\nexclude = [\"zlib\"]\n\n[[upstream]]\nname = \"rhash\"\ngithub = \"rhash/RHash\"\n",
+                root.display()
+            ),
+        );
+        // a status record for rhash
+        write(
+            &root.join("state/status/rhash.toml"),
+            "name = \"rhash\"\nlast_poll = 940\noutcome = \"submitted\"\ndetail = \"1.4.5 -> 1.4.6\"\nflagged = true\nconsecutive_failures = 0\n",
+        );
+
+        let v = load_upstreams(root, 1000).unwrap().unwrap();
+        assert_eq!(v.upstreams.len(), 1);
+        let r = &v.upstreams[0];
+        assert_eq!(r.name, "rhash");
+        assert_eq!(r.backend, "github rhash/RHash");
+        assert_eq!(r.outcome, "submitted");
+        assert_eq!(r.age, "1m"); // 1000 - 940 = 60s
+        assert!(r.flagged);
+
+        let cov = v.coverage.unwrap();
+        assert_eq!(cov.watched, 1);
+        assert_eq!(cov.drift, vec!["drifter"]);
+        assert_eq!(cov.excluded, vec!["zlib"]);
+        assert_eq!(cov.unwatchable, vec!["filesystem"]);
+    }
+
+    #[test]
+    fn never_polled_upstream_has_placeholder_row() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        write(
+            &root.join("config/upstream-watch.toml"),
+            "[[upstream]]\nname = \"gnupg\"\nanitya = \"gnupg2\"\n",
+        );
+        let v = load_upstreams(root, 1000).unwrap().unwrap();
+        assert_eq!(v.upstreams[0].outcome, "never polled");
+        assert_eq!(v.upstreams[0].backend, "anitya gnupg2");
+        assert_eq!(v.upstreams[0].age, "-");
+        assert!(v.coverage.is_none()); // no recipe_root
+    }
+}

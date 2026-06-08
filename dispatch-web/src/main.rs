@@ -21,7 +21,8 @@ use std::process::ExitCode;
 
 use dispatch_web::{
     Config, Error, LocalCatalog, LocalDesigner, LocalDiskFree, LocalPackages, LocalRepos,
-    LocalScratch, LocalStages, LocalTrust, Server, TokenSource, load_config, resolve_data_dir,
+    LocalScratch, LocalStages, LocalTrust, LocalUpstreams, Server, TokenSource, load_config,
+    resolve_data_dir,
 };
 use std::sync::Arc;
 
@@ -326,6 +327,9 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         .with_local_stages(local_stages)
         .with_local_trust(local_trust)
         .with_local_diskfree(LocalDiskFree {
+            data_dir: Some(Arc::new(data_dir.to_path_buf())),
+        })
+        .with_local_upstreams(LocalUpstreams {
             data_dir: Some(Arc::new(data_dir.to_path_buf())),
         });
     server.run()?;

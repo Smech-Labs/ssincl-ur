@@ -334,6 +334,12 @@ table.build-failures-table td.log-path {
 .layer h2 { margin-top: 0; }
 table.layer-jobs td.sha { width: 100%; color: var(--fg-mute); }
 
+/* Upstreams view (upstream-watcher health + coverage) */
+table.upstreams { table-layout: auto; }
+table.upstreams td.backend { color: var(--fg-mute); }
+.up-flag { color: var(--warn); }
+ul.up-flagged { margin: 0.3em 0; }
+
 /* State colouring */
 .s-succeeded { color: var(--ok); }
 .s-failed    { color: var(--fail); }
