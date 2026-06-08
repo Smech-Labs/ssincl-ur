@@ -17,17 +17,24 @@
 //!    dir), but nothing advances the target.
 //!
 //! Both cases collapse into a single rule: if the canonical tree
-//! lists a recipe and the matching target is in `Proposed`,
-//! advance it to `Promoted`. We deliberately leave the other
-//! pre-terminal states (`Pending`, `Building`, `Blocked`) alone --
-//! those signal in-flight or queued work that the runner owns;
-//! treating them as candidates for reconciliation would race with
-//! the runner.
+//! lists a recipe whose `[recipe]` version+release equal the
+//! Proposed target's candidate recipe, advance it to `Promoted`.
+//! The name match alone is not proof -- a `redo` target carries a
+//! release-bumped candidate against a recipe the registry already
+//! lists, and promoting it here strands a pending, approvable
+//! proposal behind a terminally-Promoted target (retry/abandon
+//! refuse, closure counts lie). NVR equality is the same "same
+//! recipe" contract the runner's duplicate-proposal dedup uses.
+//! We deliberately leave the other pre-terminal states (`Pending`,
+//! `Building`, `Blocked`) alone -- those signal in-flight or
+//! queued work that the runner owns; treating them as candidates
+//! for reconciliation would race with the runner.
 
 use std::fs;
 use std::io;
 use std::path::Path;
 
+use crate::closure::recipe_nvr;
 use crate::error::Error;
 use crate::journal::Journal;
 use crate::model::TargetState;
@@ -45,11 +52,20 @@ pub struct ReconcileOutcome {
     /// the journal hasn't loaded yet, or a recipe that was added
     /// to the registry by hand and was never seeded as a target.
     pub no_proposed_target: Vec<String>,
+    /// Proposed targets we left alone: the candidate and canonical
+    /// recipes disagree on version+release (a redo awaiting
+    /// approval) or one side could not be read (no proof either
+    /// way). Each entry is `(name, target_id_str, reason)`.
+    pub left_proposed: Vec<(String, String, String)>,
 }
 
 /// Walk `<canonical_root>/registry.toml`, and for each
 /// `[[recipe]] path = "recipes/<name>"` entry, advance any matching
-/// target in `Proposed` state to `Promoted`. Idempotent: re-running
+/// target in `Proposed` state to `Promoted` -- but only when the
+/// target's candidate recipe and the canonical recipe agree on
+/// version+release, i.e. the candidate demonstrably landed. A
+/// mismatch (redo awaiting approval) or an unreadable recipe on
+/// either side leaves the target Proposed. Idempotent: re-running
 /// against a journal where every target is already `Promoted` is a
 /// no-op.
 ///
@@ -75,11 +91,32 @@ pub fn reconcile_registry_with_targets(
             outcome.no_proposed_target.push(name.clone());
             continue;
         }
+        let canonical = recipe_nvr(&canonical_root.join("recipes").join(name));
         for target in &matches {
-            journal.advance_target_state(&target.id, TargetState::Promoted)?;
-            outcome
-                .advanced
-                .push((target.name.clone(), target.id.as_str().to_string()));
+            let verdict = match (&canonical, target.recipe_path.as_deref()) {
+                (Err(e), _) => Err(format!("canonical recipe unreadable: {e}")),
+                (Ok(_), None) => Err("target has no candidate recipe_path".to_string()),
+                (Ok((_, cv, cr)), Some(dir)) => match recipe_nvr(Path::new(dir)) {
+                    Err(e) => Err(format!("candidate recipe unreadable: {e}")),
+                    Ok((_, v, r)) if v == *cv && r == *cr => Ok(()),
+                    Ok((_, v, r)) => Err(format!(
+                        "candidate {v}-{r} vs canonical {cv}-{cr}: redo awaiting approval"
+                    )),
+                },
+            };
+            match verdict {
+                Ok(()) => {
+                    journal.advance_target_state(&target.id, TargetState::Promoted)?;
+                    outcome
+                        .advanced
+                        .push((target.name.clone(), target.id.as_str().to_string()));
+                }
+                Err(reason) => outcome.left_proposed.push((
+                    target.name.clone(),
+                    target.id.as_str().to_string(),
+                    reason,
+                )),
+            }
         }
     }
     Ok(outcome)
@@ -147,7 +184,12 @@ pub fn reconcile_and_log(
         Ok(out) => {
             for (name, id) in &out.advanced {
                 eprintln!(
-                    "{invocation_tag}: reconciled target {name} ({id}): proposed -> promoted (registry.toml lists it)"
+                    "{invocation_tag}: reconciled target {name} ({id}): proposed -> promoted (canonical recipe matches candidate)"
+                );
+            }
+            for (name, id, reason) in &out.left_proposed {
+                eprintln!(
+                    "{invocation_tag}: target {name} ({id}) left proposed: {reason}"
                 );
             }
             out.advanced.len()
@@ -181,19 +223,55 @@ mod tests {
     }
 
     fn seed_target(j: &Journal, closure: &ClosureId, name: &str, state: TargetState) -> String {
+        seed_target_at(j, closure, name, state, &format!("/abs/{name}"))
+    }
+
+    fn seed_target_at(
+        j: &Journal,
+        closure: &ClosureId,
+        name: &str,
+        state: TargetState,
+        recipe_path: &str,
+    ) -> String {
         let id = j
             .insert_target(&NewTarget {
                 closure_id: closure.clone(),
                 name: name.to_string(),
                 upstream: "u".into(),
                 topo_rank: 0,
-                recipe_path: Some(format!("/abs/{name}")),
+                recipe_path: Some(recipe_path.to_string()),
             })
             .unwrap();
         if !matches!(state, TargetState::Pending) {
             j.advance_target_state(&id, state).unwrap();
         }
         id.as_str().to_string()
+    }
+
+    /// Write a minimal recipe.toml under `dir` and return `dir`.
+    fn write_recipe(dir: &Path, name: &str, version: &str, release: i64) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(
+            dir.join("recipe.toml"),
+            format!("[recipe]\nname = \"{name}\"\nversion = \"{version}\"\nrelease = {release}\n"),
+        )
+        .unwrap();
+        dir.to_path_buf()
+    }
+
+    /// A canonical tree + candidate dir agreeing on NVR, plus a
+    /// Proposed target pointing at the candidate: the
+    /// demonstrably-landed shape reconcile must advance.
+    fn seed_landed(
+        tmp: &Path,
+        j: &Journal,
+        c: &ClosureId,
+        canon: &Path,
+        name: &str,
+    ) -> String {
+        write_recipe(&canon.join("recipes").join(name), name, "1.0", 1);
+        let cand = write_recipe(&tmp.join("cand").join(name), name, "1.0", 1);
+        seed_target_at(j, c, name, TargetState::Proposed, cand.to_str().unwrap())
     }
 
     fn write_registry(root: &Path, names: &[&str]) -> PathBuf {
@@ -215,8 +293,8 @@ mod tests {
         let tmp = tempdir().unwrap();
         let j = open_journal(tmp.path());
         let c = seed_closure(&j, "stage1");
-        let tid = seed_target(&j, &c, "m4", TargetState::Proposed);
         let canon = tmp.path().join("canonical");
+        let tid = seed_landed(tmp.path(), &j, &c, &canon, "m4");
         write_registry(&canon, &["m4"]);
 
         let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
@@ -224,12 +302,63 @@ mod tests {
         assert_eq!(outcome.advanced[0].0, "m4");
         assert_eq!(outcome.advanced[0].1, tid);
         assert!(outcome.no_proposed_target.is_empty());
+        assert!(outcome.left_proposed.is_empty());
 
         let t = j
             .get_target(&crate::id::TargetId::from(tid.as_str()))
             .unwrap()
             .unwrap();
         assert_eq!(t.state, TargetState::Promoted);
+    }
+
+    #[test]
+    fn redo_target_with_bumped_release_stays_proposed() {
+        // The false-promote regression: a redo target carries a
+        // release-bumped candidate against a name the registry
+        // already lists; reconcile must not promote it out from
+        // under its pending proposal.
+        let tmp = tempdir().unwrap();
+        let j = open_journal(tmp.path());
+        let c = seed_closure(&j, "stage1");
+        let canon = tmp.path().join("canonical");
+        write_recipe(&canon.join("recipes").join("m4"), "m4", "1.0", 1);
+        let cand = write_recipe(&tmp.path().join("cand").join("m4"), "m4", "1.0", 2);
+        let tid = seed_target_at(&j, &c, "m4", TargetState::Proposed, cand.to_str().unwrap());
+        write_registry(&canon, &["m4"]);
+
+        let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
+        assert!(outcome.advanced.is_empty());
+        assert_eq!(outcome.left_proposed.len(), 1);
+        assert_eq!(outcome.left_proposed[0].0, "m4");
+        assert!(
+            outcome.left_proposed[0].2.contains("redo awaiting approval"),
+            "reason: {}",
+            outcome.left_proposed[0].2
+        );
+
+        let t = j
+            .get_target(&crate::id::TargetId::from(tid.as_str()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(t.state, TargetState::Proposed);
+    }
+
+    #[test]
+    fn unreadable_recipes_leave_target_proposed() {
+        let tmp = tempdir().unwrap();
+        let j = open_journal(tmp.path());
+        let c = seed_closure(&j, "stage1");
+        let canon = tmp.path().join("canonical");
+        // Registry lists both, but neither canonical recipe.toml
+        // exists; one target also has a dangling candidate path.
+        write_recipe(&canon.join("recipes").join("zlib"), "zlib", "1.3", 1);
+        seed_target(&j, &c, "m4", TargetState::Proposed); // /abs/m4 missing
+        seed_target(&j, &c, "zlib", TargetState::Proposed); // canonical ok, candidate missing
+        write_registry(&canon, &["m4", "zlib"]);
+
+        let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
+        assert!(outcome.advanced.is_empty());
+        assert_eq!(outcome.left_proposed.len(), 2);
     }
 
     #[test]
@@ -269,8 +398,8 @@ mod tests {
         let tmp = tempdir().unwrap();
         let j = open_journal(tmp.path());
         let c = seed_closure(&j, "stage1");
-        seed_target(&j, &c, "m4", TargetState::Proposed);
         let canon = tmp.path().join("canonical");
+        seed_landed(tmp.path(), &j, &c, &canon, "m4");
         write_registry(&canon, &["m4"]);
 
         let first = reconcile_registry_with_targets(&j, &canon).unwrap();
@@ -306,8 +435,8 @@ mod tests {
         let tmp = tempdir().unwrap();
         let j = open_journal(tmp.path());
         let c = seed_closure(&j, "stage1");
-        seed_target(&j, &c, "m4", TargetState::Proposed);
         let canon = tmp.path().join("canonical");
+        seed_landed(tmp.path(), &j, &c, &canon, "m4");
         fs::create_dir_all(&canon).unwrap();
         fs::write(
             canon.join("registry.toml"),
@@ -329,9 +458,9 @@ mod tests {
         let j = open_journal(tmp.path());
         let c1 = seed_closure(&j, "stage1");
         let c2 = seed_closure(&j, "stage2");
-        let t1 = seed_target(&j, &c1, "m4", TargetState::Proposed);
-        let t2 = seed_target(&j, &c2, "m4", TargetState::Proposed);
         let canon = tmp.path().join("canonical");
+        let t1 = seed_landed(tmp.path(), &j, &c1, &canon, "m4");
+        let t2 = seed_landed(tmp.path(), &j, &c2, &canon, "m4");
         write_registry(&canon, &["m4"]);
 
         let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();

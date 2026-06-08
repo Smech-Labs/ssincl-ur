@@ -391,7 +391,8 @@ pub struct SubmitOutcome {
 }
 
 /// `[recipe]` name/version/release of the recipe.toml in `dir`.
-fn recipe_nvr(dir: &Path) -> Result<(String, String, i64), Error> {
+/// Crate-visible: reconcile compares candidate vs canonical NVR.
+pub(crate) fn recipe_nvr(dir: &Path) -> Result<(String, String, i64), Error> {
     let path = dir.join("recipe.toml");
     let text = std::fs::read_to_string(&path)?;
     let doc: toml::Value = toml::from_str(&text).map_err(|e| Error::ConfigInvalid {
