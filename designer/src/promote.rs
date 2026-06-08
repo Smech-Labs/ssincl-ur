@@ -356,6 +356,35 @@ pub fn source_sha_set(recipe_toml: &Path) -> Result<String, Error> {
     Ok(shas.join(","))
 }
 
+/// Every `[[source]]` carrying a remote `sha256`, as `(name, sha256)`
+/// in recipe order. In-tree `path =` sources are skipped: they are
+/// not upstream tarballs in the dispatcher's content-addressed cache,
+/// so there is nothing to source-diff. A source without an explicit
+/// `name` falls back to `source<index>` so two recipes still pair on
+/// a stable key. Used by the `source_diff` MCP tool to pair an old
+/// (canonical) tarball against a new (candidate) one.
+pub fn remote_sources(recipe_toml: &Path) -> Result<Vec<(String, String)>, Error> {
+    let text = fs::read_to_string(recipe_toml).map_err(io_err("read recipe.toml", recipe_toml))?;
+    let doc: toml::Value = toml::from_str(&text).map_err(|e| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("parse {}: {e}", recipe_toml.display()),
+    })?;
+    let mut out: Vec<(String, String)> = Vec::new();
+    if let Some(sources) = doc.get("source").and_then(|s| s.as_array()) {
+        for (i, src) in sources.iter().enumerate() {
+            if let Some(sha) = src.get("sha256").and_then(|v| v.as_str()) {
+                let name = src
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("source{i}"));
+                out.push((name, sha.to_string()));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Deterministic sha256 over a path-source payload: relative paths
 /// and file bytes in sorted-walk order. Missing payloads hash as
 /// the marker string `absent` rather than erroring -- a candidate

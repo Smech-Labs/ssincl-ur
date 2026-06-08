@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use autobuilder_api::{
     BuildMode, Job, JobId, JobState, JobSubmitRequest, RecipeName, RegistryName, Run, RunId,
-    StageRepoName,
+    SourceDiffFile, SourceDiffStat, StageRepoName,
 };
 use serde::Deserialize;
 
@@ -149,6 +149,44 @@ impl DispatcherClient {
         }
         let job: Job = serde_json::from_slice(&bytes)?;
         Ok(job)
+    }
+
+    /// Diffstat between two cached source tarballs (a version bump's
+    /// old promoted sha vs the candidate's new sha). The dispatcher
+    /// owns the cache + the unpacker; a missing tarball surfaces as a
+    /// typed [`Error::DispatcherHttp`] (status 404, code
+    /// `source-not-cached`), never an empty diff.
+    pub fn source_diff_stat(&self, old: &str, new: &str) -> Result<SourceDiffStat, Error> {
+        let url = format!(
+            "/api/v1/source-diff/stat?old={}&new={}",
+            url_encode(old),
+            url_encode(new)
+        );
+        let (status, bytes) = self.get(&url)?;
+        if !(200..300).contains(&status) {
+            return Err(self.api_error(status, &bytes));
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    /// Unified diff for one `path` between two cached source tarballs.
+    pub fn source_diff_file(
+        &self,
+        old: &str,
+        new: &str,
+        path: &str,
+    ) -> Result<SourceDiffFile, Error> {
+        let url = format!(
+            "/api/v1/source-diff/file?old={}&new={}&path={}",
+            url_encode(old),
+            url_encode(new),
+            url_encode(path)
+        );
+        let (status, bytes) = self.get(&url)?;
+        if !(200..300).contains(&status) {
+            return Err(self.api_error(status, &bytes));
+        }
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     /// Poll `get_job` every `interval` until the job reaches a
@@ -527,6 +565,51 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(err, Error::DispatcherWaitTimeout { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn source_diff_stat_parses_and_sends_query() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let body = r#"{"old_sha":"aa","new_sha":"bb","entries":[],"files_changed":0,"added_lines":0,"removed_lines":0}"#;
+        let rx = stub(socket.clone(), vec![ok_with(body)]);
+        let client = DispatcherClient::new(&socket, "tok");
+        let stat = client.source_diff_stat("aa", "bb").unwrap();
+        assert_eq!(stat.old_sha, "aa");
+        assert_eq!(stat.files_changed, 0);
+        let req = rx.recv().unwrap();
+        let s = std::str::from_utf8(&req).unwrap();
+        assert!(s.starts_with("GET /api/v1/source-diff/stat?old=aa&new=bb HTTP/1.1\r\n"));
+    }
+
+    #[test]
+    fn source_diff_file_sends_path_query_and_parses() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let body = r#"{"path":"a.c","status":"modified","old_bytes":3,"new_bytes":4,"diff":"@@"}"#;
+        let rx = stub(socket.clone(), vec![ok_with(body)]);
+        let client = DispatcherClient::new(&socket, "tok");
+        let file = client.source_diff_file("aa", "bb", "src/a.c").unwrap();
+        assert_eq!(file.path, "a.c");
+        assert_eq!(file.diff.as_deref(), Some("@@"));
+        let req = rx.recv().unwrap();
+        let s = std::str::from_utf8(&req).unwrap();
+        assert!(s.starts_with("GET /api/v1/source-diff/file?old=aa&new=bb&path=src%2Fa.c HTTP/1.1\r\n"));
+    }
+
+    #[test]
+    fn source_diff_stat_surfaces_cache_miss() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(socket.clone(), vec![err_response(404, "source not in cache")]);
+        let client = DispatcherClient::new(&socket, "tok");
+        let err = client.source_diff_stat("aa", "bb").unwrap_err();
+        match err {
+            Error::DispatcherHttp { status: 404, message } => {
+                assert!(message.contains("cache"), "got {message:?}")
+            }
+            other => panic!("expected 404, got {other:?}"),
+        }
     }
 
     #[test]
