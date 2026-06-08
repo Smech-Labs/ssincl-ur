@@ -1,9 +1,30 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 97
+progress_pct = 98
 last_updated = "2026-06-08"
 notes = """
+2026-06-08 (15): MONITORING -- status record + coverage + `status`
+CLI (no SPA, by design: a standalone web app would re-create the
+parallel operator surface the architecture avoids; notable events
+already land in designer review via dispatch-web). src/status.rs:
+per-upstream StatusRecord (last_poll, outcome, detail, flagged,
+consecutive_failures) at <state_root>/status/<name>.toml, atomic-
+rename, written after EVERY poll by the Scheduler (the monitored
+path; ad-hoc poll/submit do not write). Distinct from state, which
+holds idempotency-critical last_seen. watchfile::coverage diffs the
+watch set against the registry -> watched / drift (unwatched but has
+a source url = SEEDING DRIFT) / unwatchable (source-less synthetics);
+WatchSet retains state_root + recipe_root. `upstream-watcher status
+--config FILE` prints the per-upstream table (outcome + age +
+failures), a flagged section, an erroring section, and the coverage
+summary + drift list. Live on pc-dad: a 3-upstream sweep then status
+shows libcap-ng erroring (real dead-hosting 404 surfaced) and
+coverage 3 watched / 93 drift / 3 unwatchable -- the seeding gap made
+visible. Future web surface = one dispatch-web view reading this same
+data (cross-component, coordinated), NOT a new SPA. 175 unit + 6
+integration tests; clippy clean.
+
 2026-06-08 (14): BRANCH-ANOMALY DETECTOR landed (phases 1-3 of
 ../upstream-watch-anomaly-2026-06-08.md; 3bba566, 3a2bb5c). The
 information layer behind the stable-vs-dev track decision: at bump
