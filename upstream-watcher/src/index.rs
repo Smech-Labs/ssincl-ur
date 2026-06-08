@@ -78,6 +78,24 @@ pub(crate) fn compile(version_regex: &str, index_url: &str) -> Result<Regex, Err
     Ok(re)
 }
 
+/// Derive a version_regex from a release filename and the version it
+/// currently carries: `isl-0.27.tar.xz` + `0.27` ->
+/// `isl\-([0-9]+(?:[._][0-9]+)*)\.tar\.xz`. The literal prefix and
+/// suffix are regex-escaped and the version is replaced by a numeric
+/// capture, so the operator usually writes no pattern at all. `None`
+/// when the version does not appear in the filename (a derivation we
+/// cannot trust -- fail loud rather than guess).
+pub(crate) fn derive_pattern(filename: &str, version: &str) -> Option<String> {
+    let at = filename.find(version)?;
+    let prefix = &filename[..at];
+    let suffix = &filename[at + version.len()..];
+    Some(format!(
+        "{}([0-9]+(?:[._][0-9]+)*){}",
+        regex::escape(prefix),
+        regex::escape(suffix)
+    ))
+}
+
 /// Resolve a matched filename against the index URL. An absolute
 /// match (already a URL) is taken as-is; otherwise it is the index
 /// directory's child.
@@ -176,6 +194,30 @@ mod tests {
             Error::BadResponse { message, .. } => assert!(message.contains("capture group"), "{message}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn derive_pattern_from_filename_matches_the_listing() {
+        let p = derive_pattern("isl-0.27.tar.xz", "0.27").unwrap();
+        let f = OneShot::new(200, ISL_INDEX);
+        // The derived regex drives a real poll to the right answer.
+        assert_eq!(poll("https://x/", &p, &f).unwrap().unwrap().raw, "0.27");
+    }
+
+    #[test]
+    fn derive_pattern_escapes_literals_and_captures_the_version() {
+        let p = derive_pattern("isl-0.27.tar.xz", "0.27").unwrap();
+        assert_eq!(p, r"isl\-([0-9]+(?:[._][0-9]+)*)\.tar\.xz");
+        // Underscore-separated and prefixed filenames too.
+        assert_eq!(
+            derive_pattern("libnl-3.12.0.tar.gz", "3.12.0").unwrap(),
+            r"libnl\-([0-9]+(?:[._][0-9]+)*)\.tar\.gz"
+        );
+    }
+
+    #[test]
+    fn derive_pattern_none_when_version_absent_from_filename() {
+        assert_eq!(derive_pattern("isl-latest.tar.xz", "0.27"), None);
     }
 
     #[test]

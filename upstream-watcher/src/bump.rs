@@ -74,6 +74,26 @@ pub struct BumpPlan {
 /// is already at that version: polling twice for the same version
 /// must not produce two bumps. `path` is error context only;
 /// nothing is read or written.
+/// The primary source's filename and the recipe's current version --
+/// the inputs the directory-index backend needs to auto-derive a
+/// version_regex when the watch-config omits an explicit pattern.
+pub(crate) fn primary_filename_and_version(
+    recipe_text: &str,
+    path: &Path,
+) -> Result<(String, String), Error> {
+    let doc: RecipeDoc = toml::from_str(recipe_text).map_err(|source| Error::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let url = doc
+        .sources
+        .iter()
+        .find_map(|s| s.url.clone())
+        .ok_or_else(|| bump_err(path, "no [[source]] with a url"))?;
+    let filename = url.rsplit('/').next().unwrap_or(&url).to_string();
+    Ok((filename, doc.recipe.version))
+}
+
 pub fn plan(recipe_text: &str, path: &Path, observed_raw: &str) -> Result<Option<BumpPlan>, Error> {
     let doc: RecipeDoc = toml::from_str(recipe_text).map_err(|source| Error::Parse {
         path: path.to_path_buf(),

@@ -169,48 +169,6 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
                 u.name
             )));
         }
-        // `distro` is anitya-only; `pattern` is index-only.
-        let source_kind = match (u.github, u.anitya, u.index) {
-            (Some(repo), None, None) => {
-                if repo.split('/').filter(|p| !p.is_empty()).count() != 2 {
-                    return Err(bad(format!(
-                        "upstream {:?}: github wants OWNER/REPO, got {repo:?}",
-                        u.name
-                    )));
-                }
-                reject_field(&u.name, "distro", u.distro.is_some(), "anitya", &bad)?;
-                reject_field(&u.name, "pattern", u.pattern.is_some(), "index", &bad)?;
-                SourceKind::GithubReleases { repo }
-            }
-            (None, Some(package), None) => {
-                reject_field(&u.name, "pattern", u.pattern.is_some(), "index", &bad)?;
-                SourceKind::ReleaseMonitoringOrg {
-                    distro: u.distro.unwrap_or_else(|| "Fedora".into()),
-                    package,
-                }
-            }
-            (None, None, Some(index_url)) => {
-                reject_field(&u.name, "distro", u.distro.is_some(), "anitya", &bad)?;
-                let pattern = u.pattern.clone().ok_or_else(|| {
-                    bad(format!(
-                        "upstream {:?}: index needs a pattern (regex capturing the version)",
-                        u.name
-                    ))
-                })?;
-                crate::index::compile(&pattern, &index_url)
-                    .map_err(|e| bad(format!("upstream {:?}: {e}", u.name)))?;
-                SourceKind::FtpIndex {
-                    url: index_url,
-                    version_regex: pattern,
-                }
-            }
-            _ => {
-                return Err(bad(format!(
-                    "upstream {:?}: exactly one of github / anitya / index is required",
-                    u.name
-                )));
-            }
-        };
         let tree = match u.tree {
             Some(t) => {
                 if !t.is_absolute() {
@@ -239,6 +197,46 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
                 tree.display()
             )));
         }
+        // `distro` is anitya-only; `pattern` is index-only.
+        let source_kind = match (u.github, u.anitya, u.index) {
+            (Some(repo), None, None) => {
+                if repo.split('/').filter(|p| !p.is_empty()).count() != 2 {
+                    return Err(bad(format!(
+                        "upstream {:?}: github wants OWNER/REPO, got {repo:?}",
+                        u.name
+                    )));
+                }
+                reject_field(&u.name, "distro", u.distro.is_some(), "anitya", &bad)?;
+                reject_field(&u.name, "pattern", u.pattern.is_some(), "index", &bad)?;
+                SourceKind::GithubReleases { repo }
+            }
+            (None, Some(package), None) => {
+                reject_field(&u.name, "pattern", u.pattern.is_some(), "index", &bad)?;
+                SourceKind::ReleaseMonitoringOrg {
+                    distro: u.distro.unwrap_or_else(|| "Fedora".into()),
+                    package,
+                }
+            }
+            (None, None, Some(index_url)) => {
+                reject_field(&u.name, "distro", u.distro.is_some(), "anitya", &bad)?;
+                let pattern = match u.pattern.clone() {
+                    Some(p) => p,
+                    None => derive_index_pattern(&u.name, &tree, &bad)?,
+                };
+                crate::index::compile(&pattern, &index_url)
+                    .map_err(|e| bad(format!("upstream {:?}: {e}", u.name)))?;
+                SourceKind::FtpIndex {
+                    url: index_url,
+                    version_regex: pattern,
+                }
+            }
+            _ => {
+                return Err(bad(format!(
+                    "upstream {:?}: exactly one of github / anitya / index is required",
+                    u.name
+                )));
+            }
+        };
         let closure = match u.closure.or_else(|| raw.closure.clone()) {
             Some(c) => c,
             None => {
@@ -277,6 +275,32 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
     Ok(WatchSet {
         designer_mcp,
         entries,
+    })
+}
+
+/// Auto-derive an index version_regex from the recipe's current
+/// primary-source filename, so an index entry usually needs no
+/// explicit `pattern`. Reads `<tree>/recipe.toml`.
+fn derive_index_pattern(
+    name: &str,
+    tree: &Path,
+    bad: &impl Fn(String) -> Error,
+) -> Result<String, Error> {
+    let recipe = crate::bump::recipe_path(tree);
+    let text = std::fs::read_to_string(&recipe).map_err(|e| {
+        bad(format!(
+            "upstream {name:?}: index has no pattern and {} is unreadable: {e}",
+            recipe.display()
+        ))
+    })?;
+    let (filename, version) =
+        crate::bump::primary_filename_and_version(&text, &recipe).map_err(|e| {
+            bad(format!("upstream {name:?}: cannot derive a pattern: {e}"))
+        })?;
+    crate::index::derive_pattern(&filename, &version).ok_or_else(|| {
+        bad(format!(
+            "upstream {name:?}: version {version:?} not found in source filename {filename:?}; set an explicit pattern"
+        ))
     })
 }
 
@@ -456,12 +480,38 @@ pattern = "isl-([0-9][0-9.]*[0-9])\\.tar\\.xz"
     }
 
     #[test]
-    fn index_entry_requires_a_pattern() {
+    fn index_entry_auto_derives_the_pattern_from_the_recipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("isl");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(
+            tree.join("recipe.toml"),
+            "[recipe]\nname = \"isl\"\nversion = \"0.27\"\nrelease = 1\n\n[[source]]\nurl = \"https://libisl.sourceforge.io/isl-0.27.tar.xz\"\nsha256 = \"00\"\n",
+        )
+        .unwrap();
+        let toml = format!(
+            "state_root = \"/s\"\nclosure = \"c\"\ndesigner_mcp = \"d\"\n\n[[upstream]]\nname = \"isl\"\nindex = \"https://libisl.sourceforge.io/\"\ntree = \"{}\"\n",
+            tree.display()
+        );
+        let set = parse_str(&toml).unwrap();
+        match &set.entries[0].config.source_kind {
+            SourceKind::FtpIndex { version_regex, .. } => {
+                assert_eq!(version_regex, r"isl\-([0-9]+(?:[._][0-9]+)*)\.tar\.xz");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn index_entry_without_pattern_or_readable_recipe_fails_loud() {
+        // recipe_root points nowhere -> derivation can't read it.
         let err = parse_str(&one_upstream(
             "name = \"isl\"\nindex = \"https://x/\"",
         ))
         .unwrap_err();
-        assert!(message(err).contains("index needs a pattern"));
+        // one_upstream sets recipe_root=/r (nonexistent), so the
+        // derive path is taken and fails on the unreadable recipe.
+        assert!(message(err).contains("unreadable"));
     }
 
     #[test]
