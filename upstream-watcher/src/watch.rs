@@ -931,10 +931,11 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             },
         };
         // 1st GET = packages endpoint (the poll); 2nd = projects
-        // endpoint (the lazy history fetch). Multi-series history
-        // (2.3 and 2.2 each have 3 releases) so the cross corroborates.
+        // endpoint (the lazy history fetch). The observed 2.5 series
+        // is deep (2.5.0/.1/.20), i.e. a parallel dev line, so the
+        // 2.4 -> 2.5 cross genuinely flags.
         let packages = r#"{"items":[{"name":"gnupg2","ecosystem":"e","stable_version":"2.5.20"}]}"#;
-        let projects = r#"{"items":[{"name":"gnupg2","stable_versions":["2.5.20","2.5.0","2.4.9","2.4.0","2.3.0","2.3.1","2.3.2","2.2.0","2.2.1","2.2.2"]}]}"#;
+        let projects = r#"{"items":[{"name":"gnupg2","stable_versions":["2.5.20","2.5.1","2.5.0","2.4.9","2.4.0","2.3.0"]}]}"#;
         let fetcher = SeqFetcher::new(&[(200, packages), (200, projects)]);
         let h = MockHandoff::new();
         let mut lines = Vec::new();

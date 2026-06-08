@@ -21,10 +21,9 @@ use std::collections::BTreeMap;
 
 use crate::version::{Series, Version};
 
-/// A project counts as branch-maintaining when at least
-/// [`MIN_SERIES`] series each carry at least [`MIN_DEPTH`] releases.
-/// Tunable once it runs against real traffic.
-const MIN_SERIES: usize = 2;
+/// A series with at least this many releases counts as "deep" -- a
+/// line developed over time (a parallel/dev branch), not a fresh
+/// linear successor. Tuned against the first real sweep (2026-06-08).
 const MIN_DEPTH: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,7 +101,7 @@ pub fn assess(cur: &str, obs: &str, history: &[String]) -> Option<BranchEvidence
     let summary = series_summary(history);
     let anomaly = if os < cs {
         Anomaly::Downgrade
-    } else if is_multi_series(&summary) {
+    } else if is_genuine_cross(cs, os, &summary) {
         Anomaly::SeriesCross
     } else {
         return None;
@@ -153,8 +152,34 @@ fn series_summary(history: &[String]) -> Vec<SeriesStat> {
         .collect()
 }
 
-fn is_multi_series(summary: &[SeriesStat]) -> bool {
-    summary.iter().filter(|s| s.count >= MIN_DEPTH).count() >= MIN_SERIES
+/// A forward series advance (`os > cs`) is a genuine branch decision
+/// -- not routine linear progress -- when any of:
+///   - the MAJOR version jumps (always worth a look: 3.x -> 4.0);
+///   - it SKIPS a series present in the history strictly between `cs`
+///     and `os` (you are leaving a line that saw further development:
+///     openssl 3.0 -> 4.0 skips the live 3.2..3.6);
+///   - the OBSERVED series is already DEEP (>= [`MIN_DEPTH`]
+///     releases), i.e. developed in parallel as a branch rather than
+///     a fresh successor (gnupg 2.4.9 -> the long-running 2.5.x dev
+///     line).
+///
+/// An adjacent minor bump into a FRESH series (glibc 2.42 -> 2.43,
+/// binutils 2.45 -> 2.46) is routine and does not flag -- even when
+/// the project has a long history of old deep series, which the
+/// previous "multi-series project" check mis-flagged on the first
+/// real sweep.
+fn is_genuine_cross(cs: Series, os: Series, summary: &[SeriesStat]) -> bool {
+    if os.major != cs.major {
+        return true;
+    }
+    if summary.iter().any(|s| s.series > cs && s.series < os) {
+        return true;
+    }
+    summary
+        .iter()
+        .find(|s| s.series == os)
+        .map(|s| s.count >= MIN_DEPTH)
+        .unwrap_or(false)
 }
 
 /// Cheap pre-LLM track suggestion from the two series alone.
@@ -249,6 +274,41 @@ mod tests {
     #[test]
     fn empty_history_never_false_alarms_on_a_cross() {
         assert!(assess("2.4.9", "2.5.0", &[]).is_none());
+    }
+
+    #[test]
+    fn adjacent_minor_into_a_fresh_series_does_not_flag_despite_old_deep_lines() {
+        // glibc-style: a long history of old deep series, but the
+        // current bump (2.42 -> 2.43) is adjacent and 2.43 is fresh.
+        // The first real sweep mis-flagged this; it must now be quiet.
+        let mut h: Vec<String> = Vec::new();
+        h.extend((0..=5).map(|p| format!("2.10.{p}"))); // old deep line
+        h.extend((0..=5).map(|p| format!("2.20.{p}"))); // old deep line
+        h.push("2.41".into());
+        h.push("2.42".into());
+        h.push("2.43".into());
+        assert!(assess("2.42", "2.43", &h).is_none());
+    }
+
+    #[test]
+    fn same_major_skip_of_an_intermediate_series_flags() {
+        // 2.42 -> 2.45 leaves 2.43 / 2.44 behind: a genuine skip even
+        // though all series are shallow and the major is unchanged.
+        let h: Vec<String> = ["2.42", "2.43", "2.44", "2.45"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let e = assess("2.42", "2.45", &h).unwrap();
+        assert_eq!(e.anomaly, Anomaly::SeriesCross);
+    }
+
+    #[test]
+    fn deep_observed_series_flags_an_adjacent_bump() {
+        // gnupg-shaped in miniature: 1.4 -> the long-running 1.5.x
+        // dev line (deep observed series), adjacent, same major.
+        let h: Vec<String> = (0..=20).map(|p| format!("1.5.{p}")).collect();
+        let e = assess("1.4.0", "1.5.20", &h).unwrap();
+        assert_eq!(e.anomaly, Anomaly::SeriesCross);
     }
 
     #[test]
