@@ -30,6 +30,7 @@ mod github;
 pub mod handoff;
 mod index;
 mod state;
+pub mod status;
 pub mod track;
 mod version;
 mod watch;
@@ -48,4 +49,5 @@ pub use watch::{
     Outcome, Report, Scheduler, assess_bump, poll_once, poll_once_with, submit_once,
     submit_once_with, watch,
 };
-pub use watchfile::{WatchEntry, WatchSet};
+pub use status::StatusRecord;
+pub use watchfile::{Coverage, WatchEntry, WatchSet, coverage};

@@ -32,6 +32,7 @@ use upstream_watcher::{
 const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
        upstream-watcher submit (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR --closure NAME --designer-mcp 'CMD [ARGS...]' [--state-root DIR] [--api-base URL]
        upstream-watcher watch  --config FILE [--once]
+       upstream-watcher status --config FILE
 
 poll runs one read-only poll of an upstream and reports what it
 observed, printing the recipe.toml bump a new version would produce
@@ -82,6 +83,10 @@ fn run(args: &[String]) -> Result<(), Failure> {
         "watch" => {
             let opts = WatchOpts::parse(rest)?;
             watch_cmd(&opts)
+        }
+        "status" => {
+            let config = config_flag(rest)?;
+            status_cmd(&config)
         }
         other => Err(Failure::Usage(format!("unknown subcommand {other:?}"))),
     }
@@ -369,6 +374,99 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
         }
     }
     Ok(())
+}
+
+/// Shared `--config FILE` parse for subcommands that take only that.
+fn config_flag(args: &[String]) -> Result<PathBuf, Failure> {
+    let mut config = None;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--config" => {
+                config = Some(PathBuf::from(it.next().cloned().ok_or_else(|| {
+                    Failure::Usage("--config needs a value".into())
+                })?));
+            }
+            other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
+        }
+    }
+    config.ok_or_else(|| Failure::Usage("status requires --config FILE".into()))
+}
+
+fn status_cmd(config: &std::path::Path) -> Result<(), Failure> {
+    let set = watchfile::load(config).map_err(runtime)?;
+    let records = upstream_watcher::status::load_all(&set.state_root).map_err(runtime)?;
+    let by_name: std::collections::HashMap<&str, &upstream_watcher::StatusRecord> =
+        records.iter().map(|r| (r.name.as_str(), r)).collect();
+    let now = upstream_watcher::status::now_unix();
+
+    println!("upstreams: {} configured", set.entries.len());
+    let mut flagged = Vec::new();
+    let mut erroring = Vec::new();
+    for e in &set.entries {
+        match by_name.get(e.name.as_str()) {
+            Some(r) => {
+                println!(
+                    "  {:<24} {:<16} {:>8}  {}",
+                    e.name,
+                    r.outcome,
+                    age(now, r.last_poll),
+                    if r.flagged { "[FLAGGED]" } else { "" }
+                );
+                if r.flagged {
+                    flagged.push((e.name.as_str(), r.detail.as_str()));
+                }
+                if r.outcome == "error" {
+                    erroring.push((e.name.as_str(), r.consecutive_failures, r.detail.as_str()));
+                }
+            }
+            None => println!("  {:<24} {:<16} {:>8}", e.name, "(never polled)", "-"),
+        }
+    }
+
+    if !flagged.is_empty() {
+        println!("\nflagged (branch decision needed): {}", flagged.len());
+        for (name, detail) in &flagged {
+            println!("  {name}: {detail}");
+        }
+    }
+    if !erroring.is_empty() {
+        println!("\nerroring: {}", erroring.len());
+        for (name, fails, detail) in &erroring {
+            println!("  {name} (x{fails}): {detail}");
+        }
+    }
+
+    match watchfile::coverage(&set).map_err(runtime)? {
+        Some(cov) => {
+            println!(
+                "\ncoverage: {} watched, {} drift (unwatched but watchable), {} unwatchable",
+                cov.watched.len(),
+                cov.drift.len(),
+                cov.unwatchable.len()
+            );
+            if !cov.drift.is_empty() {
+                println!("  DRIFT -- registry recipes with no watch entry:");
+                println!("    {}", cov.drift.join(" "));
+            }
+        }
+        None => println!("\ncoverage: n/a (no recipe_root in config)"),
+    }
+    Ok(())
+}
+
+/// Humanize an age in seconds: 12s / 5m / 3h / 4d.
+fn age(now: u64, then: u64) -> String {
+    let s = now.saturating_sub(then);
+    if s < 60 {
+        format!("{s}s")
+    } else if s < 3600 {
+        format!("{}m", s / 60)
+    } else if s < 86400 {
+        format!("{}h", s / 3600)
+    } else {
+        format!("{}d", s / 86400)
+    }
 }
 
 fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {

@@ -56,6 +56,12 @@ pub const DEFAULT_POLL_INTERVAL_SECS: u64 = 6 * 60 * 60;
 pub struct WatchSet {
     /// designer-mcp server command, whitespace-split.
     pub designer_mcp: Vec<String>,
+    /// Watcher-owned state root (shared by all entries).
+    pub state_root: PathBuf,
+    /// Registry root, when configured -- enables the coverage check
+    /// (registry recipes with no watch entry = seeding drift). `None`
+    /// when every entry set an explicit `tree`.
+    pub recipe_root: Option<PathBuf>,
     pub entries: Vec<WatchEntry>,
 }
 
@@ -274,8 +280,63 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
     }
     Ok(WatchSet {
         designer_mcp,
+        state_root,
+        recipe_root: raw.recipe_root,
         entries,
     })
+}
+
+/// Registry coverage: which recipes under `recipe_root` are watched,
+/// which are unwatched but watchable (seeding drift), and which have
+/// no upstream to watch (source-less synthetic packages).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Coverage {
+    pub watched: Vec<String>,
+    pub drift: Vec<String>,
+    pub unwatchable: Vec<String>,
+}
+
+/// Diff the watch set against the registry. `None` when the config
+/// set no `recipe_root` (every entry used an explicit tree, so there
+/// is no registry to diff against).
+pub fn coverage(set: &WatchSet) -> Result<Option<Coverage>, Error> {
+    let Some(root) = set.recipe_root.as_ref() else {
+        return Ok(None);
+    };
+    let watched: BTreeSet<&str> = set.entries.iter().map(|e| e.name.as_str()).collect();
+    let mut cov = Coverage::default();
+    let entries = std::fs::read_dir(root).map_err(|source| Error::Read {
+        path: root.clone(),
+        source,
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| Error::Read {
+            path: root.clone(),
+            source,
+        })?;
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if watched.contains(name.as_str()) {
+            cov.watched.push(name);
+            continue;
+        }
+        let recipe = crate::bump::recipe_path(&entry.path());
+        let watchable = std::fs::read_to_string(&recipe)
+            .ok()
+            .and_then(|text| crate::bump::primary_filename_and_version(&text, &recipe).ok())
+            .is_some();
+        if watchable {
+            cov.drift.push(name);
+        } else {
+            cov.unwatchable.push(name);
+        }
+    }
+    cov.watched.sort();
+    cov.drift.sort();
+    cov.unwatchable.sort();
+    Ok(Some(cov))
 }
 
 /// Auto-derive an index version_regex from the recipe's current
@@ -802,6 +863,49 @@ github = "madler/zlib"
         let p = dir.path().join("watch.toml");
         std::fs::write(&p, FULL).unwrap();
         assert_eq!(load(&p).unwrap().entries.len(), 3);
+    }
+
+    #[test]
+    fn coverage_classifies_watched_drift_and_unwatchable() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("recipes");
+        let plant = |name: &str, body: &str| {
+            let d = root.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("recipe.toml"), body).unwrap();
+        };
+        // watched (has an entry), drift (no entry, has a source url),
+        // unwatchable (no entry, no source url).
+        plant("zlib", "[recipe]\nname=\"zlib\"\nversion=\"1\"\nrelease=1\n");
+        plant(
+            "drifter",
+            "[recipe]\nname=\"drifter\"\nversion=\"1.0\"\nrelease=1\n\n[[source]]\nurl=\"https://x/drifter-1.0.tar.gz\"\nsha256=\"0\"\n",
+        );
+        plant("filesystem", "[recipe]\nname=\"filesystem\"\nversion=\"1\"\nrelease=1\n");
+
+        let toml = format!(
+            "state_root = \"/s\"\nrecipe_root = \"{}\"\nclosure = \"c\"\ndesigner_mcp = \"d\"\n\n[[upstream]]\nname = \"zlib\"\ngithub = \"madler/zlib\"\n",
+            root.display()
+        );
+        let set = parse_str(&toml).unwrap();
+        let cov = coverage(&set).unwrap().unwrap();
+        assert_eq!(cov.watched, vec!["zlib"]);
+        assert_eq!(cov.drift, vec!["drifter"]);
+        assert_eq!(cov.unwatchable, vec!["filesystem"]);
+    }
+
+    #[test]
+    fn coverage_is_none_without_recipe_root() {
+        let set = parse_str(&one_upstream(
+            "name = \"z\"\ngithub = \"a/z\"\ntree = \"/abs/z\"",
+        ))
+        .unwrap();
+        // one_upstream sets recipe_root, so override: build a config
+        // with explicit trees and no recipe_root.
+        let no_root = "state_root = \"/s\"\nclosure = \"c\"\ndesigner_mcp = \"d\"\n\n[[upstream]]\nname = \"z\"\ngithub = \"a/z\"\ntree = \"/abs/z\"\n";
+        let set2 = parse_str(no_root).unwrap();
+        assert!(coverage(&set2).unwrap().is_none());
+        let _ = set; // first parse exercises the recipe_root path
     }
 
     #[test]

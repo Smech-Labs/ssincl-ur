@@ -11,6 +11,7 @@ use crate::fetcher::{Fetcher, UreqFetcher};
 use crate::github;
 use crate::handoff::{self, CandidateSubmission, DesignerHandoff, SubmitReceipt};
 use crate::state::{TreeState, load, store};
+use crate::status;
 use crate::version::NewVersion;
 use crate::watchfile::WatchEntry;
 
@@ -328,9 +329,38 @@ impl Scheduler {
                     emit(&format!("{name}: error: {e}; backing off {}s", wait.as_secs()));
                 }
             }
+            let record = status_record(&name, &result, slot.failures);
+            if let Err(e) = status::write(&slot.entry.config.state_root, &record) {
+                emit(&format!("{name}: status write failed: {e}"));
+            }
             reports.push(Report { name, result });
         }
         reports
+    }
+}
+
+/// Build the observability record for a just-finished poll.
+fn status_record(name: &str, result: &Result<Outcome, Error>, failures: u32) -> status::StatusRecord {
+    let (outcome, detail, flagged) = match result {
+        Ok(o) => {
+            let kind = match o {
+                Outcome::Unchanged => "unchanged",
+                Outcome::OffTrack { .. } => "off-track",
+                Outcome::AlreadyCurrent { .. } => "already-current",
+                Outcome::Submitted { .. } => "submitted",
+            };
+            let flagged = matches!(o, Outcome::Submitted { flag: Some(_), .. });
+            (kind.to_string(), describe(o), flagged)
+        }
+        Err(e) => ("error".to_string(), e.to_string(), false),
+    };
+    status::StatusRecord {
+        name: name.to_string(),
+        last_poll: status::now_unix(),
+        outcome,
+        detail,
+        flagged,
+        consecutive_failures: failures,
     }
 }
 
@@ -1001,6 +1031,42 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         assert!(matches!(err, Error::HttpStatus { status: 503, .. }), "{err:?}");
         assert_eq!(h.count(), 0);
         assert_eq!(load(&e.config.state_root, "repo").unwrap(), None);
+    }
+
+    #[test]
+    fn scheduler_writes_a_status_record_per_poll() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let state_root = e.config.state_root.clone();
+        let t0 = Instant::now();
+        let mut s = Scheduler::new(vec![e], t0).unwrap();
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.2"))]);
+        let h = MockHandoff::new();
+        s.run_due_with(t0, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
+        let recs = crate::status::load_all(&state_root).unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].name, "repo");
+        assert_eq!(recs[0].outcome, "already-current");
+        assert_eq!(recs[0].consecutive_failures, 0);
+    }
+
+    #[test]
+    fn scheduler_status_records_an_error_with_failure_count() {
+        let dir = tempdir().unwrap();
+        let mut e = entry(dir.path());
+        // No recipe -> Read error after the poll.
+        e.config.recipe_dir = dir.path().join("missing");
+        std::fs::create_dir_all(dir.path().join("missing")).unwrap();
+        let state_root = e.config.state_root.clone();
+        e.name = "missing".into();
+        let t0 = Instant::now();
+        let mut s = Scheduler::new(vec![e], t0).unwrap();
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3"))]);
+        let h = MockHandoff::new();
+        s.run_due_with(t0, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
+        let recs = crate::status::load_all(&state_root).unwrap();
+        assert_eq!(recs[0].outcome, "error");
+        assert_eq!(recs[0].consecutive_failures, 1);
     }
 
     #[test]

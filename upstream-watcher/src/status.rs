@@ -1,0 +1,158 @@
+//! Per-upstream observability records: what the last poll did, so a
+//! `status` view can answer "when was each upstream last checked,
+//! which are erroring, which are off-track or flagged" without
+//! tailing the journal.
+//!
+//! Distinct from [`crate::state`]: that holds the idempotency-
+//! critical `last_seen` (written only when it advances); this holds
+//! the monitoring trail (written after EVERY poll, including
+//! unchanged and error). One `<state_root>/status/<name>.toml` per
+//! upstream, atomic-rename like everything else. Best-effort -- a
+//! status-write failure never fails a poll.
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::Error;
+
+/// What the last poll of one upstream did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusRecord {
+    pub name: String,
+    /// Wall-clock of the last poll, unix seconds.
+    pub last_poll: u64,
+    /// `unchanged` | `off-track` | `already-current` | `submitted` |
+    /// `error`.
+    pub outcome: String,
+    /// Human one-liner: the version transition, target id + flag, or
+    /// the error message.
+    pub detail: String,
+    /// A branch-anomaly flag fired on this poll.
+    #[serde(default)]
+    pub flagged: bool,
+    /// Consecutive failures (drives backoff); 0 when healthy.
+    #[serde(default)]
+    pub consecutive_failures: u32,
+}
+
+/// Seconds since the unix epoch, now. Saturates to 0 before 1970
+/// (clock skew) rather than panicking.
+pub fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn status_dir(state_root: &Path) -> PathBuf {
+    state_root.join("status")
+}
+
+/// Path the status record for `name` lives at.
+pub fn status_path(state_root: &Path, name: &str) -> PathBuf {
+    status_dir(state_root).join(format!("{name}.toml"))
+}
+
+/// Write `rec` for its upstream (atomic rename; creates `status/`).
+pub fn write(state_root: &Path, rec: &StatusRecord) -> Result<(), Error> {
+    let path = status_path(state_root, &rec.name);
+    let text = toml::to_string(rec).map_err(|source| Error::Serialize { source })?;
+    repo_layout::atomic_write(&path, text.as_bytes()).map_err(|source| Error::Write { path, source })
+}
+
+/// Load every status record under `state_root`, sorted by name. A
+/// missing `status/` dir is the never-run case -> empty, not an
+/// error.
+pub fn load_all(state_root: &Path) -> Result<Vec<StatusRecord>, Error> {
+    let dir = status_dir(state_root);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(Error::Read { path: dir, source }),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|source| Error::Read {
+                path: dir.clone(),
+                source,
+            })?
+            .path();
+        if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).map_err(|source| Error::Read {
+            path: path.clone(),
+            source,
+        })?;
+        let rec: StatusRecord = toml::from_str(&text).map_err(|source| Error::Parse {
+            path: path.clone(),
+            source,
+        })?;
+        out.push(rec);
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn rec(name: &str, outcome: &str) -> StatusRecord {
+        StatusRecord {
+            name: name.into(),
+            last_poll: 1_700_000_000,
+            outcome: outcome.into(),
+            detail: "d".into(),
+            flagged: false,
+            consecutive_failures: 0,
+        }
+    }
+
+    #[test]
+    fn write_then_load_roundtrips_sorted() {
+        let dir = tempdir().unwrap();
+        write(dir.path(), &rec("zlib", "unchanged")).unwrap();
+        write(dir.path(), &rec("acl", "submitted")).unwrap();
+        let all = load_all(dir.path()).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].name, "acl");
+        assert_eq!(all[1].name, "zlib");
+    }
+
+    #[test]
+    fn load_all_is_empty_before_any_poll() {
+        let dir = tempdir().unwrap();
+        assert!(load_all(dir.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn write_creates_the_status_dir_and_uses_atomic_rename() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("state");
+        write(&root, &rec("acl", "unchanged")).unwrap();
+        assert!(root.join("status").is_dir());
+        let entries: Vec<String> = std::fs::read_dir(root.join("status"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["acl.toml".to_string()]);
+    }
+
+    #[test]
+    fn write_overwrites_prior_record() {
+        let dir = tempdir().unwrap();
+        write(dir.path(), &rec("acl", "unchanged")).unwrap();
+        let mut updated = rec("acl", "submitted");
+        updated.flagged = true;
+        write(dir.path(), &updated).unwrap();
+        let all = load_all(dir.path()).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].outcome, "submitted");
+        assert!(all[0].flagged);
+    }
+}
