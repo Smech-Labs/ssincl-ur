@@ -33,6 +33,7 @@ const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --ani
        upstream-watcher submit (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR --closure NAME --designer-mcp 'CMD [ARGS...]' [--state-root DIR] [--api-base URL]
        upstream-watcher watch  --config FILE [--once]
        upstream-watcher status --config FILE
+       upstream-watcher gen-config --recipe-root DIR --closure NAME --designer-mcp 'CMD' [--overrides FILE] [--state-root DIR] [--poll-interval SECS] [--out FILE]
 
 poll runs one read-only poll of an upstream and reports what it
 observed, printing the recipe.toml bump a new version would produce
@@ -87,6 +88,10 @@ fn run(args: &[String]) -> Result<(), Failure> {
         "status" => {
             let config = config_flag(rest)?;
             status_cmd(&config)
+        }
+        "gen-config" => {
+            let opts = GenOpts::parse(rest)?;
+            gen_cmd(&opts)
         }
         other => Err(Failure::Usage(format!("unknown subcommand {other:?}"))),
     }
@@ -440,9 +445,10 @@ fn status_cmd(config: &std::path::Path) -> Result<(), Failure> {
     match watchfile::coverage(&set).map_err(runtime)? {
         Some(cov) => {
             println!(
-                "\ncoverage: {} watched, {} drift (unwatched but watchable), {} unwatchable",
+                "\ncoverage: {} watched, {} drift (unwatched but watchable), {} excluded, {} unwatchable",
                 cov.watched.len(),
                 cov.drift.len(),
+                cov.excluded.len(),
                 cov.unwatchable.len()
             );
             if !cov.drift.is_empty() {
@@ -467,6 +473,106 @@ fn age(now: u64, then: u64) -> String {
     } else {
         format!("{}d", s / 86400)
     }
+}
+
+struct GenOpts {
+    recipe_root: PathBuf,
+    closure: String,
+    designer_mcp: String,
+    state_root: Option<String>,
+    poll_interval: Option<u64>,
+    overrides: Option<PathBuf>,
+    out: Option<PathBuf>,
+}
+
+impl GenOpts {
+    fn parse(args: &[String]) -> Result<Self, Failure> {
+        let (mut recipe_root, mut closure, mut designer_mcp) = (None, None, None);
+        let (mut state_root, mut poll_interval, mut overrides, mut out) = (None, None, None, None);
+        let mut it = args.iter();
+        while let Some(flag) = it.next() {
+            let mut value = |what: &str| {
+                it.next()
+                    .cloned()
+                    .ok_or_else(|| Failure::Usage(format!("{what} needs a value")))
+            };
+            match flag.as_str() {
+                "--recipe-root" => recipe_root = Some(PathBuf::from(value("--recipe-root")?)),
+                "--closure" => closure = Some(value("--closure")?),
+                "--designer-mcp" => designer_mcp = Some(value("--designer-mcp")?),
+                "--state-root" => state_root = Some(value("--state-root")?),
+                "--poll-interval" => {
+                    poll_interval = Some(value("--poll-interval")?.parse().map_err(|_| {
+                        Failure::Usage("--poll-interval wants an integer (seconds)".into())
+                    })?)
+                }
+                "--overrides" => overrides = Some(PathBuf::from(value("--overrides")?)),
+                "--out" => out = Some(PathBuf::from(value("--out")?)),
+                other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
+            }
+        }
+        Ok(Self {
+            recipe_root: recipe_root
+                .ok_or_else(|| Failure::Usage("gen-config requires --recipe-root DIR".into()))?,
+            closure: closure
+                .ok_or_else(|| Failure::Usage("gen-config requires --closure NAME".into()))?,
+            designer_mcp: designer_mcp.ok_or_else(|| {
+                Failure::Usage("gen-config requires --designer-mcp 'CMD [ARGS...]'".into())
+            })?,
+            state_root,
+            poll_interval,
+            overrides,
+            out,
+        })
+    }
+}
+
+fn gen_cmd(o: &GenOpts) -> Result<(), Failure> {
+    use upstream_watcher::generate::{self, GenKind};
+    let overrides = match &o.overrides {
+        Some(p) => generate::load_overrides(p).map_err(runtime)?,
+        None => generate::Overrides::new(),
+    };
+    let entries = generate::generate(&o.recipe_root, &overrides).map_err(runtime)?;
+    let header = generate::Header {
+        state_root: o.state_root.clone(),
+        recipe_root: o.recipe_root.display().to_string(),
+        closure: o.closure.clone(),
+        designer_mcp: o.designer_mcp.clone(),
+        poll_interval: o.poll_interval,
+    };
+    let toml = generate::render(&header, &entries);
+
+    let (mut gh, mut an, mut ix, mut excl, mut skip) = (0, 0, 0, 0, 0);
+    for e in &entries {
+        match e.kind {
+            GenKind::Github(_) => gh += 1,
+            GenKind::Anitya { .. } => an += 1,
+            GenKind::Index { .. } => ix += 1,
+            GenKind::Excluded => excl += 1,
+            GenKind::Skipped(_) => skip += 1,
+        }
+    }
+    let watched = gh + an + ix;
+    if watched == 0 {
+        return Err(Failure::Runtime(format!(
+            "no watchable recipes under {}",
+            o.recipe_root.display()
+        )));
+    }
+    eprintln!(
+        "gen-config: {watched} watched ({gh} github, {an} anitya, {ix} index), {excl} excluded, {skip} unwatchable"
+    );
+
+    match &o.out {
+        Some(path) => {
+            std::fs::write(path, &toml)
+                .map_err(|e| Failure::Runtime(format!("write {}: {e}", path.display())))?;
+            eprintln!("gen-config: wrote {}", path.display());
+        }
+        None => print!("{toml}"),
+    }
+    Ok(())
 }
 
 fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {

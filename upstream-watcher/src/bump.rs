@@ -74,6 +74,20 @@ pub struct BumpPlan {
 /// is already at that version: polling twice for the same version
 /// must not produce two bumps. `path` is error context only;
 /// nothing is read or written.
+/// The primary source url, if the recipe has one. `Ok(None)` for a
+/// source-less recipe (synthetic packages) -- the seeding generator
+/// uses this to classify a recipe as unwatchable rather than failing.
+pub(crate) fn primary_source_url(
+    recipe_text: &str,
+    path: &Path,
+) -> Result<Option<String>, Error> {
+    let doc: RecipeDoc = toml::from_str(recipe_text).map_err(|source| Error::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(doc.sources.iter().find_map(|s| s.url.clone()))
+}
+
 /// The primary source's filename and the recipe's current version --
 /// the inputs the directory-index backend needs to auto-derive a
 /// version_regex when the watch-config omits an explicit pattern.

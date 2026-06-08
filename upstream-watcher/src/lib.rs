@@ -26,6 +26,7 @@ pub mod bump;
 mod config;
 mod error;
 mod fetcher;
+pub mod generate;
 mod github;
 pub mod handoff;
 mod index;

@@ -1,0 +1,55 @@
+# upstream-watcher overrides catalog -- example.
+#
+# The curated layer the seeding generator merges on top of its
+# mechanical backend inference (github from the source url; Anitya by
+# recipe name otherwise). This file holds ONLY the judgment calls
+# inference cannot make. It is the hand-maintained, exported piece;
+# the generated watch-config is regenerated freely.
+#
+#   upstream-watcher gen-config --recipe-root /data/recipes/dev/recipes \
+#       --closure upstream-bumps --designer-mcp 'designer-mcp serve /data/designer' \
+#       --overrides this-file.toml --out /data/config/upstream-watch.toml
+#
+# Each table is keyed by the recipe name. Keys:
+#   anitya  = "PKG"   poll this release-monitoring.org package instead
+#                     of the recipe name (name remaps)
+#   github  = "O/R"   force the GitHub backend
+#   index   = "URL"   use the directory-index backend (what Anitya
+#                     does not cover); pattern auto-derives if omitted
+#   pattern = "RE"    explicit index regex
+#   track   = "..."   version-track constraint (e.g. {int}.{even})
+#   distro  = "NAME"  Anitya distro (default Fedora)
+#   watch   = false   exclude from watching (recorded in the config's
+#                     exclude list; not counted as drift)
+
+# --- Anitya name remaps (recipe name != release-monitoring.org package) ---
+
+# Fedora "gnupg" is the legacy 1.4 branch; the modern recipe is gnupg2.
+# It also has a stable/dev split (stable on even minors), so pin it.
+[gnupg]
+anitya = "gnupg2"
+track = "{int}.{even}"
+
+[mpc]
+anitya = "libmpc"
+
+[python]
+anitya = "python3.14"
+
+[setuptools]
+anitya = "python-setuptools"
+
+[jinja2]
+anitya = "python-jinja2"
+
+[markupsafe]
+anitya = "python-markupsafe"
+
+[flit_core]
+anitya = "python-flit-core"
+
+# --- Directory-index fallback (no Anitya Fedora mapping) ---
+
+# isl: release-monitoring.org has no Fedora package; watch the listing.
+[isl]
+index = "https://libisl.sourceforge.io/"

@@ -62,6 +62,8 @@ pub struct WatchSet {
     /// (registry recipes with no watch entry = seeding drift). `None`
     /// when every entry set an explicit `tree`.
     pub recipe_root: Option<PathBuf>,
+    /// Recipes deliberately not watched -- excluded from drift.
+    pub excluded: Vec<String>,
     pub entries: Vec<WatchEntry>,
 }
 
@@ -91,6 +93,8 @@ struct RawFile {
     closure: Option<String>,
     designer_mcp: String,
     poll_interval: Option<u64>,
+    #[serde(default)]
+    exclude: Vec<String>,
     #[serde(default)]
     upstream: Vec<RawUpstream>,
 }
@@ -282,6 +286,7 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
         designer_mcp,
         state_root,
         recipe_root: raw.recipe_root,
+        excluded: raw.exclude,
         entries,
     })
 }
@@ -294,6 +299,8 @@ pub struct Coverage {
     pub watched: Vec<String>,
     pub drift: Vec<String>,
     pub unwatchable: Vec<String>,
+    /// Deliberately excluded (config `exclude` list) -- not drift.
+    pub excluded: Vec<String>,
 }
 
 /// Diff the watch set against the registry. `None` when the config
@@ -304,6 +311,7 @@ pub fn coverage(set: &WatchSet) -> Result<Option<Coverage>, Error> {
         return Ok(None);
     };
     let watched: BTreeSet<&str> = set.entries.iter().map(|e| e.name.as_str()).collect();
+    let excluded: BTreeSet<&str> = set.excluded.iter().map(|s| s.as_str()).collect();
     let mut cov = Coverage::default();
     let entries = std::fs::read_dir(root).map_err(|source| Error::Read {
         path: root.clone(),
@@ -322,6 +330,10 @@ pub fn coverage(set: &WatchSet) -> Result<Option<Coverage>, Error> {
             cov.watched.push(name);
             continue;
         }
+        if excluded.contains(name.as_str()) {
+            cov.excluded.push(name);
+            continue;
+        }
         let recipe = crate::bump::recipe_path(&entry.path());
         let watchable = std::fs::read_to_string(&recipe)
             .ok()
@@ -336,6 +348,7 @@ pub fn coverage(set: &WatchSet) -> Result<Option<Coverage>, Error> {
     cov.watched.sort();
     cov.drift.sort();
     cov.unwatchable.sort();
+    cov.excluded.sort();
     Ok(Some(cov))
 }
 
