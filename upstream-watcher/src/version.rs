@@ -1,8 +1,6 @@
+use std::cmp::Ordering;
+
 /// A newly observed upstream version, returned by [`poll_once`].
-///
-/// Currently a thin record; the comparator and version-shape
-/// handling (release candidates, date-stamped, hash-suffixed) lands
-/// alongside the first polling backend.
 ///
 /// [`poll_once`]: crate::poll_once
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +9,92 @@ pub struct NewVersion {
     pub raw: String,
     /// URL the new tarball / archive can be fetched from.
     pub artifact_url: String,
+}
+
+/// An upstream version ordered by its numeric dot-segments.
+///
+/// The GitHub and Anitya backends hand us "the latest" directly, so
+/// detection there has gotten by on string equality. A directory
+/// index hands us the whole list (`isl-0.9`, `isl-0.10`, ...,
+/// `isl-0.27`), where lexical order ranks `0.9` above `0.27` -- so
+/// picking the newest needs a real numeric comparator.
+///
+/// The raw string is normalized (tag prefix and `_` separator
+/// stripped, as everywhere else) and split into integer segments;
+/// trailing-zero segments are dropped so `1.2` and `1.2.0` compare
+/// (and hash) equal. A component that is not a pure integer (an
+/// `rc`/`beta` suffix, a date hash) makes the whole version
+/// unorderable -- [`parse`](Self::parse) returns `None`, which the
+/// directory backend uses to ignore pre-releases.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Version {
+    segments: Vec<u64>,
+}
+
+impl Version {
+    pub(crate) fn parse(raw: &str) -> Option<Version> {
+        // Strip a leading tag prefix (the run before the first
+        // digit: `v`, `openssl-`, `R_`, ...), then require what
+        // remains to be purely numeric segments separated by `.` or
+        // `_`. This deliberately does NOT reuse `normalize`, whose
+        // greedy trailing-digit extraction would read "0.28rc1" as
+        // version "1"; for ordering, an embedded `rc`/`beta`/`-1`
+        // must make the whole version unorderable (so pre-releases
+        // are skipped, not mis-ranked).
+        let first_digit = raw.find(|c: char| c.is_ascii_digit())?;
+        let rest = &raw[first_digit..];
+        if !rest
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == '_')
+        {
+            return None;
+        }
+        let mut segments = rest
+            .split(['.', '_'])
+            .map(|s| s.parse::<u64>().ok())
+            .collect::<Option<Vec<u64>>>()?;
+        while segments.len() > 1 && *segments.last().unwrap() == 0 {
+            segments.pop();
+        }
+        if segments.is_empty() {
+            return None;
+        }
+        Some(Version { segments })
+    }
+
+    /// The highest version among `raws`, returned in its original
+    /// string form. Unorderable entries are skipped; `None` when
+    /// nothing parsed.
+    pub(crate) fn latest_of<'a, I>(raws: I) -> Option<&'a str>
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
+        raws.into_iter()
+            .filter_map(|raw| Version::parse(raw).map(|v| (v, raw)))
+            .max_by(|a, b| a.0.cmp(&b.0))
+            .map(|(_, raw)| raw)
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let n = self.segments.len().max(other.segments.len());
+        for i in 0..n {
+            let a = self.segments.get(i).copied().unwrap_or(0);
+            let b = other.segments.get(i).copied().unwrap_or(0);
+            match a.cmp(&b) {
+                Ordering::Equal => continue,
+                ord => return ord,
+            }
+        }
+        Ordering::Equal
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// The shape of an upstream tag around its embedded version: a
@@ -81,7 +165,78 @@ pub(crate) fn normalize(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{TagTemplate, normalize};
+    use super::{TagTemplate, Version, normalize};
+
+    fn v(s: &str) -> Version {
+        Version::parse(s).unwrap()
+    }
+
+    #[test]
+    fn numeric_order_beats_lexical_order() {
+        // The trap a directory index sets: "0.9" sorts after "0.27"
+        // lexically but is the older release.
+        assert!(v("0.9") < v("0.27"));
+        assert!(v("0.10") > v("0.9"));
+        assert!(v("1.100") > v("1.99"));
+    }
+
+    #[test]
+    fn trailing_zeros_do_not_change_identity_or_order() {
+        assert_eq!(v("1.2"), v("1.2.0"));
+        assert_eq!(v("1.2.0.0"), v("1.2"));
+        assert!(v("1.2") < v("1.2.1"));
+        assert!(v("0.11") < v("0.11.1"));
+    }
+
+    #[test]
+    fn normalizes_tag_shapes_before_comparing() {
+        assert_eq!(v("v1.4.6"), v("1.4.6"));
+        assert!(v("R_2_8_0") < v("R_2_8_1"));
+        assert!(v("openssl-3.5.6") < v("openssl-4.0.0"));
+    }
+
+    #[test]
+    fn non_numeric_components_are_unorderable() {
+        // A clean dotted version parses; a hash/date-suffixed or
+        // alpha-tailed one does not (so the backend skips it).
+        assert!(Version::parse("1.2.3").is_some());
+        assert!(Version::parse("1.2.x").is_none());
+        assert!(Version::parse("nodigits").is_none());
+        assert!(Version::parse("").is_none());
+    }
+
+    #[test]
+    fn latest_of_the_isl_listing_picks_the_newest() {
+        // The full isl-*.tar.* version set from the live index page,
+        // deliberately out of order and including the lexical trap.
+        let listing = [
+            "0.07", "0.08", "0.09", "0.10", "0.11", "0.11.1", "0.11.2", "0.12", "0.12.1",
+            "0.12.2", "0.13", "0.14", "0.14.1", "0.15", "0.16", "0.16.1", "0.17", "0.17.1",
+            "0.18", "0.19", "0.20", "0.21", "0.22", "0.22.1", "0.23", "0.24", "0.25", "0.26",
+            "0.27",
+        ];
+        assert_eq!(Version::latest_of(listing), Some("0.27"));
+        // ...and it is the leading-zero "0.09" vs "0.10" ordering,
+        // not string max, that drives it.
+        assert_eq!(Version::latest_of(["0.9", "0.27", "0.10"]), Some("0.27"));
+    }
+
+    #[test]
+    fn latest_of_skips_unorderable_and_handles_empty() {
+        assert_eq!(
+            Version::latest_of(["1.2", "garbage", "1.3-rc-x"]),
+            Some("1.2")
+        );
+        assert_eq!(Version::latest_of([] as [&str; 0]), None);
+        assert_eq!(Version::latest_of(["junk"]), None);
+    }
+
+    #[test]
+    fn latest_of_returns_the_original_string_form() {
+        // The winner comes back verbatim (tag prefix intact) so the
+        // caller can feed it straight to bump planning.
+        assert_eq!(Version::latest_of(["v1.2.0", "v1.10.0"]), Some("v1.10.0"));
+    }
 
     #[test]
     fn normalize_strips_tag_style_v_prefix() {

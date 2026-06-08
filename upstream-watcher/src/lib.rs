@@ -27,6 +27,7 @@ mod error;
 mod fetcher;
 mod github;
 pub mod handoff;
+mod index;
 mod state;
 pub mod track;
 mod version;

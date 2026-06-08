@@ -12,6 +12,9 @@ description = "Polls upstream release feeds (release-monitoring.org, GitHub/GitL
 [dependencies]
 hex = { workspace = true }
 mcp-stdio = { path = "../mcp-stdio" }
+# Directory-index backend matches release filenames on a listing
+# page; same pin as designer (rust-lang/regex, std only).
+regex = { version = "1", default-features = false, features = ["std"] }
 repo-layout = { path = "../repo-layout" }
 serde = { workspace = true }
 serde_json = { workspace = true }

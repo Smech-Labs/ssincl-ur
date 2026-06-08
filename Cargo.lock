@@ -4360,6 +4360,7 @@ version = "0.0.0"
 dependencies = [
  "hex",
  "mcp-stdio",
+ "regex",
  "repo-layout",
  "serde",
  "serde_json",

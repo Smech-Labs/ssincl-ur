@@ -1,0 +1,187 @@
+//! Directory-index backend: the generic fallback for upstreams that
+//! neither GitHub releases nor Anitya cover (isl, and the long tail
+//! that publishes tarballs on a plain listing page).
+//!
+//! Fetch the index page, regex its raw bytes for release filenames,
+//! and pick the highest version. Unlike GitHub/Anitya -- which each
+//! hand back "the latest" -- a listing exposes the whole history, so
+//! this is the one backend that needs the numeric
+//! [`Version`](crate::version::Version) comparator: lexically
+//! `isl-0.9` outranks `isl-0.27`, numerically it does not.
+//!
+//! Matching the raw response (not parsed HTML) keeps it agnostic to
+//! the listing's layout -- Apache autoindex, a hand-written project
+//! page, an FTP-over-HTTP gateway all look the same to a filename
+//! regex. The `version_regex` must carry one capture group around
+//! the version; capture group 0 (the whole match) is taken as the
+//! release filename for the reported artifact URL.
+
+use regex::Regex;
+
+use crate::error::Error;
+use crate::fetcher::Fetcher;
+use crate::version::{NewVersion, Version};
+
+pub(crate) fn poll(
+    index_url: &str,
+    version_regex: &str,
+    fetcher: &dyn Fetcher,
+) -> Result<Option<NewVersion>, Error> {
+    let re = compile(version_regex, index_url)?;
+    let resp = fetcher.get(index_url)?;
+    if resp.status == 404 {
+        return Ok(None);
+    }
+    if !resp.is_success() {
+        return Err(Error::HttpStatus {
+            url: index_url.to_string(),
+            status: resp.status,
+        });
+    }
+
+    // (version, whole-filename-match) for every release link on the
+    // page; one filename per version once the regex pins an
+    // extension.
+    let candidates: Vec<(&str, &str)> = re
+        .captures_iter(&resp.body)
+        .filter_map(|c| Some((c.get(1)?.as_str(), c.get(0)?.as_str())))
+        .collect();
+    let Some(latest) = Version::latest_of(candidates.iter().map(|(v, _)| *v)) else {
+        return Ok(None);
+    };
+    let filename = candidates
+        .iter()
+        .find(|(v, _)| *v == latest)
+        .map(|(_, f)| *f)
+        .expect("latest came from candidates");
+    Ok(Some(NewVersion {
+        raw: latest.to_string(),
+        artifact_url: join(index_url, filename),
+    }))
+}
+
+/// Compile `version_regex`, rejecting an uncompilable pattern or one
+/// with no capture group as a configuration error.
+pub(crate) fn compile(version_regex: &str, index_url: &str) -> Result<Regex, Error> {
+    let re = Regex::new(version_regex).map_err(|e| Error::BadResponse {
+        url: index_url.to_string(),
+        message: format!("invalid version_regex {version_regex:?}: {e}"),
+    })?;
+    if re.captures_len() < 2 {
+        return Err(Error::BadResponse {
+            url: index_url.to_string(),
+            message: format!(
+                "version_regex {version_regex:?} needs a capture group around the version"
+            ),
+        });
+    }
+    Ok(re)
+}
+
+/// Resolve a matched filename against the index URL. An absolute
+/// match (already a URL) is taken as-is; otherwise it is the index
+/// directory's child.
+fn join(index_url: &str, filename: &str) -> String {
+    if filename.starts_with("http://") || filename.starts_with("https://") {
+        return filename.to_string();
+    }
+    format!("{}/{}", index_url.trim_end_matches('/'), filename)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fetcher::HttpResponse;
+    use std::sync::Mutex;
+
+    struct OneShot(Mutex<Option<HttpResponse>>);
+
+    impl OneShot {
+        fn new(status: u16, body: &str) -> Self {
+            Self(Mutex::new(Some(HttpResponse {
+                status,
+                body: body.into(),
+            })))
+        }
+    }
+
+    impl Fetcher for OneShot {
+        fn get(&self, _url: &str) -> Result<HttpResponse, Error> {
+            Ok(self.0.lock().unwrap().take().expect("called twice"))
+        }
+    }
+
+    // A slice of the real libisl.sourceforge.io listing: out of
+    // order, mixed extensions, the 0.9-vs-0.27 lexical trap.
+    const ISL_INDEX: &str = r#"<html><body>
+      <a href="isl-0.09.tar.bz2">isl-0.09.tar.bz2</a>
+      <a href="isl-0.10.tar.gz">isl-0.10.tar.gz</a>
+      <a href="isl-0.26.tar.xz">isl-0.26.tar.xz</a>
+      <a href="isl-0.27.tar.gz">isl-0.27.tar.gz</a>
+      <a href="isl-0.27.tar.xz">isl-0.27.tar.xz</a>
+      <a href="isl-0.27.tar.bz2">isl-0.27.tar.bz2</a>
+    </body></html>"#;
+
+    const ISL_RE: &str = r"isl-([0-9][0-9.]*[0-9])\.tar\.xz";
+
+    #[test]
+    fn picks_the_highest_version_pinned_to_the_xz_extension() {
+        let f = OneShot::new(200, ISL_INDEX);
+        let v = poll("https://libisl.sourceforge.io/", ISL_RE, &f)
+            .unwrap()
+            .unwrap();
+        assert_eq!(v.raw, "0.27");
+        assert_eq!(v.artifact_url, "https://libisl.sourceforge.io/isl-0.27.tar.xz");
+    }
+
+    #[test]
+    fn empty_listing_yields_no_version() {
+        let f = OneShot::new(200, "<html>nothing here</html>");
+        assert_eq!(poll("https://x/", ISL_RE, &f).unwrap(), None);
+    }
+
+    #[test]
+    fn missing_index_is_no_version_not_an_error() {
+        let f = OneShot::new(404, "");
+        assert_eq!(poll("https://x/", ISL_RE, &f).unwrap(), None);
+    }
+
+    #[test]
+    fn server_error_surfaces() {
+        let f = OneShot::new(503, "");
+        let err = poll("https://x/", ISL_RE, &f).unwrap_err();
+        assert!(matches!(err, Error::HttpStatus { status: 503, .. }), "{err:?}");
+    }
+
+    #[test]
+    fn pre_release_tarballs_are_skipped_by_the_comparator() {
+        // The regex matches isl-0.28rc1 too, but its version is not
+        // purely numeric, so the comparator ignores it and 0.27 wins.
+        let body = r#"<a href="isl-0.27.tar.xz">x</a> <a href="isl-0.28rc1.tar.xz">x</a>"#;
+        let re = r"isl-([0-9][0-9.a-z]*)\.tar\.xz";
+        let f = OneShot::new(200, body);
+        assert_eq!(poll("https://x/", re, &f).unwrap().unwrap().raw, "0.27");
+    }
+
+    #[test]
+    fn uncompilable_regex_is_a_config_error() {
+        let err = compile("isl-([0-9", "https://x/").unwrap_err();
+        assert!(matches!(err, Error::BadResponse { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn capture_less_regex_is_rejected() {
+        let err = compile(r"isl-[0-9.]+\.tar\.xz", "https://x/").unwrap_err();
+        match err {
+            Error::BadResponse { message, .. } => assert!(message.contains("capture group"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn absolute_matched_url_is_taken_as_is() {
+        assert_eq!(join("https://x/", "https://cdn/y-1.tar.xz"), "https://cdn/y-1.tar.xz");
+        assert_eq!(join("https://x/", "y-1.tar.xz"), "https://x/y-1.tar.xz");
+        assert_eq!(join("https://x", "y-1.tar.xz"), "https://x/y-1.tar.xz");
+    }
+}

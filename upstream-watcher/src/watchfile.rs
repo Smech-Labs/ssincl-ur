@@ -95,7 +95,9 @@ struct RawUpstream {
     name: String,
     github: Option<String>,
     anitya: Option<String>,
+    index: Option<String>,
     distro: Option<String>,
+    pattern: Option<String>,
     tree: Option<PathBuf>,
     closure: Option<String>,
     poll_interval: Option<u64>,
@@ -167,29 +169,44 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
                 u.name
             )));
         }
-        let source_kind = match (u.github, u.anitya) {
-            (Some(repo), None) => {
+        // `distro` is anitya-only; `pattern` is index-only.
+        let source_kind = match (u.github, u.anitya, u.index) {
+            (Some(repo), None, None) => {
                 if repo.split('/').filter(|p| !p.is_empty()).count() != 2 {
                     return Err(bad(format!(
                         "upstream {:?}: github wants OWNER/REPO, got {repo:?}",
                         u.name
                     )));
                 }
-                if u.distro.is_some() {
-                    return Err(bad(format!(
-                        "upstream {:?}: distro only applies to anitya",
-                        u.name
-                    )));
-                }
+                reject_field(&u.name, "distro", u.distro.is_some(), "anitya", &bad)?;
+                reject_field(&u.name, "pattern", u.pattern.is_some(), "index", &bad)?;
                 SourceKind::GithubReleases { repo }
             }
-            (None, Some(package)) => SourceKind::ReleaseMonitoringOrg {
-                distro: u.distro.unwrap_or_else(|| "Fedora".into()),
-                package,
-            },
+            (None, Some(package), None) => {
+                reject_field(&u.name, "pattern", u.pattern.is_some(), "index", &bad)?;
+                SourceKind::ReleaseMonitoringOrg {
+                    distro: u.distro.unwrap_or_else(|| "Fedora".into()),
+                    package,
+                }
+            }
+            (None, None, Some(index_url)) => {
+                reject_field(&u.name, "distro", u.distro.is_some(), "anitya", &bad)?;
+                let pattern = u.pattern.clone().ok_or_else(|| {
+                    bad(format!(
+                        "upstream {:?}: index needs a pattern (regex capturing the version)",
+                        u.name
+                    ))
+                })?;
+                crate::index::compile(&pattern, &index_url)
+                    .map_err(|e| bad(format!("upstream {:?}: {e}", u.name)))?;
+                SourceKind::FtpIndex {
+                    url: index_url,
+                    version_regex: pattern,
+                }
+            }
             _ => {
                 return Err(bad(format!(
-                    "upstream {:?}: exactly one of github / anitya is required",
+                    "upstream {:?}: exactly one of github / anitya / index is required",
                     u.name
                 )));
             }
@@ -261,6 +278,22 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
         designer_mcp,
         entries,
     })
+}
+
+/// Reject a field that only applies to a different backend.
+fn reject_field(
+    name: &str,
+    field: &str,
+    present: bool,
+    belongs_to: &str,
+    bad: &impl Fn(String) -> Error,
+) -> Result<(), Error> {
+    if present {
+        return Err(bad(format!(
+            "upstream {name:?}: {field} only applies to {belongs_to}"
+        )));
+    }
+    Ok(())
 }
 
 fn interval(
@@ -392,6 +425,79 @@ github = "madler/zlib"
         assert!(track.matches("2.4.9"));
         assert!(!track.matches("2.5.20"));
         assert!(set.entries[1].track.is_none());
+    }
+
+    #[test]
+    fn parses_an_index_entry() {
+        let set = parse_str(
+            r#"
+state_root = "/s"
+recipe_root = "/r"
+closure = "c"
+designer_mcp = "d"
+
+[[upstream]]
+name = "isl"
+index = "https://libisl.sourceforge.io/"
+pattern = "isl-([0-9][0-9.]*[0-9])\\.tar\\.xz"
+"#,
+        )
+        .unwrap();
+        let e = &set.entries[0];
+        match &e.config.source_kind {
+            SourceKind::FtpIndex { url, version_regex } => {
+                assert_eq!(url, "https://libisl.sourceforge.io/");
+                assert!(version_regex.contains("isl-"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(e.config.upstream_url, "https://libisl.sourceforge.io/");
+        assert_eq!(e.upstream_note, "https://libisl.sourceforge.io/ (directory index)");
+    }
+
+    #[test]
+    fn index_entry_requires_a_pattern() {
+        let err = parse_str(&one_upstream(
+            "name = \"isl\"\nindex = \"https://x/\"",
+        ))
+        .unwrap_err();
+        assert!(message(err).contains("index needs a pattern"));
+    }
+
+    #[test]
+    fn index_entry_rejects_a_bad_regex() {
+        let err = parse_str(&one_upstream(
+            "name = \"isl\"\nindex = \"https://x/\"\npattern = \"isl-([0-9\"",
+        ))
+        .unwrap_err();
+        assert!(message(err).contains("invalid version_regex"));
+    }
+
+    #[test]
+    fn index_entry_rejects_a_capture_less_pattern() {
+        let err = parse_str(&one_upstream(
+            "name = \"isl\"\nindex = \"https://x/\"\npattern = \"isl-[0-9.]+\"",
+        ))
+        .unwrap_err();
+        assert!(message(err).contains("capture group"));
+    }
+
+    #[test]
+    fn pattern_is_rejected_on_non_index_backends() {
+        let err = parse_str(&one_upstream(
+            "name = \"z\"\ngithub = \"a/z\"\npattern = \"x(.+)\"",
+        ))
+        .unwrap_err();
+        assert!(message(err).contains("pattern only applies to index"));
+    }
+
+    #[test]
+    fn rejects_more_than_one_source_selector() {
+        let err = parse_str(&one_upstream(
+            "name = \"z\"\ngithub = \"a/z\"\nindex = \"https://x/\"",
+        ))
+        .unwrap_err();
+        assert!(message(err).contains("exactly one of github / anitya / index"));
     }
 
     #[test]

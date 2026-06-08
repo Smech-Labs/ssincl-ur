@@ -352,9 +352,10 @@ fn poll_source(
         SourceKind::ReleaseMonitoringOrg { distro, package } => {
             anitya::poll(upstream_url, distro, package, fetcher)
         }
-        SourceKind::GitlabReleases { .. }
-        | SourceKind::FtpIndex { .. }
-        | SourceKind::Rss { .. } => Err(Error::NotImplemented),
+        SourceKind::FtpIndex { url, version_regex } => {
+            crate::index::poll(url, version_regex, fetcher)
+        }
+        SourceKind::GitlabReleases { .. } | SourceKind::Rss { .. } => Err(Error::NotImplemented),
     }
 }
 
