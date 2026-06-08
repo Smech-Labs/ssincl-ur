@@ -96,7 +96,15 @@ fn serve(data_dir_arg: Option<String>) -> ExitCode {
         }
     };
 
-    let ctx = mcp::Context::new(&journal).with_builtin_store(builtin_store());
+    // Same tier-2 store license-api serves: bundled corpus plus the
+    // on-disk SPDX reference texts from `make license-corpus`. Without
+    // this the MCP surface understates tier-2 vs the HTTP scans.
+    let mut store = builtin_store();
+    let loaded = store.extend_from_reference_dir(&data_dir.join("reference"));
+    if loaded > 0 {
+        eprintln!("license-mcp serve: loaded {loaded} SPDX reference texts");
+    }
+    let ctx = mcp::Context::new(&journal).with_builtin_store(store);
     match mcp::serve_stdio(&ctx) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
