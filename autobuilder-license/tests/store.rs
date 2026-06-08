@@ -92,9 +92,10 @@ fn empty_text_yields_low_score() {
 #[test]
 fn extend_from_reference_dir_loads_texts_and_skips_deprecated() {
     let dir = tempfile::tempdir().unwrap();
+    // Distinct from every builtin template so it is not deduped away.
     std::fs::write(
         dir.path().join("CC0-1.0.txt"),
-        include_str!("../licenses/MIT.txt"),
+        "Unique reference license body for the load test.\n",
     )
     .unwrap();
     std::fs::write(dir.path().join("deprecated_GPL-2.0.txt"), "old text").unwrap();
@@ -105,6 +106,58 @@ fn extend_from_reference_dir_loads_texts_and_skips_deprecated() {
     let loaded = store.extend_from_reference_dir(dir.path());
     assert_eq!(loaded, 1, "only the one non-deprecated .txt loads");
     assert_eq!(store.len(), before + 1);
+}
+
+// Regression: SPDX ships byte-identical texts under distinct ids (every
+// `-only`/`-or-later` pair). Loading both leaves askalono's `analyze` to
+// break the resulting top-score tie with a parallel unstable sort, whose
+// winner flips between processes -- the manifest `[license].files[].spdx`
+// diverges between the two reproducibility build passes and the repro gate
+// rejects the package (observed live on util-linux 2.42.1). The store must
+// collapse identical texts to one canonical id so no tie can form.
+#[test]
+fn extend_from_reference_dir_collapses_byte_identical_texts() {
+    let gpl3 = include_str!("../licenses/GPL-3.0-only.txt");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("GPL-3.0-only.txt"), gpl3).unwrap();
+    std::fs::write(dir.path().join("GPL-3.0-or-later.txt"), gpl3).unwrap();
+
+    let mut store = autobuilder_license::Store::empty();
+    let loaded = store.extend_from_reference_dir(dir.path());
+    assert_eq!(loaded, 1, "identical texts collapse to a single template");
+
+    let names: std::collections::BTreeSet<_> = store.inner().licenses().cloned().collect();
+    // `-only` sorts before `-or-later`, so it is the canonical survivor.
+    assert!(names.contains("GPL-3.0-only"), "kept id was {names:?}");
+    assert!(
+        !names.contains("GPL-3.0-or-later"),
+        "the identical-text duplicate must not coexist: {names:?}"
+    );
+
+    // With only one matching template, the winner is deterministic.
+    let m = store.inner().analyze(&askalono::TextData::from(gpl3));
+    assert_eq!(m.name, "GPL-3.0-only");
+}
+
+#[test]
+fn extend_from_reference_dir_dedupes_against_builtin_templates() {
+    // The live util-linux case: builtin already has GPL-3.0-only, and the
+    // reference set adds GPL-3.0-or-later with the byte-identical text.
+    let gpl3 = include_str!("../licenses/GPL-3.0-only.txt");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("GPL-3.0-or-later.txt"), gpl3).unwrap();
+
+    let mut store = builtin_store();
+    let before = store.len();
+    let loaded = store.extend_from_reference_dir(dir.path());
+    assert_eq!(loaded, 0, "duplicate of a builtin template is dropped");
+    assert_eq!(store.len(), before);
+
+    let names: std::collections::BTreeSet<_> = store.inner().licenses().cloned().collect();
+    assert!(
+        !names.contains("GPL-3.0-or-later"),
+        "must not add an id whose text duplicates a builtin: {names:?}"
+    );
 }
 
 #[test]

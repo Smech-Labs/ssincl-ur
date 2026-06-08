@@ -6,6 +6,8 @@
 //! download is reproducibility-hostile. Plain-text templates give us
 //! human-reviewable diffs and a deterministic Store.
 
+use std::collections::HashSet;
+
 use askalono::{Store as Inner, TextData};
 
 use crate::corpus::CORPUS;
@@ -13,6 +15,9 @@ use crate::corpus::CORPUS;
 /// A populated license-template store.
 pub struct Store {
     inner: Inner,
+    /// Verbatim text of every template added, used to drop byte-identical
+    /// duplicates in [`Store::extend_from_reference_dir`].
+    seen_texts: HashSet<String>,
 }
 
 impl Store {
@@ -20,6 +25,7 @@ impl Store {
     pub fn empty() -> Self {
         Self {
             inner: Inner::new(),
+            seen_texts: HashSet::new(),
         }
     }
 
@@ -27,6 +33,7 @@ impl Store {
     pub fn add(&mut self, name: &str, text: &str) {
         self.inner
             .add_license(name.to_string(), TextData::from(text));
+        self.seen_texts.insert(text.to_string());
     }
 
     /// Number of distinct SPDX templates loaded.
@@ -50,6 +57,17 @@ impl Store {
     /// are loaded in sorted name order for determinism, and a missing
     /// or unreadable directory is a no-op. Returns the number of
     /// texts loaded.
+    ///
+    /// Byte-identical texts already in the store are dropped: SPDX ships
+    /// the same license body under distinct ids (every `-only`/`-or-later`
+    /// pair, plus other equivalents). askalono scores such templates
+    /// identically, and its `analyze` resolves the top-score tie with a
+    /// parallel *unstable* sort -- a non-deterministic winner that leaks
+    /// into manifests and fails the reproducibility gate. Keeping only the
+    /// first id for any given text (sorted order, so `-only` wins over
+    /// `-or-later`) removes the tie at the source; resolving `-only` vs
+    /// `-or-later` is autobuilder-core's preamble-reader job, not the
+    /// matcher's.
     pub fn extend_from_reference_dir(&mut self, dir: &std::path::Path) -> usize {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return 0;
@@ -67,10 +85,14 @@ impl Store {
             if id.starts_with("deprecated_") {
                 continue;
             }
-            if let Ok(text) = std::fs::read_to_string(dir.join(&name)) {
-                self.add(id, &text);
-                loaded += 1;
+            let Ok(text) = std::fs::read_to_string(dir.join(&name)) else {
+                continue;
+            };
+            if self.seen_texts.contains(&text) {
+                continue;
             }
+            self.add(id, &text);
+            loaded += 1;
         }
         loaded
     }

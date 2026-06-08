@@ -2,8 +2,55 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-license.md"
 progress_pct = 100
-last_updated = "2026-06-04"
+last_updated = "2026-06-08"
 notes = """
+2026-06-08: FIXED a reproducibility-gate failure that was blocking
+convergence. Any build shipping a standalone GPL/LGPL-family license
+file (util-linux, and by inspection gcc/glibc/llvm/... -- anything
+with a COPYING/COPYING.LIB) failed FailRepro: the manifest
+[license].files[].spdx (and the folded aggregate) flipped between the
+two reproducibility passes. Root cause: discover_licenses extends the
+builtin corpus with the ~814-text operator SPDX reference set
+(/data/license/reference), which ships byte-identical license bodies
+under distinct ids (every -only/-or-later pair, and other
+equivalents). askalono 0.5.0 scores identical texts identically and
+resolves the resulting top-score tie inside analyze() with
+par_sort_unstable_by keyed ONLY on score (over a HashMap iterated via
+par_iter), so res[0] -- the winning SPDX id -- is non-deterministic
+across processes. Two repro passes are two processes -> two different
+winners -> divergent manifest. The builtin-only path was never
+affected (it ships -only forms only, no identical-text dupes); the
+bug surfaced once the reference-dir extension was wired into the live
+build (license-scan gate, 2026-06-07).
+
+Fix (store.rs): Store now records the verbatim text of every template
+added, and extend_from_reference_dir drops a text already present in
+the store -- keeping the first id in sorted name order, so -only wins
+over -or-later. This removes the tie at the source: askalono never
+sees two equal-top-score templates. Resolving -only vs -or-later
+stays autobuilder-core's preamble-reader job, consistent with the
+corpus.rs design note. A non-identical text producing a bit-identical
+f32 score is not a realistic case (identical normalized n-gram
+vectors), so content-dedupe closes the practical hole.
+
+Deploy: this crate is a library linked into the `dispatch` binary
+(the dispatcher runs the build pipeline), so the fix needs a rebuild
++ restart of the dispatcher to take effect. Restarting interrupts any
+in-flight scratch builds.
+
+Regression tests (tests/store.rs):
+  extend_from_reference_dir_collapses_byte_identical_texts
+    -- two ids, identical text -> loaded==1, only -only kept,
+       analyze() deterministically returns it.
+  extend_from_reference_dir_dedupes_against_builtin_templates
+    -- the live util-linux case: builtin GPL-3.0-only present, a
+       reference GPL-3.0-or-later with identical text is dropped.
+  The pre-existing load test stopped using MIT.txt as a generic blob
+  (it duplicated the builtin MIT template and would now be deduped);
+  it writes distinct text instead.
+Test totals after the change: 12 store / 12 real_world / detect +
+unit suites all green under the workspace build.
+
 2026-06-04: now the shared license-engine matcher, consumed by both
 this crate and license-mcp. Added MatchOutcome { None, LowConfidence
 {spdx,score}, Found{spdx,score} } + match_text(store, bytes) (default
