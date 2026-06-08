@@ -336,7 +336,6 @@ designer-init:
 	sed \
 	    -e 's|^dispatcher_socket = "data/state/api.sock"$$|dispatcher_socket = "$(STATE)/api.sock"|' \
 	    -e 's|^canonical_recipes_root = "data/recipes/dev"$$|canonical_recipes_root = "$(RECIPES)"|' \
-	    -e 's|^license_api_socket = "data/state/license-api.sock"$$|license_api_socket = "$(STATE)/license-api.sock"|' \
 	    -e 's|^path = "data/keys/designer.token"$$|path = "$(KEYS)/designer.token"|' \
 	    -e 's|^# scratch_stage_repo_root = "data/repo/stage-dev"$$|# scratch_stage_repo_root = "$(STAGE_REPO)"|' \
 	    "$$cfg" > "$$cfg.tmp"
@@ -997,7 +996,12 @@ gpg-cache-bootstrap:
 # or clones: the recipe registries (data/recipes/, including each
 # recipe's in-tree upstream-key.asc -- trust-per-recipe is the model),
 # catalog.toml, closure specs (data/closures/), the probe policy
-# (config/probes.toml), the exchange bundles (data/knowledge/ --
+# (config/probes.toml), the upstream-watcher curation catalog
+# (config/upstream-watch-overrides.toml -- the name remaps, version
+# tracks, index fallbacks and exclusions the seeding generator cannot
+# derive; the generated upstream-watch.toml is machine-local and
+# regenerated via `gen-config`, never carried), the exchange bundles
+# (data/knowledge/ --
 # rules.toml plus license-scans.toml, both refreshed from the live
 # designer journal when one exists; the scan bundle carries the
 # auto/resolved verdicts so an importing node skips re-scan and
@@ -1040,6 +1044,11 @@ export:
 	    mkdir -p "$$staging/config"
 	    cp "$(CONFIG)/probes.toml" "$$staging/config/"
 	    captured+=("config: probes.toml (probe policy; dispatch.toml excluded -- embeds keys)")
+	fi
+	if [ -f "$(CONFIG)/upstream-watch-overrides.toml" ]; then
+	    mkdir -p "$$staging/config"
+	    cp "$(CONFIG)/upstream-watch-overrides.toml" "$$staging/config/"
+	    captured+=("config: upstream-watch-overrides.toml (watch curation; the generated upstream-watch.toml is regenerated, not carried)")
 	fi
 	if [ -f "$(DESIGNER)/journal.sqlite" ]; then
 	    cargo build --quiet -p designer --bin designer
