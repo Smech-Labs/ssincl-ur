@@ -11,6 +11,12 @@ pub const ERR_BAD_REQUEST: &str = "bad-request";
 pub const ERR_CONFLICT: &str = "conflict";
 pub const ERR_INTERNAL: &str = "internal";
 pub const ERR_NOT_IMPLEMENTED: &str = "not-implemented";
+/// A source tarball named in a `/source-diff` request is absent from
+/// the dispatcher's content-addressed cache. Distinct from
+/// `ERR_NOT_FOUND` so a consumer can tell "re-fetch via rebuild" from
+/// "no such diff": the cache is not GC'd today, so a miss is a real,
+/// expected case rather than an empty diff.
+pub const ERR_SOURCE_NOT_CACHED: &str = "source-not-cached";
 
 /// Wire-format error body returned with every non-2xx response.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]

@@ -28,18 +28,20 @@ mod types;
 pub use auth::{Role, Scope, TokenClaims, TOKEN_AUDIENCE};
 pub use errors::{
     ApiError, Error, ERR_BAD_REQUEST, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
-    ERR_NOT_IMPLEMENTED, ERR_UNAUTHORIZED,
+    ERR_NOT_IMPLEMENTED, ERR_SOURCE_NOT_CACHED, ERR_UNAUTHORIZED,
 };
 pub use events::{JobEvent, LogEvent, LogStream};
 pub use paths::{
     API_V1, audit, job, job_events, job_log, jobs, registries, registry_order, registry_recipe,
-    registry_recipes, registry_refresh, stage_repo_index, stage_repo_runs,
+    registry_recipes, registry_refresh, source_diff_file, source_diff_stat, stage_repo_index,
+    stage_repo_runs,
 };
 pub use types::{
     ArtifactRef, BuildMode, Job, JobFailureKind, JobId, JobState, JobSubmitRequest, RecipeDetail,
     RecipeFile, RecipeName,
     RecipeSummary, RegistryName, RegistryOrder, RegistrySummary, Run, RunId, RunSummary,
-    StageRepoIndex, StageRepoName, Trigger,
+    SourceDiffEntry, SourceDiffFile, SourceDiffStat, SourceDiffStatus, StageRepoIndex,
+    StageRepoName, Trigger,
 };
 
 /// Wire protocol version. Major-bump on removed or renamed fields;

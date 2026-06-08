@@ -54,3 +54,15 @@ pub fn stage_repo_runs(name: &StageRepoName) -> String {
 pub fn audit() -> String {
     format!("{API_V1}/audit")
 }
+
+/// Cheap diffstat between two cached source tarballs (`old`, `new`
+/// shas as query params). Always-rendered review surface.
+pub fn source_diff_stat() -> String {
+    format!("{API_V1}/source-diff/stat")
+}
+
+/// On-demand unified diff for one `path` between two cached source
+/// tarballs (`old`, `new`, `path` as query params).
+pub fn source_diff_file() -> String {
+    format!("{API_V1}/source-diff/file")
+}

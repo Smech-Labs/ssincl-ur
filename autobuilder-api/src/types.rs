@@ -388,6 +388,86 @@ pub struct RegistryOrder {
     pub layers: Vec<Vec<RecipeName>>,
 }
 
+/// Per-path classification in a source-diff between two release
+/// tarballs.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceDiffStatus {
+    /// Present in the new tree, absent from the old.
+    Added,
+    /// Present in the old tree, absent from the new.
+    Removed,
+    /// Present in both with differing content.
+    Modified,
+    /// Content carried over from a path that no longer exists; the
+    /// prior path is in `old_path`. Surfaced when add/remove pairs
+    /// clear the rename-similarity threshold so a move does not read
+    /// as delete+add noise.
+    Renamed,
+}
+
+/// One path's entry in a [`SourceDiffStat`].
+///
+/// `added_lines` / `removed_lines` are the unified-diff insert/delete
+/// counts and are `0` for `binary` paths (line counting is
+/// meaningless there; the size delta carries the signal instead).
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SourceDiffEntry {
+    /// Path relative to the unpacked tree root, forward-slash
+    /// separated. For `Removed` this is the old path; otherwise the
+    /// new path.
+    pub path: String,
+    pub status: SourceDiffStatus,
+    /// Set only for `Renamed`: the path the content moved from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    pub added_lines: u64,
+    pub removed_lines: u64,
+    pub old_bytes: u64,
+    pub new_bytes: u64,
+    /// One side is binary (or undecodable as UTF-8); line counts are
+    /// zero and only the byte sizes are meaningful.
+    pub binary: bool,
+}
+
+/// Cheap, always-rendered summary of a source diff between two
+/// content-addressed tarballs, keyed by their shas. An identical pair
+/// succeeds with an empty `entries` and zero totals (an explicit
+/// zero, never an error).
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SourceDiffStat {
+    pub old_sha: String,
+    pub new_sha: String,
+    pub entries: Vec<SourceDiffEntry>,
+    pub files_changed: u64,
+    pub added_lines: u64,
+    pub removed_lines: u64,
+    /// True when rename detection was skipped because the add/remove
+    /// candidate set exceeded the server's pairing bound; moves in
+    /// this diff read as delete+add. Consumers may surface the
+    /// caveat.
+    #[serde(default)]
+    pub renames_truncated: bool,
+}
+
+/// Expensive, on-demand unified diff for exactly one path. `diff`
+/// carries the unified-diff text when both sides are UTF-8 and within
+/// the server's per-file cap; otherwise `diff` is `None` and `note`
+/// says why (binary, or too large -- sizes only).
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SourceDiffFile {
+    pub path: String,
+    pub status: SourceDiffStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    pub old_bytes: u64,
+    pub new_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 /// Lightweight summary of a stage repo's current TUF state.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StageRepoIndex {
