@@ -4,6 +4,27 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 99
 last_updated = "2026-06-08"
 notes = """
+2026-06-08 (17): EXPORT HALF -- the seeding/export split is now
+complete. The curated overrides catalog
+(config/upstream-watch-overrides.toml: the Anitya name remaps,
+version tracks, index fallbacks and exclusions gen-config cannot
+derive) is the only hand-maintained, must-travel piece, so `make
+export` now carries it next to probes.toml; the generated
+upstream-watch.toml is machine-local and regenerated via gen-config
+on the target, never carried. Round trip: export -> tar (data-root-
+relative) -> `tar x -C <data-root>` lands it at
+config/upstream-watch-overrides.toml -> gen-config --overrides
+rebuilds the watch-config from the carried curation + the exported
+registry. Verified with an isolated DATA_ROOT export (tar contains
+./config/upstream-watch-overrides.toml). Live catalog seeded at
+/data/config/upstream-watch-overrides.toml from the verified
+example. NOTE: the Makefile edit got swept into another agent's
+commit 773910f by an unscoped parallel commit (shared-index hazard);
+content is correct + complete, message misattributed, left as-is (no
+amend in a shared clone). Remaining: branch detector phases 4-5
+(GitHub tags history; flags into dispatch-web review) and the
+dispatch-web status view.
+
 2026-06-08 (16): SEEDING GENERATOR -- gen-config zeroes drift
 (e06126e). Hand-maintaining a 99-entry watch-config was the seeding
 problem (status showed 93 drift). src/generate.rs infers a backend
