@@ -18,10 +18,10 @@ rebuilds the watch-config from the carried curation + the exported
 registry. Verified with an isolated DATA_ROOT export (tar contains
 ./config/upstream-watch-overrides.toml). Live catalog seeded at
 /data/config/upstream-watch-overrides.toml from the verified
-example. NOTE: the Makefile edit got swept into another agent's
-commit 773910f by an unscoped parallel commit (shared-index hazard);
-content is correct + complete, message misattributed, left as-is (no
-amend in a shared clone). Remaining: branch detector phases 4-5
+example. Makefile change committed in 63b55cd (had to lift out a
+concurrent agent's unrelated license_api_socket sed line first to
+avoid sweeping their WIP, then restore it -- shared-index clone).
+Remaining: branch detector phases 4-5
 (GitHub tags history; flags into dispatch-web review) and the
 dispatch-web status view.
 
