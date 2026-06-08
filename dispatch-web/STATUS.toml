@@ -3,8 +3,27 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 97
 last_invocation_works = true
-last_updated = "2026-06-07"
+last_updated = "2026-06-08"
 notes = """
+2026-06-08: source-diff diffstat on the target detail page
+(SOURCE-DIFF-SLICE-2026-06-08 lane 3). Backend resolve_source_diffs
+pairs the candidate recipe's remote [[source]] shas against the
+canonical baseline's by source name and reports the moved ones as
+TargetDetailView.source_diffs (name, old_sha, new_sha) -- empty for a
+new recipe (no baseline), an unchanged source, or no remote sources.
+remote_sources mirrors designer's helper (as current_source_sha_set
+already mirrors source_sha_set); canonical_recipes_root factored out
+of classify_recipe_kind. The SPA renders a collapsed "source diff"
+section that lazily fetches the dispatcher's
+/api/v1/source-diff/stat (Viewer-proxied, no operator token) per
+changed source, then per-file /source-diff/file unified diffs on row
+expand; binary and rename rows show a note instead of a misleading
+diff (the single-path file endpoint can't reconstruct a move). Reuses
+details.target-section / .recipe-file / .df-tag / pre.unidiff; adds
+.df-renamed + .source-diff framing classes, no dark theme. +1 backend
+test; bundle.js node --check clean. Restart dispatch-web to deploy the
+static assets.
+
 2026-06-07 (latest): license-scan verdict on the designer target
 page. TargetDetailView grows license_scans (LicenseScanView rows,
 field names mirroring designer-api's license_scan_json so the SPA
