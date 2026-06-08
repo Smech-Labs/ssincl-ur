@@ -25,8 +25,8 @@ use std::time::{Duration, Instant};
 
 use upstream_watcher::handoff::McpHandoff;
 use upstream_watcher::{
-    Outcome, Scheduler, SourceKind, WatchConfig, WatchEntry, bump, default_state_root, load_state,
-    poll_once, submit_once, watch, watchfile,
+    Outcome, Scheduler, SourceKind, WatchConfig, WatchEntry, assess_bump, bump, default_state_root,
+    load_state, poll_once, submit_once, watch, watchfile,
 };
 
 const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
@@ -285,6 +285,22 @@ fn poll(opts: &PollOpts) -> Result<(), Failure> {
                 p.old_version, p.new_version, p.old_release
             );
             println!("          url {}", p.new_url);
+            if let Some(ev) = assess_bump(&config, &p.old_version, &p.new_version) {
+                println!(
+                    "flag:     {} -- crosses series {} -> {}; suggested track {}",
+                    ev.anomaly.as_str(),
+                    ev.current_series,
+                    ev.observed_series,
+                    ev.suggested_track.as_deref().unwrap_or("(decide)")
+                );
+                let map: Vec<String> = ev
+                    .series_summary
+                    .iter()
+                    .take(6)
+                    .map(|s| format!("{}->{} (x{})", s.series, s.latest, s.count))
+                    .collect();
+                println!("          series: {}", map.join(", "));
+            }
             println!("          (dry run: nothing written)");
         }
         None => println!("verdict:  recipe.toml is already at the observed version"),
@@ -321,7 +337,11 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
         Outcome::AlreadyCurrent { observed } => {
             println!("verdict:  recipe.toml is already at {observed}; last_seen advanced");
         }
-        Outcome::Submitted { observed, receipt } => {
+        Outcome::Submitted {
+            observed,
+            receipt,
+            flag,
+        } => {
             println!(
                 "designer: target {} ({})",
                 receipt.target_id,
@@ -334,6 +354,17 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
                 }
             );
             println!("          candidate {}", receipt.candidate_dir);
+            if let Some(ev) = flag {
+                println!(
+                    "flag:     {} -- {} -> {} crosses series {} -> {}; suggested track {}",
+                    ev.anomaly.as_str(),
+                    ev.current,
+                    ev.observed,
+                    ev.current_series,
+                    ev.observed_series,
+                    ev.suggested_track.as_deref().unwrap_or("(decide)")
+                );
+            }
             println!("state:    last_seen advanced to {observed}");
         }
     }

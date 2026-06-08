@@ -2,8 +2,10 @@ use std::time::{Duration, Instant};
 
 use crate::anitya;
 use crate::artifact::{self, ByteSource, UreqByteSource};
+use crate::branch::{self, BranchEvidence};
 use crate::bump;
 use crate::config::{SourceKind, WatchConfig};
+use crate::index;
 use crate::error::Error;
 use crate::fetcher::{Fetcher, UreqFetcher};
 use crate::github;
@@ -27,10 +29,12 @@ pub enum Outcome {
     /// future polls.
     AlreadyCurrent { observed: String },
     /// A bump candidate was staged and handed to the designer;
-    /// last_seen advanced.
+    /// last_seen advanced. `flag` carries branch-anomaly evidence
+    /// when the bump crossed a series boundary (submit-but-annotate).
     Submitted {
         observed: String,
         receipt: SubmitReceipt,
+        flag: Option<BranchEvidence>,
     },
 }
 
@@ -119,6 +123,26 @@ pub fn submit_once_with(
         "bump:     {} -> {} (release {} -> 1)",
         plan.old_version, plan.new_version, plan.old_release
     ));
+    // Branch-anomaly assessment -- only for entries without a
+    // resolving track (a configured track IS the decision). Lazy:
+    // history is fetched only now, on an actual planned bump.
+    let flag = if entry.track.is_some() {
+        None
+    } else {
+        assess_branch(config, &plan, fetcher, progress)
+    };
+    if let Some(ev) = &flag {
+        progress(&format!(
+            "FLAG:     {} ({} -> {} crosses series {} -> {}); suggested track: {}",
+            ev.anomaly.as_str(),
+            ev.current,
+            ev.observed,
+            ev.current_series,
+            ev.observed_series,
+            ev.suggested_track.as_deref().unwrap_or("(decide)"),
+        ));
+        progress(&format!("          series: {}", summarize_series(ev)));
+    }
     progress(&format!("fetch:    {}", plan.new_url));
     let sha = artifact::fetch_sha256(&plan.new_url, bytes, artifact::DEFAULT_MAX_ARTIFACT_BYTES)?;
     progress(&format!("sha256:   {sha}"));
@@ -147,7 +171,67 @@ pub fn submit_once_with(
     Ok(Outcome::Submitted {
         observed: observed.raw,
         receipt,
+        flag,
     })
+}
+
+/// Fetch the upstream version history (lazily, only on a planned
+/// bump) and assess whether the transition crosses a series
+/// boundary. A history-fetch failure or a backend without history
+/// degrades to `None` (no flag), never a hard error -- the
+/// submission proceeds either way (submit-but-annotate).
+fn assess_branch(
+    config: &WatchConfig,
+    plan: &bump::BumpPlan,
+    fetcher: &dyn Fetcher,
+    progress: &mut dyn FnMut(&str),
+) -> Option<BranchEvidence> {
+    let history = match poll_history(&config.source_kind, &config.upstream_url, fetcher) {
+        Ok(h) => h,
+        Err(e) => {
+            progress(&format!("history:  unavailable ({e}); branch check skipped"));
+            return None;
+        }
+    };
+    branch::assess(&plan.old_version, &plan.new_version, &history)
+}
+
+/// Assess a planned `old -> new` transition for `config` against the
+/// live upstream history (real fetch). Read-only -- used by the
+/// `poll` dry run to show a branch flag without submitting. A
+/// history-fetch failure degrades to `None`.
+pub fn assess_bump(config: &WatchConfig, old_version: &str, new_version: &str) -> Option<BranchEvidence> {
+    let fetcher = UreqFetcher::new();
+    let history =
+        poll_history(&config.source_kind, &config.upstream_url, &fetcher).unwrap_or_default();
+    branch::assess(old_version, new_version, &history)
+}
+
+fn poll_history(
+    source_kind: &SourceKind,
+    upstream_url: &str,
+    fetcher: &dyn Fetcher,
+) -> Result<Vec<String>, Error> {
+    match source_kind {
+        SourceKind::ReleaseMonitoringOrg { package, .. } => {
+            anitya::history(upstream_url, package, fetcher)
+        }
+        SourceKind::FtpIndex { url, version_regex } => index::history(url, version_regex, fetcher),
+        // GitHub history (tags) is phase 4; the parked backends never
+        // reach here. No history -> no flag (degraded, not an error).
+        SourceKind::GithubReleases { .. }
+        | SourceKind::GitlabReleases { .. }
+        | SourceKind::Rss { .. } => Ok(Vec::new()),
+    }
+}
+
+fn summarize_series(ev: &BranchEvidence) -> String {
+    ev.series_summary
+        .iter()
+        .take(5)
+        .map(|s| format!("{}->{} (x{})", s.series, s.latest, s.count))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Failures double the wait, capped at 2^3 = 8x the poll interval:
@@ -259,8 +343,12 @@ fn describe(outcome: &Outcome) -> String {
         Outcome::AlreadyCurrent { observed } => {
             format!("recipe already at {observed}; last_seen advanced")
         }
-        Outcome::Submitted { observed, receipt } => format!(
-            "{observed} -> target {} ({}); last_seen advanced",
+        Outcome::Submitted {
+            observed,
+            receipt,
+            flag,
+        } => format!(
+            "{observed} -> target {} ({}){}; last_seen advanced",
             receipt.target_id,
             if receipt.deduped {
                 "deduped"
@@ -268,6 +356,10 @@ fn describe(outcome: &Outcome) -> String {
                 "reopened"
             } else {
                 "new"
+            },
+            match flag {
+                Some(ev) => format!(" [FLAGGED {}]", ev.anomaly.as_str()),
+                None => String::new(),
             }
         ),
     }
@@ -706,7 +798,10 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         })
         .unwrap();
 
-        let Outcome::Submitted { observed, receipt } = outcome else {
+        let Outcome::Submitted {
+            observed, receipt, ..
+        } = outcome
+        else {
             panic!("expected Submitted");
         };
         assert_eq!(observed, "v1.2.3");
@@ -777,6 +872,72 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             submit_once_with(&e, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap();
         assert!(matches!(outcome, Outcome::Submitted { .. }));
         assert_eq!(h.count(), 1);
+    }
+
+    #[test]
+    fn submit_once_flags_a_branch_cross_and_still_submits() {
+        let dir = tempdir().unwrap();
+        let tree = dir.path().join("gnupg");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(
+            tree.join("recipe.toml"),
+            "[recipe]\nname = \"gnupg\"\nversion = \"2.4.9\"\nrelease = 1\n\n[[source]]\nname = \"main\"\nurl = \"https://gnupg.org/ftp/gcrypt/gnupg/gnupg-2.4.9.tar.bz2\"\nsha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\n",
+        )
+        .unwrap();
+        let entry = WatchEntry {
+            name: "gnupg".into(),
+            closure: "c".into(),
+            upstream_note: "n".into(),
+            track: None,
+            config: WatchConfig {
+                source_kind: SourceKind::ReleaseMonitoringOrg {
+                    distro: "Fedora".into(),
+                    package: "gnupg2".into(),
+                },
+                upstream_url: "https://anitya".into(),
+                recipe_dir: tree,
+                state_root: dir.path().join("state"),
+                poll_interval: Duration::from_secs(60),
+            },
+        };
+        // 1st GET = packages endpoint (the poll); 2nd = projects
+        // endpoint (the lazy history fetch). Multi-series history
+        // (2.3 and 2.2 each have 3 releases) so the cross corroborates.
+        let packages = r#"{"items":[{"name":"gnupg2","ecosystem":"e","stable_version":"2.5.20"}]}"#;
+        let projects = r#"{"items":[{"name":"gnupg2","stable_versions":["2.5.20","2.5.0","2.4.9","2.4.0","2.3.0","2.3.1","2.3.2","2.2.0","2.2.1","2.2.2"]}]}"#;
+        let fetcher = SeqFetcher::new(&[(200, packages), (200, projects)]);
+        let h = MockHandoff::new();
+        let mut lines = Vec::new();
+        let outcome = submit_once_with(&entry, &fetcher, &StaticBytes(b"t"), &h, &mut |l| {
+            lines.push(l.to_string())
+        })
+        .unwrap();
+        let Outcome::Submitted { flag, .. } = outcome else {
+            panic!("expected Submitted");
+        };
+        let ev = flag.expect("branch cross should flag");
+        assert_eq!(ev.anomaly, crate::branch::Anomaly::SeriesCross);
+        assert_eq!(ev.suggested_track.as_deref(), Some("{int}.{even}"));
+        // Submit-but-annotate: the candidate was still handed off.
+        assert_eq!(h.count(), 1);
+        assert!(lines.iter().any(|l| l.contains("FLAG")), "{lines:?}");
+    }
+
+    #[test]
+    fn submit_once_with_a_track_skips_the_branch_check() {
+        // A configured track IS the decision -> no history fetch, no
+        // flag (and only one GET: the poll).
+        let dir = tempdir().unwrap();
+        let mut e = entry(dir.path());
+        e.track = Some(crate::Track::parse("{int}.{int}").unwrap());
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3"))]);
+        let h = MockHandoff::new();
+        let outcome =
+            submit_once_with(&e, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap();
+        let Outcome::Submitted { flag, .. } = outcome else {
+            panic!("expected Submitted");
+        };
+        assert!(flag.is_none());
     }
 
     #[test]
@@ -969,6 +1130,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
                 deduped,
                 reopened,
             },
+            flag: None,
         };
         assert!(describe(&submitted(false, false)).contains("(new)"));
         assert!(describe(&submitted(false, true)).contains("(reopened)"));

@@ -43,7 +43,9 @@ pub use state::{
 };
 pub use track::Track;
 pub use version::NewVersion;
+pub use branch::BranchEvidence;
 pub use watch::{
-    Outcome, Report, Scheduler, poll_once, poll_once_with, submit_once, submit_once_with, watch,
+    Outcome, Report, Scheduler, assess_bump, poll_once, poll_once_with, submit_once,
+    submit_once_with, watch,
 };
 pub use watchfile::{WatchEntry, WatchSet};

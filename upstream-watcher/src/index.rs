@@ -60,6 +60,31 @@ pub(crate) fn poll(
     }))
 }
 
+/// Every release version on the index page (the listing IS the
+/// history -- free, unlike the other backends). Used lazily to
+/// assess an already-planned bump.
+pub(crate) fn history(
+    index_url: &str,
+    version_regex: &str,
+    fetcher: &dyn Fetcher,
+) -> Result<Vec<String>, Error> {
+    let re = compile(version_regex, index_url)?;
+    let resp = fetcher.get(index_url)?;
+    if resp.status == 404 {
+        return Ok(Vec::new());
+    }
+    if !resp.is_success() {
+        return Err(Error::HttpStatus {
+            url: index_url.to_string(),
+            status: resp.status,
+        });
+    }
+    Ok(re
+        .captures_iter(&resp.body)
+        .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
+        .collect())
+}
+
 /// Compile `version_regex`, rejecting an uncompilable pattern or one
 /// with no capture group as a configuration error.
 pub(crate) fn compile(version_regex: &str, index_url: &str) -> Result<Regex, Error> {

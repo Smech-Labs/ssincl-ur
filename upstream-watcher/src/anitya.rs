@@ -76,6 +76,62 @@ pub(crate) fn poll(
     }
 }
 
+/// Best-effort full version history from the PROJECTS endpoint --
+/// the packages endpoint that [`poll`] uses returns only the single
+/// `stable_version` (the max), which is useless for branch
+/// detection. Used lazily, only to assess an already-planned bump,
+/// so the extra request is rare.
+///
+/// Disambiguation is best-effort: the projects endpoint keys on the
+/// project name (not the distro package), so an ambiguous name can
+/// return several ecosystems. We take the first exact-name match.
+/// A history-fetch failure is the caller's cue to skip the
+/// assessment, never to fail the submission.
+pub(crate) fn history(
+    api_base: &str,
+    package: &str,
+    fetcher: &dyn Fetcher,
+) -> Result<Vec<String>, Error> {
+    let url = format!(
+        "{}/api/v2/projects/?name={}",
+        api_base.trim_end_matches('/'),
+        encode(package),
+    );
+    let resp = fetcher.get(&url)?;
+    if !resp.is_success() {
+        return Err(Error::HttpStatus {
+            url,
+            status: resp.status,
+        });
+    }
+    let parsed: ProjectsJson = serde_json::from_str(&resp.body).map_err(|source| Error::Json {
+        url: url.clone(),
+        source,
+    })?;
+    let Some(item) = parsed.items.into_iter().find(|i| i.name == package) else {
+        return Ok(Vec::new());
+    };
+    Ok(if item.stable_versions.is_empty() {
+        item.versions
+    } else {
+        item.stable_versions
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectsJson {
+    items: Vec<ProjectItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectItem {
+    name: String,
+    #[serde(default)]
+    stable_versions: Vec<String>,
+    #[serde(default)]
+    versions: Vec<String>,
+}
+
 fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
