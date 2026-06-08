@@ -129,8 +129,10 @@ fn backtest_release_history() {
         releases.sort_by(|a, b| a.published_at.cmp(&b.published_at));
         let tags: Vec<&str> = releases.iter().map(|r| r.tag_name.as_str()).collect();
 
-        let mut t = Tally::default();
-        t.tags = tags.len();
+        let mut t = Tally {
+            tags: tags.len(),
+            ..Default::default()
+        };
         for tag in &tags {
             match recipe_at(&real_text, tag, &name) {
                 Ok(fixture) => match bump::plan(&fixture, Path::new(&name), tag) {
