@@ -4359,6 +4359,7 @@ name = "upstream-watcher"
 version = "0.0.0"
 dependencies = [
  "hex",
+ "mcp-stdio",
  "repo-layout",
  "serde",
  "serde_json",
