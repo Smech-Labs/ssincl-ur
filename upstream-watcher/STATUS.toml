@@ -1,9 +1,36 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 94
+progress_pct = 96
 last_updated = "2026-06-08"
 notes = """
+2026-06-08 (13): GENERIC DIRECTORY-INDEX BACKEND + numeric version
+comparator (065c73f, 4e3a82a) -- the universal fallback for
+upstreams neither GitHub nor Anitya cover. Closes the last real
+registry coverage gap: isl (no Fedora Anitya mapping) is now
+watchable; of 99 recipes only the 3 source-less synthetic ones
+(filesystem/os-release/sysusers) are unwatchable, by nature.
+(a) version.rs grew a numeric Version comparator -- the one genuinely
+new capability a listing forces. GitHub/Anitya each hand back "the
+latest" so detection got by on string equality; a directory index
+exposes the whole history where lexically isl-0.9 > isl-0.27 but
+numerically not. Strict parse (leading tag prefix stripped, embedded
+rc/beta/-1 -> unorderable so pre-releases are skipped not mis-ranked;
+deliberately NOT normalize, whose greedy trailing-digit read 0.28rc1
+as "1"); trailing-zero drop so 1.2==1.2.0; latest_of picks the max.
+(b) index.rs: fetch the page, regex its raw bytes for release
+filenames (layout-agnostic), pick the highest. FtpIndex leaves the
+NotImplemented arm; only GitlabReleases/Rss stay parked. New dep
+regex (designer's pin). (c) watch-config: third entry kind
+index="URL" + pattern="REGEX" (validated at load); pattern is
+OPTIONAL -- omit it and the pattern auto-derives from the recipe
+primary-source filename + version (bump::primary_filename_and_version
++ index::derive_pattern). (d) example watch-config documents it.
+Live-validated on pc-dad both ways (explicit pattern AND
+auto-derived): isl index=libisl.sourceforge.io polled the real
+0.07..0.27 listing, picked 0.27 numerically, AlreadyCurrent vs the
+recipe. 157 unit + 6 integration tests; clippy clean.
+
 2026-06-08 (12): version-track constraint + service packaging.
 (a) src/track.rs (6eb3fdb): a templatable filter deciding whether an
 observed version belongs to the series a recipe follows. Dot-
@@ -282,7 +309,10 @@ State summary:
   - watch() is LIVE: Scheduler runs submit_once for every
     watchfile entry on its own interval, with failure backoff and
     per-upstream error isolation. CLI watch --config FILE [--once].
-  - 115 unit + 6 integration tests; cargo test stays offline (live
+  - Three live backends: GithubReleases, ReleaseMonitoringOrg
+    (Anitya), FtpIndex (generic directory index). GitlabReleases /
+    Rss return Error::NotImplemented.
+  - 157 unit + 6 integration tests; cargo test stays offline (live
     + back-tests are #[ignore]).
 
 Next, in order:
@@ -291,15 +321,19 @@ Next, in order:
      header) -- needed for production polling above 60 req/hr. The
      one remaining MVP acceptance gap now that rate-limit backoff
      ships (Scheduler exponential backoff, tested).
-  2. Remaining poll backends: GitlabReleases, FtpIndex, Rss
-     (each also triggers the String -> url::Url / Regex typing
-     migration noted in CLAUDE.md) -- parked until a recipe needs
-     one (Anitya covers all current non-GitHub recipes except isl,
-     which needs an Anitya project-level lookup fallback).
-  3. Service packaging DONE (note 12): opt-in systemd unit +
-     example config. Open sub-decision deferred to the maintainer:
-     whether to promote the unit into the default UNIT_NAMES enable
-     set once a curated production watch-config exists.
+  2. Remaining poll backends: GitlabReleases, Rss (each also
+     triggers the String -> url::Url / Regex typing migration noted
+     in CLAUDE.md) -- parked until a recipe needs one. The generic
+     FtpIndex backend (note 13) now covers the directory-listing
+     long tail, so these two are the only stubs left.
+  3. CLI parity: poll/submit only expose --github / --anitya; the
+     index backend is watch-config-only. Add --index/--pattern (and
+     auto-derive) to the one-shot CLI if it proves useful for ad-hoc
+     checks.
+  4. Service packaging DONE (note 12): opt-in systemd unit +
+     example config. Open sub-decision: whether to promote the unit
+     into the default UNIT_NAMES enable set once a curated
+     production watch-config exists.
 """
 
 [blockers]
