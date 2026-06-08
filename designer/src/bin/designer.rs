@@ -188,6 +188,12 @@ usage:
                                                       canonical_recipes_root. Exits non-zero
                                                       while gaps remain, so the backfill
                                                       loop terminates cleanly. With
+                                                      --scan also scans the sources of every
+                                                      pending-proposal candidate (the
+                                                      promotion gate hashes the CANDIDATE,
+                                                      not the canonical tree, so a path-source
+                                                      license fix living in the candidate is
+                                                      otherwise uncovered). With
                                                       --rescan-needs-review (exclusive
                                                       mode), every needs_review row whose
                                                       sources are unchanged is re-scanned
@@ -1960,7 +1966,100 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         "checked {} recipe(s): {covered} covered, {scanned} scanned now, {gaps} gap(s)",
         names.len()
     );
-    if gaps > 0 {
+
+    // Pending-proposal candidates. The promotion gate hashes the
+    // CANDIDATE's sources, not the canonical tree -- so a path-source
+    // recipe whose license fix lives in the candidate awaiting
+    // approval (SPDX headers / a COPYING added under
+    // candidates/<name>/<ulid>/source) carries a candidate sha-set
+    // the canonical walk above never covers, and promote refuses it
+    // with "no scan at the current sha-set". Scan those candidates
+    // too so approval has a matching record. Only runs under --scan.
+    let (mut cand_covered, mut cand_scanned, mut cand_gaps) = (0usize, 0usize, 0usize);
+    if let Some(client) = scan_client.as_ref().filter(|_| do_scan) {
+        let pending = journal
+            .list_proposals_by_state(designer::model::ProposalState::Pending)
+            .unwrap_or_default();
+        if !pending.is_empty() {
+            println!("pending-proposal candidates:");
+        }
+        for p in &pending {
+            let Some(att) = journal.get_attempt(&p.winning_attempt_id).ok().flatten() else {
+                continue;
+            };
+            if att.recipe_path.is_empty() {
+                continue;
+            }
+            let cand_dir = std::path::Path::new(&att.recipe_path);
+            let recipe_toml = cand_dir.join("recipe.toml");
+            if !recipe_toml.is_file() {
+                continue;
+            }
+            let Some(name) = journal.get_target(&p.target_id).ok().flatten().map(|t| t.name) else {
+                continue;
+            };
+            let sha_set = match designer::promote::source_sha_set(&recipe_toml) {
+                Ok(s) => s,
+                Err(e) => {
+                    cand_gaps += 1;
+                    println!("  {name:<24} candidate unreadable: {e}");
+                    continue;
+                }
+            };
+            match journal.license_scan_for(&name, &sha_set) {
+                Ok(Some(_)) => cand_covered += 1,
+                Ok(None) => match client.scan_recipe_sources(cand_dir, &dirs.work) {
+                    Ok(outcome) => {
+                        let (status, review_reason) = designer::license_scan::verdict(&outcome);
+                        let note = format!(
+                            "license-gaps --scan candidate backfill: {} files, {} low-confidence, {} unknowns",
+                            outcome.submitted, outcome.low_confidence, outcome.unknowns,
+                        );
+                        if let Err(e) =
+                            journal.insert_license_scan(&designer::rows::NewLicenseScan {
+                                recipe_name: name.clone(),
+                                source_sha256s: sha_set.clone(),
+                                scan_id: outcome.scan_id.clone(),
+                                aggregate: outcome.aggregate.clone(),
+                                unknown_unresolved: outcome.unknowns as i64,
+                                attached_by: "license-gaps --scan candidate".into(),
+                                note: Some(note),
+                                status,
+                                review_reason,
+                            })
+                        {
+                            cand_gaps += 1;
+                            println!("  {name:<24} candidate scan recorded ERROR: {e}");
+                            continue;
+                        }
+                        cand_scanned += 1;
+                        println!(
+                            "  {name:<24} candidate scanned -> {} ({})",
+                            outcome.aggregate,
+                            status.as_str()
+                        );
+                    }
+                    Err(e) => {
+                        cand_gaps += 1;
+                        println!("  {name:<24} candidate scan FAILED: {e}");
+                    }
+                },
+                Err(e) => {
+                    eprintln!("designer license-gaps: query journal for {name}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        if cand_covered + cand_scanned + cand_gaps > 0 {
+            println!(
+                "checked {} pending candidate(s): {cand_covered} covered, \
+                 {cand_scanned} scanned now, {cand_gaps} gap(s)",
+                cand_covered + cand_scanned + cand_gaps
+            );
+        }
+    }
+
+    if gaps + cand_gaps > 0 {
         eprintln!(
             "license-gaps: re-run with --scan to backfill (designer fetches + \
              scans the sources itself; needs license_api_socket in config.toml); \
