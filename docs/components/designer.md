@@ -900,6 +900,27 @@ config unset the TUI falls back to a bare
 `decide_proposal(Approved)` write (target stays at `proposed`).
 See [`src/promote.rs`](../../designer/src/promote.rs).
 
+The sha-set the gate matches is computed from the **candidate's**
+sources, not the canonical tree. For a `url =` source it is the
+recorded `sha256`; for a `path =` source it is
+`path:<sha256>` over the payload tree (sorted relative path +
+bytes). This has a consequence for path-source recipes (the
+in-tree `filesystem`, `os-release`, `sysusers` family): editing
+the payload in the candidate -- adding an
+`SPDX-License-Identifier:` header or a `COPYING`, the recommended
+durable fix for otherwise-`NOASSERTION` content -- rotates the
+digest exactly like a version bump, so the prior scan goes stale
+and the candidate needs a fresh one before it can promote.
+`designer license-gaps --scan` covers this: it runs two passes,
+first over every recipe registered in the canonical tree, then
+over the sources of every **pending-proposal candidate** (whose
+sha-set the canonical pass never sees). A path-source license fix
+landed in a candidate awaiting approval is picked up by the
+second pass; the cleanly-licensed payload then scans `auto` and
+the gate passes with no curator step. The two passes live in
+[`license_scan::backfill_canonical_gaps`](../../designer/src/license_scan.rs)
+and `backfill_pending_candidates`.
+
 Stack: `ratatui` over `crossterm`. No background threads, no
 async runtime; the TUI is synchronous over a single sqlite
 connection. The event loop polls for input on a 2-second
