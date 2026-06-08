@@ -133,15 +133,7 @@ pub fn submit_once_with(
         assess_branch(config, &plan, fetcher, progress)
     };
     if let Some(ev) = &flag {
-        progress(&format!(
-            "FLAG:     {} ({} -> {} crosses series {} -> {}); suggested track: {}",
-            ev.anomaly.as_str(),
-            ev.current,
-            ev.observed,
-            ev.current_series,
-            ev.observed_series,
-            ev.suggested_track.as_deref().unwrap_or("(decide)"),
-        ));
+        progress(&format!("FLAG:     {}", ev.summary_line()));
         progress(&format!("          series: {}", summarize_series(ev)));
     }
     progress(&format!("fetch:    {}", plan.new_url));
@@ -156,11 +148,19 @@ pub fn submit_once_with(
         source,
     })?;
 
+    // Carry a flagged bump's branch evidence to the designer on the
+    // candidate's provenance, so the reviewer sees it where they
+    // decide. A recognized `branch-flag:` line dispatch-web renders as
+    // a callout; absent a flag the provenance is unchanged.
+    let upstream = match &flag {
+        Some(ev) => format!("{}\nbranch-flag: {}", entry.upstream_note, ev.summary_line()),
+        None => entry.upstream_note.clone(),
+    };
     let receipt = handoff_to.submit(&CandidateSubmission {
         closure: entry.closure.clone(),
         name: name.to_string(),
         recipe_dir: work_abs,
-        upstream: entry.upstream_note.clone(),
+        upstream,
     })?;
     store(
         &config.state_root,
@@ -948,8 +948,12 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let ev = flag.expect("branch cross should flag");
         assert_eq!(ev.anomaly, crate::branch::Anomaly::SeriesCross);
         assert_eq!(ev.suggested_track.as_deref(), Some("{int}.{even}"));
-        // Submit-but-annotate: the candidate was still handed off.
+        // Submit-but-annotate: the candidate was still handed off,
+        // with the branch evidence on its provenance for review.
         assert_eq!(h.count(), 1);
+        let subs = h.submissions.lock().unwrap();
+        assert!(subs[0].upstream.contains("branch-flag: series-cross"), "{}", subs[0].upstream);
+        drop(subs);
         assert!(lines.iter().any(|l| l.contains("FLAG")), "{lines:?}");
     }
 

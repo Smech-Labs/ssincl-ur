@@ -48,6 +48,22 @@ impl Anomaly {
     }
 }
 
+impl BranchEvidence {
+    /// One-line human summary, for the candidate annotation carried to
+    /// the designer (and the poll log).
+    pub fn summary_line(&self) -> String {
+        format!(
+            "{} {} -> {} crosses series {} -> {}; suggested track {}",
+            self.anomaly.as_str(),
+            self.current,
+            self.observed,
+            self.current_series,
+            self.observed_series,
+            self.suggested_track.as_deref().unwrap_or("(decide)"),
+        )
+    }
+}
+
 /// One release series in the project's history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeriesStat {
