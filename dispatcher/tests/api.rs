@@ -779,6 +779,7 @@ async fn list_registries_returns_configured() {
         summaries[0].stage_repo,
         autobuilder_api_str_to_stage_repo("test-stage")
     );
+    assert_eq!(summaries[0].recipes_total, 2, "fixture ships m4 + make");
 }
 
 fn autobuilder_api_str_to_stage_repo(s: &str) -> dispatcher::StageRepoName {

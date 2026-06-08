@@ -1103,16 +1103,27 @@ async fn list_registries(
     headers: HeaderMap,
 ) -> Result<Json<Vec<RegistrySummary>>, ApiErr> {
     let _ = require_role(&app, &headers, Role::Viewer)?;
-    let mut out = Vec::with_capacity(app.registries.len());
-    for cfg in app.registries.iter() {
-        out.push(RegistrySummary {
-            name: RegistryName::from(cfg.name.as_str()),
-            seed: String::new(),
-            stage_repo: autobuilder_api::StageRepoName::from(cfg.default_stage_repo.as_str()),
-            recipes_total: 0,
-            git_sha: None,
-        });
-    }
+    let registries = app.registries.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        registries
+            .iter()
+            .map(|cfg| RegistrySummary {
+                name: RegistryName::from(cfg.name.as_str()),
+                seed: String::new(),
+                stage_repo: autobuilder_api::StageRepoName::from(cfg.default_stage_repo.as_str()),
+                recipes_total: count_registry_recipes(&cfg.local_path),
+                git_sha: None,
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| {
+        ApiErr::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ERR_INTERNAL,
+            format!("count recipes: {e}"),
+        )
+    })?;
     Ok(Json(out))
 }
 
@@ -1343,6 +1354,28 @@ fn parse_recipe_canonical(
     recipe_dir: &std::path::Path,
 ) -> Result<autobuilder_core::RecipeToml, String> {
     autobuilder_core::parse_recipe_text(toml_str, recipe_dir).map_err(|e| e.to_string())
+}
+
+/// Cheap recipe count for the registries list: number of subdirs of
+/// `<local_path>/recipes/` that hold a `recipe.toml`. Skips the full
+/// parse `scan_registry_recipes` does -- in the healthy case (every
+/// recipe.toml parses) the two agree; this avoids parsing the whole
+/// tree just to render a column.
+fn count_registry_recipes(local_path: &std::path::Path) -> u32 {
+    let recipes_dir = local_path.join("recipes");
+    let Ok(entries) = std::fs::read_dir(&recipes_dir) else {
+        return 0;
+    };
+    let mut n: u32 = 0;
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        if entry.path().join("recipe.toml").is_file() {
+            n += 1;
+        }
+    }
+    n
 }
 
 fn scan_registry_recipes(local_path: &std::path::Path) -> Result<Vec<RecipeSummary>, ApiErr> {
