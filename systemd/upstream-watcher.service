@@ -15,6 +15,11 @@ Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
 # probes.toml) and edit the absolute paths. Like the sibling units
 # the path derives from URLINUX_DATA_ROOT, so deploy.env's DATA_ROOT
 # moves it in lockstep with the rest of the tree.
+#
+# deploy.env also carries an optional GITHUB_TOKEN (or GH_TOKEN): set
+# it there to authenticate GitHub polling and lift the 60 req/hr
+# unauthenticated ceiling to 5000. The watcher attaches it only to
+# api.github.com; without it, polling is unauthenticated.
 EnvironmentFile=-%h/.config/urlinux/deploy.env
 ExecStart=%h/.cargo/bin/cargo run -p upstream-watcher -- watch --config ${URLINUX_DATA_ROOT}/config/upstream-watch.toml
 Restart=on-failure
