@@ -1,9 +1,25 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 99
+progress_pct = 100
 last_updated = "2026-06-08"
 notes = """
+2026-06-08 (21): GITHUB AUTH-TOKEN (15375f2) -- the last MVP gap.
+UreqFetcher::new() reads GITHUB_TOKEN then GH_TOKEN (empty = unset)
+and attaches `Authorization: Bearer <token>` ONLY to api.github.com
+requests (is_github_api host check); never to Anitya / index hosts /
+artifact mirrors. UreqByteSource (tarball downloads) stays tokenless.
+Inert without a token (unauthenticated as before); set it in the
+service deploy.env (unit documents it). Lifts GitHub`s 60->5000
+req/hr ceiling, which matters now that branch detection adds a 2nd
+tags call per planned github bump. Live-proven: unauth poll works
+(200); same poll with a bogus GITHUB_TOKEN gets http 401 from
+api.github.com (header is sent). Host-scoping unit-tested incl. a
+look-alike-host rejection. 187 unit + 6 integration tests; clippy
+clean. MVP ACCEPTANCE: all boxes met except "all five source kinds"
+(github/anitya/index live; gitlab/rss parked-by-design until a recipe
+needs one). The crate is feature-complete for its bar.
+
 2026-06-08 (20): BRANCH-DETECTOR PHASE 4 -- GitHub tags history
 (b8cd30f). The last backend without branch assessment. github::history
 fetches one page of /repos/{repo}/tags (<=100, enough to expose
@@ -464,10 +480,8 @@ State summary:
 
 Next, in order:
 
-  1. GitHub auth-token support on UreqFetcher (Authorization
-     header) -- needed for production polling above 60 req/hr. The
-     one remaining MVP acceptance gap now that rate-limit backoff
-     ships (Scheduler exponential backoff, tested).
+  1. GitHub auth-token DONE (note 21): GITHUB_TOKEN/GH_TOKEN read at
+     fetcher construction, attached host-scoped to api.github.com.
   2. Remaining poll backends: GitlabReleases, Rss (each also
      triggers the String -> url::Url / Regex typing migration noted
      in CLAUDE.md) -- parked until a recipe needs one. The generic
