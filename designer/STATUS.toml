@@ -4,6 +4,23 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-08"
 notes = """
+2026-06-08: source_diff MCP tool (SOURCE-DIFF-SLICE-2026-06-08 lane
+2). Read-only tool diffing the upstream source tarball(s) between a
+proposal's (or target's) candidate recipe and its canonical baseline,
+for LLM triage of a version bump's supply-chain surface.
+DispatcherClient gains source_diff_stat / source_diff_file (typed GETs
+to the lane-1 dispatcher endpoints over the existing UDS transport; a
+cache miss stays a typed 404, never an empty diff).
+promote::remote_sources lists each [[source]] remote (name, sha256),
+skipping in-tree path= sources. tool_source_diff pairs old vs new by
+source name and returns a per-source diffstat (or, with path=, one
+file's unified diff); an unchanged sha or a source with no canonical
+baseline is reported in notes, not diffed -- a brand-new recipe diffs
+nothing. Requires the server started with a dispatcher and a
+canonical_recipes_root. Reuses the HTTP/UDS-only dispatcher seam (no
+autobuilder-core link, no cache reads). 3 client + 6 tool tests,
+tools_list surface +1. Full designer suite green.
+
 2026-06-08: recipe_lint L12 license-invalid-spdx (warning). New
 check_license parses [recipe].license_hint with the `spdx` crate
 (the canonical validator) -- the authoring-time half of the
