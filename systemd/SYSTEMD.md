@@ -14,12 +14,14 @@ Background processes for the urlinux dev loop run as systemd **user** units, not
 | Unit                   | Function                                              | Depends on        | Listen / socket                                 |
 |------------------------|-------------------------------------------------------|-------------------|-------------------------------------------------|
 | `dispatcher.service`   | Scratch build orchestrator. Owns the UDS API.         | --                | UDS from `data/config/dispatch.toml`            |
-| `dispatch-web.service` | Read-only web UI over dispatcher + designer journals. | dispatcher (soft) | `192.168.1.200:8081`                            |
+| `dispatch-web.service` | Read-only web UI over dispatcher + designer journals. | dispatcher, designer-api, license-api (soft) | `192.168.1.200:8081`             |
 | `designer-run.service` | Autonomous recipe-crafting runner loop.               | dispatcher (soft) | --                                              |
 | `designer-api.service` | RBAC-gated HTTP approval surface over the journal.    | designer-run (soft) | UDS `data/state/designer-api.sock`            |
 | `license-api.service`  | RBAC-gated HTTP review surface over the license corpus. | --              | UDS `data/state/license-api.sock`             |
 
-"Soft" dependency = `Wants=` + `After=` -- order is enforced at start, but restarting dispatcher does not cascade and tear down dispatch-web / designer-run.
+"Soft" dependency = `Wants=` + `After=` -- order is enforced at start, but restarting a producer does not cascade and tear down its consumers.
+
+The "Depends on" column tracks which sockets a unit *consumes*: `dispatch-web` proxies to all three (dispatcher `api.sock`, `designer-api.sock`, `license-api.sock`), `designer-run` calls the dispatcher API, and the rest only *expose* a socket. `upstream-watcher` spawns its own `designer-mcp` subprocess rather than consuming a peer's socket, so it carries no ordering edge. Caveat: `After=` orders process *launch*, not socket *readiness* -- under `cargo run` (compile-then-bind, `Type=simple`) a consumer can still come up before the producer's socket is listening. dispatch-web's proxy tolerates this (lazy per-request connect; a missing socket is a clean per-route error, not a crash). An enforced barrier needs `Type=notify` + `sd_notify` or socket activation -- deferred (see Known limitations).
 
 `designer-api` reads the journal it serves and verifies bearer tokens with the public key at `data/keys/auth.pub.hex` (prod) or `data/keys/auth-dev.pub.hex` (dev) -- the counterpart of the seed dispatch-web mints from. dispatch-web proxies `/designer/v1/*` to this socket. See [`../docs/design/rbac.md`](../docs/design/rbac.md).
 

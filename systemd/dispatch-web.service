@@ -1,8 +1,17 @@
 [Unit]
 Description=urlinux dispatch-web (read-only web UI over dispatcher + designer journals)
 Documentation=file://%h/git/urlinux/dispatch-web/STATUS.toml
-Wants=dispatcher.service
-After=dispatcher.service
+# dispatch-web proxies /designer/v1/* to designer-api's socket and the
+# license review routes to license-api's socket, on top of the
+# dispatcher api.sock it always proxies. Soft Wants= + After= so a
+# plain `start dispatch-web` pulls all three up and orders them first.
+# Ordering is best-effort: After= orders process launch, not socket
+# readiness (Type=simple under cargo run binds late), but the proxy
+# connects lazily per-request and a missing socket is a clean per-route
+# error -- never a dispatch-web crash. Type=notify / socket activation
+# would make this an enforced barrier; deferred (see SYSTEMD.md).
+Wants=dispatcher.service designer-api.service license-api.service
+After=dispatcher.service designer-api.service license-api.service
 
 [Service]
 Type=simple
