@@ -324,6 +324,24 @@ pub struct TargetDetailView {
     /// has not scanned yet (it scans at first dispatch) or the
     /// journal predates migration 0012.
     pub license_scans: Vec<LicenseScanView>,
+    /// Upstream sources whose tarball sha moved between the canonical
+    /// baseline and this target's candidate recipe -- the version-bump
+    /// source-diff review surface. The SPA fetches the dispatcher's
+    /// `/api/v1/source-diff/stat?old=&new=` per ref and renders a
+    /// collapsed diffstat. Empty for a new recipe (no baseline), an
+    /// unchanged source, or a recipe with no remote sources.
+    pub source_diffs: Vec<SourceDiffRef>,
+}
+
+/// One upstream source whose sha differs between the canonical
+/// baseline and the candidate recipe, paired by `[[source]]` name.
+/// `old_sha` / `new_sha` are the two content-addressed tarball shas
+/// the dispatcher's source-diff endpoints take.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct SourceDiffRef {
+    pub name: String,
+    pub old_sha: String,
+    pub new_sha: String,
 }
 
 /// One license-scan verdict. Field names deliberately mirror
@@ -538,6 +556,8 @@ pub fn load_target_detail(
     let license_scans =
         load_license_scans_for_recipe(&conn, &target.name, target.recipe_path.as_deref())
             .map_err(|e| format!("license scans: {e}"))?;
+    let source_diffs =
+        resolve_source_diffs(journal_path, &target.name, target.recipe_path.as_deref());
 
     Ok(TargetDetailView {
         target,
@@ -549,6 +569,7 @@ pub fn load_target_detail(
         decided_proposals,
         recipe_kind,
         license_scans,
+        source_diffs,
     })
 }
 
@@ -622,18 +643,95 @@ fn current_source_sha_set(recipe_path: &str) -> Option<String> {
     Some(shas.join(","))
 }
 
-/// Mirror designer `proposal_diff`'s new-vs-update classification:
-/// `"update"` iff `<canonical_recipes_root>/recipes/<name>` is a
-/// directory. The canonical root comes from the designer `config.toml`
-/// sitting next to the journal; `None` (unknown) when that file or the
-/// key is absent rather than defaulting either way.
-fn classify_recipe_kind(journal_path: &Path, target_name: &str) -> Option<String> {
+/// The canonical recipe registry root from the designer `config.toml`
+/// sitting next to the journal. `None` when that file or the key is
+/// absent.
+fn canonical_recipes_root(journal_path: &Path) -> Option<PathBuf> {
     let config_path = journal_path.parent()?.join("config.toml");
     let text = std::fs::read_to_string(config_path).ok()?;
     let doc: toml::Value = text.parse().ok()?;
-    let root = doc.get("canonical_recipes_root")?.as_str()?;
-    let dir = Path::new(root).join("recipes").join(target_name);
+    Some(PathBuf::from(doc.get("canonical_recipes_root")?.as_str()?))
+}
+
+/// Mirror designer `proposal_diff`'s new-vs-update classification:
+/// `"update"` iff `<canonical_recipes_root>/recipes/<name>` is a
+/// directory. `None` (unknown) when the canonical root is unresolvable
+/// rather than defaulting either way.
+fn classify_recipe_kind(journal_path: &Path, target_name: &str) -> Option<String> {
+    let dir = canonical_recipes_root(journal_path)?
+        .join("recipes")
+        .join(target_name);
     Some(if dir.is_dir() { "update".into() } else { "new".into() })
+}
+
+/// Each `[[source]]` with a remote `sha256` as `(name, sha)` in recipe
+/// order; in-tree `path =` sources are skipped (no cached tarball to
+/// diff). Mirrors designer's `promote::remote_sources` -- dispatch-web
+/// reads the recipe trees independently, the same way
+/// `current_source_sha_set` mirrors `source_sha_set`. A source without
+/// an explicit `name` falls back to `source<index>` so the old/new
+/// pairing has a stable key.
+fn remote_sources(recipe_dir: &Path) -> Vec<(String, String)> {
+    let Ok(text) = std::fs::read_to_string(recipe_dir.join("recipe.toml")) else {
+        return Vec::new();
+    };
+    let Ok(doc) = text.parse::<toml::Value>() else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    if let Some(sources) = doc.get("source").and_then(|s| s.as_array()) {
+        for (i, src) in sources.iter().enumerate() {
+            if let Some(sha) = src.get("sha256").and_then(|v| v.as_str()) {
+                let name = src
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("source{i}"));
+                out.push((name, sha.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// Pair the candidate recipe's remote sources against the canonical
+/// baseline's by `[[source]]` name and keep only those whose sha
+/// moved -- the set the source-diff section renders. Empty when the
+/// target has no candidate recipe, no canonical baseline (a new
+/// recipe), or no remote sources changed.
+fn resolve_source_diffs(
+    journal_path: &Path,
+    target_name: &str,
+    recipe_path: Option<&str>,
+) -> Vec<SourceDiffRef> {
+    let Some(recipe_path) = recipe_path else {
+        return Vec::new();
+    };
+    let new_sources = remote_sources(Path::new(recipe_path));
+    if new_sources.is_empty() {
+        return Vec::new();
+    }
+    let Some(root) = canonical_recipes_root(journal_path) else {
+        return Vec::new();
+    };
+    let canonical_dir = root.join("recipes").join(target_name);
+    if !canonical_dir.is_dir() {
+        return Vec::new();
+    }
+    let old_sources = remote_sources(&canonical_dir);
+    let mut out = Vec::new();
+    for (name, new_sha) in new_sources {
+        if let Some((_, old_sha)) = old_sources.iter().find(|(n, _)| n == &name)
+            && old_sha != &new_sha
+        {
+            out.push(SourceDiffRef {
+                name,
+                old_sha: old_sha.clone(),
+                new_sha,
+            });
+        }
+    }
+    out
 }
 
 fn load_target_row(
@@ -2266,6 +2364,69 @@ release = 1
             load_target_detail(&p, "t1").unwrap().recipe_kind.as_deref(),
             Some("update"),
             "recipes/patch exists in the canonical tree -> update"
+        );
+    }
+
+    #[test]
+    fn load_target_detail_resolves_source_diffs() {
+        let (tmp, p) = empty_target_detail_journal();
+        let cand = tmp.path().join("cand");
+        std::fs::create_dir_all(&cand).unwrap();
+        let recipe = |ver: &str, sha: &str| {
+            format!(
+                "[recipe]\nname = \"patch\"\nversion = \"{ver}\"\nrelease = 1\n\
+                 license_hint = \"GPL-3.0-or-later\"\n\n[[source]]\nname = \"main\"\n\
+                 url = \"https://example/patch-{ver}.tar.gz\"\nsha256 = \"{sha}\"\n"
+            )
+        };
+        let old = "a".repeat(64);
+        let new = "b".repeat(64);
+        std::fs::write(cand.join("recipe.toml"), recipe("2.8", &new)).unwrap();
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(&format!(
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
+                 INSERT INTO targets (id, closure_id, name, state, upstream, recipe_path)
+                     VALUES ('t1', 'c1', 'patch', 'proposed', 'https://example', '{}');",
+                cand.display()
+            ))
+            .unwrap();
+        }
+        let canon = tmp.path().join("canon");
+        std::fs::write(
+            tmp.path().join("config.toml"),
+            format!("canonical_recipes_root = {:?}\n", canon.display().to_string()),
+        )
+        .unwrap();
+
+        // No canonical baseline yet -> new recipe, nothing to diff.
+        assert!(
+            load_target_detail(&p, "t1").unwrap().source_diffs.is_empty(),
+            "new recipe has no baseline source to diff"
+        );
+
+        // Canonical baseline with a DIFFERENT source sha -> one changed ref.
+        std::fs::create_dir_all(canon.join("recipes").join("patch")).unwrap();
+        std::fs::write(
+            canon.join("recipes").join("patch").join("recipe.toml"),
+            recipe("2.7", &old),
+        )
+        .unwrap();
+        let diffs = load_target_detail(&p, "t1").unwrap().source_diffs;
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].name, "main");
+        assert_eq!(diffs[0].old_sha, old);
+        assert_eq!(diffs[0].new_sha, new);
+
+        // Canonical baseline with the SAME source sha -> unchanged, empty.
+        std::fs::write(
+            canon.join("recipes").join("patch").join("recipe.toml"),
+            recipe("2.8", &new),
+        )
+        .unwrap();
+        assert!(
+            load_target_detail(&p, "t1").unwrap().source_diffs.is_empty(),
+            "unchanged source sha is not a diff"
         );
     }
 
