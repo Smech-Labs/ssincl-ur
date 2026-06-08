@@ -2,8 +2,33 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-06"
+last_updated = "2026-06-08"
 notes = """
+2026-06-08: source-diff stat/file endpoints (lane 1 of
+SOURCE-DIFF-SLICE-2026-06-08). GET /api/v1/source-diff/stat and
+.../file diff the two release tarballs already in the
+content-addressed cache when a curator reviews a version-bump
+proposal. New src/source_diff.rs materializes each (old, new) sha
+pair via autobuilder_core::unpack (pipeline-faithful: pax
+prefix-strip + hard-link rebase, not a naive tar|diff) into an
+LRU-bounded scratch root under <state_dir>/source-diff, wiped on
+construction (in-memory LRU, so a restart starts clean) and capped at
+16 pairs with byte-logged eviction (no work-dir disk-full reprise);
+stat + file on the same pair share one materialization. stat:
+per-path status, +/- line counts, byte deltas, binary flag, greedy
+rename detection at 0.5 similarity (similar crate, already a designer
+dep -- no new supply-chain surface) bounded by RENAME_PAIR_BUDGET with
+a renames_truncated flag. file: unified diff for one path with a
+1 MiB/side binary-or-too-large fallback. Error contract:
+ERR_SOURCE_NOT_CACHED (distinct from 404) on a cache miss, loud 404
+for a path absent from both trees, 400 for a malformed sha/traversal,
+explicit zero summary for identical trees. Diff work runs on
+spawn_blocking; Viewer role. Wire types added to autobuilder-api
+(cross-lane but api_stable=false, in its own commit). 14 unit + 5
+router oneshot tests; full dispatcher + autobuilder-api suites green.
+Lanes 2 (designer-mcp source_diff tool) and 3 (dispatch-web
+review-page diffstat) consume these endpoints and remain.
+
 2026-06-06: deploy-env wiring -- --config may be omitted on serve /
 check-config / worker / gc / stage-repo retract; it defaults to
 <data-root>/config/dispatch.toml with the root resolving like the
