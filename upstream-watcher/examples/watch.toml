@@ -1,0 +1,69 @@
+# upstream-watcher watch-config -- example.
+#
+# Copy to your deployment location (the systemd unit defaults to
+# $URLINUX_DATA_ROOT/config/upstream-watch.toml) and edit. All paths
+# must be absolute: the service runs with an arbitrary cwd and
+# candidate dirs travel to designer-mcp as absolute paths.
+#
+# Run a single pass to check a config without committing to the loop:
+#   upstream-watcher watch --config this-file.toml --once
+
+# Watcher-owned last-seen state (one <name>.toml per upstream).
+# Never inside a recipe tree. Defaults to
+# $XDG_STATE_HOME/upstream-watcher if omitted.
+state_root = "/var/lib/upstream-watcher"
+
+# Where recipe dirs live; an upstream's tree defaults to
+# <recipe_root>/<name> unless it sets its own `tree`.
+recipe_root = "/data/recipes/dev/recipes"
+
+# Designer closure bump candidates are filed into (per-upstream
+# `closure` overrides this).
+closure = "upstream-bumps"
+
+# designer-mcp server command, whitespace-split. The watcher spawns
+# it per submission and speaks MCP over its stdio. Use a built binary
+# in production; `cargo run -p designer-mcp --bin designer-mcp --
+# serve <data>/designer` also works but rebuilds on every spawn.
+designer_mcp = "designer-mcp serve /data/designer"
+
+# Default poll cadence in seconds (per-upstream `poll_interval`
+# overrides). Omitted -> 6 hours.
+poll_interval = 21600
+
+# --- upstreams ---
+#
+# `name` is the recipe (and the state-file key and the designer
+# target name); it must equal the recipe dir's terminal name. Each
+# entry names exactly one backend: `github = "OWNER/REPO"` or
+# `anitya = "PACKAGE"` (release-monitoring.org).
+
+[[upstream]]
+name = "util-linux"
+anitya = "util-linux"
+
+[[upstream]]
+name = "rhash"
+github = "rhash/RHash"
+
+# Anitya name mapping: the recipe is "gnupg" but Fedora's "gnupg"
+# Anitya entry is the legacy 1.4 branch, so poll "gnupg2". The recipe
+# name (state key, designer target) stays "gnupg".
+#
+# Version track: gnupg ships stable on even minors (2.4.x) and
+# development on odd minors (2.5.x); release-monitoring.org reports
+# the development release as latest. `track = "{int}.{even}"` keeps
+# this recipe on the stable series -- an off-track observed version
+# is skipped, not bumped. Segments: {int} any, {even}/{odd}, or a
+# literal integer; trailing components past the template are free.
+[[upstream]]
+name = "gnupg"
+anitya = "gnupg2"
+track = "{int}.{even}"
+
+# Per-upstream overrides: a different closure and a faster cadence.
+[[upstream]]
+name = "zlib"
+github = "madler/zlib"
+closure = "zlib-bumps"
+poll_interval = 3600

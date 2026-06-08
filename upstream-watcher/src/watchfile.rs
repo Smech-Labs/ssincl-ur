@@ -647,4 +647,13 @@ github = "madler/zlib"
         std::fs::write(&p, FULL).unwrap();
         assert_eq!(load(&p).unwrap().entries.len(), 3);
     }
+
+    #[test]
+    fn shipped_example_config_parses() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/watch.toml");
+        let set = load(&p).unwrap();
+        assert_eq!(set.entries.len(), 4);
+        let gnupg = set.entries.iter().find(|e| e.name == "gnupg").unwrap();
+        assert_eq!(gnupg.track.as_ref().unwrap().to_string(), "{int}.{even}");
+    }
 }
