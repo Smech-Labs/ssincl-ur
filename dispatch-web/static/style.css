@@ -1157,6 +1157,18 @@ dl.review-dl dd.path { font-size: 0.85em; }
 .df-tag.df-added { color: var(--ok); border-color: #bfe6c8; }
 .df-tag.df-removed { color: var(--fail); border-color: #f0c2c8; }
 .df-tag.df-modified { color: var(--running); border-color: #f0e0b8; }
+.df-tag.df-renamed { color: var(--link); border-color: #bcd0ff; }
+
+/* Upstream source-diff section (target detail). Reuses
+   details.target-section, .recipe-file, and pre.unidiff; only the
+   per-source framing and the diffstat counts are new. */
+.source-diff { margin: 0.4em 0 0.8em; }
+.source-diff-shas { font-family: var(--mono); font-size: 0.85em; color: var(--fg-mute); }
+.source-diff-shas .src-name { color: var(--fg); }
+.source-diff-summary { font-family: var(--mono); font-size: 0.9em; color: var(--fg-mute); margin: 0.3em 0; }
+.df-counts { font-family: var(--mono); font-size: 0.8em; color: var(--fg-mute); }
+.df-add-count { color: var(--ok); }
+.df-del-count { color: var(--fail); }
 
 .subpkg-box {
   border: 1px solid var(--border);

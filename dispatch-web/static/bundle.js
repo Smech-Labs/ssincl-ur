@@ -4634,6 +4634,128 @@
     return root;
   }
 
+  // Collapsed upstream source-diff section. Lazy: the per-source
+  // diffstat fetches on first expand; each file row expands again to
+  // its unified diff. All data is the dispatcher's
+  // /api/v1/source-diff/* (Viewer-proxied, no operator token).
+  function renderSourceDiffSection(refs) {
+    const det = h(
+      "details",
+      { class: "target-section" },
+      h("summary", null, `source diff (${refs.length} source${refs.length === 1 ? "" : "s"})`),
+    );
+    let loaded = false;
+    det.addEventListener("toggle", () => {
+      if (!det.open || loaded) return;
+      loaded = true;
+      for (const ref of refs) det.appendChild(renderSourceDiffOne(ref, refs.length > 1));
+    });
+    return det;
+  }
+
+  function renderSourceDiffOne(ref, showName) {
+    const box = h("div", { class: "source-diff" });
+    box.appendChild(
+      h(
+        "div",
+        { class: "source-diff-shas" },
+        showName ? h("span", { class: "src-name" }, ref.name + " ") : null,
+        h("span", { class: "mono" }, shortHash(ref.old_sha)),
+        " -> ",
+        h("span", { class: "mono" }, shortHash(ref.new_sha)),
+      ),
+    );
+    const slot = h("div", { class: "source-diff-body" }, h("p", { class: "empty" }, "loading..."));
+    box.appendChild(slot);
+    const q = `old=${encodeURIComponent(ref.old_sha)}&new=${encodeURIComponent(ref.new_sha)}`;
+    api(`/api/v1/source-diff/stat?${q}`)
+      .then((stat) => {
+        clear(slot);
+        slot.appendChild(renderSourceDiffStat(stat, ref));
+      })
+      .catch((e) => {
+        clear(slot);
+        slot.appendChild(h("p", { class: "error" }, String((e && e.message) || e)));
+      });
+    return box;
+  }
+
+  function renderSourceDiffStat(stat, ref) {
+    const wrap = h("div");
+    if (!stat.entries || !stat.entries.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(no file changes)"));
+      return wrap;
+    }
+    wrap.appendChild(
+      h(
+        "p",
+        { class: "source-diff-summary" },
+        `${stat.files_changed} file${stat.files_changed === 1 ? "" : "s"} changed, `,
+        h("span", { class: "df-add-count" }, `+${stat.added_lines}`),
+        " ",
+        h("span", { class: "df-del-count" }, `-${stat.removed_lines}`),
+        stat.renames_truncated ? " (rename detection truncated)" : null,
+      ),
+    );
+    for (const e of stat.entries) wrap.appendChild(renderSourceDiffRow(e, ref));
+    return wrap;
+  }
+
+  function renderSourceDiffRow(e, ref) {
+    const counts = e.binary
+      ? `${fmtBytes(e.old_bytes)} -> ${fmtBytes(e.new_bytes)}`
+      : `+${e.added_lines} -${e.removed_lines}`;
+    const pathLabel = e.status === "renamed" && e.old_path
+      ? `${e.old_path} -> ${e.path}`
+      : e.path;
+    const det = h(
+      "details",
+      { class: `recipe-file df-${e.status}` },
+      h(
+        "summary",
+        null,
+        h("span", { class: "recipe-file-name" }, pathLabel),
+        " ",
+        h("span", { class: `df-tag df-${e.status}` }, e.status),
+        " ",
+        h("span", { class: "df-counts" }, counts),
+      ),
+    );
+    // Binary entries carry no text diff; a rename's content moved
+    // wholesale and the single-path file endpoint would read the new
+    // path as an addition -- in both cases show the diffstat row only.
+    if (e.binary) {
+      det.appendChild(h("p", { class: "note" }, "binary; sizes only"));
+      return det;
+    }
+    if (e.status === "renamed") {
+      det.appendChild(h("p", { class: "note" }, `renamed from ${e.old_path}; per-file diff omitted for moves`));
+      return det;
+    }
+    let loaded = false;
+    det.addEventListener("toggle", () => {
+      if (!det.open || loaded) return;
+      loaded = true;
+      const slot = h("div", null, h("p", { class: "empty" }, "loading..."));
+      det.appendChild(slot);
+      const q =
+        `old=${encodeURIComponent(ref.old_sha)}&new=${encodeURIComponent(ref.new_sha)}` +
+        `&path=${encodeURIComponent(e.path)}`;
+      api(`/api/v1/source-diff/file?${q}`)
+        .then((f) => {
+          clear(slot);
+          slot.appendChild(
+            f.diff != null ? renderUnidiff(f.diff) : h("p", { class: "note" }, f.note || "(no diff)"),
+          );
+        })
+        .catch((err) => {
+          clear(slot);
+          slot.appendChild(h("p", { class: "error" }, String((err && err.message) || err)));
+        });
+    });
+    return det;
+  }
+
   function renderTargetDetail(d, targetId, onSubpkgClick) {
     const wrap = h("div", { class: "designer-target-detail" });
     const t = d.target;
@@ -4706,6 +4828,15 @@
         if (d.recipe_kind === "update") diff.open = true;
         wrap.appendChild(diff);
       }
+    }
+
+    // Upstream source diff: what changed in the release tarball(s)
+    // between the canonical baseline and this candidate -- the
+    // supply-chain review surface, distinct from the recipe diff above.
+    // Only present on a version bump (resolved server-side); collapsed,
+    // each file expands to its unified diff.
+    if (d.source_diffs && d.source_diffs.length) {
+      wrap.appendChild(renderSourceDiffSection(d.source_diffs));
     }
 
     if (t.recipe_path) {
