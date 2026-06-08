@@ -4,6 +4,25 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-08"
 notes = """
+2026-06-08: license-scan IMPORT half -- closes the cross-node loop
+(export landed 2026-06-07, import was the open follow-up). New
+`designer license-import` CLI (mirrors rule-import: leading-positional
+tiebreak, no path -> ingests the sibling data/knowledge/ after
+untarring a `make export`, foreign-format bundles skipped),
+license_bundle::import_license_scans / import_license_dir, and
+Journal::import_license_scan. Upsert keyed by (recipe_name,
+source_sha256s): no local row -> insert with provenance preserved
+(attached_at, resolver identity -- a verdict is a portable fact, not
+history to re-earn); local needs_review + carried-in settled
+(auto/resolved) -> adopt the remote verdict in place (the reported m4
+case: pc-dad scanned m4 auto/GPL-3.0-only, the laptop still showed it
+needing review -- import flips it and clears the needs_review queue).
+A local SETTLED row is never overwritten by an import; it yields only
+to a deliberate local re-scan. Idempotent. +8 bundle tests; verified
+end-to-end against the real export-2026-0608 bundle (111 rows, 76
+auto / 35 resolved; seeded-needs_review m4 superseded, queue ->0).
+Full suite green (725).
+
 2026-06-08: source_diff MCP tool (SOURCE-DIFF-SLICE-2026-06-08 lane
 2). Read-only tool diffing the upstream source tarball(s) between a
 proposal's (or target's) candidate recipe and its canonical baseline,

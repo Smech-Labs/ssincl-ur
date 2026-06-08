@@ -2114,6 +2114,92 @@ impl Journal {
             .get_license_scan(id)?
             .expect("row updated above must exist"))
     }
+
+    /// Ingest a license-scan verdict carried in from another node's
+    /// export bundle, keyed by (recipe_name, source_sha256s).
+    ///
+    /// - No local row: insert it, preserving the bundle's provenance
+    ///   (attached_at, resolver identity). A verdict is a portable
+    ///   fact about a sha-set, not local history to re-earn.
+    /// - Local row still `needs_review` and the carried-in verdict is
+    ///   settled (auto/resolved): adopt the remote verdict in place.
+    ///   This is the cross-node case the bundle exists for -- node A
+    ///   settled what node B still has open.
+    /// - Otherwise (local already settled, or the carried-in row is
+    ///   itself `needs_review`): leave the local row untouched.
+    ///
+    /// A local human `resolved` verdict is never overwritten by an
+    /// import; a settled row only yields to a deliberate local
+    /// re-scan, never to another node's opinion.
+    pub fn import_license_scan(
+        &self,
+        e: &ImportLicenseScan,
+    ) -> Result<LicenseImportApplied, Error> {
+        match self.license_scan_for(&e.recipe_name, &e.source_sha256s)? {
+            None => {
+                let id = LicenseScanId::new();
+                self.conn.execute(
+                    "INSERT INTO license_scans \
+                        (id, recipe_name, source_sha256s, scan_id, aggregate, \
+                         unknown_unresolved, attached_by, attached_at, note, \
+                         status, review_reason, resolved_by, resolved_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    params![
+                        &id,
+                        &e.recipe_name,
+                        &e.source_sha256s,
+                        &e.scan_id,
+                        &e.aggregate,
+                        e.unknown_unresolved,
+                        &e.attached_by,
+                        &e.attached_at,
+                        &e.note,
+                        e.status.as_str(),
+                        &e.review_reason,
+                        &e.resolved_by,
+                        &e.resolved_at,
+                    ],
+                )?;
+                Ok(LicenseImportApplied::Inserted)
+            }
+            Some(local) => {
+                if local.status == LicenseScanStatus::NeedsReview
+                    && e.status != LicenseScanStatus::NeedsReview
+                {
+                    let note = format!(
+                        "imported {} verdict from {} (was needs_review: {})",
+                        e.status.as_str(),
+                        e.attached_by,
+                        local.review_reason.as_deref().unwrap_or("unspecified"),
+                    );
+                    self.conn.execute(
+                        "UPDATE license_scans \
+                         SET scan_id = ?2, aggregate = ?3, unknown_unresolved = ?4, \
+                             attached_by = ?5, attached_at = ?6, status = ?7, \
+                             review_reason = ?8, resolved_by = ?9, resolved_at = ?10, \
+                             note = ?11 \
+                         WHERE id = ?1 AND status = 'needs_review'",
+                        params![
+                            &local.id,
+                            &e.scan_id,
+                            &e.aggregate,
+                            e.unknown_unresolved,
+                            &e.attached_by,
+                            &e.attached_at,
+                            e.status.as_str(),
+                            &e.review_reason,
+                            &e.resolved_by,
+                            &e.resolved_at,
+                            &note,
+                        ],
+                    )?;
+                    Ok(LicenseImportApplied::Superseded)
+                } else {
+                    Ok(LicenseImportApplied::Skipped)
+                }
+            }
+        }
+    }
 }
 
 /// Column list shared by every license_scans SELECT so the row

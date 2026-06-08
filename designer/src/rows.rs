@@ -367,6 +367,43 @@ pub struct NewLicenseScan {
     pub review_reason: Option<String>,
 }
 
+/// A license-scan verdict carried in from another node's export
+/// bundle, for [`crate::journal::Journal::import_license_scan`].
+/// Unlike [`NewLicenseScan`], it preserves the original provenance
+/// (attached_at, resolver identity) verbatim: the bundle's whole
+/// point is that a verdict is a portable fact about a sha-set, not
+/// local history to be re-earned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportLicenseScan {
+    pub recipe_name: String,
+    pub source_sha256s: String,
+    pub scan_id: String,
+    pub aggregate: String,
+    pub unknown_unresolved: i64,
+    pub attached_by: String,
+    pub attached_at: String,
+    pub note: Option<String>,
+    pub status: crate::model::LicenseScanStatus,
+    pub review_reason: Option<String>,
+    pub resolved_by: Option<String>,
+    pub resolved_at: Option<String>,
+}
+
+/// What [`crate::journal::Journal::import_license_scan`] did with one
+/// carried-in verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LicenseImportApplied {
+    /// No local row for this (recipe, sha-set); the verdict was
+    /// inserted with its provenance preserved.
+    Inserted,
+    /// A local `needs_review` row existed and the carried-in verdict
+    /// was settled (auto/resolved); the remote verdict replaced it.
+    Superseded,
+    /// A local row already held a settled verdict, or the carried-in
+    /// row was itself `needs_review`; the local row was left as-is.
+    Skipped,
+}
+
 /// Projection emitted by `Journal::list_blocked_targets_with_dep_hints`:
 /// one row per blocked target, with the aggregated list of seed
 /// names hinted by its prior failed attempts' classification-rule

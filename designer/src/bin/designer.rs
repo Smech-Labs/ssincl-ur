@@ -34,6 +34,7 @@ fn main() -> ExitCode {
         Some("rule-export") => rule_export(args),
         Some("rule-import") => rule_import(args),
         Some("license-export") => license_export(args),
+        Some("license-import") => license_import(args),
         Some("license-gaps") => license_gaps(args),
         Some("dashboard") => dashboard(args),
         Some("review") => review(args),
@@ -172,6 +173,18 @@ usage:
                                                       (they regenerate on first dispatch).
                                                       Deterministic (sorted by recipe + sha-set)
                                                       modulo the meta timestamp.
+    designer license-import <data-dir> [bundle.toml | dir]
+                                                      load license-scan verdict bundle(s) into the
+                                                      journal. With no path, ingests every *.toml in
+                                                      the shared exchange folder data/knowledge/
+                                                      (run after untarring a `make export`); a path
+                                                      may be a single bundle or a directory. A
+                                                      carried-in verdict with no local row is
+                                                      inserted with its provenance preserved; a
+                                                      settled (auto/resolved) verdict for a recipe
+                                                      still open locally as needs_review adopts the
+                                                      remote decision in place. A local settled row
+                                                      is never overwritten. Idempotent.
     designer license-gaps <data-dir> [--registry PATH] [--scan | --rescan-needs-review]
                                                       walk the canonical registry and report
                                                       every recipe whose current source
@@ -1665,6 +1678,102 @@ fn rule_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
         Err(e) => {
             eprintln!("designer rule-import: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn license_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    // Same leading-positional tiebreak as rule-import: a .toml /
+    // existing file is a bundle; a dir holding journal.sqlite is the
+    // data dir; beyond that a resolvable data root makes it a bundle
+    // path, no root makes it the data dir.
+    let implied = |args: &[String], rest_from: usize| match implied_data_dir("license-import") {
+        Ok(d) => Ok((d, args[rest_from..].to_vec())),
+        Err(code) => Err(code),
+    };
+    let split = match args.first() {
+        None => implied(&args, 0),
+        Some(a) if a.starts_with("--") => implied(&args, 0),
+        Some(a) => {
+            let p = Path::new(a);
+            if a.ends_with(".toml") || p.is_file() {
+                implied(&args, 0)
+            } else if p.join("journal.sqlite").exists() {
+                Ok((a.clone(), args[1..].to_vec()))
+            } else if matches!(deploy_env::data_root(), Ok(Some(_))) {
+                implied(&args, 0)
+            } else {
+                Ok((a.clone(), args[1..].to_vec()))
+            }
+        }
+    };
+    let (data_dir, args) = match split {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let mut explicit: Option<String> = None;
+    for a in &args {
+        if a.starts_with("--") {
+            eprintln!("designer license-import: unknown flag {a:?}");
+            return ExitCode::from(2);
+        }
+        if explicit.is_some() {
+            eprintln!("designer license-import: unexpected extra argument {a:?}");
+            return ExitCode::from(2);
+        }
+        explicit = Some(a.clone());
+    }
+    let dirs = DataDirs::at(&data_dir);
+    let journal = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer license-import: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // No path -> ingest every *.toml in the shared exchange folder
+    // (data/knowledge); foreign-format bundles like rules.toml are
+    // skipped. An explicit path may be a single bundle or a directory.
+    let result = match explicit {
+        None => designer::import_license_dir(&journal, &designer::default_bundle_dir(&dirs.root)),
+        Some(p) => {
+            let path = PathBuf::from(&p);
+            if path.is_dir() {
+                designer::import_license_dir(&journal, &path)
+            } else {
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => designer::import_license_scans(&journal, &text),
+                    Err(e) => {
+                        eprintln!("designer license-import: read {p}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+        }
+    };
+    match result {
+        Ok(out) => {
+            for label in &out.inserted {
+                println!("inserted: {label}");
+            }
+            for label in &out.superseded {
+                println!("superseded needs_review: {label}");
+            }
+            for label in &out.skipped {
+                println!("skipped (local row settled): {label}");
+            }
+            println!(
+                "designer license-import: {} inserted, {} superseded, {} skipped",
+                out.inserted.len(),
+                out.superseded.len(),
+                out.skipped.len(),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("designer license-import: {e}");
             ExitCode::FAILURE
         }
     }
