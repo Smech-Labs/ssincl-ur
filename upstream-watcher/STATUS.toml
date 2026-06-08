@@ -1,9 +1,32 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 98
+progress_pct = 99
 last_updated = "2026-06-08"
 notes = """
+2026-06-08 (16): SEEDING GENERATOR -- gen-config zeroes drift
+(e06126e). Hand-maintaining a 99-entry watch-config was the seeding
+problem (status showed 93 drift). src/generate.rs infers a backend
+per registry recipe (github.com source url -> github = OWNER/REPO;
+else -> anitya by recipe name; source-less -> unwatchable) and merges
+a separate OVERRIDES CATALOG for the non-derivable curation (Anitya
+remaps gnupg->gnupg2 / mpc->libmpc / python*; version tracks; index
+fallback for isl; exclusions). The overrides file is the only hand-
+maintained, exported piece; the generated config has a do-not-edit
+header and is regenerated freely (new recipes appear automatically).
+Exclusions are first-class: watch=false -> a top-level `exclude` list
+that coverage subtracts (a deliberately-unwatched recipe is not
+drift, so zero is reachable). New: bump::primary_source_url,
+watchfile exclude + Coverage.excluded, gen-config CLI (--recipe-root
+--closure --designer-mcp [--overrides --state-root --poll-interval
+--out]), examples/overrides.toml. Live on pc-dad: gen-config over the
+real registry + example overrides = 96 watched (25 github, 70 anitya,
+1 index isl), 3 unwatchable; status -> 0 DRIFT (was 93). 181 unit + 6
+integration tests; clippy clean. The seeding HALF of the
+seeding/export split is now done; the EXPORT half (carry the
+overrides catalog through make export/import) remains, as does
+phase-4/5 of the branch detector and the dispatch-web status view.
+
 2026-06-08 (15): MONITORING -- status record + coverage + `status`
 CLI (no SPA, by design: a standalone web app would re-create the
 parallel operator surface the architecture avoids; notable events
