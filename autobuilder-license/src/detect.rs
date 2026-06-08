@@ -171,9 +171,17 @@ pub fn detect_with_store(source_tree: &Path, store: &Store) -> Result<LicenseRep
             .to_path_buf();
 
         match match_text(store, text.as_bytes()) {
-            MatchOutcome::Found { spdx, .. } => {
-                per_file.insert(rel, SpdxExpression::parse(&spdx)?);
-            }
+            // A match whose id is not a valid standalone license
+            // expression (an SPDX exception that slipped into the
+            // store, or a license id this `spdx` build does not know)
+            // is surfaced for review rather than aborting the build:
+            // one stray template must not kill a whole package.
+            MatchOutcome::Found { spdx, .. } => match SpdxExpression::parse(&spdx) {
+                Ok(expr) => {
+                    per_file.insert(rel, expr);
+                }
+                Err(_) => low_confidence.push(rel),
+            },
             MatchOutcome::LowConfidence { .. } => low_confidence.push(rel),
             MatchOutcome::None => {}
         }

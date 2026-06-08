@@ -160,6 +160,44 @@ fn extend_from_reference_dir_dedupes_against_builtin_templates() {
     );
 }
 
+// Regression: the SPDX reference set ships exception bodies
+// (Linux-syscall-note, GCC-exception-3.1, ...) as their own
+// `<id>.txt`. A bare exception id is not a valid SPDX license
+// expression, so a source file matched to one fails to parse
+// downstream and aborts the whole package build (observed live on a
+// meson build: "invalid SPDX expression: Linux-syscall-note"). The
+// loader must drop exception texts and keep real licenses.
+#[test]
+fn extend_from_reference_dir_skips_exceptions() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("Linux-syscall-note.txt"),
+        "NOTE! This copyright does *not* cover user programs that use kernel \
+services by normal system calls - this is merely considered normal use of \
+the kernel, and does *not* fall under the heading of derived work.\n",
+    )
+    .unwrap();
+    // A genuine license sharing no bytes with any builtin template.
+    std::fs::write(
+        dir.path().join("CC0-1.0.txt"),
+        "Unique reference license body for the exception-skip test.\n",
+    )
+    .unwrap();
+
+    let mut store = builtin_store();
+    let before = store.len();
+    let loaded = store.extend_from_reference_dir(dir.path());
+    assert_eq!(loaded, 1, "only the real license loads; the exception is skipped");
+    assert_eq!(store.len(), before + 1);
+
+    let names: std::collections::BTreeSet<_> = store.inner().licenses().cloned().collect();
+    assert!(
+        !names.contains("Linux-syscall-note"),
+        "exception id must not enter the matcher store: {names:?}"
+    );
+    assert!(names.contains("CC0-1.0"), "real license must load: {names:?}");
+}
+
 #[test]
 fn extend_from_reference_dir_missing_dir_is_noop() {
     let mut store = builtin_store();

@@ -53,10 +53,20 @@ impl Store {
 
     /// Extend the store with every `<spdx-id>.txt` reference text in
     /// `dir` (the operator-seeded SPDX license-list set, see
-    /// `make license-corpus`). `deprecated_*` ids are skipped, files
-    /// are loaded in sorted name order for determinism, and a missing
-    /// or unreadable directory is a no-op. Returns the number of
-    /// texts loaded.
+    /// `make license-corpus`). `deprecated_*` ids and SPDX *exception*
+    /// ids are skipped, files are loaded in sorted name order for
+    /// determinism, and a missing or unreadable directory is a no-op.
+    /// Returns the number of texts loaded.
+    ///
+    /// SPDX exceptions (`Linux-syscall-note`, `GCC-exception-3.1`, ...)
+    /// ship as their own `<id>.txt` in the reference set but are not
+    /// standalone licenses: a bare exception id is not a valid SPDX
+    /// license expression. Loaded into the matcher they let a source
+    /// file whose dominant text is the exception note win an id that
+    /// then fails to parse downstream and aborts the whole package
+    /// build. The matcher only classifies license *texts*; pairing a
+    /// license with its `WITH <exception>` is autobuilder-core's
+    /// preamble-reader job.
     ///
     /// Byte-identical texts already in the store are dropped: SPDX ships
     /// the same license body under distinct ids (every `-only`/`-or-later`
@@ -83,6 +93,9 @@ impl Store {
                 continue;
             };
             if id.starts_with("deprecated_") {
+                continue;
+            }
+            if spdx::exception_id(id).is_some() {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(dir.join(&name)) else {

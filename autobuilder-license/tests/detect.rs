@@ -211,6 +211,45 @@ fn low_confidence_text_surfaces() {
 }
 
 #[test]
+fn unparseable_matched_id_surfaces_for_review_not_error() {
+    // Defense in depth for the Linux-syscall-note crash: even if a
+    // template whose id is not a valid standalone license expression
+    // reaches the store (an exception, or a license id newer than this
+    // `spdx` build), a file matching it must land on low_confidence for
+    // review -- never abort the whole package build via `?`.
+    use autobuilder_license::{Store, detect_with_store};
+
+    // Register a real, full license body under an exception id so the
+    // match scores well above HIGH_CONFIDENCE (the score path is
+    // askalono's; what we exercise is the id-parse fallback). The
+    // matched id `Linux-syscall-note` is a valid SPDX *exception*, not a
+    // license, so SpdxExpression::parse rejects it.
+    let body = read_template("MIT");
+    let mut store = Store::empty();
+    store.add("Linux-syscall-note", &body);
+
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "LICENSE", &body);
+
+    let report = detect_with_store(tmp.path(), &store)
+        .expect("an unparseable matched id must not error the build");
+    assert!(
+        report
+            .low_confidence
+            .iter()
+            .any(|p| p == std::path::Path::new("LICENSE")),
+        "file should surface for review: {report:?}"
+    );
+    assert!(
+        !report
+            .per_file
+            .contains_key(std::path::Path::new("LICENSE")),
+        "an unparseable id must not enter per_file: {report:?}"
+    );
+    assert_eq!(report.aggregate.as_str(), "NOASSERTION");
+}
+
+#[test]
 fn deterministic_across_runs() {
     let tmp = tempfile::tempdir().unwrap();
     write(tmp.path(), "LICENSE-MIT", &read_template("MIT"));

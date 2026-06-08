@@ -4,6 +4,46 @@ spec = "docs/components/autobuilder-license.md"
 progress_pct = 100
 last_updated = "2026-06-08"
 notes = """
+2026-06-08: FIXED a license-discovery crash that aborted whole package
+builds. A meson build died with "license discovery failed: invalid
+SPDX expression: Linux-syscall-note". Root cause: the operator SPDX
+reference set (/data/license/reference, ~814 texts) ships SPDX
+*exception* bodies (Linux-syscall-note, GCC-exception-3.1,
+Classpath-exception-2.0, ... ~60 of them) as their own <id>.txt.
+extend_from_reference_dir loaded them as if they were licenses; when a
+source file's dominant text matched an exception template, askalono
+returned that id, and detect_with_store called SpdxExpression::parse on
+a bare exception id -- which is not a valid standalone SPDX license
+expression -- and propagated the error, killing the build (and thus
+blocking convergence for any package shipping such a file).
+
+Fix, two layers:
+  store.rs (root cause): extend_from_reference_dir now skips any id for
+    which spdx::exception_id(id).is_some(). The matcher only classifies
+    license *texts*; pairing a license with its `WITH <exception>` is
+    autobuilder-core's preamble-reader job, consistent with the
+    -only/-or-later design note. Kept as a negative filter (skip known
+    exceptions) rather than a positive license_id() gate so a license
+    id newer than this spdx build is not silently dropped.
+  detect.rs (defense in depth): a Found match whose id fails to parse
+    as a license expression now lands on low_confidence (surfaced for
+    review) instead of `?`-aborting the build. One stray template can
+    never again kill a whole package; an unparseable id newer than the
+    spdx crate's list degrades to needs-review.
+
+Deploy: library linked into the `dispatch` binary; needs a rebuild +
+dispatcher restart to take effect (interrupts in-flight scratch builds).
+
+Regression tests:
+  tests/store.rs::extend_from_reference_dir_skips_exceptions
+    -- Linux-syscall-note.txt + a real license in a ref dir -> only the
+       license loads; the exception id never enters the store.
+  tests/detect.rs::unparseable_matched_id_surfaces_for_review_not_error
+    -- a full license body registered under an exception id (so the
+       match scores high) -> file on low_confidence, per_file empty,
+       aggregate NOASSERTION, no error.
+Suite green: 21 store / 13 detect / 12 real_world, clippy clean.
+
 2026-06-08: FIXED a reproducibility-gate failure that was blocking
 convergence. Any build shipping a standalone GPL/LGPL-family license
 file (util-linux, and by inspection gcc/glibc/llvm/... -- anything
