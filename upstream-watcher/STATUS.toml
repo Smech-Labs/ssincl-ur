@@ -1,9 +1,38 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
-progress_pct = 96
+progress_pct = 97
 last_updated = "2026-06-08"
 notes = """
+2026-06-08 (14): BRANCH-ANOMALY DETECTOR landed (phases 1-3 of
+../upstream-watch-anomaly-2026-06-08.md; 3bba566, 3a2bb5c). The
+information layer behind the stable-vs-dev track decision: at bump
+time, flag a transition that crosses a minor-series boundary and
+attach the version-history evidence, so the maintainer decides with
+context instead of guessing. branch::assess (pure) groups history
+into (major,minor) series and flags SeriesCross (obs in a higher
+series + project demonstrably multi-series, >=2 series w/ >=3
+releases) or Downgrade; in-series and single-series crosses never
+flag (no false alarms). BranchEvidence carries series_summary
+(newest-first latest+count) + a labeled suggested_track
+({int}.{even} on a parity split). High-recall heuristic feeding a
+human decision -- the arrays carry no dates, so it shows its work.
+History is LAZY (fetched only on a planned bump): anitya::history
+uses the PROJECTS endpoint (full stable_versions -- the history the
+packages-endpoint poll discards), index::history returns all matched
+filenames (free); GitHub tags = phase 4 (no history -> no flag).
+Wired into submit_once_with (only for entries WITHOUT a resolving
+track; submit-but-annotate -> Outcome::Submitted.flag) and the
+read-only poll dry run (assess_bump). Live on pc-dad: poll --anitya
+gnupg2 (no track) shows "series-cross 2.4 -> 2.5; suggested track
+{int}.{even}" + the real series map (2.5 x20, 2.4 x10, 2.2 x46...),
+nothing written. 167 unit + 6 integration tests; clippy clean.
+Remaining: phase 4 GitHub tags history; phase 5 carry the evidence
+to the designer candidate + surface in dispatch-web review
+(cross-component). Still upstream of all this: the seeding/export
+split (generator + curated overrides catalog) is specced but
+unbuilt.
+
 2026-06-08 (13): GENERIC DIRECTORY-INDEX BACKEND + numeric version
 comparator (065c73f, 4e3a82a) -- the universal fallback for
 upstreams neither GitHub nor Anitya cover. Closes the last real
