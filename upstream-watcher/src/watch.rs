@@ -218,11 +218,10 @@ fn poll_history(
             anitya::history(upstream_url, package, fetcher)
         }
         SourceKind::FtpIndex { url, version_regex } => index::history(url, version_regex, fetcher),
-        // GitHub history (tags) is phase 4; the parked backends never
-        // reach here. No history -> no flag (degraded, not an error).
-        SourceKind::GithubReleases { .. }
-        | SourceKind::GitlabReleases { .. }
-        | SourceKind::Rss { .. } => Ok(Vec::new()),
+        SourceKind::GithubReleases { repo } => github::history(upstream_url, repo, fetcher),
+        // The parked backends never reach a planned bump; no history
+        // -> no flag (degraded, not an error).
+        SourceKind::GitlabReleases { .. } | SourceKind::Rss { .. } => Ok(Vec::new()),
     }
 }
 
@@ -820,7 +819,8 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     fn submit_once_runs_the_full_pipeline() {
         let dir = tempdir().unwrap();
         let e = entry(dir.path());
-        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3"))]);
+        // 1st GET = release poll; 2nd = tags history (branch check).
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3")), (200, "[]")]);
         let h = MockHandoff::new();
         let mut lines = Vec::new();
         let outcome = submit_once_with(&e, &fetcher, &StaticBytes(b"tarball"), &h, &mut |l| {
@@ -1016,7 +1016,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     fn submit_once_handoff_failure_leaves_state_untouched() {
         let dir = tempdir().unwrap();
         let e = entry(dir.path());
-        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3"))]);
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3")), (200, "[]")]);
         let h = MockHandoff::refusing();
         let err = submit_once_with(&e, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap_err();
         assert!(matches!(err, Error::Handoff { .. }), "{err:?}");
@@ -1029,7 +1029,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     fn submit_once_fetch_failure_stops_before_handoff() {
         let dir = tempdir().unwrap();
         let e = entry(dir.path());
-        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3"))]);
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3")), (200, "[]")]);
         let h = MockHandoff::new();
         let err = submit_once_with(&e, &fetcher, &FailingBytes, &h, &mut |_| {}).unwrap_err();
         assert!(matches!(err, Error::HttpStatus { status: 503, .. }), "{err:?}");

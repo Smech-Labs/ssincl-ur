@@ -68,6 +68,44 @@ pub(crate) fn poll(
     }))
 }
 
+#[derive(Debug, Deserialize)]
+struct TagJson {
+    name: String,
+}
+
+/// Best-effort recent tag history for branch detection: one page of
+/// `/repos/{repo}/tags` (up to 100), enough to expose parallel
+/// release series. Returns the raw tag names; the comparator
+/// normalizes them. Used lazily, only to assess a planned bump, so
+/// the extra unauthenticated request is rare. A 404 (no tags) is an
+/// empty history, not an error.
+pub(crate) fn history(
+    api_base: &str,
+    repo: &str,
+    fetcher: &dyn Fetcher,
+) -> Result<Vec<String>, Error> {
+    let url = format!(
+        "{}/repos/{}/tags?per_page=100",
+        api_base.trim_end_matches('/'),
+        repo,
+    );
+    let resp = fetcher.get(&url)?;
+    if resp.status == 404 {
+        return Ok(Vec::new());
+    }
+    if !resp.is_success() {
+        return Err(Error::HttpStatus {
+            url,
+            status: resp.status,
+        });
+    }
+    let parsed: Vec<TagJson> = serde_json::from_str(&resp.body).map_err(|source| Error::Json {
+        url,
+        source,
+    })?;
+    Ok(parsed.into_iter().map(|t| t.name).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +196,35 @@ mod tests {
             poll("https://api.github.com", "owner/repo", &m).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn history_returns_tag_names_from_the_tags_endpoint() {
+        let body = r#"[
+          {"name": "v1.4.6", "commit": {"sha": "a"}},
+          {"name": "v1.4.5", "commit": {"sha": "b"}},
+          {"name": "v1.3.0", "commit": {"sha": "c"}}
+        ]"#;
+        let m = MockFetcher::ok(200, body);
+        let tags = history("https://api.github.com", "owner/repo", &m).unwrap();
+        assert_eq!(tags, vec!["v1.4.6", "v1.4.5", "v1.3.0"]);
+        assert_eq!(
+            m.last_url.lock().unwrap().as_deref(),
+            Some("https://api.github.com/repos/owner/repo/tags?per_page=100")
+        );
+    }
+
+    #[test]
+    fn history_404_is_empty_not_error() {
+        let m = MockFetcher::ok(404, "{\"message\":\"Not Found\"}");
+        assert!(history("https://api.github.com", "owner/repo", &m).unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_surfaces_non_2xx() {
+        let m = MockFetcher::ok(503, "");
+        let err = history("https://api.github.com", "owner/repo", &m).unwrap_err();
+        assert!(matches!(err, Error::HttpStatus { status: 503, .. }), "{err:?}");
     }
 
     #[test]
