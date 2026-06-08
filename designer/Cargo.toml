@@ -74,6 +74,11 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 lzma-rs = { version = "0.3", default-features = false }
 bzip2 = "0.4"
 base64 = { version = "0.22", default-features = false, features = ["std"] }
+# recipe_lint L12: validate [recipe].license_hint as a real SPDX
+# expression at authoring time. Same pin as autobuilder-license /
+# license-mcp, so this adds no new supply-chain surface beyond the
+# workspace lock.
+spdx = { version = "0.13", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

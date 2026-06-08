@@ -23,6 +23,8 @@
 //!   L10 description-missing    WARN -- [recipe].description absent or empty
 //!   L11 description-provenance WARN -- description reads like provenance
 //!                                   or build notes, not end-user text
+//!   L12 license-invalid-spdx   WARN -- [recipe].license_hint is present
+//!                                   but not a valid SPDX expression
 //!
 //! L9 was born at info severity during the 2026-06 metadata seeding
 //! transition and graduated to a warning once the wave landed. It is
@@ -39,6 +41,20 @@
 //! dep-rationale ("cmake dep", "Wave E"), or the "canonical X
 //! release of Y" tautology instead; L11's markers are exactly those
 //! observed misfile shapes. Heuristic, hence a warning not an error.
+//!
+//! L12 validates `license_hint` as a real SPDX expression via the
+//! `spdx` crate (the canonical validator), the authoring-time half of
+//! the "validate in publisher tooling, check at consumer" split: the
+//! `autobuilder-core` build cross-checks the same field, and the
+//! `pkg-format` manifest parser is the lenient consumer check. The
+//! loader already hard-rejects a missing or empty hint, so L12 only
+//! fires on a non-empty value the parser cannot read -- a typo
+//! (`mit`), a deprecated id (`GPL-3.0`, `LGPL-2.1+`), or a non-SPDX
+//! string. The SPDX `LicenseRef-<id>` escape hatch validates cleanly
+//! and is the right way to name a custom license. Warn, not error: the
+//! manifest carries the author's hint verbatim regardless, and a
+//! 30-year back-catalogue cannot re-declare overnight -- raising
+//! quality is the point, breaking the build is not.
 //!
 //! The loader's own hard rejections (empty name, bad sha256 shape,
 //! url+path ambiguity, reserved env keys, ...) are deliberately not
@@ -124,6 +140,7 @@ pub fn lint_recipe_dir(dir: &Path) -> Result<Vec<Diagnostic>, Error> {
     check_upstream_key(dir, &doc, &mut out);
     check_homepage(&doc, &mut out);
     check_description(&doc, &mut out);
+    check_license(&doc, &mut out);
     Ok(out)
 }
 
@@ -362,6 +379,32 @@ fn check_description(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     }
 }
 
+/// L12: `[recipe].license_hint` is present but not a valid SPDX
+/// expression. Only fires on a non-empty value (the loader already
+/// hard-rejects missing/empty); the `LicenseRef-<id>` escape hatch
+/// parses cleanly and is exempt by construction. See the module doc.
+fn check_license(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
+    let hint = doc
+        .get("recipe")
+        .and_then(|r| str_field(r, "license_hint"))
+        .unwrap_or("")
+        .trim();
+    if hint.is_empty() {
+        return;
+    }
+    if let Err(e) = spdx::Expression::parse(hint) {
+        out.push(Diagnostic::warn(
+            "license-invalid-spdx",
+            format!(
+                "[recipe].license_hint {hint:?} is not a valid SPDX expression \
+                 ({}); use an SPDX id/expression or the LicenseRef-<id> escape \
+                 hatch for a custom license",
+                e.reason
+            ),
+        ));
+    }
+}
+
 /// Returns what kind of provenance/build-note content the
 /// description carries, or `None` when it reads clean.
 fn provenance_marker(text: &str) -> Option<&'static str> {
@@ -474,6 +517,51 @@ mod tests {
             &format!(
                 "{HEADER}\n[[source]]\nname = \"main\"\nurl = \"https://x/m4-1.4.19.tar.gz\"\nsha256 = \"abc\"\n"
             ),
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    #[test]
+    fn license_invalid_spdx_is_warn() {
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\ndescription = \"GNU m4 macro processor\"\nlicense_hint = \"mit\"\n\n[[source]]\npath = \"source\"\n",
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert_eq!(codes(&diags), vec!["license-invalid-spdx"]);
+        assert_eq!(diags[0].severity, Severity::Warn);
+    }
+
+    #[test]
+    fn license_deprecated_id_is_warn() {
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\ndescription = \"GNU m4 macro processor\"\nlicense_hint = \"GPL-3.0\"\n\n[[source]]\npath = \"source\"\n",
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert_eq!(codes(&diags), vec!["license-invalid-spdx"]);
+    }
+
+    #[test]
+    fn license_ref_escape_hatch_is_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            "[recipe]\nname = \"vendorthing\"\nversion = \"1.0\"\nrelease = 1\ndescription = \"A vendored component\"\nlicense_hint = \"LicenseRef-Vendor-EULA\"\n\n[[source]]\npath = \"source\"\n",
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    #[test]
+    fn license_valid_expression_is_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            &format!("{HEADER}\n[[source]]\npath = \"source\"\n"),
         );
         let diags = lint_recipe_dir(dir.path()).unwrap();
         assert!(diags.is_empty(), "{diags:?}");
