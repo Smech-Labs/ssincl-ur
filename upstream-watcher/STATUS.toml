@@ -4,6 +4,27 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-06-08"
 notes = """
+2026-06-08 (22): BRANCH DETECTOR RECALIBRATED from the first real
+sweep (5d4c7ae). That sweep (96 upstreams via the systemd unit)
+over-flagged: 13 of 27 submitted candidates flagged series-cross, but
+most were routine minor progressions (glibc 2.42->2.43, binutils,
+automake, libtasn1) -- the old "multi-series project" check fired for
+any mature project with a long tag history of old deep series.
+is_genuine_cross replaces it: a forward advance flags only on a MAJOR
+jump, a SKIP of a series present between cur and obs, or a DEEP
+observed series (>= MIN_DEPTH = parallel/dev line, gnupg 2.5.x).
+Adjacent minor-into-fresh-series no longer flags. Re-validated live
+against the exact cases: glibc/binutils/automake/libtasn1 quiet;
+openssl 3.5.6->4.0.0 / gcc 15.2.0->16.1.0 (major) and gnupg
+2.4.9->2.5.20 (deep dev) still flag. Unit restarted -> second sweep
+re-submitted binutils 2.46.1 WITHOUT a flag, 0 spurious flags (was
+13). 190 unit + 6 integration tests; clippy clean. The detector now
+flags genuine branch decisions only. (autobuilder-license-style
+"recalibrate after real data" item: DONE for the branch detector.)
+NOTE: the 27 candidates from the first sweep keep their original
+provenance flags in the designer journal; recalibration is forward-
+looking (last_seen advanced, they do not re-submit).
+
 2026-06-08 (21): GITHUB AUTH-TOKEN (15375f2) -- the last MVP gap.
 UreqFetcher::new() reads GITHUB_TOKEN then GH_TOKEN (empty = unset)
 and attaches `Authorization: Bearer <token>` ONLY to api.github.com
