@@ -196,10 +196,22 @@ table.runs td.run-recipes {
   color: var(--fg-mute);
 }
 
-/* License corpus review. The snippet column is the wide one and
-   ellipsizes per the universal cell rules; status/hits stay tight. */
+/* License corpus review. The snippet and spdx columns are the wide
+   ones; both cap with a max-width + ellipsis so the table sizes to its
+   content instead of spanning the page. status/hits stay tight. */
 .license-corpus .corpus-stats { color: var(--fg-mute); font-family: var(--mono); }
-table.license-patterns td.snippet { width: 100%; color: var(--fg-mute); font-family: var(--mono); }
+table.license-patterns td.snippet {
+  max-width: 28em; color: var(--fg-mute); font-family: var(--mono);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+table.license-patterns td.spdx {
+  max-width: 14em; font-family: var(--mono);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+table.license-patterns td.reason {
+  max-width: 20em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .license-corpus .muted { color: var(--fg-mute); font-style: italic; }
 .license-corpus td.muted { color: var(--fg-mute); font-style: italic; }
 .license-corpus .license-section { margin-top: 1.4em; }

@@ -6985,25 +6985,23 @@
           h("td", { class: "muted", title: s.note || "" },
             s.status === "resolved" ? (s.resolved_by || "?") : (s.attached_by || "?")),
           whenCell(s.status === "resolved" ? s.resolved_at : s.attached_at),
-          h("td", { class: "mono muted", title: s.source_sha256s || "" },
-            ellipsize(s.source_sha256s || "(sourceless)", 16)),
           aggregateCell(s.aggregate),
         ),
       );
       audit.appendChild(licenseSection("recorded scans", decided.length,
-        ["recipe", "status", "by", "when", "sha-set", "aggregate"], body));
+        ["recipe", "status", "by", "when", "aggregate"], body));
     }
     return { review: wrap, audit };
   }
 
   // Aggregate SPDX cell, rightmost in both scan tables: capped at
-  // 100 chars (xz-class aggregates run far longer); full expression
+  // 60 chars (xz-class aggregates run far longer); full expression
   // on hover.
   function aggregateCell(aggregate) {
     return h(
       "td",
       { class: "mono", title: aggregate || "" },
-      ellipsize(aggregate || "--", 100),
+      ellipsize(aggregate || "--", 60),
     );
   }
 
@@ -7847,6 +7845,13 @@
       reason: v.reason.trim(),
     });
   }
+  // SPDX expression cell shared by every license-pattern table: capped
+  // (compound expressions run long) with the full id on hover, and a
+  // CSS max-width backstop so the column can't blow the table wide.
+  function licenseSpdxCell(spdx) {
+    return h("td", { class: "spdx", title: spdx || "" },
+      ellipsize(spdx || "--", 28));
+  }
   function licenseSnippetCell(p) {
     return h(
       "td",
@@ -7862,7 +7867,7 @@
             openLicenseCompareModal(p);
           },
         },
-        ellipsize(p.snippet_head || "(empty)", 80),
+        ellipsize(p.snippet_head || "(empty)", 48),
       ),
     );
   }
@@ -7904,7 +7909,7 @@
           decideBtn("accept", "ok", () => licensePromote(p)),
           decideBtn("reject", "no", () => licenseRetire(p)),
         ]),
-        h("td", null, p.spdx || "--"),
+        licenseSpdxCell(p.spdx),
         licenseSnippetCell(p),
         h("td", { class: "muted" }, `seeded by ${p.created_by || "?"}`),
       ),
@@ -7928,7 +7933,7 @@
         "tr",
         null,
         h("td", { class: "actions" }, actions),
-        h("td", null, p.spdx || "--"),
+        licenseSpdxCell(p.spdx),
         h("td", null, p.status),
         h("td", null, String(p.hit_count != null ? p.hit_count : 0)),
         h("td", null, p.decided_by || "?"),
@@ -7949,11 +7954,11 @@
       h(
         "tr",
         null,
-        h("td", null, p.spdx || "--"),
+        licenseSpdxCell(p.spdx),
         h("td", null, p.decided_by || "?"),
         whenCell(p.decided_at),
-        h("td", { class: "muted", title: p.retire_reason || "" },
-          ellipsize(p.retire_reason || "--", 60)),
+        h("td", { class: "muted reason", title: p.retire_reason || "" },
+          ellipsize(p.retire_reason || "--", 40)),
         licenseSnippetCell(p),
       ),
     );
