@@ -25,7 +25,10 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::error::Error;
-use crate::model::LicenseScanStatus;
+use crate::journal::Journal;
+use crate::model::{LicenseScanStatus, ProposalState};
+use crate::promote::source_sha_set;
+use crate::rows::NewLicenseScan;
 use crate::source_scan;
 
 /// Raw-byte budget per scan/chunk POST. Base64 inflates by ~4/3;
@@ -68,6 +71,198 @@ pub fn verdict(outcome: &ScanRunOutcome) -> (LicenseScanStatus, Option<String>) 
     } else {
         (LicenseScanStatus::Auto, None)
     }
+}
+
+/// One recipe's place in a backfill pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackfillOutcome {
+    /// A completed scan already covers the current source sha-set.
+    Covered,
+    /// No scan covered it; one was run now and recorded.
+    Scanned {
+        aggregate: String,
+        status: LicenseScanStatus,
+    },
+    /// Uncoverable this pass -- never scanned in dry-run mode, an
+    /// unreadable recipe, or a scan/record failure. `reason`
+    /// explains which.
+    Gap { reason: String },
+}
+
+/// One reported recipe from a backfill pass: its name and what
+/// happened. Callers (the `license-gaps` CLI) print these and
+/// derive covered/scanned/gap counts; the gap count drives the
+/// non-zero exit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackfillReport {
+    pub name: String,
+    pub outcome: BackfillOutcome,
+}
+
+/// Scan one recipe dir and record the verdict against
+/// `(name, sha_set)`. `attached_by` tags the journal row and
+/// prefixes its note. Any scan or insert failure collapses to a
+/// `Gap` so one bad recipe never aborts a sweep.
+fn scan_and_record(
+    journal: &Journal,
+    client: &LicenseScanClient,
+    name: &str,
+    recipe_dir: &Path,
+    sha_set: &str,
+    work_dir: &Path,
+    attached_by: &str,
+) -> BackfillOutcome {
+    match client.scan_recipe_sources(recipe_dir, work_dir) {
+        Ok(outcome) => {
+            let (status, review_reason) = verdict(&outcome);
+            let note = format!(
+                "{attached_by} backfill: {} files, {} low-confidence, {} unknowns",
+                outcome.submitted, outcome.low_confidence, outcome.unknowns,
+            );
+            if let Err(e) = journal.insert_license_scan(&NewLicenseScan {
+                recipe_name: name.to_string(),
+                source_sha256s: sha_set.to_string(),
+                scan_id: outcome.scan_id.clone(),
+                aggregate: outcome.aggregate.clone(),
+                unknown_unresolved: outcome.unknowns as i64,
+                attached_by: attached_by.to_string(),
+                note: Some(note),
+                status,
+                review_reason,
+            }) {
+                return BackfillOutcome::Gap {
+                    reason: format!("scan recorded ERROR: {e}"),
+                };
+            }
+            BackfillOutcome::Scanned {
+                aggregate: outcome.aggregate,
+                status,
+            }
+        }
+        Err(e) => BackfillOutcome::Gap {
+            reason: format!("scan FAILED: {e}"),
+        },
+    }
+}
+
+/// Walk the canonical registry: for each `name`, check whether a
+/// completed scan covers its current source sha-set. `client =
+/// None` is the dry-run -- gaps are reported, not filled; `Some`
+/// fetches + scans each gap on the spot and records the verdict.
+///
+/// Returns one [`BackfillReport`] per name. A journal query error
+/// is fatal (propagated); a per-recipe scan/record failure is a
+/// `Gap`, not an abort.
+pub fn backfill_canonical_gaps(
+    journal: &Journal,
+    registry_root: &Path,
+    names: &[String],
+    client: Option<&LicenseScanClient>,
+    work_dir: &Path,
+) -> Result<Vec<BackfillReport>, Error> {
+    let mut reports = Vec::with_capacity(names.len());
+    for name in names {
+        let recipe_dir = registry_root.join("recipes").join(name);
+        let recipe_toml = recipe_dir.join("recipe.toml");
+        let outcome = if !recipe_toml.is_file() {
+            BackfillOutcome::Gap {
+                reason: format!("recipe.toml missing under {}", registry_root.display()),
+            }
+        } else {
+            match source_sha_set(&recipe_toml) {
+                Err(e) => BackfillOutcome::Gap {
+                    reason: format!("unreadable: {e}"),
+                },
+                Ok(sha_set) => match journal.license_scan_for(name, &sha_set)? {
+                    Some(_) => BackfillOutcome::Covered,
+                    None => match client {
+                        None => {
+                            let prior =
+                                journal.list_license_scans_for(name).unwrap_or_default();
+                            let why = if prior.is_empty() {
+                                "never scanned"
+                            } else {
+                                "stale (sources changed since last scan)"
+                            };
+                            BackfillOutcome::Gap {
+                                reason: why.to_string(),
+                            }
+                        }
+                        Some(c) => scan_and_record(
+                            journal,
+                            c,
+                            name,
+                            &recipe_dir,
+                            &sha_set,
+                            work_dir,
+                            "license-gaps",
+                        ),
+                    },
+                },
+            }
+        };
+        reports.push(BackfillReport {
+            name: name.clone(),
+            outcome,
+        });
+    }
+    Ok(reports)
+}
+
+/// Scan the candidate sources of every pending proposal whose
+/// candidate sha-set has no completed scan. The promotion gate
+/// hashes the CANDIDATE (not the canonical tree), so a path-source
+/// license fix that lives in the candidate awaiting approval
+/// (SPDX headers / a COPYING added under
+/// `candidates/<name>/<ulid>/source`) is otherwise uncovered and
+/// promote refuses it. Always scans (no dry-run mode); the CLI
+/// only invokes this under `--scan`.
+///
+/// Proposals whose winning attempt has no recipe path, a missing
+/// `recipe.toml`, or no resolvable target are silently skipped
+/// (not reported) -- they cannot be promoted anyway.
+pub fn backfill_pending_candidates(
+    journal: &Journal,
+    client: &LicenseScanClient,
+    work_dir: &Path,
+) -> Result<Vec<BackfillReport>, Error> {
+    let pending = journal
+        .list_proposals_by_state(ProposalState::Pending)
+        .unwrap_or_default();
+    let mut reports = Vec::new();
+    for p in &pending {
+        let att = match journal.get_attempt(&p.winning_attempt_id)? {
+            Some(a) if !a.recipe_path.is_empty() => a,
+            _ => continue,
+        };
+        let cand_dir = Path::new(&att.recipe_path);
+        if !cand_dir.join("recipe.toml").is_file() {
+            continue;
+        }
+        let name = match journal.get_target(&p.target_id)? {
+            Some(t) => t.name,
+            None => continue,
+        };
+        let outcome = match source_sha_set(&cand_dir.join("recipe.toml")) {
+            Err(e) => BackfillOutcome::Gap {
+                reason: format!("candidate unreadable: {e}"),
+            },
+            Ok(sha_set) => match journal.license_scan_for(&name, &sha_set)? {
+                Some(_) => BackfillOutcome::Covered,
+                None => scan_and_record(
+                    journal,
+                    client,
+                    &name,
+                    cand_dir,
+                    &sha_set,
+                    work_dir,
+                    "license-gaps --scan candidate",
+                ),
+            },
+        };
+        reports.push(BackfillReport { name, outcome });
+    }
+    Ok(reports)
 }
 
 /// Minimal client for license-api's `/license/v1/scan/*` session
@@ -494,6 +689,180 @@ mod tests {
         let (status, reason) = verdict(&outcome);
         assert_eq!(status, LicenseScanStatus::NeedsReview);
         assert_eq!(reason.as_deref(), Some("recipe_policy"));
+    }
+
+    // ---- backfill passes against a stub license-api ----
+
+    use crate::id::ClosureId;
+    use crate::journal::Journal;
+    use crate::rows::{NewAttempt, NewClosure, NewLicenseScan, NewProposal, NewTarget};
+
+    fn open_journal(dir: &Path) -> Journal {
+        Journal::open_or_init(&dir.join("journal.sqlite")).unwrap()
+    }
+
+    /// Write `recipes/<name>/recipe.toml` (+ a payload dir) under
+    /// `root` and return that recipe dir.
+    fn write_canonical_recipe(root: &Path, name: &str, release: i64) -> PathBuf {
+        let dir = root.join("recipes").join(name);
+        std::fs::create_dir_all(dir.join("payload")).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            format!(
+                "[recipe]\nname = \"{name}\"\nversion = \"1\"\nrelease = {release}\n\
+                 license_hint = \"ISC\"\n\n[[source]]\npath = \"payload\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("payload/LICENSE"), b"ISC license text").unwrap();
+        dir
+    }
+
+    fn seed_target(j: &Journal, closure: &ClosureId, name: &str) -> crate::id::TargetId {
+        j.insert_target(&NewTarget {
+            closure_id: closure.clone(),
+            name: name.to_string(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn canonical_dry_run_reports_covered_and_gaps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = open_journal(tmp.path());
+        let root = tmp.path().join("canon");
+        let dir = write_canonical_recipe(&root, "covered", 1);
+        write_canonical_recipe(&root, "uncovered", 1);
+        // Pre-record a scan covering `covered`'s current sha-set.
+        let sha = crate::promote::source_sha_set(&dir.join("recipe.toml")).unwrap();
+        j.insert_license_scan(&NewLicenseScan {
+            recipe_name: "covered".into(),
+            source_sha256s: sha,
+            scan_id: "01PRIOR".into(),
+            aggregate: "ISC".into(),
+            unknown_unresolved: 0,
+            attached_by: "test".into(),
+            note: None,
+            status: LicenseScanStatus::Auto,
+            review_reason: None,
+        })
+        .unwrap();
+
+        let names = vec!["covered".to_string(), "uncovered".to_string(), "absent".to_string()];
+        let reports =
+            backfill_canonical_gaps(&j, &root, &names, None, &tmp.path().join("work")).unwrap();
+        assert_eq!(reports[0].outcome, BackfillOutcome::Covered);
+        assert_eq!(
+            reports[1].outcome,
+            BackfillOutcome::Gap { reason: "never scanned".into() }
+        );
+        // No recipe.toml on disk for `absent`.
+        assert!(matches!(reports[2].outcome, BackfillOutcome::Gap { .. }));
+    }
+
+    #[test]
+    fn canonical_scan_fills_the_gap_and_records() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("license-api.sock");
+        let _rx = stub_license_api(socket.clone());
+        let j = open_journal(tmp.path());
+        let root = tmp.path().join("canon");
+        write_canonical_recipe(&root, "zlib", 1);
+
+        let client = LicenseScanClient::new(&socket, "tok");
+        let names = vec!["zlib".to_string()];
+        let reports =
+            backfill_canonical_gaps(&j, &root, &names, Some(&client), &tmp.path().join("work"))
+                .unwrap();
+        assert_eq!(
+            reports[0].outcome,
+            BackfillOutcome::Scanned { aggregate: "ISC".into(), status: LicenseScanStatus::Auto }
+        );
+        // The row is now persisted: a dry-run re-walk sees it covered.
+        let again =
+            backfill_canonical_gaps(&j, &root, &names, None, &tmp.path().join("work")).unwrap();
+        assert_eq!(again[0].outcome, BackfillOutcome::Covered);
+    }
+
+    /// Seed a pending proposal whose winning attempt points at
+    /// `candidate_dir`. Returns nothing; the journal now has the row.
+    fn seed_pending_proposal(j: &Journal, closure: &ClosureId, name: &str, candidate_dir: &Path) {
+        let target = seed_target(j, closure, name);
+        let attempt = j
+            .insert_attempt(&NewAttempt {
+                target_id: target.clone(),
+                parent_id: None,
+                recipe_path: candidate_dir.to_string_lossy().into_owned(),
+                mutation: "seed".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.propose_promotion(&NewProposal {
+            target_id: target,
+            winning_attempt_id: attempt,
+            rationale: "t".into(),
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn candidate_pass_scans_uncovered_candidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("license-api.sock");
+        let _rx = stub_license_api(socket.clone());
+        let j = open_journal(tmp.path());
+        let closure = j
+            .insert_closure(&NewClosure { name: "c".into(), spec_path: String::new() })
+            .unwrap();
+
+        // A candidate dir with its own payload (a path-source recipe).
+        let cand = tmp.path().join("candidates/os-release/01ABC");
+        std::fs::create_dir_all(cand.join("source")).unwrap();
+        std::fs::write(
+            cand.join("recipe.toml"),
+            "[recipe]\nname = \"os-release\"\nversion = \"1\"\nrelease = 7\n\
+             license_hint = \"CC0-1.0\"\n\n[[source]]\npath = \"source\"\n",
+        )
+        .unwrap();
+        std::fs::write(cand.join("source/COPYING"), b"ISC license text").unwrap();
+        seed_pending_proposal(&j, &closure, "os-release", &cand);
+
+        let client = LicenseScanClient::new(&socket, "tok");
+        let reports =
+            backfill_pending_candidates(&j, &client, &tmp.path().join("work")).unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].name, "os-release");
+        assert_eq!(
+            reports[0].outcome,
+            BackfillOutcome::Scanned { aggregate: "ISC".into(), status: LicenseScanStatus::Auto }
+        );
+        // Re-running sees it covered -- the candidate sha-set is now
+        // recorded, which is exactly what the promotion gate checks.
+        let again =
+            backfill_pending_candidates(&j, &client, &tmp.path().join("work")).unwrap();
+        assert_eq!(again[0].outcome, BackfillOutcome::Covered);
+    }
+
+    #[test]
+    fn candidate_pass_skips_proposals_with_missing_candidate_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("license-api.sock");
+        let _rx = stub_license_api(socket.clone());
+        let j = open_journal(tmp.path());
+        let closure = j
+            .insert_closure(&NewClosure { name: "c".into(), spec_path: String::new() })
+            .unwrap();
+        // recipe_path points nowhere -- no recipe.toml on disk.
+        seed_pending_proposal(&j, &closure, "ghost", &tmp.path().join("does/not/exist"));
+
+        let client = LicenseScanClient::new(&socket, "tok");
+        let reports =
+            backfill_pending_candidates(&j, &client, &tmp.path().join("work")).unwrap();
+        assert!(reports.is_empty(), "missing candidate dir is silently skipped");
     }
 
     #[test]
