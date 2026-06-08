@@ -11,6 +11,21 @@ pub struct NewVersion {
     pub artifact_url: String,
 }
 
+/// A release series: the leading `(major, minor)` of a version.
+/// `2.4.9` and `2.4.0` share series `2.4`; `2.5.0` is series `2.5`.
+/// Ordered major-then-minor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Series {
+    pub major: u64,
+    pub minor: u64,
+}
+
+impl std::fmt::Display for Series {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
 /// An upstream version ordered by its numeric dot-segments.
 ///
 /// The GitHub and Anitya backends hand us "the latest" directly, so
@@ -60,6 +75,15 @@ impl Version {
             return None;
         }
         Some(Version { segments })
+    }
+
+    /// The `(major, minor)` series this version belongs to. A
+    /// single-segment version (`5`) has minor 0.
+    pub(crate) fn series(&self) -> Series {
+        Series {
+            major: self.segments[0],
+            minor: self.segments.get(1).copied().unwrap_or(0),
+        }
     }
 
     /// The highest version among `raws`, returned in its original

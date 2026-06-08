@@ -21,6 +21,7 @@
 
 mod anitya;
 pub mod artifact;
+pub mod branch;
 pub mod bump;
 mod config;
 mod error;
