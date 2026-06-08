@@ -4,6 +4,25 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 99
 last_updated = "2026-06-08"
 notes = """
+2026-06-08 (18): dispatch-web UPSTREAMS VIEW landed (commit 2db1177,
+cross-lane with maintainer go-ahead) -- the watcher status data now
+has a web surface, NOT a separate SPA. New GET /local/upstreams +
+an "upstreams" SPA view (nav link, #/upstreams): per-upstream poll
+outcome / age / failure count, a flagged section (branch decisions
+waiting), and the registry coverage summary (watched / drift /
+excluded / unwatchable) + drift list. dispatch-web/src/upstreams.rs
+is SELF-CONTAINED (minimal local TOML structs, no upstream-watcher
+dep -- same decoupling dispatch-web uses for the designer journal);
+reads <data-dir>/config/upstream-watch.toml + the watcher state dir
+fresh per request. Live on pc-dad (localhost:8081): generated the
+live config (96 watched / 0 drift / 3 unwatchable), seeded persistent
+state at /data/state/upstream-watcher, restarted the dispatch-web
+unit -> /local/upstreams shows isl/rhash already-current, libcap-ng
+error (real dead-hosting 404), 93 never-polled (daemon not enabled).
+Branch-detector phase 5 (flags from designer candidates into review)
+is the remaining cross-component item; phase 4 (GitHub tags history)
+and the GitHub auth-token are the last in-crate gaps.
+
 2026-06-08 (17): EXPORT HALF -- the seeding/export split is now
 complete. The curated overrides catalog
 (config/upstream-watch-overrides.toml: the Anitya name remaps,
