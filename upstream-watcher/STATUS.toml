@@ -4,6 +4,21 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 99
 last_updated = "2026-06-08"
 notes = """
+2026-06-08 (20): BRANCH-DETECTOR PHASE 4 -- GitHub tags history
+(b8cd30f). The last backend without branch assessment. github::history
+fetches one page of /repos/{repo}/tags (<=100, enough to expose
+parallel series) and returns raw tag names; wired into poll_history
+so github-backed recipes get the same series-cross detection as
+anitya (projects endpoint) and index (listing). Lazy (only on a
+planned bump); 404 -> empty, not an error. Live: poll openssl aged
+3.0.0 -> observed openssl-4.0.0, real tags built the series map
+(4.0/3.6/3.5/3.4/3.3/3.2) and flagged series-cross 3.0 -> 4.0,
+suggested track 3.{int} (major jump -> pin major). 184 unit + 6
+integration tests; clippy clean. The branch detector now covers ALL
+three live backends end-to-end. Only remaining in-crate item: the
+GitHub auth-token (>60 req/hr) for production-volume polling; the
+parked Gitlab/Rss backends stay parked until a recipe needs one.
+
 2026-06-08 (19): BRANCH-DETECTOR PHASE 5 -- flags reach review.
 The anomaly evidence now travels with the candidate to the designer
 and renders where the reviewer decides, completing the branch
