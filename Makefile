@@ -89,7 +89,11 @@ IMPORT_BIN   := $(REPO)/target/debug/examples/import_to_stage_repo
 
 UNIT_SRC    := $(REPO)/systemd
 UNIT_DST    := $(HOME)/.config/systemd/user
-UNITS       := dispatcher.service designer-run.service dispatch-web.service designer-api.service license-api.service upstream-resolver-api.service
+UNITS       := dispatcher.service designer-run.service dispatch-web.service designer-api.service license-api.service upstream-resolver-api.service upstream-watcher.service
+# upstream-watcher is installed but intentionally absent from
+# UNIT_NAMES: it is opt-in (needs a curated watch-config and files
+# candidates continuously). Start it with `systemctl --user enable
+# --now upstream-watcher`.
 UNIT_NAMES  := dispatcher designer-run dispatch-web designer-api license-api upstream-resolver-api
 
 # Designer dispatcher token: long-lived (10y) operator-role token,

@@ -1,0 +1,30 @@
+[Unit]
+Description=urlinux upstream-watcher (polls upstream release feeds, files bumped recipe candidates to the designer)
+Documentation=file://%h/git/urlinux/docs/components/upstream-watcher.md
+
+[Service]
+Type=simple
+WorkingDirectory=%h/git/urlinux
+Environment=RUST_BACKTRACE=1
+Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
+# The watch-config (which upstreams, which backend, which closure;
+# the Anitya name-mapping and version-track templates) is operator
+# content -- copy upstream-watcher/examples/watch.toml and edit the
+# absolute paths. Override the location in deploy.env if it lives
+# elsewhere.
+Environment=URLINUX_WATCH_CONFIG=%h/git/urlinux/data/config/upstream-watch.toml
+EnvironmentFile=-%h/.config/urlinux/deploy.env
+ExecStart=%h/.cargo/bin/cargo run -p upstream-watcher -- watch --config ${URLINUX_WATCH_CONFIG}
+Restart=on-failure
+RestartSec=30
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+# Opt-in: this unit is installed by `make install-units` but is NOT
+# in the default `make enable` set (UNIT_NAMES). It files candidates
+# into the designer continuously, so a curated watch-config has to
+# exist first. Start it explicitly:
+#   systemctl --user enable --now upstream-watcher
+[Install]
+WantedBy=default.target
