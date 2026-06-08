@@ -404,10 +404,46 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
         Ok(id) => id,
         Err(e) => return HttpResponse::err(500, format!("insert scan row: {e}")),
     };
-    for u in session.report.unknowns.iter_mut() {
-        match j.insert_unknown(&scan_id, &u.label, &u.snippet, u.suggested_spdx.as_deref(), u.suggested_score) {
-            Ok(row_id) => u.id = row_id.to_string(),
-            Err(e) => return HttpResponse::err(500, format!("insert unknown row: {e}")),
+    // Dedup identical evidence before persisting. A gcc tree drops
+    // ~130k files carrying the byte-identical GPL header; storing
+    // the ~8 KiB snippet once per file bloated the journal to
+    // ~1 GiB for a review surface that truncates at 2000 rows
+    // anyway. Collapse by (snippet, suggested_spdx) into one
+    // representative row per distinct piece of evidence, counting
+    // the rest into `occurrences`. First-occurrence order is
+    // preserved so the persisted set stays deterministic. Keyed on
+    // a hash (not a cloned 8 KiB snippet) to avoid doubling the
+    // already-large in-memory report; a hash collision is guarded
+    // by an exact compare and simply yields an extra group, never
+    // a wrong merge.
+    let unknowns = &session.report.unknowns;
+    let mut group_of: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    let mut groups: Vec<(usize, i64)> = Vec::new(); // (representative index, occurrences)
+    for (i, u) in unknowns.iter().enumerate() {
+        let key = evidence_key(&u.snippet, u.suggested_spdx.as_deref());
+        if let Some(&gi) = group_of.get(&key) {
+            let repr = &unknowns[groups[gi].0];
+            if repr.snippet == u.snippet && repr.suggested_spdx == u.suggested_spdx {
+                groups[gi].1 += 1;
+                continue;
+            }
+        }
+        group_of.insert(key, groups.len());
+        groups.push((i, 1));
+    }
+    let unknowns_files = unknowns.len();
+    let unknowns_distinct = groups.len();
+    for (repr, occurrences) in &groups {
+        let u = &unknowns[*repr];
+        if let Err(e) = j.insert_unknown_grouped(
+            &scan_id,
+            &u.label,
+            &u.snippet,
+            u.suggested_spdx.as_deref(),
+            u.suggested_score,
+            *occurrences,
+        ) {
+            return HttpResponse::err(500, format!("insert unknown row: {e}"));
         }
     }
     for pf in &session.report.per_file {
@@ -437,9 +473,27 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
         "scan_id": scan_id.to_string(),
         "aggregate": aggregate_json,
         "stats": stats_json,
-        "unknowns_persisted": session.report.unknowns.len(),
+        // Rows actually stored (distinct evidence) vs the files
+        // they stand for; for a gcc-class tree the former is a
+        // handful and the latter is six figures.
+        "unknowns_persisted": unknowns_distinct,
+        "unknowns_files": unknowns_files,
         "unknowns_discarded_no_signal": unknowns_discarded,
     }))
+}
+
+/// Hash of an unknown's evidence for dedup grouping: the snippet
+/// plus its suggestion, with a separator so distinct (snippet,
+/// suggestion) pairs cannot alias by concatenation. A 64-bit hash
+/// is the group key; callers confirm the exact match before
+/// merging so a collision never fuses unlike evidence.
+fn evidence_key(snippet: &str, suggested_spdx: Option<&str>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    snippet.hash(&mut h);
+    0xffu8.hash(&mut h);
+    suggested_spdx.hash(&mut h);
+    h.finish()
 }
 
 /// Bundled reference licenses, most-common first -- the order a
@@ -632,6 +686,7 @@ fn scan_detail(state: &ApiState, id: &str) -> HttpResponse {
             "id": u.id.to_string(),
             "label": u.label,
             "snippet": u.snippet,
+            "occurrences": u.occurrences,
             "suggested_spdx": u.suggested_spdx,
             "suggested_score": u.suggested_score,
             "resolved_by_pattern_id": u.resolved_by_pattern_id.as_ref().map(|p| p.to_string()),
@@ -1291,6 +1346,63 @@ mod tests {
             &json!({ "session_id": sid }).to_string(),
         );
         assert_eq!(again.status, 404);
+    }
+
+    #[test]
+    fn finish_dedups_identical_evidence_into_one_row_with_occurrences() {
+        let st = state();
+        let sid = open_session(&st);
+
+        // Grant-language gibberish that no tier resolves: persisted
+        // (has_grant_language) but unknown. Three byte-identical
+        // copies (split across chunks) plus one distinct piece.
+        let repeated: &[u8] =
+            b"Permission to wibble the foo is granted to all frobnicators.\n";
+        let other: &[u8] =
+            b"This gizmo is licensed under the imaginary terms of planet zorp.\n";
+
+        let c1 = post_op(
+            &st,
+            "/license/v1/scan/chunk",
+            &chunk_body(&sid, &[("a/x.h", repeated), ("a/y.h", repeated)]),
+        );
+        assert_eq!(c1.status, 200, "{:?}", c1.body);
+        let c2 = post_op(
+            &st,
+            "/license/v1/scan/chunk",
+            &chunk_body(&sid, &[("b/z.h", repeated), ("b/lone.h", other)]),
+        );
+        assert_eq!(c2.status, 200, "{:?}", c2.body);
+
+        let f = post_op(
+            &st,
+            "/license/v1/scan/finish",
+            &json!({ "session_id": sid }).to_string(),
+        );
+        assert_eq!(f.status, 200, "{:?}", f.body);
+        // Two distinct snippets persisted; four files behind them.
+        assert_eq!(f.body["unknowns_persisted"], 2, "{:?}", f.body);
+        assert_eq!(f.body["unknowns_files"], 4, "{:?}", f.body);
+
+        let scan_id = crate::id::ScanId::from(f.body["scan_id"].as_str().unwrap());
+        let scan = st.journal().get_scan(&scan_id).unwrap().unwrap();
+        // unknown_count stays the file total -- "how many files were
+        // unidentified", not the deduped row count.
+        assert_eq!(scan.unknown_count, 4);
+
+        let rows = st.journal().list_unknowns_for_scan(&scan_id).unwrap();
+        assert_eq!(rows.len(), 2, "deduped to distinct evidence");
+        let repeated_row = rows
+            .iter()
+            .find(|r| r.snippet.starts_with("Permission to wibble"))
+            .expect("repeated evidence persisted");
+        assert_eq!(repeated_row.occurrences, 3);
+        assert_eq!(repeated_row.label, "a/x.h"); // first occurrence is representative
+        let lone_row = rows
+            .iter()
+            .find(|r| r.snippet.starts_with("This gizmo"))
+            .expect("distinct evidence persisted");
+        assert_eq!(lone_row.occurrences, 1);
     }
 
     #[test]

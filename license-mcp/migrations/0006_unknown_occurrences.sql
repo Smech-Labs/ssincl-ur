@@ -1,0 +1,13 @@
+-- 0006_unknown_occurrences -- dedup identical evidence at
+-- persistence.
+--
+-- A gcc-class scan produced ~130k unknown rows, one per source
+-- file, nearly all carrying the byte-identical GPL header (an
+-- ~8 KiB snippet each -> ~1 GiB of duplicated text, and a review
+-- surface that truncates at 2000 rows anyway). The finish handler
+-- now collapses unknowns by (snippet, suggested_spdx) and stores
+-- one row per distinct piece of evidence; `occurrences` records
+-- how many files shared it. Rows written before this migration,
+-- and the interactive MCP scan path (which keeps its small
+-- batches un-deduped), default to 1.
+ALTER TABLE unknowns ADD COLUMN occurrences INTEGER NOT NULL DEFAULT 1;

@@ -40,7 +40,7 @@ use crate::store_match::TemplateStore;
 /// as a read-only foreign artifact -- the binary refuses to
 /// downgrade-modify it. Today's value is 1; bump in lockstep
 /// with each new migration file.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -51,6 +51,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     ),
     (4, include_str!("../migrations/0004_unknown_suggestion.sql")),
     (5, include_str!("../migrations/0005_unknown_score.sql")),
+    (
+        6,
+        include_str!("../migrations/0006_unknown_occurrences.sql"),
+    ),
 ];
 
 /// Snapshot returned by [`Journal::materialize_store`].
@@ -449,13 +453,41 @@ impl Journal {
         suggested_spdx: Option<&str>,
         suggested_score: Option<f32>,
     ) -> Result<UnknownId, Error> {
+        self.insert_unknown_grouped(scan_id, label, snippet, suggested_spdx, suggested_score, 1)
+    }
+
+    /// Insert one unknown row that stands in for `occurrences`
+    /// files sharing byte-identical evidence. `label` is the
+    /// representative (first) file; the count lets the review
+    /// surface say "appears in N files" without storing N copies
+    /// of the snippet. The session-scan finish handler dedups by
+    /// (snippet, suggested_spdx) and calls this; the interactive
+    /// MCP scan path uses [`insert_unknown`] (occurrences = 1).
+    pub fn insert_unknown_grouped(
+        &self,
+        scan_id: &ScanId,
+        label: &str,
+        snippet: &str,
+        suggested_spdx: Option<&str>,
+        suggested_score: Option<f32>,
+        occurrences: i64,
+    ) -> Result<UnknownId, Error> {
         let id = UnknownId::new();
         let now = now_rfc3339(&self.conn)?;
         self.conn.execute(
             "INSERT INTO unknowns (id, scan_id, label, snippet, created_at, \
-                                   suggested_spdx, suggested_score) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![&id, scan_id, label, snippet, &now, suggested_spdx, suggested_score],
+                                   suggested_spdx, suggested_score, occurrences) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                &id,
+                scan_id,
+                label,
+                snippet,
+                &now,
+                suggested_spdx,
+                suggested_score,
+                occurrences.max(1)
+            ],
         )?;
         Ok(id)
     }
@@ -467,7 +499,8 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, scan_id, label, snippet, created_at, \
-                        resolved_by_pattern_id, resolved_at, suggested_spdx, suggested_score \
+                        resolved_by_pattern_id, resolved_at, suggested_spdx, suggested_score, \
+                        occurrences \
                  FROM unknowns WHERE id = ?1",
                 params![id],
                 row_to_unknown,
@@ -485,7 +518,8 @@ impl Journal {
     pub fn list_unknowns_for_scan(&self, scan_id: &ScanId) -> Result<Vec<UnknownRow>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, scan_id, label, snippet, created_at, \
-                    resolved_by_pattern_id, resolved_at, suggested_spdx, suggested_score \
+                    resolved_by_pattern_id, resolved_at, suggested_spdx, suggested_score, \
+                    occurrences \
              FROM unknowns WHERE scan_id = ?1 \
              ORDER BY created_at ASC, rowid ASC",
         )?;
@@ -577,7 +611,8 @@ impl Journal {
     pub fn list_unresolved_unknowns(&self) -> Result<Vec<UnknownRow>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, scan_id, label, snippet, created_at, \
-                    resolved_by_pattern_id, resolved_at, suggested_spdx, suggested_score \
+                    resolved_by_pattern_id, resolved_at, suggested_spdx, suggested_score, \
+                    occurrences \
              FROM unknowns WHERE resolved_at IS NULL \
              ORDER BY created_at ASC, rowid ASC",
         )?;
@@ -951,6 +986,7 @@ fn row_to_unknown(row: &rusqlite::Row<'_>) -> rusqlite::Result<UnknownRow> {
         resolved_at: row.get(6)?,
         suggested_spdx: row.get(7)?,
         suggested_score: row.get(8)?,
+        occurrences: row.get(9)?,
     })
 }
 

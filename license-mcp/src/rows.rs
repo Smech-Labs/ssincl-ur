@@ -106,6 +106,12 @@ pub struct UnknownRow {
     /// The suggestion's confidence score (0.0..1.0); NULL when
     /// there is no suggestion.
     pub suggested_score: Option<f32>,
+    /// How many files in the scan shared byte-identical evidence
+    /// (same snippet + suggestion). 1 for a unique file or any
+    /// row from the interactive MCP scan path; >1 when the
+    /// session-scan finish handler collapsed a repeated header
+    /// (a gcc tree's GPL boilerplate) into this representative.
+    pub occurrences: i64,
 }
 
 /// A row from the `blacklist` table -- vague SPDX-looking
