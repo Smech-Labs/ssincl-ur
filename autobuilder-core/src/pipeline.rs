@@ -1275,25 +1275,27 @@ fn emit_manifests(
         };
 
         // Stream the tar.zst payload to a temp file, hashing and sizing
-        // it on the fly -- the bytes never accumulate in memory. The
-        // temp name is deliberately NOT derived from the subpkg: a
-        // `lang/*` subpkg embeds a '/', which would put the temp file
-        // under a not-yet-created nested dir and fail with ENOENT.
-        // tempfile gives a flat, unique, collision-free name; the
-        // canonical slash-bearing path is applied at publish time via
-        // `rel`.
-        let temp = tempfile::Builder::new()
-            .prefix("payload-")
-            .suffix(".pkg-data")
-            .tempfile_in(&payload_root)
-            .map_err(|e| emit_err(e.to_string()))?;
-        let mut sink = HashingWriter::new(std::io::BufWriter::new(temp.as_file()));
+        // it on the fly -- the bytes never accumulate in memory.
+        //
+        // The temp name MUST stay deterministic across builds and is
+        // derived from the subpkg on purpose: the reproducibility gate
+        // (worker_pipeline) builds twice through a repointed `build`
+        // symlink, then the publisher reads the *first* build's
+        // recorded payload path through that symlink -- which now
+        // points at the *second* build. Both builds must therefore
+        // emit the identical filename at the identical relative path,
+        // so a random/mktemp name breaks publish with ENOENT. A
+        // `lang/*` subpkg embeds a '/', so create payload_root/<dir>
+        // before File::create (it does not create parent dirs).
+        let temp_path = payload_root.join(format!("{}.pkg-data", manifest.package.subpkg));
+        if let Some(parent) = temp_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| emit_err(e.to_string()))?;
+        }
+        let file = fs::File::create(&temp_path).map_err(|e| emit_err(e.to_string()))?;
+        let mut sink = HashingWriter::new(std::io::BufWriter::new(file));
         pkg_payload::write_payload(merged_root, &manifest, &mut sink)
             .map_err(|e| emit_err(e.to_string()))?;
         let (payload_sha, payload_size) = sink.finish().map_err(|e| emit_err(e.to_string()))?;
-        // Persist past this scope -- the dispatcher copies it to the
-        // canonical path later; keep() disables tempfile's drop-unlink.
-        let (_kept, temp_path) = temp.keep().map_err(|e| emit_err(e.to_string()))?;
 
         manifest.payload = PayloadRef {
             algorithm: "tar.zst".to_string(),

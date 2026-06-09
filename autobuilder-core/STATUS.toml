@@ -10,11 +10,15 @@ file after the subpkg ("{subpkg}.pkg-data"); for a lang/<code>
 subpkg that embeds a '/', so File::create landed under a
 not-yet-created payload_root/lang/ and failed with ENOENT. First
 rebuild of any package with lang/* subpkgs since 2026-06-08 hit it
-(surfaced on a bash 5.3-4 rebuild). Fix: stream to a flat unique
-tempfile::Builder temp in payload_root (no subpkg-derived name),
-keep() it past scope; the canonical slash path is applied at
-publish via `rel`. Regression test emit_payload_handles_slash_
-bearing_subpkg_name. tempfile promoted dev-dep -> dep.
+(surfaced on a bash 5.3-4 rebuild). Fix: keep the deterministic
+"{subpkg}.pkg-data" temp name (the repro gate builds twice through
+a repointed `build` symlink and the publisher reads the first
+build's recorded payload path THROUGH that symlink -- now pointing
+at the second build -- so both builds must emit byte-identical
+filenames; a random/mktemp name regresses publish to ENOENT) and
+create the parent dir before File::create so payload_root/lang/
+exists. Regression test emit_payload_handles_slash_bearing_subpkg_
+name.
 
 2026-06-06: recipe homepage/summary keys; [meta] replicated to
 every emitted manifest.
