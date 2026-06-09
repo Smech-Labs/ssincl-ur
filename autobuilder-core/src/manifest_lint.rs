@@ -1,7 +1,7 @@
-//! Post-build manifest hygiene: prune + symlink-target fix + policy
-//! gate.
+//! Post-build manifest hygiene: prune + symlink-target fix + man-page
+//! compression + policy gate.
 //!
-//! Runs after classify/merge, before manifests emit. Three passes over
+//! Runs after classify/merge, before manifests emit. Four passes over
 //! the shipped file set, in order:
 //!
 //!   1. [`prune`] drops entries that should simply not ship -- the
@@ -16,7 +16,15 @@
 //!      (`/build/staging/<probe>/X` -> `/X`) and denies any other
 //!      target under the sandbox build root.
 //!
-//!   3. [`lint`] matches what remains against the [`SPECS`] policy
+//!   3. [`compress_man_pages`] gzips every man page in the merged tree
+//!      in place (the `brp-compress` analogue), rewriting the manifest
+//!      entry path/sha256/size and re-pointing man-page symlinks at the
+//!      `.gz` name. Done here, in-process and outside the sandbox, on
+//!      our own trusted output -- never by adding `gzip` to a recipe's
+//!      build (that would trip configure `auto`-branches and let each
+//!      package self-compress non-deterministically).
+//!
+//!   4. [`lint`] matches what remains against the [`SPECS`] policy
 //!      table. Every hit hard-fails the build (`Error::Manifest-
 //!      Policy`).
 //!
@@ -33,9 +41,14 @@
 //! are the extension points.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
 
 use autobuilder_classify::Pattern;
+use flate2::{Compression, GzBuilder};
 use pkg_format::FileEntry;
+use sha2::{Digest, Sha256};
 
 /// Built-in always-prune globs: universal install turds that are never
 /// wanted in any package, dropped before the gate runs. No recipe
@@ -329,6 +342,99 @@ pub fn lint(subpackages: &BTreeMap<String, Vec<FileEntry>>) -> Vec<Violation> {
     }
     out.sort_by(|a, b| a.path.cmp(&b.path).then(a.code.cmp(b.code)));
     out
+}
+
+/// Tree prefix under which regular files are man pages. Localized
+/// subtrees (`/usr/share/man/<locale>/manN/`) sit under it too, so a
+/// plain prefix test covers them.
+const MAN_PREFIX: &str = "/usr/share/man/";
+
+/// Gzip every man page in the merged tree, in place. The `brp-compress`
+/// analogue: each regular man page is replaced on disk by its `.gz`
+/// (original removed), and its manifest [`FileEntry`] gets the `.gz`
+/// path with a recomputed `sha256`/`size` so emit and payload agree.
+/// Man-page symlinks gain the same `.gz` suffix on both link name and
+/// target (the page they point at is compressed too), so `man` resolves
+/// `foo.1.gz -> bar.1.gz`.
+///
+/// The compressor is pinned deterministic (zeroed mtime, fixed OS byte,
+/// default level over the `miniz_oxide` backend): same input -> same
+/// bytes, so the reproducibility gate holds. Already-`.gz` entries and
+/// directory entries are left untouched. Returns the new `.gz` paths,
+/// sorted, for logging. Mutates `subpackages` and the on-disk
+/// `merged_root` together.
+pub fn compress_man_pages(
+    subpackages: &mut BTreeMap<String, Vec<FileEntry>>,
+    merged_root: &Path,
+) -> std::io::Result<Vec<String>> {
+    let mut compressed = Vec::new();
+    for files in subpackages.values_mut() {
+        for fe in files.iter_mut() {
+            match fe {
+                FileEntry::Regular(r) if is_man_page(&r.path) => {
+                    let on_disk = merged_root.join(r.path.trim_start_matches('/'));
+                    let gz = gzip_deterministic(&fs::read(&on_disk)?)?;
+                    let gz_disk = merged_root.join(format!(
+                        "{}.gz",
+                        r.path.trim_start_matches('/')
+                    ));
+                    fs::write(&gz_disk, &gz)?;
+                    fs::remove_file(&on_disk)?;
+                    r.path.push_str(".gz");
+                    r.sha256 = format!("{:x}", Sha256::digest(&gz));
+                    r.size = gz.len() as u64;
+                    r.build_id = None;
+                    compressed.push(r.path.clone());
+                }
+                FileEntry::Symlink(s) if is_man_page(&s.path) => {
+                    let on_disk = merged_root.join(s.path.trim_start_matches('/'));
+                    let new_target = with_gz(&s.target);
+                    let gz_disk = merged_root.join(format!(
+                        "{}.gz",
+                        s.path.trim_start_matches('/')
+                    ));
+                    let _ = fs::remove_file(&gz_disk);
+                    std::os::unix::fs::symlink(&new_target, &gz_disk)?;
+                    fs::remove_file(&on_disk)?;
+                    s.path.push_str(".gz");
+                    s.target = new_target;
+                    compressed.push(s.path.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    compressed.sort();
+    Ok(compressed)
+}
+
+/// A shipped path that is a man page eligible for compression: under
+/// [`MAN_PREFIX`] and not already gzipped. Directory entries never reach
+/// here (the caller matches only `Regular`/`Symlink`).
+fn is_man_page(path: &str) -> bool {
+    path.starts_with(MAN_PREFIX) && !path.ends_with(".gz")
+}
+
+/// Append `.gz` to a symlink target unless it already carries it.
+fn with_gz(target: &str) -> String {
+    if target.ends_with(".gz") {
+        target.to_string()
+    } else {
+        format!("{target}.gz")
+    }
+}
+
+/// Gzip `raw` with a reproducibility-pinned header: mtime zeroed and OS
+/// byte fixed to 255 (unknown) so the 10-byte gzip header carries no
+/// build-varying state. The `miniz_oxide` backend makes the deflate
+/// stream itself deterministic.
+fn gzip_deterministic(raw: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut enc = GzBuilder::new()
+        .mtime(0)
+        .operating_system(255)
+        .write(Vec::new(), Compression::default());
+    enc.write_all(raw)?;
+    enc.finish()
 }
 
 #[cfg(test)]
@@ -683,5 +789,109 @@ mod tests {
             ]
         );
         assert_eq!(paths(&m), vec!["/opt/p/a", "/opt/p/a/x"]);
+    }
+
+    // --- man-page compression ---
+
+    use std::io::Read;
+
+    fn write_file(root: &Path, rel: &str, body: &[u8]) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+
+    fn gunzip(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(bytes).read_to_end(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn compresses_regular_man_page_in_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let body = b"\\fBfoo\\fR \\- a thing\n".repeat(50);
+        write_file(root, "usr/share/man/man1/foo.1", &body);
+
+        let mut m = pkg(vec![FileEntry::Regular(RegularFile {
+            path: "/usr/share/man/man1/foo.1".to_string(),
+            mode: 0o644,
+            sha256: "0".repeat(64),
+            size: body.len() as u64,
+            ..Default::default()
+        })]);
+        let done = compress_man_pages(&mut m, root).unwrap();
+
+        assert_eq!(done, vec!["/usr/share/man/man1/foo.1.gz"]);
+        assert!(!root.join("usr/share/man/man1/foo.1").exists());
+        let gz = std::fs::read(root.join("usr/share/man/man1/foo.1.gz")).unwrap();
+        assert_eq!(gunzip(&gz), body, "round-trips to original");
+
+        let FileEntry::Regular(r) = &m["data"][0] else { panic!() };
+        assert_eq!(r.path, "/usr/share/man/man1/foo.1.gz");
+        assert_eq!(r.size, gz.len() as u64);
+        assert_eq!(r.sha256, format!("{:x}", Sha256::digest(&gz)));
+        assert_ne!(r.size, body.len() as u64);
+    }
+
+    #[test]
+    fn man_page_symlink_gains_gz_on_name_and_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("usr/share/man/man1")).unwrap();
+        std::os::unix::fs::symlink("foo.1", root.join("usr/share/man/man1/bar.1")).unwrap();
+
+        let mut m = pkg(vec![link("/usr/share/man/man1/bar.1", "foo.1")]);
+        let done = compress_man_pages(&mut m, root).unwrap();
+
+        assert_eq!(done, vec!["/usr/share/man/man1/bar.1.gz"]);
+        assert!(!root.join("usr/share/man/man1/bar.1").exists());
+        let tgt = std::fs::read_link(root.join("usr/share/man/man1/bar.1.gz")).unwrap();
+        assert_eq!(tgt.to_str().unwrap(), "foo.1.gz");
+        assert_eq!(target_of(&m, "/usr/share/man/man1/bar.1.gz"), "foo.1.gz");
+    }
+
+    #[test]
+    fn compression_is_deterministic() {
+        let body = b"reproducible man page body, gzipped twice\n".repeat(40);
+        assert_eq!(
+            gzip_deterministic(&body).unwrap(),
+            gzip_deterministic(&body).unwrap()
+        );
+    }
+
+    #[test]
+    fn leaves_non_man_and_already_gz_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_file(root, "usr/bin/foo", b"#!/bin/sh\n");
+        write_file(root, "usr/share/man/man8/done.8.gz", b"already gz");
+
+        let mut m = pkg(vec![
+            reg("/usr/bin/foo"),
+            reg("/usr/share/man/man8/done.8.gz"),
+        ]);
+        let done = compress_man_pages(&mut m, root).unwrap();
+
+        assert!(done.is_empty());
+        assert_eq!(
+            paths(&m),
+            vec!["/usr/bin/foo", "/usr/share/man/man8/done.8.gz"]
+        );
+        assert!(root.join("usr/bin/foo").exists());
+    }
+
+    #[test]
+    fn compresses_localized_man_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_file(root, "usr/share/man/fr/man1/foo.1", b"page francaise\n");
+
+        let mut m = pkg(vec![reg("/usr/share/man/fr/man1/foo.1")]);
+        let done = compress_man_pages(&mut m, root).unwrap();
+
+        assert_eq!(done, vec!["/usr/share/man/fr/man1/foo.1.gz"]);
+        assert!(root.join("usr/share/man/fr/man1/foo.1.gz").exists());
     }
 }
