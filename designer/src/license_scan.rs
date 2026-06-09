@@ -59,6 +59,21 @@ pub struct ScanRunOutcome {
     pub recipe_has_policy: bool,
 }
 
+/// The low-confidence count that drives the review gate. Prefer
+/// the policy-aware `aggregate.low_confidence_included`: only
+/// fuzzy matches in files the aggregation policy KEEPS should
+/// force review. Boilerplate the policy already skips
+/// (autotools/libtool headers) is noise, not a review trigger.
+/// Fall back to the raw `stats.low_confidence` for an old
+/// license-api that predates the aggregate field.
+fn gate_low_confidence(finished: &Value) -> usize {
+    finished
+        .pointer("/aggregate/low_confidence_included")
+        .or_else(|| finished.pointer("/stats/low_confidence"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize
+}
+
 /// Decide the journal status for a finished scan. Ambiguity goes
 /// to a human; everything else records as `auto`.
 pub fn verdict(outcome: &ScanRunOutcome) -> (LicenseScanStatus, Option<String>) {
@@ -452,10 +467,7 @@ impl LicenseScanClient {
                 .and_then(|v| v.as_str())
                 .unwrap_or("NOASSERTION")
                 .to_string();
-            let low_confidence = finished
-                .pointer("/stats/low_confidence")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0) as usize;
+            let low_confidence = gate_low_confidence(&finished);
             // Post-triage finish carries counts, not bodies (a
             // gcc-class scan emits >100k unknowns; shipping them
             // blew the body cap). Fall back to the legacy array
@@ -603,6 +615,36 @@ mod tests {
         let (status, reason) = verdict(&outcome("MIT", 2, false));
         assert_eq!(status, LicenseScanStatus::NeedsReview);
         assert_eq!(reason.as_deref(), Some("low_confidence"));
+    }
+
+    #[test]
+    fn gate_prefers_policy_aware_low_confidence() {
+        // Raw stat counts skipped boilerplate (7); the policy-aware
+        // field is what the gate must honor (0 -> no review).
+        let finished = json!({
+            "aggregate": { "spdx": "MIT", "low_confidence_included": 0 },
+            "stats": { "submitted": 100, "low_confidence": 7 },
+        });
+        assert_eq!(gate_low_confidence(&finished), 0);
+    }
+
+    #[test]
+    fn gate_counts_low_confidence_in_kept_files() {
+        let finished = json!({
+            "aggregate": { "spdx": "MIT", "low_confidence_included": 2 },
+            "stats": { "submitted": 100, "low_confidence": 9 },
+        });
+        assert_eq!(gate_low_confidence(&finished), 2);
+    }
+
+    #[test]
+    fn gate_falls_back_to_raw_stat_for_old_license_api() {
+        // No aggregate field (old license-api): use the raw stat.
+        let finished = json!({
+            "aggregate": { "spdx": "MIT" },
+            "stats": { "submitted": 100, "low_confidence": 4 },
+        });
+        assert_eq!(gate_low_confidence(&finished), 4);
     }
 
     #[test]

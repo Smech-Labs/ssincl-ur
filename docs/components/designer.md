@@ -1061,11 +1061,15 @@ Mechanics, in dispatch order:
    sha-set the daemon computed from the bytes it scanned: the
    chain of custody never includes the submitting agent.
 3. **Mechanical verdict.** A clean scan records as `auto`.
-   Ambiguity -- a `NOASSERTION` aggregate, low-confidence matches,
-   or a `[license_scan]` policy block in the recipe (those knobs
-   are agent-writable, so the daemon scans with the DEFAULT policy
-   and routes the final call to a human instead of honoring them)
-   -- records as `needs_review` with a `review_reason`. Residue
+   Ambiguity -- a `NOASSERTION` aggregate, low-confidence matches
+   in files the aggregation policy *keeps*
+   (`aggregate.low_confidence_included`, not the raw stat, so
+   fuzzy matches in skipped autotools/libtool boilerplate are not
+   a trigger), or a `[license_scan]` policy block in the recipe
+   (those knobs are agent-writable, so the daemon scans with the
+   DEFAULT policy and routes the final call to a human instead of
+   honoring them) -- records as `needs_review` with a
+   `review_reason`. Residue
    unknowns stay advisory: completion is the gate, not zero
    unknowns. Scan-infrastructure failures (license-api down,
    unreachable upstream, unreadable archive) open a

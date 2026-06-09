@@ -27,6 +27,13 @@
 //! - A pattern starting with `*.` is a **suffix** match
 //!   (file extension): `*.pb.go` matches anything ending
 //!   in `.pb.go`.
+//! - A pattern starting with `/` is an **exact basename**
+//!   match against the file's final path component:
+//!   `/configure` matches `pkg-1.0/configure` and
+//!   `pkg-1.0/sub/configure` but not `reconfigure` or
+//!   `configure.ac`. Use it for common short script names
+//!   (`configure`, `compile`, `missing`) that a substring
+//!   rule would over-skip (`compiler.c`, `lib/missing.h`).
 //! - Anything else is a **substring** match against the
 //!   file's label: `vendor/` matches any path containing
 //!   `vendor/` anywhere; `aclocal.m4` matches that exact
@@ -55,6 +62,12 @@ impl Pattern {
             // extension, e.g. "src/foo.pb.go" ends with ".pb.go".
             let needle = format!(".{suffix}");
             label.ends_with(&needle)
+        } else if let Some(base) = self.0.strip_prefix('/') {
+            // `/configure` -- exact final-path-component match, so
+            // the autotools `configure`/`compile`/`missing` scripts
+            // are skipped wherever they sit without a substring rule
+            // catching `compiler.c` or `lib/missing.h`.
+            label.rsplit('/').next() == Some(base)
         } else {
             label.contains(&self.0)
         }
@@ -103,6 +116,12 @@ pub struct AggregateResult {
     /// (NoMatch or LowConfidence; included by the policy but
     /// the aggregator can't use them).
     pub no_signal_count: usize,
+    /// Of the policy-included rows, how many were low-confidence
+    /// fuzzy matches. This is the review-gate signal: the raw
+    /// `stats.low_confidence` counts boilerplate the policy
+    /// already skips (autotools/libtool headers), which should
+    /// not force human review. The caller's gate keys on this.
+    pub low_confidence_included: usize,
     /// Up to `EXCLUDED_SAMPLE_MAX` labels of files the policy
     /// skipped, surfaced for spot-check / debugging. Capped to
     /// avoid blowing up the response on large trees; full
@@ -144,6 +163,7 @@ pub const DEFAULT_SKIP_PATTERNS: &[&str] = &[
     // (GPL with autoconf-exception) is about the *build tool*,
     // not the project's license -- including it would taint the
     // aggregate.
+    "/configure",
     "configure.ac",
     "Makefile.am",
     "Makefile.in",
@@ -151,9 +171,11 @@ pub const DEFAULT_SKIP_PATTERNS: &[&str] = &[
     "config.guess",
     "config.sub",
     "config.h.in",
+    "/compile",
     "depcomp",
     "install-sh",
     "ltmain.sh",
+    "/missing",
     "mkinstalldirs",
     "ylwrap",
     "autom4te.cache/",
@@ -218,6 +240,7 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
     let mut included_count = 0usize;
     let mut excluded_count = 0usize;
     let mut no_signal_count = 0usize;
+    let mut low_confidence_included = 0usize;
     let mut excluded_sample: Vec<String> = Vec::new();
     let mut collected: BTreeSet<String> = BTreeSet::new();
 
@@ -243,7 +266,11 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
                     collected.insert(s.clone());
                 }
             }
-            DetectionSource::LowConfidence | DetectionSource::NoMatch => {
+            DetectionSource::LowConfidence => {
+                no_signal_count += 1;
+                low_confidence_included += 1;
+            }
+            DetectionSource::NoMatch => {
                 no_signal_count += 1;
             }
         }
@@ -262,6 +289,7 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
                 included_count,
                 excluded_count,
                 no_signal_count,
+                low_confidence_included,
                 excluded_sample,
                 used_override: true,
                 computed_spdx_before_override: Some(computed),
@@ -274,6 +302,7 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
         included_count,
         excluded_count,
         no_signal_count,
+        low_confidence_included,
         excluded_sample,
         used_override: false,
         computed_spdx_before_override: None,
@@ -543,6 +572,85 @@ mod tests {
             a.no_signal_count, 2,
             "LowConfidence + NoMatch are included by the policy but contribute no SPDX"
         );
+        assert_eq!(
+            a.low_confidence_included, 1,
+            "only the LowConfidence file counts toward the review gate, not NoMatch"
+        );
+    }
+
+    fn low_conf(label: &str) -> PerFile {
+        PerFile {
+            label: label.into(),
+            source: DetectionSource::LowConfidence,
+            spdx: vec![],
+            score: None,
+            low_confidence: Some(LowConfidenceHit {
+                spdx: "GPL-3.0-or-later".into(),
+                score: 0.6,
+            }),
+            template_name: None,
+        }
+    }
+
+    #[test]
+    fn low_confidence_in_skipped_boilerplate_does_not_count_toward_gate() {
+        // A fuzzy autotools/libtool header match must not drive
+        // the review gate: those files are already policy-skipped.
+        let r = report(vec![
+            pf("LICENSE", DetectionSource::AskalonoBuiltin, &["MIT"]),
+            low_conf("pkg-1.0/ltmain.sh"),
+            low_conf("pkg-1.0/configure"),
+            low_conf("pkg-1.0/build-aux/missing"),
+            low_conf("pkg-1.0/build-aux/compile"),
+        ]);
+        let a = aggregate(&r, &empty_policy());
+        assert_eq!(a.spdx, "MIT");
+        assert_eq!(a.included_count, 1);
+        assert_eq!(a.excluded_count, 4);
+        assert_eq!(
+            a.low_confidence_included, 0,
+            "boilerplate the policy skips must not force human review"
+        );
+    }
+
+    #[test]
+    fn low_confidence_in_real_source_still_counts_toward_gate() {
+        let r = report(vec![
+            pf("LICENSE", DetectionSource::AskalonoBuiltin, &["MIT"]),
+            low_conf("src/main.c"),
+        ]);
+        let a = aggregate(&r, &empty_policy());
+        assert_eq!(a.low_confidence_included, 1);
+    }
+
+    #[test]
+    fn basename_pattern_skips_script_without_catching_lookalikes() {
+        // `/configure`, `/compile`, `/missing` match the exact
+        // final path component anywhere in the tree, but must NOT
+        // catch real source like `compiler.c` or `lib/missing.h`.
+        let r = report(vec![
+            pf("pkg/configure", DetectionSource::SpdxTag, &["GPL-3.0-or-later"]),
+            pf("pkg/sub/configure", DetectionSource::SpdxTag, &["GPL-3.0-or-later"]),
+            pf("pkg/build-aux/compile", DetectionSource::SpdxTag, &["GPL-2.0-or-later"]),
+            pf("pkg/build-aux/missing", DetectionSource::SpdxTag, &["GPL-2.0-or-later"]),
+            pf("pkg/src/compiler.c", DetectionSource::SpdxTag, &["MIT"]),
+            pf("pkg/lib/missing.h", DetectionSource::SpdxTag, &["MIT"]),
+            pf("pkg/reconfigure.sh", DetectionSource::SpdxTag, &["MIT"]),
+        ]);
+        let a = aggregate(&r, &empty_policy());
+        assert_eq!(a.spdx, "MIT");
+        assert_eq!(a.excluded_count, 4);
+        assert_eq!(a.included_count, 3);
+    }
+
+    #[test]
+    fn basename_pattern_matcher_anchors_final_component() {
+        assert!(Pattern("/configure".into()).matches("pkg-1.0/configure"));
+        assert!(Pattern("/configure".into()).matches("configure"));
+        assert!(Pattern("/missing".into()).matches("a/b/c/missing"));
+        assert!(!Pattern("/missing".into()).matches("a/missing.h"));
+        assert!(!Pattern("/compile".into()).matches("src/compiler.c"));
+        assert!(!Pattern("/configure".into()).matches("configure.ac"));
     }
 
     #[test]

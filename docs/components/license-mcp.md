@@ -143,19 +143,43 @@ aggregator turns that into the SPDX expression that lands in
 
 - Exclude vendored trees: `vendor/`, `third_party/`, `3rdparty/`,
   `external/`, `deps/`, `node_modules/`, `Godeps/`, `subprojects/`.
-- Exclude autotools-generated: `configure`, `configure.ac`,
+- Exclude autotools-generated: `/configure`, `configure.ac`,
   `Makefile.am`, `Makefile.in`, `aclocal.m4`, `config.guess`,
-  `config.sub`, `config.h.in`, `compile`, `depcomp`, `install-sh`,
-  `ltmain.sh`, `missing`, `mkinstalldirs`, `ylwrap`,
-  `autom4te.cache/`.
+  `config.sub`, `config.h.in`, `/compile`, `depcomp`,
+  `install-sh`, `ltmain.sh`, `/missing`, `mkinstalldirs`,
+  `ylwrap`, `autom4te.cache/`.
 - Exclude generated parsers / translations: `*.pb.{c,h,go,py}`,
   `*.tab.{c,h}`, `*.lex.{c,h}`, `*.po`, `*.gmo`, `*.mo`.
 - Exclude common test-fixture locations: `tests/data/`,
   `test/fixtures/`, `testdata/`, `fixtures/`.
 
+Pattern-match kinds (deliberately tiny, no glob dep):
+
+- `*.ext` -- suffix match on the dot-prefixed extension
+  (`*.pb.go` matches anything ending `.pb.go`).
+- `/name` -- exact match on the file's final path component
+  (`/configure` matches `pkg/configure` and `pkg/sub/configure`
+  but not `reconfigure` or `configure.ac`). Used for short
+  autotools script names a substring rule would over-skip
+  (`compile` would otherwise swallow `compiler.c`; `missing`
+  would swallow `lib/missing.h`).
+- anything else -- substring match on the whole label
+  (`vendor/` matches any path containing it; `ltmain.sh` is
+  distinctive enough to be safe as a substring).
+
 The aggregator combines remaining files with the conservative
 `A AND B` rule from `autobuilder-license` (distinct licenses get
 AND'd, not silently merged).
+
+The skip-list governs more than the aggregate. The
+`AggregateResult` carries `low_confidence_included` -- the count
+of fuzzy (low-confidence) matches among the *policy-kept* files
+only. Designer's review gate keys on that count, not the raw
+`stats.low_confidence`. A low-confidence header in a skipped file
+(autotools/libtool boilerplate carrying a GPL-with-exception
+notice) therefore does not force the recipe to `needs_review`:
+the policy that already decided the file's license is noise also
+decides its ambiguity is noise.
 
 Per-recipe override hatch lives in `recipe.toml`:
 
