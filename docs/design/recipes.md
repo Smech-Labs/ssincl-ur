@@ -435,8 +435,21 @@ reason = "C++ STL ABI flip; see upstream NEWS for 14.0.0"
 [deps]
 # Extra runtime relationships the autodep pass cannot infer.
 # Use sparingly -- prefer letting ELF-NEEDED autodep do the work.
+# `extra_requires` / `extra_conflicts` apply to every subpackage.
 extra_requires = []
 extra_conflicts = []
+
+# Per-subpackage runtime requires, keyed by subpackage name. Unlike
+# `extra_requires` (which seeds every subpackage identically), an entry
+# here lands only on the named subpackage -- the way to express an edge
+# like "-source Requires -dev" (a module-build-subset overlay) without
+# pinning it onto unrelated subpackages. A bare token targets a sibling
+# subpackage of this recipe, expanding to `<name>/<token>` pinned
+# `={version}` (like the implicit bin -> data edge); a token containing
+# `/` is a literal external package capability, unpinned.
+[deps.subpackage_requires]
+source = ["dev"]
+bin = ["data", "other-pkg/lib"]
 
 [probes]
 # Probe names to skip even when their applies() predicate is true on
