@@ -2,8 +2,22 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-06-08"
+last_updated = "2026-06-09"
 notes = """
+2026-06-09 (TODO -- atomic protocol): registry advance is NOT atomic.
+promote::ensure_registry_entry (promote.rs) rewrites registry.toml via
+bare fs::write (truncate+rewrite), and detects existing entries by
+substring match (existing.contains("path = \"recipes/{name}\"")). A
+crash or concurrent reader (autobuilder-deps::load does a bare
+read_to_string) can see a torn file; quote/whitespace variants can dup
+or miss an entry. Fix: parse registry.toml into toml::Value, append the
+[[recipe]] table structurally, and write via repo_layout::atomic_write
+(tmp + fsync + rename + parent-dir fsync -- the workspace standard,
+already used by recipe_gen). Note: docs/design/downgrades.md assumes the
+registry pointer flips atomically; this is the unmet+undocumented
+invariant behind that design. Originally flagged in
+antipattern-scan-2026-05-29.md.
+
 2026-06-08: license-scan IMPORT half -- closes the cross-node loop
 (export landed 2026-06-07, import was the open follow-up). New
 `designer license-import` CLI (mirrors rule-import: leading-positional
