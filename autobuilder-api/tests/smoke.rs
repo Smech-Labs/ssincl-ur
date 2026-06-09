@@ -265,6 +265,7 @@ fn dtos_round_trip() {
         recipe: Some("m4".into()),
         recipe_path: None,
         stage_repo: None,
+        closure_store: None,
         mode: BuildMode::Release,
     };
     roundtrip(&req);
@@ -274,6 +275,7 @@ fn dtos_round_trip() {
         recipe: None,
         recipe_path: None,
         stage_repo: None,
+        closure_store: None,
         mode: BuildMode::Release,
     };
     roundtrip(&req_all);
@@ -284,6 +286,7 @@ fn dtos_round_trip() {
         recipe: None,
         recipe_path: Some("/home/dev/wherever/my-recipe".into()),
         stage_repo: Some("scratch".into()),
+        closure_store: None,
         mode: BuildMode::Release,
     };
     roundtrip(&req_scratch);

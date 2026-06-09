@@ -295,6 +295,7 @@ async fn submit_job_with_viewer_returns_403() {
         recipe: None,
         recipe_path: None,
         stage_repo: None,
+        closure_store: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -317,6 +318,7 @@ async fn submit_job_with_operator_creates_run_and_returns_202() {
         recipe: None,
         recipe_path: None,
         stage_repo: None,
+        closure_store: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -347,6 +349,7 @@ async fn submit_job_with_unknown_registry_returns_404() {
         recipe: None,
         recipe_path: None,
         stage_repo: None,
+        closure_store: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -562,6 +565,7 @@ async fn submit_job_with_single_recipe_accepts_and_persists_one_job() {
         recipe: Some("m4".into()),
         recipe_path: None,
         stage_repo: None,
+        closure_store: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -588,6 +592,7 @@ async fn submit_job_with_unknown_single_recipe_returns_400() {
         recipe: Some("not-a-real-recipe".into()),
         recipe_path: None,
         stage_repo: None,
+        closure_store: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -1130,6 +1135,7 @@ async fn list_jobs_with_state_filter_works() {
         recipe: None,
         recipe_path: None,
         stage_repo: None,
+        closure_store: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -1721,6 +1727,7 @@ async fn submit_job_appends_audit_entry() {
         recipe: None,
         recipe_path: None,
         stage_repo: None,
+        closure_store: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -1798,6 +1805,7 @@ async fn failed_dispatch_does_not_audit() {
         recipe: None,
         recipe_path: None,
         stage_repo: None,
+        closure_store: None,
         mode: BuildMode::Release,
     };
     let req_http = Request::builder()
@@ -1827,6 +1835,7 @@ async fn audit_token_claims_hash_is_stable_per_token() {
         recipe: None,
         recipe_path: None,
         stage_repo: None,
+        closure_store: None,
         mode: BuildMode::Release,
     };
     for _ in 0..2 {

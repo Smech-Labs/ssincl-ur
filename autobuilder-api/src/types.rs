@@ -304,6 +304,15 @@ pub struct JobSubmitRequest {
     /// (defaulted from the registry's `default_stage_repo`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage_repo: Option<StageRepoName>,
+    /// Per-closure package store (absolute path on the daemon host).
+    /// Scratch dispatch only. When set, the build resolves its
+    /// `build_deps` from this store first (ahead of `stage-dev`), so
+    /// a closure member can link against an earlier member that is
+    /// not yet in the canonical registry, and publishes its own
+    /// output into the same store. `None` is the normal scratch case
+    /// (per-job-id scratch dir, no cross-member visibility).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure_store: Option<String>,
     pub mode: BuildMode,
 }
 

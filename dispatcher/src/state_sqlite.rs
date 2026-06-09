@@ -135,6 +135,13 @@ const MIGRATIONS: &[&str] = &[
     // suppress (the safe direction: retry, don't freeze). See
     // docs/design/rebuilds.md "Failure backoff".
     "ALTER TABLE jobs ADD COLUMN dep_fingerprint TEXT NOT NULL DEFAULT '';",
+    // v7: per-closure store path for scratch dispatches. Populated
+    // when designer builds a closure member against a shared store so
+    // the worker resolves build_deps from it and publishes into it;
+    // NULL for ordinary scratch and registry runs. Kept off the
+    // public Run wire type (run-manifest format) on purpose. See
+    // docs/components/dispatcher.md "Closure store".
+    "ALTER TABLE runs ADD COLUMN closure_store TEXT;",
 ];
 
 impl SqliteStateStore {
@@ -417,6 +424,28 @@ impl StateStore for SqliteStateStore {
                 run.summary.recipes_skip,
                 run.recipe_path,
             ],
+        )?;
+        Ok(())
+    }
+
+    fn run_closure_store(&self, id: &RunId) -> Result<Option<String>, Error> {
+        let conn = self.lock_conn()?;
+        let v: Option<String> = conn
+            .query_row(
+                "SELECT closure_store FROM runs WHERE id = ?1",
+                params![id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(v)
+    }
+
+    fn set_run_closure_store(&self, id: &RunId, store: &str) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE runs SET closure_store = ?1 WHERE id = ?2",
+            params![store, id.as_str()],
         )?;
         Ok(())
     }

@@ -144,11 +144,19 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     // products. Parallel scratch proposals of the same n-v-r cannot
     // collide because each lives under its own job-id namespace.
     let scratch = run.recipe_path.is_some();
+    // A per-closure store (designer building one closure member against
+    // earlier members not yet in stage-dev). When set, the build both
+    // resolves its cross-recipe deps from this store -- ahead of
+    // stage-dev -- and publishes its own output into it. Always a
+    // scratch-class build (recipe_path is Some), so no TUF is rolled.
+    let closure_store: Option<PathBuf> =
+        store.run_closure_store(&job.run_id)?.map(PathBuf::from);
     let (publisher, publish_target) = make_publish_target(
         &cfg,
         &args.job_id,
         &run.stage_repo,
         scratch,
+        closure_store.as_deref(),
     )?;
 
     // If the real autobuilder-core pipeline is enabled, run it and
@@ -170,6 +178,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             &publish_target,
             &job.run_id,
             cfg.license_reference_dir.as_deref(),
+            closure_store.as_deref(),
         )
         .inspect_err(|e| {
             // Classify before propagating so the executor's
@@ -279,7 +288,20 @@ fn make_publish_target(
     job_id: &str,
     canonical_stage_repo: &autobuilder_api::StageRepoName,
     scratch: bool,
+    closure_store: Option<&Path>,
 ) -> Result<(FilesystemPublisher, autobuilder_api::StageRepoName), Error> {
+    // A closure-store build publishes into the shared per-closure store
+    // (keyed by N-V-R, the normal repo layout) rather than a per-job
+    // scratch dir, so a later member can resolve this one as a
+    // build_dep. No TUF signer -- scratch-class, like the per-job dir.
+    if let Some(store) = closure_store {
+        let target = autobuilder_api::StageRepoName::from("closure-store");
+        let publisher = FilesystemPublisher::new(std::iter::once((
+            target.as_str().to_string(),
+            store.to_path_buf(),
+        )));
+        return Ok((publisher, target));
+    }
     if scratch {
         let scratch_root = cfg.resolved_scratch_repo_root().join(job_id);
         let target = autobuilder_api::StageRepoName::from(format!("scratch:{job_id}"));
@@ -482,6 +504,7 @@ fn run_real_pipeline(
     publish_target: &autobuilder_api::StageRepoName,
     run_id: &autobuilder_api::RunId,
     license_reference_dir: Option<&Path>,
+    closure_store: Option<&Path>,
 ) -> Result<Vec<ArtifactRef>, Error> {
     let seed_hex = stage_cfg
         .signing_key_seed_hex
@@ -503,7 +526,7 @@ fn run_real_pipeline(
 
     let probes = default_probes();
 
-    let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, recipe, stage_repos, WORKER_STRIP_POLICY)? {
+    let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, recipe, stage_repos, closure_store, WORKER_STRIP_POLICY)? {
         Some((dir, manifests)) => (Some(dir), manifests),
         None => (None, Vec::new()),
     };
@@ -773,6 +796,7 @@ fn assemble_sysroot_if_needed(
     job_work: &Path,
     recipe: &autobuilder_deps::RecipeRef,
     stage_repos: &[StageRepoConfig],
+    closure_store: Option<&Path>,
     strip: autobuilder_core::StripPolicy,
 ) -> Result<Option<(PathBuf, Vec<pkg_format::Manifest>)>, Error> {
     // stage0 is the buildroot: every stage1 build's sysroot starts
@@ -857,20 +881,28 @@ fn assemble_sysroot_if_needed(
     let mut closure_manifests =
         collect_closure_manifests(&summary0.installed, &[stage0.root.as_path()]);
 
+    // Overlay repos for cross-recipe deps, highest priority first: the
+    // per-closure store (an earlier closure member not yet promoted to
+    // stage-dev) shadows stage-dev, which shadows stage0. Either
+    // overlay may be absent -- closure_store during ordinary builds,
+    // stage-dev during pre-stage-dev bring-up where the closure store
+    // is the only cross-recipe source.
+    let mut overlay_repos: Vec<&Path> = Vec::new();
+    if let Some(store) = closure_store {
+        overlay_repos.push(store);
+    }
     if let Some(dev) = stage_dev {
+        overlay_repos.push(dev.root.as_path());
+    }
+    if !overlay_repos.is_empty() {
         let cross_deps = with_strip_toolchain(collect_registry_closure(recipe), strip);
-        let mut dev_install: Vec<String> = Vec::new();
-        for name in &cross_deps {
-            for subpkg in subpackages_of(&dev.root, name)? {
-                dev_install.push(format!("{name}/{subpkg}"));
-            }
-        }
+        let dev_install = overlay_install_specs(&cross_deps, &overlay_repos)?;
         if !dev_install.is_empty() {
-            let chain_dev: Vec<&Path> =
-                vec![dev.root.as_path(), stage0.root.as_path()];
+            let mut chain: Vec<&Path> = overlay_repos.clone();
+            chain.push(stage0.root.as_path());
             let (summary1, pending1) = pkg_sysroot::assemble_deferred_dir_chmod(
                 &pkg_sysroot::AssembleRequest {
-                    stage_repos: &chain_dev,
+                    stage_repos: &chain,
                     install: &dev_install,
                     sysroot: &sysroot_dir,
                 },
@@ -882,7 +914,7 @@ fn assemble_sysroot_if_needed(
             installed_pkgs.extend(summary1.installed.iter().map(format_installed));
             total_pkgs += summary1.installed.len();
             total_bytes += summary1.bytes_extracted;
-            closure_manifests.extend(collect_closure_manifests(&summary1.installed, &chain_dev));
+            closure_manifests.extend(collect_closure_manifests(&summary1.installed, &chain));
         }
     }
 
@@ -991,6 +1023,34 @@ fn enumerate_stage_repo_pkgs(stage_repo: &Path) -> Result<Vec<String>, Error> {
 /// (version, release) build are returned; leftover dirs from older
 /// builds are skipped with a warning (see the coherence comment in
 /// the body).
+/// Build the install list for the cross-recipe sysroot pass: every
+/// subpackage of each needed dep, unioned across the overlay repos
+/// (closure store first, then stage-dev) and deduped by `name/subpkg`
+/// spec. The priority chain handed to pkg_sysroot decides which repo
+/// each spec actually resolves from; this only decides *which* pairs
+/// to install, so a dep that lives in only one overlay (e.g. an
+/// earlier closure member not yet in stage-dev) is still pulled.
+/// `subpackages_of` returns empty for a name a repo doesn't carry, so
+/// probing every overlay for every dep is safe.
+fn overlay_install_specs(
+    cross_deps: &[String],
+    overlay_repos: &[&Path],
+) -> Result<Vec<String>, Error> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for name in cross_deps {
+        for repo in overlay_repos {
+            for subpkg in subpackages_of(repo, name)? {
+                let spec = format!("{name}/{subpkg}");
+                if seen.insert(spec.clone()) {
+                    out.push(spec);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn subpackages_of(stage_repo: &Path, name: &str) -> Result<Vec<String>, Error> {
     let base = stage_repo.join("pkgs").join(name);
     if !base.is_dir() {
@@ -1464,6 +1524,53 @@ mod tests {
     fn subpackages_of_absent_name_is_empty() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(subpackages_of(tmp.path(), "nope").unwrap().is_empty());
+    }
+
+    #[test]
+    fn overlay_install_specs_unions_store_and_dev_and_dedups() {
+        // The closure store carries gtk4 (a member not yet in
+        // stage-dev); stage-dev carries glib. gtk4/lib lives in both.
+        // The install list must include every needed subpackage from
+        // either overlay, each spec exactly once.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path().join("closure-store");
+        let dev = tmp.path().join("stage-dev");
+        let seed = |root: &Path, name: &str, subpkg: &str| {
+            let meta = repo_layout::pkgs_path(root, name, subpkg, "1.0", 1, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        };
+        seed(&store, "gtk4", "lib");
+        seed(&store, "gtk4", "dev");
+        seed(&dev, "gtk4", "lib"); // also in dev -> must dedup
+        seed(&dev, "glib", "lib");
+
+        let cross_deps = vec!["gtk4".to_string(), "glib".to_string()];
+        let overlay: Vec<&Path> = vec![store.as_path(), dev.as_path()];
+        let specs = overlay_install_specs(&cross_deps, &overlay).unwrap();
+
+        // gtk4/lib appears once (store wins ordering), gtk4/dev from
+        // the store, glib/lib from dev. No duplicate gtk4/lib.
+        assert_eq!(
+            specs,
+            vec![
+                "gtk4/dev".to_string(),
+                "gtk4/lib".to_string(),
+                "glib/lib".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn overlay_install_specs_empty_when_no_overlay_carries_dep() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path().join("closure-store");
+        std::fs::create_dir_all(store.join("pkgs")).unwrap();
+        let cross_deps = vec!["absent".to_string()];
+        let overlay: Vec<&Path> = vec![store.as_path()];
+        assert!(overlay_install_specs(&cross_deps, &overlay)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

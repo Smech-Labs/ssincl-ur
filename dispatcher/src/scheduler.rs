@@ -35,10 +35,15 @@ pub enum DispatchKind {
     /// publishing to `stage_repo`. No registry walk, no closure
     /// expansion. The recipe's `[build_deps]` must already be
     /// available in the stage repo (the scratch flow does not resolve
-    /// them).
+    /// them) -- unless `closure_store` is set, in which case deps are
+    /// also resolved from that per-closure store and the build's own
+    /// output is published into it (see [`DispatchKind`] docs and
+    /// docs/components/dispatcher.md "Closure store").
     Scratch {
         recipe_path: PathBuf,
         stage_repo: StageRepoName,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        closure_store: Option<PathBuf>,
     },
 }
 

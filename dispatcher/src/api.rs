@@ -476,6 +476,7 @@ async fn submit_job(
                 crate::scheduler::DispatchKind::Scratch {
                     recipe_path: std::path::PathBuf::from(path),
                     stage_repo: stage_repo.clone(),
+                    closure_store: req.closure_store.clone().map(std::path::PathBuf::from),
                 },
             )
         }

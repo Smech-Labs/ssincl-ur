@@ -234,6 +234,7 @@ impl LocalScheduler {
         &self,
         recipe_path: std::path::PathBuf,
         stage_repo: StageRepoName,
+        closure_store: Option<std::path::PathBuf>,
         mode: BuildMode,
         trigger: Trigger,
     ) -> Result<RunId, Error> {
@@ -244,6 +245,16 @@ impl LocalScheduler {
                     recipe_path.display()
                 ),
             });
+        }
+        if let Some(store) = &closure_store {
+            if !store.is_absolute() {
+                return Err(Error::ConfigInvalid {
+                    message: format!(
+                        "scratch dispatch: closure_store {} must be absolute",
+                        store.display()
+                    ),
+                });
+            }
         }
         if !recipe_path.is_dir() {
             return Err(Error::ConfigInvalid {
@@ -297,6 +308,10 @@ impl LocalScheduler {
             recipe_path: Some(recipe_path.display().to_string()),
         };
         self.state.create_run(&run)?;
+        if let Some(store) = &closure_store {
+            self.state
+                .set_run_closure_store(&run_id, &store.display().to_string())?;
+        }
 
         let job = Job {
             id: mint_job_id(),
@@ -329,7 +344,8 @@ impl Scheduler for LocalScheduler {
             DispatchKind::Scratch {
                 recipe_path,
                 stage_repo,
-            } => self.dispatch_scratch(recipe_path, stage_repo, mode, trigger),
+                closure_store,
+            } => self.dispatch_scratch(recipe_path, stage_repo, closure_store, mode, trigger),
         }
     }
 

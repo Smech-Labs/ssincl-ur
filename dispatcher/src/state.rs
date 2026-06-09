@@ -128,6 +128,19 @@ pub trait StateStore: Send + Sync {
         Ok(Vec::new())
     }
     fn get_run(&self, id: &RunId) -> Result<Option<Run>, Error>;
+    /// Per-closure store path for a scratch run, or `None` for an
+    /// ordinary scratch / registry run. Kept off the public [`Run`]
+    /// wire type (which is persisted into run-manifests) as a
+    /// dispatcher-internal column. Default `Ok(None)` so stub stores
+    /// need not implement it.
+    fn run_closure_store(&self, _id: &RunId) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
+    /// Set the per-closure store path for a run. Default no-op so stub
+    /// stores need not implement it.
+    fn set_run_closure_store(&self, _id: &RunId, _store: &str) -> Result<(), Error> {
+        Ok(())
+    }
     fn update_run_summary(&self, id: &RunId, summary: &RunSummary) -> Result<(), Error>;
     fn set_run_finished_at(&self, id: &RunId, finished_at: &str) -> Result<(), Error>;
     /// Replay a job's persisted event log starting after `after_id`

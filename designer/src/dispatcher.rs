@@ -82,6 +82,7 @@ impl DispatcherClient {
             recipe: None,
             recipe_path: Some(recipe_path.display().to_string()),
             stage_repo: Some(StageRepoName::from(stage_repo)),
+            closure_store: None,
             mode,
         };
         let body = serde_json::to_vec(&req)?;
@@ -108,6 +109,7 @@ impl DispatcherClient {
             recipe: recipe.map(RecipeName::from),
             recipe_path: None,
             stage_repo: stage_repo.map(StageRepoName::from),
+            closure_store: None,
             mode,
         };
         let body = serde_json::to_vec(&req)?;

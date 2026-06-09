@@ -96,6 +96,36 @@ fn get_run_returns_none_for_unknown_id() {
 }
 
 #[test]
+fn run_closure_store_defaults_none_and_round_trips() {
+    let store = open_in_mem();
+    let run = sample_run("01J6RUNCS");
+    store.create_run(&run).expect("create");
+    // A freshly-created run has no closure store.
+    assert_eq!(store.run_closure_store(&run.id).expect("get"), None);
+
+    store
+        .set_run_closure_store(&run.id, "/data/repo/closures/gnome-42")
+        .expect("set");
+    assert_eq!(
+        store.run_closure_store(&run.id).expect("get"),
+        Some("/data/repo/closures/gnome-42".to_string())
+    );
+
+    // Closure store stays off the public Run wire type.
+    let got = store.get_run(&run.id).expect("get").expect("present");
+    assert_eq!(got, run);
+}
+
+#[test]
+fn run_closure_store_unknown_id_is_none() {
+    let store = open_in_mem();
+    assert_eq!(
+        store.run_closure_store(&RunId::from("nope")).expect("get"),
+        None
+    );
+}
+
+#[test]
 fn create_run_round_trips_every_trigger_variant() {
     let store = open_in_mem();
     let mut r1 = sample_run("01J6PUSH");

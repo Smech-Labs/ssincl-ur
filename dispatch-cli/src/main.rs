@@ -149,6 +149,7 @@ fn submit(args: &[String]) -> Result<(), Error> {
             recipe: recipe.map(|r| RecipeName::from(r.as_str())),
             recipe_path: None,
             stage_repo: stage_repo.map(|s| StageRepoName::from(s.as_str())),
+            closure_store: None,
             mode,
         },
         (None, Some(path)) => {
@@ -181,6 +182,7 @@ fn submit(args: &[String]) -> Result<(), Error> {
                 recipe: None,
                 recipe_path: Some(abs.display().to_string()),
                 stage_repo: Some(StageRepoName::from(stage_repo.as_str())),
+                closure_store: None,
                 mode,
             }
         }
@@ -216,6 +218,7 @@ fn rebuild(args: &[String]) -> Result<(), Error> {
         recipe: Some(RecipeName::from(recipe.as_str())),
         recipe_path: None,
         stage_repo: None,
+        closure_store: None,
         mode,
     };
     post_job_submit(&req)
@@ -235,6 +238,7 @@ fn rebuild_world(args: &[String]) -> Result<(), Error> {
         recipe: None,
         recipe_path: None,
         stage_repo: None,
+        closure_store: None,
         mode,
     };
     post_job_submit(&req)
@@ -707,6 +711,7 @@ mod tests {
             recipe: Some(RecipeName::from("hello")),
             recipe_path: None,
             stage_repo: None,
+            closure_store: None,
             mode: BuildMode::Release,
         };
         let bytes = serde_json::to_vec(&req).unwrap();
@@ -748,6 +753,7 @@ mod tests {
             recipe: None,
             recipe_path: Some("/home/me/wherever".into()),
             stage_repo: Some(StageRepoName::from("scratch")),
+            closure_store: None,
             mode: BuildMode::Release,
         };
         let bytes = serde_json::to_vec(&req).unwrap();
