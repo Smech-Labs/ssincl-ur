@@ -228,6 +228,11 @@ pub fn reconcile_store(
     let mut keep: std::collections::HashMap<String, (String, String)> =
         std::collections::HashMap::new();
     for t in journal.all_targets_in_closure(&closure.id)? {
+        // An abandoned member's candidate is withdrawn -> not in the
+        // desired set, so its store build is reaped.
+        if t.state == TargetState::Abandoned {
+            continue;
+        }
         let Some(rp) = t.recipe_path.as_deref() else {
             continue;
         };
@@ -766,6 +771,28 @@ mod tests {
         write_meta(&empty_dev, "m4", "1.4.19", 2, &sha);
         let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", Some(&empty_dev)).unwrap();
         assert_eq!(out.builds_reaped, 1, "evicted once in canonical");
+        assert!(!store.join("pkgs/m4").exists());
+    }
+
+    #[test]
+    fn reconcile_evicts_abandoned_member() {
+        let fx = fixture();
+        let tid = seed_member(&fx, "stage1", "m4", "1.4.19", 1);
+        let store = fx.dirs.closure_store("stage1");
+        let sha = sha64("dddd");
+        write_meta(&store, "m4", "1.4.19", 1, &sha);
+        write_blob(&store, &sha);
+
+        // While live, the build is kept.
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", None).unwrap();
+        assert_eq!(out.builds_reaped, 0);
+
+        fx.journal
+            .advance_target_state(&tid, TargetState::Abandoned)
+            .unwrap();
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", None).unwrap();
+        assert_eq!(out.builds_reaped, 1, "abandoned member evicted");
+        assert_eq!(out.blobs_reaped, 1);
         assert!(!store.join("pkgs/m4").exists());
     }
 
