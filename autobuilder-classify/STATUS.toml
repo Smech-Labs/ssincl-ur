@@ -2,8 +2,37 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-classify.md"
 progress_pct = 100
-last_updated = "2026-06-05"
+last_updated = "2026-06-09"
 notes = """
+2026-06-09: ELF-aware rules keep arch objects out of the `data`
+catch-all.
+
+A live inventory of /data/repo/stage-dev/pkgs found 15/47 `data`
+subpackages shipping ELF (581 objects): dlopen modules in libdir
+subtrees (glibc gconv 255, systemd 82, python ext 67, perl XS 49,
+linux-pam 43, bash builtins 40, gawk, libnl, openssl, p11-kit
+pkcs11, ...) plus extensionless ELF helpers (e2initrd_helper) and
+binutils cross-tools. The shallow, name-keyed `.so` rules
+(`/usr/lib*/*.so`, single-segment) never reached nested module dirs,
+and nothing inspected ELF-ness, so these fell to `** -> data`.
+
+New `EntryKind::ElfRegular` (a regular file carrying a GNU build-id)
+plus `Rule::fixed_elf`, and two default rules: `/usr/lib*/** [elf] ->
+lib` (after the /usr/lib* dev rules, before bin) and a trailing `**
+[elf] -> lib` net (after the bin rules, before the data catch-all).
+The build-id is stamped by the strip pass before classify runs
+(pkg-build apply_build_ids); coupling + the airtight `is_elf`-flag
+alternative are documented in the spec invariant. The override path
+in autobuilder-core is UNAFFECTED -- this is an enum variant, not a
+new Rule field, and overrides stay kind-agnostic. `kind_of` replaced
+by an `entry_matches` predicate.
+
+New tests: defaults.rs nested_module / extensionless / cross-tool /
+executable-still-bin / dev-surface-unaffected (25 total); properties.rs
+no_elf_regular_reaches_data invariant (5 total). Spec doc updated in
+lockstep. Operational: rebuild + restart dispatcher re-splits the 15
+packages on next build; existing artifacts keep their old split.
+
 2026-06-05: aclocal m4 macros route to devel.
 
 `/usr/share/aclocal/** -> devel` added to the default ruleset, after

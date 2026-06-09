@@ -21,6 +21,18 @@ fn reg(path: &str) -> FileEntry {
     })
 }
 
+fn elf(path: &str) -> FileEntry {
+    FileEntry::Regular(RegularFile {
+        path: path.to_string(),
+        mode: 0o755,
+        sha256: "0".repeat(64),
+        size: 0,
+        uid: 0,
+        gid: 0,
+        build_id: Some("abcdef0123456789".to_string()),
+    })
+}
+
 fn sym(path: &str, target: &str) -> FileEntry {
     FileEntry::Symlink(SymlinkEntry {
         path: path.to_string(),
@@ -370,6 +382,95 @@ fn debug_tree_routes_to_debug_and_wins_over_lib() {
         ]
     );
     assert_eq!(paths_in(&out, "lib"), vec!["/usr/lib64/libfoo.so.1"]);
+}
+
+#[test]
+fn nested_module_elf_routes_to_lib_not_data() {
+    // dlopen modules live in libdir subtrees the shallow .so rules
+    // never reach. The ELF predicate (build-id present) routes them to
+    // lib; a hypothetical non-ELF file at the same path stays in data,
+    // proving the predicate -- not the path -- does the work.
+    let c = default_classifier();
+    let files = vec![
+        elf("/usr/lib64/security/pam_unix.so"),
+        elf("/usr/lib64/gconv/UTF-16.so"),
+        elf("/usr/lib64/pkcs11/p11-kit-trust.so"),
+        elf("/usr/lib64/perl5/auto/Cwd/Cwd.so"),
+        reg("/usr/lib64/security/not-elf.conf"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        paths_in(&out, "lib"),
+        vec![
+            "/usr/lib64/security/pam_unix.so",
+            "/usr/lib64/gconv/UTF-16.so",
+            "/usr/lib64/pkcs11/p11-kit-trust.so",
+            "/usr/lib64/perl5/auto/Cwd/Cwd.so",
+        ],
+    );
+    assert_eq!(paths_in(&out, "data"), vec!["/usr/lib64/security/not-elf.conf"]);
+}
+
+#[test]
+fn extensionless_elf_in_libdir_routes_to_lib() {
+    // bash loadable builtins and e2initrd_helper are ELF with no `.so`
+    // name, so the name-keyed rules miss them; the ELF predicate catches
+    // them under the libdir.
+    let c = default_classifier();
+    let files = vec![
+        elf("/usr/lib64/bash/mkdir"),
+        elf("/usr/lib64/e2initrd_helper"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        paths_in(&out, "lib"),
+        vec!["/usr/lib64/bash/mkdir", "/usr/lib64/e2initrd_helper"],
+    );
+    assert!(out.get("data").is_none());
+}
+
+#[test]
+fn stray_elf_outside_libdir_routes_to_lib_via_net() {
+    // binutils cross-tools install under /usr/<triple>/bin, not /usr/bin.
+    // The trailing ELF safety net keeps them out of data.
+    let c = default_classifier();
+    let files = vec![
+        elf("/usr/x86_64-pc-linux-gnu/bin/ar"),
+        elf("/usr/x86_64-pc-linux-gnu/bin/ld"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        paths_in(&out, "lib"),
+        vec!["/usr/x86_64-pc-linux-gnu/bin/ar", "/usr/x86_64-pc-linux-gnu/bin/ld"],
+    );
+    assert!(out.get("data").is_none());
+}
+
+#[test]
+fn executable_elf_still_routes_to_bin() {
+    // Ordering guard: the trailing ELF net sits after the /usr/bin rule,
+    // so a normal ELF executable still lands in bin, not lib.
+    let c = default_classifier();
+    let files = vec![elf("/usr/bin/foo"), elf("/usr/sbin/bar")];
+    let out = classify_all(&c, &files);
+    assert_eq!(paths_in(&out, "bin"), vec!["/usr/bin/foo", "/usr/sbin/bar"]);
+    assert!(out.get("lib").is_none());
+}
+
+#[test]
+fn dev_surface_unaffected_by_elf_rules() {
+    // The link-time surface carries no build-id (symlinks, .o, .a), so
+    // the ELF rules never steal it from the earlier dev/staticdev rules.
+    let c = default_classifier();
+    let files = vec![
+        sym("/usr/lib64/libfoo.so", "libfoo.so.1"),
+        reg("/usr/lib64/crt1.o"),
+        reg("/usr/lib64/libfoo.a"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(paths_in(&out, "dev"), vec!["/usr/lib64/libfoo.so", "/usr/lib64/crt1.o"]);
+    assert_eq!(paths_in(&out, "staticdev"), vec!["/usr/lib64/libfoo.a"]);
+    assert!(out.get("lib").is_none());
 }
 
 #[test]

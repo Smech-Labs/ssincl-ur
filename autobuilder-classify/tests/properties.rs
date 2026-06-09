@@ -59,7 +59,48 @@ fn file_strategy() -> impl Strategy<Value = FileEntry> {
     })
 }
 
+fn elf_file_strategy() -> impl Strategy<Value = FileEntry> {
+    prop_oneof![
+        Just("/usr/lib64/security/pam_unix.so".to_string()),
+        Just("/usr/lib64/gconv/UTF-16.so".to_string()),
+        Just("/usr/lib64/bash/mkdir".to_string()),
+        Just("/usr/lib64/e2initrd_helper".to_string()),
+        Just("/usr/x86_64-pc-linux-gnu/bin/ar".to_string()),
+        Just("/usr/bin/foo".to_string()),
+        Just("/usr/share/doc/foo/README".to_string()),
+        Just("/etc/foo.conf".to_string()),
+        "/[a-z]{1,6}(/[a-z0-9_]{1,6}){0,4}".prop_map(|s| s),
+    ]
+    .prop_map(|p| {
+        FileEntry::Regular(RegularFile {
+            path: p,
+            mode: 0o755,
+            sha256: "0".repeat(64),
+            size: 0,
+            uid: 0,
+            gid: 0,
+            build_id: Some("abcdef0123456789".to_string()),
+        })
+    })
+}
+
 proptest! {
+    #[test]
+    fn no_elf_regular_reaches_data(files in proptest::collection::vec(elf_file_strategy(), 0..30)) {
+        let c = default_classifier();
+        let out = c.classify(&files);
+        if let Some(bucket) = out.get("data") {
+            for e in bucket {
+                if let FileEntry::Regular(r) = e {
+                    prop_assert!(
+                        r.build_id.is_none(),
+                        "ELF {} (build-id present) leaked into data", r.path
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn total_count_invariant(files in proptest::collection::vec(file_strategy(), 0..50)) {
         let c = default_classifier();

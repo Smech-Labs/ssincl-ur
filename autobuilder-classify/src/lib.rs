@@ -32,13 +32,21 @@ pub enum EntryKind {
     Regular,
     Symlink,
     Directory,
+    /// A regular file carrying a GNU build-id, i.e. ELF. Used by the
+    /// default ruleset to keep dlopen modules in libdir subtrees and
+    /// extensionless ELF helpers out of the `data` catch-all. Depends
+    /// on the strip pass having stamped build-ids before classify (see
+    /// docs/design/debuginfo.md); the toolchain guarantees one on every
+    /// built ELF via `-Wl,--build-id=sha1`.
+    ElfRegular,
 }
 
-fn kind_of(entry: &FileEntry) -> EntryKind {
-    match entry {
-        FileEntry::Regular(_) => EntryKind::Regular,
-        FileEntry::Symlink(_) => EntryKind::Symlink,
-        FileEntry::Directory(_) => EntryKind::Directory,
+fn entry_matches(kind: EntryKind, entry: &FileEntry) -> bool {
+    match kind {
+        EntryKind::Regular => matches!(entry, FileEntry::Regular(_)),
+        EntryKind::Symlink => matches!(entry, FileEntry::Symlink(_)),
+        EntryKind::Directory => matches!(entry, FileEntry::Directory(_)),
+        EntryKind::ElfRegular => matches!(entry, FileEntry::Regular(r) if r.build_id.is_some()),
     }
 }
 
@@ -67,6 +75,16 @@ impl Rule {
             pattern: Pattern::compile(pattern),
             target: Target::Fixed(name.to_string()),
             entry: Some(EntryKind::Symlink),
+        }
+    }
+
+    /// Like [`Rule::fixed`], but matching ELF regular files only (a
+    /// regular file carrying a GNU build-id).
+    pub fn fixed_elf(pattern: &str, name: &str) -> Self {
+        Self {
+            pattern: Pattern::compile(pattern),
+            target: Target::Fixed(name.to_string()),
+            entry: Some(EntryKind::ElfRegular),
         }
     }
 
@@ -136,9 +154,21 @@ pub fn default_classifier() -> Classifier {
             Rule::fixed("/usr/share/info/**", "info"),
             Rule::fixed("/usr/share/doc/**", "doc"),
             Rule::locale("/usr/share/locale/<L>/**", "lang"),
+            // dlopen modules in libdir subtrees (PAM security/, glibc
+            // gconv/, p11-kit pkcs11/, perl/python extension dirs) and
+            // extensionless ELF helpers (bash builtins, e2initrd_helper).
+            // The /usr/lib* dev rules above already claimed the link-time
+            // surface (.so symlink, .la, pkgconfig, cmake, .o -- none of
+            // which carry a build-id); this catches the runtime ELF they
+            // miss, which would otherwise fall to the data catch-all.
+            Rule::fixed_elf("/usr/lib*/**", "lib"),
             Rule::fixed("/usr/bin/**", "bin"),
             Rule::fixed("/usr/sbin/**", "bin"),
             Rule::fixed("/usr/libexec/**", "bin"),
+            // Safety net: any ELF no earlier rule claimed (e.g. binutils
+            // cross-tools under /usr/<triple>/bin/) routes to lib, never
+            // data. An arch object must never ship from a noarch subpkg.
+            Rule::fixed_elf("**", "lib"),
             Rule::fixed("**", "data"),
         ],
     }
@@ -173,7 +203,7 @@ impl Classifier {
         let path = entry.path();
         for r in &self.rules {
             if let Some(kind) = r.entry {
-                if kind != kind_of(entry) {
+                if !entry_matches(kind, entry) {
                     continue;
                 }
             }
