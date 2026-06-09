@@ -16,13 +16,13 @@
 //!      (`/build/staging/<probe>/X` -> `/X`) and denies any other
 //!      target under the sandbox build root.
 //!
-//!   3. [`compress_man_pages`] gzips every man page in the merged tree
-//!      in place (the `brp-compress` analogue), rewriting the manifest
-//!      entry path/sha256/size and re-pointing man-page symlinks at the
-//!      `.gz` name. Done here, in-process and outside the sandbox, on
-//!      our own trusted output -- never by adding `gzip` to a recipe's
-//!      build (that would trip configure `auto`-branches and let each
-//!      package self-compress non-deterministically).
+//!   3. [`compress_docs`] gzips every man and info page in the merged
+//!      tree in place (the `brp-compress` analogue), rewriting the
+//!      manifest entry path/sha256/size and re-pointing doc symlinks at
+//!      the `.gz` name. Done here, in-process and outside the sandbox,
+//!      on our own trusted output -- never by adding `gzip` to a
+//!      recipe's build (that would trip configure `auto`-branches and
+//!      let each package self-compress non-deterministically).
 //!
 //!   4. [`lint`] matches what remains against the [`SPECS`] policy
 //!      table. Every hit hard-fails the build (`Error::Manifest-
@@ -344,18 +344,20 @@ pub fn lint(subpackages: &BTreeMap<String, Vec<FileEntry>>) -> Vec<Violation> {
     out
 }
 
-/// Tree prefix under which regular files are man pages. Localized
-/// subtrees (`/usr/share/man/<locale>/manN/`) sit under it too, so a
-/// plain prefix test covers them.
-const MAN_PREFIX: &str = "/usr/share/man/";
+/// Tree prefixes under which regular files are compressible doc pages.
+/// Localized man subtrees (`/usr/share/man/<locale>/manN/`) and split
+/// info files (`foo.info-1`) sit under these too, so a plain prefix test
+/// covers them. The generated info `dir` index is pruned upstream by
+/// [`DEFAULT_PRUNE`], so it never reaches this pass.
+const DOC_PREFIXES: &[&str] = &["/usr/share/man/", "/usr/share/info/"];
 
-/// Gzip every man page in the merged tree, in place. The `brp-compress`
-/// analogue: each regular man page is replaced on disk by its `.gz`
-/// (original removed), and its manifest [`FileEntry`] gets the `.gz`
-/// path with a recomputed `sha256`/`size` so emit and payload agree.
-/// Man-page symlinks gain the same `.gz` suffix on both link name and
-/// target (the page they point at is compressed too), so `man` resolves
-/// `foo.1.gz -> bar.1.gz`.
+/// Gzip every man and info page in the merged tree, in place. The
+/// `brp-compress` analogue: each regular doc page is replaced on disk by
+/// its `.gz` (original removed), and its manifest [`FileEntry`] gets the
+/// `.gz` path with a recomputed `sha256`/`size` so emit and payload
+/// agree. Doc symlinks gain the same `.gz` suffix on both link name and
+/// target (the page they point at is compressed too), so `man`/`info`
+/// resolve `foo.1.gz -> bar.1.gz`.
 ///
 /// The compressor is pinned deterministic (zeroed mtime, fixed OS byte,
 /// default level over the `miniz_oxide` backend): same input -> same
@@ -363,7 +365,7 @@ const MAN_PREFIX: &str = "/usr/share/man/";
 /// directory entries are left untouched. Returns the new `.gz` paths,
 /// sorted, for logging. Mutates `subpackages` and the on-disk
 /// `merged_root` together.
-pub fn compress_man_pages(
+pub fn compress_docs(
     subpackages: &mut BTreeMap<String, Vec<FileEntry>>,
     merged_root: &Path,
 ) -> std::io::Result<Vec<String>> {
@@ -371,7 +373,7 @@ pub fn compress_man_pages(
     for files in subpackages.values_mut() {
         for fe in files.iter_mut() {
             match fe {
-                FileEntry::Regular(r) if is_man_page(&r.path) => {
+                FileEntry::Regular(r) if is_doc_page(&r.path) => {
                     let on_disk = merged_root.join(r.path.trim_start_matches('/'));
                     let gz = gzip_deterministic(&fs::read(&on_disk)?)?;
                     let gz_disk = merged_root.join(format!(
@@ -386,7 +388,7 @@ pub fn compress_man_pages(
                     r.build_id = None;
                     compressed.push(r.path.clone());
                 }
-                FileEntry::Symlink(s) if is_man_page(&s.path) => {
+                FileEntry::Symlink(s) if is_doc_page(&s.path) => {
                     let on_disk = merged_root.join(s.path.trim_start_matches('/'));
                     let new_target = with_gz(&s.target);
                     let gz_disk = merged_root.join(format!(
@@ -408,11 +410,11 @@ pub fn compress_man_pages(
     Ok(compressed)
 }
 
-/// A shipped path that is a man page eligible for compression: under
-/// [`MAN_PREFIX`] and not already gzipped. Directory entries never reach
-/// here (the caller matches only `Regular`/`Symlink`).
-fn is_man_page(path: &str) -> bool {
-    path.starts_with(MAN_PREFIX) && !path.ends_with(".gz")
+/// A shipped path that is a doc page eligible for compression: under one
+/// of [`DOC_PREFIXES`] and not already gzipped. Directory entries never
+/// reach here (the caller matches only `Regular`/`Symlink`).
+fn is_doc_page(path: &str) -> bool {
+    !path.ends_with(".gz") && DOC_PREFIXES.iter().any(|p| path.starts_with(p))
 }
 
 /// Append `.gz` to a symlink target unless it already carries it.
@@ -791,7 +793,7 @@ mod tests {
         assert_eq!(paths(&m), vec!["/opt/p/a", "/opt/p/a/x"]);
     }
 
-    // --- man-page compression ---
+    // --- doc-page (man + info) compression ---
 
     use std::io::Read;
 
@@ -821,7 +823,7 @@ mod tests {
             size: body.len() as u64,
             ..Default::default()
         })]);
-        let done = compress_man_pages(&mut m, root).unwrap();
+        let done = compress_docs(&mut m, root).unwrap();
 
         assert_eq!(done, vec!["/usr/share/man/man1/foo.1.gz"]);
         assert!(!root.join("usr/share/man/man1/foo.1").exists());
@@ -843,7 +845,7 @@ mod tests {
         std::os::unix::fs::symlink("foo.1", root.join("usr/share/man/man1/bar.1")).unwrap();
 
         let mut m = pkg(vec![link("/usr/share/man/man1/bar.1", "foo.1")]);
-        let done = compress_man_pages(&mut m, root).unwrap();
+        let done = compress_docs(&mut m, root).unwrap();
 
         assert_eq!(done, vec!["/usr/share/man/man1/bar.1.gz"]);
         assert!(!root.join("usr/share/man/man1/bar.1").exists());
@@ -872,7 +874,7 @@ mod tests {
             reg("/usr/bin/foo"),
             reg("/usr/share/man/man8/done.8.gz"),
         ]);
-        let done = compress_man_pages(&mut m, root).unwrap();
+        let done = compress_docs(&mut m, root).unwrap();
 
         assert!(done.is_empty());
         assert_eq!(
@@ -889,9 +891,34 @@ mod tests {
         write_file(root, "usr/share/man/fr/man1/foo.1", b"page francaise\n");
 
         let mut m = pkg(vec![reg("/usr/share/man/fr/man1/foo.1")]);
-        let done = compress_man_pages(&mut m, root).unwrap();
+        let done = compress_docs(&mut m, root).unwrap();
 
         assert_eq!(done, vec!["/usr/share/man/fr/man1/foo.1.gz"]);
         assert!(root.join("usr/share/man/fr/man1/foo.1.gz").exists());
+    }
+
+    #[test]
+    fn compresses_info_pages_including_split_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_file(root, "usr/share/info/gawk.info", b"INFO main\n");
+        write_file(root, "usr/share/info/gawk.info-1", b"INFO split one\n");
+
+        let mut m = pkg(vec![
+            reg("/usr/share/info/gawk.info"),
+            reg("/usr/share/info/gawk.info-1"),
+        ]);
+        let done = compress_docs(&mut m, root).unwrap();
+
+        assert_eq!(
+            done,
+            vec![
+                "/usr/share/info/gawk.info-1.gz".to_string(),
+                "/usr/share/info/gawk.info.gz".to_string(),
+            ]
+        );
+        assert!(root.join("usr/share/info/gawk.info.gz").exists());
+        assert!(root.join("usr/share/info/gawk.info-1.gz").exists());
+        assert!(!root.join("usr/share/info/gawk.info").exists());
     }
 }

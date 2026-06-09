@@ -392,17 +392,18 @@ pub fn run(
         );
     }
 
-    // Gzip man pages in place (brp-compress analogue): rewrites both the
-    // merged tree and the manifest entries (path/sha256/size, symlink
-    // .gz suffix) so emit, payload and the on-disk tree stay in lockstep.
-    let compressed = crate::manifest_lint::compress_man_pages(&mut subpackages, &merged_root)
+    // Gzip man and info pages in place (brp-compress analogue): rewrites
+    // both the merged tree and the manifest entries (path/sha256/size,
+    // symlink .gz suffix) so emit, payload and the on-disk tree stay in
+    // lockstep.
+    let compressed = crate::manifest_lint::compress_docs(&mut subpackages, &merged_root)
         .map_err(|source| Error::Read {
             path: merged_root.clone(),
             source,
         })?;
     if !compressed.is_empty() {
         eprintln!(
-            "autobuilder-core: compressed {} man page(s)",
+            "autobuilder-core: compressed {} doc page(s)",
             compressed.len()
         );
     }
