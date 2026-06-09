@@ -1018,6 +1018,11 @@ impl Runner {
             // unwind the Pass; they're logged via the
             // returned Vec<Error> being ignored.
             let _ = self.scan_artifacts_for_deps(&target, &attempt_id, &artifacts);
+            // This member just published a new N-V-R into the closure
+            // store; reconcile drops the prior release it superseded
+            // and evicts any sibling now accepted into the canonical
+            // registry. Best-effort: never unwinds the Pass.
+            let _ = self.reconcile_closure_store(&target);
             Ok(Step::Proposed {
                 target_id: target.id.clone(),
                 proposal_id,
@@ -1161,6 +1166,26 @@ impl Runner {
             target_id: target.id.clone(),
             block_id,
         })
+    }
+
+    /// Reconcile the target's closure store to its desired set after a
+    /// build: drop the release this member just superseded, sweep the
+    /// orphaned payload blob, and evict any member already accepted
+    /// into the canonical registry (verified present in stage-dev).
+    /// Best-effort; a reconcile failure never blocks the build loop.
+    fn reconcile_closure_store(&self, target: &Target) -> Result<(), Error> {
+        let Some(closure) = self.journal.get_closure(&target.closure_id)? else {
+            return Ok(());
+        };
+        let dev = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
+        let out = crate::reap::reconcile_store(&self.dirs, &self.journal, &closure.name, dev)?;
+        if out.builds_reaped > 0 || out.blobs_reaped > 0 {
+            eprintln!(
+                "designer closure-store reconcile [{}]: reaped {} build(s), {} blob(s), {} bytes",
+                closure.name, out.builds_reaped, out.blobs_reaped, out.bytes_freed
+            );
+        }
+        Ok(())
     }
 
     /// Scan each artifact's published `pkg-meta` for `[deps.requires]`
