@@ -66,8 +66,20 @@ fn build_item(name: &str, payload: &[u8]) -> PublishItem {
         arch: m.package.arch.clone(),
         claimed_sha256: sha,
         manifest_bytes: pkg_format::canonical_bytes(&m),
-        payload_bytes: payload.to_vec(),
+        payload_path: write_temp_payload(payload),
     }
+}
+
+fn write_temp_payload(payload: &[u8]) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let p = std::env::temp_dir().join(format!(
+        "urlinux-reposrv-roll-{}-{n}.pkg-data",
+        std::process::id()
+    ));
+    std::fs::write(&p, payload).unwrap();
+    p
 }
 
 fn target_keys(root: &Path) -> Vec<String> {

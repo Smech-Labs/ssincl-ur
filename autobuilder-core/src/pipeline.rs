@@ -1011,6 +1011,43 @@ mod apply_symlink_rewrites_tests {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// A `Write` adapter that streams bytes through to an inner writer
+/// while accumulating their sha256 and byte count -- lets emit hash and
+/// size a payload as it is written, without buffering it in memory.
+struct HashingWriter<W: std::io::Write> {
+    inner: W,
+    hasher: Sha256,
+    len: u64,
+}
+
+impl<W: std::io::Write> HashingWriter<W> {
+    fn new(inner: W) -> Self {
+        HashingWriter {
+            inner,
+            hasher: Sha256::new(),
+            len: 0,
+        }
+    }
+
+    fn finish(mut self) -> std::io::Result<(String, u64)> {
+        self.inner.flush()?;
+        Ok((format!("{:064x}", self.hasher.finalize()), self.len))
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for HashingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.hasher.update(&buf[..n]);
+        self.len += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 fn emit_manifests(
     identity: &PackageIdentity,
     subpackages: &BTreeMap<String, Vec<FileEntry>>,
@@ -1021,9 +1058,25 @@ fn emit_manifests(
     skeleton: &BTreeSet<String>,
     license_hint: &str,
     meta: &Meta,
-) -> Result<(Vec<Manifest>, Vec<(std::path::PathBuf, Vec<u8>)>), Error> {
+) -> Result<(Vec<Manifest>, Vec<(std::path::PathBuf, std::path::PathBuf)>), Error> {
     let mut manifests = Vec::with_capacity(subpackages.len());
     let mut payloads = Vec::with_capacity(subpackages.len());
+
+    // Payloads stream to temp files here (sibling of the merged tree)
+    // rather than into memory: a full-tree RelWithDebInfo debug payload
+    // can be tens of GB, and the dispatcher holds two build results at
+    // once during the reproducibility gate.
+    let payload_root = merged_root
+        .parent()
+        .ok_or_else(|| Error::EmitPayload {
+            path: merged_root.display().to_string(),
+            message: "merged root has no parent for payload staging".to_string(),
+        })?
+        .join("_payloads");
+    fs::create_dir_all(&payload_root).map_err(|e| Error::EmitPayload {
+        path: payload_root.display().to_string(),
+        message: e.to_string(),
+    })?;
 
     // Whether `data` will survive the skeleton prune below: the implicit
     // bin -> data edge must only be declared when a data subpackage
@@ -1172,42 +1225,36 @@ fn emit_manifests(
             signature: placeholder_signature(),
         };
 
-        let mut bytes = Vec::new();
-        pkg_payload::write_payload(merged_root, &manifest, &mut bytes).map_err(|e| {
-            Error::EmitPayload {
-                path: format!(
-                    "{}/{}/{}/{}/{}/pkg-data",
-                    manifest.package.name,
-                    manifest.package.subpkg,
-                    manifest.package.version,
-                    manifest.package.release,
-                    manifest.package.arch
-                ),
-                message: e.to_string(),
-            }
-        })?;
-
-        let mut hasher = Sha256::new();
-        hasher.update(&bytes);
-        let payload_sha = format!("{:064x}", hasher.finalize());
-        let payload_size = bytes.len() as u64;
-        manifest.payload = PayloadRef {
-            algorithm: "tar.zst".to_string(),
-            sha256: payload_sha,
-            size: payload_size,
-        };
-
-        let payload_path = std::path::PathBuf::from(format!(
+        let rel = format!(
             "{}/{}/{}/{}/{}/pkg-data",
             manifest.package.name,
             manifest.package.subpkg,
             manifest.package.version,
             manifest.package.release,
             manifest.package.arch
-        ));
+        );
+        let emit_err = |e: String| Error::EmitPayload {
+            path: rel.clone(),
+            message: e,
+        };
+
+        // Stream the tar.zst payload to a temp file, hashing and sizing
+        // it on the fly -- the bytes never accumulate in memory.
+        let temp_path = payload_root.join(format!("{}.pkg-data", manifest.package.subpkg));
+        let file = fs::File::create(&temp_path).map_err(|e| emit_err(e.to_string()))?;
+        let mut sink = HashingWriter::new(std::io::BufWriter::new(file));
+        pkg_payload::write_payload(merged_root, &manifest, &mut sink)
+            .map_err(|e| emit_err(e.to_string()))?;
+        let (payload_sha, payload_size) = sink.finish().map_err(|e| emit_err(e.to_string()))?;
+
+        manifest.payload = PayloadRef {
+            algorithm: "tar.zst".to_string(),
+            sha256: payload_sha,
+            size: payload_size,
+        };
 
         manifests.push(manifest);
-        payloads.push((payload_path, bytes));
+        payloads.push((std::path::PathBuf::from(rel), temp_path));
     }
 
     Ok((manifests, payloads))

@@ -307,12 +307,14 @@ fn corpus_hello_autotools_end_to_end() {
         main.files.iter().map(|f| f.path()).collect::<Vec<_>>()
     );
 
-    // Payload bytes were emitted alongside the manifest.
-    let (path, bytes) = result
+    // Payload bytes were emitted alongside the manifest (streamed to a
+    // temp file the pipeline returns by path).
+    let (path, payload_file) = result
         .payloads
         .iter()
         .find(|(p, _)| p.starts_with("hello/main/"))
         .expect("main payload present");
+    let bytes = std::fs::read(payload_file).expect("read main payload file");
     assert!(!bytes.is_empty(), "main payload must carry bytes");
     assert!(
         path.ends_with("pkg-data"),

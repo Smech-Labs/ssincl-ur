@@ -981,11 +981,12 @@ fn run_end_to_end_emits_manifest_and_payload() {
     );
     assert_eq!(result.manifests[1].package.subpkg, "data");
 
-    let (path, bytes) = &result.payloads[0];
+    let (path, payload_file) = &result.payloads[0];
     assert_eq!(path, &PathBuf::from("hello/bin/1.0.0/1/x86_64/pkg-data"));
+    let bytes = std::fs::read(payload_file).expect("read payload file");
     assert!(!bytes.is_empty());
     let mut h = Sha256::new();
-    h.update(bytes);
+    h.update(&bytes);
     let computed_sha = format!("{:064x}", h.finalize());
     assert_eq!(m.payload.sha256, computed_sha);
     assert_eq!(m.payload.size, bytes.len() as u64);

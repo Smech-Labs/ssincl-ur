@@ -91,6 +91,9 @@ fn build_item(name: &str, abs_path: &str, content: &[u8]) -> PublishItem {
     manifest.payload.sha256 = sha256_hex(&payload_bytes);
 
     let manifest_bytes = pkg_format::canonical_bytes(&manifest);
+    let payload_path =
+        std::env::temp_dir().join(format!("urlinux-pkgcli-remote-{}-{name}.pkg-data", std::process::id()));
+    std::fs::write(&payload_path, &payload_bytes).unwrap();
     PublishItem {
         name: manifest.package.name.clone(),
         subpkg: manifest.package.subpkg.clone(),
@@ -99,7 +102,7 @@ fn build_item(name: &str, abs_path: &str, content: &[u8]) -> PublishItem {
         arch: manifest.package.arch.clone(),
         claimed_sha256: manifest.payload.sha256.clone(),
         manifest_bytes,
-        payload_bytes,
+        payload_path,
     }
 }
 

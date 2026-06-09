@@ -56,9 +56,17 @@ fn fixture_manifest(name: &str, version: &str, payload_sha: &str, payload_size: 
 }
 
 fn build_item(name: &str, version: &str, payload: &[u8]) -> PublishItem {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let sha = sha256_hex(payload);
     let m = fixture_manifest(name, version, &sha, payload.len() as u64);
     let manifest_bytes = pkg_format::canonical_bytes(&m);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let payload_path = std::env::temp_dir().join(format!(
+        "urlinux-reposrv-test-{}-{n}.pkg-data",
+        std::process::id()
+    ));
+    std::fs::write(&payload_path, payload).unwrap();
     PublishItem {
         name: m.package.name.clone(),
         subpkg: m.package.subpkg.clone(),
@@ -67,7 +75,7 @@ fn build_item(name: &str, version: &str, payload: &[u8]) -> PublishItem {
         arch: m.package.arch.clone(),
         claimed_sha256: sha,
         manifest_bytes,
-        payload_bytes: payload.to_vec(),
+        payload_path,
     }
 }
 
@@ -114,7 +122,10 @@ fn publish_writes_data_and_pkg_meta_in_canonical_layout() {
 
     let data_p = canonical_blob_path(tmp.path(), &claimed_sha);
     assert!(data_p.exists(), "data blob missing at {}", data_p.display());
-    assert_eq!(std::fs::read(&data_p).unwrap(), item.payload_bytes);
+    assert_eq!(
+        std::fs::read(&data_p).unwrap(),
+        std::fs::read(&item.payload_path).unwrap()
+    );
 
     let meta_p = canonical_meta_path(tmp.path(), &item);
     assert!(meta_p.exists(), "pkg-meta missing at {}", meta_p.display());

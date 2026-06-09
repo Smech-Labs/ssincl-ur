@@ -130,7 +130,7 @@ impl StageRepoPublisher for FilesystemPublisher {
                 arch: i.artifact.arch.clone(),
                 claimed_sha256: i.artifact.sha256.clone(),
                 manifest_bytes: i.manifest_bytes.clone(),
-                payload_bytes: i.payload_bytes.clone(),
+                payload_path: i.payload_path.clone(),
             })
             .collect();
 

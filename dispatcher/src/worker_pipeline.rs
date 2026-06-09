@@ -15,9 +15,10 @@
 //!    repo's `signing_key_seed_hex`. The signature is embedded
 //!    in `manifest.signature.value`; the manifest is serialised
 //!    to canonical bytes via [`pkg_format::canonical_bytes`].
-//! 4. Hand `(canonical_manifest_bytes, payload_bytes, artifact_ref)`
-//!    to [`FilesystemPublisher`]; publish_layer writes
-//!    pkgs/<...>/pkg-meta + data/<sha> + rolls TUF forward.
+//! 4. Hand `(canonical_manifest_bytes, payload_path, artifact_ref)`
+//!    to [`FilesystemPublisher`]; publish_layer streams the payload
+//!    file into data/<sha>, writes pkgs/<...>/pkg-meta + rolls TUF
+//!    forward.
 //!
 //! With `worker_run_pipeline = true`, the worker invokes
 //! [`autobuilder_core::pipeline::run`] with the
@@ -231,12 +232,22 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
         });
     }
 
+    // PublishItem now carries the payload as a file path (streamed into
+    // the content-addressed blob). Spill the demo bytes to a scratch
+    // file under state_dir, removed once publish_layer has read it.
+    let payload_path = cfg
+        .state_dir
+        .join(format!("synth-payload-{}.pkg-data", job_id.as_str()));
+    std::fs::write(&payload_path, &payload_bytes).map_err(|e| Error::Publish {
+        message: format!("write synth payload {}: {e}", payload_path.display()),
+    })?;
     let item = PublishItem {
         manifest_bytes,
-        payload_bytes,
+        payload_path: payload_path.clone(),
         artifact: artifact.clone(),
     };
     let outcome = publisher.publish_layer(&publish_target, &[item], &job.run_id)?;
+    let _ = std::fs::remove_file(&payload_path);
     eprintln!(
         "worker: publish outcome = {outcome:?} (target {})",
         publish_target.as_str(),
@@ -560,17 +571,17 @@ fn run_real_pipeline(
         first.manifests.len(),
         first_elapsed_ms,
     );
-    for (manifest, (_payload_path, payload_bytes)) in
+    for (manifest, (_rel, payload_path)) in
         first.manifests.iter().zip(first.payloads.iter())
     {
+        let payload_bytes = std::fs::metadata(payload_path).map(|m| m.len()).unwrap_or(0);
         eprintln!(
-            "worker:   {}/{} {}-{}.{} ({} payload bytes)",
+            "worker:   {}/{} {}-{}.{} ({payload_bytes} payload bytes)",
             manifest.package.name,
             manifest.package.subpkg,
             manifest.package.version,
             manifest.package.release,
             manifest.package.arch,
-            payload_bytes.len(),
         );
     }
 
@@ -612,7 +623,7 @@ fn run_real_pipeline(
     let result = first;
 
     let mut items = Vec::with_capacity(result.manifests.len());
-    for (manifest, (_payload_path, payload_bytes)) in
+    for (manifest, (_rel, payload_path)) in
         result.manifests.iter().zip(result.payloads.iter())
     {
         let artifact = autobuilder_api::ArtifactRef {
@@ -626,7 +637,7 @@ fn run_real_pipeline(
         let manifest_bytes = pkg_format::canonical_bytes(manifest);
         items.push(crate::publisher::PublishItem {
             manifest_bytes,
-            payload_bytes: payload_bytes.clone(),
+            payload_path: payload_path.clone(),
             artifact,
         });
     }
@@ -1181,12 +1192,7 @@ fn assert_reproducible(
     first: &autobuilder_core::BuildResult,
     second: &autobuilder_core::BuildResult,
 ) -> Result<(), Error> {
-    match crate::repro_delta::repro_delta(
-        &first.manifests,
-        &second.manifests,
-        &first.payloads,
-        &second.payloads,
-    ) {
+    match crate::repro_delta::repro_delta(&first.manifests, &second.manifests) {
         None => Ok(()),
         Some(report) => Err(Error::ReproGate { message: report }),
     }
@@ -1720,10 +1726,21 @@ mod tests {
         manifests: Vec<pkg_format::Manifest>,
         payloads: Vec<Vec<u8>>,
     ) -> autobuilder_core::BuildResult {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir();
         let pairs = payloads
             .into_iter()
             .enumerate()
-            .map(|(i, p)| (PathBuf::from(format!("payload-{i}.tar.zst")), p))
+            .map(|(i, p)| {
+                let n = SEQ.fetch_add(1, Ordering::Relaxed);
+                let file = base.join(format!(
+                    "urlinux-test-payload-{}-{n}.pkg-data",
+                    std::process::id()
+                ));
+                std::fs::write(&file, &p).unwrap();
+                (PathBuf::from(format!("payload-{i}.tar.zst")), file)
+            })
             .collect();
         autobuilder_core::BuildResult {
             manifests,
@@ -1761,13 +1778,16 @@ mod tests {
 
     #[test]
     fn repro_gate_rejects_diverging_payload() {
-        let m = manifest_for("hello", "1.0");
-        let a = build_result(vec![m.clone()], vec![b"hi".to_vec()]);
-        let b = build_result(vec![m], vec![b"bye".to_vec()]);
+        // A payload that fails to reproduce surfaces as a changed
+        // payload.sha256 in the manifest -- the gate compares manifests,
+        // which embed the payload digest.
+        let a = build_result(vec![manifest_for("hello", "1.0")], vec![b"hi".to_vec()]);
+        let mut m2 = manifest_for("hello", "1.0");
+        m2.payload.sha256 = "f".repeat(64);
+        let b = build_result(vec![m2], vec![b"bye".to_vec()]);
         let err = assert_reproducible(&a, &b).expect_err("payload divergence");
         assert!(
-            matches!(&err, Error::ReproGate { message }
-                     if message.contains("payload 0")),
+            matches!(&err, Error::ReproGate { message } if message.contains("manifest 0")),
             "{err:?}"
         );
     }

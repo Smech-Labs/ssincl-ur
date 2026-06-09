@@ -1,15 +1,14 @@
 //! Detailed delta rendering for the reproducibility gate.
 //!
-//! A bare "payload 3 diverged (N bytes vs N bytes)" tells an operator
-//! nothing actionable. This module renders the actual deltas: a line
-//! diff of the canonical manifest text (TOML, so the changed
-//! sha256/size/dep row reads directly) and a side-by-side hexdump
-//! window around the first byte that differs in a payload.
+//! This module renders a line diff of the canonical manifest text
+//! (TOML, so the changed sha256/size/dep row reads directly). The
+//! manifest carries each payload's `sha256` and `size`, so a payload
+//! that fails to reproduce surfaces as a changed manifest line -- the
+//! gate never needs the payload bytes themselves (they stream to disk
+//! and can be tens of GB).
 //!
 //! Output is capped at [`MAX_REPORT_LINES`] so a wholesale divergence
 //! (e.g. a different compressor) can't dump megabytes into a job log.
-
-use std::path::PathBuf;
 
 use pkg_format::Manifest;
 
@@ -21,18 +20,13 @@ pub const MAX_REPORT_LINES: usize = 500;
 /// hunk.
 const DIFF_CONTEXT: usize = 3;
 
-/// 16-byte rows of hexdump shown on each side of the first differing
-/// payload offset.
-const HEX_CONTEXT_ROWS: usize = 8;
-
-/// Compare two pipeline runs and, on any divergence, return a detailed
-/// human-readable report. Returns `None` when the runs are byte-identical
-/// (manifests by canonical bytes, payloads by raw bytes, in order).
+/// Compare two pipeline runs' manifests and, on any divergence, return a
+/// detailed human-readable report. Returns `None` when the canonical
+/// manifest bytes match in order (which, since the manifest embeds each
+/// payload's sha256 + size, also proves the payloads reproduced).
 pub fn repro_delta(
     first_manifests: &[Manifest],
     second_manifests: &[Manifest],
-    first_payloads: &[(PathBuf, Vec<u8>)],
-    second_payloads: &[(PathBuf, Vec<u8>)],
 ) -> Option<String> {
     let mut buf = LineBuf::new(MAX_REPORT_LINES);
 
@@ -59,30 +53,6 @@ pub fn repro_delta(
                 let a = String::from_utf8_lossy(&b1);
                 let b = String::from_utf8_lossy(&b2);
                 for line in line_diff(&a, &b) {
-                    buf.push(format!("  {line}"));
-                }
-                buf.push(String::new());
-            }
-        }
-    }
-
-    if first_payloads.len() != second_payloads.len() {
-        buf.push(format!(
-            "payload count diverged: first run emitted {}, second emitted {}",
-            first_payloads.len(),
-            second_payloads.len()
-        ));
-    } else {
-        for (idx, ((_, p1), (_, p2))) in
-            first_payloads.iter().zip(second_payloads).enumerate()
-        {
-            if p1 != p2 {
-                buf.push(format!(
-                    "payload {idx} diverged ({} bytes vs {} bytes):",
-                    p1.len(),
-                    p2.len()
-                ));
-                for line in hex_diff(p1, p2) {
                     buf.push(format!("  {line}"));
                 }
                 buf.push(String::new());
@@ -144,60 +114,6 @@ fn line_diff(a: &str, b: &str) -> Vec<String> {
     }
     // Trailing context is identical on both sides; show it once from `a`.
     out
-}
-
-/// Side-by-side hexdump around the first differing byte of two blobs.
-fn hex_diff(a: &[u8], b: &[u8]) -> Vec<String> {
-    let first = (0..a.len().max(b.len()))
-        .find(|&i| a.get(i) != b.get(i))
-        .unwrap_or(0);
-
-    let mut out = vec![format!("first difference at offset {first} (0x{first:x})")];
-
-    let row = (first / 16).saturating_sub(HEX_CONTEXT_ROWS / 2);
-    let start = row * 16;
-    let end = (start + HEX_CONTEXT_ROWS * 16 * 2).min(a.len().max(b.len()).max(start + 16));
-
-    let mut off = start;
-    while off < end {
-        let ra = hex_row(a, off);
-        let rb = hex_row(b, off);
-        let mark = if ra == rb { " " } else { "*" };
-        out.push(format!("{mark} {off:08x}  A {ra}"));
-        out.push(format!("            B {rb}"));
-        off += 16;
-    }
-    out
-}
-
-fn hex_row(buf: &[u8], off: usize) -> String {
-    let slice = if off < buf.len() {
-        &buf[off..(off + 16).min(buf.len())]
-    } else {
-        &[]
-    };
-    let mut hex = String::with_capacity(48);
-    let mut ascii = String::with_capacity(16);
-    for i in 0..16 {
-        if i == 8 {
-            hex.push(' ');
-        }
-        match slice.get(i) {
-            Some(&byte) => {
-                hex.push_str(&format!("{byte:02x} "));
-                ascii.push(if byte.is_ascii_graphic() || byte == b' ' {
-                    byte as char
-                } else {
-                    '.'
-                });
-            }
-            None => {
-                hex.push_str("   ");
-                ascii.push(' ');
-            }
-        }
-    }
-    format!("{hex} |{ascii}|")
 }
 
 /// Append-with-ceiling buffer. Once `cap` lines are held, further pushes
@@ -290,16 +206,14 @@ mod tests {
     #[test]
     fn identical_runs_return_none() {
         let m = vec![manifest("aa")];
-        let p = vec![(PathBuf::from("/p"), vec![1u8, 2, 3])];
-        assert!(repro_delta(&m, &m, &p, &p).is_none());
+        assert!(repro_delta(&m, &m).is_none());
     }
 
     #[test]
     fn manifest_drift_shows_changed_line() {
         let a = vec![manifest("aaaa")];
         let b = vec![manifest("bbbb")];
-        let p: Vec<(PathBuf, Vec<u8>)> = vec![];
-        let report = repro_delta(&a, &b, &p, &p).expect("divergence");
+        let report = repro_delta(&a, &b).expect("divergence");
         assert!(report.contains("manifest 0"), "{report}");
         assert!(report.contains("- "), "should show removed line: {report}");
         assert!(report.contains("+ "), "should show added line: {report}");
@@ -307,38 +221,20 @@ mod tests {
     }
 
     #[test]
-    fn payload_drift_shows_offset_and_hex() {
-        let m: Vec<Manifest> = vec![];
-        let mut x = vec![0u8; 64];
-        let mut y = vec![0u8; 64];
-        x[20] = 0xaa;
-        y[20] = 0xbb;
-        let pa = vec![(PathBuf::from("/p"), x)];
-        let pb = vec![(PathBuf::from("/p"), y)];
-        let report = repro_delta(&m, &m, &pa, &pb).expect("divergence");
-        assert!(report.contains("offset 20"), "{report}");
-        assert!(report.contains("aa "), "{report}");
-        assert!(report.contains("bb "), "{report}");
-        assert!(report.contains('*'), "differing row marked: {report}");
-    }
-
-    #[test]
     fn manifest_count_lists_coordinates() {
         let a = vec![manifest("aa")];
         let b: Vec<Manifest> = vec![];
-        let p: Vec<(PathBuf, Vec<u8>)> = vec![];
-        let report = repro_delta(&a, &b, &p, &p).expect("divergence");
+        let report = repro_delta(&a, &b).expect("divergence");
         assert!(report.contains("manifest count diverged"), "{report}");
         assert!(report.contains("foo/"), "{report}");
     }
 
     #[test]
     fn report_is_capped() {
-        // Two payloads that differ across a huge run of bytes still cap.
-        let m: Vec<Manifest> = vec![];
-        let a = vec![(PathBuf::from("/p"), vec![0u8; 1 << 16])];
-        let b = vec![(PathBuf::from("/p"), vec![1u8; 1 << 16])];
-        let report = repro_delta(&m, &m, &a, &b).expect("divergence");
+        // Many diverging manifests still cap the report.
+        let a = vec![manifest("aaaa"); 600];
+        let b = vec![manifest("bbbb"); 600];
+        let report = repro_delta(&a, &b).expect("divergence");
         assert!(report.lines().count() <= MAX_REPORT_LINES + 1, "{}", report.lines().count());
     }
 

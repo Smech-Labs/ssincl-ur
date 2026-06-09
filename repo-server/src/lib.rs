@@ -130,7 +130,10 @@ pub struct PublishItem {
     pub arch: String,
     pub claimed_sha256: String,
     pub manifest_bytes: Vec<u8>,
-    pub payload_bytes: Vec<u8>,
+    /// Path to the on-disk `pkg-data` payload. Streamed into the
+    /// content-addressed blob (hashed while copying) rather than held
+    /// in memory -- a full-tree debug payload can be tens of GB.
+    pub payload_path: PathBuf,
 }
 
 /// Result of [`Repo::publish_layer`].
@@ -235,7 +238,7 @@ impl Repo {
     /// Per the design doc, the call enforces three invariants
     /// before any write:
     ///
-    /// 1. Each item's `payload_bytes` must hash to its
+    /// 1. Each item's payload file (`payload_path`) must hash to its
     ///    `claimed_sha256`. A mismatch surfaces as
     ///    [`Error::PayloadShaMismatch`].
     /// 2. Name-addressed path immutability: if a `pkg-meta`
@@ -266,7 +269,10 @@ impl Repo {
         // Pass 1: validate every item up-front.
         for item in items {
             check_item_components(item)?;
-            let computed = sha256_hex(&item.payload_bytes);
+            let computed = sha256_file(&item.payload_path).map_err(|source| Error::Io {
+                path: item.payload_path.clone(),
+                source,
+            })?;
             if computed != item.claimed_sha256 {
                 return Err(Error::PayloadShaMismatch {
                     label: artifact_label(item),
@@ -300,11 +306,10 @@ impl Repo {
                 }
             })?;
             if data_p.exists() {
-                let existing = std::fs::read(&data_p).map_err(|source| Error::Io {
+                let actual = sha256_file(&data_p).map_err(|source| Error::Io {
                     path: data_p.clone(),
                     source,
                 })?;
-                let actual = sha256_hex(&existing);
                 if actual != item.claimed_sha256 {
                     return Err(Error::DataBlobShaMismatch {
                         path: data_p,
@@ -313,11 +318,15 @@ impl Repo {
                     });
                 }
             } else {
-                repo_layout::atomic_write(&data_p, &item.payload_bytes).map_err(|source| {
-                    Error::Io {
-                        path: data_p.clone(),
-                        source,
-                    }
+                let payload_path = item.payload_path.clone();
+                repo_layout::atomic_write_streamed(&data_p, |f| {
+                    let mut src = std::fs::File::open(&payload_path)?;
+                    std::io::copy(&mut src, f)?;
+                    Ok(())
+                })
+                .map_err(|source| Error::Io {
+                    path: data_p.clone(),
+                    source,
                 })?;
             }
         }
@@ -611,6 +620,21 @@ fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
     hex::encode(h.finalize())
+}
+
+fn sha256_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex::encode(h.finalize()))
 }
 
 fn artifact_label(item: &PublishItem) -> String {

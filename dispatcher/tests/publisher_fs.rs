@@ -20,6 +20,20 @@ fn sample_payload() -> Vec<u8> {
     b"PAYLOAD-BYTES-v1".to_vec()
 }
 
+/// A stable on-disk file holding `sample_payload()`, written once.
+/// `PublishItem` now references its payload by path.
+fn sample_payload_file() -> PathBuf {
+    use std::sync::OnceLock;
+    static P: OnceLock<PathBuf> = OnceLock::new();
+    P.get_or_init(|| {
+        let p = std::env::temp_dir()
+            .join(format!("urlinux-pubfs-sample-{}.pkg-data", std::process::id()));
+        fs::write(&p, sample_payload()).unwrap();
+        p
+    })
+    .clone()
+}
+
 /// SHA-256 of `sample_payload()` precomputed below; tests reuse so
 /// the fixture sha is stable across runs.
 const SAMPLE_PAYLOAD_SHA: &str = "a4504217b439e8e7ffa02674edec3d4ecc779290689dbdf2ca92afb6b5c4b01a";
@@ -38,7 +52,7 @@ fn sample_artifact(name: &str, subpkg: &str, ver: &str, rel: u64) -> ArtifactRef
 fn item(name: &str, subpkg: &str, ver: &str, rel: u64, manifest: &[u8]) -> PublishItem {
     PublishItem {
         manifest_bytes: manifest.to_vec(),
-        payload_bytes: sample_payload(),
+        payload_path: sample_payload_file(),
         artifact: sample_artifact(name, subpkg, ver, rel),
     }
 }

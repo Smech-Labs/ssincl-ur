@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use autobuilder_api::{ArtifactRef, RunId, StageRepoName};
 
 use crate::Error;
@@ -5,17 +7,18 @@ use crate::state::RunRecord;
 
 /// One artefact destined for the stage repo. The publisher
 /// trusts the manifest as canonical-bytes (signing happens earlier
-/// in the worker pipeline) and verifies that `payload_bytes`
+/// in the worker pipeline) and verifies that the payload file
 /// hashes to `artifact.sha256`.
 #[derive(Debug, Clone)]
 pub struct PublishItem {
     /// Canonical-form pkg-meta TOML bytes (already signed by the
     /// upstream worker via the [`SigningService`]).
     pub manifest_bytes: Vec<u8>,
-    /// `.pkg-data` payload bytes (typically tar.zst).
-    pub payload_bytes: Vec<u8>,
+    /// Path to the on-disk `.pkg-data` payload (typically tar.zst).
+    /// Streamed into the content-addressed blob rather than buffered.
+    pub payload_path: PathBuf,
     /// Naming + integrity metadata. Drives the `pkgs/...` path; the
-    /// `sha256` field MUST hash-match `payload_bytes` (the publisher
+    /// `sha256` field MUST hash-match the payload file (the publisher
     /// will refuse to write otherwise).
     pub artifact: ArtifactRef,
 }
