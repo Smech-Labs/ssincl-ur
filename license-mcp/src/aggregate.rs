@@ -167,7 +167,11 @@ pub const DEFAULT_SKIP_PATTERNS: &[&str] = &[
     "configure.ac",
     "Makefile.am",
     "Makefile.in",
-    "aclocal.m4",
+    // The top-level `aclocal.m4` plus the whole `m4/` macro
+    // family (libtool.m4, ltoptions.m4, gettext.m4, ...). All
+    // autotools/gnulib macros; never where a project states its
+    // own license.
+    "*.m4",
     "config.guess",
     "config.sub",
     "config.h.in",
@@ -464,6 +468,23 @@ mod tests {
         assert_eq!(a.spdx, "MIT");
         assert_eq!(a.included_count, 1);
         assert_eq!(a.excluded_count, 3);
+    }
+
+    #[test]
+    fn default_skip_excludes_the_whole_m4_macro_family() {
+        // Not just the top-level aclocal.m4: the m4/ macro dir is
+        // the same autotools/libtool boilerplate.
+        let r = report(vec![
+            pf("aclocal.m4", DetectionSource::SpdxTag, &["FSFAP"]),
+            pf("m4/libtool.m4", DetectionSource::SpdxTag, &["GPL-2.0-or-later"]),
+            pf("m4/ltoptions.m4", DetectionSource::SpdxTag, &["FSFULLR"]),
+            pf("m4/gettext.m4", DetectionSource::SpdxTag, &["FSFAP"]),
+            pf("src/main.c", DetectionSource::SpdxTag, &["MIT"]),
+        ]);
+        let a = aggregate(&r, &empty_policy());
+        assert_eq!(a.spdx, "MIT");
+        assert_eq!(a.included_count, 1);
+        assert_eq!(a.excluded_count, 4);
     }
 
     #[test]

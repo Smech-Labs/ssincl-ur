@@ -144,7 +144,9 @@ aggregator turns that into the SPDX expression that lands in
 - Exclude vendored trees: `vendor/`, `third_party/`, `3rdparty/`,
   `external/`, `deps/`, `node_modules/`, `Godeps/`, `subprojects/`.
 - Exclude autotools-generated: `/configure`, `configure.ac`,
-  `Makefile.am`, `Makefile.in`, `aclocal.m4`, `config.guess`,
+  `Makefile.am`, `Makefile.in`, `*.m4` (top-level `aclocal.m4`
+  plus the whole `m4/` macro family -- `libtool.m4`,
+  `ltoptions.m4`, `gettext.m4`, ...), `config.guess`,
   `config.sub`, `config.h.in`, `/compile`, `depcomp`,
   `install-sh`, `ltmain.sh`, `/missing`, `mkinstalldirs`,
   `ylwrap`, `autom4te.cache/`.
