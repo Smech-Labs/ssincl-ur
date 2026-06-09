@@ -37,6 +37,8 @@ There is no `main` subpackage and no other role-word: every subpkg name describe
 
 Comparison via `rpmvercmp` semantics. Well-understood, robust against weird upstream versioning (date-stamped, hash-suffixed, alpha/beta/rc).
 
+Handling a version that sorts *lower* than what we already shipped, without an epoch, is covered in [`downgrades.md`](downgrades.md).
+
 ## Subpackage naming convention
 
 Default subpackages emitted by the autobuilder:

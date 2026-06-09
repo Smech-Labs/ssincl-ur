@@ -328,7 +328,8 @@ CDN-natural.
 **Applies to:** every recipe. Recipes that name an upstream
 with `-` in its name must pick a single canonical replacement
 (usually concatenation; sometimes `_`). Document the rename in
-`recipe.toml`.
+`recipe.toml`. How a downgrade (a version that sorts lower than
+what shipped) is handled without epoch: [`downgrades.md`](downgrades.md).
 
 ### `classify-mechanical`. Subpackage split is mechanical, not editorial.
 
