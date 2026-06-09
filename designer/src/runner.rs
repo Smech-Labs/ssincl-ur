@@ -786,7 +786,8 @@ impl Runner {
             budget_class: Some(budget_class.clone()),
         })?;
 
-        match self.submit_build(&recipe_path) {
+        let closure_store = self.closure_store_for(target)?;
+        match self.submit_build(&recipe_path, closure_store.as_deref()) {
             Ok((run_id, job_id)) => {
                 // Persist the run-id onto the attempt row before we
                 // begin waiting. If designer restarts mid-build, this
@@ -813,12 +814,32 @@ impl Runner {
         }
     }
 
+    /// Per-closure package store for a target, created on demand. The
+    /// dispatcher resolves this member's build_deps from it (ahead of
+    /// stage-dev) and publishes the build's output into it, so a later
+    /// member of the same closure can link against this one before it
+    /// reaches the canonical registry. Absolute (daemon-readable).
+    fn closure_store_for(&self, target: &Target) -> Result<Option<PathBuf>, Error> {
+        let Some(closure) = self.journal.get_closure(&target.closure_id)? else {
+            return Ok(None);
+        };
+        let store = self.dirs.closure_store(&closure.name);
+        std::fs::create_dir_all(&store)?;
+        let store = std::path::absolute(&store).unwrap_or(store);
+        Ok(Some(store))
+    }
+
     /// Submit one scratch build and resolve its single job id. No
     /// waiting.
-    fn submit_build(&self, recipe_path: &Path) -> Result<(String, JobId), Error> {
+    fn submit_build(
+        &self,
+        recipe_path: &Path,
+        closure_store: Option<&Path>,
+    ) -> Result<(String, JobId), Error> {
         let run = self.dispatcher.submit_scratch(
             recipe_path,
             &self.config.scratch_stage_repo,
+            closure_store,
             BuildMode::Release,
         )?;
         let jobs = self.dispatcher.list_jobs_for_run(&run.id)?;
@@ -1144,25 +1165,25 @@ impl Runner {
 
     /// Scan each artifact's published `pkg-meta` for `[deps.requires]`
     /// entries and insert a `ClosureExpand`-source seed suggestion
-    /// per unique name. No-op when `scratch_stage_repo_root` isn't
-    /// configured or a manifest is missing on disk (best-effort).
-    /// Dedups against existing targets in the same closure and any
-    /// pending suggestion for the same name.
+    /// per unique name. Reads from the closure store, where the
+    /// member's build published by N-V-R. No-op when the closure is
+    /// gone or a manifest is missing on disk (best-effort). Dedups
+    /// against existing targets in the same closure and any pending
+    /// suggestion for the same name.
     fn scan_artifacts_for_deps(
         &self,
         target: &Target,
         attempt_id: &crate::id::AttemptId,
         artifacts: &[ArtifactRef],
     ) -> Result<u32, Error> {
-        let Some(root) = self.config.scratch_stage_repo_root.as_deref() else {
+        let Some(root) = self.closure_store_for(target)? else {
             return Ok(0);
         };
-        let root = Path::new(root);
         let mut inserted: u32 = 0;
         let mut seen_in_this_run: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         for artifact in artifacts {
-            let meta_path = manifest_scan::pkg_meta_path(root, artifact);
+            let meta_path = manifest_scan::pkg_meta_path(&root, artifact);
             let bytes = match std::fs::read(&meta_path) {
                 Ok(b) => b,
                 Err(_) => continue, // missing manifest is best-effort skip
@@ -5466,11 +5487,6 @@ value      = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555f
         let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
         let spec = ClosureSpec::parse(&spec_path).unwrap();
         let socket = tmp.path().join("d.sock");
-        let stage_root = tmp.path().join("stage");
-        // Pre-stage a pkg-meta the runner will scan after Pass.
-        let meta_path = stage_root
-            .join("pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta");
-        write_pkg_meta_with_one_dep(&meta_path, "readline");
         let _ = stub(
             socket.clone(),
             vec![
@@ -5481,8 +5497,14 @@ value      = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555f
                 )),
             ],
         );
-        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        runner.config.scratch_stage_repo_root = Some(stage_root.display().to_string());
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        // Pre-stage a pkg-meta in the closure store, where the runner
+        // now scans a finished member's published output by N-V-R.
+        let meta_path = runner
+            .dirs
+            .closure_store("stage1-core")
+            .join("pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta");
+        write_pkg_meta_with_one_dep(&meta_path, "readline");
         let _ = runner.run_once().unwrap();
         let pending = runner
             .journal
@@ -5494,7 +5516,7 @@ value      = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555f
     }
 
     #[test]
-    fn pass_without_stage_root_skips_scan() {
+    fn pass_without_published_metas_emits_no_suggestion() {
         let tmp = tempdir().unwrap();
         let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
         let spec = ClosureSpec::parse(&spec_path).unwrap();
@@ -5510,7 +5532,7 @@ value      = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555f
             ],
         );
         let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
-        // No scratch_stage_repo_root set -> manifest path disabled.
+        // Nothing staged in the closure store -> nothing to scan.
         let _ = runner.run_once().unwrap();
         let pending = runner
             .journal

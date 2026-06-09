@@ -1050,6 +1050,7 @@ fn diff_roots<'a>(ctx: &'a Context<'a>) -> crate::proposal_diff::DiffRoots<'a> {
         canonical_root: ctx.canonical_recipes_root.as_deref(),
         stage_root: ctx.scratch_stage_repo_root.as_deref(),
         scratch_root: ctx.scratch_root.as_deref(),
+        closures_dir: ctx.data_dirs.as_ref().map(|d| d.closures.as_path()),
         registry_name: ctx.canonical_recipes_root.as_deref().and_then(basename),
         stage_repo_name: ctx.scratch_stage_repo_root.as_deref().and_then(basename),
     }
@@ -2283,6 +2284,7 @@ fn tool_attempt_replay(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
     let run = match dispatcher.client.submit_scratch(
         recipe_path,
         &dispatcher.stage_repo,
+        None,
         autobuilder_api::BuildMode::Release,
     ) {
         Ok(r) => r,

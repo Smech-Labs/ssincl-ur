@@ -66,6 +66,7 @@ impl DispatcherClient {
         &self,
         recipe_path: &Path,
         stage_repo: &str,
+        closure_store: Option<&Path>,
         mode: BuildMode,
     ) -> Result<Run, Error> {
         if !recipe_path.is_absolute() {
@@ -82,7 +83,7 @@ impl DispatcherClient {
             recipe: None,
             recipe_path: Some(recipe_path.display().to_string()),
             stage_repo: Some(StageRepoName::from(stage_repo)),
-            closure_store: None,
+            closure_store: closure_store.map(|p| p.display().to_string()),
             mode,
         };
         let body = serde_json::to_vec(&req)?;
@@ -458,7 +459,7 @@ mod tests {
         let rx = stub(socket.clone(), vec![accepted_with(SAMPLE_RUN)]);
         let client = DispatcherClient::new(&socket, "tok123");
         let run = client
-            .submit_scratch(Path::new("/abs/recipe"), "stage-dev", BuildMode::Release)
+            .submit_scratch(Path::new("/abs/recipe"), "stage-dev", None, BuildMode::Release)
             .unwrap();
         assert_eq!(run.id.as_str(), "01KAB000000000000000000000");
         let req = rx.recv().unwrap();
@@ -476,7 +477,7 @@ mod tests {
         let socket = tmp.path().join("d.sock");
         let client = DispatcherClient::new(&socket, "tok");
         let err = client
-            .submit_scratch(Path::new("relative/path"), "stage", BuildMode::Release)
+            .submit_scratch(Path::new("relative/path"), "stage", None, BuildMode::Release)
             .unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { field: "recipe_path", .. }));
     }
@@ -488,7 +489,7 @@ mod tests {
         let _ = stub(socket.clone(), vec![err_response(400, "missing field")]);
         let client = DispatcherClient::new(&socket, "tok");
         let err = client
-            .submit_scratch(Path::new("/abs"), "stage", BuildMode::Release)
+            .submit_scratch(Path::new("/abs"), "stage", None, BuildMode::Release)
             .unwrap_err();
         match err {
             Error::DispatcherHttp { status, message } => {

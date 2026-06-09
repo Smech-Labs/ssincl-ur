@@ -434,6 +434,7 @@ fn diff_roots(state: &ApiState) -> crate::proposal_diff::DiffRoots<'_> {
         canonical_root: state.canonical_recipes_root.as_deref(),
         stage_root: state.scratch_stage_repo_root.as_deref(),
         scratch_root: state.scratch_root.as_deref(),
+        closures_dir: state.data_dirs.as_ref().map(|d| d.closures.as_path()),
         registry_name: state.registry.as_deref(),
         stage_repo_name: state.stage_repo.as_deref(),
     }

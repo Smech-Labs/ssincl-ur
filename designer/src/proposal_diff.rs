@@ -45,6 +45,12 @@ pub struct DiffRoots<'a> {
     /// `<scratch_root>/<attempt.job_id>/pkgs/...`; only after promotion
     /// does the landing dispatch copy it into `stage_root`.
     pub scratch_root: Option<&'a Path>,
+    /// `data/designer/closures/`. A closure member's build publishes
+    /// into `<closures_dir>/<closure_name>/store/` keyed by N-V-R, so
+    /// the review-diff "new" side reads it there (ahead of the per-job
+    /// scratch dir and the baseline stage repo). `None` falls back to
+    /// the pre-closure-store behaviour.
+    pub closures_dir: Option<&'a Path>,
     pub registry_name: Option<&'a str>,
     pub stage_repo_name: Option<&'a str>,
 }
@@ -186,6 +192,7 @@ pub fn build_attempt_diff(
     let closure = journal
         .get_closure(&target.closure_id)
         .map_err(|e| format!("sqlite: {e}"))?;
+    let closure_name = closure.as_ref().map(|c| c.name.clone()).unwrap_or_default();
 
     // Provenance: ordinal within the target's chronological attempts.
     let all = journal
@@ -212,7 +219,7 @@ pub fn build_attempt_diff(
     };
     let provenance = Provenance {
         closure_id: target.closure_id.to_string(),
-        closure_name: closure.map(|c| c.name).unwrap_or_default(),
+        closure_name: closure_name.clone(),
         author: Author {
             kind: author_kind,
             rule_id: attempt.rule_id.as_ref().map(|r| r.to_string()),
@@ -244,9 +251,17 @@ pub fn build_attempt_diff(
     let candidate_dir = PathBuf::from(&attempt.recipe_path);
     let recipe = build_recipe_diff(&candidate_dir, canonical_dir.as_deref());
 
+    // The closure member's build publishes into
+    // <closures_dir>/<closure_name>/store keyed by N-V-R; prefer it
+    // for the "new" side over the per-job scratch dir.
+    let closure_store = roots
+        .closures_dir
+        .filter(|_| !closure_name.is_empty())
+        .map(|d| d.join(&closure_name).join("store"));
     let subpackages = build_subpkg_diffs(
         roots.stage_root,
         roots.scratch_root,
+        closure_store.as_deref(),
         attempt.job_id.as_deref(),
         &target.name,
         &candidate_dir,
@@ -405,6 +420,7 @@ fn build_recipe_diff(candidate_dir: &Path, canonical_dir: Option<&Path>) -> Reci
 fn build_subpkg_diffs(
     stage_root: Option<&Path>,
     scratch_root: Option<&Path>,
+    closure_store: Option<&Path>,
     job_id: Option<&str>,
     name: &str,
     candidate_dir: &Path,
@@ -414,10 +430,11 @@ fn build_subpkg_diffs(
     let Some((new_v, new_r)) = read_recipe_nvr(candidate_dir) else {
         return Vec::new();
     };
-    // New build: prefer the per-job scratch dir (where a not-yet-promoted
-    // build lives), fall back to the stage repo by NVR (already-promoted
-    // builds, where the candidate NVR matches what's published).
-    let new_metas = collect_new_metas(scratch_root, job_id, stage_root, name, &new_v, new_r);
+    // New build: prefer the per-closure store (where a closure member's
+    // build now lands by NVR), then the per-job scratch dir, then the
+    // stage repo by NVR (already-promoted builds).
+    let new_metas =
+        collect_new_metas(closure_store, scratch_root, job_id, stage_root, name, &new_v, new_r);
     if new_metas.is_empty() {
         return Vec::new();
     }
@@ -497,6 +514,7 @@ struct PkgMeta {
 /// already promoted is in `stage_root` by NVR. Prefer the per-job
 /// scratch dir, fall back to the stage repo.
 fn collect_new_metas(
+    closure_store: Option<&Path>,
     scratch_root: Option<&Path>,
     job_id: Option<&str>,
     stage_root: Option<&Path>,
@@ -504,6 +522,14 @@ fn collect_new_metas(
     version: &str,
     release: u32,
 ) -> Vec<PkgMeta> {
+    // The closure store holds the build keyed by NVR (no job_id), the
+    // canonical home for a closure member's output.
+    if let Some(store) = closure_store {
+        let metas = collect_pkg_metas(store, name, version, release);
+        if !metas.is_empty() {
+            return metas;
+        }
+    }
     if let (Some(sr), Some(jid)) = (scratch_root, job_id) {
         let job_dir = sr.join(jid);
         if job_dir.is_dir() {
@@ -664,6 +690,7 @@ mod tests {
             canonical_root: canonical,
             stage_root: stage,
             scratch_root: None,
+            closures_dir: None,
             registry_name: Some("dev"),
             stage_repo_name: Some("stage-dev"),
         }
@@ -938,6 +965,7 @@ mod tests {
             canonical_root: Some(&canon),
             stage_root: Some(&stage),
             scratch_root: Some(&scratch),
+            closures_dir: None,
             registry_name: Some("dev"),
             stage_repo_name: Some("stage-dev"),
         };
@@ -951,6 +979,53 @@ mod tests {
         let ud = s.unidiff.as_ref().unwrap();
         assert!(ud.contains("release = 4") && ud.contains("release = 5"), "{ud}");
         assert!(s.note.is_none(), "unexpected note: {:?}", s.note);
+        let cd = s.contents_delta.as_ref().unwrap();
+        assert!(cd.added.iter().any(|l| l.contains("/usr/bin/m4x")), "{cd:?}");
+    }
+
+    #[test]
+    fn new_build_resolved_from_closure_store_over_scratch() {
+        // A closure member publishes into <closures>/<closure>/store by
+        // NVR. The diff "new" side must read it there, ahead of both
+        // the per-job scratch dir and the baseline stage repo.
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"m4\"\nversion=\"1.4.19\"\nrelease=5\n");
+        let canon = tmp.path().join("canon");
+        let canon_recipe = canon.join("recipes").join("m4");
+        write_recipe(&canon_recipe, "[recipe]\nname=\"m4\"\nversion=\"1.4.19\"\nrelease=4\n");
+        let stage = tmp.path().join("stage");
+        let closures = tmp.path().join("closures");
+        // baseline -4 in stage; new -5 only in the closure store ("stage1"
+        // is the closure name seed() uses).
+        meta_at(&stage, "m4", "bin", "1.4.19", 4, None);
+        meta_at(
+            &closures.join("stage1").join("store"),
+            "m4",
+            "bin",
+            "1.4.19",
+            5,
+            Some("/usr/bin/m4x"),
+        );
+
+        let j = Journal::open_in_memory().unwrap();
+        let aid = seed(&j, "m4", &cand);
+        // No job_id dispatched and no per-job scratch dir: proof the
+        // store is what resolved the new side.
+        let roots = DiffRoots {
+            canonical_root: Some(&canon),
+            stage_root: Some(&stage),
+            scratch_root: None,
+            closures_dir: Some(&closures),
+            registry_name: Some("dev"),
+            stage_repo_name: Some("stage-dev"),
+        };
+        let d = build_attempt_diff(&j, &roots, &aid).unwrap();
+        assert_eq!(d.kind, "update");
+        assert_eq!(d.subpackages.len(), 1);
+        let s = &d.subpackages[0];
+        assert_eq!(s.new_nvr.as_deref(), Some("m4-1.4.19-5"));
+        assert_eq!(s.baseline_nvr.as_deref(), Some("m4-1.4.19-4"));
         let cd = s.contents_delta.as_ref().unwrap();
         assert!(cd.added.iter().any(|l| l.contains("/usr/bin/m4x")), "{cd:?}");
     }

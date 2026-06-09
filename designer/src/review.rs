@@ -1097,6 +1097,7 @@ fn dispatch_rebuilds(
         match d.client.submit_scratch(
             &rr.suggester_recipe_path,
             &d.stage_repo,
+            None,
             BuildMode::Release,
         ) {
             Ok(run) => summary

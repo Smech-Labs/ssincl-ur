@@ -49,6 +49,16 @@ impl DataDirs {
         }
     }
 
+    /// Per-closure package store: `closures/<name>/store/`. The
+    /// dispatcher publishes each closure member's build into this
+    /// repo-shaped dir (keyed by N-V-R) and resolves later members'
+    /// build_deps from it ahead of stage-dev; the designer reaps it
+    /// when a member is accepted or abandoned. See
+    /// docs/components/designer.md "Closure store".
+    pub fn closure_store(&self, closure_name: &str) -> PathBuf {
+        self.closures.join(closure_name).join("store")
+    }
+
     /// All subdirectories that must exist after `init`. The journal
     /// file is created separately by `Journal::open_or_init`.
     pub fn required_dirs(&self) -> [&Path; 5] {
