@@ -74,6 +74,7 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
         Command::Verify(a) => verify::run(&ctx, a),
         Command::Info(a) => info::run(&ctx, a),
         Command::Compose(a) => match a.backend {
+            ComposeBackend::Root(r) => compose::root(&ctx, r),
             ComposeBackend::Slice(s) => compose::slice(&ctx, s),
             ComposeBackend::Oci(o) => compose::oci(&ctx, o),
             ComposeBackend::Image(i) => compose::image(&ctx, i),

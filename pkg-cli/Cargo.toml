@@ -24,6 +24,7 @@ pkg-payload = { path = "../pkg-payload" }
 pkg-fetch-blob = { path = "../pkg-fetch-blob" }
 repo-layout = { path = "../repo-layout" }
 compose-core = { path = "../compose-core" }
+compose-fhs = { path = "../compose-fhs" }
 compose-slice = { path = "../compose-slice" }
 compose-oci = { path = "../compose-oci" }
 compose-disk = { path = "../compose-disk" }

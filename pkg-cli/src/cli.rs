@@ -159,12 +159,31 @@ pub struct ComposeArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ComposeBackend {
+    #[command(about = "Materialize a closure into a target root directory (FHS)")]
+    Root(ComposeRootArgs),
     #[command(about = "Compose an immutable signed erofs slice")]
     Slice(ComposeSliceArgs),
     #[command(about = "Compose an OCI image")]
     Oci(ComposeOciArgs),
     #[command(about = "Compose a bootable disk image")]
     Image(ComposeImageArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct ComposeRootArgs {
+    #[arg(long, required = true, help = "Target root directory to materialize the closure into")]
+    pub output: PathBuf,
+    #[arg(long = "closure", required = true, help = "Package specs forming the closure")]
+    pub closure: Vec<String>,
+    #[arg(long, required = true, help = "Hex-encoded Ed25519 public key to trust (repeatable)")]
+    pub trust_key: Vec<String>,
+    #[arg(
+        long = "state-dir",
+        help = "Directory for the pkg-state DB (default: <output>/var/lib/pkg, keeping the root self-contained)"
+    )]
+    pub state_dir: Option<PathBuf>,
+    #[arg(long, help = "Compute plan only; do not write")]
+    pub dry_run: bool,
 }
 
 #[derive(Args, Debug)]

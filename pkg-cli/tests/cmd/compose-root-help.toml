@@ -1,0 +1,23 @@
+bin.name = "pkg"
+args = ["compose", "root", "--help"]
+status.code = 0
+stdout = """
+Materialize a closure into a target root directory (FHS)
+
+Usage: pkg compose root [OPTIONS] --output <OUTPUT> --closure <CLOSURE> --trust-key <TRUST_KEY>
+
+Options:
+      --json                       Emit JSON output instead of human text
+      --output <OUTPUT>            Target root directory to materialize the closure into
+      --closure <CLOSURE>          Package specs forming the closure
+      --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
+      --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]
+      --trust-key <TRUST_KEY>      Hex-encoded Ed25519 public key to trust (repeatable)
+      --payload-dir <PAYLOAD_DIR>  Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.
+      --state-dir <STATE_DIR>      Directory for the pkg-state DB (default: <output>/var/lib/pkg, keeping the root self-contained)
+      --dry-run                    Compute plan only; do not write
+      --repo-url <REPO_URL>        Base URL of a remote repo. When combined with --tuf-root, pkg-cli builds a TUF client that fetches + verifies signed metadata from <url>/metadata/ and fetches manifests + blobs under <url>/. Without --tuf-root, only blobs come from HTTP via pkg-fetch-blob and manifests still load from --repo on local FS. Takes precedence over --payload-dir for blobs.
+      --tuf-root <TUF_ROOT>        Path to a TUF 1.root.json file holding the operator's trust anchor for --repo-url. Required when --repo-url is used for manifest discovery (without it, --repo-url only routes blob fetches). The root must be obtained out-of-band (with the installer, on a USB stick, baked into a release image -- not over the same URL the metadata lives at).
+  -h, --help                       Print help
+  -V, --version                    Print version
+"""

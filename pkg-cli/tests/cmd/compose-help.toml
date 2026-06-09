@@ -7,6 +7,7 @@ Compose a deployable artifact from a closure
 Usage: pkg compose [OPTIONS] <COMMAND>
 
 Commands:
+  root   Materialize a closure into a target root directory (FHS)
   slice  Compose an immutable signed erofs slice
   oci    Compose an OCI image
   image  Compose a bootable disk image

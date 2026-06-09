@@ -1,9 +1,44 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
-progress_pct = 78
-last_updated = "2026-05-21"
+progress_pct = 80
+last_updated = "2026-06-09"
 notes = """
+2026-06-09: `pkg compose root` -- materialize a closure into a
+target root directory via the compose-fhs backend.
+
+New subcommand `compose root`:
+  - cli.rs: ComposeRootArgs { output, closure, trust_key,
+    state_dir (opt), dry_run }. The state-DB flag is `--state-dir`
+    (NOT --state-root) to avoid colliding with the global
+    --state-root; an accidental collision let clap inject the
+    global default /var/lib/urlinux into the Option, which then
+    tried to create that path. Renamed flag fixes it.
+  - cmd/compose.rs::root: repo_index_for + payload_store_for
+    (local FS / HTTP / TUF, same routing as install) -> resolve
+    closure -> compose_fhs::FhsComposer::open_at(state_root,
+    output, repo, store) -> compose_core::compose. pkg-state DB
+    defaults to <output>/var/lib/pkg so the produced tree is
+    self-contained (carries its own package DB at the canonical
+    path; chroot/tar/boot all work without a separate state dir).
+  - compose-fhs added as a pkg-cli dependency (consumed read-only;
+    FhsComposer surface stable per its STATUS notes).
+
+Triggers: for target_root != "/", compose-fhs suppresses triggers
+(the spec invariant), so no baked caches yet -- raw FHS tree. Good
+enough as the first composition primitive; trigger-prebake for
+target roots is a compose-fhs follow-up.
+
+Tests (tests/compose_root.rs, 2): real signed manifest + payload
+in a canonical local repo, driven through the actual `pkg` binary:
+  - compose_root_materializes_signed_closure_into_target_root:
+    /usr/bin/hello lands with correct bytes + 0o755; pkg-state DB
+    present at <output>/var/lib/pkg/installed.
+  - compose_root_dry_run_writes_nothing.
+Trycmd: compose-help snapshot updated, compose-root-help added.
+
+---
+
 2026-05-21 (still): search + info routed through
 repo_index_for; query stays on installed-state path.
 

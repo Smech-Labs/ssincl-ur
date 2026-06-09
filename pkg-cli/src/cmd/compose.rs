@@ -3,9 +3,9 @@ use std::path::Path;
 use pkg_resolve::{Goal, Resolver};
 use pkg_sign::PublicKey;
 
-use crate::cli::{ComposeImageArgs, ComposeOciArgs, ComposeSliceArgs};
+use crate::cli::{ComposeImageArgs, ComposeOciArgs, ComposeRootArgs, ComposeSliceArgs};
 use crate::cmd::{Ctx, Error, parse_spec};
-use crate::common::{repo, store::FilesystemStore};
+use crate::common::{payload_store_for, repo, repo_index_for, store::FilesystemStore};
 
 fn parse_keys(hex_keys: &[String]) -> Result<Vec<PublicKey>, Error> {
     hex_keys
@@ -24,6 +24,45 @@ fn resolve_closure(
         .collect::<Result<_, _>>()?;
     let resolver = Resolver::from_repo(repo_idx);
     resolver.resolve(&goals).map_err(|e| Error::Resolve(e.to_string()))
+}
+
+pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
+    let repo_idx = repo_index_for(ctx)?;
+    let trusted = parse_keys(&args.trust_key)?;
+    let closure = resolve_closure(&repo_idx, &args.closure)?;
+    print_closure(&closure, ctx.json, &args.output);
+    if args.dry_run {
+        return Ok(());
+    }
+    // Default the pkg-state DB inside the target root so the produced
+    // tree is self-contained (chroot/tar/boot all carry their own
+    // package database at the canonical /var/lib/pkg).
+    let state_root = args
+        .state_dir
+        .clone()
+        .unwrap_or_else(|| args.output.join("var/lib/pkg"));
+    for dir in [&args.output, &state_root] {
+        std::fs::create_dir_all(dir).map_err(|e| Error::Io {
+            path: dir.clone(),
+            source: e,
+        })?;
+    }
+    let store = payload_store_for(ctx)?;
+    let composer = compose_fhs::FhsComposer::open_at(&state_root, &args.output, &repo_idx, &*store)
+        .map_err(|e| Error::Compose(e.to_string()))?;
+    let out = compose_core::compose(
+        composer,
+        closure,
+        compose_fhs::DEFAULT_MODE,
+        &repo_idx,
+        &trusted,
+    )
+    .map_err(|e| Error::Compose(e.to_string()))?;
+    if !ctx.json {
+        println!("composed target root: {}", out.artifact.display());
+        println!("  pkg-state: {}", state_root.display());
+    }
+    Ok(())
 }
 
 pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
