@@ -1678,9 +1678,25 @@ fn tool_target_abandon(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
         .journal
         .abandon_target(&id, &resolved_by, &reason)
         .map_err(|e| format!("{e}"))?;
+
+    // Evict the withdrawn member's build from the closure store first,
+    // so a reopened dependent rebuilds without re-linking it, then
+    // cascade: reopen Proposed dependents, surface Promoted ones.
+    if let Some(dirs) = ctx.data_dirs.as_ref() {
+        if let Ok(Some(closure)) = ctx.journal.get_closure(&after.closure_id) {
+            let dev = ctx.scratch_stage_repo_root.as_deref();
+            let _ = crate::reap::reconcile_store(dirs, ctx.journal, &closure.name, dev);
+        }
+    }
+    let cascade =
+        crate::closure::cascade_abandoned_dependents(ctx.journal, &after.closure_id, &after.name)
+            .map_err(|e| format!("{e}"))?;
+
     let woken = wake_designer_if_configured(ctx);
     Ok(json!({
         "target": target_json(&after),
+        "reopened_dependents": cascade.reopened,
+        "stale_promoted_dependents": cascade.stale_promoted,
         "designer_woken": woken,
     }))
 }

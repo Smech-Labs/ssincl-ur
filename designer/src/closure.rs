@@ -20,7 +20,7 @@ use crate::error::Error;
 use crate::id::{ClosureId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
-use crate::model::{SuggestionConfidence, SuggestionSource};
+use crate::model::{SuggestionConfidence, SuggestionSource, TargetState};
 use crate::rows::{NewClosure, NewSeedSuggestion, NewTarget};
 
 /// The on-disk TOML shape. Free-form `description` and `base_stage`
@@ -265,6 +265,84 @@ pub fn seed_build_deps_from_recipe(
         emitted += 1;
     }
     Ok(emitted)
+}
+
+/// Read a recipe's `[build_deps].needed` names. Best-effort: a missing
+/// or unparseable recipe yields an empty list (the same lenient stance
+/// [`seed_build_deps_from_recipe`] takes).
+pub(crate) fn read_build_deps_needed(recipe_dir: &Path) -> Vec<String> {
+    let recipe_path = recipe_dir.join("recipe.toml");
+    let Ok(bytes) = std::fs::read(&recipe_path) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Vec::new();
+    };
+    let Ok(doc) = toml::from_str::<toml::Value>(text) else {
+        return Vec::new();
+    };
+    let Some(needed) = doc
+        .get("build_deps")
+        .and_then(|bd| bd.get("needed"))
+        .and_then(|n| n.as_array())
+    else {
+        return Vec::new();
+    };
+    needed
+        .iter()
+        .filter_map(|e| e.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// What an abandon cascade did to a closure's other members.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CascadeOutcome {
+    /// Proposed (un-reviewed) dependents reset to Pending to rebuild.
+    pub reopened: Vec<String>,
+    /// Promoted (human-approved) dependents that build-dep'd the
+    /// abandoned member -- surfaced as possibly stale, state untouched.
+    pub stale_promoted: Vec<String>,
+}
+
+/// Cascade an abandonment to the closure members that build-dep the
+/// abandoned package. A Proposed dependent is `reopen_target`ed (back
+/// to Pending, its pending proposal superseded) so it rebuilds against
+/// the now-changed closure -- designer iterating in its own working
+/// area. A Promoted dependent is left alone and merely reported: it
+/// already passed human review and lives in the canonical tree, so
+/// auto-reopening it would second-guess a human gate; a human decides.
+/// Other states (Pending/Building/Blocked) need nothing.
+pub fn cascade_abandoned_dependents(
+    journal: &Journal,
+    closure_id: &ClosureId,
+    abandoned_name: &str,
+) -> Result<CascadeOutcome, Error> {
+    let mut out = CascadeOutcome::default();
+    for t in journal.all_targets_in_closure(closure_id)? {
+        if t.name == abandoned_name {
+            continue;
+        }
+        let Some(rp) = t.recipe_path.as_deref() else {
+            continue;
+        };
+        if !read_build_deps_needed(Path::new(rp))
+            .iter()
+            .any(|d| d == abandoned_name)
+        {
+            continue;
+        }
+        match t.state {
+            TargetState::Proposed => {
+                journal.reopen_target(&t.id, rp)?;
+                out.reopened.push(t.name);
+            }
+            TargetState::Promoted => out.stale_promoted.push(t.name),
+            _ => {}
+        }
+    }
+    Ok(out)
 }
 
 /// Outcome of [`redo_into_closure`]: the materialized candidate dir
@@ -788,5 +866,81 @@ recipe_path = "{}"
         let mut spec = ClosureSpec::parse_str(GNOME_TOML).unwrap();
         spec.closure.name = String::new();
         assert!(spec.validate().is_err());
+    }
+
+    fn member(
+        j: &Journal,
+        root: &Path,
+        cid: &ClosureId,
+        name: &str,
+        needs: &[&str],
+        state: TargetState,
+    ) -> TargetId {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let needed = needs
+            .iter()
+            .map(|d| format!("\"{d}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        std::fs::write(
+            dir.join("recipe.toml"),
+            format!("[recipe]\nname = \"{name}\"\nversion = \"1\"\nrelease = 1\n[build_deps]\nneeded = [{needed}]\n"),
+        )
+        .unwrap();
+        let id = j
+            .insert_target(&NewTarget {
+                closure_id: cid.clone(),
+                name: name.to_string(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: Some(dir.display().to_string()),
+            })
+            .unwrap();
+        if state != TargetState::Pending {
+            j.advance_target_state(&id, state).unwrap();
+        }
+        id
+    }
+
+    #[test]
+    fn cascade_reopens_proposed_and_surfaces_promoted_dependents() {
+        let tmp = tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "gnome".into(),
+                spec_path: String::new(),
+            })
+            .unwrap();
+        // gtk4 is the dep; gnome-shell (Proposed) and nautilus (Promoted)
+        // build-dep it; mutter does not. A self-edge on gtk4 is ignored.
+        member(&j, tmp.path(), &cid, "gtk4", &[], TargetState::Proposed);
+        let shell = member(&j, tmp.path(), &cid, "gnome-shell", &["gtk4"], TargetState::Proposed);
+        member(&j, tmp.path(), &cid, "nautilus", &["gtk4"], TargetState::Promoted);
+        member(&j, tmp.path(), &cid, "mutter", &["glib"], TargetState::Proposed);
+
+        let out = cascade_abandoned_dependents(&j, &cid, "gtk4").unwrap();
+        assert_eq!(out.reopened, vec!["gnome-shell".to_string()]);
+        assert_eq!(out.stale_promoted, vec!["nautilus".to_string()]);
+
+        // The reopened Proposed dependent is back to Pending; the
+        // Promoted one is untouched.
+        assert_eq!(j.get_target(&shell).unwrap().unwrap().state, TargetState::Pending);
+    }
+
+    #[test]
+    fn cascade_noop_when_no_dependents() {
+        let tmp = tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "gnome".into(),
+                spec_path: String::new(),
+            })
+            .unwrap();
+        member(&j, tmp.path(), &cid, "mutter", &["glib"], TargetState::Proposed);
+        let out = cascade_abandoned_dependents(&j, &cid, "gtk4").unwrap();
+        assert_eq!(out, CascadeOutcome::default());
     }
 }
