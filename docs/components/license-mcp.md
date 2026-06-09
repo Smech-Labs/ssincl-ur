@@ -239,6 +239,7 @@ recorded in the journal):
 | Tool | Args | Returns |
 |---|---|---|
 | `resolve_unknown` | `unknown_id: string, spdx: string, snippet: string, confidence: 0.0..1.0, decided_by: string` | new pattern row; the next `scan` of the same bytes will match |
+| `exclude_unknown` | `unknown_id: string, decided_by: string` | the "no license" disposition (see below): suppresses the unknown's exact snippet; books no pattern, no SPDX |
 | `pattern_promote` | `id: string, decided_by: string, note?: string` | candidate -> proposed -> curated lifecycle step |
 | `pattern_retire` | `id: string, decided_by: string, note: string` | marks the pattern retired; future scans skip it but past reports replay deterministically |
 | `blacklist_add` / `blacklist_remove` | `token: string, decided_by: string` | edits the curated blacklist |
@@ -248,6 +249,44 @@ Source of truth is the SQLite journal at
 `data/license/journal.sqlite`. The MCP server holds a read-write
 handle; the journal can be inspected with `sqlite3` for debugging
 but tool calls are the supported mutation path.
+
+## The "no license" disposition (`exclude_unknown`)
+
+`resolve_unknown` is for a snippet that IS a license but isn't yet
+recognized. The other case is a snippet that trips the
+grant-language gate (so it persists as an unknown) but is **not a
+license grant at all**: a "see the COPYING file for terms"
+reference, a notice with no permission grant, a false positive.
+A curator must be able to say "no license here" without inventing
+an SPDX, and have that exact snippet never resurface.
+
+`exclude_unknown` (and the `POST /unknowns/{id}/exclude` route /
+the dispatch-web "no license" button) is that disposition. It is
+**content-addressed suppression** keyed on the snippet text
+(migration `0007_excluded_snippets`):
+
+- The unknown's exact snippet is recorded in `excluded_snippets`
+  (UNIQUE on the text), active immediately -- the curator's
+  decision is the gate, there is no candidate->proposed promote
+  step. Every still-queued unknown carrying that snippet is
+  cleared at once, not one row at a time.
+- The scan ladder loads the active set at `scan/begin` (frozen per
+  session, like the corpus snapshot) and checks it before emitting
+  any unknown. A hit is classified `DetectionSource::Excluded`:
+  **no unknown row, and no SPDX**. Only would-be unknowns are
+  checked -- a real match at any tier is never suppressed.
+- Because the snippet contributes no SPDX (it sits in the
+  aggregator's no-signal arm alongside `NoMatch`), the package
+  expression **never shows a `NONE` or `NOASSERTION` on its
+  account**. "No license here" is the absence of a contribution,
+  not a `NONE` token in the SPDX string.
+- Reversible: `excluded_retire` (mandatory reason; the row stays
+  for replay determinism) takes the snippet back off the active
+  set, so it can surface again on the next scan. List active
+  suppressions with `GET /license/v1/excluded`.
+
+This is a sibling of the blacklist (a curated suppression list)
+but keyed on snippet content rather than an SPDX token.
 
 ## Human review surface (`license-api`)
 
@@ -274,6 +313,9 @@ never the request body.
 | `GET /license/v1/patterns/{id}` | viewer | one pattern, full snippet + event history |
 | `POST /license/v1/patterns/{id}/promote` | curator | candidate -> proposed -> curated (same hit-count gate as the MCP boundary) |
 | `POST /license/v1/patterns/{id}/retire` | curator | retire with a mandatory `reason` |
+| `POST /license/v1/unknowns/{id}/exclude` | curator | the "no license" disposition: suppress this unknown's exact snippet (no pattern, no SPDX); clears every queued row carrying it |
+| `GET /license/v1/excluded` | viewer | active "no license" suppressions (id, snippet head, label, who/when) |
+| `POST /license/v1/excluded/{id}/retire` | curator | lift a suppression with a mandatory `reason` |
 | `POST /license/v1/scan/begin` | operator | open a chunked scan session; snapshots the custom corpus (one frozen store per session) |
 | `POST /license/v1/scan/chunk` | operator | `{session_id, submissions: [{label, bytes_base64}]}` -- run the ladder over one chunk; same 1 MiB per-file cap as the MCP scan tool |
 | `POST /license/v1/scan/finish` | operator | aggregate (optional `policy`), persist the scans row + unknowns, bump tier-3 hit counts; returns `{scan_id, aggregate, stats, unknowns}` |
@@ -401,6 +443,9 @@ versioned, same protocol as designer's journal. Tables:
    retire_reason`
 - `translations`: `from, to, decided_by, decided_at, retired_at,
    retire_reason`
+- `excluded_snippets`: `id, snippet_text (UNIQUE), label_sample,
+   decided_by, decided_at, retired_at, retire_reason` -- the "no
+   license" suppression set (migration 0007)
 
 Atomic-rename writes apply to any plain-file artifact that lives
 alongside the journal (same protocol as `STATUS.toml`).

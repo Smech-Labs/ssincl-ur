@@ -126,6 +126,22 @@ pub struct BlacklistEntry {
     pub retire_reason: Option<String>,
 }
 
+/// A row from the `excluded_snippets` table -- the curator
+/// disposition for "this file carries no license." Keyed on the
+/// snippet text so the suppression is content-addressed and
+/// survives rescans; `id` is the stable handle for the retire
+/// route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExcludedEntry {
+    pub id: String,
+    pub snippet_text: String,
+    pub label_sample: Option<String>,
+    pub decided_by: String,
+    pub decided_at: String,
+    pub retired_at: Option<String>,
+    pub retire_reason: Option<String>,
+}
+
 /// A row from the `translations` table -- canonicalization
 /// rules applied to agent-returned SPDX strings before
 /// validation. Lifted in shape from autospec's

@@ -52,6 +52,10 @@ struct ScanSession {
     started_at: String,
     snapshot: CustomStoreSnapshot,
     spdx_by_template: HashMap<String, String>,
+    /// Curator "no license" suppression set, frozen at begin
+    /// alongside the corpus snapshot so the whole session scans
+    /// against one consistent disposition state.
+    excluded: std::collections::HashSet<String>,
     report: ScanReport,
 }
 
@@ -190,6 +194,19 @@ pub fn handle_request(
                 unknown_resolve(st, claims, id, &body_json)
             })
         }
+        ("POST", ["unknowns", id, "exclude"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                unknown_exclude(st, claims, id)
+            })
+        }
+        ("GET", ["excluded"]) => {
+            guarded(state, auth_header, Role::Viewer, |_c, st| excluded_list(st))
+        }
+        ("POST", ["excluded", id, "retire"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                excluded_retire(st, claims, id, &body_json)
+            })
+        }
         // Chunked scan sessions: the machine-caller surface
         // (designer's daemon) for running a whole source tree
         // through the detection ladder. begin -> chunk* -> finish;
@@ -245,7 +262,7 @@ fn guarded(
 /// is evicted -- a crashed caller's leftover, not a live one,
 /// since live sessions finish in seconds-to-minutes.
 fn scan_begin(state: &ApiState) -> HttpResponse {
-    let (started_at, snapshot) = {
+    let (started_at, snapshot, excluded) = {
         let j = state.journal();
         let started_at = match crate::journal::now_rfc3339(j.conn()) {
             Ok(t) => t,
@@ -255,7 +272,11 @@ fn scan_begin(state: &ApiState) -> HttpResponse {
             Ok(s) => s,
             Err(e) => return HttpResponse::err(500, format!("materialize custom store: {e}")),
         };
-        (started_at, snapshot)
+        let excluded = match j.load_excluded_set() {
+            Ok(s) => s,
+            Err(e) => return HttpResponse::err(500, format!("load excluded set: {e}")),
+        };
+        (started_at, snapshot, excluded)
     };
     let spdx_by_template: HashMap<String, String> = snapshot
         .by_template_name
@@ -280,6 +301,7 @@ fn scan_begin(state: &ApiState) -> HttpResponse {
             started_at: started_at.clone(),
             snapshot,
             spdx_by_template,
+            excluded,
             report: ScanReport {
                 per_file: Vec::new(),
                 unknowns: Vec::new(),
@@ -328,6 +350,7 @@ fn scan_chunk(state: &ApiState, body: &Value) -> HttpResponse {
         &state.builtin_store,
         &session.snapshot.store,
         &session.spdx_by_template,
+        &session.excluded,
     );
     merge_reports(&mut session.report, chunk_report);
 
@@ -733,6 +756,80 @@ fn unknown_resolve(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
             };
             HttpResponse::err(status, msg)
         }
+    }
+}
+
+/// Disposition an unknown as "this file carries no license": the
+/// curator's "No license" button. Content-addressed -- the exact
+/// snippet is suppressed (migration 0007) so it never resurfaces
+/// on a rescan, and every queued row carrying it is cleared at
+/// once. Books no pattern and no SPDX; the aggregate never sees a
+/// NONE on its account. Actor is the verified token sub.
+fn unknown_exclude(state: &ApiState, claims: &TokenClaims, id: &str) -> HttpResponse {
+    let uid = crate::id::UnknownId::from(id);
+    let j = state.journal();
+    match j.exclude_unknown(&uid, &claims.sub) {
+        Ok((excluded_id, cleared)) => HttpResponse::ok(json!({
+            "excluded_id": excluded_id,
+            "unknown_id": id,
+            "cleared": cleared,
+        })),
+        Err(crate::error::Error::UnknownNotFound { .. }) => {
+            HttpResponse::err(404, format!("unknown {id:?} not found"))
+        }
+        Err(e) => HttpResponse::err(500, e.to_string()),
+    }
+}
+
+/// List the curator's "no license" suppression entries (active
+/// only). The snippet text is truncated for the listing; the
+/// `id` is the handle for the retire route.
+fn excluded_list(state: &ApiState) -> HttpResponse {
+    let j = state.journal();
+    match j.list_excluded(false) {
+        Ok(rows) => {
+            let items: Vec<Value> = rows
+                .iter()
+                .map(|r| {
+                    json!({
+                        "id": r.id,
+                        "snippet_head": head(&r.snippet_text, 240),
+                        "label_sample": r.label_sample,
+                        "decided_by": r.decided_by,
+                        "decided_at": r.decided_at,
+                    })
+                })
+                .collect();
+            HttpResponse::ok(json!({ "excluded": items }))
+        }
+        Err(e) => HttpResponse::err(500, e.to_string()),
+    }
+}
+
+/// Retire a "no license" exclusion (the snippet may surface again
+/// on the next scan). `reason` is mandatory.
+fn excluded_retire(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
+    let reason = match body.get("reason").and_then(|v| v.as_str()) {
+        Some(s) if !s.trim().is_empty() => s.to_string(),
+        _ => return HttpResponse::err(400, "missing required string field \"reason\""),
+    };
+    let j = state.journal();
+    match j.retire_excluded(id, &claims.sub, &reason) {
+        Ok(()) => HttpResponse::ok(json!({ "excluded_id": id, "retired": true })),
+        Err(crate::error::Error::ExcludedSnippetNotFound { .. }) => {
+            HttpResponse::err(404, format!("excluded snippet {id:?} not found or already retired"))
+        }
+        Err(e) => HttpResponse::err(400, e.to_string()),
+    }
+}
+
+/// First `n` chars of `s`, with an ellipsis marker when truncated.
+fn head(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        let truncated: String = s.chars().take(n).collect();
+        format!("{truncated} ...")
     }
 }
 
@@ -1346,6 +1443,92 @@ mod tests {
             &json!({ "session_id": sid }).to_string(),
         );
         assert_eq!(again.status, 404);
+    }
+
+    #[test]
+    fn exclude_route_suppresses_snippet_across_a_rescan() {
+        let st = state();
+        // Grant-language gibberish that persists as an unknown but
+        // is not actually a license (a reference / boilerplate).
+        let not_a_license: &[u8] =
+            b"Permission to see the COPYING file is left to the reader.\n";
+
+        // Scan once, finish, find the persisted unknown.
+        let sid = open_session(&st);
+        post_op(&st, "/license/v1/scan/chunk", &chunk_body(&sid, &[("README", not_a_license)]));
+        let f = post_op(
+            &st,
+            "/license/v1/scan/finish",
+            &json!({ "session_id": sid }).to_string(),
+        );
+        assert_eq!(f.body["unknowns_persisted"], 1, "{:?}", f.body);
+        let unresolved = st.journal().list_unresolved_unknowns().unwrap();
+        assert_eq!(unresolved.len(), 1);
+        let uid = unresolved[0].id.to_string();
+
+        // Curator clicks "No license".
+        let ex = handle_request(
+            &st,
+            "POST",
+            &format!("/license/v1/unknowns/{uid}/exclude"),
+            Some(&token(Role::Curator, "sofar")),
+            "",
+        );
+        assert_eq!(ex.status, 200, "{:?}", ex.body);
+        assert_eq!(ex.body["cleared"], 1);
+        assert!(st.journal().list_unresolved_unknowns().unwrap().is_empty());
+
+        // It shows in the excluded list (viewer).
+        let list = handle_request(
+            &st,
+            "GET",
+            "/license/v1/excluded",
+            Some(&token(Role::Viewer, "alice")),
+            "",
+        );
+        assert_eq!(list.status, 200);
+        assert_eq!(list.body["excluded"].as_array().unwrap().len(), 1);
+
+        // Rescanning the SAME bytes now classifies Excluded -- no new
+        // unknown, and no NONE in the aggregate.
+        let sid2 = open_session(&st);
+        post_op(&st, "/license/v1/scan/chunk", &chunk_body(&sid2, &[("other/README", not_a_license)]));
+        let f2 = post_op(
+            &st,
+            "/license/v1/scan/finish",
+            &json!({ "session_id": sid2 }).to_string(),
+        );
+        assert_eq!(f2.status, 200, "{:?}", f2.body);
+        assert_eq!(f2.body["unknowns_persisted"], 0, "snippet stays suppressed");
+        assert_eq!(f2.body["stats"]["excluded"], 1);
+        assert_eq!(f2.body["aggregate"]["spdx"], "NOASSERTION");
+        assert!(
+            !f2.body["aggregate"].to_string().contains("NONE"),
+            "no NONE leaks into the aggregate"
+        );
+    }
+
+    #[test]
+    fn exclude_route_requires_curator_and_404s_unknown_id() {
+        let st = state();
+        // Viewer is refused.
+        let denied = handle_request(
+            &st,
+            "POST",
+            "/license/v1/unknowns/01WHATEVER/exclude",
+            Some(&token(Role::Viewer, "alice")),
+            "",
+        );
+        assert_eq!(denied.status, 403);
+        // Curator on a missing id is a 404.
+        let missing = handle_request(
+            &st,
+            "POST",
+            "/license/v1/unknowns/01MISSING/exclude",
+            Some(&token(Role::Curator, "sofar")),
+            "",
+        );
+        assert_eq!(missing.status, 404, "{:?}", missing.body);
     }
 
     #[test]

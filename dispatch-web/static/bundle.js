@@ -7880,6 +7880,45 @@
                 },
                 "book pattern",
               ),
+              h(
+                "button",
+                {
+                  class: "act no",
+                  title:
+                    "This snippet is not a license (a reference, mention, or " +
+                    "boilerplate). Suppress it: it never resurfaces and adds " +
+                    "nothing to any package SPDX. Reversible.",
+                  onclick: async (ev) => {
+                    const btn = ev.currentTarget;
+                    const go = await modalConfirm({
+                      title: "Mark as no license",
+                      message:
+                        "Confirm this snippet carries NO license. The exact " +
+                        "snippet is suppressed for good -- it never surfaces " +
+                        "for review again and contributes nothing to any " +
+                        "package SPDX. (Reversible from the excluded list.)",
+                      confirmLabel: "no license",
+                      danger: true,
+                    });
+                    if (!go) return;
+                    btn.disabled = true;
+                    try {
+                      await apiPost(
+                        `/license/v1/unknowns/${encodeURIComponent(u.id)}/exclude`,
+                        {},
+                      );
+                      u.resolved_at = "just now";
+                      u.resolved_spdx = "(no license)";
+                      renderBookedLine();
+                      renderTabs();
+                    } catch (e) {
+                      btn.disabled = false;
+                      await modalInfo("exclude failed", String((e && e.message) || e));
+                    }
+                  },
+                },
+                "no license",
+              ),
             ));
           }
 

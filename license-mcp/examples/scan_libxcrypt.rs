@@ -167,6 +167,7 @@ fn main() -> ExitCode {
         &builtin,
         &snapshot.store,
         &spdx_by_template,
+        &std::collections::HashSet::new(),
     );
 
     print_report(&report);
@@ -369,7 +370,13 @@ fn apply_resolutions(
         .collect();
     let custom = TemplateStore::empty();
     let empty_lookup = HashMap::new();
-    let report = scan_submissions(&submissions, builtin, &custom, &empty_lookup);
+    let report = scan_submissions(
+        &submissions,
+        builtin,
+        &custom,
+        &empty_lookup,
+        &std::collections::HashSet::new(),
+    );
 
     let mut applied = Vec::new();
     for res in &parsed.resolve {

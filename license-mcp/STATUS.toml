@@ -2,8 +2,28 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-06-07"
+last_updated = "2026-06-09"
 notes = """
+2026-06-09: "no license" disposition (migration 0007). The per-file
+review queue had exactly one exit -- resolve_unknown, which books an
+SPDX pattern. Added the curator disposition for "this snippet is not
+a license" (a reference/mention/false-positive): content-addressed
+suppression keyed on the snippet text (excluded_snippets, UNIQUE on
+text). exclude_unknown (MCP tool) + POST /unknowns/{id}/exclude
+(Curator) + GET /excluded (Viewer) + POST /excluded/{id}/retire
+(Curator); dispatch-web gains a "no license" button beside "book
+pattern" (guarded by a confirm). Active immediately (the curator IS
+the gate, no candidate->proposed step); clears every queued row
+sharing the snippet at once. Scan ladder loads the active set at
+scan/begin (frozen per session like the corpus snapshot) and checks
+it before emitting any unknown -> DetectionSource::Excluded: no
+unknown row, no SPDX, so the package aggregate never shows
+NONE/NOASSERTION on its account (sits in the no-signal arm). Only
+would-be unknowns are checked; a real match is never suppressed.
+Reversible via excluded_retire. tools/list now 14. SCHEMA_VERSION
+6->7. 222 lib + 10 smoke tests green (12 new). Deploy: restart
+license-api (migration applies live 6->7) + dispatch-web.
+
 2026-06-07 (PM, live hardening): full first-cycle of the daemon
 scan pipeline against all 99 dev recipes surfaced and fixed, in
 order: containment tier (askalono Elimination via

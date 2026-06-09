@@ -217,6 +217,20 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "exclude_unknown",
+                "description":
+                    "Disposition a previously-emitted Unknown as carrying NO license (a reference/mention/false-positive, not a grant). The unknown's exact snippet is added to the content-addressed suppression list so it is never emitted as an unknown again on any future scan, and every queued row carrying that snippet is cleared at once. Books NO pattern and NO SPDX -- the file contributes nothing to any package aggregate (the aggregate never shows NONE/NOASSERTION on its account). Reversible via excluded_retire. Use this for snippets that trip the grant-language gate but are not actually licenses.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "unknown_id": { "type": "string" },
+                        "decided_by": { "type": "string" }
+                    },
+                    "required": ["unknown_id", "decided_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "corpus_stats",
                 "description":
                     "Counts of patterns by status. Cheap sanity tool for clients verifying the server is alive and has corpus data.",
@@ -378,6 +392,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
     let payload = match name {
         "scan" => tool_scan(ctx, &args),
         "resolve_unknown" => tool_resolve_unknown(ctx, &args),
+        "exclude_unknown" => tool_exclude_unknown(ctx, &args),
         "corpus_stats" => tool_corpus_stats(journal),
         "pattern_list" => tool_pattern_list(journal, &args),
         "pattern_inspect" => tool_pattern_inspect(journal, &args),
@@ -447,6 +462,10 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         .iter()
         .map(|(name, (_pid, spdx))| (name.clone(), spdx.clone()))
         .collect();
+    let excluded = ctx
+        .journal
+        .load_excluded_set()
+        .map_err(|e| format!("load excluded set: {e}"))?;
 
     let submissions: Vec<Submission<'_>> = decoded
         .iter()
@@ -458,6 +477,7 @@ fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         &ctx.builtin_store,
         &snapshot.store,
         &spdx_by_template,
+        &excluded,
     );
 
     // Persist the scan + every unknown row. The unknowns get
@@ -562,6 +582,24 @@ fn tool_resolve_unknown(ctx: &Context<'_>, args: &Value) -> Result<Value, String
         "note":
             "Pattern lands as Candidate. Run pattern_promote(decided_by=...) to advance it to Proposed; \
              it will not participate in future scans until then.",
+    }))
+}
+
+fn tool_exclude_unknown(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let unknown_id_str = arg_string(args, "unknown_id")?;
+    let decided_by = arg_string(args, "decided_by")?;
+    let unknown_id = UnknownId::from(unknown_id_str.as_str());
+    let (excluded_id, cleared) = ctx
+        .journal
+        .exclude_unknown(&unknown_id, &decided_by)
+        .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "excluded_id": excluded_id,
+        "unknown_id": unknown_id_str,
+        "cleared": cleared,
+        "note":
+            "Snippet suppressed (no license). It will never resurface as an unknown on future scans \
+             and contributes no SPDX to any aggregate. Reverse with excluded_retire if booked in error.",
     }))
 }
 
@@ -952,7 +990,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_includes_all_thirteen_tools() {
+    fn tools_list_includes_all_fourteen_tools() {
         let j = fresh();
         let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
         let resp = handle_line(&ctx(&j), &req.to_string()).unwrap();
@@ -965,6 +1003,7 @@ mod tests {
         for expected in [
             "scan",
             "resolve_unknown",
+            "exclude_unknown",
             "corpus_stats",
             "pattern_list",
             "pattern_inspect",

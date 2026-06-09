@@ -16,7 +16,7 @@
 //! tool layer can call it (and tests can drive it without going
 //! through MCP).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -60,6 +60,12 @@ pub enum DetectionSource {
     AskalonoContained,
     LowConfidence,
     NoMatch,
+    /// The would-be unknown's snippet is on the curator's
+    /// "no license" suppression list (migration 0007). Emits no
+    /// unknown and contributes no SPDX to the aggregate -- the
+    /// file carries no license, so the package expression never
+    /// sees a NONE / NOASSERTION on its account.
+    Excluded,
 }
 
 impl DetectionSource {
@@ -73,6 +79,7 @@ impl DetectionSource {
             DetectionSource::AskalonoContained => "askalono_contained",
             DetectionSource::LowConfidence => "low_confidence",
             DetectionSource::NoMatch => "no_match",
+            DetectionSource::Excluded => "excluded",
         }
     }
 }
@@ -162,6 +169,10 @@ pub struct ScanStats {
     pub askalono_contained: usize,
     pub low_confidence: usize,
     pub unknowns: usize,
+    /// Files whose would-be-unknown snippet was suppressed by the
+    /// curator's "no license" list (migration 0007).
+    #[serde(default)]
+    pub excluded: usize,
 }
 
 /// Output of [`scan_submissions`]: per-file verdicts, the
@@ -247,6 +258,7 @@ pub fn merge_reports(into: &mut ScanReport, chunk: ScanReport) {
     into.stats.askalono_contained += chunk.stats.askalono_contained;
     into.stats.low_confidence += chunk.stats.low_confidence;
     into.stats.unknowns += chunk.stats.unknowns;
+    into.stats.excluded += chunk.stats.excluded;
 }
 
 /// Apply the full per-file detection ladder to every
@@ -278,6 +290,7 @@ pub fn scan_submissions(
     builtin_store: &TemplateStore,
     custom_store: &TemplateStore,
     custom_spdx_by_template: &HashMap<String, String>,
+    excluded: &HashSet<String>,
 ) -> ScanReport {
     let workers = std::thread::available_parallelism()
         .map(|p| p.get())
@@ -288,7 +301,7 @@ pub fn scan_submissions(
     let results: Vec<(PerFile, Option<Unknown>)> = if workers <= 1 {
         submissions
             .iter()
-            .map(|sub| scan_one(sub, builtin_store, custom_store, custom_spdx_by_template))
+            .map(|sub| scan_one(sub, builtin_store, custom_store, custom_spdx_by_template, excluded))
             .collect()
     } else {
         // Contiguous slices, one thread each; concatenating the
@@ -307,6 +320,7 @@ pub fn scan_submissions(
                                     builtin_store,
                                     custom_store,
                                     custom_spdx_by_template,
+                                    excluded,
                                 )
                             })
                             .collect::<Vec<_>>()
@@ -334,6 +348,7 @@ pub fn scan_submissions(
             DetectionSource::AskalonoContained => stats.askalono_contained += 1,
             DetectionSource::LowConfidence => stats.low_confidence += 1,
             DetectionSource::NoMatch => stats.unknowns += 1,
+            DetectionSource::Excluded => stats.excluded += 1,
         }
         per_file.push(entry);
         if let Some(u) = maybe_unknown {
@@ -348,9 +363,43 @@ pub fn scan_submissions(
     }
 }
 
-/// Run one file through the ladder. Returns the per-file row
-/// plus an optional Unknown when the ladder produced NoMatch.
+/// Run one file through the ladder, then apply the curator's
+/// "no license" suppression: if the ladder would have emitted an
+/// unknown whose snippet is on the excluded set, reclassify the
+/// file as [`DetectionSource::Excluded`] and drop the unknown so
+/// that exact snippet never resurfaces. A real match (any tier
+/// above the unknown floor) is never suppressed -- only would-be
+/// unknowns are checked.
 fn scan_one(
+    sub: &Submission<'_>,
+    builtin: &TemplateStore,
+    custom: &TemplateStore,
+    custom_spdx_by_template: &HashMap<String, String>,
+    excluded: &HashSet<String>,
+) -> (PerFile, Option<Unknown>) {
+    let (pf, unknown) = scan_one_inner(sub, builtin, custom, custom_spdx_by_template);
+    if let Some(u) = &unknown {
+        if !excluded.is_empty() && excluded.contains(&u.snippet) {
+            return (
+                PerFile {
+                    label: sub.label.to_string(),
+                    source: DetectionSource::Excluded,
+                    spdx: Vec::new(),
+                    score: None,
+                    low_confidence: None,
+                    template_name: None,
+                },
+                None,
+            );
+        }
+    }
+    (pf, unknown)
+}
+
+/// Run one file through the detection ladder. Returns the
+/// per-file row plus an optional Unknown when the ladder produced
+/// a low-confidence match or NoMatch residue.
+fn scan_one_inner(
     sub: &Submission<'_>,
     builtin: &TemplateStore,
     custom: &TemplateStore,
@@ -861,7 +910,7 @@ copies or substantial portions of the Software.
 
     #[test]
     fn empty_submission_list_returns_empty_report() {
-        let r = scan_submissions(&[], &empty(), &empty(), &no_lookup());
+        let r = scan_submissions(&[], &empty(), &empty(), &no_lookup(), &HashSet::new());
         assert!(r.per_file.is_empty());
         assert!(r.unknowns.is_empty());
         assert_eq!(r.stats.submitted, 0);
@@ -879,6 +928,7 @@ copies or substantial portions of the Software.
             &builtin_with_mit(),
             &empty(),
             &no_lookup(),
+            &HashSet::new(),
         );
         assert_eq!(r.per_file.len(), 1);
         let pf = &r.per_file[0];
@@ -901,6 +951,7 @@ copies or substantial portions of the Software.
             &empty(),
             &empty(),
             &no_lookup(),
+            &HashSet::new(),
         );
         let pf = &r.per_file[0];
         assert_eq!(pf.source, DetectionSource::SpdxTagConflict);
@@ -917,6 +968,7 @@ copies or substantial portions of the Software.
             &builtin_with_mit(),
             &empty(),
             &no_lookup(),
+            &HashSet::new(),
         );
         let pf = &r.per_file[0];
         assert_eq!(pf.source, DetectionSource::AskalonoBuiltin);
@@ -944,6 +996,7 @@ copies or substantial portions of the Software.
             &empty(),
             &custom,
             &lookup,
+            &HashSet::new(),
         );
         let pf = &r.per_file[0];
         assert_eq!(pf.source, DetectionSource::AskalonoCustom);
@@ -969,6 +1022,7 @@ copies or substantial portions of the Software.
             &empty(),
             &custom,
             &no_lookup(),
+            &HashSet::new(),
         );
         let pf = &r.per_file[0];
         assert_eq!(pf.source, DetectionSource::AskalonoCustom);
@@ -998,6 +1052,7 @@ distribution, that's the one you should use.\n\n\
             &builtin_with_mit(),
             &empty(),
             &no_lookup(),
+            &HashSet::new(),
         );
         let pf = &r.per_file[0];
         assert_eq!(pf.source, DetectionSource::AskalonoContained, "{pf:?}");
@@ -1047,6 +1102,7 @@ distribution, that's the one you should use.\n\n\
             &builtin_with_mit(),
             &empty(),
             &no_lookup(),
+            &HashSet::new(),
         );
         let pf = &r.per_file[0];
         assert_eq!(pf.source, DetectionSource::NoMatch);
@@ -1057,6 +1113,48 @@ distribution, that's the one you should use.\n\n\
         assert_eq!(u.id.len(), 26, "ULID is 26 chars");
         assert!(u.snippet.contains("hello"), "snippet = {:?}", u.snippet);
         assert_eq!(r.stats.unknowns, 1);
+    }
+
+    #[test]
+    fn excluded_snippet_suppresses_the_unknown() {
+        // First scan a residue file to learn the exact snippet the
+        // ladder would persist, then put that snippet on the
+        // suppression set and confirm the rescan emits no unknown.
+        let residue = b"int main(void) { fprintf(stderr, \"hello\\n\"); return 42; }\n";
+        let first = scan_submissions(
+            &[sub("src/main.c", residue)],
+            &builtin_with_mit(),
+            &empty(),
+            &no_lookup(),
+            &HashSet::new(),
+        );
+        let snippet = first.unknowns[0].snippet.clone();
+
+        let mut excluded = HashSet::new();
+        excluded.insert(snippet);
+        let r = scan_submissions(
+            &[sub("src/main.c", residue)],
+            &builtin_with_mit(),
+            &empty(),
+            &no_lookup(),
+            &excluded,
+        );
+        assert_eq!(r.per_file[0].source, DetectionSource::Excluded);
+        assert!(r.unknowns.is_empty(), "no unknown is emitted for a suppressed snippet");
+        assert_eq!(r.stats.excluded, 1);
+        assert_eq!(r.stats.unknowns, 0);
+
+        // A real match is never suppressed -- only would-be unknowns
+        // are checked, so an MIT LICENSE still resolves even if its
+        // text were (nonsensically) on the set.
+        let mit = scan_submissions(
+            &[sub("LICENSE", MIT_REAL_INSTANCE)],
+            &builtin_with_mit(),
+            &empty(),
+            &no_lookup(),
+            &excluded,
+        );
+        assert_eq!(mit.per_file[0].source, DetectionSource::AskalonoBuiltin);
     }
 
     #[test]
@@ -1073,6 +1171,7 @@ distribution, that's the one you should use.\n\n\
             &builtin_with_mit(),
             &empty(),
             &no_lookup(),
+            &HashSet::new(),
         );
         assert_eq!(r.per_file.len(), 3);
         assert_eq!(r.per_file[0].source, DetectionSource::SpdxTag);
@@ -1229,6 +1328,7 @@ PROGRAM=libtool\n";
             &empty(),
             &empty(),
             &no_lookup(),
+            &HashSet::new(),
         );
         assert_eq!(r.unknowns.len(), 3);
         let mut ids: Vec<&str> = r.unknowns.iter().map(|u| u.id.as_str()).collect();
@@ -1263,6 +1363,7 @@ PROGRAM=libtool\n";
             &builtin_with_mit(),
             &empty(),
             &no_lookup(),
+            &HashSet::new(),
         );
         let pf = &r.per_file[0];
         assert_eq!(pf.source, DetectionSource::LowConfidence);

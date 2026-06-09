@@ -20,7 +20,7 @@
 //! migrations applied in order with the highest applied
 //! version recorded in the `schema_version` table).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -29,7 +29,8 @@ use crate::error::Error;
 use crate::id::{PatternEventId, PatternId, ScanId, UnknownId};
 use crate::model::PatternStatus;
 use crate::rows::{
-    BlacklistEntry, NewPattern, NewScan, Pattern, PatternEvent, Scan, TranslationEntry, UnknownRow,
+    BlacklistEntry, ExcludedEntry, NewPattern, NewScan, Pattern, PatternEvent, Scan,
+    TranslationEntry, UnknownRow,
 };
 use crate::store_match::TemplateStore;
 
@@ -40,7 +41,7 @@ use crate::store_match::TemplateStore;
 /// as a read-only foreign artifact -- the binary refuses to
 /// downgrade-modify it. Today's value is 1; bump in lockstep
 /// with each new migration file.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -54,6 +55,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (
         6,
         include_str!("../migrations/0006_unknown_occurrences.sql"),
+    ),
+    (
+        7,
+        include_str!("../migrations/0007_excluded_snippets.sql"),
     ),
 ];
 
@@ -843,6 +848,148 @@ impl Journal {
             .map_err(Into::into)
     }
 
+    // ---- excluded snippets (migration 0007) ----
+
+    /// The active suppression set: every snippet a curator has
+    /// marked "no license." Loaded once per scan session (frozen
+    /// for determinism, like the custom store) and checked before
+    /// any unknown is emitted.
+    pub fn load_excluded_set(&self) -> Result<HashSet<String>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT snippet_text FROM excluded_snippets WHERE retired_at IS NULL")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut set = HashSet::new();
+        for r in rows {
+            set.insert(r?);
+        }
+        Ok(set)
+    }
+
+    /// Mark `snippet` as carrying no license. Content-addressed and
+    /// idempotent: re-excluding an active snippet is a no-op that
+    /// returns the existing id; a previously-retired snippet is
+    /// un-retired. Returns the row's stable id.
+    pub fn exclude_snippet(
+        &self,
+        snippet: &str,
+        label_sample: Option<&str>,
+        decided_by: &str,
+    ) -> Result<String, Error> {
+        if snippet.trim().is_empty() {
+            return Err(Error::ExcludedSnippetEmpty);
+        }
+        let now = now_rfc3339(&self.conn)?;
+        let existing: Option<(String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT id, retired_at FROM excluded_snippets WHERE snippet_text = ?1",
+                params![snippet],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match existing {
+            Some((id, None)) => Ok(id),
+            Some((id, Some(_retired))) => {
+                self.conn.execute(
+                    "UPDATE excluded_snippets \
+                     SET decided_by = ?1, decided_at = ?2, label_sample = ?3, \
+                         retired_at = NULL, retire_reason = NULL \
+                     WHERE id = ?4",
+                    params![decided_by, &now, label_sample, &id],
+                )?;
+                Ok(id)
+            }
+            None => {
+                let id = ulid::Ulid::new().to_string();
+                self.conn.execute(
+                    "INSERT INTO excluded_snippets \
+                     (id, snippet_text, label_sample, decided_by, decided_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![&id, snippet, label_sample, decided_by, &now],
+                )?;
+                Ok(id)
+            }
+        }
+    }
+
+    /// Clear every still-unresolved unknown carrying `snippet` from
+    /// the review queue (resolved-at stamped, no pattern). Sweeps
+    /// duplicates already queued in other scans so the curator's
+    /// "no license" decision takes effect at once, not one row at a
+    /// time. Returns how many rows were cleared.
+    pub fn clear_unknowns_with_snippet(&self, snippet: &str) -> Result<usize, Error> {
+        let now = now_rfc3339(&self.conn)?;
+        let n = self.conn.execute(
+            "UPDATE unknowns SET resolved_at = ?1 \
+             WHERE snippet = ?2 AND resolved_at IS NULL",
+            params![&now, snippet],
+        )?;
+        Ok(n)
+    }
+
+    /// The curator disposition behind the "No license" button:
+    /// look up the unknown, suppress its exact snippet, and clear
+    /// every queued row carrying that snippet. Returns the excluded
+    /// row id and the number of queue rows cleared.
+    pub fn exclude_unknown(
+        &self,
+        unknown_id: &UnknownId,
+        decided_by: &str,
+    ) -> Result<(String, usize), Error> {
+        let unknown = self
+            .get_unknown(unknown_id)?
+            .ok_or_else(|| Error::UnknownNotFound {
+                id: unknown_id.to_string(),
+            })?;
+        let excluded_id =
+            self.exclude_snippet(&unknown.snippet, Some(&unknown.label), decided_by)?;
+        let cleared = self.clear_unknowns_with_snippet(&unknown.snippet)?;
+        Ok((excluded_id, cleared))
+    }
+
+    /// List excluded-snippet rows. Active-only unless
+    /// `include_retired`.
+    pub fn list_excluded(&self, include_retired: bool) -> Result<Vec<ExcludedEntry>, Error> {
+        let sql = if include_retired {
+            "SELECT id, snippet_text, label_sample, decided_by, decided_at, \
+                    retired_at, retire_reason \
+             FROM excluded_snippets ORDER BY decided_at DESC, id DESC"
+        } else {
+            "SELECT id, snippet_text, label_sample, decided_by, decided_at, \
+                    retired_at, retire_reason \
+             FROM excluded_snippets WHERE retired_at IS NULL \
+             ORDER BY decided_at DESC, id DESC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], row_to_excluded)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Retire an exclusion (the snippet may surface again on the
+    /// next scan). `reason` is mandatory, same as blacklist /
+    /// pattern retire.
+    pub fn retire_excluded(&self, id: &str, decided_by: &str, reason: &str) -> Result<(), Error> {
+        if reason.trim().is_empty() {
+            return Err(Error::RetireReasonRequired { id: id.to_string() });
+        }
+        let now = now_rfc3339(&self.conn)?;
+        let n = self.conn.execute(
+            "UPDATE excluded_snippets \
+             SET retired_at = ?1, retire_reason = ?2, decided_by = ?3, decided_at = ?1 \
+             WHERE id = ?4 AND retired_at IS NULL",
+            params![&now, reason, decided_by, id],
+        )?;
+        if n == 0 {
+            return Err(Error::ExcludedSnippetNotFound { id: id.to_string() });
+        }
+        Ok(())
+    }
+
     /// Stamp an unknown row with the pattern that resolved it.
     /// Surfaces:
     ///   - `Error::PatternNotFound` (variant name reused for
@@ -997,6 +1144,18 @@ fn row_to_blacklist(row: &rusqlite::Row<'_>) -> rusqlite::Result<BlacklistEntry>
         decided_at: row.get(2)?,
         retired_at: row.get(3)?,
         retire_reason: row.get(4)?,
+    })
+}
+
+fn row_to_excluded(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExcludedEntry> {
+    Ok(ExcludedEntry {
+        id: row.get(0)?,
+        snippet_text: row.get(1)?,
+        label_sample: row.get(2)?,
+        decided_by: row.get(3)?,
+        decided_at: row.get(4)?,
+        retired_at: row.get(5)?,
+        retire_reason: row.get(6)?,
     })
 }
 
@@ -1536,6 +1695,93 @@ See the accompanying LICENSE file for the full text.
             .unwrap();
         assert_eq!(spdx, "GPL-2.0-or-later WITH Libtool-exception");
         assert!(j.get_pattern(&pid).unwrap().is_some());
+    }
+
+    #[test]
+    fn exclude_unknown_suppresses_snippet_and_clears_queued_duplicates() {
+        let j = fresh();
+        // Two scans, both carrying the same not-a-license snippet
+        // ("see the COPYING file for terms") plus one unrelated row.
+        let snippet = "see the COPYING file for the terms of distribution";
+        let s1 = j.insert_scan(&sample_new_scan()).unwrap();
+        let s2 = j.insert_scan(&sample_new_scan()).unwrap();
+        let u1 = j.insert_unknown(&s1, "a/README", snippet, None, None).unwrap();
+        let _u2 = j.insert_unknown(&s2, "b/README", snippet, None, None).unwrap();
+        let other = j
+            .insert_unknown(&s1, "c/NOTICE", "a different snippet", None, None)
+            .unwrap();
+        assert_eq!(j.list_unresolved_unknowns().unwrap().len(), 3);
+
+        let (excl_id, cleared) = j.exclude_unknown(&u1, "sofar").unwrap();
+        assert_eq!(cleared, 2, "both rows sharing the snippet are cleared");
+
+        // The suppression set carries the snippet; the unrelated row
+        // stays queued.
+        let set = j.load_excluded_set().unwrap();
+        assert!(set.contains(snippet));
+        let remaining = j.list_unresolved_unknowns().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, other);
+
+        // No pattern was booked -- this is a no-license disposition,
+        // not a license assignment.
+        let n: i64 = j
+            .conn()
+            .query_row("SELECT COUNT(*) FROM patterns", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+
+        // Listed, and retire takes it back out of the active set.
+        let listed = j.list_excluded(false).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, excl_id);
+        j.retire_excluded(&excl_id, "sofar", "booked in error").unwrap();
+        assert!(j.load_excluded_set().unwrap().is_empty());
+    }
+
+    #[test]
+    fn exclude_snippet_is_idempotent_and_un_retires() {
+        let j = fresh();
+        let snip = "boilerplate reference, not a grant";
+        let id1 = j.exclude_snippet(snip, Some("a/f"), "sofar").unwrap();
+        let id2 = j.exclude_snippet(snip, Some("b/f"), "sofar").unwrap();
+        assert_eq!(id1, id2, "re-excluding the same snippet is a no-op");
+        assert_eq!(j.list_excluded(false).unwrap().len(), 1);
+
+        j.retire_excluded(&id1, "sofar", "undo").unwrap();
+        assert!(j.load_excluded_set().unwrap().is_empty());
+        // Re-excluding un-retires the same row rather than duplicating.
+        let id3 = j.exclude_snippet(snip, None, "sofar").unwrap();
+        assert_eq!(id3, id1);
+        assert!(j.load_excluded_set().unwrap().contains(snip));
+        assert_eq!(j.list_excluded(true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn exclude_unknown_missing_id_errors() {
+        let j = fresh();
+        let fake = crate::id::UnknownId::from("01MISSING");
+        assert!(matches!(
+            j.exclude_unknown(&fake, "sofar"),
+            Err(Error::UnknownNotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn exclude_empty_snippet_and_retire_missing_error() {
+        let j = fresh();
+        assert!(matches!(
+            j.exclude_snippet("   ", None, "sofar"),
+            Err(Error::ExcludedSnippetEmpty)
+        ));
+        assert!(matches!(
+            j.retire_excluded("01NOPE", "sofar", "reason"),
+            Err(Error::ExcludedSnippetNotFound { .. })
+        ));
+        assert!(matches!(
+            j.retire_excluded("01NOPE", "sofar", "  "),
+            Err(Error::RetireReasonRequired { .. })
+        ));
     }
 
     #[test]

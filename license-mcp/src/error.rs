@@ -83,6 +83,12 @@ pub enum Error {
     )]
     SpdxBlacklisted { value: String, canonical: String },
 
+    #[error("cannot exclude an empty snippet")]
+    ExcludedSnippetEmpty,
+
+    #[error("excluded snippet {id} not found")]
+    ExcludedSnippetNotFound { id: String },
+
     #[error("translation from_string and to_string must both be non-empty")]
     TranslationEmpty,
 

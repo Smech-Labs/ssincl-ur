@@ -274,7 +274,10 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
                 no_signal_count += 1;
                 low_confidence_included += 1;
             }
-            DetectionSource::NoMatch => {
+            // NoMatch residue and curator-Excluded "no license"
+            // files contribute no SPDX. Neither puts a NONE /
+            // NOASSERTION into the aggregate expression.
+            DetectionSource::NoMatch | DetectionSource::Excluded => {
                 no_signal_count += 1;
             }
         }
