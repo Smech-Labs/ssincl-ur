@@ -2,8 +2,20 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-06"
+last_updated = "2026-06-09"
 notes = """
+2026-06-09: FIX payload-emit ENOENT on slash-bearing subpkg names
+(lang/*). The 1c6589b payload-streaming change named the temp spill
+file after the subpkg ("{subpkg}.pkg-data"); for a lang/<code>
+subpkg that embeds a '/', so File::create landed under a
+not-yet-created payload_root/lang/ and failed with ENOENT. First
+rebuild of any package with lang/* subpkgs since 2026-06-08 hit it
+(surfaced on a bash 5.3-4 rebuild). Fix: stream to a flat unique
+tempfile::Builder temp in payload_root (no subpkg-derived name),
+keep() it past scope; the canonical slash path is applied at
+publish via `rel`. Regression test emit_payload_handles_slash_
+bearing_subpkg_name. tempfile promoted dev-dep -> dep.
+
 2026-06-06: recipe homepage/summary keys; [meta] replicated to
 every emitted manifest.
 

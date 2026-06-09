@@ -1275,13 +1275,25 @@ fn emit_manifests(
         };
 
         // Stream the tar.zst payload to a temp file, hashing and sizing
-        // it on the fly -- the bytes never accumulate in memory.
-        let temp_path = payload_root.join(format!("{}.pkg-data", manifest.package.subpkg));
-        let file = fs::File::create(&temp_path).map_err(|e| emit_err(e.to_string()))?;
-        let mut sink = HashingWriter::new(std::io::BufWriter::new(file));
+        // it on the fly -- the bytes never accumulate in memory. The
+        // temp name is deliberately NOT derived from the subpkg: a
+        // `lang/*` subpkg embeds a '/', which would put the temp file
+        // under a not-yet-created nested dir and fail with ENOENT.
+        // tempfile gives a flat, unique, collision-free name; the
+        // canonical slash-bearing path is applied at publish time via
+        // `rel`.
+        let temp = tempfile::Builder::new()
+            .prefix("payload-")
+            .suffix(".pkg-data")
+            .tempfile_in(&payload_root)
+            .map_err(|e| emit_err(e.to_string()))?;
+        let mut sink = HashingWriter::new(std::io::BufWriter::new(temp.as_file()));
         pkg_payload::write_payload(merged_root, &manifest, &mut sink)
             .map_err(|e| emit_err(e.to_string()))?;
         let (payload_sha, payload_size) = sink.finish().map_err(|e| emit_err(e.to_string()))?;
+        // Persist past this scope -- the dispatcher copies it to the
+        // canonical path later; keep() disables tempfile's drop-unlink.
+        let (_kept, temp_path) = temp.keep().map_err(|e| emit_err(e.to_string()))?;
 
         manifest.payload = PayloadRef {
             algorithm: "tar.zst".to_string(),
@@ -2537,6 +2549,70 @@ mod skeleton_prune_tests {
         assert!(paths.contains(&"/usr/lib64/libbsd.so.0"));
         // Payload is built from the pruned list -- it must round-trip.
         assert_eq!(payloads.len(), 1);
+    }
+
+    #[test]
+    fn emit_payload_handles_slash_bearing_subpkg_name() {
+        // Regression (1c6589b): a `lang/*` subpkg name embeds a '/'.
+        // The streamed payload temp file must NOT derive its name from
+        // the subpkg, or it lands under a not-yet-created nested dir
+        // (payload_root/lang/) and File::create fails with ENOENT.
+        let merged = tempfile::tempdir().unwrap();
+        let root = merged.path();
+        let mo_rel = "usr/share/locale/af/LC_MESSAGES/bash.mo";
+        let on_disk = root.join(mo_rel);
+        std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+        std::fs::write(&on_disk, b"").unwrap();
+
+        let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subpackages.insert(
+            "lang/af".into(),
+            vec![FileEntry::Regular(RegularFile {
+                path: format!("/{mo_rel}"),
+                ..Default::default()
+            })],
+        );
+
+        let identity = PackageIdentity {
+            name: "bash".into(),
+            version: "5.3".into(),
+            release: 4,
+            arch: "noarch".into(),
+        };
+        let src = tempfile::tempdir().unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None).unwrap();
+        let remap = std::collections::HashMap::new();
+        let overrides = crate::overrides::OverridesToml::default();
+        let skeleton: BTreeSet<String> = BTreeSet::new();
+
+        let (manifests, payloads) = emit_manifests(
+            &identity,
+            &subpackages,
+            &licenses,
+            &remap,
+            root,
+            &overrides,
+            &skeleton,
+            "GPL-3.0-or-later",
+            &Meta::default(),
+        )
+        .unwrap();
+
+        assert_eq!(manifests[0].package.subpkg, "lang/af");
+        assert_eq!(payloads.len(), 1);
+        assert!(
+            payloads[0]
+                .0
+                .to_str()
+                .unwrap()
+                .starts_with("bash/lang/af/5.3/4/"),
+            "canonical rel path keeps the slash: {:?}",
+            payloads[0].0
+        );
+        assert!(
+            payloads[0].1.exists(),
+            "streamed payload temp file must exist post-emit for the publisher to copy"
+        );
     }
 
     #[test]
