@@ -108,6 +108,30 @@ fn scan_finds_elf_and_skips_non_elf() {
 }
 
 #[test]
+fn scan_skips_relocatable_objects() {
+    // crtbegin.o/crtend.o carry ELF magic but are ET_REL relocatable
+    // objects. eu-strip on them destroys link-time sections, so scan must
+    // not report them -- even though they pass the 4-byte magic check.
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("usr/lib/gcc")).unwrap();
+    fs::create_dir_all(root.path().join("usr/bin")).unwrap();
+
+    // ELFCLASS64, little-endian, e_type at offset 16.
+    let header = |etype: u8| {
+        let mut h = vec![0u8; 20];
+        h[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        h[16] = etype;
+        h
+    };
+    fs::write(root.path().join("usr/lib/gcc/crtbegin.o"), header(1)).unwrap(); // ET_REL
+    fs::write(root.path().join("usr/bin/tool"), header(2)).unwrap(); // ET_EXEC
+
+    let found = scan(root.path()).unwrap();
+    assert_eq!(found.len(), 1, "ET_REL skipped, ET_EXEC kept");
+    assert_eq!(found[0].install_path, "/usr/bin/tool");
+}
+
+#[test]
 fn scan_empty_tree_is_empty() {
     let root = tempfile::tempdir().unwrap();
     assert!(scan(root.path()).unwrap().is_empty());

@@ -94,9 +94,34 @@ pub trait Separator {
     fn separate(&self, input: &Path, debug_out: &Path) -> Result<(), Error>;
 }
 
+// ELF `e_ident[EI_DATA]` endianness markers, and the one `e_type` value the
+// strip pass must never touch.
+const ELFDATA2LSB: u8 = 1;
+const ELFDATA2MSB: u8 = 2;
+const ET_REL: u16 = 1;
+
+/// `e_type` of an ELF image read straight from the header. `None` when the
+/// buffer is too short to carry one or `EI_DATA` is not a known endianness.
+/// `e_type` sits at offset 16 (`EI_NIDENT`) for both ELFCLASS32 and
+/// ELFCLASS64, so a single offset serves both.
+fn elf_object_type(data: &[u8]) -> Option<u16> {
+    let little = match *data.get(5)? {
+        ELFDATA2LSB => true,
+        ELFDATA2MSB => false,
+        _ => return None,
+    };
+    let raw = [*data.get(16)?, *data.get(17)?];
+    Some(if little {
+        u16::from_le_bytes(raw)
+    } else {
+        u16::from_be_bytes(raw)
+    })
+}
+
 /// Walk a staging tree and return every ELF file, sorted by install path.
 /// A file with ELF magic but an unreadable build-id is still reported with
 /// `build_id: None` -- that is a downstream warning, not a scan failure.
+/// Relocatable objects (`ET_REL`) are excluded: see [`scan_dir`].
 pub fn scan(staging: &Path) -> Result<Vec<ElfScan>, Error> {
     let mut out = Vec::new();
     scan_dir(staging, staging, &mut out)?;
@@ -144,6 +169,14 @@ fn scan_dir(root: &Path, dir: &Path, out: &mut Vec<ElfScan>) -> Result<(), Error
                 path: path.clone(),
                 source,
             })?;
+            // crtbegin.o/crtend.o carry ELF magic but are ET_REL relocatable
+            // objects; eu-strip on them destroys link-time sections
+            // (__TMC_END__/__FRAME_END__). The spec strips only executables
+            // and shared objects -- the same link-time case it already exempts
+            // for static archives, which survive only by lacking ELF magic.
+            if elf_object_type(&data) == Some(ET_REL) {
+                continue;
+            }
             let build_id = read_build_id(&data).unwrap_or(None);
             let install_path = install_path_of(root, &path)?;
             out.push(ElfScan {
