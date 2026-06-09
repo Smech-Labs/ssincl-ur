@@ -65,6 +65,11 @@ pub struct StageOverrides {
 pub struct OverridesToml {
     pub extra_requires: Vec<String>,
     pub extra_conflicts: Vec<String>,
+    /// Per-subpackage runtime requires, keyed by subpackage name. A
+    /// bare token targets a sibling subpackage of this recipe
+    /// (version-pinned); a token with a `/` is a literal external
+    /// package capability. Applied on top of `extra_requires`.
+    pub subpackage_requires: BTreeMap<String, Vec<String>>,
     /// Ordered (key, value) pairs derived from `[env]`. Order is the
     /// BTreeMap iteration order (alphabetical by key) so probes
     /// receive a deterministic env layering.
@@ -96,6 +101,7 @@ impl OverridesToml {
         OverridesToml {
             extra_requires: recipe.deps.extra_requires.clone(),
             extra_conflicts: recipe.deps.extra_conflicts.clone(),
+            subpackage_requires: recipe.deps.subpackage_requires.clone(),
             extra_env,
             probe_args: recipe.probe_args.clone(),
             disabled_probes: recipe.probes.disabled.clone(),

@@ -102,6 +102,11 @@ pub struct Abi {
 pub struct ExtraDeps {
     pub extra_requires: Vec<String>,
     pub extra_conflicts: Vec<String>,
+    /// Per-subpackage runtime requires, keyed by subpackage name. A
+    /// bare token (no `/`) targets a sibling subpackage of this recipe
+    /// (version-pinned, like the implicit bin -> data edge); a token
+    /// with a `/` is a literal external package capability.
+    pub subpackage_requires: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -262,6 +267,8 @@ struct RawExtraDeps {
     extra_requires: Vec<String>,
     #[serde(default)]
     extra_conflicts: Vec<String>,
+    #[serde(default)]
+    subpackage_requires: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -477,6 +484,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         deps: ExtraDeps {
             extra_requires: raw.deps.extra_requires,
             extra_conflicts: raw.deps.extra_conflicts,
+            subpackage_requires: raw.deps.subpackage_requires,
         },
         probes: Probes {
             disabled,
@@ -1166,6 +1174,40 @@ reason = "STL flip"
         assert_eq!(r.stage.max.as_deref(), Some("stage2"));
         assert!(r.abi.force_rebuild_consumers);
         assert_eq!(r.abi.reason.as_deref(), Some("STL flip"));
+    }
+
+    #[test]
+    fn subpackage_requires_parse_in_recipe_file() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "libxcrypt"
+version = "4.5.2"
+release = 1
+license_hint = "LGPL-2.1-or-later"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[deps]
+extra_requires = ["zlib"]
+
+[deps.subpackage_requires]
+source = ["dev", "other/lib"]
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.deps.extra_requires, vec!["zlib"]);
+        assert_eq!(
+            r.deps.subpackage_requires.get("source"),
+            Some(&vec!["dev".to_string(), "other/lib".to_string()])
+        );
+        assert!(r.deps.subpackage_requires.get("dev").is_none());
     }
 
     #[test]

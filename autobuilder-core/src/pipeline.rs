@@ -1193,6 +1193,26 @@ fn emit_manifests(
                         .iter()
                         .map(|r| (Capability::package(r.clone()), String::new()))
                         .collect();
+                    // Per-subpackage operator-declared requires. A bare
+                    // token targets a sibling subpackage of this recipe
+                    // (version-pinned, like the bin -> data edge below); a
+                    // token with a `/` is a literal external capability.
+                    if let Some(extra) = overrides.subpackage_requires.get(subpkg) {
+                        for tok in extra {
+                            if tok.contains('/') {
+                                requires
+                                    .insert(Capability::package(tok.clone()), String::new());
+                            } else {
+                                requires.insert(
+                                    Capability::package(format!(
+                                        "{}/{}",
+                                        identity.name, tok
+                                    )),
+                                    format!("={}", identity.version),
+                                );
+                            }
+                        }
+                    }
                     for soname in &needed_sonames {
                         if provided_sonames.contains(soname) {
                             continue;
@@ -2676,5 +2696,81 @@ mod skeleton_prune_tests {
                 m.package.subpkg
             );
         }
+    }
+
+    #[test]
+    fn subpackage_requires_targets_one_subpackage_only() {
+        let merged = tempfile::tempdir().unwrap();
+        let root = merged.path();
+        for rel in ["usr/include/foo.h", "usr/src/foo/foo.c"] {
+            let on_disk = root.join(rel);
+            std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+            std::fs::write(&on_disk, b"").unwrap();
+        }
+
+        let reg = |path: &str| {
+            FileEntry::Regular(RegularFile {
+                path: path.into(),
+                ..Default::default()
+            })
+        };
+        let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subpackages.insert("dev".into(), vec![reg("/usr/include/foo.h")]);
+        subpackages.insert("source".into(), vec![reg("/usr/src/foo/foo.c")]);
+
+        let identity = PackageIdentity {
+            name: "foo".into(),
+            version: "1.2.3".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        };
+        let src = tempfile::tempdir().unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None).unwrap();
+        let remap = std::collections::HashMap::new();
+        let mut overrides = crate::overrides::OverridesToml::default();
+        // -source overlays -dev (sibling, version-pinned) and pulls an
+        // external capability; -dev must get neither.
+        overrides.subpackage_requires.insert(
+            "source".into(),
+            vec!["dev".into(), "other/lib".into()],
+        );
+
+        let (manifests, _) = emit_manifests(
+            &identity,
+            &subpackages,
+            &licenses,
+            &remap,
+            root,
+            &overrides,
+            &BTreeSet::new(),
+            "MIT",
+            &Meta::default(),
+        )
+        .unwrap();
+
+        let source = manifests
+            .iter()
+            .find(|m| m.package.subpkg == "source")
+            .unwrap();
+        assert_eq!(
+            source.deps.requires.get(&Capability::package("foo/dev")),
+            Some(&"=1.2.3".to_string()),
+            "bare sibling token expands to <name>/<token> with version pin"
+        );
+        assert_eq!(
+            source.deps.requires.get(&Capability::package("other/lib")),
+            Some(&String::new()),
+            "slash-bearing token is a literal external capability, unpinned"
+        );
+
+        let dev = manifests
+            .iter()
+            .find(|m| m.package.subpkg == "dev")
+            .unwrap();
+        assert!(
+            dev.deps.requires.is_empty(),
+            "per-subpackage requires must not leak to other subpackages: {:?}",
+            dev.deps.requires
+        );
     }
 }
