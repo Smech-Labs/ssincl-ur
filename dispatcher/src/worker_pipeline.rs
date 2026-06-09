@@ -889,7 +889,12 @@ fn assemble_sysroot_if_needed(
     // is the only cross-recipe source.
     let mut overlay_repos: Vec<&Path> = Vec::new();
     if let Some(store) = closure_store {
-        overlay_repos.push(store);
+        // Skip a store that isn't a populated repo yet: the first
+        // member of a closure builds against an empty/absent store,
+        // and pkg_sysroot errors on a chain repo with no `pkgs/` dir.
+        if store.join("pkgs").is_dir() {
+            overlay_repos.push(store);
+        }
     }
     if let Some(dev) = stage_dev {
         overlay_repos.push(dev.root.as_path());
