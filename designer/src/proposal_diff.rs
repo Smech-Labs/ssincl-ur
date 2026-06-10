@@ -415,10 +415,12 @@ fn build_recipe_diff(candidate_dir: &Path, canonical_dir: Option<&Path>) -> Reci
         let old_p = canon.get(name);
         let file = match (old_p, new_p) {
             (None, Some(np)) => match read_text(np) {
+                // An added file is a unidiff from empty -> all `+` lines,
+                // so the SPA colours the whole file like any other diff.
                 Some(t) => RecipeFileDiff {
                     name: name.clone(),
                     status: "added",
-                    unidiff: None,
+                    unidiff: Some(unified("", &t, name)),
                     new_text: Some(t),
                     note: None,
                 },
@@ -430,12 +432,22 @@ fn build_recipe_diff(candidate_dir: &Path, canonical_dir: Option<&Path>) -> Reci
                     note: Some("binary file".into()),
                 },
             },
-            (Some(_), None) => RecipeFileDiff {
-                name: name.clone(),
-                status: "removed",
-                unidiff: None,
-                new_text: None,
-                note: None,
+            (Some(op), None) => match read_text(op) {
+                // Removed file: unidiff to empty -> all `-` lines.
+                Some(o) => RecipeFileDiff {
+                    name: name.clone(),
+                    status: "removed",
+                    unidiff: Some(unified(&o, "", name)),
+                    new_text: None,
+                    note: None,
+                },
+                None => RecipeFileDiff {
+                    name: name.clone(),
+                    status: "removed",
+                    unidiff: None,
+                    new_text: None,
+                    note: Some("binary file".into()),
+                },
             },
             (Some(op), Some(np)) => {
                 let (old_t, new_t) = (read_text(op), read_text(np));
@@ -1228,6 +1240,47 @@ mod tests {
         assert_eq!(s.baseline_nvr.as_deref(), Some("m4-1.4.19-4"));
         let cd = s.contents_delta.as_ref().unwrap();
         assert!(cd.added.iter().any(|l| l.contains("/usr/bin/m4x")), "{cd:?}");
+    }
+
+    #[test]
+    fn recipe_diff_unidiffs_added_removed_and_modified_skips_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        let canon = tmp.path().join("canon");
+        let w = |dir: &Path, rel: &str, body: &str| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        // recipe.toml modified; new.patch added; old.patch removed;
+        // keep.asc byte-identical on both sides.
+        w(&cand, "recipe.toml", "[recipe]\nname=\"x\"\nrelease=5\n");
+        w(&canon, "recipe.toml", "[recipe]\nname=\"x\"\nrelease=4\n");
+        w(&cand, "patches/new.patch", "+added line\n");
+        w(&canon, "patches/old.patch", "-gone line\n");
+        w(&cand, "patches/keep.asc", "SAME\n");
+        w(&canon, "patches/keep.asc", "SAME\n");
+
+        let d = build_recipe_diff(&cand, Some(&canon));
+        let f = |name: &str| d.files.iter().find(|f| f.name == name).unwrap();
+
+        let np = f("patches/new.patch");
+        assert_eq!(np.status, "added");
+        let u = np.unidiff.as_ref().expect("added carries unidiff");
+        assert!(u.contains("+added line"), "{u}");
+
+        let op = f("patches/old.patch");
+        assert_eq!(op.status, "removed");
+        let u = op.unidiff.as_ref().expect("removed carries unidiff");
+        assert!(u.contains("-gone line"), "{u}");
+
+        let rt = f("recipe.toml");
+        assert_eq!(rt.status, "modified");
+        assert!(rt.unidiff.is_some());
+
+        // Unchanged file is still listed (status unchanged) -- the SPA
+        // filters it; the data layer just reports it.
+        assert_eq!(f("patches/keep.asc").status, "unchanged");
     }
 
     #[test]
