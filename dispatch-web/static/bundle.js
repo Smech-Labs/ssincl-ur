@@ -4196,7 +4196,9 @@
     const pre = h("pre", { class: "cd-lines" });
     for (const r of rows) {
       const sub = padEnd(`[${r.subpkg}]`, 20);
-      const own = padEnd(`${r.uid}:${r.gid}`, 17);
+      // Align on the colon: uid right-justified, gid left-justified, so
+      // 0:0 and 23123:23123 keep the colon (and the path) in column.
+      const own = `${String(r.uid).padStart(8)}:${padEnd(r.gid, 8)}`;
       const path = r.target ? `${r.path} -> ${r.target}` : r.path;
       const line = `${r.sign} ${sub} ${lsPerms(r.kind, r.mode)} ${own} ${path}\n`;
       pre.appendChild(h("span", { class: r.sign === "+" ? "cd-add" : "cd-del" }, line));
