@@ -4125,22 +4125,71 @@
     return det;
   }
 
-  function renderContentsDelta(cd) {
-    const sec = (label, lines, cls) => {
-      if (!lines || !lines.length) return null;
-      return lazyPre(`${label} (${lines.length})`, () => lines.join("\n"), `contents-${cls}`);
-    };
-    const wrap = h("div", { class: "contents-delta" });
-    const parts = [
-      sec("added", cd.added, "add"),
-      sec("removed", cd.removed, "del"),
-      sec("changed", cd.changed, "chg"),
-    ].filter(Boolean);
-    if (!parts.length) {
+  // Package-level semantic contents diff (the headline): subpackage
+  // set delta + a unified, path-sorted file table. Status glyph + a
+  // single "change" column listing only the attributes that differ
+  // (type/mode/owner/subpkg/symlink-target); size/sha churn never
+  // appears.
+  function renderPackageContentsDiff(c) {
+    const wrap = h("div", { class: "pkg-contents-diff" });
+    const head = h("p", { class: "cd-subpkgs" }, "subpackages: ");
+    const chips = [];
+    (c.subpkgs_added || []).forEach((s) =>
+      chips.push(h("span", { class: "cd-added" }, `+${s}`)));
+    (c.subpkgs_removed || []).forEach((s) =>
+      chips.push(h("span", { class: "cd-removed" }, `-${s}`)));
+    if (chips.length) {
+      chips.forEach((chip, i) => {
+        if (i) head.appendChild(document.createTextNode(" "));
+        head.appendChild(chip);
+      });
+    } else {
+      head.appendChild(h("span", { class: "note" }, "(unchanged)"));
+    }
+    wrap.appendChild(head);
+
+    const rows = c.rows || [];
+    if (!rows.length) {
       wrap.appendChild(h("p", { class: "note" }, "(no file changes)"));
       return wrap;
     }
-    parts.forEach((p) => wrap.appendChild(p));
+    const glyph = { added: "+", removed: "-", changed: "~" };
+    const tbody = h("tbody");
+    for (const r of rows) {
+      tbody.appendChild(
+        h(
+          "tr",
+          { class: `cd-${r.status}` },
+          h("td", { class: "cd-glyph" }, glyph[r.status] || "?"),
+          h("td", { class: "cd-path" }, r.path),
+          h("td", null, r.subpkg),
+          h("td", null, r.kind),
+          h("td", { class: "cd-own" }, `${r.uid}:${r.gid}`),
+          h("td", { class: "cd-change" }, r.change),
+        ),
+      );
+    }
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "cd-table" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, ""),
+            h("th", null, "path"),
+            h("th", null, "sub"),
+            h("th", null, "type"),
+            h("th", null, "own"),
+            h("th", null, "change"),
+          ),
+        ),
+        tbody,
+      ),
+    );
     return wrap;
   }
 
@@ -4190,19 +4239,9 @@
     if (s.new_pkgmeta_text != null) {
       box.appendChild(lazyPre("full pkg-meta", () => s.new_pkgmeta_text));
     }
-    if (s.contents_delta) {
-      box.appendChild(renderContentsDelta(s.contents_delta));
-    } else if (s.new_contents) {
-      // nvr is name-version-release; name itself may carry hyphens.
-      const nvrName = s.new_nvr
-        ? s.new_nvr.split("-").slice(0, -2).join("-")
-        : null;
-      box.appendChild(
-        lazyPre(`contents (${s.new_contents.length})`, () =>
-          contentsFragment(s.new_contents.join("\n"), nvrName),
-        ),
-      );
-    }
+    // The per-file added/removed/changed view now lives in the
+    // package-level contents diff above (renderPackageContentsDiff);
+    // these boxes carry only the raw pkg-meta unidiff + full text.
     return box;
   }
 
@@ -4224,7 +4263,18 @@
     wrap.appendChild(h("h5", null, "recipe"));
     wrap.appendChild(renderRecipeDiffSection(diff.recipe));
     wrap.appendChild(h("h5", null, "package"));
-    wrap.appendChild(renderSubpkgDiffSection(diff.subpackages));
+    if (diff.contents) {
+      wrap.appendChild(renderPackageContentsDiff(diff.contents));
+    }
+    // Raw per-subpackage pkg-meta (unidiff + full text), collapsed --
+    // the semantic table above is the headline.
+    const raw = h(
+      "details",
+      { class: "subpkg-raw" },
+      h("summary", null, "per-subpackage pkg-meta"),
+    );
+    raw.appendChild(renderSubpkgDiffSection(diff.subpackages));
+    wrap.appendChild(raw);
     return wrap;
   }
 
