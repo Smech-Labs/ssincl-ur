@@ -4079,18 +4079,26 @@
 
   function renderRecipeDiffSection(recipe) {
     const wrap = h("div", { class: "recipe-diff" });
-    if (!recipe || !recipe.files || !recipe.files.length) {
-      wrap.appendChild(h("p", { class: "empty" }, "(no recipe files)"));
+    // Only changed files are interesting; an unchanged recipe file is
+    // noise on a review page.
+    const files = ((recipe && recipe.files) || []).filter(
+      (f) => f.status !== "unchanged",
+    );
+    if (!files.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "(no recipe changes)"));
       return wrap;
     }
-    for (const f of recipe.files) {
+    for (const f of files) {
       let body;
-      if (f.note) body = h("p", { class: "note" }, f.note);
-      else if (f.unidiff) body = renderUnidiff(f.unidiff);
+      // Every changed text file carries a unidiff (added = all-+,
+      // removed = all--, modified = the hunks); render them all with
+      // the same per-line colouring. Notes cover binary files.
+      if (f.unidiff) body = renderUnidiff(f.unidiff);
+      else if (f.note) body = h("p", { class: "note" }, f.note);
       else if (f.new_text != null) body = h("pre", { class: "toml" }, f.new_text);
       else if (f.status === "removed") {
         body = h("p", { class: "note" }, "(removed -- in target repo, dropped by this proposal)");
-      } else body = h("p", { class: "note" }, "(unchanged)");
+      } else body = h("p", { class: "note" }, "(no diff)");
       const open = f.status === "modified" || f.status === "added";
       wrap.appendChild(
         h(
@@ -4194,6 +4202,15 @@
       h(
         "table",
         { class: "cd-table" },
+        h(
+          "colgroup",
+          null,
+          h("col", { class: "cw-sign" }),
+          h("col", { class: "cw-sub" }),
+          h("col", { class: "cw-perms" }),
+          h("col", { class: "cw-own" }),
+          h("col", { class: "cw-path" }),
+        ),
         h(
           "thead",
           null,
