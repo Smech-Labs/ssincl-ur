@@ -105,12 +105,27 @@ impl Journal {
     // ---- closures ----
 
     pub fn insert_closure(&self, new: &NewClosure) -> Result<ClosureId, Error> {
+        self.insert_closure_with_state(new, ClosureState::Active, None)
+    }
+
+    /// Insert a closure in an explicit initial state, optionally with an
+    /// operator note. `insert_closure` defaults to `Active` and no note;
+    /// `closure_create --paused` uses `Paused` so a mass import can file
+    /// every target before the runner sees any of them. Only `Active`
+    /// and `Paused` are sensible starts; terminal states are reachable
+    /// only via `set_closure_state`.
+    pub fn insert_closure_with_state(
+        &self,
+        new: &NewClosure,
+        state: ClosureState,
+        note: Option<&str>,
+    ) -> Result<ClosureId, Error> {
         let id = ClosureId::new();
         let now = now_rfc3339();
         self.conn.execute(
-            "INSERT INTO closures (id, name, spec_path, state, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            params![&id, &new.name, &new.spec_path, ClosureState::Active.as_str(), &now],
+            "INSERT INTO closures (id, name, spec_path, state, created_at, updated_at, note) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+            params![&id, &new.name, &new.spec_path, state.as_str(), &now, note],
         )?;
         Ok(id)
     }

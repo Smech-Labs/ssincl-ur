@@ -350,6 +350,21 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "closure_create",
+                "description":
+                    "Create a new, empty closure. With `paused: true` (the default for mass imports) it starts in the paused state, so the runner ignores it until `closure_resume` is called -- file every target with `redo`/`candidate_submit` first, then resume once. This avoids the create-then-pause race where the runner grabs the first submitted target before the pause lands. With `paused: false` the closure starts active, equivalent to letting `redo`/`candidate_submit` auto-create it. Refuses if a closure with this name already exists (abandon it first to recreate). `note` is recorded on the closure row. Creating a closure files no targets; it only allocates the named container.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name":   { "type": "string" },
+                        "paused": { "type": "boolean" },
+                        "note":   { "type": "string" }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "closure_pause",
                 "description":
                     "Pause an active closure. The runner skips paused closures when picking the next target.",
@@ -716,6 +731,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "suggestion_list" => tool_suggestion_list(journal, &args),
         "proposal_decide" => tool_proposal_decide(ctx, &args),
         "block_resolve" => tool_block_resolve(ctx, &args),
+        "closure_create" => tool_closure_create(ctx, &args),
         "closure_pause" => tool_closure_pause(ctx, &args),
         "closure_resume" => tool_closure_resume(ctx, &args),
         "closure_abandon" => tool_closure_abandon(ctx, &args),
@@ -1590,6 +1606,47 @@ fn target_json(t: &crate::rows::Target) -> Value {
         "blocked_on": t.blocked_on,
         "updated_at": t.updated_at,
     })
+}
+
+fn tool_closure_create(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let name = arg_string(args, "name")?;
+    let paused = args.get("paused").and_then(Value::as_bool).unwrap_or(true);
+    let note = opt_arg_string(args, "note");
+
+    if ctx
+        .journal
+        .closure_by_name(&name)
+        .map_err(|e| format!("{e}"))?
+        .is_some()
+    {
+        return Err(format!(
+            "closure {name:?} already exists; abandon it first to recreate"
+        ));
+    }
+
+    let state = if paused {
+        ClosureState::Paused
+    } else {
+        ClosureState::Active
+    };
+    ctx.journal
+        .insert_closure_with_state(
+            &crate::rows::NewClosure { name: name.clone(), spec_path: String::new() },
+            state,
+            note.as_deref(),
+        )
+        .map_err(|e| format!("{e}"))?;
+
+    let after = ctx
+        .journal
+        .closure_by_name(&name)
+        .map_err(|e| format!("{e}"))?
+        .ok_or_else(|| format!("closure {name:?} vanished after insert"))?;
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "closure": closure_json(&after),
+        "designer_woken": woken,
+    }))
 }
 
 fn tool_closure_pause(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
@@ -2791,6 +2848,7 @@ mod tests {
                 "suggestion_list",
                 "proposal_decide",
                 "block_resolve",
+                "closure_create",
                 "closure_pause",
                 "closure_resume",
                 "closure_abandon",
@@ -3565,6 +3623,40 @@ mod tests {
     }
 
     // ---- closure control ----
+
+    #[test]
+    fn closure_create_defaults_to_paused() {
+        let j = fresh();
+        let v = call(&j, "closure_create", json!({ "name": "import-batch" }));
+        let body = payload(&v);
+        assert_eq!(body["closure"]["state"], "paused");
+        assert_eq!(body["closure"]["name"], "import-batch");
+        assert_eq!(j.closure_by_name("import-batch").unwrap().unwrap().state.as_str(), "paused");
+    }
+
+    #[test]
+    fn closure_create_active_when_paused_false() {
+        let j = fresh();
+        let v = call(&j, "closure_create", json!({ "name": "live", "paused": false }));
+        let body = payload(&v);
+        assert_eq!(body["closure"]["state"], "active");
+    }
+
+    #[test]
+    fn closure_create_records_note() {
+        let j = fresh();
+        let v = call(&j, "closure_create", json!({ "name": "n", "note": "mass import 2026-06-10" }));
+        let body = payload(&v);
+        assert_eq!(body["closure"]["note"], "mass import 2026-06-10");
+    }
+
+    #[test]
+    fn closure_create_rejects_existing_name() {
+        let j = fresh();
+        let _ = seed_closure(&j, "stage1");
+        let v = call(&j, "closure_create", json!({ "name": "stage1" }));
+        assert_eq!(v["result"]["isError"], true);
+    }
 
     #[test]
     fn closure_pause_active_to_paused() {
