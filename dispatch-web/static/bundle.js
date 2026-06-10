@@ -4996,9 +4996,16 @@
       // ?job= scopes the server walk to this attempt's directory --
       // the whole-tree walk made this expander the slowest fetch on
       // the target page.
-      fetch(`/local/scratch?job=${encodeURIComponent(attempt.job_id)}`, {
-        headers: { Accept: "application/json" },
-      })
+      // Pass the target N-V-R so the server can fall back to the
+      // per-closure store: a closure member never has a per-job scratch
+      // dir, its output is N-V-R-keyed in <closure>/store.
+      fetch(
+        `/local/scratch?job=${encodeURIComponent(attempt.job_id)}` +
+          `&name=${encodeURIComponent(t.name)}` +
+          `&version=${encodeURIComponent(t.version)}` +
+          `&release=${encodeURIComponent(t.release)}`,
+        { headers: { Accept: "application/json" } },
+      )
         .then((r) => r.json().then((d) => ({ ok: r.ok, status: r.status, data: d })))
         .then((res) => {
           clear(slot);
@@ -5023,7 +5030,7 @@
               h(
                 "p",
                 { class: "empty" },
-                `(scratch attempt ${attempt.job_id} not on disk -- may have been swept; expected at <scratch_root>/${attempt.job_id}/)`,
+                `(no build outputs for ${attempt.job_id} in the scratch repo or any closure store -- may have been swept)`,
               ),
             );
             return;

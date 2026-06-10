@@ -28,6 +28,12 @@ use serde::Serialize;
 #[derive(Clone, Default)]
 pub struct LocalScratch {
     pub root: Option<Arc<PathBuf>>,
+    /// Per-closure store parent (`<data-dir>/designer/closures/`). A
+    /// closure member publishes into `<closures_root>/<closure>/store`
+    /// keyed by N-V-R, never under the per-job scratch dir, so a
+    /// `?job=` lookup for one falls back here when the caller also
+    /// supplies the N-V-R. `None` disables the fallback.
+    pub closures_root: Option<Arc<PathBuf>>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -118,6 +124,33 @@ pub fn load_view_for_job(scratch_root: &Path, job_id: &str) -> Result<ScratchVie
         attempts.insert(job_id.to_string(), pkgs);
     }
     Ok(finalise(scratch_root, attempts, skipped))
+}
+
+/// Closure-member fallback for `load_view_for_job`: a closure build
+/// publishes into `<closures_root>/<closure>/store` keyed by N-V-R, not
+/// under the per-job scratch dir, so locate the store holding this
+/// N-V-R and project its matching packages as if they were the job's
+/// scratch attempt. An absent store (no closure carries the N-V-R)
+/// yields an empty attempts list, same wire shape as a swept job.
+pub fn load_view_for_closure_nvr(
+    closures_root: &Path,
+    job_id: &str,
+    name: &str,
+    version: &str,
+    release: u32,
+) -> Result<ScratchView, String> {
+    let Some(store) = crate::packages::closure_store_for_nvr(closures_root, name, version, release)
+    else {
+        return Ok(finalise(closures_root, BTreeMap::new(), 0));
+    };
+    let mut pkgs: Vec<ScratchPkg> = Vec::new();
+    let mut skipped: u64 = 0;
+    collect_pkg_metas(&store, &store, &mut pkgs, &mut skipped);
+    let release = release.to_string();
+    pkgs.retain(|p| p.name == name && p.version == version && p.release == release);
+    let mut attempts: BTreeMap<String, Vec<ScratchPkg>> = BTreeMap::new();
+    attempts.insert(job_id.to_string(), pkgs);
+    Ok(finalise(&store, attempts, skipped))
 }
 
 fn finalise(
@@ -431,5 +464,40 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         assert_eq!(v.totals.attempts, 1);
         assert_eq!(v.totals.pkg_metas, 1);
         assert_eq!(v.skipped_files, 1);
+    }
+
+    #[test]
+    fn closure_nvr_fallback_projects_store_outputs_for_the_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let closures = tmp.path().join("designer").join("closures");
+        let store = closures.join("libcrypt-soname").join("store");
+        write(&store.join("pkgs/bash/bin/5.3/6/x86_64/pkg-meta"), VALID_PKG_META);
+        // A different recipe sharing the store must not leak in.
+        write(
+            &store.join("pkgs/libxcrypt/lib/4.5.2/10/x86_64/pkg-meta"),
+            VALID_PKG_META,
+        );
+
+        let v = load_view_for_closure_nvr(&closures, "01KJOB", "bash", "5.3", 6).unwrap();
+        assert_eq!(v.totals.attempts, 1);
+        let a = &v.attempts[0];
+        assert_eq!(a.job_id, "01KJOB");
+        assert_eq!(a.packages.len(), 1);
+        assert_eq!(a.packages[0].name, "bash");
+        assert_eq!(a.packages[0].subpkg, "bin");
+        assert_eq!(a.packages[0].compressed, 2907);
+    }
+
+    #[test]
+    fn closure_nvr_fallback_empty_when_no_store_carries_the_nvr() {
+        let tmp = tempfile::tempdir().unwrap();
+        let closures = tmp.path().join("designer").join("closures");
+        write(
+            &closures.join("other/store/pkgs/bash/bin/5.3/6/x86_64/pkg-meta"),
+            VALID_PKG_META,
+        );
+        // Same name, different version/release -> no store matches.
+        let v = load_view_for_closure_nvr(&closures, "01KJOB", "bash", "9.9", 1).unwrap();
+        assert_eq!(v.totals.pkg_metas, 0);
     }
 }

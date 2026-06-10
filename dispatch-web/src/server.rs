@@ -31,7 +31,9 @@ use crate::repos::{
     LocalRepos, load_detail as load_repo_detail, load_runs_view, load_view as load_repos_view,
 };
 use crate::scratch::{
-    LocalScratch, load_view as load_scratch_view, load_view_for_job as load_scratch_view_for_job,
+    LocalScratch, load_view as load_scratch_view,
+    load_view_for_closure_nvr as load_scratch_view_for_closure_nvr,
+    load_view_for_job as load_scratch_view_for_job,
 };
 use crate::stages::{LocalStages, load_view as load_stages_view};
 use crate::trust::{LocalTrust, load_view as load_trust_view};
@@ -786,35 +788,96 @@ struct ScratchQuery {
     /// job; without the filter they paid a full walk of every
     /// attempt under the scratch root.
     job: Option<String>,
+    /// Closure-member fallback coordinate. A closure build publishes by
+    /// N-V-R into a per-closure store, never under the per-job scratch
+    /// dir, so when `?job=` finds nothing and all three are supplied
+    /// the view is filled from the closure store holding this N-V-R.
+    name: Option<String>,
+    version: Option<String>,
+    release: Option<String>,
 }
 
 async fn serve_local_scratch(
     State(ls): State<LocalScratch>,
     Query(q): Query<ScratchQuery>,
 ) -> Response {
-    let Some(root) = ls.root.as_deref() else {
-        return json_error_static(
+    let Some(job_id) = q.job.as_deref() else {
+        // Whole-tree listing: requires the scratch root (the listing is
+        // job-id-keyed, and the closure store carries no job-id, so a
+        // closure-only tree has nothing to enumerate here).
+        let Some(root) = ls.root.as_deref() else {
+            return json_error_static(
+                StatusCode::NOT_FOUND,
+                "local scratch not configured",
+                "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at <data-dir>/repo/scratch/ (have any designer/scratch builds published yet?)",
+            );
+        };
+        return match load_scratch_view(root) {
+            Ok(v) => json_ok(&v),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "scratch", &reason),
+        };
+    };
+
+    if !is_safe_job_id(job_id) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "scratch",
+            &format!("invalid job_id '{job_id}'"),
+        );
+    }
+
+    // Per-job scratch dir first (a bare scratch dispatch publishes
+    // there). Hold the view so an empty one can still render after the
+    // closure fallback declines.
+    let per_job = match ls.root.as_deref() {
+        Some(root) => match load_scratch_view_for_job(root, job_id) {
+            Ok(v) => Some(v),
+            Err(reason) => {
+                return json_error(StatusCode::UNPROCESSABLE_ENTITY, "scratch", &reason);
+            }
+        },
+        None => None,
+    };
+    if per_job.as_ref().map(|v| v.totals.pkg_metas > 0).unwrap_or(false) {
+        return json_ok(&per_job.unwrap());
+    }
+
+    // Closure-member fallback: a closure build's output is N-V-R-keyed
+    // in a per-closure store, so fill the view from there when the
+    // caller supplies the coordinate.
+    if let (Some(closures), Some(name), Some(version), Some(release)) = (
+        ls.closures_root.as_deref(),
+        q.name.as_deref(),
+        q.version.as_deref(),
+        q.release.as_deref(),
+    ) {
+        if !is_safe_pkg_component(name) || !is_safe_pkg_component(version) {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "scratch",
+                &format!("invalid package coordinate '{name}'/'{version}'"),
+            );
+        }
+        let Ok(release_n) = release.parse::<u32>() else {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "scratch",
+                &format!("release '{release}' is not a u32"),
+            );
+        };
+        return match load_scratch_view_for_closure_nvr(closures, job_id, name, version, release_n) {
+            Ok(v) => json_ok(&v),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "scratch", &reason),
+        };
+    }
+
+    match per_job {
+        Some(v) => json_ok(&v),
+        None => json_error_static(
             StatusCode::NOT_FOUND,
             "local scratch not configured",
             "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at <data-dir>/repo/scratch/ (have any designer/scratch builds published yet?)",
-        );
-    };
-    let view = match q.job.as_deref() {
-        Some(job_id) => {
-            if !is_safe_job_id(job_id) {
-                return json_error(
-                    StatusCode::BAD_REQUEST,
-                    "scratch",
-                    &format!("invalid job_id '{job_id}'"),
-                );
-            }
-            load_scratch_view_for_job(root, job_id)
-        }
-        None => load_scratch_view(root),
-    };
-    match view {
-        Ok(v) => json_ok(&v),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "scratch", &reason),
+        ),
     }
 }
 

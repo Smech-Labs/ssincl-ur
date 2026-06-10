@@ -86,27 +86,40 @@ impl LocalPackages {
             }
         }
         if let Some(closures) = self.closures_root.as_deref() {
-            if let Ok(rd) = std::fs::read_dir(closures.as_path()) {
-                let mut stores: Vec<PathBuf> = rd
-                    .flatten()
-                    .map(|e| e.path().join("store"))
-                    .filter(|s| root_has_nvr(s, name, version, release))
-                    .collect();
-                stores.sort();
-                if let Some(first) = stores.into_iter().next() {
-                    return Some(first);
-                }
+            if let Some(store) = closure_store_for_nvr(closures, name, version, release) {
+                return Some(store);
             }
         }
         per_job
     }
 }
 
+/// First per-closure store under `closures_root` whose `store/` holds
+/// the N-V-R. Stores are `<closures_root>/<closure>/store`; a closure
+/// member's build lands there keyed by N-V-R (not job-id). Sorted so
+/// the choice is deterministic when more than one store carries it
+/// (contents are content-addressed and identical, so any is correct).
+pub(crate) fn closure_store_for_nvr(
+    closures_root: &Path,
+    name: &str,
+    version: &str,
+    release: u32,
+) -> Option<PathBuf> {
+    let rd = std::fs::read_dir(closures_root).ok()?;
+    let mut stores: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path().join("store"))
+        .filter(|s| root_has_nvr(s, name, version, release))
+        .collect();
+    stores.sort();
+    stores.into_iter().next()
+}
+
 /// True when `<root>/pkgs/<name>/.../<version>/<release>/<arch>/pkg-meta`
 /// exists for some arch. The subpkg segment is variable-depth, so walk
 /// `pkgs/<name>` looking for a `pkg-meta` whose grandparent is `release`
 /// and great-grandparent is `version`.
-fn root_has_nvr(root: &Path, name: &str, version: &str, release: u32) -> bool {
+pub(crate) fn root_has_nvr(root: &Path, name: &str, version: &str, release: u32) -> bool {
     let pkgs_name = root.join("pkgs").join(name);
     if !pkgs_name.is_dir() {
         return false;

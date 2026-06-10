@@ -261,8 +261,10 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         None => resolved.scratch_root,
     };
     let scratch_root_arc = scratch_root.map(Arc::new);
+    let closures_root_arc = resolved.closures_root.clone().map(Arc::new);
     let local_scratch = LocalScratch {
         root: scratch_root_arc.clone(),
+        closures_root: closures_root_arc.clone(),
     };
     match local_scratch.root.as_deref() {
         Some(p) => {
@@ -273,7 +275,6 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         }
     }
 
-    let closures_root_arc = resolved.closures_root.clone().map(Arc::new);
     let local_packages = LocalPackages {
         metadata_dir: metadata_arc,
         repo_root: repo_root_arc.clone(),
