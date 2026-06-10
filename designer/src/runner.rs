@@ -995,6 +995,14 @@ impl Runner {
                      not filing a duplicate",
                     target.name,
                 );
+                // Still advance state: a rebuild of an already-Proposed
+                // target (operator retry, converger re-run) lands here
+                // with the target back in Building. Without this it would
+                // strand in Building forever -- the proposal exists but
+                // the state flag never catches up. Idempotent when the
+                // target is already Proposed.
+                self.journal
+                    .advance_target_state(&target.id, TargetState::Proposed)?;
                 return Ok(Step::Proposed {
                     target_id: target.id.clone(),
                     proposal_id: existing,
@@ -3173,7 +3181,13 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
             Step::Proposed { proposal_id, .. } => proposal_id,
             other => panic!("expected Proposed, got {other:?}"),
         };
-        // Identical rebuild of the same recipe -> no second proposal.
+        // Operator retry resets the Proposed target to Building, then
+        // an identical rebuild of the same recipe lands -> no second
+        // proposal, but the target must not strand in Building.
+        runner
+            .journal
+            .advance_target_state(&target.id, TargetState::Building)
+            .unwrap();
         let (f2, o2) = passing_inflight(&runner, &target, recipe, "01RUN0000000000000000000B");
         match runner.finalize_attempt(f2, o2).unwrap() {
             Step::Proposed { proposal_id, .. } => {
@@ -3186,6 +3200,11 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
             .list_proposals_by_state(crate::model::ProposalState::Pending)
             .unwrap();
         assert_eq!(pending.len(), 1, "exactly one pending proposal, not a duplicate");
+        assert_eq!(
+            runner.journal.get_target(&target.id).unwrap().unwrap().state,
+            TargetState::Proposed,
+            "dedup path advances state, not strand in Building",
+        );
     }
 
     #[test]
