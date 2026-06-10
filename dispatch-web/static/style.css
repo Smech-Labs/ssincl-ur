@@ -17,6 +17,10 @@
   --skipped: #888;
   --interrupted: #b8860b;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Global SPA page width. Every view renders inside `main`, so this
+     single knob caps the content column for the whole app -- sized to
+     match the License page's comfortable content footprint. */
+  --page-width: 80em;
 }
 
 * { box-sizing: border-box; }
@@ -124,7 +128,7 @@ nav {
 nav a { color: var(--link); text-decoration: none; margin-right: 0.4em; }
 nav a:hover { text-decoration: underline; }
 
-main { padding: 1em; max-width: 90em; margin: 0 auto; }
+main { padding: 1em; max-width: var(--page-width); margin: 0 auto; }
 
 h1 { font-size: 1.2em; margin: 0 0 0.6em; font-family: var(--mono); }
 h2 { font-size: 1.0em; margin: 0.8em 0 0.4em; font-family: var(--mono); }
