@@ -190,6 +190,12 @@ pub struct PackageContentsDiff {
     /// `-` (baseline) then `+` (new) pair so the attribute delta reads
     /// as adjacent ls-style lines.
     pub rows: Vec<ContentsRow>,
+    /// Dependency-relation delta (requires / provides / conflicts) folded
+    /// across every subpackage. A soname requirement gained or dropped is
+    /// a tier-1 review signal -- e.g. a rebuild relinking against
+    /// `libcrypt.so.2` where the baseline needed `libcrypt.so.1` shows as
+    /// a `-`/`+` pair. Empty when no relation changed.
+    pub deps: Vec<DepRow>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -208,6 +214,26 @@ pub struct ContentsRow {
     /// Symlink target; `None` otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+}
+
+/// One row of the package-level dependency delta. Mirrors the file-row
+/// model: a relation/capability present only in the new build is a `+`
+/// line, only in the baseline a `-` line, and a requires/conflicts whose
+/// version constraint moved is a `-` (baseline) then `+` (new) pair.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct DepRow {
+    /// `"+"` (present in the new build) or `"-"` (present in baseline).
+    pub sign: &'static str,
+    pub subpkg: String,
+    /// `"requires"` | `"provides"` | `"conflicts"`.
+    pub relation: &'static str,
+    /// The namespaced capability, `namespace:name` (e.g.
+    /// `soname:libcrypt.so.2`, `package:bin`).
+    pub capability: String,
+    /// Version constraint for `requires` / `conflicts` (empty string when
+    /// unconstrained); `None` for `provides`, which has no constraint side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub constraint: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -714,13 +740,82 @@ fn build_package_contents_diff(
         }
     }
 
+    let deps = build_dep_rows(&new_metas, &base_metas);
+
     Some(PackageContentsDiff {
         new_nvr: format!("{name}-{new_v}-{new_r}"),
         baseline_nvr: baseline.map(|(v, r)| format!("{name}-{v}-{r}")),
         subpkgs_added,
         subpkgs_removed,
         rows,
+        deps,
     })
+}
+
+/// Fold the dependency relations of every subpackage into a `+`/`-` row
+/// list. Keys are `(capability, subpkg)` so a relation clusters by the
+/// capability that moved; within a relation a constraint change becomes
+/// an adjacent `-`/`+` pair. `provides` carries no constraint, so it only
+/// ever adds or removes.
+fn build_dep_rows(new_metas: &[PkgMeta], base_metas: &[PkgMeta]) -> Vec<DepRow> {
+    let mut rows = Vec::new();
+    for (relation, has_constraint) in [("requires", true), ("provides", false), ("conflicts", true)] {
+        let newmap = index_deps(new_metas, relation);
+        let basemap = index_deps(base_metas, relation);
+        let mut keys: Vec<&(String, String)> = newmap.keys().chain(basemap.keys()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        for key in keys {
+            match (basemap.get(key), newmap.get(key)) {
+                (None, Some(c)) => rows.push(dep_row("+", key, relation, c, has_constraint)),
+                (Some(c), None) => rows.push(dep_row("-", key, relation, c, has_constraint)),
+                (Some(oc), Some(nc)) => {
+                    if has_constraint && oc != nc {
+                        rows.push(dep_row("-", key, relation, oc, has_constraint));
+                        rows.push(dep_row("+", key, relation, nc, has_constraint));
+                    }
+                }
+                (None, None) => {}
+            }
+        }
+    }
+    rows
+}
+
+/// Map `(capability, subpkg) -> constraint` for one relation across every
+/// subpackage manifest. `provides` has no constraint, so its value is the
+/// empty string.
+fn index_deps(metas: &[PkgMeta], relation: &str) -> BTreeMap<(String, String), String> {
+    let mut out = BTreeMap::new();
+    for m in metas {
+        let d = &m.manifest.deps;
+        let entries: Vec<(String, String)> = match relation {
+            "requires" => d.requires.iter().map(|(c, v)| (c.to_string(), v.clone())).collect(),
+            "provides" => d.provides.keys().map(|c| (c.to_string(), String::new())).collect(),
+            "conflicts" => d.conflicts.iter().map(|(c, v)| (c.to_string(), v.clone())).collect(),
+            _ => Vec::new(),
+        };
+        for (cap, constraint) in entries {
+            out.insert((cap, m.subpkg.clone()), constraint);
+        }
+    }
+    out
+}
+
+fn dep_row(
+    sign: &'static str,
+    key: &(String, String),
+    relation: &'static str,
+    constraint: &str,
+    has_constraint: bool,
+) -> DepRow {
+    DepRow {
+        sign,
+        subpkg: key.1.clone(),
+        relation,
+        capability: key.0.clone(),
+        constraint: has_constraint.then(|| constraint.to_string()),
+    }
 }
 
 /// Fold every subpackage manifest into one `path -> (subpkg, entry)`
@@ -1447,5 +1542,80 @@ mod tests {
         assert_eq!((hdr[1].sign, hdr[1].subpkg.as_str()), ("+", "dev"));
         // 2 (m4) + 1 (new) + 1 (old) + 2 (m4.h) = 6 lines; unchanged none.
         assert_eq!(d.rows.len(), 6);
+    }
+
+    fn meta_deps(stage: &Path, name: &str, sub: &str, ver: &str, rel: u32, deps_toml: &str) {
+        let dir = stage
+            .join("pkgs")
+            .join(name)
+            .join(sub)
+            .join(ver)
+            .join(rel.to_string())
+            .join("x86_64");
+        std::fs::create_dir_all(&dir).unwrap();
+        let z = "0".repeat(64);
+        let sig = "0".repeat(128);
+        let body = format!(
+            "[package]\nname = \"{name}\"\nsubpkg = \"{sub}\"\nversion = \"{ver}\"\nrelease = {rel}\narch = \"x86_64\"\n\n\
+             [payload]\nalgorithm = \"tar.zst\"\nsha256 = \"{z}\"\nsize = 10\n\n\
+             {deps_toml}\n\
+             [multi-installable]\nenabled = false\n\n\
+             [drops.sysusers]\n[drops.tmpfiles]\n[drops.preset]\n\n\
+             [license]\nspdx = \"MIT\"\nfiles = []\n\n\
+             [[files]]\ntype=\"regular\"\nmode=\"0755\"\npath=\"/usr/bin/{name}\"\nsha256=\"{z}\"\nsize=100\n\n\
+             [signature]\nalgorithm = \"ed25519\"\npublic_key = \"{z}\"\nvalue = \"{sig}\"\n"
+        );
+        std::fs::write(dir.join("pkg-meta"), body).unwrap();
+    }
+
+    #[test]
+    fn package_contents_diff_surfaces_soname_requires_delta() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"util\"\nversion=\"2.40\"\nrelease=2\n");
+        let canon_recipe = tmp.path().join("canon").join("recipes").join("util");
+        write_recipe(&canon_recipe, "[recipe]\nname=\"util\"\nversion=\"2.40\"\nrelease=1\n");
+        let stage = tmp.path().join("stage");
+
+        // Baseline links libcrypt.so.1 and provides nothing extra.
+        meta_deps(
+            &stage,
+            "util",
+            "bin",
+            "2.40",
+            1,
+            "[deps.requires.soname]\n\"libc.so.6\" = \"\"\n\"libcrypt.so.1\" = \"\"\n\n\
+             [deps.provides]\n[deps.conflicts]",
+        );
+        // Rebuild relinks against libcrypt.so.2; libc unchanged.
+        meta_deps(
+            &stage,
+            "util",
+            "bin",
+            "2.40",
+            2,
+            "[deps.requires.soname]\n\"libc.so.6\" = \"\"\n\"libcrypt.so.2\" = \"\"\n\n\
+             [deps.provides]\n[deps.conflicts]",
+        );
+
+        let d = build_package_contents_diff(
+            Some(&stage),
+            None,
+            None,
+            None,
+            "util",
+            &cand,
+            Some(&canon_recipe),
+            true,
+        )
+        .unwrap();
+
+        // libc.so.6 unchanged -> no row; the soname bump is a -/+ pair.
+        let req: Vec<&DepRow> = d.deps.iter().filter(|r| r.relation == "requires").collect();
+        assert_eq!(req.len(), 2, "{:?}", d.deps);
+        assert_eq!((req[0].sign, req[0].capability.as_str()), ("-", "soname:libcrypt.so.1"));
+        assert_eq!((req[1].sign, req[1].capability.as_str()), ("+", "soname:libcrypt.so.2"));
+        assert_eq!(req[0].subpkg, "bin");
+        assert!(d.deps.iter().all(|r| !r.capability.contains("libc.so.6")));
     }
 }
