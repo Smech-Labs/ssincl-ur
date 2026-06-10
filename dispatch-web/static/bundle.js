@@ -473,6 +473,14 @@
         return { name: a.name || j.recipe, version: a.version, release: a.release };
       }
     }
+    // The Job carries the n-v-r it was actually built at; prefer it
+    // over the registry recipe-map so a scratch build whose name
+    // collides with a registry recipe at a different release (gcc
+    // 15.2.0-7 in scratch vs -5 in the dev registry) reports the
+    // version that ran, not whatever the registry currently holds.
+    if (j.recipe && j.version && j.release != null) {
+      return { name: j.recipe, version: j.version, release: j.release };
+    }
     if (recipeMap && j.recipe) {
       const r = recipeMap.get(j.recipe);
       if (r && r.version && r.release != null) {
@@ -1545,11 +1553,16 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const [jobs, recipeMap, run] = await Promise.all([
+      const [jobs, recipeMap, run, runIndex] = await Promise.all([
         api(`/api/v1/jobs?run_id=${encodeURIComponent(buildId)}`),
         fetchRecipeNvrMap(),
         api(`/api/v1/runs/${encodeURIComponent(buildId)}`).catch(() => null),
+        fetch("/local/designer/run-index", { headers: { Accept: "application/json" } })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
       ]);
+      // A designer-dispatched scratch build back-links to its target.
+      const closure = runClosureMap(runIndex).get(buildId) || null;
       // Once we know whether this is a scratch dispatch, recolour
       // the ULID in the title from the default id-build to
       // id-build-scratch so the operator sees scratch-amber
@@ -1568,7 +1581,7 @@
         await augmentRecipeMapFromRecipePath(run.recipe_path, recipeMap);
       }
       clear(slot);
-      slot.appendChild(renderBuildHeader(buildId, jobs, recipeMap, run));
+      slot.appendChild(renderBuildHeader(buildId, jobs, recipeMap, run, closure));
       const failed = jobs.filter((j) => j.state === "failed" || j.state === "cancelled");
       if (failed.length > 0) {
         slot.appendChild(renderBuildFailures(failed, recipeMap));
@@ -1612,7 +1625,7 @@
   // started/finished are still not populated by the dispatcher
   // (existing FIXME) -- when they land, the layer grid is the
   // natural consumer.
-  function renderBuildHeader(buildId, jobs, recipeMap, run) {
+  function renderBuildHeader(buildId, jobs, recipeMap, run, closure) {
     const states = {
       pending: 0, running: 0, succeeded: 0, failed: 0, skipped: 0, cancelled: 0,
     };
@@ -1643,6 +1656,17 @@
         recipes.length > 0
           ? h("span", { title: recipes.join(", ") }, recipes.join(", "))
           : "--",
+      ),
+      closure && metaRow(
+        "target",
+        h(
+          "a",
+          {
+            class: "id-target",
+            href: `#/designer/targets/${encodeURIComponent(closure.target_id)}`,
+          },
+          `${closure.target_name} (${closure.closure_name})`,
+        ),
       ),
       run && metaRow("registry", String(run.registry || "--")),
       run && metaRow("stage", String(run.stage_repo || "--")),
@@ -1883,7 +1907,7 @@
     root.appendChild(logSlot);
 
     try {
-      const [job, recipeMap, run, scratchAttempt] = await Promise.all([
+      const [job, recipeMap, run, scratchAttempt, runIndex] = await Promise.all([
         api(`/api/v1/jobs/${encodeURIComponent(jobId)}`),
         fetchRecipeNvrMap(),
         // Fetch the Run to learn if this job's build is a scratch
@@ -1902,7 +1926,14 @@
         // and designer-target views. Best-effort -- sizes degrade to
         // "--" when the scratch dir was swept.
         fetchScratchAttempt(jobId),
+        // Designer run-index: a scratch job's recipe link should land
+        // on its designer target (the view with the recipe, attempts,
+        // and contents), not the unrelated published-package page.
+        fetch("/local/designer/run-index", { headers: { Accept: "application/json" } })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
       ]);
+      const closure = runClosureMap(runIndex).get(job.run_id) || null;
       // Rebuild the title now that we know the owning build id +
       // whether the run is scratch. "builds / <buildId> / job <jobId>"
       // -- every segment is a link to the right place.
@@ -1923,7 +1954,7 @@
       );
       titleSlot.appendChild(document.createTextNode(" / job "));
       titleSlot.appendChild(h("span", { class: "id-job" }, jobId));
-      metaSlot.appendChild(renderJobMeta(job, recipeMap, run));
+      metaSlot.appendChild(renderJobMeta(job, recipeMap, run, closure));
       // In-place contents modal for this job's outputs, matching the
       // package-detail and designer-target views. A left-click opens the
       // listing with no hash navigation; contents read from this job's
@@ -2001,15 +2032,33 @@
     return root;
   }
 
-  function renderJobMeta(j, recipeMap, run) {
+  function renderJobMeta(j, recipeMap, run, closure) {
     const nvr = jobNvrParts(j, recipeMap);
-    const recipeCell = nvr
-      ? h(
-          "a",
-          { class: "id-package", href: nvrHref(nvr.name, nvr.version, nvr.release) },
-          `${nvr.name}-${nvr.version}-${nvr.release}`,
-        )
-      : j.recipe;
+    const label = nvr ? `${nvr.name}-${nvr.version}-${nvr.release}` : j.recipe;
+    // A designer-dispatched scratch job links to its target -- the
+    // view that carries the actual scratch recipe + contents. A
+    // non-designer scratch job has no published package to point at,
+    // so it renders as plain text rather than a dead/unrelated
+    // package-detail link. Convergence builds keep the package link.
+    let recipeCell;
+    if (closure) {
+      recipeCell = h(
+        "a",
+        {
+          class: "id-target",
+          href: `#/designer/targets/${encodeURIComponent(closure.target_id)}`,
+        },
+        label,
+      );
+    } else if (nvr && !isScratchRun(run)) {
+      recipeCell = h(
+        "a",
+        { class: "id-package", href: nvrHref(nvr.name, nvr.version, nvr.release) },
+        label,
+      );
+    } else {
+      recipeCell = label;
+    }
     return h(
       "table",
       { class: "meta" },
