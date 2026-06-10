@@ -101,10 +101,13 @@ pub struct LayerExecutor {
     bus: Arc<EventBus>,
     gate: BuildGate,
     capacity: usize,
-    /// When set, a job's `work/<job-id>/` tree is reaped the instant it
-    /// reaches `Succeeded` -- its artefacts are already published, so
-    /// the build tree is pure derived output. `None` disables eager
-    /// reap (the periodic sweep still runs). See [`Self::with_eager_gc`].
+    /// When set, a *registry* job's `work/<job-id>/` tree is reaped the
+    /// instant it reaches `Succeeded` -- its artefacts are already
+    /// published, so the build tree is pure derived output. Scratch-class
+    /// runs ([`is_scratch_class`]) are exempt: they are operator-initiated
+    /// and review-bound, so their trees survive for the periodic sweep's
+    /// retention window. `None` disables eager reap entirely (the periodic
+    /// sweep still runs). See [`Self::with_eager_gc`].
     gc_work_root: Option<PathBuf>,
     /// When set, `execute_run` writes a `runs/<run-id>/manifest.toml`
     /// run record into the run's stage repo on completion (registry
@@ -146,8 +149,9 @@ impl LayerExecutor {
     }
 
     /// Enable eager reclamation of succeeded jobs' work dirs. When
-    /// `gc.enabled`, a job's `<state_dir>/work/<job-id>/` is removed
-    /// the moment it reaches `Succeeded`. A disabled `gc` leaves eager
+    /// `gc.enabled`, a registry job's `<state_dir>/work/<job-id>/` is
+    /// removed the moment it reaches `Succeeded`; scratch-class runs are
+    /// exempt (see [`Self::execute_run`]). A disabled `gc` leaves eager
     /// reap off; the daemon's periodic sweep is configured separately.
     pub fn with_eager_gc(mut self, state_dir: &std::path::Path, gc: &GcConfig) -> Self {
         if gc.enabled {
@@ -189,6 +193,12 @@ impl LayerExecutor {
         });
 
         let max_layer = jobs.iter().map(|j| j.layer).max().unwrap_or(0);
+        // Scratch-class runs (bare scratch dispatches and designer
+        // closure members) are operator-initiated and exist to be
+        // reviewed; their work trees are kept for the periodic sweep's
+        // retention window instead of being reaped the instant they
+        // succeed. Only convergence (registry) runs reap eagerly.
+        let scratch_run = is_scratch_class(&run);
         let mut summary = run.summary;
         let mut aborted = false;
 
@@ -227,7 +237,7 @@ impl LayerExecutor {
                 };
                 self.transition(&job.id, JobState::Running, new_state)?;
 
-                if matches!(new_state, JobState::Succeeded) {
+                if matches!(new_state, JobState::Succeeded) && !scratch_run {
                     if let Some(root) = &self.gc_work_root {
                         match crate::gc::reap_work_dir_now(root, job.id.as_str()) {
                             Ok(bytes) => eprintln!(
@@ -300,7 +310,7 @@ impl LayerExecutor {
                 return;
             }
         };
-        if run.registry.as_str() == "_scratch" || run.recipe_path.is_some() {
+        if is_scratch_class(&run) {
             return;
         }
         let jobs = match self.state.list_jobs(&JobFilter {
@@ -351,6 +361,14 @@ impl LayerExecutor {
     }
 }
 
+/// A scratch-class run is either a bare scratch dispatch or a designer
+/// closure member -- both carry the `_scratch` registry sentinel and a
+/// `recipe_path`. They are operator-initiated and review-bound, so they
+/// opt out of eager work-dir reap and of run-record publishing.
+fn is_scratch_class(run: &autobuilder_api::Run) -> bool {
+    run.registry.as_str() == "_scratch" || run.recipe_path.is_some()
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -379,6 +397,39 @@ mod tests {
         // the slot 0 -> 1.
         drop(permit);
         assert_eq!(*gate.available.lock().unwrap_or_else(|e| e.into_inner()), 1);
+    }
+
+    fn run_with(registry: &str, recipe_path: Option<&str>) -> autobuilder_api::Run {
+        use autobuilder_api::{RegistryName, RunSummary, StageRepoName, Trigger};
+        autobuilder_api::Run {
+            id: RunId::from("r"),
+            trigger: Trigger::Manual { operator: "op".into() },
+            mode: BuildMode::Bootstrap,
+            registry: RegistryName::from(registry),
+            registry_sha: String::new(),
+            stage_repo: StageRepoName::from("stage"),
+            started_at: String::new(),
+            finished_at: None,
+            summary: RunSummary {
+                layers_total: 0,
+                layers_done: 0,
+                recipes_total: 0,
+                recipes_ok: 0,
+                recipes_fail: 0,
+                recipes_skip: 0,
+            },
+            recipe_path: recipe_path.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn scratch_class_covers_sentinel_and_recipe_path() {
+        // Bare scratch dispatch: sentinel registry + recipe_path.
+        assert!(is_scratch_class(&run_with("_scratch", Some("/r/foo"))));
+        // Designer closure member: recipe_path set under any registry name.
+        assert!(is_scratch_class(&run_with("stage1-core", Some("/r/foo"))));
+        // Registry convergence run: no recipe_path, real registry.
+        assert!(!is_scratch_class(&run_with("stage1-core", None)));
     }
 }
 
