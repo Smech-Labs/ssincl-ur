@@ -531,6 +531,7 @@ fn compute_pass_plan(
         built: 0,
         suppressed: 0,
     };
+    let pass_started = std::time::Instant::now();
     let rows = match store.list_backoff_rows() {
         Ok(r) => r,
         Err(e) => {
@@ -566,6 +567,7 @@ fn compute_pass_plan(
             );
             continue;
         };
+        let load_started = std::time::Instant::now();
         let registry = match autobuilder_deps::load(&reg.local_path) {
             Ok(r) => r,
             Err(e) => {
@@ -573,6 +575,7 @@ fn compute_pass_plan(
                 continue;
             }
         };
+        let load_ms = load_started.elapsed().as_millis();
         // Guard scoped to THIS registry: the run ids whose `registry`
         // is `reg` (a stage repo may host more than one registry, and
         // _scratch runs can share it). Jobs outside this set -- scratch
@@ -592,7 +595,14 @@ fn compute_pass_plan(
             .map(|run| run.id.as_str().to_string())
             .collect();
         let guards = registry_guards(&rows, &reg_run_ids);
+        let plan_started = std::time::Instant::now();
         let registry_plan = crate::convergence::plan_registry(&registry, &stage.root, &cfg.arch);
+        eprintln!(
+            "dispatcher: [converge] {} recipes={} load={load_ms} ms plan={} ms",
+            reg.name,
+            registry.recipes.len(),
+            plan_started.elapsed().as_millis()
+        );
         plan.built += registry_plan.built.len();
         plan.buildable += registry_plan.buildable.len();
         plan.blocked += registry_plan.blocked.len();
@@ -646,6 +656,14 @@ fn compute_pass_plan(
             budget -= 1;
         }
     }
+    eprintln!(
+        "dispatcher: [converge] pass total={} ms (built={} buildable={} blocked={} suppressed={})",
+        pass_started.elapsed().as_millis(),
+        plan.built,
+        plan.buildable,
+        plan.blocked,
+        plan.suppressed
+    );
     plan
 }
 
