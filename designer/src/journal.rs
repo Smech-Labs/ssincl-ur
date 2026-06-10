@@ -1539,6 +1539,109 @@ impl Journal {
         Ok(proposal)
     }
 
+    /// Withdraw every still-`pending` proposal for `target_id` inside
+    /// an open transaction, stamping `decided_by`/`note`. Returns the
+    /// withdrawn ids. Shared by the two supersede paths below; mirrors
+    /// the withdraw `reopen_target` already performs.
+    fn withdraw_pending_for_target_tx(
+        tx: &rusqlite::Connection,
+        target_id: &TargetId,
+        now: &str,
+        decided_by: &str,
+        note: &str,
+    ) -> Result<Vec<ProposalId>, Error> {
+        let ids: Vec<ProposalId> = {
+            let mut stmt =
+                tx.prepare("SELECT id FROM proposals WHERE target_id = ?1 AND state = 'pending'")?;
+            let rows = stmt.query_map(params![target_id], |r| r.get::<_, ProposalId>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !ids.is_empty() {
+            tx.execute(
+                "UPDATE proposals SET state = ?1, decided_at = ?2, decided_by = ?3, \
+                                      decision_note = ?4 \
+                 WHERE target_id = ?5 AND state = 'pending'",
+                params![ProposalState::Withdrawn.as_str(), now, decided_by, note, target_id],
+            )?;
+        }
+        Ok(ids)
+    }
+
+    /// Promote a target whose candidate NVR already matches canonical,
+    /// withdrawing any pending proposal in the same transaction. A
+    /// pending proposal is only valid while its target sits in
+    /// `proposed`; promoting on the already-landed reconcile path must
+    /// supersede it, never strand it (`promoted` + `pending` is never a
+    /// legitimate pair). Returns the withdrawn proposal ids so the
+    /// caller can log the repair.
+    pub fn promote_target_superseding_proposals(
+        &self,
+        id: &TargetId,
+    ) -> Result<Vec<ProposalId>, Error> {
+        let now = now_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
+            params![TargetState::Promoted.as_str(), &now, id],
+        )?;
+        let withdrawn = Self::withdraw_pending_for_target_tx(
+            &tx,
+            id,
+            &now,
+            "system:reconcile",
+            "superseded: canonical already ships this NVR",
+        )?;
+        tx.commit()?;
+        Ok(withdrawn)
+    }
+
+    /// Heal pass: withdraw every `pending` proposal whose target is
+    /// already `promoted`. That pairing is never legitimate -- the
+    /// only route to a fresh proposal is the runner pushing a target
+    /// through `proposed`, and the only route back into the work queue
+    /// is `reopen_target`, which withdraws pending proposals as it
+    /// goes. A `promoted` target carrying a `pending` proposal is
+    /// therefore always a false-promote artifact. Idempotent. Returns
+    /// `(proposal_id, target_id, target_name)` per withdrawal so the
+    /// startup log can show the repair.
+    pub fn supersede_pending_proposals_on_promoted_targets(
+        &self,
+    ) -> Result<Vec<(ProposalId, TargetId, String)>, Error> {
+        let now = now_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        let hits: Vec<(ProposalId, TargetId, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT p.id, p.target_id, t.name FROM proposals p \
+                      JOIN targets t ON t.id = p.target_id \
+                 WHERE p.state = 'pending' AND t.state = 'promoted'",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, ProposalId>(0)?,
+                    r.get::<_, TargetId>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !hits.is_empty() {
+            tx.execute(
+                "UPDATE proposals SET state = ?1, decided_at = ?2, decided_by = ?3, \
+                                      decision_note = ?4 \
+                 WHERE state = 'pending' \
+                       AND target_id IN (SELECT id FROM targets WHERE state = 'promoted')",
+                params![
+                    ProposalState::Withdrawn.as_str(),
+                    &now,
+                    "system:reconcile",
+                    "superseded: target already promoted",
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(hits)
+    }
+
     // ---- blocks ----
 
     pub fn open_block(&self, new: &NewBlock) -> Result<BlockId, Error> {
@@ -2646,6 +2749,100 @@ mod tests {
             .unwrap();
         assert_eq!(rerow.state, TargetState::Pending);
         assert!(j.list_proposals_by_state(ProposalState::Withdrawn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn promote_target_superseding_proposals_withdraws_pending() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "attr");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "cand".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let p = j.propose_promotion(&NewProposal {
+            target_id: t.clone(),
+            winning_attempt_id: a,
+            rationale: "r".into(),
+        }).unwrap();
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+
+        let withdrawn = j.promote_target_superseding_proposals(&t).unwrap();
+        assert_eq!(withdrawn, vec![p.clone()]);
+        assert_eq!(j.get_target(&t).unwrap().unwrap().state, TargetState::Promoted);
+
+        let after = j.get_proposal(&p).unwrap().unwrap();
+        assert_eq!(after.state, ProposalState::Withdrawn);
+        assert_eq!(after.decided_by.as_deref(), Some("system:reconcile"));
+        assert_eq!(
+            after.decision_note.as_deref(),
+            Some("superseded: canonical already ships this NVR")
+        );
+    }
+
+    #[test]
+    fn promote_target_superseding_proposals_without_proposal_is_clean() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "attr");
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+        let withdrawn = j.promote_target_superseding_proposals(&t).unwrap();
+        assert!(withdrawn.is_empty());
+        assert_eq!(j.get_target(&t).unwrap().unwrap().state, TargetState::Promoted);
+    }
+
+    #[test]
+    fn supersede_on_promoted_targets_heals_artifact_and_spares_proposed() {
+        let j = open();
+        let c = seed_closure(&j);
+        // Promoted target with a stranded pending proposal (the artifact).
+        let bad = seed_target(&j, &c, "util-linux");
+        let a1 = j.insert_attempt(&NewAttempt {
+            target_id: bad.clone(),
+            parent_id: None,
+            recipe_path: "c1".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let p_bad = j.propose_promotion(&NewProposal {
+            target_id: bad.clone(),
+            winning_attempt_id: a1,
+            rationale: "r".into(),
+        }).unwrap();
+        j.advance_target_state(&bad, TargetState::Promoted).unwrap();
+        // Proposed target with a legitimate pending proposal (must survive).
+        let ok = seed_target(&j, &c, "m4");
+        let a2 = j.insert_attempt(&NewAttempt {
+            target_id: ok.clone(),
+            parent_id: None,
+            recipe_path: "c2".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let p_ok = j.propose_promotion(&NewProposal {
+            target_id: ok.clone(),
+            winning_attempt_id: a2,
+            rationale: "r".into(),
+        }).unwrap();
+        j.advance_target_state(&ok, TargetState::Proposed).unwrap();
+
+        let hits = j.supersede_pending_proposals_on_promoted_targets().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, p_bad);
+        assert_eq!(hits[0].1, bad);
+        assert_eq!(hits[0].2, "util-linux");
+
+        assert_eq!(j.get_proposal(&p_bad).unwrap().unwrap().state, ProposalState::Withdrawn);
+        assert_eq!(j.get_proposal(&p_ok).unwrap().unwrap().state, ProposalState::Pending);
+
+        // Idempotent: a second pass finds nothing left to heal.
+        assert!(j.supersede_pending_proposals_on_promoted_targets().unwrap().is_empty());
     }
 
     #[test]

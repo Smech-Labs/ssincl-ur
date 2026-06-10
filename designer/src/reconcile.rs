@@ -29,6 +29,14 @@
 //! `Building`, `Blocked`) alone -- those signal in-flight or
 //! queued work that the runner owns; treating them as candidates
 //! for reconciliation would race with the runner.
+//!
+//! Separately, a heal pass withdraws any `pending` proposal whose
+//! target is already `Promoted`. That pairing is never legitimate
+//! (the only route to a fresh proposal moves the target out of
+//! `Promoted` first), so it is always a false-promote artifact:
+//! rows stranded before the NVR gate landed, or any future path
+//! that promotes without superseding. The heal runs every startup
+//! and is idempotent.
 
 use std::fs;
 use std::io;
@@ -57,6 +65,11 @@ pub struct ReconcileOutcome {
     /// approval) or one side could not be read (no proof either
     /// way). Each entry is `(name, target_id_str, reason)`.
     pub left_proposed: Vec<(String, String, String)>,
+    /// Pending proposals withdrawn because their target was already
+    /// `Promoted` -- the false-promote artifact this pass heals,
+    /// plus any proposal superseded on a just-promoted target. Each
+    /// entry is `(name, proposal_id_str, target_id_str)`.
+    pub superseded: Vec<(String, String, String)>,
 }
 
 /// Walk `<canonical_root>/registry.toml`, and for each
@@ -106,10 +119,18 @@ pub fn reconcile_registry_with_targets(
             };
             match verdict {
                 Ok(()) => {
-                    journal.advance_target_state(&target.id, TargetState::Promoted)?;
+                    let withdrawn =
+                        journal.promote_target_superseding_proposals(&target.id)?;
                     outcome
                         .advanced
                         .push((target.name.clone(), target.id.as_str().to_string()));
+                    for pid in withdrawn {
+                        outcome.superseded.push((
+                            target.name.clone(),
+                            pid.as_str().to_string(),
+                            target.id.as_str().to_string(),
+                        ));
+                    }
                 }
                 Err(reason) => outcome.left_proposed.push((
                     target.name.clone(),
@@ -118,6 +139,15 @@ pub fn reconcile_registry_with_targets(
                 )),
             }
         }
+    }
+
+    // Heal any pre-existing `Promoted` + `pending` artifacts the
+    // per-name advance above could not reach (the target is already
+    // out of `Proposed`, so the registry walk never inspects it).
+    for (pid, tid, name) in journal.supersede_pending_proposals_on_promoted_targets()? {
+        outcome
+            .superseded
+            .push((name, pid.as_str().to_string(), tid.as_str().to_string()));
     }
     Ok(outcome)
 }
@@ -190,6 +220,11 @@ pub fn reconcile_and_log(
             for (name, id, reason) in &out.left_proposed {
                 eprintln!(
                     "{invocation_tag}: target {name} ({id}) left proposed: {reason}"
+                );
+            }
+            for (name, pid, tid) in &out.superseded {
+                eprintln!(
+                    "{invocation_tag}: withdrew superseded proposal {pid} on promoted target {name} ({tid})"
                 );
             }
             out.advanced.len()
@@ -288,6 +323,37 @@ mod tests {
         path
     }
 
+    /// Attach a fresh pending proposal to an existing target and
+    /// return its id string.
+    fn attach_pending_proposal(j: &Journal, target_id: &str) -> String {
+        let tid = crate::id::TargetId::from(target_id);
+        let a = j
+            .insert_attempt(&crate::rows::NewAttempt {
+                target_id: tid.clone(),
+                parent_id: None,
+                recipe_path: "cand".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.propose_promotion(&crate::rows::NewProposal {
+            target_id: tid,
+            winning_attempt_id: a,
+            rationale: "r".into(),
+        })
+        .unwrap()
+        .as_str()
+        .to_string()
+    }
+
+    fn proposal_state(j: &Journal, pid: &str) -> crate::model::ProposalState {
+        j.get_proposal(&crate::id::ProposalId::from(pid))
+            .unwrap()
+            .unwrap()
+            .state
+    }
+
     #[test]
     fn advances_proposed_target_for_registered_recipe() {
         let tmp = tempdir().unwrap();
@@ -341,6 +407,67 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(t.state, TargetState::Proposed);
+    }
+
+    #[test]
+    fn promote_withdraws_the_targets_pending_proposal() {
+        // NVR-equal advance must not strand the proposal it promotes
+        // past -- the target ends Promoted with the proposal Withdrawn.
+        let tmp = tempdir().unwrap();
+        let j = open_journal(tmp.path());
+        let c = seed_closure(&j, "stage1");
+        let canon = tmp.path().join("canonical");
+        let tid = seed_landed(tmp.path(), &j, &c, &canon, "m4");
+        let pid = attach_pending_proposal(&j, &tid);
+        write_registry(&canon, &["m4"]);
+
+        let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
+        assert_eq!(outcome.advanced.len(), 1);
+        assert_eq!(outcome.superseded.len(), 1);
+        assert_eq!(outcome.superseded[0].1, pid);
+        assert_eq!(proposal_state(&j, &pid), crate::model::ProposalState::Withdrawn);
+    }
+
+    #[test]
+    fn heals_preexisting_promoted_target_with_pending_proposal() {
+        // The historical false-promote artifact: a target already
+        // Promoted that still carries a pending proposal. No NVR match
+        // is needed -- the pairing alone is illegitimate.
+        let tmp = tempdir().unwrap();
+        let j = open_journal(tmp.path());
+        let c = seed_closure(&j, "stage1");
+        let tid = seed_target(&j, &c, "util-linux", TargetState::Promoted);
+        let pid = attach_pending_proposal(&j, &tid);
+        let canon = tmp.path().join("canonical");
+        write_registry(&canon, &["util-linux"]);
+
+        let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
+        assert!(outcome.advanced.is_empty());
+        assert_eq!(outcome.superseded.len(), 1);
+        assert_eq!(outcome.superseded[0].0, "util-linux");
+        assert_eq!(outcome.superseded[0].1, pid);
+        assert_eq!(proposal_state(&j, &pid), crate::model::ProposalState::Withdrawn);
+    }
+
+    #[test]
+    fn redo_pending_proposal_survives_the_heal_sweep() {
+        // A redo sits in Proposed with a live, approvable proposal and
+        // a release-bumped candidate. Neither the NVR gate (mismatch)
+        // nor the heal sweep (target not promoted) may touch it.
+        let tmp = tempdir().unwrap();
+        let j = open_journal(tmp.path());
+        let c = seed_closure(&j, "stage1");
+        let canon = tmp.path().join("canonical");
+        write_recipe(&canon.join("recipes").join("m4"), "m4", "1.0", 1);
+        let cand = write_recipe(&tmp.path().join("cand").join("m4"), "m4", "1.0", 2);
+        let tid = seed_target_at(&j, &c, "m4", TargetState::Proposed, cand.to_str().unwrap());
+        let pid = attach_pending_proposal(&j, &tid);
+        write_registry(&canon, &["m4"]);
+
+        let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
+        assert!(outcome.superseded.is_empty());
+        assert_eq!(outcome.left_proposed.len(), 1);
+        assert_eq!(proposal_state(&j, &pid), crate::model::ProposalState::Pending);
     }
 
     #[test]
