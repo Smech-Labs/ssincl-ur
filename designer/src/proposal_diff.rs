@@ -753,10 +753,12 @@ fn build_package_contents_diff(
 }
 
 /// Fold the dependency relations of every subpackage into a `+`/`-` row
-/// list. Keys are `(capability, subpkg)` so a relation clusters by the
-/// capability that moved; within a relation a constraint change becomes
-/// an adjacent `-`/`+` pair. `provides` carries no constraint, so it only
-/// ever adds or removes.
+/// list. Relations group in `requires`, `provides`, `conflicts` order;
+/// within each, rows sort by `(subpkg, sign, capability)` so one
+/// subpackage's changes cluster with the drop directly above the gain --
+/// a soname bump (`-bin libcrypt.so.1` then `+bin libcrypt.so.2`) reads
+/// as an adjacent pair even though the version lives in the capability
+/// name. `provides` carries no constraint, so it only ever adds or removes.
 fn build_dep_rows(new_metas: &[PkgMeta], base_metas: &[PkgMeta]) -> Vec<DepRow> {
     let mut rows = Vec::new();
     for (relation, has_constraint) in [("requires", true), ("provides", false), ("conflicts", true)] {
@@ -765,6 +767,7 @@ fn build_dep_rows(new_metas: &[PkgMeta], base_metas: &[PkgMeta]) -> Vec<DepRow> 
         let mut keys: Vec<&(String, String)> = newmap.keys().chain(basemap.keys()).collect();
         keys.sort_unstable();
         keys.dedup();
+        let start = rows.len();
         for key in keys {
             match (basemap.get(key), newmap.get(key)) {
                 (None, Some(c)) => rows.push(dep_row("+", key, relation, c, has_constraint)),
@@ -778,6 +781,16 @@ fn build_dep_rows(new_metas: &[PkgMeta], base_metas: &[PkgMeta]) -> Vec<DepRow> 
                 (None, None) => {}
             }
         }
+        // Re-cluster this relation's rows by subpackage, drop ("-") before
+        // gain ("+"), then capability. `keys` was capability-major, which
+        // scatters a per-subpackage soname bump.
+        let drop_first = |s: &str| if s == "-" { 0u8 } else { 1u8 };
+        rows[start..].sort_by(|a, b| {
+            a.subpkg
+                .cmp(&b.subpkg)
+                .then_with(|| drop_first(a.sign).cmp(&drop_first(b.sign)))
+                .then_with(|| a.capability.cmp(&b.capability))
+        });
     }
     rows
 }
@@ -1577,26 +1590,16 @@ mod tests {
         write_recipe(&canon_recipe, "[recipe]\nname=\"util\"\nversion=\"2.40\"\nrelease=1\n");
         let stage = tmp.path().join("stage");
 
-        // Baseline links libcrypt.so.1 and provides nothing extra.
-        meta_deps(
-            &stage,
-            "util",
-            "bin",
-            "2.40",
-            1,
-            "[deps.requires.soname]\n\"libc.so.6\" = \"\"\n\"libcrypt.so.1\" = \"\"\n\n\
-             [deps.provides]\n[deps.conflicts]",
-        );
-        // Rebuild relinks against libcrypt.so.2; libc unchanged.
-        meta_deps(
-            &stage,
-            "util",
-            "bin",
-            "2.40",
-            2,
-            "[deps.requires.soname]\n\"libc.so.6\" = \"\"\n\"libcrypt.so.2\" = \"\"\n\n\
-             [deps.provides]\n[deps.conflicts]",
-        );
+        // Baseline: bin and lib both link libcrypt.so.1.
+        let base = "[deps.requires.soname]\n\"libc.so.6\" = \"\"\n\"libcrypt.so.1\" = \"\"\n\n\
+             [deps.provides]\n[deps.conflicts]";
+        let new = "[deps.requires.soname]\n\"libc.so.6\" = \"\"\n\"libcrypt.so.2\" = \"\"\n\n\
+             [deps.provides]\n[deps.conflicts]";
+        meta_deps(&stage, "util", "bin", "2.40", 1, base);
+        meta_deps(&stage, "util", "lib", "2.40", 1, base);
+        // Rebuild relinks both against libcrypt.so.2; libc unchanged.
+        meta_deps(&stage, "util", "bin", "2.40", 2, new);
+        meta_deps(&stage, "util", "lib", "2.40", 2, new);
 
         let d = build_package_contents_diff(
             Some(&stage),
@@ -1610,12 +1613,24 @@ mod tests {
         )
         .unwrap();
 
-        // libc.so.6 unchanged -> no row; the soname bump is a -/+ pair.
-        let req: Vec<&DepRow> = d.deps.iter().filter(|r| r.relation == "requires").collect();
-        assert_eq!(req.len(), 2, "{:?}", d.deps);
-        assert_eq!((req[0].sign, req[0].capability.as_str()), ("-", "soname:libcrypt.so.1"));
-        assert_eq!((req[1].sign, req[1].capability.as_str()), ("+", "soname:libcrypt.so.2"));
-        assert_eq!(req[0].subpkg, "bin");
-        assert!(d.deps.iter().all(|r| !r.capability.contains("libc.so.6")));
+        // libc.so.6 unchanged -> no row. Each subpackage's bump clusters
+        // as a -/+ pair (drop above gain), bin before lib.
+        let req: Vec<(&str, &str, &str)> = d
+            .deps
+            .iter()
+            .filter(|r| r.relation == "requires")
+            .map(|r| (r.sign, r.subpkg.as_str(), r.capability.as_str()))
+            .collect();
+        assert_eq!(
+            req,
+            vec![
+                ("-", "bin", "soname:libcrypt.so.1"),
+                ("+", "bin", "soname:libcrypt.so.2"),
+                ("-", "lib", "soname:libcrypt.so.1"),
+                ("+", "lib", "soname:libcrypt.so.2"),
+            ],
+            "{:?}",
+            d.deps
+        );
     }
 }
