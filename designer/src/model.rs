@@ -58,6 +58,29 @@ string_enum!(
 );
 
 string_enum!(
+    /// `targets.origin` -- who/what put the target into the closure.
+    /// Read by the proposal rationale builder so the review surface
+    /// attributes a candidate truthfully instead of guessing from the
+    /// free-form `upstream` note.
+    Origin {
+        /// Human-driven: closure seed, `designer add-seed`, or an
+        /// operator `candidate_submit` / `redo`.
+        Operator       = "operator",
+        /// An upstream-watcher version-bump candidate.
+        UpstreamWatcher = "upstream-watcher",
+        /// Designer's own autonomous dep-expansion (an accepted seed
+        /// suggestion or closure-expand).
+        Converger      = "converger",
+    }
+);
+
+impl Default for Origin {
+    fn default() -> Self {
+        Origin::Operator
+    }
+}
+
+string_enum!(
     /// `attempts.verdict` -- classifier outcome.
     AttemptVerdict {
         Pass            = "pass",

@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -49,6 +49,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (11, include_str!("../migrations/0011_closure_reaped_at.sql")),
     (12, include_str!("../migrations/0012_license_scans.sql")),
     (13, include_str!("../migrations/0013_license_scan_status.sql")),
+    (14, include_str!("../migrations/0014_target_origin.sql")),
 ];
 
 /// Thin wrapper around a `rusqlite::Connection`.
@@ -229,7 +230,7 @@ impl Journal {
     pub fn all_targets_in_closure(&self, closure_id: &ClosureId) -> Result<Vec<Target>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                    blocked_on, recipe_path, created_at, updated_at \
+                    blocked_on, recipe_path, created_at, updated_at, origin \
              FROM targets WHERE closure_id = ?1 \
              ORDER BY topo_rank ASC, name ASC",
         )?;
@@ -356,11 +357,28 @@ impl Journal {
         Ok(id)
     }
 
+    /// Re-attribute a target's `origin`. Inserts default to
+    /// `Operator` (the SQL column default); the non-operator paths
+    /// -- an upstream-watcher `candidate_submit`, designer's own
+    /// dep-expansion -- call this right after insert/reopen so the
+    /// proposal rationale names the real submitter. Idempotent.
+    pub fn set_target_origin(&self, id: &TargetId, origin: Origin) -> Result<(), Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE targets SET origin = ?1, updated_at = ?2 WHERE id = ?3",
+            params![origin.as_str(), &now, id],
+        )?;
+        if updated == 0 {
+            return Err(Error::NotImplemented("target not found in set_target_origin"));
+        }
+        Ok(())
+    }
+
     pub fn get_target(&self, id: &TargetId) -> Result<Option<Target>, Error> {
         self.conn
             .query_row(
                 "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                        blocked_on, recipe_path, created_at, updated_at \
+                        blocked_on, recipe_path, created_at, updated_at, origin \
                  FROM targets WHERE id = ?1",
                 params![id],
                 row_to_target,
@@ -382,7 +400,7 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                        blocked_on, recipe_path, created_at, updated_at \
+                        blocked_on, recipe_path, created_at, updated_at, origin \
                  FROM targets WHERE closure_id = ?1 AND name = ?2 LIMIT 1",
                 params![closure_id, name],
                 row_to_target,
@@ -443,7 +461,7 @@ impl Journal {
     ) -> Result<Vec<Target>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                    blocked_on, recipe_path, created_at, updated_at \
+                    blocked_on, recipe_path, created_at, updated_at, origin \
              FROM targets WHERE closure_id = ?1 AND state = ?2 \
              ORDER BY topo_rank ASC, name ASC",
         )?;
@@ -464,7 +482,7 @@ impl Journal {
     ) -> Result<Vec<Target>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                    blocked_on, recipe_path, created_at, updated_at \
+                    blocked_on, recipe_path, created_at, updated_at, origin \
              FROM targets WHERE name = ?1 AND state = ?2 \
              ORDER BY closure_id ASC",
         )?;
@@ -480,7 +498,7 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                        blocked_on, recipe_path, created_at, updated_at \
+                        blocked_on, recipe_path, created_at, updated_at, origin \
                  FROM targets \
                  WHERE closure_id = ?1 AND state = 'pending' \
                  ORDER BY topo_rank ASC, name ASC LIMIT 1",
@@ -1150,7 +1168,7 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                        blocked_on, recipe_path, created_at, updated_at \
+                        blocked_on, recipe_path, created_at, updated_at, origin \
                  FROM targets t \
                  WHERE t.closure_id = ?1 AND t.state = 'pending' \
                    AND NOT EXISTS ( \
@@ -2237,6 +2255,7 @@ fn row_to_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<Target> {
         recipe_path: row.get(8)?,
         created_at: row.get(9)?,
         updated_at: row.get(10)?,
+        origin: parse_state_column(row.get::<_, String>(11)?, "targets.origin")?,
     })
 }
 
@@ -3505,12 +3524,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_thirteen() {
+    fn schema_version_is_fourteen() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(13));
+        assert_eq!(j.schema_version().unwrap(), Some(14));
     }
 
     #[test]
@@ -4074,6 +4093,29 @@ mod tests {
         }).unwrap();
         let got = j.get_target(&id).unwrap().unwrap();
         assert_eq!(got.recipe_path.as_deref(), Some("/abs/recipe"));
+    }
+
+    #[test]
+    fn target_origin_defaults_operator_then_set_round_trips() {
+        let j = open();
+        let c = seed_closure(&j);
+        let id = j.insert_target(&NewTarget {
+            closure_id: c,
+            name: "m4".into(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: None,
+        }).unwrap();
+        assert_eq!(j.get_target(&id).unwrap().unwrap().origin, Origin::Operator);
+        j.set_target_origin(&id, Origin::UpstreamWatcher).unwrap();
+        assert_eq!(j.get_target(&id).unwrap().unwrap().origin, Origin::UpstreamWatcher);
+    }
+
+    #[test]
+    fn set_target_origin_missing_errors() {
+        let j = open();
+        let err = j.set_target_origin(&TargetId::new(), Origin::Converger).unwrap_err();
+        assert!(matches!(err, Error::NotImplemented(_)), "got {err:?}");
     }
 
     // ---- timestamps ----

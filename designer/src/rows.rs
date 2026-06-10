@@ -52,6 +52,9 @@ pub struct Target {
     pub recipe_path: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Who/what put this target into the closure. Defaults to
+    /// `Operator` for rows seeded before the column existed.
+    pub origin: Origin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
