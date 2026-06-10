@@ -4212,6 +4212,36 @@
     );
   }
 
+  // Dependency-relation delta (requires / provides / conflicts) folded
+  // across subpackages. A soname requirement gained or dropped (a
+  // rebuild relinking libcrypt.so.1 -> libcrypt.so.2) is a tier-1
+  // review signal, so it sits next to the subpackage-set delta as its
+  // own printf-style block: "<+/-> <relation> [subpkg] namespace:name
+  // <constraint>", whole line coloured by sign. "(unchanged)" when no
+  // relation moved.
+  function renderDepsDelta(deps) {
+    const head = h("p", { class: "cd-deps" }, "dependencies: ");
+    if (!deps.length) {
+      head.appendChild(h("span", { class: "note" }, "(unchanged)"));
+      return head;
+    }
+    const padEnd = (s, n) => {
+      s = String(s);
+      return s.length >= n ? s : s + " ".repeat(n - s.length);
+    };
+    const pre = h("pre", { class: "cd-lines" });
+    for (const d of deps) {
+      const sub = padEnd(`[${d.subpkg}]`, 14);
+      const cap = d.constraint ? `${d.capability} ${d.constraint}` : d.capability;
+      const line = `${d.sign} ${padEnd(d.relation, 9)} ${sub} ${cap}\n`;
+      pre.appendChild(h("span", { class: d.sign === "+" ? "cd-add" : "cd-del" }, line));
+    }
+    const wrap = h("div");
+    wrap.appendChild(head);
+    wrap.appendChild(pre);
+    return wrap;
+  }
+
   function renderPackageContentsDiff(c) {
     const wrap = h("div", { class: "pkg-contents-diff" });
     const head = h("p", { class: "cd-subpkgs" }, "subpackages: ");
@@ -4229,6 +4259,7 @@
       head.appendChild(h("span", { class: "note" }, "(unchanged)"));
     }
     wrap.appendChild(head);
+    wrap.appendChild(renderDepsDelta(c.deps || []));
 
     const rows = c.rows || [];
     if (!rows.length) {

@@ -1214,6 +1214,7 @@ pre.contents-chg { color: var(--running); }
 .pkg-contents-diff .cd-subpkgs { margin: 0.2em 0 0.5em; }
 .pkg-contents-diff .cd-subpkgs .cd-add { color: var(--ok); margin-right: 0.4em; }
 .pkg-contents-diff .cd-subpkgs .cd-del { color: var(--fail); margin-right: 0.4em; }
+.pkg-contents-diff .cd-deps { margin: 0.2em 0 0.5em; }
 pre.cd-lines {
   font-family: var(--mono, monospace);
   font-size: 0.9em;
