@@ -22,7 +22,7 @@
 //! and the designer-mcp `*_inspect` tools, so the web and MCP surfaces
 //! stay in lockstep.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -68,6 +68,15 @@ pub struct AttemptDiff {
     /// to this one, each with its full (untruncated) mutation JSON.
     pub mutation_chain: Vec<ChainStep>,
     pub recipe: RecipeDiff,
+    /// Package-level semantic contents diff: subpackage set delta plus
+    /// per-file added/removed/changed across every subpackage, where
+    /// "changed" means a difference in type / mode / owner / subpackage
+    /// / symlink-target only (never size or sha256). `None` when the
+    /// build produced no outputs. The headline of the review; the
+    /// per-subpackage [`SubpkgDiff`] rows below carry the pkg-meta
+    /// unified diff for anyone who wants the raw TOML.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contents: Option<PackageContentsDiff>,
     pub subpackages: Vec<SubpkgDiff>,
     /// Present only via [`build_proposal_diff`]: the proposal row that
     /// wraps this (winning) attempt.
@@ -161,6 +170,41 @@ pub struct ContentsDelta {
     pub added: Vec<String>,
     pub removed: Vec<String>,
     pub changed: Vec<String>,
+}
+
+/// Package-level contents diff across every subpackage of one build.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct PackageContentsDiff {
+    pub new_nvr: String,
+    /// Baseline NVR the build is compared against (the currently-
+    /// published build of the canonical recipe). `None` for a NEW
+    /// package -- then every row is an addition.
+    pub baseline_nvr: Option<String>,
+    /// Subpackage names present in the new build but not the baseline.
+    pub subpkgs_added: Vec<String>,
+    /// Subpackage names present in the baseline but gone now.
+    pub subpkgs_removed: Vec<String>,
+    /// One row per changed path, sorted by path. Unchanged files are
+    /// omitted; size/sha256 differences alone do not produce a row.
+    pub rows: Vec<ContentsRow>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct ContentsRow {
+    /// `"added"` | `"removed"` | `"changed"`.
+    pub status: &'static str,
+    pub path: String,
+    /// Owning subpackage on the present side (new for added/changed,
+    /// baseline for removed).
+    pub subpkg: String,
+    /// `"regular"` | `"symlink"` | `"directory"` on the present side.
+    pub kind: &'static str,
+    pub uid: u32,
+    pub gid: u32,
+    /// Column text: `"new"`, `"removed"`, or for a change the differing
+    /// attributes joined by `", "` (e.g. `"mode 0755 -> 4755"`,
+    /// `"subpkg lib -> dev"`).
+    pub change: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -258,6 +302,16 @@ pub fn build_attempt_diff(
         .closures_dir
         .filter(|_| !closure_name.is_empty())
         .map(|d| d.join(&closure_name).join("store"));
+    let contents = build_package_contents_diff(
+        roots.stage_root,
+        roots.scratch_root,
+        closure_store.as_deref(),
+        attempt.job_id.as_deref(),
+        &target.name,
+        &candidate_dir,
+        canonical_dir.as_deref(),
+        kind == "update",
+    );
     let subpackages = build_subpkg_diffs(
         roots.stage_root,
         roots.scratch_root,
@@ -278,6 +332,7 @@ pub fn build_attempt_diff(
         destination,
         mutation_chain,
         recipe,
+        contents,
         subpackages,
         proposal: None,
     })
@@ -584,6 +639,179 @@ fn collect_pkg_meta_paths(root: &Path, out: &mut Vec<PathBuf>) {
             out.push(p);
         }
     }
+}
+
+/// Build the package-level semantic contents diff (the [`AttemptDiff`]
+/// headline). Same source resolution as [`build_subpkg_diffs`] -- the
+/// new side from the closure store / scratch dir / stage repo, the
+/// baseline from the stage repo at the canonical NVR -- but folded
+/// across every subpackage into one path-keyed view, classifying a
+/// shared path as changed only on a type / mode / owner / subpackage /
+/// symlink-target difference (size and sha256 are deliberately ignored;
+/// a rebuild churns those on nearly every file).
+#[allow(clippy::too_many_arguments)]
+fn build_package_contents_diff(
+    stage_root: Option<&Path>,
+    scratch_root: Option<&Path>,
+    closure_store: Option<&Path>,
+    job_id: Option<&str>,
+    name: &str,
+    candidate_dir: &Path,
+    canonical_dir: Option<&Path>,
+    is_update: bool,
+) -> Option<PackageContentsDiff> {
+    let (new_v, new_r) = read_recipe_nvr(candidate_dir)?;
+    let new_metas =
+        collect_new_metas(closure_store, scratch_root, job_id, stage_root, name, &new_v, new_r);
+    if new_metas.is_empty() {
+        return None;
+    }
+    let baseline = canonical_dir.filter(|_| is_update).and_then(read_recipe_nvr);
+    let base_metas = match (&baseline, stage_root) {
+        (Some((bv, br)), Some(sr)) => collect_pkg_metas(sr, name, bv, *br),
+        _ => Vec::new(),
+    };
+
+    let new_files = index_files(&new_metas);
+    let base_files = index_files(&base_metas);
+
+    let new_subs: BTreeSet<&str> = new_metas.iter().map(|m| m.subpkg.as_str()).collect();
+    let base_subs: BTreeSet<&str> = base_metas.iter().map(|m| m.subpkg.as_str()).collect();
+    let subpkgs_added = new_subs.difference(&base_subs).map(|s| s.to_string()).collect();
+    let subpkgs_removed = base_subs.difference(&new_subs).map(|s| s.to_string()).collect();
+
+    let mut paths: Vec<&str> = new_files.keys().chain(base_files.keys()).copied().collect();
+    paths.sort_unstable();
+    paths.dedup();
+
+    let mut rows = Vec::new();
+    for path in paths {
+        match (base_files.get(path), new_files.get(path)) {
+            (None, Some((sub, e))) => rows.push(file_row("added", path, sub, e, "new".into())),
+            (Some((sub, e)), None) => {
+                rows.push(file_row("removed", path, sub, e, "removed".into()))
+            }
+            (Some((osub, oe)), Some((nsub, ne))) => {
+                let change = describe_change(osub, oe, nsub, ne);
+                if !change.is_empty() {
+                    rows.push(file_row("changed", path, nsub, ne, change));
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    Some(PackageContentsDiff {
+        new_nvr: format!("{name}-{new_v}-{new_r}"),
+        baseline_nvr: baseline.map(|(v, r)| format!("{name}-{v}-{r}")),
+        subpkgs_added,
+        subpkgs_removed,
+        rows,
+    })
+}
+
+/// Fold every subpackage manifest into one `path -> (subpkg, entry)`
+/// map. A path lives in exactly one subpackage per build, so a later
+/// duplicate (should not occur) simply overwrites.
+fn index_files<'a>(metas: &'a [PkgMeta]) -> BTreeMap<&'a str, (&'a str, &'a pkg_format::FileEntry)> {
+    let mut out = BTreeMap::new();
+    for m in metas {
+        for e in &m.manifest.files {
+            out.insert(e.path(), (m.subpkg.as_str(), e));
+        }
+    }
+    out
+}
+
+fn file_row(
+    status: &'static str,
+    path: &str,
+    subpkg: &str,
+    e: &pkg_format::FileEntry,
+    change: String,
+) -> ContentsRow {
+    let (uid, gid) = entry_owner(e);
+    ContentsRow {
+        status,
+        path: path.to_string(),
+        subpkg: subpkg.to_string(),
+        kind: entry_kind(e),
+        uid,
+        gid,
+        change,
+    }
+}
+
+/// The differing semantic attributes between two entries at the same
+/// path, as the `", "`-joined change text. Empty string when only
+/// size/sha256 differ (i.e. nothing material changed).
+fn describe_change(
+    osub: &str,
+    oe: &pkg_format::FileEntry,
+    nsub: &str,
+    ne: &pkg_format::FileEntry,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if entry_kind(oe) != entry_kind(ne) {
+        parts.push(format!("type {} -> {}", entry_kind(oe), entry_kind(ne)));
+    }
+    if entry_mode(oe) != entry_mode(ne) {
+        parts.push(format!("mode {} -> {}", fmt_mode(entry_mode(oe)), fmt_mode(entry_mode(ne))));
+    }
+    let (ou, og) = entry_owner(oe);
+    let (nu, ng) = entry_owner(ne);
+    if ou != nu {
+        parts.push(format!("uid {ou} -> {nu}"));
+    }
+    if og != ng {
+        parts.push(format!("gid {og} -> {ng}"));
+    }
+    if osub != nsub {
+        parts.push(format!("subpkg {osub} -> {nsub}"));
+    }
+    if entry_target(oe) != entry_target(ne) {
+        parts.push(format!(
+            "target {} -> {}",
+            entry_target(oe).unwrap_or("--"),
+            entry_target(ne).unwrap_or("--")
+        ));
+    }
+    parts.join(", ")
+}
+
+fn entry_kind(e: &pkg_format::FileEntry) -> &'static str {
+    match e {
+        pkg_format::FileEntry::Regular(_) => "regular",
+        pkg_format::FileEntry::Symlink(_) => "symlink",
+        pkg_format::FileEntry::Directory(_) => "directory",
+    }
+}
+
+fn entry_owner(e: &pkg_format::FileEntry) -> (u32, u32) {
+    match e {
+        pkg_format::FileEntry::Regular(r) => (r.uid, r.gid),
+        pkg_format::FileEntry::Symlink(s) => (s.uid, s.gid),
+        pkg_format::FileEntry::Directory(d) => (d.uid, d.gid),
+    }
+}
+
+fn entry_mode(e: &pkg_format::FileEntry) -> Option<u32> {
+    match e {
+        pkg_format::FileEntry::Regular(r) => Some(r.mode),
+        pkg_format::FileEntry::Directory(d) => Some(d.mode),
+        pkg_format::FileEntry::Symlink(_) => None,
+    }
+}
+
+fn entry_target(e: &pkg_format::FileEntry) -> Option<&str> {
+    match e {
+        pkg_format::FileEntry::Symlink(s) => Some(&s.target),
+        _ => None,
+    }
+}
+
+fn fmt_mode(mode: Option<u32>) -> String {
+    mode.map(|m| format!("{m:04o}")).unwrap_or_else(|| "--".to_string())
 }
 
 fn contents_delta(old: &pkg_format::Manifest, new: &pkg_format::Manifest, subpkg: &str) -> ContentsDelta {
@@ -1036,5 +1264,163 @@ mod tests {
         let roots = roots_for(None, None);
         let err = build_attempt_diff(&j, &roots, &AttemptId::from("01NOPE")).unwrap_err();
         assert!(err.contains("not found"), "{err}");
+    }
+
+    fn reg(path: &str, mode: u32, uid: u32, gid: u32) -> pkg_format::FileEntry {
+        pkg_format::FileEntry::Regular(pkg_format::RegularFile {
+            path: path.into(),
+            mode,
+            sha256: "0".repeat(64),
+            size: 1,
+            uid,
+            gid,
+            build_id: None,
+        })
+    }
+    fn sym(path: &str, target: &str) -> pkg_format::FileEntry {
+        pkg_format::FileEntry::Symlink(pkg_format::SymlinkEntry {
+            path: path.into(),
+            target: target.into(),
+            uid: 0,
+            gid: 0,
+        })
+    }
+
+    #[test]
+    fn describe_change_ignores_size_and_sha_reports_semantics() {
+        // Same path, only sha256/size differ -> no material change.
+        let a = reg("/f", 0o755, 0, 0);
+        let mut b_size = 99;
+        if let pkg_format::FileEntry::Regular(r) = &a {
+            b_size = r.size + 1;
+        }
+        let b = pkg_format::FileEntry::Regular(pkg_format::RegularFile {
+            sha256: "f".repeat(64),
+            size: b_size,
+            ..match &a {
+                pkg_format::FileEntry::Regular(r) => r.clone(),
+                _ => unreachable!(),
+            }
+        });
+        assert_eq!(describe_change("bin", &a, "bin", &b), "");
+
+        // Mode + owner + subpkg deltas, in field order.
+        assert_eq!(
+            describe_change("bin", &reg("/f", 0o755, 0, 0), "sbin", &reg("/f", 0o4755, 1, 0)),
+            "mode 0755 -> 4755, uid 0 -> 1, subpkg bin -> sbin"
+        );
+        // Type + target (regular -> symlink).
+        assert_eq!(
+            describe_change("lib", &reg("/l", 0o644, 0, 0), "lib", &sym("/l", "x.so.2")),
+            "type regular -> symlink, mode 0644 -> --, target -- -> x.so.2"
+        );
+    }
+
+    fn meta_files(stage: &Path, name: &str, sub: &str, ver: &str, rel: u32, files_toml: &str) {
+        let dir = stage
+            .join("pkgs")
+            .join(name)
+            .join(sub)
+            .join(ver)
+            .join(rel.to_string())
+            .join("x86_64");
+        std::fs::create_dir_all(&dir).unwrap();
+        let z = "0".repeat(64);
+        let sig = "0".repeat(128);
+        let body = format!(
+            "[package]\nname = \"{name}\"\nsubpkg = \"{sub}\"\nversion = \"{ver}\"\nrelease = {rel}\narch = \"x86_64\"\n\n\
+             [payload]\nalgorithm = \"tar.zst\"\nsha256 = \"{z}\"\nsize = 10\n\n\
+             [deps.requires]\n[deps.provides]\n[deps.conflicts]\n\n\
+             [multi-installable]\nenabled = false\n\n\
+             [drops.sysusers]\n[drops.tmpfiles]\n[drops.preset]\n\n\
+             [license]\nspdx = \"MIT\"\nfiles = []\n\n\
+             {files_toml}\n\
+             [signature]\nalgorithm = \"ed25519\"\npublic_key = \"{z}\"\nvalue = \"{sig}\"\n"
+        );
+        std::fs::write(dir.join("pkg-meta"), body).unwrap();
+    }
+
+    #[test]
+    fn package_contents_diff_folds_subpackages_and_classifies() {
+        let z = "0".repeat(64);
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"m4\"\nversion=\"1.4.19\"\nrelease=5\n");
+        let canon_recipe = tmp.path().join("canon").join("recipes").join("m4");
+        write_recipe(&canon_recipe, "[recipe]\nname=\"m4\"\nversion=\"1.4.19\"\nrelease=4\n");
+        let stage = tmp.path().join("stage");
+        let store = tmp.path().join("closures").join("c").join("store");
+
+        // Baseline (m4-1.4.19-4, bin): m4, old, and m4.h all in bin.
+        meta_files(
+            &stage,
+            "m4",
+            "bin",
+            "1.4.19",
+            4,
+            &format!(
+                "[[files]]\ntype=\"regular\"\nmode=\"0755\"\npath=\"/usr/bin/m4\"\nsha256=\"{z}\"\nsize=100\n\n\
+                 [[files]]\ntype=\"regular\"\nmode=\"0755\"\npath=\"/usr/bin/old\"\nsha256=\"{z}\"\nsize=1\n\n\
+                 [[files]]\ntype=\"regular\"\nmode=\"0755\"\npath=\"/usr/include/m4.h\"\nsha256=\"{z}\"\nsize=1\n"
+            ),
+        );
+        // New (m4-1.4.19-5): m4 turns setuid + size churn, `old` gone,
+        // `new` added, and m4.h moves to a brand-new `dev` subpackage
+        // at 0644.
+        meta_files(
+            &store,
+            "m4",
+            "bin",
+            "1.4.19",
+            5,
+            &format!(
+                "[[files]]\ntype=\"regular\"\nmode=\"4755\"\npath=\"/usr/bin/m4\"\nsha256=\"{}\"\nsize=200\n\n\
+                 [[files]]\ntype=\"regular\"\nmode=\"0755\"\npath=\"/usr/bin/new\"\nsha256=\"{z}\"\nsize=1\n",
+                "f".repeat(64)
+            ),
+        );
+        meta_files(
+            &store,
+            "m4",
+            "dev",
+            "1.4.19",
+            5,
+            &format!(
+                "[[files]]\ntype=\"regular\"\nmode=\"0644\"\npath=\"/usr/include/m4.h\"\nsha256=\"{z}\"\nsize=1\n"
+            ),
+        );
+
+        let d = build_package_contents_diff(
+            Some(&stage),
+            None,
+            Some(&store),
+            None,
+            "m4",
+            &cand,
+            Some(&canon_recipe),
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(d.new_nvr, "m4-1.4.19-5");
+        assert_eq!(d.baseline_nvr.as_deref(), Some("m4-1.4.19-4"));
+        assert_eq!(d.subpkgs_added, vec!["dev".to_string()]);
+        assert!(d.subpkgs_removed.is_empty());
+
+        let row = |p: &str| d.rows.iter().find(|r| r.path == p).unwrap();
+        // m4: setuid only (size/sha churn ignored).
+        let m4 = row("/usr/bin/m4");
+        assert_eq!(m4.status, "changed");
+        assert_eq!(m4.change, "mode 0755 -> 4755");
+        // new file / removed file.
+        assert_eq!(row("/usr/bin/new").status, "added");
+        assert_eq!(row("/usr/bin/old").status, "removed");
+        // header moved subpackage + mode.
+        let h = row("/usr/include/m4.h");
+        assert_eq!(h.status, "changed");
+        assert_eq!(h.subpkg, "dev");
+        assert_eq!(h.change, "mode 0755 -> 0644, subpkg bin -> dev");
+        // Exactly those four rows; unchanged files produce none.
+        assert_eq!(d.rows.len(), 4);
     }
 }
