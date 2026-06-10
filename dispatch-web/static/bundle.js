@@ -4186,51 +4186,22 @@
       wrap.appendChild(h("p", { class: "note" }, "(no file changes)"));
       return wrap;
     }
-    const tbody = h("tbody");
+    // One printf-style monospace line per row, whole line coloured by
+    // sign: "<+/-> [subpkg]<pad20> <perms10> <uid:gid> <path>". No
+    // columns -- the fields are space-aligned in a single <pre>.
+    const padEnd = (s, n) => {
+      s = String(s);
+      return s.length >= n ? s : s + " ".repeat(n - s.length);
+    };
+    const pre = h("pre", { class: "cd-lines" });
     for (const r of rows) {
-      const cls = r.sign === "+" ? "cd-add" : "cd-del";
-      const pathText = r.target ? `${r.path} -> ${r.target}` : r.path;
-      tbody.appendChild(
-        h(
-          "tr",
-          { class: cls },
-          h("td", { class: "cd-sign" }, r.sign),
-          h("td", { class: "cd-sub" }, `[${r.subpkg}]`),
-          h("td", { class: "cd-perms" }, lsPerms(r.kind, r.mode)),
-          h("td", { class: "cd-own" }, `${r.uid}:${r.gid}`),
-          h("td", { class: "cd-path" }, pathText),
-        ),
-      );
+      const sub = padEnd(`[${r.subpkg}]`, 20);
+      const own = padEnd(`${r.uid}:${r.gid}`, 17);
+      const path = r.target ? `${r.path} -> ${r.target}` : r.path;
+      const line = `${r.sign} ${sub} ${lsPerms(r.kind, r.mode)} ${own} ${path}\n`;
+      pre.appendChild(h("span", { class: r.sign === "+" ? "cd-add" : "cd-del" }, line));
     }
-    wrap.appendChild(
-      h(
-        "table",
-        { class: "cd-table" },
-        h(
-          "colgroup",
-          null,
-          h("col", { class: "cw-sign" }),
-          h("col", { class: "cw-sub" }),
-          h("col", { class: "cw-perms" }),
-          h("col", { class: "cw-own" }),
-          h("col", { class: "cw-path" }),
-        ),
-        h(
-          "thead",
-          null,
-          h(
-            "tr",
-            null,
-            h("th", null, ""),
-            h("th", null, "sub"),
-            h("th", null, "perms"),
-            h("th", null, "uid/gid"),
-            h("th", null, "path"),
-          ),
-        ),
-        tbody,
-      ),
-    );
+    wrap.appendChild(pre);
     return wrap;
   }
 

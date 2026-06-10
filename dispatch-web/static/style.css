@@ -1208,44 +1208,22 @@ pre.contents-add { color: var(--ok); }
 pre.contents-del { color: var(--fail); }
 pre.contents-chg { color: var(--running); }
 
-/* Package-level semantic contents diff: unified, ls-style file table.
-   Columns size to content (no uniform padding wall); perms is fixed
-   monospace width, path takes the remainder. A changed file is a
-   -/+ pair of adjacent lines. */
+/* Package-level semantic contents diff: one space-aligned monospace
+   line per file, whole line coloured by add/remove. A changed file is
+   a -/+ pair of adjacent lines. */
 .pkg-contents-diff .cd-subpkgs { margin: 0.2em 0 0.5em; }
 .pkg-contents-diff .cd-subpkgs .cd-add { color: var(--ok); margin-right: 0.4em; }
 .pkg-contents-diff .cd-subpkgs .cd-del { color: var(--fail); margin-right: 0.4em; }
-table.cd-table {
-  border-collapse: collapse;
-  width: 100%;
-  table-layout: fixed;
+pre.cd-lines {
   font-family: var(--mono, monospace);
   font-size: 0.9em;
+  line-height: 1.4;
+  margin: 0;
+  white-space: pre;
+  overflow-x: auto;
 }
-/* Proportioned columns: sign/perms/uid-gid are content-fixed, sub is a
-   small share, path takes the remainder (~half the panel). */
-col.cw-sign  { width: 1.5em; }
-col.cw-sub   { width: 13%; }
-col.cw-perms { width: 6.5em; }
-col.cw-own   { width: 4.5em; }
-table.cd-table th {
-  text-align: left;
-  color: var(--fg-mute);
-  font-weight: normal;
-  border-bottom: 1px solid var(--border, #ddd);
-  padding: 0.2em 0.75em 0.2em 0;
-}
-table.cd-table td {
-  padding: 0.1em 0.75em 0.1em 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: top;
-}
-table.cd-table td.cd-sign { font-weight: bold; text-align: center; padding-right: 0.4em; }
-table.cd-table td.cd-path { white-space: normal; word-break: break-all; }
-tr.cd-add td.cd-sign, tr.cd-add td.cd-path { color: var(--ok); }
-tr.cd-del td.cd-sign, tr.cd-del td.cd-path { color: var(--fail); }
+pre.cd-lines .cd-add { color: var(--ok); }
+pre.cd-lines .cd-del { color: var(--fail); }
 details.subpkg-raw { margin-top: 0.8em; }
 details.subpkg-raw > summary { color: var(--fg-mute); cursor: pointer; }
 
