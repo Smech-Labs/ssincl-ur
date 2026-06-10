@@ -33,13 +33,13 @@ Default ruleset (initial):
 /usr/lib*/lib*-gdb.py             -> debug
 /usr/lib*/lib*.so.*               -> lib
 /usr/include/**                   -> dev
-/usr/lib*/lib*.a                  -> staticdev
+/usr/lib*/**/lib*.a               -> staticdev
 /usr/lib*/lib*.so      [symlink] -> dev
 /usr/lib*/*.so         [regular] -> lib
 /usr/lib*/lib*.la                 -> dev
 /usr/lib*/pkgconfig/**            -> dev
 /usr/lib*/cmake/**                -> dev
-/usr/lib*/*.o                     -> dev
+/usr/lib*/**/*.o                  -> dev
 /usr/share/aclocal/**             -> dev
 /usr/share/man/**                 -> man
 /usr/share/info/**                -> info
@@ -51,16 +51,26 @@ Default ruleset (initial):
 default                           -> data
 ```
 
+The `.a` and `.o` rules are depth-aware (`**`): a libdir subtree, not
+just its top level, holds link-time inputs. glibc ships `crt1.o` and
+`libc.a` at the libdir top, but gcc nests its entire private toolchain
+tree (`crtbegin.o`, `libgcc.a`, plugin sonames, ...) under
+`/usr/lib*/gcc/<triple>/<ver>/`, where shallow rules never reach. `**`
+matches zero segments too, so one depth-aware rule claims both shapes.
+
 The two `[elf]` rules keep arch objects out of the noarch `data`
 catch-all. The first claims dlopen modules in libdir subtrees (PAM
 `security/`, glibc `gconv/`, p11-kit `pkcs11/`, perl/python extension
-dirs) and extensionless ELF helpers (bash builtins, `e2initrd_helper`)
-that the shallow, name-keyed `.so` rules miss. It is ordered AFTER every
-`/usr/lib*` dev rule (`.so` symlink, `.la`, `pkgconfig`, `cmake`, `.o`),
-which carry no build-id, so the link-time surface still routes to `dev`.
-The trailing `[elf]` net is ordered AFTER the `bin` rules (so real
-executables still route to `bin`) and catches any remaining ELF a prior
-rule did not claim, e.g. binutils cross-tools under `/usr/<triple>/bin/`.
+dirs), extensionless ELF helpers (bash builtins, `e2initrd_helper`), and
+arch objects too deeply nested for the targeted rules (gcc's
+build-id-less plugin sonames) that the shallow, name-keyed `.so` rules
+miss. It is ordered AFTER every `/usr/lib*` dev rule (`.so` symlink,
+`.la`, `pkgconfig`, `cmake`, `.o`), so the link-time surface still routes
+to `dev` even though `.o` relocatables are themselves arch objects. The
+trailing `[elf]` net is ordered AFTER the `bin` rules (so real
+executables still route to `bin`) and catches any remaining arch object a
+prior rule did not claim, e.g. binutils cross-tools under
+`/usr/<triple>/bin/`.
 
 ## Key invariants
 
@@ -75,15 +85,18 @@ rule did not claim, e.g. binutils cross-tools under `/usr/<triple>/bin/`.
   `lib` prefix requirement: any regular `.so` at the libdir top level
   is a runtime object (gettext's `preloadable_libintl.so` carries a
   DT_SONAME), and a soname provider must never ship from `data`.
-- No ELF object reaches the `data` catch-all. The `[elf]` predicate
-  matches a regular file carrying a GNU build-id. This depends on the
-  strip pass having stamped build-ids onto the file set before classify
-  runs (see `docs/design/debuginfo.md`); the toolchain guarantees a
-  build-id on every built ELF via `-Wl,--build-id=sha1`. A build done
-  with stripping disabled, or a seed/imported ELF lacking the note,
-  would not carry one -- the airtight alternative (an `is_elf` flag
-  read from ELF magic at staging scan, independent of strip) is a
-  pkg-format schema change deferred until strip-off splitting is a need.
+- No arch object reaches the `data` catch-all. The `[elf]` predicate
+  matches a regular file whose contents are an architecture-specific
+  binary object: ELF of any `e_type` (executables, shared objects, and
+  `ET_REL` relocatables alike) or classic a.out. Membership is decided
+  by a content scan of the staging tree (4-byte magic, in
+  `autobuilder-core`), supplied to the classifier as an arch-object path
+  set; it is NOT inferred from a GNU build-id. This is deliberate:
+  relocatable `crt*.o` and unstamped plugin `.so`s carry no build-id, and
+  a build done with stripping disabled or a seed/imported ELF would also
+  lack the note. The content scan is independent of the strip pass, so
+  the predicate holds regardless. It needs no pkg-format schema change --
+  the set lives only in memory at classify time, never on the wire.
 - `<L>` placeholder in locale rule is captured and used in subpackage name.
 - Empty subpackages (no files matched) are not emitted.
 

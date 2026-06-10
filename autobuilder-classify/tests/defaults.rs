@@ -4,7 +4,7 @@
 //! asserts which bucket each path landed in. These cover the spec's "every
 //! default rule path" requirement and the "empty subpkgs not emitted" invariant.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use autobuilder_classify::{default_classifier, Classifier};
 use pkg_format::{DirectoryEntry, FileEntry, RegularFile, SymlinkEntry};
@@ -59,7 +59,17 @@ fn paths_in(by_pkg: &BTreeMap<String, Vec<FileEntry>>, name: &str) -> Vec<String
 }
 
 fn classify_all(c: &Classifier, files: &[FileEntry]) -> BTreeMap<String, Vec<FileEntry>> {
-    c.classify(files)
+    // `elf()` marks an arch object by stamping a build-id; production
+    // derives the same set from a content scan. Translate the marker into
+    // the classifier's arch-object set so `fixed_elf` rules fire.
+    let arch: HashSet<String> = files
+        .iter()
+        .filter_map(|f| match f {
+            FileEntry::Regular(r) if r.build_id.is_some() => Some(r.path.clone()),
+            _ => None,
+        })
+        .collect();
+    c.clone().with_arch_objects(arch).classify(files)
 }
 
 #[test]
@@ -387,8 +397,8 @@ fn debug_tree_routes_to_debug_and_wins_over_lib() {
 #[test]
 fn nested_module_elf_routes_to_lib_not_data() {
     // dlopen modules live in libdir subtrees the shallow .so rules
-    // never reach. The ELF predicate (build-id present) routes them to
-    // lib; a hypothetical non-ELF file at the same path stays in data,
+    // never reach. The arch-object predicate routes them to lib; a
+    // hypothetical non-ELF file at the same path stays in data,
     // proving the predicate -- not the path -- does the work.
     let c = default_classifier();
     let files = vec![
@@ -459,18 +469,54 @@ fn executable_elf_still_routes_to_bin() {
 
 #[test]
 fn dev_surface_unaffected_by_elf_rules() {
-    // The link-time surface carries no build-id (symlinks, .o, .a), so
-    // the ELF rules never steal it from the earlier dev/staticdev rules.
+    // The link-time surface (symlinks, .o, .a) is claimed by the earlier
+    // dev/staticdev rules, so the ELF backstop never steals it -- even when
+    // the .o is itself an arch object (crt1.o is ET_REL ELF).
     let c = default_classifier();
     let files = vec![
         sym("/usr/lib64/libfoo.so", "libfoo.so.1"),
-        reg("/usr/lib64/crt1.o"),
+        elf("/usr/lib64/crt1.o"),
         reg("/usr/lib64/libfoo.a"),
     ];
     let out = classify_all(&c, &files);
     assert_eq!(paths_in(&out, "dev"), vec!["/usr/lib64/libfoo.so", "/usr/lib64/crt1.o"]);
     assert_eq!(paths_in(&out, "staticdev"), vec!["/usr/lib64/libfoo.a"]);
     assert!(out.get("lib").is_none());
+}
+
+#[test]
+fn nested_gcc_private_tree_splits_by_kind() {
+    // gcc installs its entire private toolchain tree one+ levels below the
+    // libdir top, where the shallow .o/.a/soname rules don't reach. The
+    // depth-aware rules route the link-time inputs (crt*.o -> dev, *.a ->
+    // staticdev) and the content backstop catches the build-id-less plugin
+    // sonames (-> lib). Nothing arch lands in data.
+    let c = default_classifier();
+    let g = "/usr/lib64/gcc/x86_64-pc-linux-gnu/15.2.0";
+    let files = vec![
+        elf(&format!("{g}/crtbegin.o")),
+        elf(&format!("{g}/crtendS.o")),
+        reg(&format!("{g}/libgcc.a")),
+        reg(&format!("{g}/libgcc_eh.a")),
+        elf(&format!("{g}/plugin/libcc1plugin.so.0.0.0")),
+        reg(&format!("{g}/include/stddef.h")),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        paths_in(&out, "dev"),
+        vec![format!("{g}/crtbegin.o"), format!("{g}/crtendS.o")],
+    );
+    assert_eq!(
+        paths_in(&out, "staticdev"),
+        vec![format!("{g}/libgcc.a"), format!("{g}/libgcc_eh.a")],
+    );
+    assert_eq!(
+        paths_in(&out, "lib"),
+        vec![format!("{g}/plugin/libcc1plugin.so.0.0.0")],
+    );
+    // The nested header still falls through to data: headers under the
+    // libdir are a gcc-override concern, not an arch leak.
+    assert_eq!(paths_in(&out, "data"), vec![format!("{g}/include/stddef.h")]);
 }
 
 #[test]

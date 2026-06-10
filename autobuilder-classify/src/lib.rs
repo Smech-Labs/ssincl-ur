@@ -4,7 +4,7 @@
 //! subpackage name to file lists. Rules are matched in declared order with the
 //! first match winning; empty buckets are not emitted.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use pkg_format::FileEntry;
 
@@ -32,22 +32,16 @@ pub enum EntryKind {
     Regular,
     Symlink,
     Directory,
-    /// A regular file carrying a GNU build-id, i.e. ELF. Used by the
-    /// default ruleset to keep dlopen modules in libdir subtrees and
-    /// extensionless ELF helpers out of the `data` catch-all. Depends
-    /// on the strip pass having stamped build-ids before classify (see
-    /// docs/design/debuginfo.md); the toolchain guarantees one on every
-    /// built ELF via `-Wl,--build-id=sha1`.
+    /// A regular file whose contents are an architecture-specific binary
+    /// object: ELF (any `e_type`, including `ET_REL` relocatables and
+    /// shared objects with no build-id) or classic a.out. Used by the
+    /// default ruleset to keep dlopen modules in libdir subtrees,
+    /// extensionless ELF helpers, and build-id-less objects out of the
+    /// noarch `data` catch-all. Membership is a *content* decision the
+    /// caller supplies via [`Classifier::with_arch_objects`]; it is NOT
+    /// inferred from the path or from a GNU build-id (relocatable
+    /// `crt*.o` and unstamped plugin `.so`s have neither).
     ElfRegular,
-}
-
-fn entry_matches(kind: EntryKind, entry: &FileEntry) -> bool {
-    match kind {
-        EntryKind::Regular => matches!(entry, FileEntry::Regular(_)),
-        EntryKind::Symlink => matches!(entry, FileEntry::Symlink(_)),
-        EntryKind::Directory => matches!(entry, FileEntry::Directory(_)),
-        EntryKind::ElfRegular => matches!(entry, FileEntry::Regular(r) if r.build_id.is_some()),
-    }
 }
 
 /// One classification rule: a compiled path pattern plus its target,
@@ -98,10 +92,17 @@ impl Rule {
     }
 }
 
-/// A compiled classifier: an ordered list of rules.
+/// A compiled classifier: an ordered list of rules plus the set of
+/// install paths whose contents are architecture-specific binary objects
+/// (see [`EntryKind::ElfRegular`]). The set drives the `fixed_elf` rules;
+/// it is empty by default and populated by the caller via
+/// [`Classifier::with_arch_objects`] from a content scan of the staging
+/// tree. Empty means no path classifies as an arch object -- the safe
+/// default for callers that only route by path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Classifier {
     pub rules: Vec<Rule>,
+    pub arch_objects: HashSet<String>,
 }
 
 /// Per-package overrides. Rules in `prepend` are evaluated before the defaults,
@@ -114,6 +115,7 @@ pub struct ClassifyOverrides {
 /// The built-in ruleset from the component spec.
 pub fn default_classifier() -> Classifier {
     Classifier {
+        arch_objects: HashSet::new(),
         rules: vec![
             // Separated debug tree (strip pass; see docs/design/debuginfo.md).
             // First so a library's .debug never falls into the lib rule below.
@@ -125,7 +127,11 @@ pub fn default_classifier() -> Classifier {
             Rule::fixed("/usr/lib*/lib*-gdb.py", "debug"),
             Rule::fixed("/usr/lib*/lib*.so.*", "lib"),
             Rule::fixed("/usr/include/**", "dev"),
-            Rule::fixed("/usr/lib*/lib*.a", "staticdev"),
+            // Static archives anywhere in a libdir subtree (top-level
+            // libfoo.a, gcc's nested libgcc.a/libgcc_eh.a/libgcov.a) are
+            // link-time inputs; staticdev, not data. `**` matches zero
+            // segments too, so this still claims the top-level case.
+            Rule::fixed("/usr/lib*/**/lib*.a", "staticdev"),
             // Unversioned `.so` SYMLINK (linker-consumed dev target) and
             // libtool `.la` archives are build-time artefacts; ship in
             // dev, not bin/data. Symlink-only: a REGULAR `.so` at the
@@ -143,10 +149,13 @@ pub fn default_classifier() -> Classifier {
             // (find_package); needed to compile against the lib, never at
             // runtime. dev, not bin/data.
             Rule::fixed("/usr/lib*/cmake/**", "dev"),
-            // Top-level relocatable objects in a libdir (glibc's crt1.o,
-            // crti.o, Scrt1.o, ...) are link-time inputs for every gcc
-            // invocation; dev, not data.
-            Rule::fixed("/usr/lib*/*.o", "dev"),
+            // Relocatable objects anywhere in a libdir subtree (glibc's
+            // top-level crt1.o/crti.o/Scrt1.o, gcc's nested
+            // crtbegin.o/crtend.o/crtprec*.o) are link-time inputs for
+            // every gcc invocation; dev, not data. Depth-aware so gcc's
+            // private tree is covered, and ordered before the ELF backstop
+            // so crt objects land in dev rather than lib.
+            Rule::fixed("/usr/lib*/**/*.o", "dev"),
             // aclocal m4 macros are consumed by *other* packages'
             // autoreconf at build time; dev, not bin/data.
             Rule::fixed("/usr/share/aclocal/**", "dev"),
@@ -155,12 +164,15 @@ pub fn default_classifier() -> Classifier {
             Rule::fixed("/usr/share/doc/**", "doc"),
             Rule::locale("/usr/share/locale/<L>/**", "lang"),
             // dlopen modules in libdir subtrees (PAM security/, glibc
-            // gconv/, p11-kit pkcs11/, perl/python extension dirs) and
-            // extensionless ELF helpers (bash builtins, e2initrd_helper).
-            // The /usr/lib* dev rules above already claimed the link-time
-            // surface (.so symlink, .la, pkgconfig, cmake, .o -- none of
-            // which carry a build-id); this catches the runtime ELF they
-            // miss, which would otherwise fall to the data catch-all.
+            // gconv/, p11-kit pkcs11/, perl/python extension dirs),
+            // extensionless ELF helpers (bash builtins, e2initrd_helper),
+            // and arch objects too deep for the targeted rules above
+            // (gcc's nested plugin sonames). The dev rules above already
+            // claimed the link-time surface (.so symlink, .la, pkgconfig,
+            // cmake, .o); this catches the runtime ELF they miss, which
+            // would otherwise fall to the data catch-all. Detection is by
+            // content (see EntryKind::ElfRegular), so build-id-less objects
+            // are caught too.
             Rule::fixed_elf("/usr/lib*/**", "lib"),
             Rule::fixed("/usr/bin/**", "bin"),
             Rule::fixed("/usr/sbin/**", "bin"),
@@ -181,10 +193,33 @@ pub fn from_overrides(default: &Classifier, overrides: &ClassifyOverrides) -> Cl
     let mut rules = Vec::with_capacity(overrides.prepend.len() + default.rules.len());
     rules.extend(overrides.prepend.iter().cloned());
     rules.extend(default.rules.iter().cloned());
-    Classifier { rules }
+    Classifier {
+        rules,
+        arch_objects: default.arch_objects.clone(),
+    }
 }
 
 impl Classifier {
+    /// Attach the set of install paths whose contents are arch-specific
+    /// binary objects (ELF or a.out). Consumed by `fixed_elf` rules; see
+    /// [`EntryKind::ElfRegular`]. Takes the receiver by value so it composes
+    /// after [`from_overrides`]/[`default_classifier`].
+    pub fn with_arch_objects(mut self, arch_objects: HashSet<String>) -> Self {
+        self.arch_objects = arch_objects;
+        self
+    }
+
+    fn entry_matches(&self, kind: EntryKind, entry: &FileEntry) -> bool {
+        match kind {
+            EntryKind::Regular => matches!(entry, FileEntry::Regular(_)),
+            EntryKind::Symlink => matches!(entry, FileEntry::Symlink(_)),
+            EntryKind::Directory => matches!(entry, FileEntry::Directory(_)),
+            EntryKind::ElfRegular => {
+                matches!(entry, FileEntry::Regular(r) if self.arch_objects.contains(&r.path))
+            }
+        }
+    }
+
     /// Classify each `FileEntry` into a subpackage bucket.
     ///
     /// Iteration over the result is deterministic (`BTreeMap`). Subpackages
@@ -203,7 +238,7 @@ impl Classifier {
         let path = entry.path();
         for r in &self.rules {
             if let Some(kind) = r.entry {
-                if !entry_matches(kind, entry) {
+                if !self.entry_matches(kind, entry) {
                     continue;
                 }
             }

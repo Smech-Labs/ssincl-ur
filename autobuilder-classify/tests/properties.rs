@@ -5,6 +5,8 @@
 //!   - Prepended override rules win on first-match-wins for any path they
 //!     match, regardless of how many default rules come after.
 
+use std::collections::HashSet;
+
 use autobuilder_classify::{
     default_classifier, from_overrides, ClassifyOverrides, Rule,
 };
@@ -87,14 +89,23 @@ fn elf_file_strategy() -> impl Strategy<Value = FileEntry> {
 proptest! {
     #[test]
     fn no_elf_regular_reaches_data(files in proptest::collection::vec(elf_file_strategy(), 0..30)) {
-        let c = default_classifier();
+        // elf_file_strategy marks arch objects with a build-id; feed that as
+        // the content-derived arch-object set, mirroring production.
+        let arch: HashSet<String> = files
+            .iter()
+            .filter_map(|f| match f {
+                FileEntry::Regular(r) if r.build_id.is_some() => Some(r.path.clone()),
+                _ => None,
+            })
+            .collect();
+        let c = default_classifier().with_arch_objects(arch);
         let out = c.classify(&files);
         if let Some(bucket) = out.get("data") {
             for e in bucket {
                 if let FileEntry::Regular(r) = e {
                     prop_assert!(
                         r.build_id.is_none(),
-                        "ELF {} (build-id present) leaked into data", r.path
+                        "arch object {} leaked into data", r.path
                     );
                 }
             }

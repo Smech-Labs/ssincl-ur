@@ -2,8 +2,44 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-classify.md"
 progress_pct = 100
-last_updated = "2026-06-09"
+last_updated = "2026-06-10"
 notes = """
+2026-06-10: arch-object detection is content-based (ELF magic +
+a.out), not GNU build-id; `.o`/`.a` rules are depth-aware.
+
+Two gaps let arch ELF keep reaching `data`, both hit by gcc: (1) the
+`[elf]` predicate keyed on a GNU build-id, which relocatable `crt*.o`
+and unstamped plugin `.so`s lack, so they fell through to the catch-all;
+(2) the `.o` and `.a` rules matched only the libdir top level, while gcc
+nests its private tree under /usr/lib*/gcc/<triple>/<ver>/. Live: gcc's
+`data` subpkg shipped 9 crt*.o, 4 static archives, and 2 build-id-less
+plugin sonames.
+
+`EntryKind::ElfRegular` now means "regular file whose contents are an
+arch binary object" -- decided by a content scan and supplied via the
+new `Classifier::with_arch_objects(set)` (a HashSet of install paths),
+NOT from build_id. autobuilder-core's classify_outputs builds the set
+from a 4-byte magic scan of the staging tree
+(`autobuilder_core::elf::is_arch_object`: ELF of any e_type, or classic
+a.out OMAGIC/NMAGIC/ZMAGIC/QMAGIC). No pkg-format schema change -- the
+set is in-memory at classify time only. `.o`/`.a` rules widened to
+`/usr/lib*/**/*.o` and `/usr/lib*/**/lib*.a` (`**` matches zero
+segments, so the top-level glibc case still routes). crt objects stay in
+`dev` (the `.o` rule precedes the elf backstop). Spec doc updated in
+lockstep; this realizes the "airtight is_elf-flag alternative" the spec
+invariant had deferred (without the deferred pkg-format wire change).
+
+API: `classify` signature unchanged; `Classifier` gained an
+`arch_objects` field + `with_arch_objects` builder (additive, empty
+default -- overrides path UNAFFECTED). New tests: defaults.rs
+nested_gcc_private_tree_splits_by_kind (26 total); properties.rs
+no_elf_regular_reaches_data now feeds the arch set; autobuilder-core
+elf.rs is_arch_object suite + classify_outputs arch_objects_routed_by_
+content_not_build_id. Operational: rebuild gcc + restart dispatcher
+re-splits; existing artifacts keep their old split. Residual (gcc
+override territory, not an arch leak): nested headers + soname symlinks
+under the gcc private tree still fall to `data`.
+
 2026-06-09: ELF-aware rules keep arch objects out of the `data`
 catch-all.
 
