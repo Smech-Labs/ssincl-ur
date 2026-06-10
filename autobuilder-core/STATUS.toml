@@ -2,8 +2,24 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-09"
+last_updated = "2026-06-10"
 notes = """
+2026-06-10: feed autobuilder-classify a content-derived arch-object
+set. classify_outputs now scans each staging file's leading magic via
+the new `elf::is_arch_object` (ELF of any e_type incl ET_REL, or classic
+a.out OMAGIC/NMAGIC/ZMAGIC/QMAGIC) and passes the set of arch-object
+install paths to `Classifier::with_arch_objects`. This replaces the
+classifier's old build-id proxy for the [elf] backstop, so build-id-less
+objects (gcc crt*.o relocatables, unstamped plugin .so) no longer leak
+into the noarch `data` subpkg. Reads 4 bytes per regular file from the
+probe's staging tree (output.staging); missing/unreadable = not-arch, a
+non-fatal skip consistent with the soname pass. No pkg-format change.
+Tests: elf.rs is_arch_object suite (elf/aout/script/archive/short/
+missing); pipeline classify_outputs arch_objects_routed_by_content_not_
+build_id writes real magic to a temp staging tree and asserts crt->dev,
+plugin->lib, a.out->lib, header->data. Activates the
+autobuilder-classify change in 3b0d983.
+
 2026-06-09: FIX payload-emit ENOENT on slash-bearing subpkg names
 (lang/*). The 1c6589b payload-streaming change named the temp spill
 file after the subpkg ("{subpkg}.pkg-data"); for a lang/<code>

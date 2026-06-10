@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use autobuilder_patch::{PatchStage, apply_stage};
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use autobuilder_classify::{default_classifier, from_overrides};
 use autobuilder_license::{LicenseReport, builtin_store, detect_with_store};
@@ -1467,15 +1467,22 @@ fn classify_outputs(
     let classifier = from_overrides(&default_classifier(), overrides);
     let ghosts = triggers_core::ghost_paths();
     let mut files: Vec<FileEntry> = Vec::new();
+    let mut arch_objects: HashSet<String> = HashSet::new();
     for (_probe, output) in outputs {
         for f in &output.files {
             if ghosts.iter().any(|g| *g == f.path()) {
                 continue;
             }
+            if let FileEntry::Regular(r) = f {
+                let on_disk = output.staging.join(r.path.trim_start_matches('/'));
+                if crate::elf::is_arch_object(&on_disk) {
+                    arch_objects.insert(r.path.clone());
+                }
+            }
             files.push(f.clone());
         }
     }
-    classifier.classify(&files)
+    classifier.with_arch_objects(arch_objects).classify(&files)
 }
 
 /// Run each `ProbePlan` through `pkg_build::run` into its probe-
@@ -1866,6 +1873,53 @@ mod classify_outputs_tests {
         assert!(!all_paths.contains(&"/etc/ld.so.cache"));
         assert!(all_paths.contains(&"/usr/bin/tar"));
         assert!(all_paths.contains(&"/usr/share/info/tar.info"));
+    }
+
+    fn write_file(staging: &std::path::Path, install: &str, bytes: &[u8]) {
+        let on_disk = staging.join(install.trim_start_matches('/'));
+        std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+        std::fs::write(&on_disk, bytes).unwrap();
+    }
+
+    #[test]
+    fn arch_objects_routed_by_content_not_build_id() {
+        // gcc's private tree: build-id-less crt object, build-id-less plugin
+        // soname, an a.out blob, and a plain header -- all nested too deep
+        // for the shallow name rules. The content backstop keeps every arch
+        // object out of `data`; only the header (non-arch) falls through.
+        let staging = tempfile::tempdir().unwrap();
+        let g = "/usr/lib64/gcc/x86_64-pc-linux-gnu/15.2.0";
+        let crt = format!("{g}/crtbegin.o");
+        let plugin = format!("{g}/plugin/libcc1plugin.so.0.0.0");
+        let aout = format!("{g}/legacy.bin");
+        let header = format!("{g}/include/stddef.h");
+        write_file(staging.path(), &crt, b"\x7fELF\x01\x01\x01\x00");
+        write_file(staging.path(), &plugin, b"\x7fELF\x02\x01\x01\x00");
+        write_file(staging.path(), &aout, &[0x0b, 0x01, 0x00, 0x00]); // a.out ZMAGIC
+        write_file(staging.path(), &header, b"#define NULL ((void*)0)\n");
+
+        let outputs = vec![(
+            "probe".to_string(),
+            BuildOutput {
+                staging: staging.path().to_path_buf(),
+                files: vec![reg(&crt), reg(&plugin), reg(&aout), reg(&header)],
+                log: Vec::new(),
+                env_hash: EnvHash([0u8; 32]),
+            },
+        )];
+        let overrides = autobuilder_classify::ClassifyOverrides::default();
+        let buckets = classify_outputs(&outputs, &overrides);
+
+        let bucket_of = |path: &str| -> Option<String> {
+            buckets
+                .iter()
+                .find(|(_, v)| v.iter().any(|f| f.path() == path))
+                .map(|(k, _)| k.clone())
+        };
+        assert_eq!(bucket_of(&crt).as_deref(), Some("dev"));
+        assert_eq!(bucket_of(&plugin).as_deref(), Some("lib"));
+        assert_eq!(bucket_of(&aout).as_deref(), Some("lib"));
+        assert_eq!(bucket_of(&header).as_deref(), Some("data"));
     }
 
     #[test]
