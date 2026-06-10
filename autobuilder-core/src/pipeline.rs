@@ -15,6 +15,7 @@ use pkg_format::{
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::Instant;
 
 use crate::recipe::RecipeHeader;
 use crate::result::Warning;
@@ -89,6 +90,37 @@ pub struct RunConfig {
     /// corpus for license discovery. `None` scans with the bundled
     /// corpus only.
     pub license_reference_dir: Option<PathBuf>,
+}
+
+/// Per-phase wall-clock for `run()`. `mark` records the span since the
+/// previous boundary and prints it as it goes, so a phase that fails the
+/// run still leaves its timing in the log. Stderr only -- never folded
+/// into manifests or payloads, so it does not perturb the deterministic
+/// output invariant.
+struct PhaseLog {
+    last: Instant,
+    marks: Vec<(&'static str, u128)>,
+}
+
+impl PhaseLog {
+    fn new() -> Self {
+        Self { last: Instant::now(), marks: Vec::new() }
+    }
+
+    fn mark(&mut self, name: &'static str) {
+        let ms = self.last.elapsed().as_millis();
+        eprintln!("autobuilder-core: [phase] {name} {ms} ms");
+        self.marks.push((name, ms));
+        self.last = Instant::now();
+    }
+
+    fn summary(&self) -> String {
+        self.marks
+            .iter()
+            .map(|(n, ms)| format!("{n}={ms}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
 }
 
 /// End-to-end autobuilder pipeline.
@@ -173,6 +205,7 @@ pub fn run(
         source,
     })?;
 
+    let mut phases = PhaseLog::new();
     eprintln!(
         "autobuilder-core: materializing {} source(s):",
         tree.sources.sources.len()
@@ -219,8 +252,11 @@ pub fn run(
         }
     }
 
+    phases.mark("fetch-unpack");
+
     log_patch_stage(&tree.patches, PatchStage::PreProbe, "pre-probe");
     apply_stage(&tree.patches, PatchStage::PreProbe, &config.work_root)?;
+    phases.mark("patch-preprobe");
 
     let applying = detect_applying(probes, &config.work_root)?;
     let applying = filter_disabled(applying, &tree.overrides.disabled_probes);
@@ -265,8 +301,11 @@ pub fn run(
         );
     }
 
+    phases.mark("probe-select");
+
     log_patch_stage(&tree.patches, PatchStage::Build, "build");
     apply_stage(&tree.patches, PatchStage::Build, &config.work_root)?;
+    phases.mark("patch-build");
 
     let plans = collect_build_plans(&selected, tree, &config.work_root, config.sysroot.as_deref());
 
@@ -308,6 +347,8 @@ pub fn run(
         );
     }
 
+    phases.mark("build");
+
     // Did the install phase actually install anything? Run this
     // before `inject_license_install` adds /usr/share/pkg-licenses/
     // entries -- otherwise a degenerate recipe whose make-install
@@ -320,6 +361,7 @@ pub fn run(
 
     log_patch_stage(&tree.patches, PatchStage::PostBuild, "post-build");
     apply_stage(&tree.patches, PatchStage::PostBuild, &config.work_root)?;
+    phases.mark("patch-postbuild");
 
     let mut subpackages = classify_outputs(&outputs, &tree.overrides.classify);
     eprintln!(
@@ -327,6 +369,7 @@ pub fn run(
         subpackages.len(),
         subpackages.keys().cloned().collect::<Vec<_>>().join(", ")
     );
+    phases.mark("classify");
 
     let licenses =
         discover_licenses(&config.work_root, config.license_reference_dir.as_deref())?;
@@ -335,8 +378,10 @@ pub fn run(
         licenses.aggregate.as_str(),
         licenses.per_file.len()
     );
+    phases.mark("license-discover");
 
     let (merged_root, _merged_files) = merge_staging(&config.work_root, &outputs)?;
+    phases.mark("merge");
 
     let identity = resolve_package_identity(
         &tree.sources,
@@ -434,6 +479,7 @@ pub fn run(
     )?;
     // Post-build manifest policy: any hit hard-fails here, before emit.
     check_manifest_policy(&identity.name, &subpackages)?;
+    phases.mark("lint-install");
     let license_hint = tree.recipe.recipe.license_hint.trim();
     // Uniform replication: every subpackage of this source build carries
     // the identical [meta] verbatim from the recipe header. Class-specific
@@ -463,6 +509,8 @@ pub fn run(
         );
     }
 
+    phases.mark("emit");
+
     let mut warnings = Vec::new();
     if let Some(key) = signing_key {
         let pubkey_hex = pkg_sign::encode_pubkey(&key.public_key());
@@ -478,6 +526,8 @@ pub fn run(
             "no signing_key supplied; manifests carry a placeholder ed25519 signature and must be re-signed before publication.",
         ));
     }
+    phases.mark("sign");
+
     // Cross-check the authoritative `license_hint` against askalono's
     // independent read. A hint that is not valid SPDX still ships (the author's
     // declaration is what we carry) but is flagged. A non-NOASSERTION askalono
@@ -514,6 +564,8 @@ pub fn run(
             ),
         ));
     }
+
+    eprintln!("autobuilder-core: [phase] summary {}", phases.summary());
 
     Ok(BuildResult {
         manifests,
