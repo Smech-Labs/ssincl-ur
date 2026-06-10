@@ -3949,7 +3949,11 @@
     const pre = h("pre", { class: "unidiff" });
     for (const line of String(text).split("\n")) {
       let cls = null;
-      if (line.startsWith("+++") || line.startsWith("---")) cls = "diff-file";
+      // File headers are exactly "+++ " / "--- " (3 markers + space).
+      // Anchor on the space so a diff *of a patch file* -- whose own
+      // "+++ b/.." line gets an outer "+" making "++++ b/.." -- is
+      // coloured as an addition, not mistaken for a header.
+      if (line.startsWith("+++ ") || line.startsWith("--- ")) cls = "diff-file";
       else if (line.startsWith("@@")) cls = "diff-hunk";
       else if (line.startsWith("+")) cls = "diff-add";
       else if (line.startsWith("-")) cls = "diff-del";
