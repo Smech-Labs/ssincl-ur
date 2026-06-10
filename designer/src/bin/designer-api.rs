@@ -122,17 +122,28 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         .as_ref()
         .and_then(|c| c.canonical_recipes_root.clone())
         .map(PathBuf::from);
+    let stage_repo = config.as_ref().map(|c| c.scratch_stage_repo.clone());
+    // Baseline-build root for the review diff. When the optional
+    // `scratch_stage_repo_root` knob is unset (its default), fall back
+    // to the conventional `<data-root>/repo/<scratch_stage_repo>` --
+    // dirs.root is `<data>/designer`, so its parent is the data root.
+    // Without this the diff's baseline is silently empty and every
+    // update reads as all-new (all `+`), even though the promoted build
+    // sits right there in repo/stage-dev.
     let scratch_stage_repo_root = config
         .as_ref()
         .and_then(|c| c.scratch_stage_repo_root.clone())
-        .map(PathBuf::from);
+        .map(PathBuf::from)
+        .or_else(|| {
+            let name = stage_repo.as_deref().unwrap_or("stage-dev");
+            dirs.root.parent().map(|d| d.join("repo").join(name))
+        });
     // The dispatcher publishes per-job scratch builds to the `scratch`
     // sibling of the stage repo (repo/scratch next to repo/stage-dev).
     let scratch_root = scratch_stage_repo_root
         .as_deref()
         .and_then(|p| p.parent())
         .map(|p| p.join("scratch"));
-    let stage_repo = config.as_ref().map(|c| c.scratch_stage_repo.clone());
 
     let socket = socket_override
         .map(PathBuf::from)
