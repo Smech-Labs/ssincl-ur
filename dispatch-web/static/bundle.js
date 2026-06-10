@@ -4130,14 +4130,35 @@
   // single "change" column listing only the attributes that differ
   // (type/mode/owner/subpkg/symlink-target); size/sha churn never
   // appears.
+  // ls-style permission string from a pkg-meta kind + octal mode.
+  // Symlinks carry no stored mode (always lrwxrwxrwx); directories get
+  // a leading "d"; setuid/setgid/sticky render s/S, t/T in the exec
+  // slot exactly as ls(1) does.
+  function lsPerms(kind, mode) {
+    if (kind === "symlink") return "lrwxrwxrwx";
+    const m = mode == null ? 0 : mode;
+    const type = kind === "directory" ? "d" : "-";
+    const bit = (n) => (m >> n) & 1;
+    const triad = (r, w, x, special, lc) =>
+      (bit(r) ? "r" : "-") +
+      (bit(w) ? "w" : "-") +
+      (special ? (bit(x) ? lc : lc.toUpperCase()) : bit(x) ? "x" : "-");
+    return (
+      type +
+      triad(8, 7, 6, bit(11), "s") +
+      triad(5, 4, 3, bit(10), "s") +
+      triad(2, 1, 0, bit(9), "t")
+    );
+  }
+
   function renderPackageContentsDiff(c) {
     const wrap = h("div", { class: "pkg-contents-diff" });
     const head = h("p", { class: "cd-subpkgs" }, "subpackages: ");
     const chips = [];
     (c.subpkgs_added || []).forEach((s) =>
-      chips.push(h("span", { class: "cd-added" }, `+${s}`)));
+      chips.push(h("span", { class: "cd-add" }, `+[${s}]`)));
     (c.subpkgs_removed || []).forEach((s) =>
-      chips.push(h("span", { class: "cd-removed" }, `-${s}`)));
+      chips.push(h("span", { class: "cd-del" }, `-[${s}]`)));
     if (chips.length) {
       chips.forEach((chip, i) => {
         if (i) head.appendChild(document.createTextNode(" "));
@@ -4153,19 +4174,19 @@
       wrap.appendChild(h("p", { class: "note" }, "(no file changes)"));
       return wrap;
     }
-    const glyph = { added: "+", removed: "-", changed: "~" };
     const tbody = h("tbody");
     for (const r of rows) {
+      const cls = r.sign === "+" ? "cd-add" : "cd-del";
+      const pathText = r.target ? `${r.path} -> ${r.target}` : r.path;
       tbody.appendChild(
         h(
           "tr",
-          { class: `cd-${r.status}` },
-          h("td", { class: "cd-glyph" }, glyph[r.status] || "?"),
-          h("td", { class: "cd-path" }, r.path),
-          h("td", null, r.subpkg),
-          h("td", null, r.kind),
+          { class: cls },
+          h("td", { class: "cd-sign" }, r.sign),
+          h("td", { class: "cd-sub" }, `[${r.subpkg}]`),
+          h("td", { class: "cd-perms" }, lsPerms(r.kind, r.mode)),
           h("td", { class: "cd-own" }, `${r.uid}:${r.gid}`),
-          h("td", { class: "cd-change" }, r.change),
+          h("td", { class: "cd-path" }, pathText),
         ),
       );
     }
@@ -4180,11 +4201,10 @@
             "tr",
             null,
             h("th", null, ""),
-            h("th", null, "path"),
             h("th", null, "sub"),
-            h("th", null, "type"),
-            h("th", null, "own"),
-            h("th", null, "change"),
+            h("th", null, "perms"),
+            h("th", null, "uid/gid"),
+            h("th", null, "path"),
           ),
         ),
         tbody,

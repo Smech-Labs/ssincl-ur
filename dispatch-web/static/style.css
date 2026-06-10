@@ -1208,13 +1208,15 @@ pre.contents-add { color: var(--ok); }
 pre.contents-del { color: var(--fail); }
 pre.contents-chg { color: var(--running); }
 
-/* Package-level semantic contents diff: unified file table. */
+/* Package-level semantic contents diff: unified, ls-style file table.
+   Columns size to content (no uniform padding wall); perms is fixed
+   monospace width, path takes the remainder. A changed file is a
+   -/+ pair of adjacent lines. */
 .pkg-contents-diff .cd-subpkgs { margin: 0.2em 0 0.5em; }
-.pkg-contents-diff .cd-subpkgs .cd-added { color: var(--ok); margin-right: 0.4em; }
-.pkg-contents-diff .cd-subpkgs .cd-removed { color: var(--fail); margin-right: 0.4em; }
+.pkg-contents-diff .cd-subpkgs .cd-add { color: var(--ok); margin-right: 0.4em; }
+.pkg-contents-diff .cd-subpkgs .cd-del { color: var(--fail); margin-right: 0.4em; }
 table.cd-table {
   border-collapse: collapse;
-  width: 100%;
   font-family: var(--mono, monospace);
   font-size: 0.9em;
 }
@@ -1223,21 +1225,17 @@ table.cd-table th {
   color: var(--fg-mute);
   font-weight: normal;
   border-bottom: 1px solid var(--border, #ddd);
-  padding: 0.2em 0.8em 0.2em 0;
+  padding: 0.2em 1em 0.2em 0;
 }
 table.cd-table td {
-  padding: 0.15em 0.8em 0.15em 0;
+  padding: 0.1em 1em 0.1em 0;
   white-space: nowrap;
   vertical-align: top;
 }
-table.cd-table td.cd-path { white-space: normal; word-break: break-all; }
-table.cd-table td.cd-change { white-space: normal; color: var(--fg-mute); }
-table.cd-table td.cd-glyph { font-weight: bold; text-align: center; padding-right: 0.4em; }
-tr.cd-added td.cd-glyph { color: var(--ok); }
-tr.cd-removed td.cd-glyph { color: var(--fail); }
-tr.cd-changed td.cd-glyph { color: var(--running); }
-tr.cd-removed td.cd-path { color: var(--fail); }
-tr.cd-added td.cd-path { color: var(--ok); }
+table.cd-table td.cd-sign { font-weight: bold; text-align: center; padding-right: 0.5em; }
+table.cd-table td.cd-path { white-space: normal; word-break: break-all; width: 100%; }
+tr.cd-add td.cd-sign, tr.cd-add td.cd-path { color: var(--ok); }
+tr.cd-del td.cd-sign, tr.cd-del td.cd-path { color: var(--fail); }
 details.subpkg-raw { margin-top: 0.8em; }
 details.subpkg-raw > summary { color: var(--fg-mute); cursor: pointer; }
 
