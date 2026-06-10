@@ -1821,6 +1821,7 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
             None,
             bump_release,
             &meta,
+            crate::model::Origin::Operator,
         )
             .map_err(|e| e.to_string())?;
     let woken = wake_designer_if_configured(ctx);
@@ -1849,6 +1850,15 @@ fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<Value, Strin
         .and_then(Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| format!("(candidate_submit of {recipe_path})"));
+    // Producers self-identify: upstream-watcher passes
+    // origin="upstream-watcher", an operator MCP call omits it (or
+    // passes "operator"). An unrecognized value falls back to
+    // operator rather than rejecting the submission.
+    let origin = args
+        .get("origin")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse::<crate::model::Origin>().ok())
+        .unwrap_or(crate::model::Origin::Operator);
 
     let dirs = ctx.data_dirs.as_ref().ok_or_else(|| {
         "candidate_submit: designer-mcp was started without a data dir".to_string()
@@ -1872,6 +1882,7 @@ fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<Value, Strin
         &name,
         src,
         &upstream,
+        origin,
     )
     .map_err(|e| e.to_string())?;
     let woken = if outcome.deduped {

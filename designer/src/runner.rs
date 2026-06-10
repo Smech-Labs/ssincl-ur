@@ -94,8 +94,8 @@ impl Reconciled {
 }
 use crate::manifest_scan;
 use crate::model::{
-    AttemptVerdict, BlockKind, RuleApplicationOutcome, RuleKind, RuleState, SuggestionConfidence,
-    SuggestionSource, TargetState,
+    AttemptVerdict, BlockKind, Origin, RuleApplicationOutcome, RuleKind, RuleState,
+    SuggestionConfidence, SuggestionSource, TargetState,
 };
 use crate::rows::{
     BlockedTargetDepHints, KnowledgeRule, NewAttempt, NewBlock, NewProposal, NewSeedSuggestion,
@@ -893,6 +893,61 @@ impl Runner {
         }
     }
 
+    /// Human-readable rationale for a promotion proposal: who/what
+    /// submitted the target, into which closure, which knowledge rules
+    /// fired on the way to the winning attempt, and how many attempts
+    /// it took. Replaces the old hardcoded "operator-provided recipe"
+    /// string that misattributed every upstream-watcher and
+    /// dep-expansion candidate.
+    fn proposal_rationale(
+        &self,
+        target: &Target,
+        winning: &AttemptId,
+        run_id: &str,
+    ) -> Result<String, Error> {
+        let origin = match target.origin {
+            Origin::UpstreamWatcher => "upstream-watcher candidate",
+            Origin::Operator => "operator-provided recipe",
+            Origin::Converger => "designer dep-expansion candidate",
+        };
+        let closure = self
+            .journal
+            .get_closure(&target.closure_id)?
+            .map(|c| c.name)
+            .unwrap_or_else(|| "(unknown closure)".to_string());
+        // Walk the winning attempt's lineage back through parent_id:
+        // count the attempts and collect the slugs of any knowledge
+        // rules that fired. A clean single-attempt pass has none.
+        let mut count = 0usize;
+        let mut slugs: Vec<String> = Vec::new();
+        let mut cursor = Some(winning.clone());
+        while let Some(id) = cursor {
+            let Some(attempt) = self.journal.get_attempt(&id)? else {
+                break;
+            };
+            count += 1;
+            if let Some(rule_id) = &attempt.rule_id {
+                if let Some(rule) = self.journal.get_rule(rule_id)? {
+                    if !slugs.contains(&rule.slug) {
+                        slugs.push(rule.slug);
+                    }
+                }
+            }
+            cursor = attempt.parent_id;
+        }
+        let changes = if slugs.is_empty() {
+            "clean pass".to_string()
+        } else {
+            slugs.reverse();
+            format!("rules applied: {}", slugs.join(", "))
+        };
+        let plural = if count == 1 { "" } else { "s" };
+        Ok(format!(
+            "{origin} into {closure}; {changes}; \
+             {count} attempt{plural}, scratch run {run_id} ok"
+        ))
+    }
+
     /// Record one finished build's terminal verdict and route the
     /// target onward: Pass -> promotion proposal + manifest scan;
     /// failure -> budget guard, curated-rule application, else a
@@ -1008,14 +1063,11 @@ impl Runner {
                     proposal_id: existing,
                 });
             }
+            let rationale = self.proposal_rationale(&target, &attempt_id, &run_id_str)?;
             let proposal_id = self.journal.propose_promotion(&NewProposal {
                 target_id: target.id.clone(),
                 winning_attempt_id: attempt_id.clone(),
-                rationale: format!(
-                    "1 attempt; operator-provided recipe at {} passed scratch build (run {})",
-                    recipe_path.display(),
-                    run_id_str,
-                ),
+                rationale,
             })?;
             self.journal
                 .advance_target_state(&target.id, TargetState::Proposed)?;
@@ -2886,6 +2938,67 @@ name = "stage1-core"
 name     = "m4"
 upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
 "#;
+
+    fn m4_target_and_attempt(runner: &Runner) -> (Target, AttemptId) {
+        let cid = runner
+            .journal
+            .closure_by_name("stage1-core")
+            .unwrap()
+            .unwrap()
+            .id;
+        let target = runner.journal.next_pending_target(&cid).unwrap().unwrap();
+        let attempt_id = runner
+            .journal
+            .insert_attempt(&NewAttempt {
+                target_id: target.id.clone(),
+                parent_id: None,
+                recipe_path: "/abs/path/to/m4-recipe".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        (target, attempt_id)
+    }
+
+    #[test]
+    fn proposal_rationale_operator_clean_pass() {
+        let tmp = tempdir().unwrap();
+        let spec = ClosureSpec::parse_str(SPEC_WITH_PATH).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", SPEC_WITH_PATH);
+        let runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+        let (target, attempt_id) = m4_target_and_attempt(&runner);
+        let r = runner
+            .proposal_rationale(&target, &attempt_id, "RUN123")
+            .unwrap();
+        assert_eq!(
+            r,
+            "operator-provided recipe into stage1-core; clean pass; \
+             1 attempt, scratch run RUN123 ok"
+        );
+    }
+
+    #[test]
+    fn proposal_rationale_attributes_upstream_watcher() {
+        let tmp = tempdir().unwrap();
+        let spec = ClosureSpec::parse_str(SPEC_WITH_PATH).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", SPEC_WITH_PATH);
+        let runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+        let (mut target, attempt_id) = m4_target_and_attempt(&runner);
+        runner
+            .journal
+            .set_target_origin(&target.id, Origin::UpstreamWatcher)
+            .unwrap();
+        target.origin = Origin::UpstreamWatcher;
+        let r = runner
+            .proposal_rationale(&target, &attempt_id, "RUN9")
+            .unwrap();
+        assert_eq!(
+            r,
+            "upstream-watcher candidate into stage1-core; clean pass; \
+             1 attempt, scratch run RUN9 ok"
+        );
+    }
 
     #[test]
     fn idle_when_no_pending_targets() {

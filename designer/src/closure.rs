@@ -394,6 +394,7 @@ pub fn redo_into_closure(
     upstream: Option<&str>,
     bump_release: bool,
     meta: &RedoMeta,
+    origin: crate::model::Origin,
 ) -> Result<RedoOutcome, Error> {
     let (candidate_dir, bumped) =
         crate::recipe_gen::redo_from_recipe(dirs, name, src_recipe_dir, bump_release)?;
@@ -435,6 +436,11 @@ pub fn redo_into_closure(
                 (id, false, None)
             }
         };
+
+    // Attribute the target to its submitter; inserts and reopens both
+    // land here so a watcher bump of a promoted target re-attributes
+    // it. Operator is the column default, so a redundant set is cheap.
+    journal.set_target_origin(&target_id, origin)?;
 
     let build_deps_seeded =
         seed_build_deps_from_recipe(journal, &closure_id, Path::new(&recipe_path_str), name)
@@ -528,6 +534,7 @@ pub fn submit_candidate_into_closure(
     name: &str,
     src_recipe_dir: &Path,
     upstream: &str,
+    origin: crate::model::Origin,
 ) -> Result<SubmitOutcome, Error> {
     let (recipe_name, version, release) = recipe_nvr(src_recipe_dir)?;
     if recipe_name != name {
@@ -569,6 +576,7 @@ pub fn submit_candidate_into_closure(
         Some(upstream),
         false,
         &RedoMeta::default(),
+        origin,
     )?;
     Ok(SubmitOutcome {
         closure_id: outcome.closure_id,

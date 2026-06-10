@@ -180,7 +180,11 @@ pub fn apply_accept(
             topo_rank: 0,
             recipe_path: None,
         };
-        seeded_target_id = Some(journal.insert_target(&new_target)?);
+        let seeded_id = journal.insert_target(&new_target)?;
+        // Designer's own dep-expansion put this target here, not a
+        // human author or an upstream bump.
+        journal.set_target_origin(&seeded_id, crate::model::Origin::Converger)?;
+        seeded_target_id = Some(seeded_id);
     }
 
     // Step 5: open WaitingOnTarget from X to Y.

@@ -956,6 +956,7 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         upstream.as_deref(),
         bump_release,
         &meta,
+        designer::model::Origin::Operator,
     ) {
         Ok(o) => o,
         Err(e) => {
