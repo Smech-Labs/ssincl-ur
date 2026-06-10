@@ -184,27 +184,30 @@ pub struct PackageContentsDiff {
     pub subpkgs_added: Vec<String>,
     /// Subpackage names present in the baseline but gone now.
     pub subpkgs_removed: Vec<String>,
-    /// One row per changed path, sorted by path. Unchanged files are
-    /// omitted; size/sha256 differences alone do not produce a row.
+    /// Signed file lines, path-sorted. Unchanged files are omitted;
+    /// size/sha256 differences alone produce nothing. An added file is
+    /// one `+` line, a removed file one `-` line, and a changed file a
+    /// `-` (baseline) then `+` (new) pair so the attribute delta reads
+    /// as adjacent ls-style lines.
     pub rows: Vec<ContentsRow>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct ContentsRow {
-    /// `"added"` | `"removed"` | `"changed"`.
-    pub status: &'static str,
-    pub path: String,
-    /// Owning subpackage on the present side (new for added/changed,
-    /// baseline for removed).
+    /// `"+"` (present in the new build) or `"-"` (present in baseline).
+    pub sign: &'static str,
     pub subpkg: String,
-    /// `"regular"` | `"symlink"` | `"directory"` on the present side.
+    /// `"regular"` | `"symlink"` | `"directory"`.
     pub kind: &'static str,
+    /// Octal permission bits; `None` for symlinks (no stored mode).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<u32>,
     pub uid: u32,
     pub gid: u32,
-    /// Column text: `"new"`, `"removed"`, or for a change the differing
-    /// attributes joined by `", "` (e.g. `"mode 0755 -> 4755"`,
-    /// `"subpkg lib -> dev"`).
-    pub change: String,
+    pub path: String,
+    /// Symlink target; `None` otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -687,14 +690,12 @@ fn build_package_contents_diff(
     let mut rows = Vec::new();
     for path in paths {
         match (base_files.get(path), new_files.get(path)) {
-            (None, Some((sub, e))) => rows.push(file_row("added", path, sub, e, "new".into())),
-            (Some((sub, e)), None) => {
-                rows.push(file_row("removed", path, sub, e, "removed".into()))
-            }
+            (None, Some((sub, e))) => rows.push(file_row("+", path, sub, e)),
+            (Some((sub, e)), None) => rows.push(file_row("-", path, sub, e)),
             (Some((osub, oe)), Some((nsub, ne))) => {
-                let change = describe_change(osub, oe, nsub, ne);
-                if !change.is_empty() {
-                    rows.push(file_row("changed", path, nsub, ne, change));
+                if entries_differ(osub, oe, nsub, ne) {
+                    rows.push(file_row("-", path, osub, oe));
+                    rows.push(file_row("+", path, nsub, ne));
                 }
             }
             (None, None) => {}
@@ -723,60 +724,35 @@ fn index_files<'a>(metas: &'a [PkgMeta]) -> BTreeMap<&'a str, (&'a str, &'a pkg_
     out
 }
 
-fn file_row(
-    status: &'static str,
-    path: &str,
-    subpkg: &str,
-    e: &pkg_format::FileEntry,
-    change: String,
-) -> ContentsRow {
+fn file_row(sign: &'static str, path: &str, subpkg: &str, e: &pkg_format::FileEntry) -> ContentsRow {
     let (uid, gid) = entry_owner(e);
     ContentsRow {
-        status,
-        path: path.to_string(),
+        sign,
         subpkg: subpkg.to_string(),
         kind: entry_kind(e),
+        mode: entry_mode(e),
         uid,
         gid,
-        change,
+        path: path.to_string(),
+        target: entry_target(e).map(str::to_string),
     }
 }
 
-/// The differing semantic attributes between two entries at the same
-/// path, as the `", "`-joined change text. Empty string when only
-/// size/sha256 differ (i.e. nothing material changed).
-fn describe_change(
+/// True when two entries at the same path differ in any *semantic*
+/// attribute -- type, mode, owner, owning subpackage, or symlink target.
+/// Size and sha256 are deliberately excluded: a rebuild churns those on
+/// nearly every file and they are not a contents change worth flagging.
+fn entries_differ(
     osub: &str,
     oe: &pkg_format::FileEntry,
     nsub: &str,
     ne: &pkg_format::FileEntry,
-) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if entry_kind(oe) != entry_kind(ne) {
-        parts.push(format!("type {} -> {}", entry_kind(oe), entry_kind(ne)));
-    }
-    if entry_mode(oe) != entry_mode(ne) {
-        parts.push(format!("mode {} -> {}", fmt_mode(entry_mode(oe)), fmt_mode(entry_mode(ne))));
-    }
-    let (ou, og) = entry_owner(oe);
-    let (nu, ng) = entry_owner(ne);
-    if ou != nu {
-        parts.push(format!("uid {ou} -> {nu}"));
-    }
-    if og != ng {
-        parts.push(format!("gid {og} -> {ng}"));
-    }
-    if osub != nsub {
-        parts.push(format!("subpkg {osub} -> {nsub}"));
-    }
-    if entry_target(oe) != entry_target(ne) {
-        parts.push(format!(
-            "target {} -> {}",
-            entry_target(oe).unwrap_or("--"),
-            entry_target(ne).unwrap_or("--")
-        ));
-    }
-    parts.join(", ")
+) -> bool {
+    entry_kind(oe) != entry_kind(ne)
+        || entry_mode(oe) != entry_mode(ne)
+        || entry_owner(oe) != entry_owner(ne)
+        || osub != nsub
+        || entry_target(oe) != entry_target(ne)
 }
 
 fn entry_kind(e: &pkg_format::FileEntry) -> &'static str {
@@ -808,10 +784,6 @@ fn entry_target(e: &pkg_format::FileEntry) -> Option<&str> {
         pkg_format::FileEntry::Symlink(s) => Some(&s.target),
         _ => None,
     }
-}
-
-fn fmt_mode(mode: Option<u32>) -> String {
-    mode.map(|m| format!("{m:04o}")).unwrap_or_else(|| "--".to_string())
 }
 
 fn contents_delta(old: &pkg_format::Manifest, new: &pkg_format::Manifest, subpkg: &str) -> ContentsDelta {
@@ -1287,33 +1259,24 @@ mod tests {
     }
 
     #[test]
-    fn describe_change_ignores_size_and_sha_reports_semantics() {
-        // Same path, only sha256/size differ -> no material change.
+    fn entries_differ_ignores_size_and_sha_detects_semantics() {
+        // Same path, only sha256/size differ -> not a change.
         let a = reg("/f", 0o755, 0, 0);
-        let mut b_size = 99;
-        if let pkg_format::FileEntry::Regular(r) = &a {
-            b_size = r.size + 1;
-        }
         let b = pkg_format::FileEntry::Regular(pkg_format::RegularFile {
             sha256: "f".repeat(64),
-            size: b_size,
+            size: 999,
             ..match &a {
                 pkg_format::FileEntry::Regular(r) => r.clone(),
                 _ => unreachable!(),
             }
         });
-        assert_eq!(describe_change("bin", &a, "bin", &b), "");
+        assert!(!entries_differ("bin", &a, "bin", &b));
 
-        // Mode + owner + subpkg deltas, in field order.
-        assert_eq!(
-            describe_change("bin", &reg("/f", 0o755, 0, 0), "sbin", &reg("/f", 0o4755, 1, 0)),
-            "mode 0755 -> 4755, uid 0 -> 1, subpkg bin -> sbin"
-        );
-        // Type + target (regular -> symlink).
-        assert_eq!(
-            describe_change("lib", &reg("/l", 0o644, 0, 0), "lib", &sym("/l", "x.so.2")),
-            "type regular -> symlink, mode 0644 -> --, target -- -> x.so.2"
-        );
+        // Mode, owner, subpkg, type/target each count.
+        assert!(entries_differ("bin", &reg("/f", 0o755, 0, 0), "bin", &reg("/f", 0o4755, 0, 0)));
+        assert!(entries_differ("bin", &reg("/f", 0o755, 0, 0), "bin", &reg("/f", 0o755, 1, 0)));
+        assert!(entries_differ("bin", &reg("/f", 0o755, 0, 0), "sbin", &reg("/f", 0o755, 0, 0)));
+        assert!(entries_differ("lib", &reg("/l", 0o644, 0, 0), "lib", &sym("/l", "x.so.2")));
     }
 
     fn meta_files(stage: &Path, name: &str, sub: &str, ver: &str, rel: u32, files_toml: &str) {
@@ -1407,20 +1370,29 @@ mod tests {
         assert_eq!(d.subpkgs_added, vec!["dev".to_string()]);
         assert!(d.subpkgs_removed.is_empty());
 
-        let row = |p: &str| d.rows.iter().find(|r| r.path == p).unwrap();
-        // m4: setuid only (size/sha churn ignored).
-        let m4 = row("/usr/bin/m4");
-        assert_eq!(m4.status, "changed");
-        assert_eq!(m4.change, "mode 0755 -> 4755");
-        // new file / removed file.
-        assert_eq!(row("/usr/bin/new").status, "added");
-        assert_eq!(row("/usr/bin/old").status, "removed");
-        // header moved subpackage + mode.
-        let h = row("/usr/include/m4.h");
-        assert_eq!(h.status, "changed");
-        assert_eq!(h.subpkg, "dev");
-        assert_eq!(h.change, "mode 0755 -> 0644, subpkg bin -> dev");
-        // Exactly those four rows; unchanged files produce none.
-        assert_eq!(d.rows.len(), 4);
+        let rows_at = |p: &str| -> Vec<&ContentsRow> {
+            d.rows.iter().filter(|r| r.path == p).collect()
+        };
+        // m4: setuid change (size/sha churn ignored) -> a -/+ pair.
+        let m4 = rows_at("/usr/bin/m4");
+        assert_eq!(m4.len(), 2);
+        assert_eq!(m4[0].sign, "-");
+        assert_eq!(m4[0].mode, Some(0o755));
+        assert_eq!(m4[1].sign, "+");
+        assert_eq!(m4[1].mode, Some(0o4755));
+        // new / removed: single line each.
+        let new = rows_at("/usr/bin/new");
+        assert_eq!(new.len(), 1);
+        assert_eq!(new[0].sign, "+");
+        let old = rows_at("/usr/bin/old");
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].sign, "-");
+        // header moved subpackage (bin -> dev) + mode -> a -/+ pair.
+        let hdr = rows_at("/usr/include/m4.h");
+        assert_eq!(hdr.len(), 2);
+        assert_eq!((hdr[0].sign, hdr[0].subpkg.as_str()), ("-", "bin"));
+        assert_eq!((hdr[1].sign, hdr[1].subpkg.as_str()), ("+", "dev"));
+        // 2 (m4) + 1 (new) + 1 (old) + 2 (m4.h) = 6 lines; unchanged none.
+        assert_eq!(d.rows.len(), 6);
     }
 }
