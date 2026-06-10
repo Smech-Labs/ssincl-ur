@@ -69,6 +69,14 @@ pub struct ResolvedDataDir {
     /// against this data tree). The `--scratch-root` flag in
     /// main.rs overrides this.
     pub scratch_root: Option<PathBuf>,
+    /// Per-closure store parent: `<data-dir>/designer/closures/`. A
+    /// designer closure member's build publishes into
+    /// `<closures_root>/<closure>/store/pkgs/...` (keyed by N-V-R, not
+    /// job-id), so the per-job `scratch_root` never sees it. The
+    /// `/contents` endpoint scans here as a fallback when a scratch
+    /// job's per-job dir has no pkg-meta. `None` if the directory is
+    /// absent (no closures created against this data tree).
+    pub closures_root: Option<PathBuf>,
     /// Parent of every per-repo directory:
     /// `<data-dir>/repo/`. Each immediate child carrying a
     /// `metadata/targets.json` is a stage / release repo and shows
@@ -181,6 +189,13 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         None
     };
 
+    let closures_candidate = data_dir.join("designer").join("closures");
+    let closures_root = if closures_candidate.is_dir() {
+        Some(closures_candidate)
+    } else {
+        None
+    };
+
     Ok(ResolvedDataDir {
         config,
         viewer_token,
@@ -192,6 +207,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         license_api_socket,
         stage_repo_metadata_dir,
         scratch_root,
+        closures_root,
         repo_root,
     })
 }

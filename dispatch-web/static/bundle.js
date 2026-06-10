@@ -1947,7 +1947,13 @@
               nvr.release,
               null,
               subpkg,
-              scratchAttempt ? jobId : null,
+              // Scratch-class runs (bare scratch + designer closure
+              // members) publish outside any stage repo; route contents
+              // through ?scratch=<job_id> so the server reads the per-job
+              // scratch dir or the per-closure store. A closure member
+              // has no per-job scratch dir, so don't gate on
+              // scratchAttempt -- gate on the run being scratch-class.
+              isScratchRun(run) ? jobId : null,
             ),
         });
       }

@@ -625,6 +625,20 @@ async fn serve_local_package_contents(
     // aware) > legacy single-repo metadata_dir.parent(). The scratch
     // path is used by the designer target view to see a proposal's
     // outputs before promotion copies them into a stage repo.
+    if !is_safe_pkg_component(&name) || !is_safe_pkg_component(&version) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "package-contents",
+            &format!("invalid package coordinate '{name}'/'{version}'"),
+        );
+    }
+    let Ok(release_n) = release.parse::<u32>() else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "package-contents",
+            &format!("release '{release}' is not a u32"),
+        );
+    };
     let stage_root_owned: PathBuf;
     let stage_root: &Path = if let Some(job_id) = q.scratch.as_deref() {
         if !is_safe_job_id(job_id) {
@@ -634,14 +648,24 @@ async fn serve_local_package_contents(
                 &format!("invalid job_id '{job_id}'"),
             );
         }
-        let Some(scratch_root) = lp.scratch_root.as_deref() else {
+        if lp.scratch_root.is_none() && lp.closures_root.is_none() {
             return json_error_static(
                 StatusCode::NOT_FOUND,
                 "local scratch not configured",
                 "dispatch-web was launched without a data-dir, or no scratch directory at <data-dir>/repo/scratch/ (have any designer/scratch builds published yet?)",
             );
+        }
+        // A closure member's output is keyed by N-V-R in its per-closure
+        // store, not under the per-job scratch dir, so resolve against
+        // both (validated coordinate already in hand above).
+        let Some(root) = lp.scratch_contents_root(job_id, &name, &version, release_n) else {
+            return json_error_static(
+                StatusCode::NOT_FOUND,
+                "local scratch not configured",
+                "no scratch root and no closure store hold this job's outputs",
+            );
         };
-        stage_root_owned = scratch_root.join(job_id);
+        stage_root_owned = root;
         stage_root_owned.as_path()
     } else {
         match (q.repo.as_deref(), lp.repo_root.as_deref(), lp.metadata_dir.as_deref()) {
@@ -674,20 +698,6 @@ async fn serve_local_package_contents(
                 );
             }
         }
-    };
-    if !is_safe_pkg_component(&name) || !is_safe_pkg_component(&version) {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "package-contents",
-            &format!("invalid package coordinate '{name}'/'{version}'"),
-        );
-    }
-    let Ok(release_n) = release.parse::<u32>() else {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "package-contents",
-            &format!("release '{release}' is not a u32"),
-        );
     };
     let body = match q.subpkg.as_deref() {
         Some(sub) => {

@@ -54,6 +54,94 @@ pub struct LocalPackages {
     /// outputs that led to a promotion proposal before promotion
     /// actually copies them into the stage repo.
     pub scratch_root: Option<Arc<PathBuf>>,
+    /// Per-closure store parent (`<data-dir>/designer/closures/`).
+    /// A designer closure member publishes into
+    /// `<closures_root>/<closure>/store/pkgs/...` keyed by N-V-R, so
+    /// the per-job `scratch_root` never holds it. The `/contents`
+    /// `?scratch=<job_id>` path scans here when the per-job scratch dir
+    /// has no matching pkg-meta.
+    pub closures_root: Option<Arc<PathBuf>>,
+}
+
+impl LocalPackages {
+    /// Resolve the stage_root that holds
+    /// `pkgs/<name>/<sub...>/<version>/<release>/<arch>/pkg-meta` for a
+    /// scratch job. A bare scratch dispatch publishes into the per-job
+    /// dir `<scratch_root>/<job_id>/`; a designer closure member
+    /// publishes into a per-closure store keyed by N-V-R. Prefer the
+    /// per-job dir when it carries the N-V-R, else the first closure
+    /// store under `closures_root` that does. Falls back to the per-job
+    /// dir (for a coherent not-found message) when neither matches.
+    pub fn scratch_contents_root(
+        &self,
+        job_id: &str,
+        name: &str,
+        version: &str,
+        release: u32,
+    ) -> Option<PathBuf> {
+        let per_job = self.scratch_root.as_deref().map(|r| r.join(job_id));
+        if let Some(ref dir) = per_job {
+            if root_has_nvr(dir, name, version, release) {
+                return Some(dir.clone());
+            }
+        }
+        if let Some(closures) = self.closures_root.as_deref() {
+            if let Ok(rd) = std::fs::read_dir(closures.as_path()) {
+                let mut stores: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path().join("store"))
+                    .filter(|s| root_has_nvr(s, name, version, release))
+                    .collect();
+                stores.sort();
+                if let Some(first) = stores.into_iter().next() {
+                    return Some(first);
+                }
+            }
+        }
+        per_job
+    }
+}
+
+/// True when `<root>/pkgs/<name>/.../<version>/<release>/<arch>/pkg-meta`
+/// exists for some arch. The subpkg segment is variable-depth, so walk
+/// `pkgs/<name>` looking for a `pkg-meta` whose grandparent is `release`
+/// and great-grandparent is `version`.
+fn root_has_nvr(root: &Path, name: &str, version: &str, release: u32) -> bool {
+    let pkgs_name = root.join("pkgs").join(name);
+    if !pkgs_name.is_dir() {
+        return false;
+    }
+    let release = release.to_string();
+    let mut stack = vec![pkgs_name];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.file_name().and_then(|s| s.to_str()) == Some("pkg-meta") {
+                let rel_ok = p
+                    .parent()
+                    .and_then(|arch| arch.parent())
+                    .and_then(|r| r.file_name())
+                    .and_then(|s| s.to_str())
+                    == Some(release.as_str());
+                let ver_ok = p
+                    .parent()
+                    .and_then(|arch| arch.parent())
+                    .and_then(|r| r.parent())
+                    .and_then(|v| v.file_name())
+                    .and_then(|s| s.to_str())
+                    == Some(version);
+                if rel_ok && ver_ok {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -694,5 +782,68 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         );
         // Empty/odd path falls back to "unknown" rather than panicking.
         assert_eq!(name_from_metadata_dir(Path::new("metadata")), "unknown");
+    }
+
+    fn touch_meta(root: &Path, name: &str, sub: &str, ver: &str, rel: &str, arch: &str) {
+        let p = root
+            .join("pkgs")
+            .join(name)
+            .join(sub)
+            .join(ver)
+            .join(rel)
+            .join(arch)
+            .join("pkg-meta");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"x").unwrap();
+    }
+
+    #[test]
+    fn scratch_contents_root_prefers_per_job_then_closure_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tmp.path().join("repo").join("scratch");
+        let closures = tmp.path().join("designer").join("closures");
+        let store = closures.join("libcrypt-soname").join("store");
+
+        // A closure member's bash lands only in the per-closure store.
+        touch_meta(&store, "bash", "bin", "5.3", "6", "x86_64");
+
+        let lp = LocalPackages {
+            metadata_dir: None,
+            repo_root: None,
+            scratch_root: Some(Arc::new(scratch.clone())),
+            closures_root: Some(Arc::new(closures.clone())),
+        };
+
+        // No per-job scratch dir -> resolve to the closure store.
+        assert_eq!(
+            lp.scratch_contents_root("JOB", "bash", "5.3", 6).unwrap(),
+            store
+        );
+
+        // A bare scratch publish in the per-job dir wins over the store.
+        touch_meta(&scratch.join("JOB"), "bash", "bin", "5.3", "6", "x86_64");
+        assert_eq!(
+            lp.scratch_contents_root("JOB", "bash", "5.3", 6).unwrap(),
+            scratch.join("JOB")
+        );
+
+        // Unknown N-V-R -> fall back to the per-job dir for a coherent 404.
+        assert_eq!(
+            lp.scratch_contents_root("OTHER", "bash", "9.9", 1).unwrap(),
+            scratch.join("OTHER")
+        );
+    }
+
+    #[test]
+    fn root_has_nvr_matches_exact_version_release() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        touch_meta(root, "bash", "bin", "5.3", "6", "x86_64");
+        assert!(root_has_nvr(root, "bash", "5.3", 6));
+        // Right name, wrong release / version -> no match.
+        assert!(!root_has_nvr(root, "bash", "5.3", 7));
+        assert!(!root_has_nvr(root, "bash", "5.2", 6));
+        // Missing package dir entirely.
+        assert!(!root_has_nvr(root, "patch", "5.3", 6));
     }
 }

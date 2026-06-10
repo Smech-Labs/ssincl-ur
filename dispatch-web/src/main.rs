@@ -273,10 +273,12 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         }
     }
 
+    let closures_root_arc = resolved.closures_root.clone().map(Arc::new);
     let local_packages = LocalPackages {
         metadata_dir: metadata_arc,
         repo_root: repo_root_arc.clone(),
         scratch_root: scratch_root_arc,
+        closures_root: closures_root_arc,
     };
     match local_packages.metadata_dir.as_deref() {
         Some(p) => {
