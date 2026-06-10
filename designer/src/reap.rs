@@ -205,6 +205,11 @@ pub struct StoreReconcileOutcome {
 /// `DataDirs::closures`); nothing outside designer's data dir is
 /// touched. Idempotent: a store already matching the desired set
 /// reaps nothing.
+///
+/// Deferred while the closure has any `building` member: a store build
+/// writes its payload blob before the manifest that references it, so
+/// the sweep would race an in-flight publish and delete a live blob.
+/// The reconcile is a no-op until the closure quiesces.
 pub fn reconcile_store(
     dirs: &DataDirs,
     journal: &Journal,
@@ -224,10 +229,25 @@ pub fn reconcile_store(
         return Ok(out); // nothing has published into the store yet
     }
 
+    let targets = journal.all_targets_in_closure(&closure.id)?;
+
+    // Quiescence guard: a closure-store build publishes its payload
+    // blob (pass 2) before the referencing manifest (pass 3), so a
+    // freshly written blob is transiently unreferenced. Sweeping the
+    // store while any member is mid-build would race that window --
+    // delete the live blob and prune its shard dir out from under the
+    // publisher, ENOENT-ing the in-flight write. Defer the whole
+    // reconcile until the closure is quiescent (no `building` member,
+    // hence no publish in flight; designer marks Building before it
+    // submits). Mirrors reap_closure's "refuse while building".
+    if targets.iter().any(|t| t.state == TargetState::Building) {
+        return Ok(out);
+    }
+
     // Desired set: name -> kept (version, release-as-string).
     let mut keep: std::collections::HashMap<String, (String, String)> =
         std::collections::HashMap::new();
-    for t in journal.all_targets_in_closure(&closure.id)? {
+    for t in &targets {
         // An abandoned member's candidate is withdrawn -> not in the
         // desired set, so its store build is reaped.
         if t.state == TargetState::Abandoned {
@@ -794,6 +814,45 @@ mod tests {
         assert_eq!(out.builds_reaped, 1, "abandoned member evicted");
         assert_eq!(out.blobs_reaped, 1);
         assert!(!store.join("pkgs/m4").exists());
+    }
+
+    #[test]
+    fn reconcile_defers_while_a_member_is_building() {
+        let fx = fixture();
+        // A redo left a superseded -1 release reconcile would normally reap.
+        seed_member(&fx, "stage1", "m4", "1.4.19", 2);
+        let store = fx.dirs.closure_store("stage1");
+        let (old_sha, new_sha) = (sha64("aaaa"), sha64("bbbb"));
+        write_meta(&store, "m4", "1.4.19", 1, &old_sha);
+        write_meta(&store, "m4", "1.4.19", 2, &new_sha);
+        write_blob(&store, &old_sha);
+        write_blob(&store, &new_sha);
+
+        // A sibling is mid-build: its publish may have written a blob
+        // whose manifest hasn't landed. Reconcile must defer wholesale.
+        let sibling = seed_member(&fx, "stage1", "bison", "3.8.2", 1);
+        fx.journal
+            .advance_target_state(&sibling, TargetState::Building)
+            .unwrap();
+
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", None).unwrap();
+        assert_eq!(out, StoreReconcileOutcome::default(), "deferred while building");
+        assert!(store.join("pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta").is_file());
+        assert!(store
+            .join("data")
+            .join(&old_sha[0..2])
+            .join(&old_sha[2..4])
+            .join(&old_sha)
+            .is_file());
+
+        // Once the sibling leaves building, the deferred reap proceeds.
+        fx.journal
+            .advance_target_state(&sibling, TargetState::Proposed)
+            .unwrap();
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", None).unwrap();
+        assert_eq!(out.builds_reaped, 1, "reaps once quiescent");
+        assert_eq!(out.blobs_reaped, 1);
+        assert!(!store.join("pkgs/m4/bin/1.4.19/1").exists());
     }
 
     #[test]
