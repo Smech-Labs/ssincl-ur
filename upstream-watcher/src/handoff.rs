@@ -87,6 +87,10 @@ impl DesignerHandoff for McpHandoff {
                     "name": submission.name,
                     "recipe_path": submission.recipe_dir.display().to_string(),
                     "upstream": submission.upstream,
+                    // Self-identify so the designer attributes the
+                    // candidate to the watcher, not a hand-seeded
+                    // operator recipe, on the review surface.
+                    "origin": "upstream-watcher",
                 }),
             )
             .map_err(|e| handoff_err(format!("candidate_submit: {e}")))?;
