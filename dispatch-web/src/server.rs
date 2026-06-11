@@ -408,6 +408,29 @@ fn router(
         app = app.merge(license_api);
     }
     app.fallback(get(not_found))
+        .layer(axum::middleware::from_fn(time_request))
+}
+
+/// Stderr per-request timing: method, path+query, status, wall-clock ms.
+/// Wraps every route (local handlers and the dispatcher/designer/license
+/// proxies alike), so a slow page localizes to one endpoint before
+/// drilling into whether the cost is a local journal read or the proxied
+/// upstream. Read-only profiling; never touches the response.
+async fn time_request(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let method = req.method().clone();
+    let path = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str().to_string())
+        .unwrap_or_else(|| req.uri().path().to_string());
+    let started = std::time::Instant::now();
+    let resp = next.run(req).await;
+    eprintln!(
+        "dispatch-web: [req] {method} {path} -> {} {} ms",
+        resp.status().as_u16(),
+        started.elapsed().as_millis()
+    );
+    resp
 }
 
 async fn serve_local_upstreams(State(up): State<LocalUpstreams>) -> Response {
