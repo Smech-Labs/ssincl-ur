@@ -13,7 +13,7 @@ use sha2::Digest;
 fn target_with(length: u64, sha256_hex: &str) -> TargetFile {
     let mut hashes = BTreeMap::new();
     hashes.insert("sha256".to_string(), sha256_hex.to_string());
-    TargetFile { length, hashes }
+    TargetFile { length, hashes, custom: None }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -60,6 +60,7 @@ fn unsupported_hash_algorithm_is_surfaced() {
     let t = TargetFile {
         length: blob.len() as u64,
         hashes,
+        custom: None,
     };
     let err = verify_target(&t, blob).unwrap_err();
     match err {
@@ -81,6 +82,7 @@ fn empty_hashes_map_is_rejected() {
     let t = TargetFile {
         length: blob.len() as u64,
         hashes: BTreeMap::new(),
+        custom: None,
     };
     match verify_target(&t, blob) {
         Err(Error::TargetHashesEmpty) => {}
@@ -98,6 +100,7 @@ fn empty_hashes_rejected_before_length_check() {
     let t = TargetFile {
         length: 999,
         hashes: BTreeMap::new(),
+        custom: None,
     };
     match verify_target(&t, blob) {
         Err(Error::TargetHashesEmpty) => {}
@@ -117,6 +120,7 @@ fn multiple_hashes_all_must_match() {
     let t = TargetFile {
         length: blob.len() as u64,
         hashes,
+        custom: None,
     };
     // Iteration order over BTreeMap is sorted; "blake2b-512" comes before
     // "sha256" lexicographically, so the unknown-algorithm error trips

@@ -81,7 +81,7 @@ pub fn sample_targets() -> Targets {
     );
     t.targets.insert(
         "pkgs/example/bin/1.0.0/1/x86_64/pkg-meta".to_string(),
-        TargetFile { length: 42, hashes },
+        TargetFile { length: 42, hashes, custom: None },
     );
     t
 }

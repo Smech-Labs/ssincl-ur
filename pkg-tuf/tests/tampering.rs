@@ -55,6 +55,7 @@ fn flipping_a_target_hash_invalidates_signature() {
         TargetFile {
             length: 42,
             hashes: bad_hashes,
+            custom: None,
         },
     );
 

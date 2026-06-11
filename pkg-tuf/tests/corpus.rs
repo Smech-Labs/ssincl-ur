@@ -403,7 +403,7 @@ fn synth_targets_envelope_bytes(version: u64) -> Vec<u8> {
     );
     tg.targets.insert(
         "hello/bin/1.0.0/1/x86_64/pkg-meta".to_string(),
-        TargetFile { length: 1024, hashes },
+        TargetFile { length: 1024, hashes, custom: None },
     );
     let env = signer.sign_role(tg).unwrap();
     env.to_json_bytes().unwrap()

@@ -114,14 +114,22 @@ impl Root {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// No `Eq`: `custom` is an opaque `serde_json::Value`, which is not `Eq`
+// (it can hold floats). Nothing keys a map on `TargetFile`/`Targets` or
+// requires an `Eq` bound, so `PartialEq` is sufficient.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TargetFile {
     pub length: u64,
     #[serde(deserialize_with = "crate::de::unique_btreemap")]
     pub hashes: BTreeMap<String, String>,
+    /// TUF-spec opaque per-target metadata. Omitted from the signed
+    /// bytes when absent, so targets that carry no custom serialize
+    /// byte-identically to before this field existed.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub custom: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Targets {
     #[serde(rename = "_type")]
     pub _type: String,

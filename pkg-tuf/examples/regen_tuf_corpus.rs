@@ -181,6 +181,7 @@ fn write_valid_chain_bootstrap(
         TargetFile {
             length: 1024,
             hashes,
+            custom: None,
         },
     );
     let targets_env = s_targets.sign_role(targets).unwrap();
@@ -320,6 +321,7 @@ fn write_attack_rollback(
         TargetFile {
             length: 1024,
             hashes,
+            custom: None,
         },
     );
     let env = s_targets.sign_role(tg).unwrap();
@@ -416,6 +418,7 @@ fn write_attack_mix_and_match(
         TargetFile {
             length: 1024,
             hashes,
+            custom: None,
         },
     );
     let tg_env = s_targets.sign_role(tg).unwrap();
@@ -457,6 +460,7 @@ fn write_attack_mix_and_match(
         TargetFile {
             length: 31, // matches the 31-byte companion blob
             hashes,
+            custom: None,
         },
     );
     let env = s_targets.sign_role(tg).unwrap();

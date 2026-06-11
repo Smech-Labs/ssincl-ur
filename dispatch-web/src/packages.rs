@@ -225,6 +225,28 @@ struct TargetsSigned {
 struct TargetMeta {
     #[serde(default)]
     hashes: BTreeMap<String, String>,
+    /// TUF target `custom`: carries denormalized payload sizes for
+    /// `pkgs/...` targets published by repo-server. Kept as an opaque
+    /// Value so a target with no/other custom never fails the parse;
+    /// `payload_sizes_from_custom` reads the contract keys when present.
+    #[serde(default)]
+    custom: Option<serde_json::Value>,
+}
+
+/// Read denormalized `(compressed, uncompressed)` payload sizes from a
+/// target's TUF `custom` object, keyed by the [`repo_layout`] contract
+/// constants. `None` when the field is absent (a target published before
+/// the denormalization landed) or malformed, so the caller can fall back
+/// to parsing the pkg-meta.
+fn payload_sizes_from_custom(custom: &Option<serde_json::Value>) -> Option<(u64, u64)> {
+    let obj = custom.as_ref()?.as_object()?;
+    let compressed = obj
+        .get(repo_layout::TARGET_CUSTOM_PAYLOAD_SIZE)
+        .and_then(|v| v.as_u64())?;
+    let uncompressed = obj
+        .get(repo_layout::TARGET_CUSTOM_UNCOMPRESSED_SIZE)
+        .and_then(|v| v.as_u64())?;
+    Some((compressed, uncompressed))
 }
 
 /// Cache for `payload_sizes`: full pkg-meta parse per path is the
@@ -354,8 +376,12 @@ fn absorb(
         match repo_layout::parse_pkgs_target_key(&path) {
             Some(t) => {
                 let sha256 = meta.hashes.get("sha256").cloned().unwrap_or_default();
-                let (compressed, uncompressed) = stage_root
-                    .map(|root| payload_sizes(&root.join(&path)))
+                // Prefer the sizes denormalized into targets.json at
+                // publish; only parse the pkg-meta off disk when a target
+                // predates the denormalization (the slow cold path that
+                // this whole field exists to avoid).
+                let (compressed, uncompressed) = payload_sizes_from_custom(&meta.custom)
+                    .or_else(|| stage_root.map(|root| payload_sizes(&root.join(&path))))
                     .unwrap_or((0, 0));
                 grouped
                     .entry(t.name)
@@ -560,6 +586,30 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         }])
         .unwrap_err();
         assert!(err.contains("parse"), "got: {err}");
+    }
+
+    #[test]
+    fn reads_payload_sizes_from_target_custom_without_parsing_pkg_meta() {
+        let tmp = tempfile::tempdir().unwrap();
+        // No pkg-meta is written to disk: a fall-back parse would read
+        // (0, 0). The non-zero sizes must come from the target `custom`,
+        // proving the denormalized fast path is taken.
+        let body = format!(
+            r#"{{"signed":{{"_type":"targets","version":1,"expires":"2099-01-01T00:00:00Z","targets":{{"pkgs/zlib/lib/1.3/1/x86_64/pkg-meta":{{"length":900,"hashes":{{"sha256":"aa"}},"custom":{{"{psz}":4096,"{usz}":12288}}}}}}}},"signatures":[]}}"#,
+            psz = repo_layout::TARGET_CUSTOM_PAYLOAD_SIZE,
+            usz = repo_layout::TARGET_CUSTOM_UNCOMPRESSED_SIZE,
+        );
+        write_targets(tmp.path(), &body);
+        let v = load_view(&[RepoSpec {
+            name: "stage-dev",
+            metadata_dir: tmp.path(),
+        }])
+        .unwrap();
+        let zlib = v.packages.iter().find(|p| p.name == "zlib").unwrap();
+        let lib = zlib.subpackages.iter().find(|s| s.name == "lib").unwrap();
+        assert_eq!(lib.versions.len(), 1);
+        assert_eq!(lib.versions[0].compressed, 4096);
+        assert_eq!(lib.versions[0].uncompressed, 12288);
     }
 
     #[test]

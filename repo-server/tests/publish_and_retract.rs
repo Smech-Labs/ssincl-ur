@@ -133,6 +133,31 @@ fn publish_writes_data_and_pkg_meta_in_canonical_layout() {
 }
 
 #[test]
+fn publish_denormalizes_payload_sizes_into_target_custom() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    // Known payload length -> payload_size; the fixture manifest's single
+    // file has size 0, so uncompressed_size sums to 0.
+    let payload = b"zlib-payload-bytes";
+    let item = build_item("zlib", "1.3", payload);
+    repo.publish_layer(&[item], Some(&signer)).unwrap();
+
+    let bytes = std::fs::read(tmp.path().join("metadata/targets.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let custom = &v["signed"]["targets"]["pkgs/zlib/bin/1.3/1/x86_64/pkg-meta"]["custom"];
+    assert_eq!(
+        custom[repo_layout::TARGET_CUSTOM_PAYLOAD_SIZE].as_u64(),
+        Some(payload.len() as u64)
+    );
+    assert_eq!(
+        custom[repo_layout::TARGET_CUSTOM_UNCOMPRESSED_SIZE].as_u64(),
+        Some(0)
+    );
+}
+
+#[test]
 fn publish_rejects_payload_claim_mismatch() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();

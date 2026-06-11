@@ -154,6 +154,18 @@ pub fn pkgs_target_key(
     )
 }
 
+/// TUF target `custom` object keys for a `pkgs/...` target: the
+/// payload sizes denormalized out of the pkg-meta at publish, so a
+/// catalog view can render bytes without parsing every pkg-meta.
+/// `payload_size` is the compressed `.pkg-data` blob; `uncompressed_size`
+/// is the sum of the manifest's regular-file sizes. The publisher
+/// (repo-server) writes these; readers (dispatch-web) consume them and
+/// fall back to a pkg-meta parse when absent (targets published before
+/// the denormalization landed). Canonical contract -- both sides key off
+/// these constants so the field names never drift.
+pub const TARGET_CUSTOM_PAYLOAD_SIZE: &str = "payload_size";
+pub const TARGET_CUSTOM_UNCOMPRESSED_SIZE: &str = "uncompressed_size";
+
 /// Parsed components of a [`pkgs_target_key`] / [`pkgs_path`] leaf.
 /// `subpkg` is the *logical* name (already run back through
 /// [`decode_subpkg_path`]); the other fields are verbatim path

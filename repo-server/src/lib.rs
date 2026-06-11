@@ -622,6 +622,34 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(h.finalize())
 }
 
+/// Denormalize a pkg-meta's payload sizes into a TUF target `custom`
+/// object (compressed `.pkg-data` blob + summed regular-file sizes),
+/// keyed by the [`repo_layout`] contract constants. Lets a catalog view
+/// render bytes without parsing every pkg-meta. Best-effort: an
+/// unparseable manifest yields `None` and the view falls back to its own
+/// parse, so this never turns a publishable layer into a failure.
+fn target_payload_custom(manifest_bytes: &[u8]) -> Option<serde_json::Value> {
+    let m: Manifest = pkg_format::parse(manifest_bytes).ok()?;
+    let uncompressed: u64 = m
+        .files
+        .iter()
+        .filter_map(|f| match f {
+            pkg_format::FileEntry::Regular(r) => Some(r.size),
+            _ => None,
+        })
+        .sum();
+    let mut obj = serde_json::Map::new();
+    obj.insert(
+        repo_layout::TARGET_CUSTOM_PAYLOAD_SIZE.to_string(),
+        serde_json::Value::from(m.payload.size),
+    );
+    obj.insert(
+        repo_layout::TARGET_CUSTOM_UNCOMPRESSED_SIZE.to_string(),
+        serde_json::Value::from(uncompressed),
+    );
+    Some(serde_json::Value::Object(obj))
+}
+
 fn sha256_file(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let mut f = std::fs::File::open(path)?;
@@ -765,9 +793,10 @@ fn roll_tuf_metadata(
         let length = item.manifest_bytes.len() as u64;
         let mut hashes = BTreeMap::new();
         hashes.insert("sha256".to_string(), sha256_hex(&item.manifest_bytes));
+        let custom = target_payload_custom(&item.manifest_bytes);
         targets
             .targets
-            .insert(path_key, TargetFile { length, hashes });
+            .insert(path_key, TargetFile { length, hashes, custom });
     }
     let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
     let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
