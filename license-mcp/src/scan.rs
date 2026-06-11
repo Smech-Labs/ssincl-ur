@@ -22,7 +22,7 @@ use serde::Serialize;
 
 use crate::TemplateStore;
 use crate::spdx_tag::{SpdxTagOutcome, detect_spdx_tag};
-use crate::store_match::{StoreMatchOutcome, match_store};
+use crate::store_match::{PreparedText, StoreMatchOutcome, match_store_prepared};
 
 /// One file the caller wants scanned.
 ///
@@ -396,6 +396,33 @@ fn scan_one(
     (pf, unknown)
 }
 
+/// A file tokenized once for the whole askalono ladder. The askalono
+/// tiers (2, 3, and containment) share this single tokenization instead
+/// of re-tokenizing the same bytes per tier -- the tokenization is
+/// store-independent and is the dominant per-file cost. `None` is
+/// non-UTF-8 input, for which every askalono tier abstains.
+struct LadderInput(Option<PreparedText>);
+
+impl LadderInput {
+    fn new(bytes: &[u8]) -> LadderInput {
+        LadderInput(PreparedText::from_bytes(bytes))
+    }
+
+    fn match_against(&self, store: &TemplateStore) -> StoreMatchOutcome {
+        match &self.0 {
+            Some(prepared) => match_store_prepared(prepared, store),
+            None => StoreMatchOutcome::None,
+        }
+    }
+
+    fn contained(&self, store: &TemplateStore, confidence: f32) -> Vec<(String, f32)> {
+        match &self.0 {
+            Some(prepared) => autobuilder_license::scan_contained_prepared(store, prepared, confidence),
+            None => Vec::new(),
+        }
+    }
+}
+
 /// Run one file through the detection ladder. Returns the
 /// per-file row plus an optional Unknown when the ladder produced
 /// a low-confidence match or NoMatch residue.
@@ -457,10 +484,14 @@ fn scan_one_inner(
         );
     }
 
+    // Tokenize once; tiers 2, 3, and the containment scan all reuse
+    // this single tokenization instead of re-tokenizing per tier.
+    let input = LadderInput::new(sub.bytes);
+
     // Tier 2: askalono against the builtin SPDX store.
     // The store's askalono name IS the SPDX identifier for
     // builtin templates, so the template_name equals spdx[0].
-    match match_store(sub.bytes, builtin) {
+    match input.match_against(builtin) {
         StoreMatchOutcome::Found { spdx, score } => {
             return (
                 PerFile {
@@ -478,7 +509,7 @@ fn scan_one_inner(
             // A low-confidence whole-text hit is often a container
             // file (notice preamble + one license body); the
             // containment scan resolves those cleanly.
-            if let Some(pf) = try_contained(sub, builtin) {
+            if let Some(pf) = try_contained(sub, builtin, &input) {
                 return (pf, None);
             }
             return (
@@ -503,7 +534,7 @@ fn scan_one_inner(
     // Askalono's `name` here is the corpus row's pattern_id
     // string; the caller-supplied lookup map translates that
     // to the SPDX expression the agent / aggregator wants.
-    match match_store(sub.bytes, custom) {
+    match input.match_against(custom) {
         StoreMatchOutcome::Found { spdx: template_name, score } => {
             let resolved_spdx = custom_spdx_by_template
                 .get(&template_name)
@@ -525,7 +556,7 @@ fn scan_one_inner(
             // Low-confidence tier-3 hit. Surface the SPDX (via
             // the lookup map) for the UI even though we won't
             // auto-accept it.
-            if let Some(pf) = try_contained(sub, builtin) {
+            if let Some(pf) = try_contained(sub, builtin, &input) {
                 return (pf, None);
             }
             let resolved_spdx = custom_spdx_by_template
@@ -556,15 +587,21 @@ fn scan_one_inner(
     // every template's score. The keyword gate inside
     // `try_contained` keeps the expensive scan off headerless
     // source files (the bulk of residue).
-    if let Some(pf) = try_contained(sub, builtin) {
+    if let Some(pf) = try_contained(sub, builtin, &input) {
         return (pf, None);
     }
 
-    // Tier 4: residue. Emit an Unknown with a stable id so the
-    // agent can call resolve_unknown on it. The MCP layer
-    // replaces the id with a persisted-row id from the
-    // unknowns table; standalone scan_submissions callers see
-    // the synthetic ULID here.
+    // Tier 4: residue.
+    residue(sub)
+}
+
+/// Build the tier-4 residue outcome: a NoMatch verdict plus an
+/// Unknown with a stable id so the agent can call resolve_unknown
+/// on it. The MCP layer replaces the id with a persisted-row id
+/// from the unknowns table; standalone callers see the synthetic
+/// ULID. Shared with the keyword pre-gate, which short-circuits
+/// here for plain source.
+fn residue(sub: &Submission<'_>) -> (PerFile, Option<Unknown>) {
     let id = ulid::Ulid::new().to_string();
     let snippet = header_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES);
     (
@@ -591,12 +628,15 @@ fn scan_one_inner(
 /// license-shaped, ask askalono for the licenses contained within.
 /// Some(per_file) on success, None to fall back to the ladder's
 /// original outcome.
-fn try_contained(sub: &Submission<'_>, builtin: &TemplateStore) -> Option<PerFile> {
+fn try_contained(
+    sub: &Submission<'_>,
+    builtin: &TemplateStore,
+    input: &LadderInput,
+) -> Option<PerFile> {
     if !containment_candidate(sub) {
         return None;
     }
-    let contained =
-        autobuilder_license::scan_contained(builtin, sub.bytes, crate::HIGH_CONFIDENCE);
+    let contained = input.contained(builtin, crate::HIGH_CONFIDENCE);
     if contained.is_empty() {
         return None;
     }

@@ -24,8 +24,8 @@
 //! matcher, no re-duplicated askalono logic.
 
 pub use autobuilder_license::{
-    HIGH_CONFIDENCE, LOW_CONFIDENCE, MatchOutcome as StoreMatchOutcome, Store as TemplateStore,
-    builtin_store,
+    HIGH_CONFIDENCE, LOW_CONFIDENCE, MatchOutcome as StoreMatchOutcome, PreparedText,
+    Store as TemplateStore, builtin_store,
 };
 
 /// Match `bytes` (a single file's contents) against `store` and classify
@@ -37,6 +37,14 @@ pub use autobuilder_license::{
 /// valid UTF-8, or the best score is below [`LOW_CONFIDENCE`].
 pub fn match_store(bytes: &[u8], store: &TemplateStore) -> StoreMatchOutcome {
     autobuilder_license::match_text(store, bytes)
+}
+
+/// Like [`match_store`] but over a [`PreparedText`] tokenized once for
+/// the whole per-file ladder, so tiers 2 and 3 (and the containment
+/// scan) reuse a single tokenization instead of re-tokenizing the same
+/// bytes per tier. Verdict-identical to [`match_store`].
+pub fn match_store_prepared(prepared: &PreparedText, store: &TemplateStore) -> StoreMatchOutcome {
+    autobuilder_license::match_prepared(store, prepared)
 }
 
 #[cfg(test)]

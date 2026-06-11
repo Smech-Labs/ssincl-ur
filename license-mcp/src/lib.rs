@@ -40,7 +40,7 @@ pub use rows::{
 };
 pub use scan::{
     DetectionSource, LowConfidenceHit, MAX_FILE_BYTES, PerFile, ScanReport, ScanStats,
-    Submission, Unknown, scan_submissions,
+    Submission, Unknown, scan_submissions, unknown_worth_persisting,
 };
 pub use spdx_tag::{SpdxTagOutcome, detect_spdx_tag};
 pub use store_match::{
