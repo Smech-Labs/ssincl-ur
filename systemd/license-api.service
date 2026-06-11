@@ -15,7 +15,7 @@ EnvironmentFile=-%h/.config/urlinux/deploy.env
 # and the verify key lives in the dispatcher tree at <root>/keys/, not
 # under <root>/license/. The license corpus is global (not registry-
 # scoped); license-api checks the token role only.
-ExecStart=%h/.cargo/bin/cargo run -p license-mcp --bin license-api -- serve ${URLINUX_DATA_ROOT}/license --socket ${URLINUX_DATA_ROOT}/state/license-api.sock --auth-verify-key-file ${URLINUX_DATA_ROOT}/keys/auth-dev.pub.hex
+ExecStart=%h/.cargo/bin/cargo run --release -p license-mcp --bin license-api -- serve ${URLINUX_DATA_ROOT}/license --socket ${URLINUX_DATA_ROOT}/state/license-api.sock --auth-verify-key-file ${URLINUX_DATA_ROOT}/keys/auth-dev.pub.hex
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM
