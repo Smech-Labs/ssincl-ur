@@ -2734,6 +2734,7 @@ dependencies = [
  "clap",
  "compose-core",
  "compose-disk",
+ "compose-fhs",
  "compose-oci",
  "compose-slice",
  "hex",

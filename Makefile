@@ -336,6 +336,7 @@ designer-init:
 	sed \
 	    -e 's|^dispatcher_socket = "data/state/api.sock"$$|dispatcher_socket = "$(STATE)/api.sock"|' \
 	    -e 's|^canonical_recipes_root = "data/recipes/dev"$$|canonical_recipes_root = "$(RECIPES)"|' \
+	    -e 's|^license_api_socket = "data/state/license-api.sock"$$|license_api_socket = "$(STATE)/license-api.sock"|' \
 	    -e 's|^path = "data/keys/designer.token"$$|path = "$(KEYS)/designer.token"|' \
 	    -e 's|^# scratch_stage_repo_root = "data/repo/stage-dev"$$|# scratch_stage_repo_root = "$(STAGE_REPO)"|' \
 	    "$$cfg" > "$$cfg.tmp"
