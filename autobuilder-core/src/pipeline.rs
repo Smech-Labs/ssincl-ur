@@ -6,7 +6,7 @@ use autobuilder_patch::{PatchStage, apply_stage};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use autobuilder_classify::{default_classifier, from_overrides};
-use autobuilder_license::{LicenseReport, builtin_store, detect_with_store};
+use autobuilder_license::{LicenseReport, builtin_store, detect_with_store_filtered};
 use pkg_build::{BuildOutput, Phase, StripPolicy};
 use pkg_format::{
     Capability, Deps, Drops, FileEntry, License, LicenseFileEntry, Manifest, Meta,
@@ -307,6 +307,13 @@ pub fn run(
     apply_stage(&tree.patches, PatchStage::Build, &config.work_root)?;
     phases.mark("patch-build");
 
+    // Snapshot the pristine source file set before any build plan runs.
+    // License discovery (post-build, on the same tree) is confined to it,
+    // so a build that replicates license files into an in-tree build
+    // directory or a staging install tree cannot flood the manifest.
+    let pristine_files = snapshot_source_files(&config.work_root)?;
+    phases.mark("snapshot-source");
+
     let plans = collect_build_plans(&selected, tree, &config.work_root, config.sysroot.as_deref());
 
     if allow_multiple {
@@ -371,8 +378,11 @@ pub fn run(
     );
     phases.mark("classify");
 
-    let licenses =
-        discover_licenses(&config.work_root, config.license_reference_dir.as_deref())?;
+    let licenses = discover_licenses(
+        &config.work_root,
+        config.license_reference_dir.as_deref(),
+        &pristine_files,
+    )?;
     eprintln!(
         "autobuilder-core: license aggregate {} ({} file(s))",
         licenses.aggregate.as_str(),
@@ -1516,9 +1526,15 @@ fn strip_leading_slash(p: &str) -> String {
 /// low-confidence list). Mapped to `Error::LicenseDiscovery` on
 /// failure; an empty source tree yields a `NOASSERTION` aggregate
 /// without erroring.
+///
+/// `pristine` is the set of source-relative paths that existed before
+/// the build ran (see [`snapshot_source_files`]). The scan is confined
+/// to it, so license files a build system replicates into an in-tree
+/// build directory or a staging install tree never reach the manifest.
 fn discover_licenses(
     source_tree: &PathBuf,
     reference_dir: Option<&Path>,
+    pristine: &BTreeSet<PathBuf>,
 ) -> Result<LicenseReport, Error> {
     let mut store = builtin_store();
     if let Some(dir) = reference_dir {
@@ -1531,9 +1547,52 @@ fn discover_licenses(
             );
         }
     }
-    detect_with_store(source_tree, &store).map_err(|e| Error::LicenseDiscovery {
-        message: e.to_string(),
+    detect_with_store_filtered(source_tree, &store, Some(pristine)).map_err(|e| {
+        Error::LicenseDiscovery {
+            message: e.to_string(),
+        }
     })
+}
+
+/// Record every regular file under `source_tree` as a source-relative
+/// path. Taken at the pristine point in the pipeline -- after unpack and
+/// every patch stage, before any build plan executes -- so the set names
+/// exactly the upstream-shipped (and patch-added) files and nothing the
+/// build generates. License discovery intersects against it.
+fn snapshot_source_files(source_tree: &Path) -> Result<BTreeSet<PathBuf>, Error> {
+    let mut out = BTreeSet::new();
+    snapshot_into(source_tree, source_tree, &mut out)?;
+    Ok(out)
+}
+
+fn snapshot_into(
+    root: &Path,
+    dir: &Path,
+    out: &mut BTreeSet<PathBuf>,
+) -> Result<(), Error> {
+    let read = fs::read_dir(dir).map_err(|source| Error::Read {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    for entry in read {
+        let entry = entry.map_err(|source| Error::Read {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        let ft = entry.file_type().map_err(|source| Error::Read {
+            path: path.clone(),
+            source,
+        })?;
+        if ft.is_dir() {
+            snapshot_into(root, &path, out)?;
+        } else if ft.is_file() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                out.insert(rel.to_path_buf());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Concatenate `FileEntry`s from every probe's `BuildOutput` and
@@ -2664,7 +2723,8 @@ mod skeleton_prune_tests {
             arch: "x86_64".into(),
         };
         let src = tempfile::tempdir().unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None).unwrap();
+        let snap = snapshot_source_files(src.path()).unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
         let skeleton: BTreeSet<String> = ["/usr", "/usr/lib", "/usr/lib64", "/usr/share"]
@@ -2724,7 +2784,8 @@ mod skeleton_prune_tests {
             arch: "noarch".into(),
         };
         let src = tempfile::tempdir().unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None).unwrap();
+        let snap = snapshot_source_files(src.path()).unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
         let skeleton: BTreeSet<String> = BTreeSet::new();
@@ -2786,7 +2847,8 @@ mod skeleton_prune_tests {
             arch: "x86_64".into(),
         };
         let src = tempfile::tempdir().unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None).unwrap();
+        let snap = snapshot_source_files(src.path()).unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
         assert_eq!(licenses.aggregate.as_str(), "NOASSERTION");
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
@@ -2835,7 +2897,8 @@ mod skeleton_prune_tests {
             arch: "x86_64".into(),
         };
         let src = tempfile::tempdir().unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None).unwrap();
+        let snap = snapshot_source_files(src.path()).unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
         let skeleton: BTreeSet<String> =
@@ -2886,7 +2949,8 @@ mod skeleton_prune_tests {
             arch: "x86_64".into(),
         };
         let src = tempfile::tempdir().unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None).unwrap();
+        let snap = snapshot_source_files(src.path()).unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
         let remap = std::collections::HashMap::new();
         let overrides = crate::overrides::OverridesToml::default();
         let meta = Meta {
@@ -2945,7 +3009,8 @@ mod skeleton_prune_tests {
             arch: "x86_64".into(),
         };
         let src = tempfile::tempdir().unwrap();
-        let licenses = discover_licenses(&src.path().to_path_buf(), None).unwrap();
+        let snap = snapshot_source_files(src.path()).unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
         let remap = std::collections::HashMap::new();
         let mut overrides = crate::overrides::OverridesToml::default();
         // -source overlays -dev (sibling, version-pinned) and pulls an
