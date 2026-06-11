@@ -8,4 +8,4 @@ mod writer;
 
 pub use error::Error;
 pub use reader::{PayloadReader, apply_pending_dir_chmods, open};
-pub use writer::write_payload;
+pub use writer::{PayloadOpts, write_payload, write_payload_with};

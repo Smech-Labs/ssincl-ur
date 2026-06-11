@@ -2,8 +2,26 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-payload.md"
 progress_pct = 92
-last_updated = "2026-06-05"
+last_updated = "2026-06-11"
 notes = """
+2026-06-11: multithreaded payload compression. New
+write_payload_with(staging, manifest, out, PayloadOpts{workers})
+plus a PayloadOpts re-export; write_payload is now a workers=1
+wrapper, so the ~40 existing call sites are untouched. The encoder
+always takes zstd's multithreaded path (even at one worker) with a
+PINNED JobSize (8 MiB) and OverlapSizeLog (6), so the compressed
+bytes are a function of content alone -- NbWorkers only schedules,
+never reframes. This preserves the "same inputs -> byte-identical
+payload" invariant across machines with different -j budgets while
+letting autobuilder-core fan a multi-GB debug subpackage across the
+build job's core budget. Needs the workspace zstd `zstdmt` feature
+(landed in its own commit). New tests/mt_determinism.rs proves
+byte-identical output across workers {1,2,4,8} and the default
+wrapper, with round-trip. One-time consequence: every payload's
+sha changes on next rebuild (decompressed content identical) since
+the MT framing differs from the old single-frame encoding. Suite
+green.
+
 2026-06-05: create_dir_all_beneath now tolerates the concurrent
 EEXIST. pkg-sysroot fans extraction across worker threads into one
 shared sysroot; two threads co-owning a parent dir (two packages

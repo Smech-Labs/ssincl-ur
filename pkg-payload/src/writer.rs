@@ -7,8 +7,49 @@ use tar::{EntryType, Header};
 use crate::Error;
 use crate::path::manifest_to_relative;
 
+/// Fixed multithreaded-zstd framing. Pinned (not left at zstd's auto
+/// defaults) so the compressed bytes are a function of the content
+/// alone, never of the worker count: a payload built with `workers=1`
+/// on a small box and `workers=16` on a build farm node is byte-
+/// identical. JobSize partitions the frame; OverlapSizeLog fixes the
+/// per-job prefix. `tests/mt_determinism.rs` proves the independence.
+const PAYLOAD_JOB_SIZE: u32 = 8 << 20;
+const PAYLOAD_OVERLAP_LOG: u32 = 6;
+
+/// Knobs for [`write_payload_with`]. `workers` is the zstd worker count
+/// -- wire it to the build job's `-j` budget so packaging a multi-GB
+/// debug subpackage uses the same cores the compile did, no more.
+#[derive(Debug, Clone, Copy)]
+pub struct PayloadOpts {
+    pub workers: u32,
+}
+
+impl Default for PayloadOpts {
+    fn default() -> Self {
+        Self { workers: 1 }
+    }
+}
+
 pub fn write_payload<W: Write>(staging: &Path, manifest: &Manifest, out: W) -> Result<(), Error> {
-    let encoder = zstd::stream::write::Encoder::new(out, 0)?;
+    write_payload_with(staging, manifest, out, PayloadOpts::default())
+}
+
+pub fn write_payload_with<W: Write>(
+    staging: &Path,
+    manifest: &Manifest,
+    out: W,
+    opts: PayloadOpts,
+) -> Result<(), Error> {
+    let mut encoder = zstd::stream::write::Encoder::new(out, 0)?;
+    // Always the multithreaded code path (even at one worker) so the
+    // framing -- and therefore the bytes -- does not change with the
+    // core budget. NbWorkers only schedules; JobSize/OverlapSizeLog
+    // fix the output.
+    encoder.multithread(opts.workers.max(1))?;
+    encoder.set_parameter(zstd::stream::raw::CParameter::JobSize(PAYLOAD_JOB_SIZE))?;
+    encoder.set_parameter(zstd::stream::raw::CParameter::OverlapSizeLog(
+        PAYLOAD_OVERLAP_LOG,
+    ))?;
     let mut builder = tar::Builder::new(encoder);
     builder.follow_symlinks(false);
 
