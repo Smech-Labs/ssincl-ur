@@ -250,6 +250,37 @@ fn unparseable_matched_id_surfaces_for_review_not_error() {
 }
 
 #[test]
+fn allowlist_excludes_build_generated_licenses() {
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    use autobuilder_license::{builtin_store, detect_with_store_filtered};
+
+    // A pristine top-level LICENSE plus a build directory the build
+    // replicated full license bodies into (rust's `build/tmp/tarball/...`
+    // pattern). Only the pristine path is in the snapshot.
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "LICENSE", &read_template("MIT"));
+    write(tmp.path(), "build/tmp/tarball/a/LICENSE-APACHE", &read_template("Apache-2.0"));
+    write(tmp.path(), "build/tmp/tarball/b/LICENSE-APACHE", &read_template("Apache-2.0"));
+
+    let allow: BTreeSet<PathBuf> = [PathBuf::from("LICENSE")].into_iter().collect();
+    let report =
+        detect_with_store_filtered(tmp.path(), &builtin_store(), Some(&allow)).unwrap();
+
+    assert!(report.per_file.contains_key(Path::new("LICENSE")));
+    assert!(
+        report.per_file.keys().all(|p| p == Path::new("LICENSE")),
+        "build-generated licenses must not enter per_file: {report:?}"
+    );
+    assert_eq!(report.aggregate.as_str(), "MIT");
+
+    // Without the allowlist the same tree picks up every copy.
+    let unfiltered = detect_with_store_filtered(tmp.path(), &builtin_store(), None).unwrap();
+    assert!(unfiltered.per_file.len() > report.per_file.len());
+}
+
+#[test]
 fn deterministic_across_runs() {
     let tmp = tempfile::tempdir().unwrap();
     write(tmp.path(), "LICENSE-MIT", &read_template("MIT"));

@@ -19,7 +19,8 @@ pub use aggregate::{aggregate_spdx, find_conflicts};
 pub use corpus::CORPUS;
 pub use detect::{
     HIGH_CONFIDENCE, LOW_CONFIDENCE, MAX_FILE_BYTES, MatchOutcome, PreparedText, detect,
-    detect_with_store, match_prepared, match_prepared_with_thresholds, match_text,
+    detect_with_store, detect_with_store_filtered, match_prepared, match_prepared_with_thresholds,
+    match_text,
     match_text_with_thresholds, scan_contained, scan_contained_prepared,
 };
 pub use store::{Store, builtin_store};

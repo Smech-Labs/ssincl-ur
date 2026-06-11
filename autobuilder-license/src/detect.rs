@@ -6,7 +6,7 @@
 //! between [`LOW_CONFIDENCE`] and [`HIGH_CONFIDENCE`] go on `low_confidence`;
 //! anything below is treated as not-a-license-file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use askalono::{ScanMode, ScanStrategy, TextData};
@@ -178,6 +178,26 @@ pub fn detect(source_tree: &Path) -> Result<LicenseReport, Error> {
 /// Detect licenses using a caller-supplied store. Exposed for tests and for
 /// downstream tools that want to inject a custom corpus.
 pub fn detect_with_store(source_tree: &Path, store: &Store) -> Result<LicenseReport, Error> {
+    detect_with_store_filtered(source_tree, store, None)
+}
+
+/// Detect licenses, restricting the walk to a caller-supplied allowlist of
+/// source-relative paths. `allow` is the set of paths that existed in the
+/// pristine source tree (post-unpack, post-patch, pre-build); any candidate
+/// not in it is build-generated output -- an in-tree build directory, a
+/// staging install tree -- and is skipped. `None` scans every candidate (the
+/// historic behaviour; correct for a tree that holds no build output).
+///
+/// Without this filter a build system that replicates license files into an
+/// in-source build tree (rust's `./x.py dist` stages a per-component tarball
+/// tree, each carrying `LICENSE-APACHE`/`LICENSE-MIT` plus a REUSE `LICENSES/`
+/// dir) floods `per_file` with thousands of derived copies that then ship in
+/// the package.
+pub fn detect_with_store_filtered(
+    source_tree: &Path,
+    store: &Store,
+    allow: Option<&BTreeSet<PathBuf>>,
+) -> Result<LicenseReport, Error> {
     let mut per_file: BTreeMap<PathBuf, SpdxExpression> = BTreeMap::new();
     let mut low_confidence: Vec<PathBuf> = Vec::new();
 
@@ -196,6 +216,16 @@ pub fn detect_with_store(source_tree: &Path, store: &Store) -> Result<LicenseRep
         if !is_license_candidate(entry.path()) {
             continue;
         }
+        let rel = entry
+            .path()
+            .strip_prefix(source_tree)
+            .unwrap_or(entry.path())
+            .to_path_buf();
+        if let Some(allow) = allow {
+            if !allow.contains(&rel) {
+                continue;
+            }
+        }
         let meta = entry.metadata().map_err(|e| Error::Io {
             path: entry.path().to_path_buf(),
             source: e.into(),
@@ -213,12 +243,6 @@ pub fn detect_with_store(source_tree: &Path, store: &Store) -> Result<LicenseRep
                 });
             }
         };
-
-        let rel = entry
-            .path()
-            .strip_prefix(source_tree)
-            .unwrap_or(entry.path())
-            .to_path_buf();
 
         match match_text(store, text.as_bytes()) {
             // A match whose id is not a valid standalone license
