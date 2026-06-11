@@ -75,12 +75,25 @@ pub struct ConvergencePlan {
 }
 
 /// Partition `recipes` using `is_built`. A recipe is *buildable now*
-/// when it is not built and every one of its build dependencies
-/// (needed + host-only) is built. A build dep absent from `recipes`
-/// reads as not-built, keeping its consumer blocked rather than
-/// dispatching a recipe whose inputs can't exist (a loaded `Registry`
-/// has already validated dep presence via `autobuilder_deps::order`,
-/// so this is just defensive).
+/// when it is not built, every *needed* (link) dep is built, and every
+/// *host-only* (tool) dep is either built or satisfiable from the
+/// stage0 seed (see [`host_dep_satisfied`]). A build dep absent from
+/// `recipes` reads as not-built, keeping its consumer blocked rather
+/// than dispatching a recipe whose inputs can't exist (a loaded
+/// `Registry` has already validated dep presence via
+/// `autobuilder_deps::order`, so this is just defensive).
+///
+/// The needed/host-only asymmetry is what breaks bootstrap cycles. A
+/// `needed` dep is linked into the artifact, so it must be the
+/// urlinux-built version and is a hard ordering edge. A `host-only`
+/// dep is a build *tool*: the sysroot assembler installs the whole
+/// stage0 seed first (worker_pipeline `assemble_sysroot_if_needed`
+/// pass 1), so a seed copy of the tool is always present at build
+/// time. When such a tool's own build cycles back to the consumer
+/// (e.g. libxcrypt host-needs perl, perl links libxcrypt) there is no
+/// build order that produces the urlinux tool first; the edge is
+/// dropped and the seed copy stands in, rather than deadlocking
+/// convergence.
 pub fn plan<F>(recipes: &[PlanInput<'_>], is_built: F) -> ConvergencePlan
 where
     F: Fn(&RecipeName) -> bool,
@@ -90,6 +103,8 @@ where
         .filter(|r| is_built(r.name))
         .map(|r| r.name)
         .collect();
+    let by_name: BTreeMap<&RecipeName, &PlanInput<'_>> =
+        recipes.iter().map(|r| (r.name, r)).collect();
 
     let mut plan = ConvergencePlan::default();
     for r in recipes {
@@ -97,12 +112,12 @@ where
             plan.built.push(r.name.clone());
             continue;
         }
-        let all_deps_built = r
-            .build_deps
+        let needed_ok = r.build_deps.iter().all(|d| built_set.contains(d));
+        let host_ok = r
+            .host_deps
             .iter()
-            .chain(r.host_deps.iter())
-            .all(|d| built_set.contains(d));
-        if all_deps_built {
+            .all(|d| host_dep_satisfied(d, r.name, &by_name, &built_set));
+        if needed_ok && host_ok {
             plan.buildable.push(r.name.clone());
         } else {
             plan.blocked.push(r.name.clone());
@@ -112,6 +127,52 @@ where
     plan.blocked.sort();
     plan.built.sort();
     plan
+}
+
+/// Whether a host-only (tool) dep no longer gates its consumer: it is
+/// built, or it is part of a build cycle through `target` and so
+/// covered by the stage0 seed copy of the tool (the edge is dropped).
+/// Only host-only edges are relaxed this way; `needed` deps stay hard.
+fn host_dep_satisfied(
+    dep: &RecipeName,
+    target: &RecipeName,
+    by_name: &BTreeMap<&RecipeName, &PlanInput<'_>>,
+    built_set: &BTreeSet<&RecipeName>,
+) -> bool {
+    built_set.contains(dep) || dep_reaches(dep, target, by_name, built_set)
+}
+
+/// True when `dep` transitively build-depends on `target` through the
+/// not-yet-built build-order graph (needed + host-only edges). When it
+/// does, `target`'s host-only edge to `dep` closes a cycle: no order
+/// builds `dep` before `target`, so the seed copy of the tool breaks
+/// the tie. Built deps terminate a path (already satisfied); a dep
+/// absent from the recipe set has no successors and so cannot loop.
+fn dep_reaches(
+    dep: &RecipeName,
+    target: &RecipeName,
+    by_name: &BTreeMap<&RecipeName, &PlanInput<'_>>,
+    built_set: &BTreeSet<&RecipeName>,
+) -> bool {
+    let mut stack: Vec<&RecipeName> = vec![dep];
+    let mut seen: BTreeSet<&RecipeName> = BTreeSet::new();
+    while let Some(n) = stack.pop() {
+        if n == target {
+            return true;
+        }
+        if !seen.insert(n) {
+            continue;
+        }
+        let Some(input) = by_name.get(n) else {
+            continue;
+        };
+        for next in input.build_deps.iter().chain(input.host_deps.iter()) {
+            if !built_set.contains(next) {
+                stack.push(next);
+            }
+        }
+    }
+    false
 }
 
 /// True when `stage_root` already holds a build of recipe `name` at
@@ -247,17 +308,24 @@ pub fn convergence_status(
         })
         .collect();
     let plan = plan(&inputs, |n| built.contains(n));
+    let by_name: BTreeMap<&RecipeName, &PlanInput<'_>> =
+        inputs.iter().map(|r| (r.name, r)).collect();
     let names = |v: &[RecipeName]| v.iter().map(|n| n.as_str().to_string()).collect();
     let blocked = plan
         .blocked
         .iter()
         .map(|name| {
             let r = &registry.recipes[name];
-            let waiting_on = r
+            let needed = r
                 .build_deps_needed
                 .iter()
-                .chain(r.build_deps_host_only.iter())
-                .filter(|d| !built.contains(d))
+                .filter(|d| !built.contains(d));
+            let host = r
+                .build_deps_host_only
+                .iter()
+                .filter(|d| !host_dep_satisfied(d, &r.name, &by_name, &built));
+            let waiting_on = needed
+                .chain(host)
                 .map(|d| d.as_str().to_string())
                 .collect();
             BlockedRecipe {
@@ -764,6 +832,74 @@ mod tests {
         let p = plan(&inputs, |_| false);
         assert_eq!(p.buildable, names(&["a"]));
         assert_eq!(p.blocked, names(&["b"]));
+    }
+
+    #[test]
+    fn host_only_cycle_is_broken_by_seed() {
+        // libxcrypt host-needs perl (a build tool); perl + util-linux
+        // link (need) libxcrypt. The libxcrypt->perl host-only edge
+        // closes a cycle, so it is dropped (the stage0 seed perl stands
+        // in) and libxcrypt is buildable; perl/util-linux still wait on
+        // the hard libxcrypt link dep. This is the bootstrap deadlock
+        // the planner must not stall on.
+        let filesystem = RecipeName::from("filesystem");
+        let libxcrypt = RecipeName::from("libxcrypt");
+        let perl = RecipeName::from("perl");
+        let util_linux = RecipeName::from("util-linux");
+        let empty: Vec<RecipeName> = Vec::new();
+        let fs_only = names(&["filesystem"]);
+        let fs_and_xcrypt = names(&["filesystem", "libxcrypt"]);
+        let perl_host = names(&["perl"]);
+        let inputs = vec![
+            PlanInput { name: &filesystem, build_deps: &empty, host_deps: &empty },
+            PlanInput { name: &libxcrypt, build_deps: &fs_only, host_deps: &perl_host },
+            PlanInput { name: &perl, build_deps: &fs_and_xcrypt, host_deps: &empty },
+            PlanInput { name: &util_linux, build_deps: &fs_and_xcrypt, host_deps: &empty },
+        ];
+        let built: BTreeSet<RecipeName> = [RecipeName::from("filesystem")].into_iter().collect();
+        let p = plan(&inputs, |n| built.contains(n));
+        assert_eq!(p.buildable, names(&["libxcrypt"]));
+        assert_eq!(p.blocked, names(&["perl", "util-linux"]));
+
+        // Next pass: libxcrypt landed -> the link consumers unblock.
+        let built2: BTreeSet<RecipeName> =
+            ["filesystem", "libxcrypt"].iter().map(|s| RecipeName::from(*s)).collect();
+        let p2 = plan(&inputs, |n| built2.contains(n));
+        assert_eq!(p2.buildable, names(&["perl", "util-linux"]));
+        assert!(p2.blocked.is_empty());
+    }
+
+    #[test]
+    fn needed_dep_cycle_stays_blocked() {
+        // A cycle over *needed* (link) deps has no valid order and no
+        // seed escape hatch: neither recipe is buildable. The relaxation
+        // is host-only; needed deps stay hard so a genuine recipe cycle
+        // surfaces as a stall rather than dispatching an unbuildable job.
+        let g = Graph::new(&[("a", &["b"]), ("b", &["a"])]);
+        let p = plan(&g.inputs(), |_| false);
+        assert!(p.buildable.is_empty());
+        assert_eq!(p.blocked, names(&["a", "b"]));
+    }
+
+    #[test]
+    fn host_only_dep_outside_a_cycle_still_gates() {
+        // `b` host-needs tool `a`; `a` does not depend back on `b`, so
+        // there is a valid order (a then b). The edge is NOT dropped:
+        // b waits for a rather than racing ahead on a maybe-absent seed.
+        let a = RecipeName::from("a");
+        let b = RecipeName::from("b");
+        let empty: Vec<RecipeName> = Vec::new();
+        let a_needs = names(&["x"]); // a depends on unrelated x, not b
+        let x = RecipeName::from("x");
+        let a_host = names(&["a"]);
+        let inputs = vec![
+            PlanInput { name: &x, build_deps: &empty, host_deps: &empty },
+            PlanInput { name: &a, build_deps: &a_needs, host_deps: &empty },
+            PlanInput { name: &b, build_deps: &empty, host_deps: &a_host },
+        ];
+        let p = plan(&inputs, |_| false);
+        assert_eq!(p.buildable, names(&["x"]));
+        assert_eq!(p.blocked, names(&["a", "b"]));
     }
 
     #[test]

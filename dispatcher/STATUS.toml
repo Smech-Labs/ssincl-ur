@@ -2,8 +2,35 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-08"
+last_updated = "2026-06-11"
 notes = """
+2026-06-11: host-only build-dep cycles no longer deadlock convergence
+(bugfix). The planner treated [build_deps].host_only edges exactly like
+[build_deps].needed edges -- both had to be built in stage-dev before a
+consumer was buildable. But a host-only dep is a build *tool*, and the
+sysroot assembler (worker_pipeline assemble_sysroot_if_needed pass 1)
+installs the entire stage0 seed into every buildroot first, so a seed
+copy of the tool is always present at build time. When such a tool's own
+build links a package that comes later, the two form a cycle with no
+valid order: e.g. libxcrypt host-needs perl while perl + util-linux link
+(need) libxcrypt -- convergence wedged with buildable=[] and
+blocked=[libxcrypt->perl, perl->libxcrypt, util-linux->libxcrypt] (the
+libcrypt-soname-20260610 so.2 fix gave perl/util-linux the libxcrypt
+link dep, closing the loop with libxcrypt's pre-existing host-only perl
+dep). plan() now drops a host-only edge that closes a build cycle
+(dep_reaches: the dep transitively build-depends back on the consumer)
+and lets the stage0 seed tool stand in; the libxcrypt build runs
+gen-libcrypt-map under seed perl, then perl/util-linux build against the
+freshly-built libxcrypt. needed (link) deps stay hard, so a genuine
+needed-dep cycle still surfaces as a stall rather than dispatching an
+unbuildable job. convergence_status waiting_on mirrors the same logic so
+the web view never lists a dropped edge. +3 unit tests
+(host_only_cycle_is_broken_by_seed, needed_dep_cycle_stays_blocked,
+host_only_dep_outside_a_cycle_still_gates); 22 convergence + 116
+dispatcher lib tests green. No recipe change needed and it generalizes
+to any future host-tool bootstrap cycle. Deploy: rebuild + restart the
+dispatcher.
+
 2026-06-08: source-diff stat/file endpoints (lane 1 of
 SOURCE-DIFF-SLICE-2026-06-08). GET /api/v1/source-diff/stat and
 .../file diff the two release tarballs already in the
