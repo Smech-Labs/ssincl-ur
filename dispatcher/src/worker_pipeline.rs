@@ -1064,6 +1064,13 @@ fn subpackages_of(stage_repo: &Path, name: &str) -> Result<Vec<String>, Error> {
     let mut leaves: Vec<(String, PathBuf)> = Vec::new();
     collect_subpkg_leaves(&base, &base, &mut leaves)?;
 
+    // Debug artifacts (debug -> /usr/lib/debug, debugsrc ->
+    // /usr/src/debug) are never read by a compiler or linker, so they
+    // have no place in a build sysroot. Drop them from every needed
+    // dep before the coherence pass. Matters most for Rust deps, whose
+    // DWARF subpackage dwarfs the linkable content.
+    leaves.retain(|(logical, _)| logical != "debug" && logical != "debugsrc");
+
     // One coherent (version, release) per recipe. Every build
     // publishes its full subpackage set at one (v, r), but older
     // builds' dirs linger on disk -- and a rebuild that DROPS a
@@ -1522,6 +1529,26 @@ mod tests {
                 "lang/en_US.UTF-8".to_string(),
             ],
             "logical subpkg names must round-trip through encode/decode"
+        );
+    }
+
+    #[test]
+    fn subpackages_of_excludes_debug_subpackages() {
+        // The debug/debugsrc subpackages carry only /usr/lib/debug and
+        // /usr/src/debug, which no build ever links against. They must
+        // never enter a build sysroot -- a Rust dep's DWARF subpackage
+        // alone can dwarf its linkable content.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for subpkg in ["bin", "lib", "dev", "debug", "debugsrc"] {
+            let meta = repo_layout::pkgs_path(root, "rust-foo", subpkg, "1.0", 1, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        }
+        assert_eq!(
+            subpackages_of(root, "rust-foo").unwrap(),
+            vec!["bin".to_string(), "dev".to_string(), "lib".to_string()],
+            "debug and debugsrc must be excluded from sysroot assembly"
         );
     }
 
