@@ -60,10 +60,47 @@ pub fn match_text_with_thresholds(store: &Store, bytes: &[u8], low: f32, high: f
     if store.is_empty() {
         return MatchOutcome::None;
     }
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    match PreparedText::from_bytes(bytes) {
+        Some(prepared) => match_prepared_with_thresholds(store, &prepared, low, high),
+        None => MatchOutcome::None,
+    }
+}
+
+/// A file's bytes tokenized once into askalono's internal form. The
+/// tokenization is store-independent and is the dominant per-file cost,
+/// so build this once and reuse it across every store comparison (the
+/// two-store ladder) and the containment scan instead of re-tokenizing
+/// the same bytes on each call. Pure CPU dedup -- verdicts are identical
+/// to the byte-taking entry points.
+pub struct PreparedText(TextData);
+
+impl PreparedText {
+    /// Tokenize `bytes`. Returns `None` for non-UTF-8 input -- the same
+    /// fall-through the byte-taking matchers apply.
+    pub fn from_bytes(bytes: &[u8]) -> Option<PreparedText> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        Some(PreparedText(TextData::from(text)))
+    }
+}
+
+/// Like [`match_text`] but over an already-tokenized [`PreparedText`].
+pub fn match_prepared(store: &Store, prepared: &PreparedText) -> MatchOutcome {
+    match_prepared_with_thresholds(store, prepared, LOW_CONFIDENCE, HIGH_CONFIDENCE)
+}
+
+/// Like [`match_text_with_thresholds`] but over an already-tokenized
+/// [`PreparedText`]. This is where the askalono `analyze` happens; the
+/// byte-taking variant just builds the [`PreparedText`] and delegates.
+pub fn match_prepared_with_thresholds(
+    store: &Store,
+    prepared: &PreparedText,
+    low: f32,
+    high: f32,
+) -> MatchOutcome {
+    if store.is_empty() {
         return MatchOutcome::None;
-    };
-    let m = store.inner().analyze(&TextData::from(text));
+    }
+    let m = store.inner().analyze(&prepared.0);
     if m.score >= high {
         MatchOutcome::Found { spdx: m.name.to_string(), score: m.score }
     } else if m.score >= low {
@@ -88,15 +125,28 @@ pub fn scan_contained(store: &Store, bytes: &[u8], confidence: f32) -> Vec<(Stri
     if store.is_empty() {
         return Vec::new();
     }
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    match PreparedText::from_bytes(bytes) {
+        Some(prepared) => scan_contained_prepared(store, &prepared, confidence),
+        None => Vec::new(),
+    }
+}
+
+/// Like [`scan_contained`] but over an already-tokenized [`PreparedText`],
+/// so a caller running the full ladder tokenizes the file only once.
+pub fn scan_contained_prepared(
+    store: &Store,
+    prepared: &PreparedText,
+    confidence: f32,
+) -> Vec<(String, f32)> {
+    if store.is_empty() {
         return Vec::new();
-    };
+    }
     let strategy = ScanStrategy::new(store.inner())
         .mode(ScanMode::Elimination)
         .confidence_threshold(confidence)
         .optimize(true)
         .max_passes(10);
-    let Ok(result) = strategy.scan(&TextData::from(text)) else {
+    let Ok(result) = strategy.scan(&prepared.0) else {
         return Vec::new();
     };
     let mut out: Vec<(String, f32)> = Vec::new();
