@@ -47,6 +47,10 @@ pub struct InstalledPackage {
     pub release: u32,
     pub arch: String,
     pub file_count: usize,
+    /// Root of the stage repo in `AssembleRequest.stage_repos` this
+    /// package actually resolved from (first repo in the priority
+    /// chain that owned it). Callers map this back to a repo name.
+    pub origin: PathBuf,
 }
 
 #[derive(Debug, Default)]
@@ -196,6 +200,7 @@ fn extract_one(
         release: manifest.package.release,
         arch: manifest.package.arch.clone(),
         file_count: manifest.files.len(),
+        origin: resolved_repo.to_path_buf(),
     };
     Ok((pkg, manifest.payload.size, pending))
 }

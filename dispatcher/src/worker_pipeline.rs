@@ -856,6 +856,16 @@ fn assemble_sysroot_if_needed(
     // model the same way pkg-sysroot extends pkg-payload's.
     let mut all_pending: Vec<(PathBuf, u32)> = Vec::new();
 
+    // Origin-repo display names, by chain-repo root. Drives the
+    // `repo:pkg` coordinate in the assembled-sysroot listing.
+    let mut repo_labels: Vec<(&Path, &str)> = vec![(stage0.root.as_path(), stage0.name.as_str())];
+    if let Some(dev) = stage_dev {
+        repo_labels.push((dev.root.as_path(), dev.name.as_str()));
+    }
+    if let Some(store) = closure_store {
+        repo_labels.push((store, "closure"));
+    }
+
     let stage0_install = enumerate_stage_repo_pkgs(&stage0.root)?;
     let chain_stage0: Vec<&Path> = vec![stage0.root.as_path()];
     let (summary0, pending0) = pkg_sysroot::assemble_deferred_dir_chmod(
@@ -869,8 +879,11 @@ fn assemble_sysroot_if_needed(
         message: format!("sysroot assembly (stage0 pass) failed: {e}"),
     })?;
     all_pending.extend(pending0);
-    let mut installed_pkgs: Vec<String> =
-        summary0.installed.iter().map(format_installed).collect();
+    let mut installed_pkgs: Vec<String> = summary0
+        .installed
+        .iter()
+        .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels)))
+        .collect();
     let mut total_pkgs = summary0.installed.len();
     let mut total_bytes = summary0.bytes_extracted;
 
@@ -916,7 +929,12 @@ fn assemble_sysroot_if_needed(
                 message: format!("sysroot assembly (cross-recipe pass) failed: {e}"),
             })?;
             all_pending.extend(pending1);
-            installed_pkgs.extend(summary1.installed.iter().map(format_installed));
+            installed_pkgs.extend(
+                summary1
+                    .installed
+                    .iter()
+                    .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
+            );
             total_pkgs += summary1.installed.len();
             total_bytes += summary1.bytes_extracted;
             closure_manifests.extend(collect_closure_manifests(&summary1.installed, &chain));
@@ -979,12 +997,27 @@ fn collect_closure_manifests(
     out
 }
 
-/// Format one assembled sysroot package as `+ name/subpkg-version-release.arch (N files)`.
-fn format_installed(p: &pkg_sysroot::InstalledPackage) -> String {
+/// Format one assembled sysroot package as the `repo:name/subpkg-version-release.arch (N files)`
+/// coordinate, where `repo` is the stage repo the package actually
+/// resolved from (the winner of the priority chain).
+fn format_installed(p: &pkg_sysroot::InstalledPackage, repo: &str) -> String {
     format!(
-        "+ {}/{}-{}-{}.{} ({} files)",
-        p.name, p.subpkg, p.version, p.release, p.arch, p.file_count
+        "+ {}:{}/{}-{}-{}.{} ({} files)",
+        repo, p.name, p.subpkg, p.version, p.release, p.arch, p.file_count
     )
+}
+
+/// Map an installed package's resolved origin path back to its repo
+/// name. `labels` pairs each chain repo root with its display name
+/// (`stage0`, `stage-dev`, `closure`). A miss is unexpected (every
+/// installed package resolved from a chain member) but renders as `?`
+/// rather than panicking.
+fn repo_label<'a>(origin: &std::path::Path, labels: &'a [(&std::path::Path, &'a str)]) -> &'a str {
+    labels
+        .iter()
+        .find(|(root, _)| *root == origin)
+        .map(|(_, name)| *name)
+        .unwrap_or("?")
 }
 
 /// Enumerate every `name/subpkg` pair under a stage repo's pkgs/
@@ -1425,6 +1458,7 @@ mod tests {
             release,
             arch: "x86_64".to_string(),
             file_count: 0,
+            origin: std::path::PathBuf::from("/stage0"),
         }
     }
 

@@ -27,6 +27,7 @@ fn installed_package_is_pub() {
         release: 1,
         arch: "x86_64".into(),
         file_count: 7,
+        origin: PathBuf::from("/stage0"),
     };
     assert_eq!(p.name, "x");
     assert_eq!(p.file_count, 7);
