@@ -2,8 +2,25 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-10"
+last_updated = "2026-06-11"
 notes = """
+2026-06-11: parallel payload compression + per-subpackage progress.
+emit_manifests now calls pkg_payload::write_payload_with(..,
+PayloadOpts{workers}) instead of write_payload, with workers =
+ProbePolicy::active().jobs().max(1) -- the build job's `make -j`
+budget (new ProbePolicy::jobs() getter). The loop stays serial across
+subpackages, so peak compression concurrency is the same core budget
+the compile ran under (workers), never subpackages x jobs. This fans
+the long-pole payload (a multi-GB RelWithDebInfo `debug` subpackage,
+e.g. clang) across cores instead of one zstd thread. Reproducibility
+is preserved by pkg-payload's pinned MT framing (output is worker-
+count-independent; proven there). Also added per-subpackage progress
+logging around the compress call -- "packing <sub>: N file(s), X MiB
+staged, W worker(s)..." then "packed <sub>: Y MiB tar.zst in Ts" --
+so a tail of the build log shows which subpackage is in flight rather
+than one silent multi-minute gap before "emitted N manifest(s)".
+Suite green (26 tests).
+
 2026-06-10: feed autobuilder-classify a content-derived arch-object
 set. classify_outputs now scans each staging file's leading magic via
 the new `elf::is_arch_object` (ELF of any e_type incl ET_REL, or classic

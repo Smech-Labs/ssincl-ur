@@ -276,6 +276,13 @@ impl ProbePolicy {
         &self.fingerprint
     }
 
+    /// The `make -j` budget for build phases. Payload compression
+    /// borrows this so packaging uses the same core budget the
+    /// compile ran under, never more.
+    pub fn jobs(&self) -> u32 {
+        self.jobs
+    }
+
     /// Parse and validate a `probes.toml` document.
     pub fn parse(text: &str) -> Result<ProbePolicy, PolicyError> {
         let raw: RawPolicy = toml::from_str(text)?;

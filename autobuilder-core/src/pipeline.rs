@@ -1155,6 +1155,12 @@ fn emit_manifests(
             .any(|fe| !matches!(fe, FileEntry::Directory(d) if skeleton.contains(&d.path)))
     });
 
+    // Borrow the build job's -j budget for payload compression: one
+    // payload compresses at a time (this loop is serial), each fanned
+    // across up to `workers` zstd threads. Peak concurrency stays the
+    // same core budget the compile ran under, never subpackages x jobs.
+    let workers = ProbePolicy::active().jobs().max(1);
+
     for (subpkg, files) in subpackages {
         // Soname autodep (see docs/design/autobuilder.md "Directory
         // co-ownership and runtime requires"). Each shipped ELF object's
@@ -1345,9 +1351,39 @@ fn emit_manifests(
         }
         let file = fs::File::create(&temp_path).map_err(|e| emit_err(e.to_string()))?;
         let mut sink = HashingWriter::new(std::io::BufWriter::new(file));
-        pkg_payload::write_payload(merged_root, &manifest, &mut sink)
-            .map_err(|e| emit_err(e.to_string()))?;
+        // Per-subpackage progress: compressing a multi-GB debug payload
+        // is the long pole and used to be silent. Announce it before and
+        // report size/elapsed after, so a tail of the build log shows
+        // which subpackage is in flight rather than one 30-minute gap.
+        let staged: u64 = files
+            .iter()
+            .map(|fe| match fe {
+                FileEntry::Regular(r) => r.size,
+                _ => 0,
+            })
+            .sum();
+        eprintln!(
+            "autobuilder-core: packing {}: {} file(s), {:.1} MiB staged, {} worker(s)...",
+            manifest.package.subpkg,
+            files.len(),
+            staged as f64 / (1024.0 * 1024.0),
+            workers,
+        );
+        let started = Instant::now();
+        pkg_payload::write_payload_with(
+            merged_root,
+            &manifest,
+            &mut sink,
+            pkg_payload::PayloadOpts { workers },
+        )
+        .map_err(|e| emit_err(e.to_string()))?;
         let (payload_sha, payload_size) = sink.finish().map_err(|e| emit_err(e.to_string()))?;
+        eprintln!(
+            "autobuilder-core: packed  {}: {:.1} MiB tar.zst in {:.1}s",
+            manifest.package.subpkg,
+            payload_size as f64 / (1024.0 * 1024.0),
+            started.elapsed().as_secs_f64(),
+        );
 
         manifest.payload = PayloadRef {
             algorithm: "tar.zst".to_string(),
