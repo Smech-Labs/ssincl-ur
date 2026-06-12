@@ -877,3 +877,138 @@ fn default_cap_constants_are_advertised_for_cli_surfacing() {
     assert_eq!(d.max_entries, MAX_ENTRIES);
     assert_eq!(d.zstd_window_log_max, MAX_ZSTD_WINDOW_LOG);
 }
+
+// ---------- DoS-cap boundary exactness ----------
+//
+// The tests above pin "comfortably over the cap is rejected". They do
+// NOT pin the boundary operator: with caps set well clear of the real
+// values, `>` survives mutation to `>=` or `==`. These pin each cap at
+// the bundle's own measured value -- exactly-at must PASS, one below
+// must trip the cap -- which is the pair that kills the off-by-one
+// mutants on the three comparisons in read_bundle_with.
+
+/// Decode a real bundle's tar.zst and report its (entry count, largest
+/// declared entry size, total declared bytes) -- the exact quantities
+/// the three caps compare against, measured the same way read_bundle
+/// measures them (tar order, header().size()).
+fn measure_bundle(bundle: &[u8]) -> (u64, u64, u64) {
+    let decoder = zstd::stream::read::Decoder::new(Cursor::new(bundle)).unwrap();
+    let mut archive = tar::Archive::new(decoder);
+    let (mut count, mut max_size, mut total) = (0u64, 0u64, 0u64);
+    for entry in archive.entries().unwrap() {
+        let size = entry.unwrap().header().size().unwrap();
+        count += 1;
+        max_size = max_size.max(size);
+        total += size;
+    }
+    (count, max_size, total)
+}
+
+#[test]
+fn entry_count_cap_is_exact_at_the_boundary() {
+    let (bundle, _, _) = good_bundle_bytes();
+    let (count, _, _) = measure_bundle(&bundle);
+
+    let at = ReadOptions { max_entries: count, ..ReadOptions::defaults() };
+    read_bundle_with(Cursor::new(&bundle), &at)
+        .expect("a bundle with exactly max_entries entries must pass");
+
+    let below = ReadOptions { max_entries: count - 1, ..ReadOptions::defaults() };
+    assert!(
+        matches!(read_bundle_with(Cursor::new(&bundle), &below), Err(Error::TooManyEntries { .. })),
+        "max_entries = count-1 must trip TooManyEntries"
+    );
+}
+
+#[test]
+fn entry_size_cap_is_exact_at_the_boundary() {
+    let (bundle, _, _) = good_bundle_bytes();
+    let (_, max_size, _) = measure_bundle(&bundle);
+
+    let at = ReadOptions { max_entry_bytes: max_size, ..ReadOptions::defaults() };
+    read_bundle_with(Cursor::new(&bundle), &at)
+        .expect("an entry of exactly max_entry_bytes must pass");
+
+    let below = ReadOptions { max_entry_bytes: max_size - 1, ..ReadOptions::defaults() };
+    assert!(
+        matches!(read_bundle_with(Cursor::new(&bundle), &below), Err(Error::EntryTooLarge { .. })),
+        "max_entry_bytes = max_size-1 must trip EntryTooLarge"
+    );
+}
+
+#[test]
+fn total_bytes_cap_is_exact_at_the_boundary() {
+    let (bundle, _, _) = good_bundle_bytes();
+    let (_, _, total) = measure_bundle(&bundle);
+
+    let at = ReadOptions { max_total_bytes: total, ..ReadOptions::defaults() };
+    read_bundle_with(Cursor::new(&bundle), &at)
+        .expect("cumulative size exactly at max_total_bytes must pass");
+
+    let below = ReadOptions { max_total_bytes: total - 1, ..ReadOptions::defaults() };
+    assert!(
+        matches!(
+            read_bundle_with(Cursor::new(&bundle), &below),
+            Err(Error::TotalBytesExceeded { .. })
+        ),
+        "max_total_bytes = total-1 must trip TotalBytesExceeded"
+    );
+}
+
+// ---------- present-but-empty role -> MissingMetadataFile ----------
+//
+// The missing_*_metadata_rejected tests above OMIT the role entry
+// entirely, which hits read.rs's own presence check. A role that is
+// PRESENT but zero-length instead routes through
+// validate_snapshot -> pkg_tuf::MissingRoleBytes -> the common.rs
+// metadata_name_for_role mapper, whose role->filename arms had no
+// test asserting the exact name (mutating the mapper to return ""
+// or "xyzzy" survived). These pin every arm by name.
+
+fn bundle_with_empty_role(empty_path: &str) -> Vec<u8> {
+    let (bytes, m, blob) = good_bundle_bytes();
+    let reader = read_bundle(Cursor::new(&bytes)).unwrap();
+    let snap = reader.tuf_snapshot().clone();
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        (manifest_path(&m), pkg_format::canonical_bytes(&m)),
+        (blob_path(&sha256_of(&blob)), blob),
+        ("metadata/targets.json".into(), snap.targets),
+        ("metadata/snapshot.json".into(), snap.snapshot),
+        ("metadata/timestamp.json".into(), snap.timestamp),
+    ];
+    for (path, body) in entries.iter_mut() {
+        if path == empty_path {
+            body.clear();
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    build_tar_zst(&refs)
+}
+
+#[test]
+fn empty_targets_role_maps_to_targets_json_name() {
+    let tar_bytes = bundle_with_empty_role("metadata/targets.json");
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::MissingMetadataFile { name }) => assert_eq!(name, "targets.json"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn empty_snapshot_role_maps_to_snapshot_json_name() {
+    let tar_bytes = bundle_with_empty_role("metadata/snapshot.json");
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::MissingMetadataFile { name }) => assert_eq!(name, "snapshot.json"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn empty_timestamp_role_maps_to_timestamp_json_name() {
+    let tar_bytes = bundle_with_empty_role("metadata/timestamp.json");
+    match read_bundle(Cursor::new(&tar_bytes)) {
+        Err(Error::MissingMetadataFile { name }) => assert_eq!(name, "timestamp.json"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
