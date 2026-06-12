@@ -2,8 +2,36 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-06-08"
+last_updated = "2026-06-12"
 notes = """
+2026-06-12 (mutation pass): cargo mutants -p pkg-format re-run on the
+current tree. 255 mutants: 223 caught, 12 missed, 20 unviable -- 94.9%
+kill rate (caught/(caught+missed)), above the >=80% parsing gate but
+DOWN from the 2026-05-10 run's 100%. Cause: the crate grew from 107 to
+255 mutants since that run (contents per-subpkg renderer + filtered
+walk, namespaced-capability validators, [meta] validators, SPDX
+LicenseRef escape hatch) and the new code carries the survivors. The
+12 missed, by file:
+  contents.rs -- filtered-walk bookkeeping with no observable effect on
+    the rendered output: depth/segment counter (137 += -> *=), two
+    negated guards (148, 237), and a path-segment index arithmetic in
+    collect_filtered_meta_paths (405 - -> + / /). These shape the walk
+    but the unfiltered walk and the corpus fixtures do not pin the
+    boundary, so a mutated counter still produces identical text.
+  validate.rs -- check_namespace / check_capability_name can be
+    replaced wholesale with Ok(()) (216, 233) and their boolean guards
+    flipped (221 || -> && / == -> !=) without a test noticing; the
+    namespaced-deps validators have round-trip coverage but no
+    rejecting unit test per malformed namespace/name. check_subpkg
+    41 (> -> >=) is an off-by-one on a length bound, check_meta_homepage
+    262 (|| -> &&) a guard flip -- both unpinned.
+  spdx.rs:97 -- is_license_ref && -> || not killed; the LicenseRef
+    grammar accept path is tested but not the precise conjunction.
+These are genuine test-quality gaps in post-May code, not dead code.
+Closing them is a pkg-format test-writing task (rejecting unit tests
+for each validator + filtered-walk boundary KATs); recorded here, not
+fixed in this mutation pass.
+
 2026-06-08: SPDX escape hatch accepted in the license validator.
 
 The license.spdx validator now recognizes the SPDX LicenseRef-<id>

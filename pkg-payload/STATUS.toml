@@ -2,8 +2,41 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-payload.md"
 progress_pct = 92
-last_updated = "2026-06-11"
+last_updated = "2026-06-12"
 notes = """
+2026-06-12 (mutation pass): cargo mutants -p pkg-payload re-run on
+the current tree. 112 mutants: 97 caught, 8 missed, 6 unviable, 1
+timeout -- 92.4% kill rate (caught/(caught+missed); timeout+unviable
+excluded as tooling artefacts). Above the >=80% parsing gate, slightly
+below the 2026-05-10 run's 95.7% because the crate grew (path.rs
+create_dir_all_beneath, deferred-chmod reader path, MT writer) and the
+new code carries the survivors. The 8 missed:
+  path.rs:120/136 -- the create_dir_all_beneath race guards
+    (e.kind()==NotFound, e2.kind()==AlreadyExists) replaced with the
+    constant true. The 16-thread concurrent-create test exercises the
+    happy EEXIST-tolerant path but does not distinguish guard==true
+    from the real predicate (no test forces a non-EEXIST/non-NotFound
+    error through the guard).
+  reader.rs:51 (3 mutants) -- extract_to_deferred_dir_chmod can return
+    Ok(vec![]) / Ok(vec![(default,0/1)]) undetected: callers apply the
+    pending list but no test asserts its exact contents against the
+    manifest's directory modes. The deferred-chmod behaviour is pinned
+    end-to-end via extract_to (which applies them) but not via the
+    public returns-the-list accessor.
+  reader.rs:335 -- type_name's EntryType::Link arm deletion survives;
+    the helper feeds error/diagnostic strings, not asserted per-arm.
+  reader.rs:389 extract_regular * -> + and writer.rs:16 << -> >> --
+    arithmetic/const survivors with no observable output change under
+    the current tests (the MT-determinism test proves workers agree
+    with each other but pins no golden sha, so a uniformly-shifted
+    writer constant stays byte-identical across the {1,2,4,8} set).
+  outer.rs:33 read -> Ok(1) is the 1 TIMEOUT (infinite read loop),
+    excluded from the rate.
+All are test-precision gaps in post-May code, not correctness
+regressions. The writer.rs:16 / MT-determinism golden-sha gap is the
+most worth closing (a pinned payload sha would catch a reframing
+regression). Recorded, not fixed in this pass.
+
 2026-06-11: multithreaded payload compression. New
 write_payload_with(staging, manifest, out, PayloadOpts{workers})
 plus a PayloadOpts re-export; write_payload is now a workers=1

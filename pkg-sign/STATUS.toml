@@ -2,8 +2,21 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-sign.md"
 progress_pct = 90
-last_updated = "2026-06-06"
+last_updated = "2026-06-12"
 notes = """
+2026-06-12 (mutation pass): cargo mutants -p pkg-sign re-run on the
+current tree. 39 mutants: 24 caught, 2 missed, 13 unviable -- 92.3%
+kill rate (caught/(caught+missed)), comfortably above the >=80%
+crypto/parsing gate. Both misses are the same accessor:
+PrivateKey::as_bytes (src/lib.rs:89) replaced with a leaked Box of
+all-zeros / all-ones. as_bytes returns a borrowed &[u8; 32] into the
+key material and has no direct functional test that compares its
+output; every consumer that matters routes through to_bytes /
+sign, which are killed. Out of scope to chase: a returns-the-real-key
+assertion would test the accessor for its own sake, not a behaviour.
+Mutant count up from the 2026-05-09 run (29 tested) because
+from_seed_hex / as_bytes / to_bytes-Zeroizing landed since.
+
 2026-06-06 (latest): PrivateKey::from_seed_hex landed -- the
 zeroizing seed-hex constructor promoted per
 docs/design/foundations.md (owner-crate API promotion). Contract

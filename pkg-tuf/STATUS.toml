@@ -2,8 +2,29 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tuf.md"
 progress_pct = 95
-last_updated = "2026-06-06"
+last_updated = "2026-06-12"
 notes = """
+2026-06-12 (mutation pass): cargo mutants -p pkg-tuf re-run on the
+current tree. 244 mutants: 215 caught, 4 missed, 25 unviable -- 98.2%
+kill rate (caught/(caught+missed)), comfortably above the >=80%
+crypto/parsing gate. Marginally under the 2026-05-10 run's 100% only
+because the crate grew (de.rs unique-map deserializers, spec_version
+enforcement, snapshot.rs three-role validation) and 4 survivors landed
+with the new de.rs code. All 4 missed are serde-plumbing methods on
+the custom unique_btreemap visitors:
+  de.rs:49 / de.rs:71 -- Visitor::expecting -> Ok(Default::default())
+    on UniqueMapVisitor / UniqueMapOptVisitor. expecting only formats
+    the human-readable type-mismatch message; never asserted, no
+    behavioural effect on accept/reject.
+  de.rs:75 / de.rs:79 -- UniqueMapOptVisitor::visit_none / visit_unit
+    -> Ok(Default::default()). The Option<BTreeMap> absent-field path
+    (MetaFile.hashes) is exercised but the test does not distinguish a
+    real None from a defaulted empty map.
+None touch the signature/canonical-JSON/rollback/expiry verification
+core, which stays fully killed. Closing them is low-value (an
+asserts-the-error-message test for expecting; an absent-vs-empty
+distinction for the Opt visitor); recorded, not fixed in this pass.
+
 2026-06-06: API promotion per docs/design/foundations.md: pkg-tuf
 now owns the three-role bundle-snapshot validation that pkg-tar
 duplicated in read.rs and write.rs. New src/snapshot.rs exposes

@@ -2,8 +2,29 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tar.md"
 progress_pct = 80
-last_updated = "2026-06-06"
+last_updated = "2026-06-12"
 notes = """
+2026-06-12 (mutation pass -- first run, the deferred item below):
+cargo mutants -p pkg-tar. 98 mutants: 74 caught, 10 missed, 14
+unviable -- 88.1% kill rate (caught/(caught+missed)), above the >=80%
+parsing gate. The 10 missed:
+  read.rs:166/178/190/204 (7 mutants) -- the read_bundle_with cap
+    checks (per-entry, running-total, entry-count, post-read total)
+    with > mutated to == or >=. Off-by-one boundary survivors: the
+    cap tests feed values comfortably over/under the limit, never a
+    bundle sized at exactly MAX_* or MAX_*-1, so the boundary operator
+    is unpinned. Closing them needs at-the-boundary KATs (entry of
+    exactly MAX_ENTRY_BYTES passes, +1 rejected; same for total bytes
+    and MAX_ENTRIES).
+  common.rs:51 (2 mutants) -- metadata_name_for_role -> "" / "xyzzy".
+    The role->filename mapper output is exercised but never asserted
+    equal to "root.json"/"snapshot.json"/etc; a wrong name still
+    threads through because the consuming paths re-derive or tolerate.
+  read.rs:465 stage_file += -> *= -- a staging byte counter with no
+    observable effect on the committed files.
+None are correctness regressions; all are test-precision gaps in the
+DoS-cap and role-mapping code. Recorded, not fixed in this pass.
+
 2026-06-06 (latest): consume pkg_tuf::validate_snapshot (87c117d);
 dedupe read/write helpers.
 
@@ -285,7 +306,7 @@ Not yet done at MVP:
   -- belongs in pkg-install with the trust root, not here
   Full TUF chain verification (targets binding -> manifest hash)
   -- same reasoning, needs root.json
-  cargo mutants run -- deferred; gate lives in test-mutation crate
+  cargo mutants run -- DONE 2026-06-12: 88.1% kill rate (see top note)
 
 api_stable still false. Path to flipping:
   - Surface has stopped shifting (post this commit)
