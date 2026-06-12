@@ -233,6 +233,21 @@ pub struct GcConfig {
     /// How often the daemon's background sweep runs, in seconds.
     #[serde(default = "default_gc_sweep_interval_secs")]
     pub sweep_interval_secs: u64,
+    /// Disk-pressure floor in bytes. When free space on the filesystem
+    /// holding `work/` drops below this, the sweep escalates: it reaps
+    /// the oldest non-live failed/cancelled/orphan work dirs the
+    /// time+count policy would otherwise keep, oldest first, until
+    /// projected free space clears the floor. A burst of crashed
+    /// scratch compiles can fill the disk long before the 7-day /
+    /// most-recent-N bounds trip; this is the backstop. `0` disables.
+    #[serde(default = "default_min_free_bytes")]
+    pub min_free_bytes: u64,
+    /// How often the daemon's disk-pressure watchdog checks free space,
+    /// in seconds. The check is a single `statvfs` (near-free when
+    /// healthy) and only escalates to a sweep below the floor, so it
+    /// runs far more often than the housekeeping sweep.
+    #[serde(default = "default_pressure_check_interval_secs")]
+    pub pressure_check_interval_secs: u64,
 }
 
 impl Default for GcConfig {
@@ -243,6 +258,8 @@ impl Default for GcConfig {
             max_kept_failures: default_max_kept_failures(),
             log_retention_days: default_log_retention_days(),
             sweep_interval_secs: default_gc_sweep_interval_secs(),
+            min_free_bytes: default_min_free_bytes(),
+            pressure_check_interval_secs: default_pressure_check_interval_secs(),
         }
     }
 }
@@ -265,6 +282,14 @@ fn default_log_retention_days() -> u32 {
 
 fn default_gc_sweep_interval_secs() -> u64 {
     3600
+}
+
+fn default_min_free_bytes() -> u64 {
+    50 * 1024 * 1024 * 1024
+}
+
+fn default_pressure_check_interval_secs() -> u64 {
+    60
 }
 
 impl Config {

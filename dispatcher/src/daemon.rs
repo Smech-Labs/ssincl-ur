@@ -182,6 +182,19 @@ impl Daemon {
                 self.config.state_dir.clone(),
                 self.config.gc.clone(),
             ));
+            // Disk-pressure watchdog. The housekeeping sweep above runs
+            // hourly; a burst of crashed scratch compiles can ENOSPC
+            // long before then. This ticks every
+            // `pressure_check_interval_secs` (a near-free statvfs) and
+            // only escalates to a sweep when free space is below the
+            // floor.
+            if self.config.gc.min_free_bytes > 0 {
+                tokio::spawn(gc_pressure_loop(
+                    self.app_state.store.clone(),
+                    self.config.state_dir.clone(),
+                    self.config.gc.clone(),
+                ));
+            }
         }
 
         // Background registry -> stage-repo convergence. Drives each
@@ -289,6 +302,51 @@ async fn gc_sweep_loop(
             }
             Ok(Err(e)) => eprintln!("gc: sweep failed: {e}"),
             Err(e) => eprintln!("gc: sweep task join error: {e}"),
+        }
+    }
+}
+
+/// Disk-pressure watchdog. Ticks every `gc.pressure_check_interval_secs`
+/// and does a single cheap `statvfs`; only when free space on the work
+/// filesystem is below `gc.min_free_bytes` does it run a full sweep
+/// (which escalates past the time+count policy to reap the oldest
+/// non-live trees until the floor clears). Far cheaper than running the
+/// hourly housekeeping sweep on a tight interval.
+async fn gc_pressure_loop(
+    store: Arc<dyn crate::state::StateStore>,
+    state_dir: PathBuf,
+    gc: GcConfig,
+) {
+    let period = std::time::Duration::from_secs(gc.pressure_check_interval_secs.max(1));
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let work_root = state_dir.join("work");
+    loop {
+        interval.tick().await;
+        let Some(free) = crate::gc::free_bytes(&work_root) else {
+            continue;
+        };
+        if free >= gc.min_free_bytes {
+            continue;
+        }
+        eprintln!(
+            "gc: disk pressure -- {} free below floor {}, sweeping",
+            free, gc.min_free_bytes
+        );
+        let store = store.clone();
+        let state_dir = state_dir.clone();
+        let gc = gc.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            crate::gc::run_sweep(&*store, &state_dir, &gc, now_utc())
+        })
+        .await;
+        match outcome {
+            Ok(Ok(report)) => eprintln!(
+                "gc: pressure sweep reclaimed {} work dir(s), {} log(s), {} bytes",
+                report.work_dirs_removed, report.logs_removed, report.bytes_reclaimed
+            ),
+            Ok(Err(e)) => eprintln!("gc: pressure sweep failed: {e}"),
+            Err(e) => eprintln!("gc: pressure sweep task join error: {e}"),
         }
     }
 }

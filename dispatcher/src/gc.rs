@@ -24,6 +24,14 @@
 //!
 //! Per-job logs reap on their own `log_retention_days` clock so a
 //! succeeded job's log survives its eagerly-reaped work dir.
+//!
+//! On top of that time+count policy sits a disk-pressure backstop
+//! ([`plan_disk_pressure`]): a burst of crashed scratch compiles can
+//! fill the filesystem long before the 7-day / most-recent-N bounds
+//! trip. When free space falls below `min_free_bytes`, the sweep reaps
+//! the oldest non-live failed/cancelled/orphan work dirs the normal
+//! policy would have kept, oldest first, until projected free space
+//! clears the floor.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -147,13 +155,25 @@ fn reap_work_dir(
     cfg: &GcConfig,
 ) -> bool {
     let too_old = age_days > cfg.work_retention_days as i64;
-    match meta.map(|m| m.state) {
-        Some(JobState::Pending) | Some(JobState::Running) | Some(JobState::Interrupted) => false,
+    let state = meta.map(|m| m.state);
+    if is_live(state) {
+        return false;
+    }
+    match state {
         Some(JobState::Succeeded) | Some(JobState::Skipped) => true,
         Some(JobState::Cancelled) => too_old,
         Some(JobState::Failed) => too_old || !in_recent_failures,
-        None => too_old,
+        _ => too_old, // orphan (None); live states handled above
     }
+}
+
+/// A work dir whose job may still be writing to it -- never reapable,
+/// not by the time+count policy nor under disk pressure.
+fn is_live(state: Option<JobState>) -> bool {
+    matches!(
+        state,
+        Some(JobState::Pending) | Some(JobState::Running) | Some(JobState::Interrupted)
+    )
 }
 
 /// Reap decision for one `logs/<job-id>.log`. A still-live job's log
@@ -193,11 +213,127 @@ pub fn build_sweep_plan(
 ) -> Result<GcPlan, Error> {
     let jobs = store.list_jobs(&JobFilter::default())?;
     let metas: Vec<JobMeta> = jobs.iter().map(JobMeta::from_job).collect();
-    plan_sweep(&state_dir.join("work"), &state_dir.join("logs"), &metas, cfg, now).map_err(|e| {
+    let work_root = state_dir.join("work");
+    let mut plan = plan_sweep(&work_root, &state_dir.join("logs"), &metas, cfg, now).map_err(|e| {
         Error::State {
             message: format!("gc: read state dir {}: {e}", state_dir.display()),
         }
-    })
+    })?;
+    if cfg.min_free_bytes > 0 {
+        if let Some(free) = free_bytes(&work_root) {
+            plan_disk_pressure(&work_root, &metas, cfg, free, &mut plan).map_err(|e| {
+                Error::State {
+                    message: format!("gc: disk-pressure scan {}: {e}", work_root.display()),
+                }
+            })?;
+        }
+    }
+    Ok(plan)
+}
+
+/// A work dir reapable under disk pressure: pre-sized and time-stamped
+/// so [`select_under_pressure`] can stay a pure core.
+#[derive(Debug, Clone)]
+struct PressureCandidate {
+    path: PathBuf,
+    size: u64,
+    reference: OffsetDateTime,
+}
+
+/// Escalate `plan` under disk pressure. When `free_bytes` (already the
+/// fs reading for `work_root`) plus what the normal plan reclaims is
+/// still below `cfg.min_free_bytes`, reap additional non-live work
+/// dirs the time+count policy kept, oldest first, until projected free
+/// space clears the floor. `free_bytes` is injected so the core is
+/// testable without a low-disk filesystem.
+fn plan_disk_pressure(
+    work_root: &Path,
+    metas: &[JobMeta],
+    cfg: &GcConfig,
+    free_bytes: u64,
+    plan: &mut GcPlan,
+) -> std::io::Result<()> {
+    if cfg.min_free_bytes == 0 {
+        return Ok(());
+    }
+    let credited = free_bytes.saturating_add(estimate_bytes(plan));
+    if credited >= cfg.min_free_bytes {
+        return Ok(());
+    }
+    let by_id: HashMap<&str, &JobMeta> = metas.iter().map(|j| (j.id.as_str(), j)).collect();
+    let already: HashSet<&Path> = plan.work_dirs.iter().map(|p| p.as_path()).collect();
+    let candidates = gather_pressure_candidates(work_root, &by_id, &already)?;
+    let extra = select_under_pressure(candidates, credited, cfg.min_free_bytes);
+    plan.work_dirs.extend(extra);
+    Ok(())
+}
+
+/// Enumerate non-live work dirs not already in the plan, sizing each.
+/// Only called under pressure (the walk is expensive), and the
+/// candidate set is bounded by the time+count policy's keep set.
+fn gather_pressure_candidates(
+    work_root: &Path,
+    by_id: &HashMap<&str, &JobMeta>,
+    already: &HashSet<&Path>,
+) -> std::io::Result<Vec<PressureCandidate>> {
+    let mut out = Vec::new();
+    if !work_root.is_dir() {
+        return Ok(out);
+    }
+    for entry in std::fs::read_dir(work_root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        if already.contains(path.as_path()) {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().into_owned();
+        let meta = by_id.get(id.as_str()).copied();
+        if is_live(meta.map(|m| m.state)) {
+            continue;
+        }
+        let reference = reference_time(meta.and_then(|m| m.finished_at), &path);
+        let size = dir_size(&path);
+        out.push(PressureCandidate { path, size, reference });
+    }
+    Ok(out)
+}
+
+/// Pure core: pick the oldest candidates whose combined size lifts
+/// `free_bytes` to `min_free_bytes`. Returns the prefix of paths to
+/// reap (possibly all of them, if even that won't reach the floor --
+/// freeing what we can still beats ENOSPC).
+fn select_under_pressure(
+    mut candidates: Vec<PressureCandidate>,
+    free_bytes: u64,
+    min_free_bytes: u64,
+) -> Vec<PathBuf> {
+    if min_free_bytes == 0 || free_bytes >= min_free_bytes {
+        return Vec::new();
+    }
+    candidates.sort_by(|a, b| a.reference.cmp(&b.reference));
+    let mut projected = free_bytes;
+    let mut selected = Vec::new();
+    for c in candidates {
+        if projected >= min_free_bytes {
+            break;
+        }
+        projected = projected.saturating_add(c.size);
+        selected.push(c.path);
+    }
+    selected
+}
+
+/// Free bytes available to the dispatcher user on the filesystem
+/// holding `path` (`f_bavail`, excluding the root reserve -- the
+/// number a build running as that user can actually consume). `None`
+/// on a stat failure, in which case pressure escalation no-ops and the
+/// time+count policy still applies.
+pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
+    let stat = rustix::fs::statvfs(path).ok()?;
+    Some(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
 /// Plan and apply one sweep. Per-path removal errors are logged, not
@@ -370,6 +506,8 @@ mod tests {
             max_kept_failures: 2,
             log_retention_days: 5,
             sweep_interval_secs: 3600,
+            min_free_bytes: 50 * 1024 * 1024 * 1024,
+            pressure_check_interval_secs: 60,
         }
     }
 
@@ -552,6 +690,143 @@ mod tests {
         assert!(!work.join("j1").exists());
         // second call: gone already, Ok(0)
         assert_eq!(reap_work_dir_now(&work, "j1").unwrap(), 0);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn candidate(path: &str, size: u64, ref_days_ago: i64, now: OffsetDateTime) -> PressureCandidate {
+        PressureCandidate {
+            path: PathBuf::from(path),
+            size,
+            reference: now - Duration::days(ref_days_ago),
+        }
+    }
+
+    #[test]
+    fn select_under_pressure_noop_when_floor_met_or_disabled() {
+        let now = OffsetDateTime::now_utc();
+        let cands = vec![candidate("/a", 100, 1, now)];
+        // already above floor
+        assert!(select_under_pressure(cands.clone(), 200, 100).is_empty());
+        // floor disabled
+        assert!(select_under_pressure(cands, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn select_under_pressure_takes_oldest_first_until_floor() {
+        let now = OffsetDateTime::now_utc();
+        let cands = vec![
+            candidate("/new", 100, 1, now),
+            candidate("/old", 100, 10, now),
+            candidate("/mid", 100, 5, now),
+        ];
+        // need 150 more bytes; oldest (/old, 100) then next-oldest (/mid, 100)
+        // -> reaches 200 >= floor after two, newest spared.
+        let picked = select_under_pressure(cands, 0, 150);
+        assert_eq!(picked, vec![PathBuf::from("/old"), PathBuf::from("/mid")]);
+    }
+
+    #[test]
+    fn select_under_pressure_takes_all_when_insufficient() {
+        let now = OffsetDateTime::now_utc();
+        let cands = vec![
+            candidate("/a", 10, 1, now),
+            candidate("/b", 10, 2, now),
+        ];
+        // floor unreachable even reaping everything -> free what we can
+        let picked = select_under_pressure(cands, 0, 1_000);
+        assert_eq!(picked.len(), 2);
+    }
+
+    #[test]
+    fn plan_disk_pressure_reaps_kept_failures_oldest_first() {
+        let now = OffsetDateTime::now_utc();
+        let tmp = std::env::temp_dir().join(format!("gc-press-{}", ulid::Ulid::new()));
+        let work = tmp.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+
+        // Three recent+fresh failures the time+count policy keeps, each
+        // 1 KiB. Distinct finished_at so order is deterministic.
+        for (id, bytes) in [("f-new", 1024), ("f-mid", 1024), ("f-old", 1024)] {
+            std::fs::create_dir_all(work.join(id)).unwrap();
+            std::fs::write(work.join(id).join("blob"), vec![0u8; bytes]).unwrap();
+        }
+        let metas = vec![
+            meta("f-new", JobState::Failed, Some(1), now),
+            meta("f-mid", JobState::Failed, Some(2), now),
+            meta("f-old", JobState::Failed, Some(3), now),
+        ];
+
+        // A floor that keeps all three under the time+count policy, so
+        // escalation -- not the normal bounds -- is what reaps them.
+        let small = GcConfig { min_free_bytes: 2048, max_kept_failures: 10, ..cfg() };
+        let mut plan = plan_sweep(&work, &tmp.join("logs"), &metas, &small, now).unwrap();
+        assert!(plan.work_dirs.is_empty());
+
+        // Free = 0, floor = 2048: reap the two oldest, spare the newest.
+        plan_disk_pressure(&work, &metas, &small, 0, &mut plan).unwrap();
+        let reaped: HashSet<String> = plan
+            .work_dirs
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(reaped.contains("f-old"));
+        assert!(reaped.contains("f-mid"));
+        assert!(!reaped.contains("f-new"), "newest failure spared");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn plan_disk_pressure_never_reaps_live_dirs() {
+        let now = OffsetDateTime::now_utc();
+        let tmp = std::env::temp_dir().join(format!("gc-press-live-{}", ulid::Ulid::new()));
+        let work = tmp.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(work.join("running")).unwrap();
+        std::fs::write(work.join("running").join("blob"), vec![0u8; 4096]).unwrap();
+
+        let metas = vec![meta("running", JobState::Running, None, now)];
+        let mut plan = GcPlan::default();
+        // Desperate floor, but the only dir is live -> nothing reaped.
+        let cfg = GcConfig { min_free_bytes: 1 << 30, ..cfg() };
+        plan_disk_pressure(&work, &metas, &cfg, 0, &mut plan).unwrap();
+        assert!(plan.work_dirs.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn plan_disk_pressure_credits_normal_plan_reclaim() {
+        let now = OffsetDateTime::now_utc();
+        let tmp = std::env::temp_dir().join(format!("gc-press-credit-{}", ulid::Ulid::new()));
+        let work = tmp.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        // A succeeded dir the normal plan already reaps (2 KiB), plus a
+        // kept failure (2 KiB).
+        std::fs::create_dir_all(work.join("succ")).unwrap();
+        std::fs::write(work.join("succ").join("blob"), vec![0u8; 2048]).unwrap();
+        std::fs::create_dir_all(work.join("fail")).unwrap();
+        std::fs::write(work.join("fail").join("blob"), vec![0u8; 2048]).unwrap();
+
+        let metas = vec![
+            meta("succ", JobState::Succeeded, Some(0), now),
+            meta("fail", JobState::Failed, Some(1), now),
+        ];
+        let mut plan = plan_sweep(&work, &tmp.join("logs"), &metas, &cfg(), now).unwrap();
+        assert_eq!(plan.work_dirs.len(), 1); // succ reaped by normal policy
+
+        // Floor 2048, free 0: the normal plan already frees 2048, so the
+        // kept failure must NOT be escalated.
+        let small = GcConfig { min_free_bytes: 2048, ..cfg() };
+        plan_disk_pressure(&work, &metas, &small, 0, &mut plan).unwrap();
+        let reaped: HashSet<String> = plan
+            .work_dirs
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(reaped.contains("succ"));
+        assert!(!reaped.contains("fail"), "credited normal reclaim, failure spared");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

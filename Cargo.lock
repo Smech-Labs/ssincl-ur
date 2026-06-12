@@ -1364,6 +1364,7 @@ dependencies = [
  "repo-layout",
  "repo-server",
  "rusqlite",
+ "rustix 0.38.44",
  "rusty_paseto",
  "serde",
  "serde_json",
