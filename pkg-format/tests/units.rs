@@ -1,6 +1,7 @@
 use pkg_format::{
     Capability, Deps, DirectoryEntry, Drops, FileEntry, License, LicenseFileEntry, Manifest,
-    MultiInstallable, PackageHeader, PayloadRef, ProvideAttrs, RegularFile, Signature, SymlinkEntry,
+    MultiInstallable, Namespace, PackageHeader, PayloadRef, ProvideAttrs, RegularFile, Signature,
+    SymlinkEntry,
 };
 use std::collections::BTreeMap;
 
@@ -802,4 +803,87 @@ fn meta_summary_allows_newlines_rejects_other_controls() {
 fn meta_summary_rejects_non_ascii() {
     let err = parse_with(|m| m.meta.summary = "smart \u{2019} quote".into());
     assert!(err.to_string().contains("meta field summary"), "got: {err}");
+}
+
+// check_meta_homepage's printable-ASCII loop is `!ascii || control || ' '`.
+// The whitespace case above pins the space clause; these pin the other
+// two so the disjunction can't collapse to && without a test noticing.
+#[test]
+fn meta_homepage_rejects_control_char() {
+    let err = parse_with(|m| m.meta.homepage = "https://example.org/a\u{01}b".into());
+    assert!(err.to_string().contains("meta field homepage"), "got: {err}");
+}
+
+#[test]
+fn meta_homepage_rejects_non_ascii() {
+    let err = parse_with(|m| m.meta.homepage = "https://examp\u{e9}le.org/".into());
+    assert!(err.to_string().contains("meta field homepage"), "got: {err}");
+}
+
+// ---------- subpkg length boundary ----------
+// subpkg_rejects_oversized_name pins 257 (reject); this pins 256 (accept)
+// so the `> 256` length cap can't drift to `>= 256`.
+#[test]
+fn subpkg_accepts_exactly_256_bytes() {
+    let mut m = sample_manifest();
+    m.package.subpkg = "a".repeat(256);
+    let bytes = pkg_format::write(&m);
+    pkg_format::parse(&bytes).expect("subpkg of exactly 256 bytes must parse");
+}
+
+// ---------- capability namespace + name validation ----------
+// check_namespace (whole body and its [a-z][a-z0-9_]* char disjunction)
+// and check_capability_name (empty-name guard) survived mutation because
+// no test drove a malformed namespace or an empty capability name.
+
+#[test]
+fn namespace_accepts_lowercase_digits_and_underscore() {
+    // Covers the all-lowercase, has-digit, and has-underscore cases so
+    // collapsing any `||` in the char check to `&&` -- or flipping the
+    // `c == '_'` arm -- rejects one of these and trips the test.
+    for ok in ["soname", "package", "a", "x9", "my_ns", "a1_b2"] {
+        Namespace::new(ok).unwrap_or_else(|e| panic!("{ok:?} must be a valid namespace: {e}"));
+    }
+}
+
+#[test]
+fn namespace_rejects_malformed_shapes() {
+    // First char [a-z], later chars [a-z0-9_], nothing else. Pins that
+    // check_namespace actually rejects (kills the whole-body -> Ok(())).
+    for bad in ["", "Bad", "9ns", "_ns", "a-b", "a.b", "a b", "ns!"] {
+        assert!(
+            matches!(Namespace::new(bad), Err(pkg_format::Error::InvalidNamespace(_))),
+            "{bad:?} must be rejected as InvalidNamespace"
+        );
+    }
+}
+
+#[test]
+fn empty_capability_name_rejected() {
+    // An empty name under a valid namespace must fail at parse, not be
+    // silently accepted (kills check_capability_name -> Ok(())).
+    let err = parse_with(|m| {
+        m.deps.requires.insert(Capability::package(""), ">=1".into());
+    });
+    assert!(err.to_string().contains("empty capability name"), "got: {err}");
+}
+
+// ---------- SPDX DocumentRef:LicenseRef conjunction ----------
+// is_license_ref accepts `DocumentRef-<id>:LicenseRef-<id>` only when BOTH
+// halves are well-formed; the `&&` joining them survived mutation to `||`
+// because no test fed a half-malformed pair.
+#[test]
+fn spdx_documentref_requires_both_halves_wellformed() {
+    for bad in ["DocumentRef-foo:bar", "DocumentRef-foo:LicenseRef-", "doc:LicenseRef-bar"] {
+        let err = parse_with(|m| m.license.spdx = bad.into());
+        assert!(err.to_string().contains("spdx"), "{bad:?} must be rejected, got: {err}");
+    }
+}
+
+#[test]
+fn spdx_documentref_licenseref_pair_accepted() {
+    let mut m = sample_manifest();
+    m.license.spdx = "DocumentRef-spdx-tool:LicenseRef-MyLicense".into();
+    let bytes = pkg_format::write(&m);
+    pkg_format::parse(&bytes).expect("a well-formed DocumentRef:LicenseRef pair must parse");
 }
