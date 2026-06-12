@@ -4,6 +4,32 @@ spec = "docs/components/pkg-payload.md"
 progress_pct = 92
 last_updated = "2026-06-12"
 notes = """
+2026-06-12 (follow-up tests for the mutation pass below): added a
+deferred-chmod return-value test, full re-run now 100 caught / 5 missed
+/ 6 unviable / 1 timeout = 95.2% (was 92.4%). tests/round_trip.rs gained
+deferred_dir_chmod_returns_declared_modes_without_applying_them, which
+asserts the (path, mode) pairs extract_to_deferred_dir_chmod returns,
+that they are NOT yet applied on disk, and that apply_pending_dir_chmods
+then lands them -- killing the three reader.rs:51 return-value survivors
+(Ok(vec![]) / placeholder pair). The remaining 5 misses are left as
+accepted survivors:
+  path.rs:120/136 -- the create_dir_all_beneath race guards
+    (NotFound / AlreadyExists). Distinguishing guard==true from the real
+    predicate needs a non-NotFound/non-EEXIST filesystem error, only
+    reachable via root-sensitive permission tricks or fault injection;
+    fragile, and consistent with how the crate already treats defensive
+    code. The happy EEXIST race + symlink-refusal paths stay tested.
+  reader.rs:335 type_name EntryType::Link arm -- a diagnostic string,
+    not asserted per-arm (LOW).
+  reader.rs:389 extract_regular `*` -> `+` -- arithmetic with no
+    observable output change (LOW).
+  writer.rs:16 PAYLOAD_JOB_SIZE `<<` -> `>>` -- effectively equivalent
+    for the stated contract: mt_determinism proves byte-identity ACROSS
+    worker counts (all use the same const), which the mutation preserves.
+    Killing it needs a cross-zstd-version-brittle golden sha; not worth
+    it (the value, not just its determinism, would have to be pinned).
+  outer.rs:33 is the 1 TIMEOUT (infinite read loop), excluded.
+
 2026-06-12 (mutation pass): cargo mutants -p pkg-payload re-run on
 the current tree. 112 mutants: 97 caught, 8 missed, 6 unviable, 1
 timeout -- 92.4% kill rate (caught/(caught+missed); timeout+unviable

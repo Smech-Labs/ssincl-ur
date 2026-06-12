@@ -4,6 +4,18 @@ spec = "docs/components/pkg-tar.md"
 progress_pct = 80
 last_updated = "2026-06-12"
 notes = """
+2026-06-12 (follow-up tests for the mutation pass below): added
+boundary + role-name tests, full re-run now 83 caught / 1 missed / 14
+unviable = 98.8% (was 88.1%). tests/read.rs gained entry_count /
+entry_size / total_bytes_cap_is_exact_at_the_boundary (measure a real
+bundle, assert exactly-at passes + one-below trips the cap -- kills the
+read.rs 166/178/190/204 off-by-one > -> >=/== survivors) and
+empty_{targets,snapshot,timestamp}_role_maps_to_*_json_name (a present-
+but-zero-length role routes through validate_snapshot -> MissingRoleBytes
+-> metadata_name_for_role, killing the common.rs:51 mapper survivors).
+Sole remaining miss: read.rs:465 stage_file `+=` -> `*=`, a staged-byte
+counter with no observable effect on the committed files (LOW, left).
+
 2026-06-12 (mutation pass -- first run, the deferred item below):
 cargo mutants -p pkg-tar. 98 mutants: 74 caught, 10 missed, 14
 unviable -- 88.1% kill rate (caught/(caught+missed)), above the >=80%

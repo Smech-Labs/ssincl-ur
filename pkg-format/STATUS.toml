@@ -4,6 +4,22 @@ spec = "docs/components/pkg-format.md"
 progress_pct = 95
 last_updated = "2026-06-12"
 notes = """
+2026-06-12 (follow-up tests for the mutation pass below): added
+validator tests, full re-run now 230 caught / 5 missed / 20 unviable =
+97.9% (was 94.9%). tests/units.rs gained: namespace_accepts_lowercase_
+digits_and_underscore + namespace_rejects_malformed_shapes (kill
+check_namespace whole-body -> Ok(()) and the [a-z][a-z0-9_]* char
+disjunction collapse at validate.rs:216/221); empty_capability_name_
+rejected (kills check_capability_name -> Ok(()) at :233); subpkg_accepts
+_exactly_256_bytes (pins the `> 256` cap accept side at :41);
+meta_homepage_rejects_control_char + _non_ascii (the space clause was
+already pinned; these kill the :262 || -> && collapse); spdx_documentref
+_requires_both_halves_wellformed + _pair_accepted (kill is_license_ref
+&& -> || at spdx.rs:97). Remaining 5 misses are all contents.rs
+filtered-walk bookkeeping (137/148/237/405) with no observable effect on
+rendered output (LOW, left -- closing them needs filtered-walk boundary
+KATs, not correctness fixes).
+
 2026-06-12 (mutation pass): cargo mutants -p pkg-format re-run on the
 current tree. 255 mutants: 223 caught, 12 missed, 20 unviable -- 94.9%
 kill rate (caught/(caught+missed)), above the >=80% parsing gate but
