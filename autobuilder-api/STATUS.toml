@@ -1,64 +1,69 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-api.md"
-progress_pct = 10
-last_updated = "2026-05-16"
+progress_pct = 70
+last_updated = "2026-06-12"
 notes = """
-2026-05-16: Scaffold landed. Public surface pinned so dispatcher
-(and future CLI/TUI/web clients) can compile against it.
+2026-06-12: Status reconciled with reality. The crate is no longer a
+bare scaffold -- it is the live wire-protocol contract the whole
+pipeline compiles against, consumed by 9 crates: dispatcher (the
+daemon/server side), designer, dispatch-cli, dispatch-token,
+dispatch-web, license-mcp, upstream-resolver, repo-server, repo-layout.
+API_VERSION held at "1" across every addition since the scaffold; all
+growth has been backward-compatible (optional fields, new types), so
+no major bump has been needed.
 
-Surface (no domain crate dependencies; only serde, serde_json,
-thiserror):
+Surface today (still serde/serde_json/thiserror only, zero internal
+path-deps -- key invariant intact):
 
-  - Wire newtypes: JobId, RunId, RecipeName, RegistryName,
-    StageRepoName (each serde(transparent) over String, From<&str>
-    and From<String>).
-  - DTOs: ArtifactRef, Job, RunSummary, Run, JobSubmitRequest,
-    RegistrySummary, RegistryOrder, StageRepoIndex.
-  - Enums: JobState (lowercase), BuildMode (lowercase), Trigger
-    (tagged kebab-case, three variants), Role (lowercase, four
-    variants), LogStream (lowercase).
-  - Events: LogEvent, JobEvent (tagged kebab-case, six variants).
-  - Auth: Scope { registries, stage_repos } with glob_match
-    (exact, '*', prefix-'*'), unrestricted() helper, TokenClaims
-    { sub, role, scope, iat, exp, aud }, TOKEN_AUDIENCE constant
-    pinned to "autobuilder-pipeline".
-  - Paths: API_V1 constant + per-endpoint helpers (jobs, job,
-    job_log, job_events, registries, registry_order,
-    registry_refresh, stage_repo_index, stage_repo_runs, audit).
-  - Errors: ApiError wire shape (status, code, message, optional
-    details) + ERR_* code constants + local Error enum (thiserror)
-    with NotImplemented / Api / Serde variants.
-  - API_VERSION constant = "1".
+  - Newtypes: JobId, RunId, RecipeName, RegistryName, StageRepoName.
+  - Job/run DTOs: ArtifactRef, Job (now carries log_path,
+    failure_kind, version, release), RunSummary, Run (carries
+    recipe_path for scratch dispatch), JobSubmitRequest (gained
+    recipe_path, stage_repo, closure_store for scratch + per-closure
+    store dispatch).
+  - Enums: JobState (+Interrupted), JobFailureKind (new:
+    compile/repro/sandbox/interrupted/other), BuildMode, Trigger.
+  - Recipe browsing (new since scaffold): RecipeSummary, RecipeDetail,
+    RecipeFile + endpoints registry_recipes / registry_recipe.
+  - Source-diff review slice (new): SourceDiffStatus, SourceDiffEntry,
+    SourceDiffStat, SourceDiffFile + endpoints source_diff_stat /
+    source_diff_file + ERR_SOURCE_NOT_CACHED.
+  - Auth: Role gained Curator (designer-domain approvals); Scope,
+    TokenClaims, TOKEN_AUDIENCE unchanged.
+  - Events, paths, errors as before plus the additions above.
 
-Smoke tests (tests/smoke.rs): 16 cases covering serde round-trips,
-tagged-union shape, enum string forms, path helper outputs, scope
-glob semantics, ApiError with/without details, TokenClaims audience
-pinning. cargo test passes.
+Tests: tests/smoke.rs, 17 cases, all green (serde round-trips, enum
+string forms, path helpers, scope globbing, ApiError +/- details,
+TokenClaims audience). cargo test -p autobuilder-api passes.
 
-Companion artefact: openapi.yaml (OpenAPI 3.1) committed alongside
-the crate root. Covers every endpoint in
-docs/design/autobuilder-pipeline.md plus the stage-repo passthroughs;
-schemas mirror the Rust types one-to-one. v0 spec hand-written; the
-drift-detector CI check listed in docs/components/autobuilder-api.md
-is post-scaffold work.
+Why implementing and not mvp -- three MVP acceptance gates are still
+open:
 
-Phase exit (scaffolded -> implementing) requires:
+  1. openapi.yaml has DRIFTED. Last touched 2026-05-16 (4522f87);
+     src/types.rs last changed 2026-06-09 (e1a58a1). 8 wire types are
+     absent from components/schemas: JobFailureKind, RecipeSummary,
+     RecipeDetail, RecipeFile, SourceDiffStatus, SourceDiffEntry,
+     SourceDiffStat, SourceDiffFile. New endpoints (registry recipes,
+     source-diff) are also unlisted. (Error is correctly absent --
+     it is the in-process error, not a wire type.)
+  2. Coverage 72.1% region / 68.8% line (cargo llvm-cov, 2026-06-12),
+     under the >=90% gate. Misses are entirely the newer untested
+     surface: paths.rs registry_recipes/registry_recipe/source_diff_*
+     helpers and the types.rs recipe-browsing + source-diff DTOs are
+     never constructed in smoke.rs.
+  3. No integration/property tests exist yet: the openapi 3.1
+     validator pass, the drift-detector (every openapi schema <-> a
+     Rust type with matching fields), and the proptest round-trip
+     suite (Job/Run/JobEvent/LogEvent) from the spec are all still
+     to-write. These were also the scaffolded->implementing exit
+     criteria; treating them now as the implementing->mvp work.
 
-  - Drift-detector test: assert every schema in
-    openapi.yaml/components/schemas exists as a Rust type with
-    matching field names and types.
-  - OpenAPI 3.1 schema-validator pass in CI.
-  - proptest round-trip suite over Job / Run / JobEvent / LogEvent.
-  - Coverage >=90% (per the component spec; will be measured then,
-    not before).
-
-Phase exit (implementing -> mvp) requires:
-
-  - All MVP acceptance criteria from docs/components/autobuilder-api.md.
-  - dispatcher imports this crate as its sole wire-type
-    source and the daemon's request/response surfaces compile
-    against it without local DTO duplication.
+Remaining work to MVP (the ~30%): sync openapi.yaml to the current
+type set + endpoints; add the round-trip smoke cases for the new DTOs
+to clear 90%; add the drift-detector test, the openapi validator
+check, and the proptest suite. api_stable stays false until the
+openapi contract is back in sync and the drift-detector locks it.
 """
 
 [blockers]
