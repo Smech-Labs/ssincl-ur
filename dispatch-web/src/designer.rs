@@ -153,6 +153,9 @@ pub struct ProposalView {
     pub target_name: Option<String>,
     pub target_version: Option<String>,
     pub target_release: Option<u32>,
+    /// Parent closure name resolved from the target's `closure_id`.
+    /// `None` only when the join misses (orphan target row).
+    pub closure_name: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -890,9 +893,10 @@ fn load_pending_proposal_for_target(
 ) -> rusqlite::Result<Option<ProposalView>> {
     let mut stmt = conn.prepare(
         "SELECT p.id, p.target_id, p.winning_attempt_id, p.rationale, p.state, p.created_at,
-                t.name, t.recipe_path
+                t.name, t.recipe_path, c.name
          FROM proposals p
          LEFT JOIN targets t ON t.id = p.target_id
+         LEFT JOIN closures c ON c.id = t.closure_id
          WHERE p.target_id = ?1 AND p.state = 'pending'
          ORDER BY p.created_at DESC
          LIMIT 1",
@@ -919,6 +923,7 @@ fn load_pending_proposal_for_target(
             target_name,
             target_version,
             target_release,
+            closure_name: row.get(8)?,
         }))
     } else {
         Ok(None)
@@ -932,9 +937,10 @@ fn load_decided_proposals_for_target(
     let mut stmt = conn.prepare(
         "SELECT p.id, p.target_id, p.winning_attempt_id, p.rationale, p.state, p.created_at,
                 p.decided_at, p.decided_by, p.decision_note,
-                t.name, t.recipe_path
+                t.name, t.recipe_path, c.name
          FROM proposals p
          LEFT JOIN targets t ON t.id = p.target_id
+         LEFT JOIN closures c ON c.id = t.closure_id
          WHERE p.target_id = ?1 AND p.state != 'pending' AND p.decided_at IS NOT NULL
          ORDER BY p.decided_at DESC",
     )?;
@@ -959,6 +965,7 @@ fn load_decided_proposals_for_target(
             target_name,
             target_version,
             target_release,
+            closure_name: row.get(11)?,
         })
     })?;
     rows.collect()
@@ -1075,9 +1082,10 @@ fn load_targets_grouped(
 fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalView>> {
     let mut stmt = conn.prepare(
         "SELECT p.id, p.target_id, p.winning_attempt_id, p.rationale, p.state, p.created_at,
-                t.name, t.recipe_path
+                t.name, t.recipe_path, c.name
          FROM proposals p
          LEFT JOIN targets t ON t.id = p.target_id
+         LEFT JOIN closures c ON c.id = t.closure_id
          WHERE p.state = 'pending'
          ORDER BY p.created_at DESC",
     )?;
@@ -1102,6 +1110,7 @@ fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalVie
             target_name,
             target_version,
             target_release,
+            closure_name: row.get(8)?,
         })
     })?;
     rows.collect()
@@ -1116,9 +1125,10 @@ fn load_recent_proposal_decisions(
     let mut stmt = conn.prepare(
         "SELECT p.id, p.target_id, p.winning_attempt_id, p.rationale, p.state, p.created_at,
                 p.decided_at, p.decided_by, p.decision_note,
-                t.name, t.recipe_path
+                t.name, t.recipe_path, c.name
          FROM proposals p
          LEFT JOIN targets t ON t.id = p.target_id
+         LEFT JOIN closures c ON c.id = t.closure_id
          WHERE p.state != 'pending' AND p.decided_at IS NOT NULL
          ORDER BY p.decided_at DESC
          LIMIT ?1",
@@ -1144,6 +1154,7 @@ fn load_recent_proposal_decisions(
             target_name,
             target_version,
             target_release,
+            closure_name: row.get(11)?,
         })
     })?;
     rows.collect()
@@ -1608,6 +1619,8 @@ mod tests {
                  CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
                  CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
                  CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT);
+                 INSERT INTO closures VALUES ('cA', 'alpha', 'active', 't0', 't0', NULL);
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('t1', 'cA', 'hello', 'pending');
                  INSERT INTO proposals VALUES ('p1', 't1', 'a1', 'hello passed', 'pending',  '2026-05-18T00:00:00Z', NULL, NULL, NULL);
                  INSERT INTO proposals VALUES ('p2', 't2', 'a2', 'm4 passed',    'approved', '2026-05-18T00:00:01Z', '2026-05-19T10:00:00Z', 'auke', 'LGTM');
                  INSERT INTO proposals VALUES ('p3', 't3', 'a3', 'x failed',     'rejected', '2026-05-18T00:00:02Z', '2026-05-19T11:00:00Z', 'auke', NULL);
@@ -1618,6 +1631,7 @@ mod tests {
         let v = load_view(&p).unwrap();
         assert_eq!(v.pending_proposals.len(), 1);
         assert_eq!(v.pending_proposals[0].id, "p1");
+        assert_eq!(v.pending_proposals[0].closure_name.as_deref(), Some("alpha"));
         // decided proposals show up in their own bucket, sorted
         // newest-first.
         assert_eq!(v.recent_proposal_decisions.len(), 3);

@@ -3493,6 +3493,7 @@
           h("th", null, "actions"),
           h("th", null, "when"),
           h("th", null, "target"),
+          h("th", null, "closure"),
           h("th", null, "rationale"),
         ),
       ),
@@ -3549,6 +3550,7 @@
             h("td", { title: targetTitle },
               targetCellLink(p, designerTargetLabel(p)),
             ),
+            h("td", { class: "closure" }, p.closure_name || "--"),
             h("td", { class: "rationale", title: p.rationale || "" }, ellipsize(p.rationale, 120)),
           );
         }),
