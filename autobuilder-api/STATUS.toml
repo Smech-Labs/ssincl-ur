@@ -1,7 +1,7 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-api.md"
-progress_pct = 70
+progress_pct = 75
 last_updated = "2026-06-12"
 notes = """
 2026-06-12: Status reconciled with reality. The crate is no longer a
@@ -37,16 +37,25 @@ Tests: tests/smoke.rs, 17 cases, all green (serde round-trips, enum
 string forms, path helpers, scope globbing, ApiError +/- details,
 TokenClaims audience). cargo test -p autobuilder-api passes.
 
-Why implementing and not mvp -- three MVP acceptance gates are still
-open:
+2026-06-12 (later, 066db25): openapi.yaml RESYNCED to the current
+types -- MVP gate 1 below is now CLOSED. Added the 8 missing schemas
+(JobFailureKind, RecipeSummary/Detail/File, SourceDiffStatus/Entry/
+Stat/File), the missing enum variants (JobState::interrupted,
+Role::curator), the new Job/Run/JobSubmitRequest fields, the four new
+endpoints (registries/{name}/recipes[/{recipe}], source-diff/stat,
+source-diff/file) with query params, and a source-not-cached response.
+Verified one-to-one against src/: YAML parses, all $refs resolve,
+every wire type (except the in-process Error) has a schema and vice
+versa, and every struct field set + enum variant matches. This was a
+manual sync; the automated drift-detector test (gate 3) is still
+to-write and is what will keep this from drifting again.
 
-  1. openapi.yaml has DRIFTED. Last touched 2026-05-16 (4522f87);
-     src/types.rs last changed 2026-06-09 (e1a58a1). 8 wire types are
-     absent from components/schemas: JobFailureKind, RecipeSummary,
-     RecipeDetail, RecipeFile, SourceDiffStatus, SourceDiffEntry,
-     SourceDiffStat, SourceDiffFile. New endpoints (registry recipes,
-     source-diff) are also unlisted. (Error is correctly absent --
-     it is the in-process error, not a wire type.)
+Why implementing and not mvp -- remaining MVP acceptance gates:
+
+  1. [CLOSED 2026-06-12] openapi.yaml drift. Resynced in 066db25;
+     covers every endpoint and every wire type. Stays closed only as
+     long as additions update the YAML in the same commit, until the
+     drift-detector (gate 3) automates the check.
   2. Coverage 72.1% region / 68.8% line (cargo llvm-cov, 2026-06-12),
      under the >=90% gate. Misses are entirely the newer untested
      surface: paths.rs registry_recipes/registry_recipe/source_diff_*
@@ -59,11 +68,10 @@ open:
      to-write. These were also the scaffolded->implementing exit
      criteria; treating them now as the implementing->mvp work.
 
-Remaining work to MVP (the ~30%): sync openapi.yaml to the current
-type set + endpoints; add the round-trip smoke cases for the new DTOs
-to clear 90%; add the drift-detector test, the openapi validator
-check, and the proptest suite. api_stable stays false until the
-openapi contract is back in sync and the drift-detector locks it.
+Remaining work to MVP (the ~25%): add round-trip smoke cases for the
+new DTOs to clear 90% coverage; add the drift-detector test, the
+openapi 3.1 validator check, and the proptest suite. api_stable stays
+false until the drift-detector locks the contract.
 """
 
 [blockers]
