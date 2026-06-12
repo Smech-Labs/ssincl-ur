@@ -1026,7 +1026,10 @@ impl Runner {
             // clobber the now-terminal target back to Proposed, which
             // is what made the converger re-file the same N-V-R forever.
             if let Some(t) = self.journal.get_target(&target.id)? {
-                if matches!(t.state, TargetState::Promoted | TargetState::Abandoned) {
+                if matches!(
+                    t.state,
+                    TargetState::Promoted | TargetState::Abandoned | TargetState::Accepted
+                ) {
                     eprintln!(
                         "designer: build of {} finished after the target reached {}; \
                          leaving it terminal (no proposal filed)",

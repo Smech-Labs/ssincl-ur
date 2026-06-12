@@ -3027,6 +3027,8 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             proposal_approved: true,
             target_promoted: true,
             rebuild_requests: rebuilds,
+            staged: false,
+            also_flushed: Vec::new(),
         }
     }
 

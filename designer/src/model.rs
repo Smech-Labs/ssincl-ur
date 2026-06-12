@@ -51,6 +51,12 @@ string_enum!(
         Pending   = "pending",
         Building  = "building",
         Proposed  = "proposed",
+        /// Reviewed + approved by a human, staged for promotion but not
+        /// yet written to canonical. The ABI cascade uses this: a
+        /// dependent is `Accepted` (its own review done) and held until
+        /// its soname-bumping dependency is also accepted, then the whole
+        /// set flushes to canonical atomically. See docs/design/abi-rebuild.md.
+        Accepted  = "accepted",
         Promoted  = "promoted",
         Blocked   = "blocked",
         Abandoned = "abandoned",

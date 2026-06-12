@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 use crate::error::Error;
 use crate::id::{ProposalId, TargetId};
 use crate::journal::Journal;
+use crate::Target;
 use crate::model::{ProposalState, TargetState};
 
 /// What `promote_proposal` actually did. The TUI uses this to
@@ -69,6 +70,18 @@ pub struct PromoteOutcome {
     /// site (see review.rs) so a transient dispatcher hiccup
     /// can't undo the promotion.
     pub rebuild_requests: Vec<RebuildRequest>,
+    /// True when acceptance only *staged* the target (its ABI cascade
+    /// set isn't complete): the proposal is approved and the target is
+    /// `Accepted`, but nothing was written to canonical. `target_promoted`
+    /// is false; the caller skips the landing dispatch. See
+    /// docs/design/abi-rebuild.md.
+    pub staged: bool,
+    /// Other cascade members flushed to canonical in the same atomic
+    /// step as `promoted_name` -- the dependency's consumers, when
+    /// accepting the dependency completes the set. Convergence rebuilds
+    /// these into the stage repo in build-dep order, so the caller need
+    /// not landing-dispatch each. Empty for a standalone promotion.
+    pub also_flushed: Vec<String>,
 }
 
 /// One suggester that needs a fresh scratch build now that the
@@ -84,12 +97,21 @@ pub struct RebuildRequest {
     pub reason: String,
 }
 
-/// Promote a proposal into the canonical tree.
+/// Accept a proposal into the canonical tree.
 ///
 /// `canonical_root` is the registry directory -- e.g.
 /// `data/recipes/dev` -- containing `registry.toml` and a
 /// `recipes/` subtree. Relative paths are resolved against the
 /// caller's cwd, matching the rest of designer's config.
+///
+/// Two-phase by way of the ABI cascade: acceptance reviews + approves
+/// this one recipe, then *flushes* to canonical only when its cascade
+/// set is complete. A standalone recipe (the common case) has a set of
+/// itself, so it flushes immediately -- behaviour identical to the old
+/// single-phase promote. A soname-bumping dependency is refused until
+/// every one of its in-closure dependents is already `Accepted`; once
+/// it is accepted last, the whole set flushes atomically. See
+/// docs/design/abi-rebuild.md "Promotion model".
 pub fn promote_proposal(
     journal: &Journal,
     canonical_root: &Path,
@@ -97,9 +119,26 @@ pub fn promote_proposal(
     decided_by: &str,
     note: Option<&str>,
 ) -> Result<PromoteOutcome, Error> {
-    let proposal = journal.get_proposal(proposal_id)?.ok_or_else(|| {
-        Error::NotImplemented("promote: proposal not found")
-    })?;
+    accept_or_flush(journal, canonical_root, proposal_id, decided_by, note, None)
+}
+
+/// Acceptance with an optional ABI-cascade override. `abi_override`
+/// (the operator's `--abi-override <reason>`) bypasses the
+/// "dependents must be accepted first" gate, deliberately promoting a
+/// soname-bumping dependency while some consumer stays on the old ABI
+/// (e.g. a consumer being removed, or one an operator vouches is
+/// compatible). The reason is recorded on the decision note.
+pub fn accept_or_flush(
+    journal: &Journal,
+    canonical_root: &Path,
+    proposal_id: &ProposalId,
+    decided_by: &str,
+    note: Option<&str>,
+    abi_override: Option<&str>,
+) -> Result<PromoteOutcome, Error> {
+    let proposal = journal
+        .get_proposal(proposal_id)?
+        .ok_or(Error::NotImplemented("promote: proposal not found"))?;
     if !matches!(proposal.state, ProposalState::Pending) {
         return Err(Error::ConfigInvalid {
             field: "proposal.state",
@@ -109,14 +148,12 @@ pub fn promote_proposal(
             ),
         });
     }
-    let target = journal.get_target(&proposal.target_id)?.ok_or_else(|| {
-        Error::NotImplemented("promote: proposal target row missing")
-    })?;
+    let target = journal
+        .get_target(&proposal.target_id)?
+        .ok_or(Error::NotImplemented("promote: proposal target row missing"))?;
     let attempt = journal
         .get_attempt(&proposal.winning_attempt_id)?
-        .ok_or_else(|| {
-            Error::NotImplemented("promote: winning attempt row missing")
-        })?;
+        .ok_or(Error::NotImplemented("promote: winning attempt row missing"))?;
 
     if !canonical_root.is_dir() {
         return Err(Error::ConfigInvalid {
@@ -158,17 +195,159 @@ pub fn promote_proposal(
     // automatically. See docs/components/designer.md.
     refuse_without_license_scan(journal, &target.name, &candidate_dir)?;
 
+    // ABI-cascade gate: a soname-bumping dependency cannot be accepted
+    // while any of its in-closure dependents is still unaccepted. Each
+    // dependent's rebuild must clear its own human review first; the
+    // dependency lands last and flushes the set. The override bypasses
+    // this deliberately (recorded on the note).
+    let consumers = cascade_consumers(journal, &target.closure_id, &target.name)?;
+    if abi_override.is_none() {
+        let pending: Vec<String> = consumers
+            .iter()
+            .filter(|c| !matches!(c.state, TargetState::Accepted | TargetState::Promoted))
+            .map(|c| c.name.clone())
+            .collect();
+        if !pending.is_empty() {
+            return Err(Error::ConfigInvalid {
+                field: "abi-cascade",
+                reason: format!(
+                    "accept refused: '{}' bumps an ABI and {} dependent(s) have not been \
+                     accepted yet: {}. Review and accept each dependent's rebuild first, then \
+                     accept '{}' -- the whole set then promotes atomically. To strand a \
+                     dependent deliberately, re-run with --abi-override <reason>.",
+                    target.name,
+                    pending.len(),
+                    pending.join(", "),
+                    target.name,
+                ),
+            });
+        }
+    }
+
+    // Phase one: approve this recipe and stage it. The note carries the
+    // override reason when present so the bypass is auditable.
+    let decision_note = match abi_override {
+        Some(reason) => Some(format!(
+            "{}[abi-override: {reason}]",
+            note.map(|n| format!("{n} ")).unwrap_or_default()
+        )),
+        None => note.map(str::to_string),
+    };
+    journal.decide_proposal(
+        proposal_id,
+        ProposalState::Approved,
+        decided_by,
+        decision_note.as_deref(),
+    )?;
+    journal.advance_target_state(&proposal.target_id, TargetState::Accepted)?;
+    let target = journal
+        .get_target(&proposal.target_id)?
+        .ok_or(Error::NotImplemented("promote: target vanished after accept"))?;
+
+    // Phase two: flush the cascade set if it is now complete.
+    match try_flush(journal, canonical_root, &target)? {
+        FlushResult::Staged => Ok(PromoteOutcome {
+            promoted_name: target.name.clone(),
+            dest_dir: PathBuf::new(),
+            files_copied: 0,
+            registry_updated: false,
+            proposal_approved: true,
+            target_promoted: false,
+            rebuild_requests: Vec::new(),
+            staged: true,
+            also_flushed: Vec::new(),
+        }),
+        FlushResult::Flushed { primary, also } => Ok(PromoteOutcome {
+            also_flushed: also,
+            ..primary
+        }),
+    }
+}
+
+/// Whether accepting a target flushed a cascade set or merely staged it.
+enum FlushResult {
+    /// The set is incomplete (its soname-bumping dependency is still
+    /// unaccepted); the target stays `Accepted`, nothing reached canonical.
+    Staged,
+    /// One or more members were written to canonical and promoted.
+    /// `primary` describes the just-accepted target's own promotion;
+    /// `also` names the other members flushed in the same step.
+    Flushed {
+        primary: PromoteOutcome,
+        also: Vec<String>,
+    },
+}
+
+/// Decide whether the just-accepted `target` completes a cascade set,
+/// and if so flush every ready member to canonical.
+fn try_flush(
+    journal: &Journal,
+    canonical_root: &Path,
+    target: &Target,
+) -> Result<FlushResult, Error> {
+    let consumers = cascade_consumers(journal, &target.closure_id, &target.name)?;
+    if !consumers.is_empty() {
+        // `target` is a soname-bumping dependency. The accept gate
+        // guaranteed every consumer is Accepted/Promoted, so the set is
+        // ready: flush the dependency, then each still-Accepted consumer.
+        let primary = flush_member(journal, canonical_root, target)?;
+        let mut also = Vec::new();
+        for c in &consumers {
+            if matches!(c.state, TargetState::Accepted) {
+                flush_member(journal, canonical_root, c)?;
+                also.push(c.name.clone());
+            }
+        }
+        return Ok(FlushResult::Flushed { primary, also });
+    }
+    // `target` has no dependents: it is either a cascade consumer or a
+    // standalone recipe.
+    if let Some(dep_name) = cascade_dep_of(&target.upstream) {
+        if let Some(dep) = journal.target_by_name_in_closure(&target.closure_id, &dep_name)? {
+            if !matches!(dep.state, TargetState::Promoted) {
+                // The dependency is still in this closure and not yet
+                // promoted: hold this consumer staged until the
+                // dependency's acceptance drives the atomic flush.
+                return Ok(FlushResult::Staged);
+            }
+        }
+        // The dependency is already canonical (promoted, or absent from
+        // this closure): no ordering hazard, flush the consumer alone.
+    }
+    let primary = flush_member(journal, canonical_root, target)?;
+    Ok(FlushResult::Flushed {
+        primary,
+        also: Vec::new(),
+    })
+}
+
+/// Write a single `Accepted` target's candidate into the canonical tree
+/// and advance it to `Promoted`. The proposal is already `Approved`
+/// (set at accept), so this is the canonical-write half only.
+fn flush_member(
+    journal: &Journal,
+    canonical_root: &Path,
+    target: &Target,
+) -> Result<PromoteOutcome, Error> {
+    let candidate_dir = target
+        .recipe_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .ok_or_else(|| Error::ConfigInvalid {
+            field: "target.recipe_path",
+            reason: format!(
+                "flush: target '{}' has no candidate recipe dir to promote",
+                target.name
+            ),
+        })?;
     let dest_dir = canonical_root.join("recipes").join(&target.name);
     let files_copied = copy_recipe_tree(&candidate_dir, &dest_dir)?;
     canonicalize_recipe_in_place(&dest_dir)?;
     let registry_updated =
         ensure_registry_entry(&canonical_root.join("registry.toml"), &target.name)?;
-
-    journal.decide_proposal(proposal_id, ProposalState::Approved, decided_by, note)?;
-    journal.advance_target_state(&proposal.target_id, TargetState::Promoted)?;
-
-    let rebuild_requests = gather_rebuild_requests(journal, &target.name, &proposal.target_id)?;
-
+    journal.advance_target_state(&target.id, TargetState::Promoted)?;
+    let rebuild_requests = gather_rebuild_requests(journal, &target.name, &target.id)?;
     Ok(PromoteOutcome {
         promoted_name: target.name.clone(),
         dest_dir,
@@ -177,7 +356,31 @@ pub fn promote_proposal(
         proposal_approved: true,
         target_promoted: true,
         rebuild_requests,
+        staged: false,
+        also_flushed: Vec::new(),
     })
+}
+
+/// The in-closure targets that are ABI-cascade dependents of `dep_name`
+/// -- those the runner seeded with `upstream = "abi-rebuild-of: <dep>@..."`.
+fn cascade_consumers(
+    journal: &Journal,
+    closure_id: &crate::id::ClosureId,
+    dep_name: &str,
+) -> Result<Vec<Target>, Error> {
+    Ok(journal
+        .all_targets_in_closure(closure_id)?
+        .into_iter()
+        .filter(|t| cascade_dep_of(&t.upstream).as_deref() == Some(dep_name))
+        .collect())
+}
+
+/// Parse the dependency name out of an ABI-rebuild linkage string
+/// (`"abi-rebuild-of: <dep>@<version>"`). `None` for any other upstream.
+fn cascade_dep_of(upstream: &str) -> Option<String> {
+    let rest = upstream.strip_prefix("abi-rebuild-of: ")?;
+    let name = rest.split('@').next().unwrap_or("").trim();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// Find every recipe that previously asked for `promoted_name`
@@ -809,6 +1012,197 @@ mod tests {
         fs::create_dir_all(canon.join("recipes")).unwrap();
         fs::write(canon.join("registry.toml"), "[registry]\nname = \"dev\"\n").unwrap();
         canon
+    }
+
+    // ---- ABI-cascade gate / two-phase accept ----
+
+    fn seed_member(
+        j: &Journal,
+        closure_id: &ClosureId,
+        name: &str,
+        candidate: &Path,
+        upstream: &str,
+    ) -> (ProposalId, TargetId) {
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: closure_id.clone(),
+                name: name.into(),
+                upstream: upstream.into(),
+                topo_rank: 0,
+                recipe_path: Some(candidate.to_str().unwrap().into()),
+            })
+            .unwrap();
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: candidate.to_str().unwrap().into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(&a, crate::model::AttemptVerdict::Pass, None, None)
+            .unwrap();
+        let p = j
+            .propose_promotion(&NewProposal {
+                target_id: t.clone(),
+                winning_attempt_id: a.clone(),
+                rationale: "clean pass".into(),
+            })
+            .unwrap();
+        // Mirror the runner: a filed proposal leaves the target Proposed.
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+        attach_scan(j, name, candidate);
+        (p, t)
+    }
+
+    #[test]
+    fn accept_dependency_refused_while_consumer_unaccepted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let dep = write_candidate(tmp.path(), "libxcrypt");
+        let con = write_candidate(tmp.path(), "perl");
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "cascade".into(),
+                spec_path: "/s".into(),
+            })
+            .unwrap();
+        let (dep_pid, dep_tid) = seed_member(&j, &cid, "libxcrypt", &dep, "u");
+        seed_member(&j, &cid, "perl", &con, "abi-rebuild-of: libxcrypt@4.5.2");
+
+        let err = promote_proposal(&j, &canon, &dep_pid, "tui", None).unwrap_err();
+        match err {
+            Error::ConfigInvalid { field, reason } => {
+                assert_eq!(field, "abi-cascade");
+                assert!(reason.contains("perl"), "{reason}");
+                assert!(reason.contains("not been accepted"), "{reason}");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        // Nothing promoted; dependency still proposed.
+        assert!(!canon.join("recipes/libxcrypt").exists());
+        assert_eq!(
+            j.get_target(&dep_tid).unwrap().unwrap().state,
+            TargetState::Proposed
+        );
+    }
+
+    #[test]
+    fn accept_consumer_stages_then_dependency_flushes_set_atomically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let dep = write_candidate(tmp.path(), "libxcrypt");
+        let con = write_candidate(tmp.path(), "perl");
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "cascade".into(),
+                spec_path: "/s".into(),
+            })
+            .unwrap();
+        let (dep_pid, dep_tid) = seed_member(&j, &cid, "libxcrypt", &dep, "u");
+        let (con_pid, con_tid) = seed_member(&j, &cid, "perl", &con, "abi-rebuild-of: libxcrypt@4.5.2");
+
+        // Accept the consumer first -> staged, not in canonical.
+        let staged = promote_proposal(&j, &canon, &con_pid, "tui", None).unwrap();
+        assert!(staged.staged, "consumer accept should stage, not promote");
+        assert!(!staged.target_promoted);
+        assert!(!canon.join("recipes/perl").exists());
+        assert_eq!(
+            j.get_target(&con_tid).unwrap().unwrap().state,
+            TargetState::Accepted
+        );
+
+        // Now accept the dependency -> gate passes, whole set flushes.
+        let flushed = promote_proposal(&j, &canon, &dep_pid, "tui", None).unwrap();
+        assert!(!flushed.staged);
+        assert!(flushed.target_promoted);
+        assert_eq!(flushed.promoted_name, "libxcrypt");
+        assert_eq!(flushed.also_flushed, vec!["perl".to_string()]);
+        // Both in canonical, both promoted.
+        assert!(canon.join("recipes/libxcrypt/recipe.toml").is_file());
+        assert!(canon.join("recipes/perl/recipe.toml").is_file());
+        assert_eq!(
+            j.get_target(&dep_tid).unwrap().unwrap().state,
+            TargetState::Promoted
+        );
+        assert_eq!(
+            j.get_target(&con_tid).unwrap().unwrap().state,
+            TargetState::Promoted
+        );
+    }
+
+    #[test]
+    fn abi_override_promotes_dependency_and_strands_consumer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let dep = write_candidate(tmp.path(), "libxcrypt");
+        let con = write_candidate(tmp.path(), "perl");
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "cascade".into(),
+                spec_path: "/s".into(),
+            })
+            .unwrap();
+        let (dep_pid, dep_tid) = seed_member(&j, &cid, "libxcrypt", &dep, "u");
+        let (_con_pid, con_tid) = seed_member(&j, &cid, "perl", &con, "abi-rebuild-of: libxcrypt@4.5.2");
+
+        let out =
+            accept_or_flush(&j, &canon, &dep_pid, "tui", None, Some("perl is being removed")).unwrap();
+        assert!(out.target_promoted);
+        assert!(out.also_flushed.is_empty(), "unaccepted consumer must not flush");
+        assert!(canon.join("recipes/libxcrypt/recipe.toml").is_file());
+        assert!(!canon.join("recipes/perl").exists());
+        assert_eq!(
+            j.get_target(&dep_tid).unwrap().unwrap().state,
+            TargetState::Promoted
+        );
+        // Consumer left untouched (still proposed, stranded by the override).
+        assert_eq!(
+            j.get_target(&con_tid).unwrap().unwrap().state,
+            TargetState::Proposed
+        );
+    }
+
+    #[test]
+    fn accept_consumer_flushes_immediately_when_dependency_already_canonical() {
+        // Remediation case: the soname-bumping dependency is already in
+        // canonical (not a target in this closure), so the consumer's
+        // rebuild flushes on accept -- no staging, no ordering hazard.
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let con = write_candidate(tmp.path(), "perl");
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "remediation".into(),
+                spec_path: "/s".into(),
+            })
+            .unwrap();
+        let (con_pid, con_tid) = seed_member(&j, &cid, "perl", &con, "abi-rebuild-of: libxcrypt@4.5.2");
+
+        let out = promote_proposal(&j, &canon, &con_pid, "tui", None).unwrap();
+        assert!(!out.staged, "no in-closure dependency -> flush immediately");
+        assert!(out.target_promoted);
+        assert!(canon.join("recipes/perl/recipe.toml").is_file());
+        assert_eq!(
+            j.get_target(&con_tid).unwrap().unwrap().state,
+            TargetState::Promoted
+        );
+    }
+
+    #[test]
+    fn cascade_dep_of_parses_linkage() {
+        assert_eq!(
+            cascade_dep_of("abi-rebuild-of: libxcrypt@4.5.2"),
+            Some("libxcrypt".to_string())
+        );
+        assert_eq!(cascade_dep_of("https://example.org/x.tar.gz"), None);
+        assert_eq!(cascade_dep_of("abi-rebuild-of: @1.0"), None);
     }
 
     #[test]
