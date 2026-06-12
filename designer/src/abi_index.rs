@@ -99,7 +99,7 @@ pub fn latest_provides_manifest(stage_root: &Path, recipe: &str) -> Option<Manif
             provides.insert(s);
         }
     }
-    Some(synth_provides_manifest(recipe, &version, &provides))
+    Some(provides_only_manifest(recipe, &version, &provides))
 }
 
 /// Parse every `pkg-meta` under `recipe_dir`, then keep only those at the
@@ -153,7 +153,11 @@ fn nvr_key(version: &str, release: u32) -> (Vec<(u64, u64, String)>, u32) {
     (vk, release)
 }
 
-fn synth_provides_manifest(name: &str, version: &str, provides: &BTreeSet<Soname>) -> Manifest {
+/// A provides-only [`Manifest`] carrying `provides` as soname capabilities.
+/// Shaped only for `diff_abi` (which reads `package.name` + provides-soname
+/// keys); callers union a build's per-subpackage provides into one set and
+/// pass it here as the cascade's "candidate".
+pub fn provides_only_manifest(name: &str, version: &str, provides: &BTreeSet<Soname>) -> Manifest {
     use pkg_format::{
         Capability, Deps, Drops, License, MultiInstallable, PackageHeader, PayloadRef,
         ProvideAttrs, Signature,

@@ -1083,6 +1083,10 @@ impl Runner {
             // and evicts any sibling now accepted into the canonical
             // registry. Best-effort: never unwinds the Pass.
             let _ = self.reconcile_closure_store(&target);
+            // ABI cascade: if this build dropped a soname, auto-seed
+            // release-bumped rebuilds of its canonical consumers into this
+            // closure. Best-effort; a failure never unwinds the Pass.
+            let _ = self.cascade_abi_rebuilds(&target, &artifacts, &job_id);
             Ok(Step::Proposed {
                 target_id: target.id.clone(),
                 proposal_id,
@@ -1243,6 +1247,135 @@ impl Runner {
             eprintln!(
                 "designer closure-store reconcile [{}]: reaped {} build(s), {} blob(s), {} bytes",
                 closure.name, out.builds_reaped, out.blobs_reaped, out.bytes_freed
+            );
+        }
+        Ok(())
+    }
+
+    /// ABI-cascade propagation. When this just-built recipe dropped a
+    /// soname that its previously-promoted build provided, auto-seed a
+    /// release-bumped rebuild of every canonical consumer into the SAME
+    /// closure, so each is validated against the new ABI and reviewed
+    /// before anything is promoted. The seeded target carries
+    /// `upstream = "abi-rebuild-of: <dep>@<ver>"`, the linkage the
+    /// promotion gate and the atomic flush key on. Best-effort: never
+    /// unwinds the Pass. See docs/design/abi-rebuild.md.
+    fn cascade_abi_rebuilds(
+        &self,
+        target: &Target,
+        artifacts: &[ArtifactRef],
+        parent_job: &JobId,
+    ) -> Result<(), Error> {
+        // Need the canonical stage repo (previous build + reverse-dep
+        // index) and the canonical recipe registry (to clone consumers).
+        let Some(stage_root) = self.config.scratch_stage_repo_root.as_deref() else {
+            return Ok(());
+        };
+        let stage_root = Path::new(stage_root);
+        if self.config.canonical_recipes_root.is_none() {
+            return Ok(());
+        }
+        // Candidate provides-sonames: union this build's per-subpackage
+        // pkg-meta provides, read from the closure store where the member
+        // just published.
+        let Some(store) = self.closure_store_for(target)? else {
+            return Ok(());
+        };
+        let mut provides: std::collections::BTreeSet<autobuilder_rebuild::Soname> =
+            std::collections::BTreeSet::new();
+        let mut version = String::new();
+        for artifact in artifacts {
+            let meta_path = manifest_scan::pkg_meta_path(&store, artifact);
+            let Ok(bytes) = std::fs::read(&meta_path) else {
+                continue;
+            };
+            let Ok(m) = pkg_format::parse(&bytes) else {
+                continue;
+            };
+            version = m.package.version.clone();
+            for s in autobuilder_rebuild::classify_provides(&m) {
+                provides.insert(s);
+            }
+        }
+        let candidate =
+            crate::abi_index::provides_only_manifest(&target.name, &version, &provides);
+        let previous = crate::abi_index::latest_provides_manifest(stage_root, &target.name);
+        let recipe = autobuilder_rebuild::RecipeName::from(target.name.as_str());
+        // diff_abi / propagate only error on a package-name mismatch, which
+        // can't happen here (candidate + previous are the same recipe); treat
+        // any error as "no cascade" rather than unwinding the Pass.
+        let Ok(diff) =
+            autobuilder_rebuild::diff_abi(previous.as_ref(), &candidate, recipe.clone(), false)
+        else {
+            return Ok(());
+        };
+        if !autobuilder_rebuild::is_abi_break(&diff) {
+            return Ok(());
+        }
+        let index = crate::abi_index::StageRepoIndex::load(stage_root);
+        let Ok(jobs) = autobuilder_rebuild::propagate(
+            &candidate,
+            &recipe,
+            previous.as_ref(),
+            false,
+            &index,
+            autobuilder_rebuild::JobId::from(parent_job.as_str()),
+            1,
+            None,
+        ) else {
+            return Ok(());
+        };
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        let Some(closure) = self.journal.get_closure(&target.closure_id)? else {
+            return Ok(());
+        };
+        let mut seeded = 0usize;
+        for job in &jobs {
+            let consumer = job.recipe.as_str();
+            // Never cascade onto the soname-bumper itself.
+            if consumer == target.name {
+                continue;
+            }
+            // Already a target here -> being handled; don't reopen a
+            // possibly-Accepted/Proposed consumer back to Building. This
+            // also bounds the cascade: each recipe is seeded at most once
+            // per closure, so a dependency cycle cannot loop.
+            if self
+                .journal
+                .target_by_name_in_closure(&target.closure_id, consumer)?
+                .is_some()
+            {
+                continue;
+            }
+            let Some(src) = self.registry_recipe_dir(consumer) else {
+                continue; // consumer is not in the canonical registry
+            };
+            crate::closure::redo_into_closure(
+                &self.dirs,
+                &self.journal,
+                &closure.name,
+                consumer,
+                &src,
+                Some(&job.cause),
+                true,
+                &crate::closure::RedoMeta::default(),
+                crate::model::Origin::Converger,
+            )?;
+            seeded += 1;
+        }
+        if seeded > 0 {
+            eprintln!(
+                "designer abi-cascade [{}]: dropped soname(s) {} -> seeded {} consumer rebuild(s) into closure {}",
+                target.name,
+                diff.sonames_removed
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(","),
+                seeded,
+                closure.name,
             );
         }
         Ok(())
@@ -2959,6 +3092,207 @@ upstream = "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz"
             })
             .unwrap();
         (target, attempt_id)
+    }
+
+    const LIBXCRYPT_SPEC: &str = r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name        = "libxcrypt"
+upstream    = "https://example.org/libxcrypt-4.5.2.tar.xz"
+recipe_path = "/abs/libxcrypt"
+"#;
+
+    fn write_cascade_pkgmeta(
+        root: &Path,
+        name: &str,
+        subpkg: &str,
+        version: &str,
+        release: u32,
+        requires: &[&str],
+        provides: &[&str],
+    ) {
+        use pkg_format::{
+            Capability, Deps, Drops, License, Manifest, MultiInstallable, PackageHeader,
+            PayloadRef, ProvideAttrs, Signature,
+        };
+        let mut req = std::collections::BTreeMap::new();
+        for r in requires {
+            req.insert(Capability::soname(*r), String::new());
+        }
+        let mut prov = std::collections::BTreeMap::new();
+        for p in provides {
+            prov.insert(Capability::soname(*p), ProvideAttrs::default());
+        }
+        let m = Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: subpkg.into(),
+                version: version.into(),
+                release,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "0".repeat(64),
+                size: 0,
+            },
+            deps: Deps {
+                requires: req,
+                provides: prov,
+                conflicts: std::collections::BTreeMap::new(),
+            },
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license: License {
+                spdx: "MIT".into(),
+                files: vec![],
+            },
+            files: vec![],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "0".repeat(64),
+                value: "0".repeat(128),
+            },
+        };
+        let dir = root
+            .join("pkgs")
+            .join(name)
+            .join(subpkg)
+            .join(version)
+            .join(release.to_string())
+            .join("x86_64");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+    }
+
+    fn write_canon_recipe(root: &Path, name: &str) {
+        let dir = root.join("recipes").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            format!(
+                "[recipe]\nname = \"{name}\"\nversion = \"1.0\"\nrelease = 1\nlicense_hint = \"MIT\"\n\n[build_deps]\nneeded = [\"libxcrypt\"]\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn cascade_seeds_consumer_rebuilds_on_soname_drop() {
+        let tmp = tempdir().unwrap();
+        let spec = ClosureSpec::parse_str(LIBXCRYPT_SPEC).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", LIBXCRYPT_SPEC);
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+
+        // Canonical stage repo: previous libxcrypt provides so.1; perl + shadow link so.1.
+        let stage = tmp.path().join("stage");
+        write_cascade_pkgmeta(&stage, "libxcrypt", "lib", "4.5.2", 9, &[], &["libcrypt.so.1"]);
+        write_cascade_pkgmeta(&stage, "perl", "bin", "5.40.4", 9, &["libcrypt.so.1"], &[]);
+        write_cascade_pkgmeta(&stage, "shadow", "bin", "4.17", 2, &["libcrypt.so.1"], &[]);
+        // A recipe linking so.2 already is NOT a consumer of the drop.
+        write_cascade_pkgmeta(&stage, "newish", "bin", "1.0", 1, &["libcrypt.so.2"], &[]);
+        runner.config.scratch_stage_repo_root = Some(stage.to_string_lossy().into());
+
+        // Canonical recipe registry with the consumer recipes.
+        let canon = tmp.path().join("canon");
+        write_canon_recipe(&canon, "perl");
+        write_canon_recipe(&canon, "shadow");
+        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+
+        // The closure's libxcrypt build just published so.2 into the store.
+        let closure = runner.journal.closure_by_name("stage1-core").unwrap().unwrap();
+        let store = runner.dirs.closure_store("stage1-core");
+        write_cascade_pkgmeta(&store, "libxcrypt", "lib", "4.5.2", 10, &[], &["libcrypt.so.2"]);
+
+        let target = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "libxcrypt")
+            .unwrap()
+            .unwrap();
+        let artifact = ArtifactRef {
+            name: "libxcrypt".into(),
+            subpkg: "lib".into(),
+            version: "4.5.2".into(),
+            release: 10,
+            arch: "x86_64".into(),
+            sha256: "0".repeat(64),
+        };
+        let job = JobId::from("JOB-LIBXCRYPT".to_string());
+
+        runner.cascade_abi_rebuilds(&target, &[artifact], &job).unwrap();
+
+        // perl + shadow seeded as new targets in the closure, linkage stamped.
+        let perl = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "perl")
+            .unwrap();
+        let shadow = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "shadow")
+            .unwrap();
+        assert!(perl.is_some(), "perl consumer not seeded");
+        assert!(shadow.is_some(), "shadow consumer not seeded");
+        assert!(
+            perl.unwrap().upstream.contains("abi-rebuild-of: libxcrypt@"),
+            "consumer->dependency linkage not stamped on upstream",
+        );
+        // newish links so.2, not the dropped so.1 -> not seeded.
+        assert!(
+            runner
+                .journal
+                .target_by_name_in_closure(&closure.id, "newish")
+                .unwrap()
+                .is_none(),
+            "non-consumer should not be seeded",
+        );
+    }
+
+    #[test]
+    fn cascade_noop_when_no_soname_dropped() {
+        let tmp = tempdir().unwrap();
+        let spec = ClosureSpec::parse_str(LIBXCRYPT_SPEC).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", LIBXCRYPT_SPEC);
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+
+        let stage = tmp.path().join("stage");
+        // Previous and candidate both provide so.2 -> no drop, no cascade.
+        write_cascade_pkgmeta(&stage, "libxcrypt", "lib", "4.5.2", 9, &[], &["libcrypt.so.2"]);
+        write_cascade_pkgmeta(&stage, "perl", "bin", "5.40.4", 9, &["libcrypt.so.2"], &[]);
+        runner.config.scratch_stage_repo_root = Some(stage.to_string_lossy().into());
+        let canon = tmp.path().join("canon");
+        write_canon_recipe(&canon, "perl");
+        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+
+        let closure = runner.journal.closure_by_name("stage1-core").unwrap().unwrap();
+        let store = runner.dirs.closure_store("stage1-core");
+        write_cascade_pkgmeta(&store, "libxcrypt", "lib", "4.5.2", 10, &[], &["libcrypt.so.2"]);
+
+        let target = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "libxcrypt")
+            .unwrap()
+            .unwrap();
+        let artifact = ArtifactRef {
+            name: "libxcrypt".into(),
+            subpkg: "lib".into(),
+            version: "4.5.2".into(),
+            release: 10,
+            arch: "x86_64".into(),
+            sha256: "0".repeat(64),
+        };
+        runner
+            .cascade_abi_rebuilds(&target, &[artifact], &JobId::from("J".to_string()))
+            .unwrap();
+        assert!(
+            runner
+                .journal
+                .target_by_name_in_closure(&closure.id, "perl")
+                .unwrap()
+                .is_none(),
+            "no cascade expected when no soname dropped",
+        );
     }
 
     #[test]
