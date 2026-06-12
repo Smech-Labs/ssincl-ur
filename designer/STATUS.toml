@@ -2,8 +2,17 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-06-09"
+last_updated = "2026-06-12"
 notes = """
+2026-06-12: ABI-cascade wiring landed (docs/design/abi-rebuild.md). New
+abi_index.rs = concrete ReverseDepIndex over the stage repo;
+runner.rs::cascade_abi_rebuilds redo-seeds release-bumped consumer
+rebuilds into the closure on a soname drop; promote.rs is now two-phase
+(new TargetState::Accepted): a soname-bumping dependency cannot be
+accepted until its in-closure dependents are all Accepted, then the set
+flushes to canonical atomically (--abi-override strands deliberately).
+mcp closure target_counts + dispatch-web gained the accepted column.
+
 2026-06-09 (TODO -- atomic protocol): registry advance is NOT atomic.
 promote::ensure_registry_entry (promote.rs) rewrites registry.toml via
 bare fs::write (truncate+rewrite), and detects existing entries by
