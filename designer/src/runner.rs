@@ -1389,8 +1389,10 @@ impl Runner {
     /// per unique name. Reads from the closure store, where the
     /// member's build published by N-V-R. No-op when the closure is
     /// gone or a manifest is missing on disk (best-effort). Dedups
-    /// against existing targets in the same closure and any pending
-    /// suggestion for the same name.
+    /// against existing targets in the same closure, any pending
+    /// suggestion for the same name, and any dep already built in
+    /// stage-dev (the closure links those automatically, so suggesting
+    /// them is noise -- only novel/missing names survive).
     fn scan_artifacts_for_deps(
         &self,
         target: &Target,
@@ -1403,6 +1405,14 @@ impl Runner {
         let mut inserted: u32 = 0;
         let mut seen_in_this_run: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        // A dep already built in stage-dev is one the closure links
+        // automatically; suggesting it is noise. Filter those out,
+        // leaving only novel/missing names.
+        let stage_pkgs_dir = self
+            .config
+            .scratch_stage_repo_root
+            .as_deref()
+            .map(|r| Path::new(r).join("pkgs"));
         for artifact in artifacts {
             let meta_path = manifest_scan::pkg_meta_path(&root, artifact);
             let bytes = match std::fs::read(&meta_path) {
@@ -1431,6 +1441,11 @@ impl Runner {
                     .active_suggestion_exists_in_closure(&target.closure_id, &name)?
                 {
                     continue;
+                }
+                if let Some(pkgs) = &stage_pkgs_dir {
+                    if pkgs.join(&name).is_dir() {
+                        continue; // already in stage-dev; closure links it automatically
+                    }
                 }
                 self.journal.insert_suggestion(&NewSeedSuggestion {
                     name: name.clone(),
@@ -6033,6 +6048,44 @@ value      = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555f
             .list_suggestions_by_state(crate::model::SuggestionState::Pending)
             .unwrap();
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn pass_filters_dep_already_built_in_stage_dev() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let stage_root = tmp.path().join("stage");
+        // readline is already built in stage-dev -> the closure links it
+        // automatically, so the manifest scan must not suggest it.
+        std::fs::create_dir_all(stage_root.join("pkgs/readline")).unwrap();
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single_with_artifact(
+                    "succeeded", "m4", "bin", "1.4.19", 1, "x86_64",
+                )),
+            ],
+        );
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner.config.scratch_stage_repo_root = Some(stage_root.display().to_string());
+        let meta_path = runner
+            .dirs
+            .closure_store("stage1-core")
+            .join("pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta");
+        write_pkg_meta_with_one_dep(&meta_path, "readline");
+        let _ = runner.run_once().unwrap();
+        let pending = runner
+            .journal
+            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
+            .unwrap();
+        assert!(
+            pending.is_empty(),
+            "readline is already in stage-dev -> no suggestion"
+        );
     }
 
     #[test]
