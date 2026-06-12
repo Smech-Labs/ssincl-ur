@@ -139,6 +139,95 @@ paths:
         '202': { description: Accepted }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /api/v1/registries/{name}/recipes:
+    parameters:
+      - in: path
+        name: name
+        required: true
+        schema: { $ref: '#/components/schemas/RegistryName' }
+    get:
+      summary: List recipes in a registry (compact summaries)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/RecipeSummary' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/registries/{name}/recipes/{recipe}:
+    parameters:
+      - in: path
+        name: name
+        required: true
+        schema: { $ref: '#/components/schemas/RegistryName' }
+      - in: path
+        name: recipe
+        required: true
+        schema: { $ref: '#/components/schemas/RecipeName' }
+    get:
+      summary: Full recipe detail (recipe.toml plus every sidecar file)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecipeDetail' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/source-diff/stat:
+    get:
+      summary: Cheap diffstat between two cached source tarballs
+      parameters:
+        - in: query
+          name: old
+          required: true
+          description: 64-char lowercase-hex sha256 of the old tarball.
+          schema: { type: string }
+        - in: query
+          name: new
+          required: true
+          description: 64-char lowercase-hex sha256 of the new tarball.
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SourceDiffStat' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/SourceNotCached' }
+
+  /api/v1/source-diff/file:
+    get:
+      summary: On-demand unified diff for one path between two cached tarballs
+      parameters:
+        - in: query
+          name: old
+          required: true
+          description: 64-char lowercase-hex sha256 of the old tarball.
+          schema: { type: string }
+        - in: query
+          name: new
+          required: true
+          description: 64-char lowercase-hex sha256 of the new tarball.
+          schema: { type: string }
+        - in: query
+          name: path
+          required: true
+          description: Path relative to the unpacked tree root.
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SourceDiffFile' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/SourceNotCached' }
+
   /api/v1/stage-repo/{name}/index:
     parameters:
       - in: path
@@ -218,6 +307,15 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ApiError' }
+    SourceNotCached:
+      description: >
+        A source tarball named in the request is absent from the
+        content-addressed cache. Distinct from NotFound: the cache is
+        not GC'd, so a miss means re-fetch via rebuild, not an empty
+        diff. Carries ApiError code "source-not-cached".
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
 
   schemas:
     JobId:
@@ -234,7 +332,12 @@ components:
 
     JobState:
       type: string
-      enum: [pending, running, succeeded, failed, skipped, cancelled]
+      enum: [pending, running, succeeded, failed, skipped, cancelled, interrupted]
+
+    JobFailureKind:
+      type: string
+      description: Sub-classification of a Failed job; absent on non-failed jobs.
+      enum: [compile, repro, sandbox, interrupted, other]
 
     BuildMode:
       type: string
@@ -242,11 +345,15 @@ components:
 
     Role:
       type: string
-      enum: [viewer, operator, admin, signer]
+      enum: [viewer, operator, curator, admin, signer]
 
     LogStream:
       type: string
       enum: [stdout, stderr]
+
+    SourceDiffStatus:
+      type: string
+      enum: [added, removed, modified, renamed]
 
     Trigger:
       oneOf:
@@ -293,6 +400,13 @@ components:
         artifacts:
           type: array
           items: { $ref: '#/components/schemas/ArtifactRef' }
+        log_path: { type: string, nullable: true }
+        failure_kind:
+          allOf:
+            - $ref: '#/components/schemas/JobFailureKind'
+          nullable: true
+        version: { type: string, description: N-V-R version at dispatch; empty on legacy rows. }
+        release: { type: integer, format: int64, minimum: 0 }
 
     RunSummary:
       type: object
@@ -318,16 +432,31 @@ components:
         started_at: { type: string, format: date-time }
         finished_at: { type: string, format: date-time, nullable: true }
         summary: { $ref: '#/components/schemas/RunSummary' }
+        recipe_path: { type: string, nullable: true, description: Scratch-build recipe dir; null for registry dispatch. }
 
     JobSubmitRequest:
       type: object
-      required: [registry, mode]
+      description: >
+        Two modes. Registry dispatch: registry set, recipe optionally
+        narrows the closure. Scratch dispatch: recipe_path set,
+        stage_repo required, registry and recipe absent. Mixing the two
+        is rejected with 400.
+      required: [mode]
       properties:
-        registry: { $ref: '#/components/schemas/RegistryName' }
+        registry:
+          allOf:
+            - $ref: '#/components/schemas/RegistryName'
+          nullable: true
         recipe:
           allOf:
             - $ref: '#/components/schemas/RecipeName'
           nullable: true
+        recipe_path: { type: string, nullable: true, description: Scratch-build recipe dir (absolute, daemon host). }
+        stage_repo:
+          allOf:
+            - $ref: '#/components/schemas/StageRepoName'
+          nullable: true
+        closure_store: { type: string, nullable: true, description: Per-closure package store (scratch dispatch only). }
         mode: { $ref: '#/components/schemas/BuildMode' }
 
     RegistrySummary:
@@ -352,6 +481,48 @@ components:
             type: array
             items: { $ref: '#/components/schemas/RecipeName' }
 
+    RecipeSummary:
+      type: object
+      required: [name, version, release, build_deps_count, has_patches]
+      properties:
+        name: { $ref: '#/components/schemas/RecipeName' }
+        version: { type: string }
+        release: { type: integer, format: int32, minimum: 0 }
+        description: { type: string, nullable: true }
+        license_hint: { type: string, nullable: true }
+        build_deps_count: { type: integer, format: int32, minimum: 0 }
+        has_patches: { type: boolean }
+
+    RecipeFile:
+      type: object
+      description: >
+        One file under a recipe directory, projected for inline display.
+        text carries content when UTF-8 and within the server cap;
+        otherwise text is null and note says why.
+      required: [name, bytes]
+      properties:
+        name: { type: string, description: Path relative to the recipe dir, forward-slash separated. }
+        bytes: { type: integer, format: int64, minimum: 0 }
+        text: { type: string, nullable: true }
+        note: { type: string, nullable: true }
+
+    RecipeDetail:
+      type: object
+      required: [name, version, release, recipe_toml]
+      properties:
+        name: { $ref: '#/components/schemas/RecipeName' }
+        version: { type: string }
+        release: { type: integer, format: int32, minimum: 0 }
+        recipe_toml: { type: string, description: Verbatim recipe.toml. }
+        patches:
+          type: array
+          description: Patch filenames in apply order; empty when none.
+          items: { type: string }
+        files:
+          type: array
+          description: Every file under the recipe dir except recipe.toml, with content.
+          items: { $ref: '#/components/schemas/RecipeFile' }
+
     StageRepoIndex:
       type: object
       required: [name, targets_count, data_blob_count, runs_count]
@@ -361,6 +532,45 @@ components:
         targets_count:    { type: integer, format: int64, minimum: 0 }
         data_blob_count:  { type: integer, format: int64, minimum: 0 }
         runs_count:       { type: integer, format: int64, minimum: 0 }
+
+    SourceDiffEntry:
+      type: object
+      required: [path, status, added_lines, removed_lines, old_bytes, new_bytes, binary]
+      properties:
+        path: { type: string, description: Relative to tree root; old path for Removed. }
+        status: { $ref: '#/components/schemas/SourceDiffStatus' }
+        old_path: { type: string, nullable: true, description: Set only for Renamed. }
+        added_lines: { type: integer, format: int64, minimum: 0 }
+        removed_lines: { type: integer, format: int64, minimum: 0 }
+        old_bytes: { type: integer, format: int64, minimum: 0 }
+        new_bytes: { type: integer, format: int64, minimum: 0 }
+        binary: { type: boolean, description: Line counts are zero; only byte sizes are meaningful. }
+
+    SourceDiffStat:
+      type: object
+      required: [old_sha, new_sha, entries, files_changed, added_lines, removed_lines]
+      properties:
+        old_sha: { type: string }
+        new_sha: { type: string }
+        entries:
+          type: array
+          items: { $ref: '#/components/schemas/SourceDiffEntry' }
+        files_changed: { type: integer, format: int64, minimum: 0 }
+        added_lines: { type: integer, format: int64, minimum: 0 }
+        removed_lines: { type: integer, format: int64, minimum: 0 }
+        renames_truncated: { type: boolean, description: True when rename detection was skipped (candidate set too large). }
+
+    SourceDiffFile:
+      type: object
+      required: [path, status, old_bytes, new_bytes]
+      properties:
+        path: { type: string }
+        status: { $ref: '#/components/schemas/SourceDiffStatus' }
+        old_path: { type: string, nullable: true }
+        old_bytes: { type: integer, format: int64, minimum: 0 }
+        new_bytes: { type: integer, format: int64, minimum: 0 }
+        diff: { type: string, nullable: true, description: Unified-diff text; null when binary or over the per-file cap. }
+        note: { type: string, nullable: true }
 
     LogEvent:
       type: object
