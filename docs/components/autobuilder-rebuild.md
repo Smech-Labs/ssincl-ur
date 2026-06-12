@@ -35,6 +35,13 @@ Kept separate from `autobuilder-deps` because:
 - **Depended on by:** dispatcher (consumes the emitted rebuild
   jobs), signing-farm-controller (reads the cascade graph to gate
   promotions).
+- **Live consumer:** `designer` is the first realized caller of
+  `propagate()`. It supplies a concrete `ReverseDepIndex` over the
+  stage repo (`designer/src/abi_index.rs`), invokes the trigger when
+  a closure build drops a soname (`runner.rs::cascade_abi_rebuilds`),
+  and enforces the promotion gate two-phase in `promote.rs`. See
+  [`design/abi-rebuild.md`](../design/abi-rebuild.md) "Realization in
+  urlinux (designer model)".
 
 ## Symbol-filter integration point
 

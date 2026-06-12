@@ -1,9 +1,23 @@
-phase = "implementing"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-rebuild.md"
-progress_pct = 97
-last_updated = "2026-05-19"
+progress_pct = 100
+last_updated = "2026-06-12"
 notes = """
+2026-06-12: WIRED LIVE. `designer` is the first realized caller of
+propagate(): designer/src/abi_index.rs provides a concrete
+ReverseDepIndex over the stage repo; runner.rs::cascade_abi_rebuilds
+fires the trigger on a closure build's soname drop and redo-seeds
+release-bumped consumer rebuilds into the same closure; promote.rs
+enforces the two-phase accept/flush gate (new TargetState::Accepted,
+atomic set flush). See docs/design/abi-rebuild.md "Realization in
+urlinux (designer model)". The crate API was used as-is (no changes).
+The deferred 10-recipe synthetic-bootstrap fixture stays deferred:
+the live wiring now has realistic integration coverage in designer
+(abi_index + cascade + promote-gate tests), which exercises real
+pkg-meta + closure flow -- more valuable than a synthetic stub that
+would only re-test this crate's own unit/proptest suites.
+
 2026-05-19: 10-recipe synthetic-bootstrap fixture under
 test-corpus is deferred -- the test only earns its weight
 once real toolchain bumps + real dependent binaries exist in

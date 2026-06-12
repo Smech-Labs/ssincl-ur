@@ -170,6 +170,54 @@ Every propagated rebuild is visible end-to-end:
   the rebuild propagation is the *action* taken in response, not a
   separate notification surface.
 
+## Realization in urlinux (designer model)
+
+The policy above is provider-agnostic. urlinux realizes it in the
+`designer` closure + convergence model, with two deliberate divergences
+from the abstract description; they are recorded here because the docs
+are authoritative.
+
+1. **The trigger fires in designer, not the dispatcher.** When a build
+   in a designer closure passes, designer (`runner.rs::cascade_abi_rebuilds`)
+   diffs the new build's `Provides[soname]` against the previously-promoted
+   build's, and on a dropped soname calls `autobuilder_rebuild::propagate`
+   over a concrete `ReverseDepIndex` (`designer/src/abi_index.rs`, a walk of
+   the canonical stage repo's `pkg-meta`). Each affected consumer recipe is
+   `redo`-seeded into the *same* closure (release-bumped) so it rebuilds
+   against the new ABI via the closure store and is reviewed before anything
+   promotes. The seeded target records the linkage as
+   `upstream = "abi-rebuild-of: <dep>@<ver>"`.
+
+2. **The promotion gate lives in `designer/promote.rs`, not
+   signing-farm-controller**, because in this model "promotion" is a
+   recipe entering the canonical registry, and that is designer's job.
+   It is two-phase:
+   - A consumer's rebuild is reviewed and **accepted** individually
+     (`TargetState::Accepted`) -- staged, not yet in canonical. A
+     dependent's review is never hidden inside the dependency's approval.
+   - A soname-bumping dependency is **refused acceptance** until every one
+     of its in-closure dependents is `Accepted` (the operator sees the
+     blocking list). Accepting the dependency last **flushes the whole set
+     to canonical atomically**.
+   - `--abi-override <reason>` deliberately strands a dropped consumer.
+
+**Why a release bump, and why convergence does the actual repair.**
+Convergence (`dispatcher/src/convergence.rs`) keys on N-V-R presence and
+will not rebuild an already-built recipe just because a dependency's ABI
+shifted. So a consumer rebuild MUST bump its release: that new N-V-R is the
+only signal convergence acts on, and the closure build alone never touches
+the canonical stage repo. The atomic flush lands the dependency and its
+release-bumped consumers in the registry together; convergence then rebuilds
+them into the stage repo in build-dep order (dependency first). A same-N-V-R
+republish is also forbidden by urlinux's reproducibility-as-identity rule
+(a given N-V-R must be byte-reproducible), which independently forces the
+release bump. The closure is the validation + review surface; the
+release-bumped promotion + convergence is the repair.
+
+The conservative-trigger, idempotency, audit-trail, and symbol-filter
+properties above are unchanged: designer passes `None` for the
+`AbiSymbolsFilter` until `autobuilder-abi-symbols` lands.
+
 ## What this is not
 
 - **Not** a build-from-source-on-update package manager. End users
