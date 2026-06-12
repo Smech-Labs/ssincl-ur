@@ -269,12 +269,15 @@ fn resolve_manifest<'a>(
 ///
 /// Returns the path of the (single) `pkg-meta` under
 /// `pkgs/<n>/<subpkg>/<v>/<r>/<arch>/`. When multiple manifests
-/// exist (a multi-version stage repo), the last by
-/// (version, release, arch) lexicographic order wins -- i.e. the
-/// newest build present, so a superseded release left on disk (e.g.
-/// a stale rebuild at a lower release) is never picked over its
-/// successor. Proper version-constraint selection is a future caller
-/// concern.
+/// exist (a multi-version stage repo), the highest by
+/// (version, release, arch) wins -- i.e. the newest build present, so
+/// a superseded release left on disk (e.g. a stale rebuild at a lower
+/// release) is never picked over its successor. Version and release are
+/// compared NUMERICALLY component-by-component, not by the raw path
+/// string: a plain path sort orders them lexically, so release "9" would
+/// beat "11" and a soname change carried by a release bump (libxcrypt
+/// 4.5.2 rel 11 = so.2 vs rel 9 = so.1) would silently assemble the stale
+/// build. Proper version-constraint selection is a future caller concern.
 fn find_manifest(pkgs_dir: &Path, name: &str, subpkg: &str) -> Result<PathBuf, Error> {
     // The on-disk dir mirrors the path-encoded form of the logical
     // subpkg name (see repo_layout::encode_subpkg_path); going from
@@ -293,20 +296,49 @@ fn find_manifest(pkgs_dir: &Path, name: &str, subpkg: &str) -> Result<PathBuf, E
                 .unwrap_or_else(|| pkgs_dir.to_path_buf()),
         });
     }
-    // pkgs/<n>/<subpkg>/<v>/<r>/<arch>/pkg-meta -- walk three dir
-    // levels deep, collect, sort, take last (newest). The sort makes
-    // multi-version behaviour deterministic until version selection
-    // lands; taking the last avoids picking a superseded lower release.
-    let mut candidates: Vec<PathBuf> = walk_pkg_metas(&pkg_dir)?;
-    candidates.sort();
+    // pkgs/<n>/<subpkg>/<v>/<r>/<arch>/pkg-meta -- walk three dir levels
+    // deep, then pick the highest (version, release, arch) NUMERICALLY.
+    // A raw path sort would compare release lexically ("9" > "11") and
+    // pick a superseded lower release.
+    let candidates: Vec<PathBuf> = walk_pkg_metas(&pkg_dir)?;
     candidates
         .into_iter()
-        .next_back()
+        .max_by(|a, b| manifest_sort_key(a, &pkg_dir).cmp(&manifest_sort_key(b, &pkg_dir)))
         .ok_or_else(|| Error::PackageDirEmpty {
             name: name.into(),
             subpkg: subpkg.into(),
             dir: pkg_dir,
         })
+}
+
+/// Ordering key for a `<version>/<release>/<arch>/pkg-meta` path under a
+/// package dir: version components (numeric-aware), release (numeric),
+/// arch. Release and numeric version components sort by value, not by
+/// string, so 11 > 9 and 2.10 > 2.9.
+fn manifest_sort_key(meta: &Path, pkg_dir: &Path) -> (Vec<(u8, u64, String)>, u64, String) {
+    let rel = meta.strip_prefix(pkg_dir).unwrap_or(meta);
+    let comps: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    // comps == [version, release, arch, "pkg-meta"]
+    let version = comps.first().cloned().unwrap_or_default();
+    let release = comps.get(1).and_then(|r| r.parse::<u64>().ok()).unwrap_or(0);
+    let arch = comps.get(2).cloned().unwrap_or_default();
+    (version_components(&version), release, arch)
+}
+
+/// Split a version into comparable components. A numeric component sorts
+/// by value before any non-numeric one; `(0, n, "")` for digits, `(1, 0,
+/// raw)` for anything else. Fewer components sort below a longer prefix
+/// (2.42 < 2.42.1).
+fn version_components(v: &str) -> Vec<(u8, u64, String)> {
+    v.split(['.', '-', '_'])
+        .map(|p| match p.parse::<u64>() {
+            Ok(n) => (0u8, n, String::new()),
+            Err(_) => (1u8, 0u64, p.to_string()),
+        })
+        .collect()
 }
 
 fn walk_pkg_metas(root: &Path) -> Result<Vec<PathBuf>, Error> {
@@ -422,6 +454,45 @@ mod tests {
             got,
             pkgs.join("m4/lang/bg/1.4.19/2/x86_64/pkg-meta"),
             "expected release 2, got {got:?}"
+        );
+    }
+
+    #[test]
+    fn find_manifest_release_compare_is_numeric_not_lexical() {
+        // The libxcrypt case: same version, releases 7..11. A raw path
+        // sort makes "9" the max ("9" > "11" lexically) and picks the
+        // stale lower release; release 11 must win numerically.
+        let tmp = tempfile::tempdir().unwrap();
+        let pkgs = tmp.path().join("pkgs");
+        for rel in ["7", "8", "9", "10", "11"] {
+            let d = pkgs.join("libxcrypt/lib/4.5.2").join(rel).join("x86_64");
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("pkg-meta"), b"x").unwrap();
+        }
+        let got = find_manifest(&pkgs, "libxcrypt", "lib").unwrap();
+        assert_eq!(
+            got,
+            pkgs.join("libxcrypt/lib/4.5.2/11/x86_64/pkg-meta"),
+            "expected release 11 (numeric max), got {got:?}"
+        );
+    }
+
+    #[test]
+    fn find_manifest_version_compare_is_numeric_across_two_versions() {
+        // util-linux carried 2.41.4 and 2.42.1; the higher version wins,
+        // and the .9 vs .10 component must compare numerically.
+        let tmp = tempfile::tempdir().unwrap();
+        let pkgs = tmp.path().join("pkgs");
+        for (ver, rel) in [("2.41.4", "6"), ("2.42.1", "3"), ("2.42.9", "1"), ("2.42.10", "1")] {
+            let d = pkgs.join("util-linux/bin").join(ver).join(rel).join("x86_64");
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("pkg-meta"), b"x").unwrap();
+        }
+        let got = find_manifest(&pkgs, "util-linux", "bin").unwrap();
+        assert_eq!(
+            got,
+            pkgs.join("util-linux/bin/2.42.10/1/x86_64/pkg-meta"),
+            "expected 2.42.10 (numeric version max), got {got:?}"
         );
     }
 
