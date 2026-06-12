@@ -352,6 +352,7 @@ ul.up-flagged { margin: 0.3em 0; }
 .s-cancelled { color: var(--cancelled); }
 .s-skipped   { color: var(--skipped); }
 .s-interrupted { color: var(--interrupted); }
+.s-accepted  { color: var(--link); }
 
 li.job.s-failed       { border-color: var(--fail); }
 li.job.s-running      { border-color: var(--running); }

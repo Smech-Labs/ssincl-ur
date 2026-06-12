@@ -3330,6 +3330,7 @@
           h("th", { class: "num" }, "pend"),
           h("th", { class: "num" }, "bld"),
           h("th", { class: "num" }, "prop"),
+          h("th", { class: "num" }, "acpt"),
           h("th", { class: "num" }, "prom"),
           h("th", { class: "num" }, "blk"),
           h("th", { class: "num" }, "abnd"),
@@ -3353,6 +3354,7 @@
             h("td", { class: "num" }, String(t.pending)),
             h("td", { class: "num" }, String(t.building)),
             h("td", { class: `num ${stateClass("succeeded")}` }, String(t.proposed)),
+            h("td", { class: `num ${stateClass("accepted")}` }, String(t.accepted)),
             h("td", { class: `num ${stateClass("succeeded")}` }, String(t.promoted)),
             h(
               "td",

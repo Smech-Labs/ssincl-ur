@@ -95,6 +95,9 @@ pub struct TargetCounts {
     pub pending: i64,
     pub building: i64,
     pub proposed: i64,
+    /// Reviewed + accepted but staged (ABI cascade): held until the
+    /// soname-bumping dependency is accepted, then flushed atomically.
+    pub accepted: i64,
     pub promoted: i64,
     pub blocked: i64,
     pub abandoned: i64,
@@ -970,6 +973,7 @@ fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
                 SUM(CASE WHEN t.state = 'promoted'  THEN 1 ELSE 0 END),
                 SUM(CASE WHEN t.state = 'blocked'   THEN 1 ELSE 0 END),
                 SUM(CASE WHEN t.state = 'abandoned' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN t.state = 'accepted'  THEN 1 ELSE 0 END),
                 COUNT(t.id)
          FROM closures c
          LEFT JOIN targets t ON t.closure_id = c.id
@@ -992,7 +996,8 @@ fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
                     promoted: row.get(9)?,
                     blocked: row.get(10)?,
                     abandoned: row.get(11)?,
-                    total: row.get(12)?,
+                    accepted: row.get(12)?,
+                    total: row.get(13)?,
                 },
                 targets: Vec::new(),
             })
@@ -1024,9 +1029,10 @@ fn load_targets_grouped(
                       WHEN 'building'  THEN 1
                       WHEN 'blocked'   THEN 2
                       WHEN 'proposed'  THEN 3
-                      WHEN 'promoted'  THEN 4
-                      WHEN 'abandoned' THEN 5
-                      ELSE 6
+                      WHEN 'accepted'  THEN 4
+                      WHEN 'promoted'  THEN 5
+                      WHEN 'abandoned' THEN 6
+                      ELSE 7
                   END ASC,
                   name ASC",
     )?;
