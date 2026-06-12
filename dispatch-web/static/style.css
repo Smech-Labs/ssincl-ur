@@ -16,6 +16,24 @@
   --cancelled: #888;
   --skipped: #888;
   --interrupted: #b8860b;
+  /* Entity identity palette -- one hue family per domain object, the
+     single source of truth for every .id-*, .activity-entity-*, and
+     .build-target-* rule below. repo/registry share a rose hue
+     (registry lighter); package/recipe share a teal hue (recipe
+     lighter); closure owns orange. Kept anchors: target purple,
+     build blue, job desat-blue, scratch amber. Note: the
+     activity-source-* badges reuse some of these hexes but live on a
+     different axis (who held the token), so they are not vars here. */
+  --c-repo:     #0f5a2a;   /* dark green */
+  --c-registry: #2fa64f;   /* green, lighter than repo */
+  --c-package:  var(--link); /* blue */
+  --c-subpkg:   #3d7bff;   /* blue, slightly lighter than the main package */
+  --c-recipe:   #6aa3f5;   /* light blue */
+  --c-closure:  #c2a000;   /* yellow/gold */
+  --c-target:   #6f42c1;   /* purple (targets + proposals) */
+  --c-build:    var(--link); /* blue (canonical run; shares package blue) */
+  --c-job:      #777777;   /* gray */
+  --c-scratch:  #cc6a1f;   /* orange (off amber so it clears closure-yellow) */
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   /* Global SPA page width. Every view renders inside `main`, so this
      single knob caps the content column for the whole app -- sized to
@@ -258,8 +276,9 @@ table.builds td:first-child, table.builds th:first-child {
 }
 .build-status-cell { white-space: nowrap; font-weight: 600; }
 .build-target { font-size: 0.92em; }
-.build-target-closure, .build-target-scratch,
-a.build-target-closure, a.build-target-scratch { color: #b8860b; }
+.build-target-closure, a.build-target-closure { color: var(--c-closure); }
+.build-target-scratch, a.build-target-scratch { color: var(--c-scratch); }
+.build-target-repo,    a.build-target-repo    { color: var(--c-repo); }
 span.build-target-convergence { color: var(--fg-mute); }
 
 /* Scratch disk inspector: right-align the size/count columns, set
@@ -398,41 +417,26 @@ pre.log {
 
 .sha { color: var(--fg-mute); }
 
-/* ID color coding. Different ULIDs / opaque strings refer to
-   semantically different objects -- a build, a worker job, a
-   designer target, a recipe, a package. The default link blue
-   collapses them all to "clickable", so a scratch ULID and a
-   release ULID looked identical. Color the link by the kind of
-   ID it points to so the operator can tell at a glance.
-
-   Picks:
-   - id-build:         default link blue (the canonical build)
-   - id-build-scratch: amber (matches activity job-source chip;
-                       scratch dispatches are throwaway, distinct)
-   - id-job:           slightly desaturated to recede next to the
-                       owning build ULID
-   - id-target:        designer purple (matches the designer
-                       activity-source chip)
-   - id-recipe:        default link blue
-   - id-package:       default link blue
-*/
-a.id-build         { color: var(--link); }
-a.id-build-scratch { color: #b8860b; }
-a.id-job           { color: #5c7cd6; }
-a.id-target        { color: #6f42c1; }
-a.id-recipe        { color: var(--link); }
-a.id-package       { color: var(--link); }
-a.id-subpkg        { color: var(--link); }
+/* Object-ID colour coding. Every ULID / name that refers to a
+   domain object is coloured by the KIND of object it points to, so
+   a build, worker job, designer target, recipe, package, repo,
+   registry or closure is recognisable at a glance. The colour is
+   the same EVERYWHERE the ID appears -- link or plain text, list
+   cell, breadcrumb, or page heading -- so an ID never silently
+   drops to black just because it isn't a link in that spot. Hues
+   come from the entity palette vars in :root. */
+.id-build         { color: var(--c-build);   font-family: var(--mono); }
+.id-build-scratch { color: var(--c-scratch); font-family: var(--mono); }
+.id-job           { color: var(--c-job);     font-family: var(--mono); }
+.id-target        { color: var(--c-target);  font-family: var(--mono); }
+.id-recipe        { color: var(--c-recipe); }
+.id-package       { color: var(--c-package); }
+.id-subpkg        { color: var(--c-subpkg); }
+.id-repo          { color: var(--c-repo); }
+.id-registry      { color: var(--c-registry); }
+.id-closure       { color: var(--c-closure); }
 a.id-subpkg.active { font-weight: bold; }
 .packages-detail tr.active td { background: var(--row-hover, rgba(255,255,255,0.04)); }
-.id-build, .id-job, .id-target { font-family: var(--mono); }
-/* Non-link variants of the same labels (e.g. plain text in
-   headers, breadcrumbs) still get the color so a scratch ULID
-   reads scratch-amber even when it's the current page. */
-.id-build-scratch:not(a) { color: #b8860b; font-family: var(--mono); }
-.id-build:not(a)         { color: var(--fg); font-family: var(--mono); }
-.id-job:not(a)           { color: var(--fg); font-family: var(--mono); }
-.id-target:not(a)        { color: var(--fg); font-family: var(--mono); }
 
 /* Audit view */
 .audit-controls { margin-bottom: 0.6em; }
@@ -638,12 +642,15 @@ a.activity-entity:hover { text-decoration: underline; }
 /* Mirror the id-* colour palette used everywhere else in the
    SPA so a build ULID in the activity feed reads the same as
    the same ULID in the builds list or build header. */
-.activity-entity-build         { color: var(--link);  font-family: var(--mono); }
-.activity-entity-build-scratch { color: #b8860b;      font-family: var(--mono); }
-.activity-entity-job           { color: #5c7cd6;      font-family: var(--mono); }
-.activity-entity-target        { color: #6f42c1; }
-.activity-entity-package,
-.activity-entity-recipe        { color: var(--link); }
+.activity-entity-build         { color: var(--c-build);   font-family: var(--mono); }
+.activity-entity-build-scratch { color: var(--c-scratch); font-family: var(--mono); }
+.activity-entity-job           { color: var(--c-job);     font-family: var(--mono); }
+.activity-entity-target        { color: var(--c-target); }
+.activity-entity-package       { color: var(--c-package); }
+.activity-entity-recipe        { color: var(--c-recipe); }
+.activity-entity-closure       { color: var(--c-closure); }
+.activity-entity-repo          { color: var(--c-repo); }
+.activity-entity-registry      { color: var(--c-registry); }
 .activity-entity-rule          { color: var(--fg); }
 
 /* Trust view */

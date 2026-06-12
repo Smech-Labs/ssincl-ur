@@ -1330,7 +1330,7 @@
     }
     if (run && run.stage_repo) {
       return {
-        kind: "convergence",
+        kind: "repo",
         label: run.stage_repo,
         href: `#/repos/${encodeURIComponent(run.stage_repo)}`,
         title: run.registry ? `registry ${run.registry}` : undefined,
@@ -1441,15 +1441,17 @@
     if (r.recipes.length === 0) {
       return h("span", { class: "fg-mute" }, "--");
     }
-    if (r.recipes.length === 1) {
-      return h("span", null, r.recipes[0]);
+    const pkg = (name) => h("span", { class: "id-package" }, name);
+    const joinPkgs = (names) =>
+      names.flatMap((n, i) => (i === 0 ? [pkg(n)] : [", ", pkg(n)]));
+    if (r.recipes.length <= 3) {
+      return h("span", null, ...joinPkgs(r.recipes));
     }
-    const head = r.recipes.slice(0, 3).join(", ");
-    if (r.recipes.length <= 3) return h("span", null, head);
     return h(
       "span",
       { title: r.recipes.join(", ") },
-      `${head} +${r.recipes.length - 3}`,
+      ...joinPkgs(r.recipes.slice(0, 3)),
+      ` +${r.recipes.length - 3}`,
     );
   }
 
@@ -1668,8 +1670,20 @@
           `${closure.target_name} (${closure.closure_name})`,
         ),
       ),
-      run && metaRow("registry", String(run.registry || "--")),
-      run && metaRow("stage", String(run.stage_repo || "--")),
+      run &&
+        metaRow(
+          "registry",
+          run.registry
+            ? h("span", { class: "id-registry" }, String(run.registry))
+            : "--",
+        ),
+      run &&
+        metaRow(
+          "stage",
+          run.stage_repo
+            ? h("span", { class: "id-repo" }, String(run.stage_repo))
+            : "--",
+        ),
       run && metaRow("mode", String(run.mode || "--")),
       trigger && metaRow("trigger", trigger),
       run && run.recipe_path && metaRow(
@@ -2373,11 +2387,14 @@
               null,
               h(
                 "a",
-                { href: `#/registries/${encodeURIComponent(r.name)}/recipes` },
+                {
+                  class: "id-registry",
+                  href: `#/registries/${encodeURIComponent(r.name)}/recipes`,
+                },
                 r.name,
               ),
             ),
-            h("td", null, r.stage_repo),
+            h("td", null, h("span", { class: "id-repo" }, r.stage_repo)),
             h("td", null, String(r.recipes_total)),
             h("td", { class: "sha" }, (r.git_sha || "--").slice(0, 12)),
           ),
@@ -2646,7 +2663,7 @@
               h(
                 "tr",
                 null,
-                h("td", null, s.name),
+                h("td", null, h("span", { class: "id-repo" }, s.name)),
                 h("td", null, s.tuf_root_path),
                 h(
                   "td",
@@ -2689,7 +2706,7 @@
               h(
                 "tr",
                 null,
-                h("td", null, r.name),
+                h("td", null, h("span", { class: "id-repo" }, r.name)),
                 h("td", null, r.url),
                 h("td", null, r.tuf_root_path),
                 h(
@@ -2733,11 +2750,11 @@
               h(
                 "tr",
                 null,
-                h("td", null, r.name),
+                h("td", null, h("span", { class: "id-registry" }, r.name)),
                 h("td", { class: "url" }, r.git_url),
                 h("td", null, r.git_ref),
                 h("td", null, r.shape),
-                h("td", null, r.publishes_to),
+                h("td", null, h("span", { class: "id-repo" }, r.publishes_to)),
                 h("td", null, r.stage_max),
               ),
             ),
@@ -2774,7 +2791,7 @@
               h(
                 "tr",
                 null,
-                h("td", null, r.name),
+                h("td", null, h("span", { class: "id-registry" }, r.name)),
                 h("td", { class: "url" }, r.git_url),
                 h("td", null, r.git_ref),
                 h("td", null, r.shape),
@@ -2896,7 +2913,7 @@
                   null,
                   h(
                     "a",
-                    { href: `#/repos/${encodeURIComponent(s.repo_name)}` },
+                    { class: "id-repo", href: `#/repos/${encodeURIComponent(s.repo_name)}` },
                     s.repo_name,
                   ),
                 ),
@@ -2906,7 +2923,7 @@
                   s.buildroot_repo
                     ? h(
                         "a",
-                        { href: `#/repos/${encodeURIComponent(s.buildroot_repo)}` },
+                        { class: "id-repo", href: `#/repos/${encodeURIComponent(s.buildroot_repo)}` },
                         s.buildroot_label,
                       )
                     : s.buildroot_label,
@@ -3349,7 +3366,7 @@
             "tr",
             null,
             h("td", { class: "actions" }, closureActions(c)),
-            h("td", null, c.name),
+            h("td", null, h("span", { class: "id-closure" }, c.name)),
             h("td", null, c.state),
             h("td", { class: "num" }, String(t.pending)),
             h("td", { class: "num" }, String(t.building)),
@@ -3550,7 +3567,13 @@
             h("td", { title: targetTitle },
               targetCellLink(p, designerTargetLabel(p)),
             ),
-            h("td", { class: "closure" }, p.closure_name || "--"),
+            h(
+              "td",
+              { class: "closure" },
+              p.closure_name
+                ? h("span", { class: "id-closure" }, p.closure_name)
+                : "--",
+            ),
             h("td", { class: "rationale", title: p.rationale || "" }, ellipsize(p.rationale, 120)),
           );
         }),
@@ -3621,12 +3644,12 @@
             null,
             h("td", { class: "actions" }, actionCell),
             h("td", null, fmtAgo(s.decided_at || s.created_at)),
-            h("td", { title: s.name || "" }, h("span", { class: "id-target" }, ellipsize(s.name, 24))),
+            h("td", { title: s.name || "" }, h("span", { class: "id-recipe" }, ellipsize(s.name, 24))),
             h(
               "td",
               { title: s.closure_name || s.closure_id || "" },
               s.closure_name
-                ? ellipsize(s.closure_name, 16)
+                ? h("span", { class: "id-closure" }, ellipsize(s.closure_name, 16))
                 : h("span", { class: "muted" }, "--"),
             ),
             h("td", null, s.source_kind),
@@ -4081,7 +4104,7 @@
       "dl",
       { class: "review-dl" },
       h("dt", null, "closure"),
-      h("dd", null, h("a", { href: "#/designer" }, prov.closure_name || prov.closure_id || "--")),
+      h("dd", null, h("a", { class: "id-closure", href: "#/designer" }, prov.closure_name || prov.closure_id || "--")),
       h("dt", null, "author"),
       h("dd", null, authorLabel),
       h("dt", null, "attempt"),
@@ -4096,11 +4119,11 @@
       "dl",
       { class: "review-dl" },
       h("dt", null, "registry"),
-      h("dd", null, dest.registry || "--"),
+      h("dd", null, dest.registry ? h("span", { class: "id-registry" }, dest.registry) : "--"),
       h("dt", null, "recipe dest"),
       h("dd", { class: "path" }, dest.recipe_dest || "--"),
       h("dt", null, "stage repo"),
-      h("dd", null, dest.stage_repo || "--"),
+      h("dd", null, dest.stage_repo ? h("span", { class: "id-repo" }, dest.stage_repo) : "--"),
     );
     return h(
       "div",
@@ -4958,7 +4981,7 @@
       h("dt", null, "state"),
       h("dd", null, h("span", { class: stateClass(t.state) }, t.state)),
       h("dt", null, "closure"),
-      h("dd", null, h("a", { href: "#/designer" }, d.closure_name)),
+      h("dd", null, h("a", { class: "id-closure", href: "#/designer" }, d.closure_name)),
       h("dt", null, "topo rank"),
       h("dd", null, String(t.topo_rank)),
       renderUpstreamRows(t.upstream),
@@ -6840,13 +6863,15 @@
       return h("span", { class: "fg-mute" }, "--");
     }
     const total = r.recipes_total || r.recipes.length;
-    const head = r.recipes.slice(0, 3).join(", ");
-    const label =
-      total <= 3 ? head : `${head} +${total - 3}`;
+    const shown = r.recipes.slice(0, 3);
+    const parts = shown.flatMap((n, i) =>
+      (i === 0 ? [] : [", "]).concat(h("span", { class: "id-recipe" }, n)),
+    );
+    if (total > 3) parts.push(` +${total - 3}`);
     const fail = r.recipes_fail
       ? h("span", { class: "s-failed" }, ` ${r.recipes_fail} failed`)
       : null;
-    return h("span", { title: r.recipes.join(", ") }, label, fail);
+    return h("span", { title: r.recipes.join(", ") }, ...parts, fail);
   }
 
   // Shared: render a runs table. `showRepo: true` adds a repo column
@@ -7095,11 +7120,24 @@
     });
   }
 
+  // Render a list of object names as coloured id-* spans joined by a
+  // separator, so recipe/package/repo names read consistently even in
+  // a comma- or space-delimited inline list.
+  function joinIds(names, cls, sep) {
+    const s = sep == null ? ", " : sep;
+    return names.flatMap((n, i) => (i === 0 ? [] : [s]).concat(h("span", { class: cls }, n)));
+  }
+
   function renderConvergenceRegistry(reg, buildingSet) {
     const wrap = h("div", { class: "converge-registry" });
     if (reg.error) {
       wrap.appendChild(
-        h("h2", null, reg.registry, h("span", { class: "health health-red" }, "error")),
+        h(
+          "h2",
+          null,
+          h("span", { class: "id-registry" }, reg.registry),
+          h("span", { class: "health health-red" }, "error"),
+        ),
       );
       wrap.appendChild(
         h("div", { class: "err" }, `registry failed to load: ${reg.error}`),
@@ -7114,9 +7152,17 @@
     const running = buildingSet || new Set();
     const building = (reg.buildable || []).filter((n) => running.has(n));
     const buildable = (reg.buildable || []).filter((n) => !running.has(n));
-    let summary = `${reg.registry} -- ${built.length} built / ${building.length} building / ${buildable.length} buildable / ${blocked.length} blocked`;
-    if (suppressed.length) summary += ` / ${suppressed.length} suppressed`;
-    wrap.appendChild(h("h2", null, summary, healthBadge(reg)));
+    let stats = `${built.length} built / ${building.length} building / ${buildable.length} buildable / ${blocked.length} blocked`;
+    if (suppressed.length) stats += ` / ${suppressed.length} suppressed`;
+    wrap.appendChild(
+      h(
+        "h2",
+        null,
+        h("span", { class: "id-registry" }, reg.registry),
+        ` -- ${stats}`,
+        healthBadge(reg),
+      ),
+    );
     if (suppressed.length) {
       wrap.appendChild(h("h3", null, `suppressed -- not converging (${suppressed.length})`));
       wrap.appendChild(
@@ -7142,7 +7188,7 @@
               return h(
                 "tr",
                 null,
-                h("td", null, s.name),
+                h("td", null, h("span", { class: "id-recipe" }, s.name)),
                 h("td", { class: r.cls }, r.text),
                 h("td", null, rebuildBtn(reg.registry, s.name)),
               );
@@ -7153,11 +7199,11 @@
     }
     if (building.length) {
       wrap.appendChild(h("h3", null, `building now (${building.length})`));
-      wrap.appendChild(h("p", { class: "converge-list converge-building" }, building.join(", ")));
+      wrap.appendChild(h("p", { class: "converge-list converge-building" }, ...joinIds(building, "id-recipe")));
     }
     if (buildable.length) {
       wrap.appendChild(h("h3", null, `buildable now (${buildable.length})`));
-      wrap.appendChild(h("p", { class: "converge-list" }, buildable.join(", ")));
+      wrap.appendChild(h("p", { class: "converge-list" }, ...joinIds(buildable, "id-recipe")));
     }
     if (blocked.length) {
       wrap.appendChild(h("h3", null, `blocked (${blocked.length})`));
@@ -7177,8 +7223,14 @@
               h(
                 "tr",
                 null,
-                h("td", null, b.name),
-                h("td", null, (b.waiting_on || []).join(", ") || "--"),
+                h("td", null, h("span", { class: "id-recipe" }, b.name)),
+                h(
+                  "td",
+                  null,
+                  (b.waiting_on || []).length
+                    ? joinIds(b.waiting_on, "id-recipe")
+                    : "--",
+                ),
               ),
             ),
           ),
@@ -7191,7 +7243,7 @@
           "details",
           { class: "converge-built" },
           h("summary", null, `built (${built.length})`),
-          h("p", { class: "converge-list" }, built.join(", ")),
+          h("p", { class: "converge-list" }, joinIds(built, "id-recipe")),
         ),
       );
     }
@@ -8897,7 +8949,7 @@
       );
       if (c.drift.length) {
         wrap.appendChild(
-          h("p", { class: "fg-mute" }, `drift (unwatched but watchable): ${c.drift.join(" ")}`),
+          h("p", { class: "fg-mute" }, "drift (unwatched but watchable): ", ...joinIds(c.drift, "id-recipe", " ")),
         );
       }
     }
@@ -8945,7 +8997,7 @@
             h(
               "tr",
               null,
-              h("td", null, u.name, u.flagged ? h("span", { class: "up-flag", title: u.detail }, " !") : null),
+              h("td", null, h("span", { class: "id-recipe" }, u.name), u.flagged ? h("span", { class: "up-flag", title: u.detail }, " !") : null),
               h("td", { class: "fg-mute backend" }, u.backend),
               h("td", { class: upstreamOutcomeClass(u), title: u.detail }, u.outcome),
               h("td", { class: "fg-mute" }, u.age),
