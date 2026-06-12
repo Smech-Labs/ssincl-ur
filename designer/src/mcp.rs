@@ -837,6 +837,7 @@ fn target_counts_by_state(
         TargetState::Pending,
         TargetState::Building,
         TargetState::Proposed,
+        TargetState::Accepted,
         TargetState::Promoted,
         TargetState::Blocked,
         TargetState::Abandoned,
