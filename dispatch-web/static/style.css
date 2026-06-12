@@ -968,11 +968,16 @@ table.license-patterns a.snippet-link:hover { color: var(--fg); text-decoration:
    text columns truncated to a few characters while the counters
    bathed in whitespace. Same rationale as table.builds further
    up. The nowrap + ellipsis rules above still kick in per cell. */
-.designer-detail table { margin-bottom: 0.8em; table-layout: auto; }
+.designer-detail table,
+.designer-target-detail table { margin-bottom: 0.8em; table-layout: auto; }
 .designer-detail td.rationale,
 .designer-detail td.summary,
 .designer-detail td.detail,
-.designer-detail td.desc {
+.designer-detail td.desc,
+.designer-target-detail td.rationale,
+.designer-target-detail td.summary,
+.designer-target-detail td.detail,
+.designer-target-detail td.desc {
   /* Free-text columns -- let them eat the leftover horizontal
      space. They're the reason we opted out of fixed layout. */
   width: 100%;
@@ -980,11 +985,16 @@ table.license-patterns a.snippet-link:hover { color: var(--fg); text-decoration:
 .designer-detail td.rationale,
 .designer-detail td.summary,
 .designer-detail td.detail,
-.designer-detail td.desc {
+.designer-detail td.desc,
+.designer-target-detail td.rationale,
+.designer-target-detail td.summary,
+.designer-target-detail td.detail,
+.designer-target-detail td.desc {
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   color: var(--fg-mute);
 }
-.designer-detail td.kind { font-weight: 600; }
+.designer-detail td.kind,
+.designer-target-detail td.kind { font-weight: 600; }
 
 /* Attempts table: the parent-id chip + a row-flash class wired by
    attemptParentChip's onclick scroll-to. Keeps the chip subdued so
@@ -1026,7 +1036,10 @@ table.license-patterns a.snippet-link:hover { color: var(--fg); text-decoration:
 }
 
 /* Designer approval action buttons (proposals / suggestions). */
-td.actions { white-space: nowrap; }
+/* Action buttons are never truncatable text -- opt out of the
+   universal overflow:hidden so a wider label like "withdraw" is
+   never clipped to an ellipsis. */
+td.actions { white-space: nowrap; overflow: visible; }
 button.act {
   font: inherit;
   font-size: 0.85em;
