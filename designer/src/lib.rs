@@ -19,6 +19,7 @@
 // it crosses serde_json's default 128-frame expansion budget.
 #![recursion_limit = "256"]
 
+pub mod abi_index;
 pub mod cli;
 pub mod closure;
 pub mod config;

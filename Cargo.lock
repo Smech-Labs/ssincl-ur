@@ -1235,6 +1235,7 @@ version = "0.0.0"
 dependencies = [
  "autobuilder-api",
  "autobuilder-core",
+ "autobuilder-rebuild",
  "base64",
  "bzip2",
  "crossterm",

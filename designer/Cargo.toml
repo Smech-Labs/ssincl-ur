@@ -23,6 +23,10 @@ path = "src/bin/designer-api.rs"
 
 [dependencies]
 autobuilder-api = { path = "../autobuilder-api" }
+# Pure-metadata ABI-cascade detection (diff_abi / propagate /
+# ReverseDepIndex). No build-running code; designer provides the
+# concrete stage-repo index in abi_index.rs. See docs/design/abi-rebuild.md.
+autobuilder-rebuild = { path = "../autobuilder-rebuild" }
 deploy-env = { path = "../deploy-env" }
 dispatch-token = { path = "../dispatch-token" }
 libc = { workspace = true }
