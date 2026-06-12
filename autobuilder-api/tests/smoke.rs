@@ -5,11 +5,14 @@
 
 use autobuilder_api::{
     API_V1, API_VERSION, ApiError, ArtifactRef, BuildMode, ERR_BAD_REQUEST, ERR_CONFLICT,
-    ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND, ERR_NOT_IMPLEMENTED, ERR_UNAUTHORIZED, Error, Job,
-    JobEvent, JobId, JobState, JobSubmitRequest, LogEvent, LogStream, RegistryName,
-    RegistryOrder, RegistrySummary, Role, Run, RunSummary, Scope, StageRepoIndex,
-    StageRepoName, TOKEN_AUDIENCE, TokenClaims, Trigger, audit, job, job_events, job_log, jobs,
-    registries, registry_order, registry_refresh, stage_repo_index, stage_repo_runs,
+    ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND, ERR_NOT_IMPLEMENTED, ERR_SOURCE_NOT_CACHED,
+    ERR_UNAUTHORIZED, Error, Job, JobEvent, JobFailureKind, JobId, JobState, JobSubmitRequest,
+    LogEvent, LogStream, RecipeDetail, RecipeFile, RecipeName, RecipeSummary, RegistryName,
+    RegistryOrder, RegistrySummary, Role, Run, RunSummary, Scope, SourceDiffEntry, SourceDiffFile,
+    SourceDiffStat, SourceDiffStatus, StageRepoIndex, StageRepoName, TOKEN_AUDIENCE, TokenClaims,
+    Trigger, audit, job, job_events, job_log, jobs, registries, registry_order, registry_recipe,
+    registry_recipes, registry_refresh, source_diff_file, source_diff_stat, stage_repo_index,
+    stage_repo_runs,
 };
 
 fn roundtrip<T>(v: &T) -> T
@@ -81,6 +84,40 @@ fn paths_match_spec() {
         "/api/v1/stage-repo/bootstrap-stage1/runs"
     );
     assert_eq!(audit(), "/api/v1/audit");
+
+    assert_eq!(
+        registry_recipes(&rname),
+        "/api/v1/registries/native/recipes"
+    );
+    let recipe: RecipeName = "m4".into();
+    assert_eq!(
+        registry_recipe(&rname, &recipe),
+        "/api/v1/registries/native/recipes/m4"
+    );
+    assert_eq!(source_diff_stat(), "/api/v1/source-diff/stat");
+    assert_eq!(source_diff_file(), "/api/v1/source-diff/file");
+}
+
+#[test]
+fn newtype_as_str_round_trips() {
+    // From<&str> via .into(), then as_str() back, for every newtype.
+    let jid: JobId = "01J".into();
+    let rid: autobuilder_api::RunId = "01R".into();
+    let rn: RecipeName = "m4".into();
+    let reg: RegistryName = "native".into();
+    let sr: StageRepoName = "stage1".into();
+    assert_eq!(jid.as_str(), "01J");
+    assert_eq!(rid.as_str(), "01R");
+    assert_eq!(rn.as_str(), "m4");
+    assert_eq!(reg.as_str(), "native");
+    assert_eq!(sr.as_str(), "stage1");
+
+    // From<String> for every newtype (distinct impl from From<&str>).
+    assert_eq!(JobId::from("a".to_string()).as_str(), "a");
+    assert_eq!(autobuilder_api::RunId::from("b".to_string()).as_str(), "b");
+    assert_eq!(RecipeName::from("c".to_string()).as_str(), "c");
+    assert_eq!(RegistryName::from("d".to_string()).as_str(), "d");
+    assert_eq!(StageRepoName::from("e".to_string()).as_str(), "e");
 }
 
 #[test]
@@ -92,6 +129,7 @@ fn job_state_serializes_lowercase() {
         (JobState::Failed, "\"failed\""),
         (JobState::Skipped, "\"skipped\""),
         (JobState::Cancelled, "\"cancelled\""),
+        (JobState::Interrupted, "\"interrupted\""),
     ];
     for (state, expected) in cases {
         assert_eq!(serde_json::to_string(&state).unwrap(), expected);
@@ -397,4 +435,250 @@ fn error_display_does_not_panic() {
 
     let ni = Error::NotImplemented;
     assert_eq!(ni.to_string(), "not implemented");
+}
+
+#[test]
+fn job_failure_kind_serializes_lowercase() {
+    let cases = [
+        (JobFailureKind::Compile, "\"compile\""),
+        (JobFailureKind::Repro, "\"repro\""),
+        (JobFailureKind::Sandbox, "\"sandbox\""),
+        (JobFailureKind::Interrupted, "\"interrupted\""),
+        (JobFailureKind::Other, "\"other\""),
+    ];
+    for (kind, expected) in cases {
+        assert_eq!(serde_json::to_string(&kind).unwrap(), expected);
+        roundtrip(&kind);
+    }
+}
+
+#[test]
+fn source_diff_status_serializes_lowercase() {
+    let cases = [
+        (SourceDiffStatus::Added, "\"added\""),
+        (SourceDiffStatus::Removed, "\"removed\""),
+        (SourceDiffStatus::Modified, "\"modified\""),
+        (SourceDiffStatus::Renamed, "\"renamed\""),
+    ];
+    for (status, expected) in cases {
+        assert_eq!(serde_json::to_string(&status).unwrap(), expected);
+        roundtrip(&status);
+    }
+}
+
+#[test]
+fn source_not_cached_code_is_kebab_case() {
+    assert_eq!(ERR_SOURCE_NOT_CACHED, "source-not-cached");
+}
+
+#[test]
+fn job_round_trips_with_all_optional_fields_populated() {
+    let job = Job {
+        id: "01J6XYZ".into(),
+        run_id: "01J6RUN".into(),
+        recipe: "gcc".into(),
+        layer: 7,
+        state: JobState::Failed,
+        started_at: Some("2026-05-15T12:00:00Z".into()),
+        finished_at: Some("2026-05-15T12:30:00Z".into()),
+        duration_s: Some(1800),
+        artifacts: vec![ArtifactRef {
+            name: "gcc".into(),
+            subpkg: "lib".into(),
+            version: "13.2.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+            sha256: "f".repeat(64),
+        }],
+        log_path: Some("/data/state/work/01J6XYZ/log".into()),
+        failure_kind: Some(JobFailureKind::Repro),
+        version: "13.2.0".into(),
+        release: 1,
+    };
+    let s = serde_json::to_string(&job).unwrap();
+    assert!(s.contains("\"log_path\""), "{s}");
+    assert!(s.contains("\"failure_kind\":\"repro\""), "{s}");
+    assert!(s.contains("\"version\":\"13.2.0\""), "{s}");
+    roundtrip(&job);
+
+    // failure_kind omitted on a non-failed job (skip_serializing_if).
+    let ok = Job {
+        state: JobState::Succeeded,
+        failure_kind: None,
+        log_path: None,
+        ..job
+    };
+    let s = serde_json::to_string(&ok).unwrap();
+    assert!(!s.contains("failure_kind"), "{s}");
+    assert!(!s.contains("log_path"), "{s}");
+}
+
+#[test]
+fn run_round_trips_with_scratch_recipe_path() {
+    let run = Run {
+        id: "01J6RUN".into(),
+        trigger: Trigger::Manual {
+            operator: "sofar".into(),
+        },
+        mode: BuildMode::Release,
+        registry: "_scratch".into(),
+        registry_sha: String::new(),
+        stage_repo: "scratch".into(),
+        started_at: "2026-05-15T12:00:00Z".into(),
+        finished_at: Some("2026-05-15T12:05:00Z".into()),
+        summary: RunSummary {
+            layers_total: 1,
+            layers_done: 1,
+            recipes_total: 1,
+            recipes_ok: 1,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        },
+        recipe_path: Some("/home/dev/my-recipe".into()),
+    };
+    let s = serde_json::to_string(&run).unwrap();
+    assert!(s.contains("\"recipe_path\":\"/home/dev/my-recipe\""), "{s}");
+    roundtrip(&run);
+}
+
+#[test]
+fn job_submit_request_scratch_with_closure_store_round_trips() {
+    let req = JobSubmitRequest {
+        registry: None,
+        recipe: None,
+        recipe_path: Some("/home/dev/closure/member".into()),
+        stage_repo: Some("scratch".into()),
+        closure_store: Some("/data/designer/closures/foo/store".into()),
+        mode: BuildMode::Release,
+    };
+    let s = serde_json::to_string(&req).unwrap();
+    assert!(!s.contains("\"registry\""), "registry omitted when None: {s}");
+    assert!(s.contains("\"closure_store\""), "{s}");
+    roundtrip(&req);
+}
+
+#[test]
+fn recipe_browsing_dtos_round_trip() {
+    let summary = RecipeSummary {
+        name: "m4".into(),
+        version: "1.4.21".into(),
+        release: 1,
+        description: Some("macro processor".into()),
+        license_hint: Some("GPL-3.0-or-later".into()),
+        build_deps_count: 3,
+        has_patches: true,
+    };
+    roundtrip(&summary);
+
+    // Optional fields omitted on the wire when absent.
+    let bare = RecipeSummary {
+        description: None,
+        license_hint: None,
+        ..summary
+    };
+    let s = serde_json::to_string(&bare).unwrap();
+    assert!(!s.contains("description"), "{s}");
+    assert!(!s.contains("license_hint"), "{s}");
+
+    let detail = RecipeDetail {
+        name: "m4".into(),
+        version: "1.4.21".into(),
+        release: 1,
+        recipe_toml: "[package]\nname = \"m4\"\n".into(),
+        patches: vec!["0001-fix.patch".into()],
+        files: vec![
+            RecipeFile {
+                name: "0001-fix.patch".into(),
+                bytes: 42,
+                text: Some("--- a\n+++ b\n".into()),
+                note: None,
+            },
+            RecipeFile {
+                name: "upstream-key.asc".into(),
+                bytes: 3100,
+                text: None,
+                note: Some("binary".into()),
+            },
+        ],
+    };
+    roundtrip(&detail);
+
+    // Empty patches/files still round-trip.
+    let empty = RecipeDetail {
+        patches: vec![],
+        files: vec![],
+        ..detail
+    };
+    roundtrip(&empty);
+}
+
+#[test]
+fn source_diff_dtos_round_trip() {
+    let entry = SourceDiffEntry {
+        path: "src/main.c".into(),
+        status: SourceDiffStatus::Modified,
+        old_path: None,
+        added_lines: 12,
+        removed_lines: 3,
+        old_bytes: 800,
+        new_bytes: 920,
+        binary: false,
+    };
+    roundtrip(&entry);
+
+    let renamed = SourceDiffEntry {
+        path: "src/new.c".into(),
+        status: SourceDiffStatus::Renamed,
+        old_path: Some("src/old.c".into()),
+        ..entry.clone()
+    };
+    let s = serde_json::to_string(&renamed).unwrap();
+    assert!(s.contains("\"status\":\"renamed\""), "{s}");
+    assert!(s.contains("\"old_path\":\"src/old.c\""), "{s}");
+    roundtrip(&renamed);
+
+    let stat = SourceDiffStat {
+        old_sha: "a".repeat(64),
+        new_sha: "b".repeat(64),
+        entries: vec![entry, renamed],
+        files_changed: 2,
+        added_lines: 24,
+        removed_lines: 6,
+        renames_truncated: true,
+    };
+    roundtrip(&stat);
+
+    // Identical pair: empty entries, zero totals (never an error).
+    let same = SourceDiffStat {
+        old_sha: "c".repeat(64),
+        new_sha: "c".repeat(64),
+        entries: vec![],
+        files_changed: 0,
+        added_lines: 0,
+        removed_lines: 0,
+        renames_truncated: false,
+    };
+    roundtrip(&same);
+
+    let file = SourceDiffFile {
+        path: "src/main.c".into(),
+        status: SourceDiffStatus::Modified,
+        old_path: None,
+        old_bytes: 800,
+        new_bytes: 920,
+        diff: Some("@@ -1 +1 @@\n-a\n+b\n".into()),
+        note: None,
+    };
+    roundtrip(&file);
+
+    // Binary/over-cap: diff None, note set.
+    let capped = SourceDiffFile {
+        diff: None,
+        note: Some("binary".into()),
+        ..file
+    };
+    let s = serde_json::to_string(&capped).unwrap();
+    assert!(!s.contains("\"diff\""), "diff omitted when None: {s}");
+    assert!(s.contains("\"note\":\"binary\""), "{s}");
+    roundtrip(&capped);
 }
