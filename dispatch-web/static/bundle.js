@@ -7383,7 +7383,7 @@
           h("td", { class: "actions" }, [
             decideBtn("resolve", "ok", () => licenseScanResolve(s)),
           ]),
-          h("td", null, scanDetailLink(s, s.recipe)),
+          h("td", null, scanDetailLink(s, s.recipe, "id-recipe")),
           h("td", null, s.review_reason || "--"),
           h("td", null, scanDetailLink(
             s, String(s.unknown_unresolved != null ? s.unknown_unresolved : 0))),
@@ -7402,7 +7402,7 @@
         h(
           "tr",
           null,
-          h("td", null, scanDetailLink(s, s.recipe)),
+          h("td", null, scanDetailLink(s, s.recipe, "id-recipe")),
           h("td", null, h("span", { class: `scan-status ${s.status}` }, s.status)),
           h("td", { class: "muted", title: s.note || "" },
             s.status === "resolved" ? (s.resolved_by || "?") : (s.attached_by || "?")),
@@ -7427,11 +7427,14 @@
     );
   }
 
-  // Click-through from a scan row to its evidence modal.
-  function scanDetailLink(s, text) {
+  // Click-through from a scan row to its evidence modal. `cls` colours
+  // the link by object kind (id-recipe for the recipe column); the
+  // numeric unknowns column passes none.
+  function scanDetailLink(s, text, cls) {
     return h(
       "a",
       {
+        class: cls || null,
         href: "#",
         title: "inspect the scan's unidentified files",
         onclick: (ev) => {
