@@ -7685,9 +7685,35 @@
           /permission|permitted|redistribut|licensed under|license as published|terms of the|public domain|warranty|free software|spdx-license-identifier/i;
         const hasSignal = (g) =>
           !!g.u.suggested_spdx || LICENSE_SIGNAL.test(g.u.snippet || "");
+        // Path triage, mirroring license-mcp's aggregation
+        // DEFAULT_SKIP_PATTERNS (license-mcp/src/aggregate.rs): a
+        // file the server policy excludes from the computed SPDX
+        // can never be the project's own license, so its FSFUL* /
+        // FSFAP autotools-boilerplate header must not read as
+        // evidence here. configure, aclocal.m4, install-sh and the
+        // rest carry "free software"/"warranty" text and would
+        // otherwise pass the snippet gate above in every package.
+        // `*.x` = suffix, `/x` = exact basename, else substring --
+        // the same tiny matcher the server uses.
+        const SKIP_PATTERNS = [
+          "vendor/", "third_party/", "3rdparty/", "external/", "deps/",
+          "node_modules/", "Godeps/", "subprojects/",
+          "/configure", "configure.ac", "Makefile.am", "Makefile.in",
+          "*.m4", "config.guess", "config.sub", "config.h.in",
+          "/compile", "depcomp", "install-sh", "ltmain.sh", "/missing",
+          "mkinstalldirs", "ylwrap", "autom4te.cache/",
+        ];
+        const skipMatch = (label) => SKIP_PATTERNS.some((p) =>
+          p.startsWith("*.") ? label.endsWith(p.slice(1))
+            : p.startsWith("/") ? label.split("/").pop() === p.slice(1)
+            : label.includes(p));
+        // A group buries only when EVERY contributing file is
+        // policy-skipped; a real source file sharing the same
+        // snippet keeps the group visible.
+        const isBoilerplate = (g) => g.labels.length > 0 && g.labels.every(skipMatch);
         const groups = [...bySnippet.values()];
-        const evidence = groups.filter(hasSignal);
-        const noise = groups.filter((g) => !hasSignal(g));
+        const evidence = groups.filter((g) => hasSignal(g) && !isBoilerplate(g));
+        const noise = groups.filter((g) => !hasSignal(g) || isBoilerplate(g));
 
         let tabs = evidence;
         let idx = 0;
@@ -7797,8 +7823,8 @@
           ));
           if (noiseBtn) {
             noiseBtn.textContent = noiseShown
-              ? "hide no-signal"
-              : `show ${noise.length} no-signal (${noiseFiles} files)`;
+              ? "hide buried"
+              : `show ${noise.length} buried (${noiseFiles} files)`;
             strip.appendChild(noiseBtn);
           }
           renderPanel();
