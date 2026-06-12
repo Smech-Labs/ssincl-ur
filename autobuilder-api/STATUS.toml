@@ -1,77 +1,62 @@
-phase = "implementing"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-api.md"
-progress_pct = 75
+progress_pct = 95
 last_updated = "2026-06-12"
 notes = """
-2026-06-12: Status reconciled with reality. The crate is no longer a
-bare scaffold -- it is the live wire-protocol contract the whole
-pipeline compiles against, consumed by 9 crates: dispatcher (the
-daemon/server side), designer, dispatch-cli, dispatch-token,
+2026-06-12: Reached MVP. The crate is the live wire-protocol contract
+the whole pipeline compiles against, consumed by 9 crates: dispatcher
+(daemon/server side), designer, dispatch-cli, dispatch-token,
 dispatch-web, license-mcp, upstream-resolver, repo-server, repo-layout.
-API_VERSION held at "1" across every addition since the scaffold; all
-growth has been backward-compatible (optional fields, new types), so
-no major bump has been needed.
+API_VERSION held at "1"; all growth since scaffold has been
+backward-compatible (optional fields, new types). Still
+serde/serde_json/thiserror only, zero internal path-deps -- the
+trust-domain key invariant. proptest is a dev-only dependency.
 
-Surface today (still serde/serde_json/thiserror only, zero internal
-path-deps -- key invariant intact):
+Surface: JobId/RunId/RecipeName/RegistryName/StageRepoName newtypes;
+ArtifactRef, Job (log_path, failure_kind, version, release), RunSummary,
+Run (recipe_path), JobSubmitRequest (recipe_path/stage_repo/
+closure_store; registry now optional); RecipeSummary/RecipeDetail/
+RecipeFile; SourceDiffStatus/Entry/Stat/File; JobState (+Interrupted),
+JobFailureKind, BuildMode, Trigger, Role (+Curator), LogStream;
+LogEvent, JobEvent; Scope, TokenClaims, TOKEN_AUDIENCE; ApiError + ERR_*
+(incl. source-not-cached). 14 path helpers. openapi.yaml is in sync.
 
-  - Newtypes: JobId, RunId, RecipeName, RegistryName, StageRepoName.
-  - Job/run DTOs: ArtifactRef, Job (now carries log_path,
-    failure_kind, version, release), RunSummary, Run (carries
-    recipe_path for scratch dispatch), JobSubmitRequest (gained
-    recipe_path, stage_repo, closure_store for scratch + per-closure
-    store dispatch).
-  - Enums: JobState (+Interrupted), JobFailureKind (new:
-    compile/repro/sandbox/interrupted/other), BuildMode, Trigger.
-  - Recipe browsing (new since scaffold): RecipeSummary, RecipeDetail,
-    RecipeFile + endpoints registry_recipes / registry_recipe.
-  - Source-diff review slice (new): SourceDiffStatus, SourceDiffEntry,
-    SourceDiffStat, SourceDiffFile + endpoints source_diff_stat /
-    source_diff_file + ERR_SOURCE_NOT_CACHED.
-  - Auth: Role gained Curator (designer-domain approvals); Scope,
-    TokenClaims, TOKEN_AUDIENCE unchanged.
-  - Events, paths, errors as before plus the additions above.
+MVP acceptance (docs/components/autobuilder-api.md) -- status:
+  [x] Every endpoint has typed request + response.
+  [x] openapi.yaml covers every endpoint; structural integrity +
+      ref-resolution checked in-crate (see caveat below).
+  [x] All DTOs round-trip via serde_json byte-identically
+      (tests/smoke.rs + tests/proptest.rs).
+  [x] TokenClaims serialize with documented field names + audience.
+  [x] Coverage 100% region/line (cargo llvm-cov 2026-06-12), past the
+      >=90% gate. Was 72% before this session.
+  [x] Zero internal path = "../X" dependencies.
 
-Tests: tests/smoke.rs, 17 cases, all green (serde round-trips, enum
-string forms, path helpers, scope globbing, ApiError +/- details,
-TokenClaims audience). cargo test -p autobuilder-api passes.
+Tests (cargo test -p autobuilder-api, 36 green):
+  - tests/smoke.rs (26): serde round-trips for every DTO incl. the
+    recipe-browsing + source-diff types, enum string forms, all path
+    helpers, scope globbing, ApiError +/- details, From<String>/<&str>
+    + as_str for every newtype.
+  - tests/proptest.rs (4): arbitrary Job/Run/JobEvent/LogEvent survive
+    ser/de and re-serialize to identical bytes (the spec's property
+    requirement).
+  - tests/openapi_contract.rs (6): declares OpenAPI 3.1, info.version
+    == API_VERSION, every schema/response $ref resolves, and a drift
+    detector -- components/schemas name set == Rust wire-type set and
+    every schema's shape (object property sets, enum variants,
+    scalar/union class) matches its Rust type, with serde as ground
+    truth. Verified the drift arm bites (injected property -> fail).
+    This replaces the manual sync as the guard against future drift.
 
-2026-06-12 (later, 066db25): openapi.yaml RESYNCED to the current
-types -- MVP gate 1 below is now CLOSED. Added the 8 missing schemas
-(JobFailureKind, RecipeSummary/Detail/File, SourceDiffStatus/Entry/
-Stat/File), the missing enum variants (JobState::interrupted,
-Role::curator), the new Job/Run/JobSubmitRequest fields, the four new
-endpoints (registries/{name}/recipes[/{recipe}], source-diff/stat,
-source-diff/file) with query params, and a source-not-cached response.
-Verified one-to-one against src/: YAML parses, all $refs resolve,
-every wire type (except the in-process Error) has a schema and vice
-versa, and every struct field set + enum variant matches. This was a
-manual sync; the automated drift-detector test (gate 3) is still
-to-write and is what will keep this from drifting again.
-
-Why implementing and not mvp -- remaining MVP acceptance gates:
-
-  1. [CLOSED 2026-06-12] openapi.yaml drift. Resynced in 066db25;
-     covers every endpoint and every wire type. Stays closed only as
-     long as additions update the YAML in the same commit, until the
-     drift-detector (gate 3) automates the check.
-  2. Coverage 72.1% region / 68.8% line (cargo llvm-cov, 2026-06-12),
-     under the >=90% gate. Misses are entirely the newer untested
-     surface: paths.rs registry_recipes/registry_recipe/source_diff_*
-     helpers and the types.rs recipe-browsing + source-diff DTOs are
-     never constructed in smoke.rs.
-  3. No integration/property tests exist yet: the openapi 3.1
-     validator pass, the drift-detector (every openapi schema <-> a
-     Rust type with matching fields), and the proptest round-trip
-     suite (Job/Run/JobEvent/LogEvent) from the spec are all still
-     to-write. These were also the scaffolded->implementing exit
-     criteria; treating them now as the implementing->mvp work.
-
-Remaining work to MVP (the ~25%): add round-trip smoke cases for the
-new DTOs to clear 90% coverage; add the drift-detector test, the
-openapi 3.1 validator check, and the proptest suite. api_stable stays
-false until the drift-detector locks the contract.
+Remaining (the ~5%) -- one acceptance item is a CI infra task, not
+crate code: full OpenAPI 3.1 meta-schema validation via an external
+tool (openapi-cli validate or equivalent). The in-crate
+openapi_contract test covers structural integrity, ref resolution, and
+Rust<->spec drift -- i.e. what actually rots -- but not the complete
+3.1 meta-schema. api_stable left false: with the drift-detector now
+locking the contract and full round-trip + property coverage in place,
+it is safe to flip to true at the maintainer's discretion.
 """
 
 [blockers]
