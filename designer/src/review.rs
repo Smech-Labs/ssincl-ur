@@ -997,6 +997,20 @@ fn approve_proposal(
              data/designer/config.toml (configure it and reopen the TUI)".to_string();
     };
     match promote_proposal(journal, root, proposal_id, DECIDED_BY, note) {
+        Ok(outcome) if outcome.staged => {
+            if let Some(d) = dirs {
+                let _ = wake::wake_designer(&d.pid_path);
+            }
+            // ABI cascade: the dependent is reviewed + accepted but held
+            // until its soname-bumping dependency is accepted, which
+            // flushes the whole set atomically. Nothing reached canonical,
+            // so there is no landing/rebuild dispatch yet.
+            format!(
+                "{label}: accepted '{}' (staged) -- its ABI dependency must be accepted before \
+                 the set promotes; nothing written to canonical yet",
+                outcome.promoted_name
+            )
+        }
         Ok(outcome) => {
             if let Some(d) = dirs {
                 let _ = wake::wake_designer(&d.pid_path);
@@ -1017,7 +1031,15 @@ fn approve_proposal(
                 dispatch_landing(rebuild_dispatcher, &outcome.promoted_name);
             let rebuild_summary =
                 dispatch_rebuilds(rebuild_dispatcher, &outcome.rebuild_requests);
-            flash_for_promote(label, &outcome, &landing_summary, &rebuild_summary)
+            let base = flash_for_promote(label, &outcome, &landing_summary, &rebuild_summary);
+            if outcome.also_flushed.is_empty() {
+                base
+            } else {
+                format!(
+                    "{base}; ABI cascade also promoted {} (convergence rebuilds them in dep order)",
+                    outcome.also_flushed.join(", ")
+                )
+            }
         }
         Err(e) => format!("promote failed: {e}"),
     }
