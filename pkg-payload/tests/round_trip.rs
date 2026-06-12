@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use common::{
     directory, finalize_outer, make_manifest, populate_staging, regular, sha256_hex, symlink,
 };
-use pkg_payload::{open, write_payload};
+use pkg_payload::{apply_pending_dir_chmods, open, write_payload};
 use tempfile::tempdir;
 
 fn build_payload(files: Vec<pkg_format::FileEntry>, staging_files: &[(&str, &[u8])]) -> (pkg_format::Manifest, Vec<u8>, PathBuf) {
@@ -331,6 +331,50 @@ fn nested_restrictive_dirs_chmod_in_reverse_depth_order() {
             "{sub} should be chmod'd to 0500"
         );
     }
+}
+
+#[test]
+fn deferred_dir_chmod_returns_declared_modes_without_applying_them() {
+    // extract_to_deferred_dir_chmod must RETURN the pending (path, mode)
+    // pairs for the caller to apply later, and must NOT apply them itself.
+    // The existing chmod tests only go through extract_to (which applies
+    // internally), so the returned Vec was never asserted -- it could
+    // collapse to empty or a placeholder without a test noticing.
+    let staging = tempdir().unwrap();
+    populate_staging(staging.path(), &[("/var/lockdown/secret", b"x")]);
+    let mut manifest = make_manifest(vec![
+        directory("/var", 0o755),
+        directory("/var/lockdown", 0o500),
+        regular("/var/lockdown/secret", 0o400, b"x"),
+    ]);
+    let mut buf: Vec<u8> = Vec::new();
+    write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    finalize_outer(&mut manifest, &buf);
+
+    let dest = tempdir().unwrap();
+    let pending = open(&buf[..], &manifest)
+        .extract_to_deferred_dir_chmod(dest.path())
+        .unwrap();
+
+    // The returned list carries exactly the two declared dirs at their
+    // declared modes (root "/" is never in the list; here there is none).
+    let got: std::collections::BTreeMap<PathBuf, u32> =
+        pending.iter().map(|(p, m)| (p.clone(), m & 0o7777)).collect();
+    assert_eq!(got.len(), 2, "expected the two declared dirs, got: {pending:?}");
+    assert_eq!(got.get(&dest.path().join("var")).copied(), Some(0o755));
+    assert_eq!(got.get(&dest.path().join("var/lockdown")).copied(), Some(0o500));
+
+    // Deferral really deferred: the restrictive dir is still permissive on
+    // disk (created under the write-pass umask), not yet at 0o500.
+    let on_disk =
+        std::fs::metadata(dest.path().join("var/lockdown")).unwrap().permissions().mode() & 0o7777;
+    assert_ne!(on_disk, 0o500, "deferred chmod must not have been applied yet");
+
+    // Applying the returned list lands the declared mode.
+    apply_pending_dir_chmods(&pending).unwrap();
+    let applied =
+        std::fs::metadata(dest.path().join("var/lockdown")).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(applied, 0o500, "applying the pending list must set the declared mode");
 }
 
 #[test]
