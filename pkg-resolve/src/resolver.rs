@@ -6,6 +6,19 @@ use crate::error::{Conflict, ConflictReason, ResolutionError};
 use crate::index::{PackageId, PackageSpec, RepoIndex, Selected, StateView};
 use crate::version::{VersionConstraint, vercmp};
 
+/// Order two manifests by (version, release) -- the standard "newest
+/// build wins" ordering. `vercmp` compares the upstream version; `release`
+/// breaks the tie. Without the release tiebreak, same-version rebuilds are
+/// indistinguishable and selection falls to manifest load order -- which is
+/// both reproducibility-unsafe and wrong when a release carries an ABI
+/// change at a fixed version (e.g. libxcrypt 4.5.2 moving libcrypt.so.1 ->
+/// so.2 across a release bump). Deterministic, so the resolver's
+/// reproducibility invariant holds.
+fn nvr_cmp(a: &Manifest, b: &Manifest) -> std::cmp::Ordering {
+    vercmp(&a.package.version, &b.package.version)
+        .then(a.package.release.cmp(&b.package.release))
+}
+
 #[derive(Debug, Clone)]
 pub enum Goal {
     Install(PackageSpec),
@@ -298,7 +311,7 @@ impl<'a> Session<'a> {
                 continue;
             }
             if let Some(b) = best {
-                if vercmp(&c.package.version, &b.package.version) == std::cmp::Ordering::Greater {
+                if nvr_cmp(c, b) == std::cmp::Ordering::Greater {
                     best = Some(c);
                 }
             } else {
@@ -389,7 +402,7 @@ impl<'a> Session<'a> {
                 .iter()
                 .copied()
                 .filter(|m| !self.is_removed(m) && constraint.matches(&m.package.version))
-                .max_by(|a, b| vercmp(&a.package.version, &b.package.version));
+                .max_by(|a, b| nvr_cmp(a, b));
             if let Some(m) = best_installed {
                 let sel = Selected::from_manifest(m);
                 if !self.chosen_contains(&sel) {
@@ -448,7 +461,7 @@ impl<'a> Session<'a> {
                 let sel = Selected::from_manifest(m);
                 !self.chosen_contains(&sel) && provides(m, &w.key, constraint)
             })
-            .max_by(|a, b| vercmp(&a.package.version, &b.package.version));
+            .max_by(|a, b| nvr_cmp(a, b));
         if let Some(m) = candidate_from_state {
             let sel = Selected::from_manifest(m);
             self.chosen_insert(sel, m);
@@ -462,9 +475,7 @@ impl<'a> Session<'a> {
                     continue;
                 }
                 if let Some(b) = best {
-                    if vercmp(&m.package.version, &b.package.version)
-                        == std::cmp::Ordering::Greater
-                    {
+                    if nvr_cmp(m, b) == std::cmp::Ordering::Greater {
                         best = Some(m);
                     }
                 } else {
@@ -751,5 +762,62 @@ fn promote_to_requirer(
             ..*c
         })),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nvr_cmp;
+    use std::cmp::Ordering;
+
+    use pkg_format::{
+        Deps, Drops, License, Manifest, MultiInstallable, PackageHeader, PayloadRef, Signature,
+    };
+
+    fn m(version: &str, release: u32) -> Manifest {
+        Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: "libxcrypt".into(),
+                subpkg: "lib".into(),
+                version: version.into(),
+                release,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "00".repeat(32),
+                size: 0,
+            },
+            deps: Deps::default(),
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: vec![],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        }
+    }
+
+    #[test]
+    fn release_breaks_version_ties() {
+        // The libxcrypt case: same upstream version 4.5.2, soname moved
+        // libcrypt.so.1 (rel <=10) -> so.2 (rel 11) across a release bump.
+        // Selection must prefer the higher release; a version-only compare
+        // (the old bug) saw these as equal and fell to load order.
+        assert_eq!(nvr_cmp(&m("4.5.2", 11), &m("4.5.2", 9)), Ordering::Greater);
+        assert_eq!(nvr_cmp(&m("4.5.2", 9), &m("4.5.2", 11)), Ordering::Less);
+        assert_eq!(nvr_cmp(&m("4.5.2", 9), &m("4.5.2", 9)), Ordering::Equal);
+    }
+
+    #[test]
+    fn version_still_dominates_release() {
+        // A newer version wins even with a much lower release -- release is
+        // only the tiebreaker, never an override of the version order.
+        assert_eq!(nvr_cmp(&m("4.6.0", 1), &m("4.5.2", 99)), Ordering::Greater);
+        assert_eq!(nvr_cmp(&m("4.5.2", 99), &m("4.6.0", 1)), Ordering::Less);
     }
 }
