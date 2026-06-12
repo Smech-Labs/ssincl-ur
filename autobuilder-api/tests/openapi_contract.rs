@@ -1,0 +1,503 @@
+//! Contract tests over openapi.yaml -- the hand-maintained wire spec.
+//!
+//! Two jobs, both run by `cargo test` (no external tooling, no YAML
+//! crate -- the schemas section is small and regular, so a focused
+//! scanner is cheaper than a dependency in a crate whose entire point
+//! is a minimal dependency closure):
+//!
+//!   1. Structural integrity: the document declares OpenAPI 3.1, its
+//!      info.version matches API_VERSION, and every `$ref` to a schema
+//!      or response resolves to a defined component.
+//!   2. Drift detection: the set of `components/schemas` names equals
+//!      the set of Rust wire types, and each schema's *shape* matches
+//!      its Rust type -- object property sets, enum variant sets, and
+//!      scalar/union classification all agree. serde is the ground
+//!      truth on the Rust side (serialize a fully-populated sample and
+//!      read its JSON keys), so the check tracks the real wire form,
+//!      not a hand-kept list.
+//!
+//! Note: this is NOT a full OpenAPI 3.1 meta-schema validation. That
+//! still belongs in CI via an external validator (openapi-cli or
+//! equivalent). What runs here is structural integrity + ref
+//! resolution + Rust<->spec drift, which is what actually rots.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use autobuilder_api::*;
+use serde::Serialize;
+
+const SPEC: &str = include_str!("../openapi.yaml");
+
+#[derive(Debug, PartialEq, Eq)]
+enum Shape {
+    Scalar,
+    Enum(BTreeSet<String>),
+    Object(BTreeSet<String>),
+    Union,
+}
+
+// -- structural integrity -------------------------------------------
+
+#[test]
+fn declares_openapi_3_1() {
+    let first = SPEC.lines().next().unwrap_or_default();
+    assert_eq!(first.trim(), "openapi: 3.1.0", "first line: {first}");
+}
+
+#[test]
+fn info_version_matches_api_version() {
+    // The `version:` under `info:` -- the first top-level version key.
+    let v = SPEC
+        .lines()
+        .find_map(|l| l.strip_prefix("  version:"))
+        .map(|s| s.trim().trim_matches('"'))
+        .expect("info.version present");
+    assert_eq!(v, API_VERSION, "openapi info.version vs API_VERSION");
+}
+
+#[test]
+fn every_schema_ref_resolves() {
+    let defined = scan_section_names("  schemas:");
+    let missing: Vec<_> = refs("#/components/schemas/")
+        .into_iter()
+        .filter(|r| !defined.contains(r))
+        .collect();
+    assert!(missing.is_empty(), "unresolved schema $refs: {missing:?}");
+}
+
+#[test]
+fn every_response_ref_resolves() {
+    let defined = scan_section_names("  responses:");
+    let missing: Vec<_> = refs("#/components/responses/")
+        .into_iter()
+        .filter(|r| !defined.contains(r))
+        .collect();
+    assert!(missing.is_empty(), "unresolved response $refs: {missing:?}");
+}
+
+// -- drift detection ------------------------------------------------
+
+#[test]
+fn schema_names_match_rust_wire_types() {
+    let spec: BTreeSet<String> = scan_schemas().into_keys().collect();
+    let rust: BTreeSet<String> = rust_shapes().into_keys().collect();
+    let spec_only: Vec<_> = spec.difference(&rust).collect();
+    let rust_only: Vec<_> = rust.difference(&spec).collect();
+    assert!(
+        spec_only.is_empty() && rust_only.is_empty(),
+        "schema set drift: spec-only={spec_only:?} rust-only={rust_only:?}"
+    );
+}
+
+#[test]
+fn schema_shapes_match_rust_types() {
+    let spec = scan_schemas();
+    let rust = rust_shapes();
+    let mut problems = Vec::new();
+    for (name, rshape) in &rust {
+        match spec.get(name) {
+            None => problems.push(format!("{name}: absent from openapi")),
+            Some(sshape) if sshape != rshape => problems.push(format!(
+                "{name}: shape drift\n    spec: {sshape:?}\n    rust: {rshape:?}"
+            )),
+            Some(_) => {}
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+// -- Rust-side ground truth -----------------------------------------
+
+fn keys<T: Serialize>(v: &T) -> BTreeSet<String> {
+    match serde_json::to_value(v).unwrap() {
+        serde_json::Value::Object(m) => m.keys().cloned().collect(),
+        other => panic!("expected object, got {other}"),
+    }
+}
+
+fn variants<T: Serialize>(vs: &[T]) -> BTreeSet<String> {
+    vs.iter()
+        .map(|v| {
+            serde_json::to_value(v)
+                .unwrap()
+                .as_str()
+                .expect("enum serializes to a string")
+                .to_string()
+        })
+        .collect()
+}
+
+fn rust_shapes() -> BTreeMap<String, Shape> {
+    let mut m: BTreeMap<String, Shape> = BTreeMap::new();
+    let s = |x: &str| x.to_string();
+
+    for n in ["JobId", "RunId", "RecipeName", "RegistryName", "StageRepoName"] {
+        m.insert(s(n), Shape::Scalar);
+    }
+
+    m.insert(
+        s("JobState"),
+        Shape::Enum(variants(&[
+            JobState::Pending,
+            JobState::Running,
+            JobState::Succeeded,
+            JobState::Failed,
+            JobState::Skipped,
+            JobState::Cancelled,
+            JobState::Interrupted,
+        ])),
+    );
+    m.insert(
+        s("JobFailureKind"),
+        Shape::Enum(variants(&[
+            JobFailureKind::Compile,
+            JobFailureKind::Repro,
+            JobFailureKind::Sandbox,
+            JobFailureKind::Interrupted,
+            JobFailureKind::Other,
+        ])),
+    );
+    m.insert(
+        s("BuildMode"),
+        Shape::Enum(variants(&[BuildMode::Bootstrap, BuildMode::Release])),
+    );
+    m.insert(
+        s("Role"),
+        Shape::Enum(variants(&[
+            Role::Viewer,
+            Role::Operator,
+            Role::Curator,
+            Role::Admin,
+            Role::Signer,
+        ])),
+    );
+    m.insert(
+        s("LogStream"),
+        Shape::Enum(variants(&[LogStream::Stdout, LogStream::Stderr])),
+    );
+    m.insert(
+        s("SourceDiffStatus"),
+        Shape::Enum(variants(&[
+            SourceDiffStatus::Added,
+            SourceDiffStatus::Removed,
+            SourceDiffStatus::Modified,
+            SourceDiffStatus::Renamed,
+        ])),
+    );
+
+    // Internally-tagged / adjacently-tagged unions: serde shape is an
+    // object keyed on `kind`, matching the openapi `oneOf`.
+    m.insert(s("Trigger"), Shape::Union);
+    m.insert(s("JobEvent"), Shape::Union);
+
+    let artifact = ArtifactRef {
+        name: "m4".into(),
+        subpkg: "bin".into(),
+        version: "1".into(),
+        release: 1,
+        arch: "x86_64".into(),
+        sha256: "0".repeat(64),
+    };
+    m.insert(s("ArtifactRef"), Shape::Object(keys(&artifact)));
+
+    let job = Job {
+        id: "j".into(),
+        run_id: "r".into(),
+        recipe: "m4".into(),
+        layer: 0,
+        state: JobState::Running,
+        started_at: Some("t".into()),
+        finished_at: Some("t".into()),
+        duration_s: Some(1),
+        artifacts: vec![artifact.clone()],
+        log_path: Some("/l".into()),
+        failure_kind: Some(JobFailureKind::Other),
+        version: "1".into(),
+        release: 1,
+    };
+    m.insert(s("Job"), Shape::Object(keys(&job)));
+
+    let summary = RunSummary {
+        layers_total: 1,
+        layers_done: 1,
+        recipes_total: 1,
+        recipes_ok: 1,
+        recipes_fail: 0,
+        recipes_skip: 0,
+    };
+    m.insert(s("RunSummary"), Shape::Object(keys(&summary)));
+
+    let run = Run {
+        id: "r".into(),
+        trigger: Trigger::Scheduled,
+        mode: BuildMode::Release,
+        registry: "n".into(),
+        registry_sha: "s".into(),
+        stage_repo: "sr".into(),
+        started_at: "t".into(),
+        finished_at: Some("t".into()),
+        summary,
+        recipe_path: Some("/p".into()),
+    };
+    m.insert(s("Run"), Shape::Object(keys(&run)));
+
+    let req = JobSubmitRequest {
+        registry: Some("n".into()),
+        recipe: Some("m4".into()),
+        recipe_path: Some("/p".into()),
+        stage_repo: Some("sr".into()),
+        closure_store: Some("/s".into()),
+        mode: BuildMode::Release,
+    };
+    m.insert(s("JobSubmitRequest"), Shape::Object(keys(&req)));
+
+    let reg = RegistrySummary {
+        name: "n".into(),
+        seed: "x".into(),
+        stage_repo: "sr".into(),
+        recipes_total: 1,
+        git_sha: Some("g".into()),
+    };
+    m.insert(s("RegistrySummary"), Shape::Object(keys(&reg)));
+
+    let rsum = RecipeSummary {
+        name: "m4".into(),
+        version: "1".into(),
+        release: 1,
+        description: Some("d".into()),
+        license_hint: Some("MIT".into()),
+        build_deps_count: 0,
+        has_patches: false,
+    };
+    m.insert(s("RecipeSummary"), Shape::Object(keys(&rsum)));
+
+    let rfile = RecipeFile {
+        name: "f".into(),
+        bytes: 1,
+        text: Some("t".into()),
+        note: Some("n".into()),
+    };
+    m.insert(s("RecipeFile"), Shape::Object(keys(&rfile)));
+
+    let rdetail = RecipeDetail {
+        name: "m4".into(),
+        version: "1".into(),
+        release: 1,
+        recipe_toml: "x".into(),
+        patches: vec!["p".into()],
+        files: vec![rfile],
+    };
+    m.insert(s("RecipeDetail"), Shape::Object(keys(&rdetail)));
+
+    let order = RegistryOrder {
+        registry: "n".into(),
+        git_sha: Some("g".into()),
+        layers: vec![vec!["m4".into()]],
+    };
+    m.insert(s("RegistryOrder"), Shape::Object(keys(&order)));
+
+    let idx = StageRepoIndex {
+        name: "sr".into(),
+        timestamp_signed_at: Some("t".into()),
+        targets_count: 0,
+        data_blob_count: 0,
+        runs_count: 0,
+    };
+    m.insert(s("StageRepoIndex"), Shape::Object(keys(&idx)));
+
+    let entry = SourceDiffEntry {
+        path: "p".into(),
+        status: SourceDiffStatus::Modified,
+        old_path: Some("o".into()),
+        added_lines: 1,
+        removed_lines: 1,
+        old_bytes: 1,
+        new_bytes: 1,
+        binary: false,
+    };
+    m.insert(s("SourceDiffEntry"), Shape::Object(keys(&entry)));
+
+    let stat = SourceDiffStat {
+        old_sha: "a".into(),
+        new_sha: "b".into(),
+        entries: vec![entry],
+        files_changed: 1,
+        added_lines: 1,
+        removed_lines: 1,
+        renames_truncated: false,
+    };
+    m.insert(s("SourceDiffStat"), Shape::Object(keys(&stat)));
+
+    let file = SourceDiffFile {
+        path: "p".into(),
+        status: SourceDiffStatus::Modified,
+        old_path: Some("o".into()),
+        old_bytes: 1,
+        new_bytes: 1,
+        diff: Some("d".into()),
+        note: Some("n".into()),
+    };
+    m.insert(s("SourceDiffFile"), Shape::Object(keys(&file)));
+
+    let log = LogEvent {
+        ts: "t".into(),
+        stream: LogStream::Stdout,
+        line: "l".into(),
+    };
+    m.insert(s("LogEvent"), Shape::Object(keys(&log)));
+
+    let scope = Scope::unrestricted();
+    m.insert(s("Scope"), Shape::Object(keys(&scope)));
+
+    let claims = TokenClaims {
+        sub: "s".into(),
+        role: Role::Admin,
+        scope,
+        iat: 0,
+        exp: 0,
+        aud: TOKEN_AUDIENCE.into(),
+    };
+    m.insert(s("TokenClaims"), Shape::Object(keys(&claims)));
+
+    let err = ApiError {
+        status: 500,
+        code: "internal".into(),
+        message: "m".into(),
+        details: Some(serde_json::Value::Null),
+    };
+    m.insert(s("ApiError"), Shape::Object(keys(&err)));
+
+    m
+}
+
+// -- openapi.yaml scanner -------------------------------------------
+
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// Collect the indent-4 key names directly under an indent-2 section
+/// header (e.g. "  schemas:" or "  responses:"), stopping at the next
+/// line indented <= 2.
+fn scan_section_names(header: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut inside = false;
+    for line in SPEC.lines() {
+        if line.starts_with(header) {
+            inside = true;
+            continue;
+        }
+        if inside {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if indent(line) <= 2 {
+                break;
+            }
+            if indent(line) == 4 {
+                if let Some(name) = line.trim().strip_suffix(':') {
+                    out.insert(name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Parse `components/schemas` into name -> Shape. schemas is the last
+/// section in the file, so it runs to EOF.
+fn scan_schemas() -> BTreeMap<String, Shape> {
+    let mut out = BTreeMap::new();
+    let mut inside = false;
+    let mut cur: Option<String> = None;
+    let mut props: BTreeSet<String> = BTreeSet::new();
+    let mut shape: Option<Shape> = None;
+    let mut in_props = false;
+
+    let flush = |out: &mut BTreeMap<String, Shape>,
+                 cur: &Option<String>,
+                 shape: Option<Shape>,
+                 props: BTreeSet<String>| {
+        if let Some(name) = cur {
+            let sh = match shape {
+                Some(Shape::Enum(v)) => Shape::Enum(v),
+                Some(Shape::Union) => Shape::Union,
+                _ if !props.is_empty() => Shape::Object(props),
+                _ => Shape::Scalar,
+            };
+            out.insert(name.clone(), sh);
+        }
+    };
+
+    for line in SPEC.lines() {
+        if !inside {
+            if line.starts_with("  schemas:") {
+                inside = true;
+            }
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let ind = indent(line);
+
+        if ind == 4 {
+            // New schema: flush the previous one.
+            flush(&mut out, &cur, shape.take(), std::mem::take(&mut props));
+            in_props = false;
+            cur = line.trim().strip_suffix(':').map(|s| s.to_string());
+            continue;
+        }
+
+        if ind == 6 {
+            in_props = false;
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("enum:") {
+                let set = parse_inline_list(rest);
+                shape = Some(Shape::Enum(set));
+            } else if t == "oneOf:" {
+                shape = Some(Shape::Union);
+            } else if t == "properties:" {
+                in_props = true;
+            }
+            continue;
+        }
+
+        if ind == 8 && in_props {
+            if let Some(key) = line.trim().split(':').next() {
+                if !key.is_empty() {
+                    props.insert(key.to_string());
+                }
+            }
+        }
+        // deeper indents (allOf/nested $ref) are ignored
+    }
+    flush(&mut out, &cur, shape.take(), props);
+    out
+}
+
+fn parse_inline_list(s: &str) -> BTreeSet<String> {
+    s.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|x| x.trim().trim_matches('\'').trim_matches('"').to_string())
+        .filter(|x| !x.is_empty())
+        .collect()
+}
+
+/// Every distinct ref target under the given `#/components/<kind>/`
+/// prefix, anywhere in the document.
+fn refs(prefix: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (i, _) in SPEC.match_indices(prefix) {
+        let rest = &SPEC[i + prefix.len()..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        if end > 0 {
+            out.insert(rest[..end].to_string());
+        }
+    }
+    out
+}
