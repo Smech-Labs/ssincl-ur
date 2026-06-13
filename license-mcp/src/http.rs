@@ -1915,6 +1915,52 @@ MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.");
 
     // --- routing guards (handle_request line 144) ---
 
+    // scan_finish's matched_count sums six per-source counters. The
+    // existing happy-path test only lights up spdx_tag, so `+ -> -` on
+    // the other addends (subtracting zero) and `+ -> *` (times zero)
+    // stay invisible. Lighting up spdx_tag, spdx_tag_conflict, and
+    // gnu_notice together makes three addends non-zero: every `+ -> *`
+    // collapses the product to zero and the non-zero `+ -> -` flips the
+    // sum, so matched_count moves off 3. unknowns_discarded_no_signal
+    // also exercises the `total - retained` subtraction.
+    #[test]
+    fn scan_finish_matched_count_sums_distinct_sources() {
+        let st = state();
+        let sid = open_session(&st);
+        let chunk = post_op(
+            &st,
+            "/license/v1/scan/chunk",
+            &chunk_body(&sid, &[
+                ("tag.c", b"// SPDX-License-Identifier: MIT\nint a;\n".as_slice()),
+                (
+                    "conflict.c",
+                    b"/* SPDX-License-Identifier: MIT */\n/* SPDX-License-Identifier: Apache-2.0 */\nint b;\n".as_slice(),
+                ),
+                (
+                    "notice.c",
+                    b"/* This program is free software: you can redistribute it and/or modify it \
+under the terms of the GNU General Public License as published by the Free Software \
+Foundation, either version 3 of the License, or (at your option) any later version. */\n".as_slice(),
+                ),
+                // grant-worded residue: persists. no-signal residue: discarded.
+                ("grant.txt", b"Redistribution and use is permitted under stated terms.".as_slice()),
+                ("noise.bin", b"\x00\x01\x02 not text and no license at all".as_slice()),
+            ]),
+        );
+        assert_eq!(chunk.status, 200, "{:?}", chunk.body);
+
+        let f = post_op(&st, "/license/v1/scan/finish", &json!({ "session_id": sid }).to_string());
+        assert_eq!(f.status, 200, "{:?}", f.body);
+        assert_eq!(f.body["stats"]["spdx_tag"], 1);
+        assert_eq!(f.body["stats"]["spdx_tag_conflict"], 1);
+        assert_eq!(f.body["stats"]["gnu_notice"], 1);
+        assert_eq!(f.body["unknowns_discarded_no_signal"], 1);
+
+        let scan_id = crate::id::ScanId::from(f.body["scan_id"].as_str().unwrap());
+        let scan = st.journal().get_scan(&scan_id).unwrap().unwrap();
+        assert_eq!(scan.matched_count, 3, "spdx_tag + conflict + gnu_notice");
+    }
+
     #[test]
     fn single_segment_path_is_404_not_panic() {
         // `segs.len() < 2` must guard the segs[1] access; `< -> ==`
