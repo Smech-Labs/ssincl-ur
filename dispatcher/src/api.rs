@@ -1038,7 +1038,46 @@ mod tests {
             parse_job_state("cancelled"),
             Ok(JobState::Cancelled)
         ));
+        assert!(matches!(
+            parse_job_state("interrupted"),
+            Ok(JobState::Interrupted)
+        ));
         assert!(parse_job_state("bogus").is_err());
+    }
+
+    #[test]
+    fn validate_source_sha_requires_64_lowercase_hex() {
+        assert!(validate_source_sha("s", &"a".repeat(64)).is_ok());
+        assert!(validate_source_sha("s", &"0123456789abcdef".repeat(4)).is_ok());
+        // Right length but a non-hex byte: the length and charset clauses
+        // are an AND, so this must fail.
+        assert!(validate_source_sha("s", &"g".repeat(64)).is_err());
+        // Uppercase hex is rejected (lowercase only).
+        assert!(validate_source_sha("s", &"A".repeat(64)).is_err());
+        // Wrong length, all hex.
+        assert!(validate_source_sha("s", &"a".repeat(63)).is_err());
+        assert!(validate_source_sha("s", &"a".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn max_recipe_file_bytes_is_256_kib() {
+        assert_eq!(MAX_RECIPE_FILE_BYTES, 256 * 1024);
+        assert_eq!(MAX_RECIPE_FILE_BYTES, 262_144);
+    }
+
+    #[test]
+    fn read_recipe_file_inlines_a_file_exactly_at_the_cap() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::write(
+            root.join("at-cap.txt"),
+            vec![b'a'; MAX_RECIPE_FILE_BYTES as usize],
+        )
+        .unwrap();
+        let f = read_recipe_file(root, &root.join("at-cap.txt")).unwrap();
+        assert_eq!(f.bytes, MAX_RECIPE_FILE_BYTES);
+        assert!(f.text.is_some(), "a file exactly at the cap must inline");
+        assert!(f.note.is_none());
     }
 
     #[test]
