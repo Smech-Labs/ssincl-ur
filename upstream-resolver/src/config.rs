@@ -96,6 +96,18 @@ mod tests {
     }
 
     #[test]
+    fn read_or_default_present_file_is_read_not_defaulted() {
+        // A present file must be parsed; replacing the body with
+        // Ok(Default::default()) would silently ignore the override.
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("upstream-resolver.toml");
+        std::fs::write(&p, "http_timeout_secs = 7\n").unwrap();
+        let cfg = Config::read_or_default(&p).unwrap();
+        assert_eq!(cfg.http_timeout_secs, 7);
+        assert_ne!(cfg, Config::default());
+    }
+
+    #[test]
     fn read_parses_partial_overrides() {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("upstream-resolver.toml");

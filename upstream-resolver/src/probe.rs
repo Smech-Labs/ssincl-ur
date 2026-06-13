@@ -273,7 +273,10 @@ mod tests {
     #[test]
     fn lookup_in_sha256sums_matches_filename_and_skips_comments() {
         let h = "b".repeat(64);
-        let body = format!("# header\n{h}  f.tar.xz\n{}  other.tar\n", "c".repeat(64));
+        // A blank line precedes the entry: the `is_empty || starts_with('#')`
+        // skip must short-circuit it. `|| -> &&` stops skipping blanks, so
+        // the empty line's `split_once(ws)?` early-returns None.
+        let body = format!("# header\n\n{h}  f.tar.xz\n{}  other.tar\n", "c".repeat(64));
         assert_eq!(lookup_in_sha256sums(&body, "f.tar.xz"), Some(h));
         assert_eq!(lookup_in_sha256sums(&body, "missing.tar"), None);
     }

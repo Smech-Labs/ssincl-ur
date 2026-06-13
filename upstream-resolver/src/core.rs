@@ -316,4 +316,11 @@ mod tests {
         assert_eq!(ToolError::Upstream("x".into()).http_status(), 502);
         assert_eq!(ToolError::Internal("x".into()).http_status(), 500);
     }
+
+    #[test]
+    fn tool_error_message_returns_the_inner_text() {
+        assert_eq!(ToolError::BadRequest("bad arg".into()).message(), "bad arg");
+        assert_eq!(ToolError::Upstream("mirror down".into()).message(), "mirror down");
+        assert_eq!(ToolError::Internal("disk".into()).message(), "disk");
+    }
 }

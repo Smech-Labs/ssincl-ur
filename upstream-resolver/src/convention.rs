@@ -408,4 +408,13 @@ mod tests {
             assert_eq!(Ecosystem::from_token(e.as_str()), Some(*e));
         }
     }
+
+    #[test]
+    fn freedesktop_emits_a_release_candidate() {
+        let c = suggest_urls("fontconfig", "2.15.0", Some(Ecosystem::Freedesktop), None);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].ecosystem, "freedesktop");
+        assert!(c[0].url.contains("freedesktop.org/software/fontconfig/releases/"));
+        assert!(c[0].url.ends_with("fontconfig-2.15.0.tar.xz"));
+    }
 }

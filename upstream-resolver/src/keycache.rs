@@ -361,6 +361,28 @@ mod tests {
     }
 
     #[test]
+    fn key_lookup_matches_a_16_hex_key_id_suffix() {
+        // Looking up by the short key id (a suffix of the full fingerprint)
+        // must match via ends_with. parse_and_match's `== || ends_with`
+        // turning into `&&` would demand a full-fingerprint equality and
+        // miss the key.
+        let tmp = tempfile::tempdir().unwrap();
+        let (_sk, pubkey, fpr) = make_test_key();
+        let short = &fpr[fpr.len() - 16..];
+        let url = format!("{OPENPGP_BY_FPR}{short}");
+        let f = FakeFetcher::new().with_text(&url, &pubkey);
+        let store = KeyStore {
+            fetcher: &f,
+            cache_dir: &tmp.path().join("cache"),
+            bootstrap_list: &tmp.path().join("boot.list"),
+            cfg: &cfg(),
+        };
+        let r = key_lookup(&store, short, None, None, false).unwrap();
+        assert!(r.found, "16-hex key id must match the full fingerprint by suffix");
+        assert!(r.armored.is_some());
+    }
+
+    #[test]
     fn key_lookup_openpgp_then_persists() {
         let tmp = tempfile::tempdir().unwrap();
         let (_sk, pubkey, fpr) = make_test_key();

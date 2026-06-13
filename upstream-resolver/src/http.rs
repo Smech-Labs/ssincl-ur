@@ -197,6 +197,49 @@ mod tests {
     }
 
     #[test]
+    fn get_to_a_non_healthz_path_is_not_treated_as_healthz() {
+        // `method == "GET" && segs == healthz` -- `&& -> ||` would make
+        // any GET return the healthz body.
+        let tmp = tempfile::tempdir().unwrap();
+        let st = state_with(FakeFetcher::new(), tmp.path());
+        let r = handle_request(&st, "GET", "/upstream/v1/suggest", None, "");
+        assert_eq!(r.status, 404, "{:?}", r.body);
+    }
+
+    #[test]
+    fn single_segment_path_is_404_not_panic() {
+        // `segs.len() < 2` guards the segs[1] access; `< -> ==` lets a
+        // 1-segment path fall through and index-panic.
+        let tmp = tempfile::tempdir().unwrap();
+        let st = state_with(FakeFetcher::new(), tmp.path());
+        let r = handle_request(&st, "GET", "/upstream", None, "");
+        assert_eq!(r.status, 404);
+    }
+
+    #[test]
+    fn wrong_namespace_does_not_reach_a_handler() {
+        // `|| -> &&` on the namespace guard would route "/x/v1/suggest"
+        // into the suggest handler instead of 404ing.
+        let tmp = tempfile::tempdir().unwrap();
+        let st = state_with(FakeFetcher::new(), tmp.path());
+        let tok = token(Role::Viewer, "alice");
+        let r = handle_request(&st, "POST", "/x/v1/suggest", Some(&tok), "{}");
+        assert_eq!(r.status, 404, "{:?}", r.body);
+    }
+
+    #[test]
+    fn sig_inspect_route_is_reachable() {
+        // Deleting the ("POST", ["sig-inspect"]) arm drops the route to a
+        // 404; with the arm present an empty body reaches the handler and
+        // earns a 400 for the missing sig source.
+        let tmp = tempfile::tempdir().unwrap();
+        let st = state_with(FakeFetcher::new(), tmp.path());
+        let tok = token(Role::Viewer, "alice");
+        let r = handle_request(&st, "POST", "/upstream/v1/sig-inspect", Some(&tok), "{}");
+        assert_eq!(r.status, 400, "{:?}", r.body);
+    }
+
+    #[test]
     fn missing_auth_is_401() {
         let tmp = tempfile::tempdir().unwrap();
         let st = state_with(FakeFetcher::new(), tmp.path());
