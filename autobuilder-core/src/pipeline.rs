@@ -247,7 +247,7 @@ pub fn run(
         // drives package identity. Secondary sources (auxiliary
         // archives) shouldn't shadow it. In-tree sources have no
         // stripped prefix.
-        if stripped_prefix.is_none() && source.unpack_to == std::path::PathBuf::from(".") {
+        if captures_identity_prefix(&stripped_prefix, &source.unpack_to) {
             stripped_prefix = prefix;
         }
     }
@@ -1690,6 +1690,14 @@ fn check_install_nonempty(outputs: &[(String, BuildOutput)]) -> Result<(), Error
     Ok(())
 }
 
+/// A source contributes the package-identity strip prefix only if no
+/// earlier source already did (`seen_prefix` is none) and it unpacks at
+/// the tree root (`unpack_to == "."`). Secondary archives that unpack
+/// into a subdir never shadow the primary source's prefix.
+fn captures_identity_prefix(seen_prefix: &Option<String>, unpack_to: &Path) -> bool {
+    seen_prefix.is_none() && unpack_to == Path::new(".")
+}
+
 /// Cross-check the authoritative `license_hint` against askalono's
 /// independent read and surface the divergences as warnings. The hint is
 /// always carried verbatim; these only flag it for review. An invalid
@@ -3124,6 +3132,16 @@ mod mutant_coverage_tests {
         let mut hw = HashingWriter::new(Flagged(flag.clone()));
         std::io::Write::flush(&mut hw).unwrap();
         assert!(flag.get(), "flush must reach the inner writer");
+    }
+
+    #[test]
+    fn captures_identity_prefix_only_for_first_root_source() {
+        // First root source: yes.
+        assert!(captures_identity_prefix(&None, Path::new(".")));
+        // An earlier source already set the prefix: no.
+        assert!(!captures_identity_prefix(&Some("foo-1.0".into()), Path::new(".")));
+        // A secondary source unpacking into a subdir: no.
+        assert!(!captures_identity_prefix(&None, Path::new("vendor")));
     }
 
     #[test]
