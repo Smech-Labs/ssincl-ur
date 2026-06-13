@@ -98,6 +98,11 @@ pub enum Error {
         offenders: String,
     },
 
+    #[error(
+        "registry is not closed under its build-time closure: {count} escape(s): {escapes}"
+    )]
+    ClosureEscape { count: usize, escapes: String },
+
     #[error(transparent)]
     Core(#[from] autobuilder_core::Error),
 }

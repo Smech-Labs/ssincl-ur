@@ -745,3 +745,61 @@ pub fn closure(
     });
     Ok(out)
 }
+
+/// Verify the registry is *closed* under its build-time closure: every
+/// manifest that lands in any recipe's build sandbox is produced by a
+/// recipe in this same registry.
+///
+/// This is the closed-subset invariant from
+/// `docs/design/bootstrap-rebuild.md`: "the rebuild of every recipe in
+/// the subset must be possible using only artifacts produced by recipes
+/// in the subset (plus the seed for stage1)". [`order`] already proves
+/// the *declared* build-dep graph is closed -- an undeclared recipe name
+/// surfaces as [`Error::UnknownDep`]. This proves the *resolved* closure
+/// is closed: it catches a declared build-dep whose transitive runtime
+/// dependency, dragged into the sandbox by the resolver, is produced
+/// only by the seed and by no registry recipe.
+///
+/// A manifest is registry-produced iff some recipe's name equals the
+/// manifest's `name` field. Subpackages share their source recipe's name
+/// (the attestation example in `bootstrap-rebuild.md` lists `gcc`/`lib`,
+/// produced by the `gcc` recipe), so membership is by `name` alone.
+/// Whether a given `glibc` manifest is the seed build or a native
+/// rebuild is an orchestration concern, not a closed-set one -- the
+/// invariant is only that the *name* is producible from within the
+/// subset.
+///
+/// Recipes whose `stage_max == stage0` are exempt as subjects: they
+/// build only against the seed sysroot and are never expected to be
+/// closed under the registry's own outputs (symmetric with the
+/// `required_in_closure` exemption in [`load`]).
+///
+/// Returns `Ok(())` when closed. On violation returns
+/// [`Error::ClosureEscape`] listing every `consuming-recipe -> escaping
+/// manifest` pair, sorted and deduplicated for deterministic output.
+/// Resolver errors propagate unchanged.
+pub fn check_closed(registry: &Registry, resolver: &dyn ClosureResolver) -> Result<(), Error> {
+    let mut escapes: Vec<String> = Vec::new();
+    for r in registry.recipes.values() {
+        if r.stage_max == Stage::Stage0 {
+            continue;
+        }
+        for m in closure(registry, &r.name, resolver)? {
+            if !registry.recipes.contains_key(&RecipeName::from(m.name.as_str())) {
+                escapes.push(format!(
+                    "{} -> {}/{} {}-{}",
+                    r.name.0, m.name, m.subpackage, m.version, m.release
+                ));
+            }
+        }
+    }
+    if !escapes.is_empty() {
+        escapes.sort();
+        escapes.dedup();
+        return Err(Error::ClosureEscape {
+            count: escapes.len(),
+            escapes: escapes.join("; "),
+        });
+    }
+    Ok(())
+}

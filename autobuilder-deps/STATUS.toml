@@ -2,8 +2,48 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
-last_updated = "2026-05-30"
+last_updated = "2026-06-13"
 notes = """
+2026-06-13: check_closed() added -- the closed-subset escape check
+from docs/design/bootstrap-rebuild.md ("a recipe whose closure
+escapes the registry is a registry error"), previously deferred.
+
+`pub fn check_closed(registry, resolver) -> Result<(), Error>`:
+walks every recipe (skipping stage_max == stage0 seed-conversion
+recipes, symmetric with required_in_closure), runs closure() on
+each, and flags any resolved manifest whose `name` is produced by
+no registry recipe. This catches the leak order()'s UnknownDep
+cannot see: a declared build-dep whose transitive RUNTIME dep,
+dragged in by the resolver, is seed-only. order() proves the
+DECLARED graph is closed; check_closed proves the RESOLVED closure
+is closed.
+
+Membership is by manifest `name` alone -- subpackages share their
+source recipe's name (gcc/lib <- recipe gcc), so legitimate
+subpackages are not false escapes. Name-only on purpose: whether a
+glibc manifest is the seed build or a native rebuild is an
+orchestration concern, not a closed-set one; ManifestRef.release
+is a u64 and cannot carry the stage0.N suffix anyway. A stricter
+seed-release-rejecting variant would need a ManifestRef field
+first.
+
+New error variant ClosureEscape { count, escapes } (additive;
+api_stable holds). escapes is a sorted, deduped "; "-joined list
+of `recipe -> name/sub ver-rel` pairs, mirroring
+RequiredInClosureMissing's offenders rendering.
+
+Lives next to order()/closure(), NOT inside load(): load() is
+deliberately resolver-free (registry-only consumers skip
+pkg-resolve), and the escape check needs a resolver to expand the
+runtime closure. So the bootstrap round-driver (unbuilt) must call
+check_closed as a pre-round gate; nothing invokes it in production
+yet.
+
+Nine new tests in tests/closed.rs: closed-passes, the seed-leak
+case, subpackage-not-an-escape, stage0 exemption, sorted+deduped
+multi-escape, self-produced, resolver-error propagation,
+empty/no-deps. Full crate suite green.
+
 2026-05-30: read_recipe_toml now delegates to autobuilder-core's
 unified parser (autobuilder_core::parse_recipe) and projects the
 [recipe]/[build_deps]/[stage]/[abi] slice into the identity-card
