@@ -335,6 +335,9 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "io_uring_setup" => libc::SYS_io_uring_setup,
         "io_uring_enter" => libc::SYS_io_uring_enter,
         "io_uring_register" => libc::SYS_io_uring_register,
+        "landlock_create_ruleset" => libc::SYS_landlock_create_ruleset,
+        "landlock_add_rule" => libc::SYS_landlock_add_rule,
+        "landlock_restrict_self" => libc::SYS_landlock_restrict_self,
         "fsetxattr" => libc::SYS_fsetxattr,
         "fgetxattr" => libc::SYS_fgetxattr,
         "flistxattr" => libc::SYS_flistxattr,
@@ -716,6 +719,17 @@ const BUILD_EXTRA: &[&str] = &[
     // does broaden (io_uring CVE history); that risk is acceptable for the
     // hermetic upstream-source build threat model that Build targets.
     "io_uring_setup", "io_uring_enter", "io_uring_register",
+
+    // landlock self-sandboxing. xz 5.6+ (and a growing set of hardened tools)
+    // restrict themselves with landlock at startup; xz --version dies with
+    // SIGSYS on its very first landlock_create_ruleset ABI probe otherwise.
+    // Safe by construction: these only let a process restrict ITSELF (and its
+    // descendants), never escalate or escape. Our own landlock layer is already
+    // installed before exec, so a child's ruleset stacks on top -- landlock
+    // layers intersect, so a nested ruleset can only narrow access, never widen
+    // it. Pure defense-in-depth; the marginal cost is kernel LSM attack surface
+    // (same trade already accepted for io_uring).
+    "landlock_create_ruleset", "landlock_add_rule", "landlock_restrict_self",
     #[cfg(target_arch = "x86_64")] "epoll_create",
     #[cfg(target_arch = "x86_64")] "epoll_wait",
     #[cfg(target_arch = "x86_64")] "eventfd",

@@ -38,6 +38,7 @@ fn main() -> std::process::ExitCode {
         "getgroups" => libc::SYS_getgroups,
         "splice" => libc::SYS_splice,
         "io_uring_setup" => libc::SYS_io_uring_setup,
+        "landlock_create_ruleset" => libc::SYS_landlock_create_ruleset,
         "alarm" => libc::SYS_alarm,
         "setfsuid" => libc::SYS_setfsuid,
         "setfsgid" => libc::SYS_setfsgid,

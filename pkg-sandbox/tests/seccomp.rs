@@ -293,6 +293,46 @@ fn build_profile_allows_io_uring_setup_so_cmake_can_run() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn build_profile_allows_landlock_so_xz_can_self_sandbox() {
+    // xz 5.6+ restricts itself with landlock at startup; xz --version dies with
+    // SIGSYS on its first landlock_create_ruleset ABI probe without this (six
+    // such coredumps observed). Nested landlock is safe -- it can only narrow
+    // the child's already-restricted access, never widen it. The probe invokes
+    // landlock_create_ruleset with zeroed args; the kernel rejects it with
+    // EINVAL, which is fine -- the test only checks the syscall reaches the
+    // kernel rather than being killed by seccomp. Pins the carve-out.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = launchable(SyscallProfile::Build);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg("landlock_create_ruleset")).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+
+    assert!(
+        stdout.contains("probe_start=landlock_create_ruleset"),
+        "probe never reached the syscall; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert!(
+        stdout.contains("probe_returned"),
+        "Build must let landlock_create_ruleset through; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert_ne!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "landlock_create_ruleset must not be killed by seccomp under Build; status={:?}",
+        o.status,
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn build_profile_allows_getgroups_so_gawk_can_run() {
     // gawk's startup calls getgroups(2) twice (size=0 to probe the count,
     // then again with the real buffer) before running the user script.
