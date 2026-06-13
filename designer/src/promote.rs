@@ -729,8 +729,16 @@ fn ensure_registry_entry(registry: &Path, name: &str) -> Result<bool, Error> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(io_err("read registry.toml", registry)(e)),
     };
-    let needle = format!("path = \"recipes/{name}\"");
-    if existing.contains(&needle) {
+    // Line-based, whitespace-insensitive match so a hand-edited entry
+    // written as `path="recipes/x"` (no spaces) is still recognized.
+    // The closing quote keeps `x` from matching a `path = "recipes/xyz"`
+    // prefix.
+    let want: String = format!("path=\"recipes/{name}\"");
+    let already = existing.lines().any(|l| {
+        let compact: String = l.chars().filter(|c| !c.is_whitespace()).collect();
+        compact == want
+    });
+    if already {
         return Ok(false);
     }
     let mut updated = existing;
@@ -742,8 +750,24 @@ fn ensure_registry_entry(registry: &Path, name: &str) -> Result<bool, Error> {
     }
     updated.push_str("[[recipe]]\n");
     updated.push_str(&format!("path = \"recipes/{name}\"\n"));
-    fs::write(registry, updated).map_err(io_err("write registry.toml", registry))?;
+    // Atomic: a plain truncate+rewrite could leave a concurrent reader
+    // (autobuilder-deps' registry load) or a crash mid-write observing a
+    // torn or empty registry.toml. Write a tmp file, fsync it, rename.
+    write_atomic(registry, updated.as_bytes())?;
     Ok(true)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    use std::io::Write;
+    let mut tmp = path.to_path_buf().into_os_string();
+    tmp.push(".promote-tmp");
+    let tmp = PathBuf::from(tmp);
+    let mut f = fs::File::create(&tmp).map_err(io_err("create registry.toml.promote-tmp", &tmp))?;
+    f.write_all(bytes).map_err(io_err("write registry.toml.promote-tmp", &tmp))?;
+    f.sync_all().map_err(io_err("fsync registry.toml.promote-tmp", &tmp))?;
+    drop(f);
+    fs::rename(&tmp, path).map_err(io_err("rename registry.toml", path))?;
+    Ok(())
 }
 
 /// Refuse to promote a non-stage0 recipe that declares no build_deps.
@@ -838,6 +862,42 @@ mod tests {
     use crate::id::{AttemptId, ClosureId, SuggestionId, TargetId};
     use crate::model::{SuggestionConfidence, SuggestionSource};
     use crate::rows::{NewAttempt, NewClosure, NewProposal, NewSeedSuggestion, NewTarget};
+
+    // ---- ensure_registry_entry ----
+
+    #[test]
+    fn ensure_registry_entry_appends_and_is_idempotent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = tmp.path().join("registry.toml");
+        fs::write(&reg, "required_in_closure = \"filesystem\"\n").unwrap();
+
+        assert!(ensure_registry_entry(&reg, "zlib").unwrap());
+        let after = fs::read_to_string(&reg).unwrap();
+        assert!(after.contains("path = \"recipes/zlib\""));
+        // Second call is a no-op (already listed).
+        assert!(!ensure_registry_entry(&reg, "zlib").unwrap());
+        assert_eq!(after, fs::read_to_string(&reg).unwrap());
+    }
+
+    #[test]
+    fn ensure_registry_entry_prefix_is_not_a_false_match() {
+        // zlib already present must NOT make a zli promotion think it is
+        // already listed (closing-quote disambiguation).
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = tmp.path().join("registry.toml");
+        fs::write(&reg, "[[recipe]]\npath = \"recipes/zlib\"\n").unwrap();
+        assert!(ensure_registry_entry(&reg, "zli").unwrap());
+        assert!(fs::read_to_string(&reg).unwrap().contains("path = \"recipes/zli\""));
+    }
+
+    #[test]
+    fn ensure_registry_entry_matches_whitespace_variant() {
+        // A hand-written entry without spaces is recognized as present.
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = tmp.path().join("registry.toml");
+        fs::write(&reg, "[[recipe]]\npath=\"recipes/zlib\"\n").unwrap();
+        assert!(!ensure_registry_entry(&reg, "zlib").unwrap());
+    }
 
     // ---- promotion guard (required_in_closure) ----
 
