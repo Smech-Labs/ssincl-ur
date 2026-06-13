@@ -497,6 +497,18 @@ mod tests {
     }
 
     #[test]
+    fn custom_subpackage_outranks_debug() {
+        // Next-to-last rung: no standard category and no lang/* survive,
+        // but a custom subpackage and debug both do. The anchor must skip
+        // debug in favour of the real custom content.
+        let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subs.insert("debug".into(), vec![reg("/usr/lib/debug/foo.debug")]);
+        subs.insert("extras".into(), vec![reg("/opt/foo/extra")]);
+        let skel = BTreeSet::new();
+        assert_eq!(select_license_anchor(&subs, &skel).as_deref(), Some("extras"));
+    }
+
+    #[test]
     fn no_survivors_yields_none() {
         let mut subs: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
         subs.insert("data".into(), vec![dir("/usr")]);
