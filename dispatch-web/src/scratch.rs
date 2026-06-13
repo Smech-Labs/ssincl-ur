@@ -147,10 +147,16 @@ pub fn load_view_for_closure_nvr(
     let mut skipped: u64 = 0;
     collect_pkg_metas(&store, &store, &mut pkgs, &mut skipped);
     let release = release.to_string();
-    pkgs.retain(|p| p.name == name && p.version == version && p.release == release);
+    pkgs.retain(|p| pkg_matches_nvr(p, name, version, &release));
     let mut attempts: BTreeMap<String, Vec<ScratchPkg>> = BTreeMap::new();
     attempts.insert(job_id.to_string(), pkgs);
     Ok(finalise(&store, attempts, skipped))
+}
+
+/// A scratch package belongs to the requested closure NVR only when
+/// name, version, and release all match.
+fn pkg_matches_nvr(p: &ScratchPkg, name: &str, version: &str, release: &str) -> bool {
+    p.name == name && p.version == version && p.release == release
 }
 
 fn finalise(
@@ -499,5 +505,22 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         // Same name, different version/release -> no store matches.
         let v = load_view_for_closure_nvr(&closures, "01KJOB", "bash", "9.9", 1).unwrap();
         assert_eq!(v.totals.pkg_metas, 0);
+    }
+
+    #[test]
+    fn pkg_matches_nvr_requires_all_three_fields() {
+        let p = ScratchPkg {
+            name: "bash".into(),
+            subpkg: "bin".into(),
+            version: "5.3".into(),
+            release: "6".into(),
+            arch: "x86_64".into(),
+            compressed: 0,
+            uncompressed: 0,
+        };
+        assert!(pkg_matches_nvr(&p, "bash", "5.3", "6"));
+        assert!(!pkg_matches_nvr(&p, "tar", "5.3", "6"));
+        assert!(!pkg_matches_nvr(&p, "bash", "5.2", "6"));
+        assert!(!pkg_matches_nvr(&p, "bash", "5.3", "7"));
     }
 }
