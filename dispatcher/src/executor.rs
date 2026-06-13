@@ -423,6 +423,17 @@ mod tests {
     }
 
     #[test]
+    fn debug_names_the_executor() {
+        let exec = LayerExecutor::new(
+            Arc::new(crate::SqliteStateStore::open_in_memory().unwrap()),
+            Arc::new(crate::worker::NoopWorkerHarness),
+            Arc::new(EventBus::new(16)),
+            1,
+        );
+        assert!(format!("{exec:?}").contains("LayerExecutor"));
+    }
+
+    #[test]
     fn scratch_class_covers_sentinel_and_recipe_path() {
         // Bare scratch dispatch: sentinel registry + recipe_path.
         assert!(is_scratch_class(&run_with("_scratch", Some("/r/foo"))));
