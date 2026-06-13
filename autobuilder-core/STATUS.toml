@@ -2,8 +2,19 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-11"
+last_updated = "2026-06-13"
 notes = """
+2026-06-13: mutation-testing coverage pass (cargo-mutants). Killed 53
+of 79 surviving core mutants with targeted unit tests across recipe,
+sources, unpack, fetch, manifest_lint, license_install, probe_policy,
+and pipeline. Two pure helpers lifted out of run() so their logic is
+unit-reachable: license_warnings(hint, report) -> Vec<Warning> and
+captures_identity_prefix(seen, unpack_to). Remaining 25 misses are
+deliberate: equivalent mutants, stderr-only diagnostics, run()
+end-to-end conditionals (need an integration harness), the set_active
+process-global OnceCell, download_to (network boundary), and the xz
+decompress cap behind the 256 MiB floor. Suite green.
+
 2026-06-11: parallel payload compression + per-subpackage progress.
 emit_manifests now calls pkg_payload::write_payload_with(..,
 PayloadOpts{workers}) instead of write_payload, with workers =
