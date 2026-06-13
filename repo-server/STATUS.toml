@@ -2,8 +2,21 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
 progress_pct = 70
-last_updated = "2026-06-01"
+last_updated = "2026-06-13"
 notes = """
+2026-06-13 (mutation): cargo-mutants sweep (215 mutants across repo-layout +
+repo-server, 30 missed). repo-server stable lib.rs is well-covered by its
+integration suites; added tests/walk_and_gc_edges.rs killing the gc age
+boundary (Repo::gc `< -> <=`, via a future-dated zero-age orphan) and the
+walk_pkg_metas `&& -> ||` filter (a non-pkg-meta file must be skipped, not
+parsed). Stable residual: is_lowercase_hex (745/746) and check_path_component
+(815/818) defensive guards reachable only through crafted-filesystem or full
+publish+signer fixtures, and far_future_expires (1083) -- a fiddly-fixture
+follow-up. NOTE: the 15 missed in src/bin/repo-backfill-custom.rs and the 4
+in Repo::backfill_payload_custom belong to the in-flight backfill-custom
+feature (uncommitted at sweep time) -- left to that work; not covered here.
+5 timeouts are slow-test-dominated.
+
 2026-06-01: path-traversal hardening at the publish/retract
 boundary. name/version/arch were passed verbatim into
 repo_layout::pkgs_path (which encodes only subpkg), so a
