@@ -384,6 +384,34 @@ mod tests {
     }
 
     #[test]
+    fn max_recipe_file_bytes_is_256_kib() {
+        assert_eq!(MAX_RECIPE_FILE_BYTES, 256 * 1024);
+        assert_eq!(MAX_RECIPE_FILE_BYTES, 262_144);
+    }
+
+    #[test]
+    fn recipe_file_inlines_at_the_cap_and_truncates_one_byte_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pkg");
+        std::fs::create_dir_all(&dir).unwrap();
+        write_recipe(&dir, "pkg", "1.0", 1);
+        let cap = MAX_RECIPE_FILE_BYTES as usize;
+        std::fs::write(dir.join("at-cap.txt"), "a".repeat(cap)).unwrap();
+        std::fs::write(dir.join("over-cap.txt"), "a".repeat(cap + 1)).unwrap();
+
+        let bundle = load_recipe_bundle(&dir).unwrap();
+        let at = bundle.files.iter().find(|f| f.name == "at-cap.txt").unwrap();
+        assert_eq!(at.bytes, cap as u64);
+        assert!(at.text.is_some(), "a file exactly at the cap must inline");
+        assert!(at.note.is_none());
+
+        let over = bundle.files.iter().find(|f| f.name == "over-cap.txt").unwrap();
+        assert_eq!(over.bytes, cap as u64 + 1);
+        assert!(over.text.is_none(), "one byte over the cap must not inline");
+        assert!(over.note.as_deref().unwrap().contains("too large"));
+    }
+
+    #[test]
     fn load_recipe_bundle_skips_symlinks() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("pkg");
