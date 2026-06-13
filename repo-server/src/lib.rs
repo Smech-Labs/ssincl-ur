@@ -266,6 +266,14 @@ impl Repo {
         }
         let root = self.root.as_path();
 
+        // Serialize the entire publish under the repo's advisory lock.
+        // Without it, two concurrent publishers can both pass the pass-1
+        // path-immutability check (file absent for both) and then race
+        // pass 3, and a concurrent gc can delete a pass-2 data blob
+        // before pass 3/4 reference it. The pass-4 TUF roll runs under
+        // this same lock (roll_tuf_metadata assumes the caller holds it).
+        let _lock = lock_metadata(root)?;
+
         // Pass 1: validate every item up-front.
         for item in items {
             check_item_components(item)?;
@@ -452,6 +460,11 @@ impl Repo {
     /// fresh on every call -- refcount drift is impossible because
     /// there is no persistent refcount file.
     pub fn gc(&self, min_age: Duration) -> Result<GcStats, Error> {
+        // Share the publish advisory lock: an orphan blob seen by
+        // validate() could belong to a publish in flight (pass 2 wrote
+        // the blob, pass 3 has not yet written its referencing pkg-meta),
+        // so scanning and deleting without the lock can corrupt it.
+        let _lock = lock_metadata(self.root.as_path())?;
         let report = self.validate()?;
         let now = SystemTime::now();
         let mut stats = GcStats::default();
@@ -760,10 +773,26 @@ impl MetadataLock {
     }
 }
 
+/// Acquire the repo's single advisory lock (`metadata/.roll.lock`),
+/// creating `metadata/` if needed. Publish, retract, and gc all take
+/// this lock so their data/ and pkgs/ mutations cannot interleave.
+fn lock_metadata(root: &Path) -> Result<MetadataLock, Error> {
+    let meta_dir = root.join("metadata");
+    std::fs::create_dir_all(&meta_dir).map_err(|source| Error::Io {
+        path: meta_dir.clone(),
+        source,
+    })?;
+    MetadataLock::acquire(&meta_dir)
+}
+
 /// Roll the repo's TUF metadata forward to include the items'
 /// pkg-meta hashes. Idempotent on first publish (bootstraps a
 /// self-signed `1.root.json`). The `timestamp.json` rename is
 /// the visibility commit point.
+///
+/// The caller (`publish_layer`) must already hold the metadata lock;
+/// this does not re-acquire it (flock is not reentrant across fds in
+/// one process, so a second acquire would self-deadlock).
 fn roll_tuf_metadata(
     root: &Path,
     signer: &pkg_tuf::Signer,
@@ -774,7 +803,6 @@ fn roll_tuf_metadata(
         path: meta_dir.clone(),
         source,
     })?;
-    let _lock = MetadataLock::acquire(&meta_dir)?;
     ensure_root_json(&meta_dir, signer)?;
 
     let targets_path = meta_dir.join("targets.json");

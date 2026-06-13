@@ -220,6 +220,58 @@ fn publish_rejects_divergent_same_path_pkg_meta() {
 }
 
 #[test]
+fn concurrent_divergent_publishes_never_both_commit() {
+    // Two publishers race the same n-v-r-arch path with different bytes.
+    // The publish lock must serialize them: exactly one commits and the
+    // loser is Rejected by the path-immutability check. Without the lock
+    // both could pass pass-1 (file absent for both) and both return
+    // Committed while only the first writer's bytes land on disk.
+    use std::sync::Barrier;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+
+    let item_a = build_item("librace", "1.0.0", b"race-payload-a");
+    let mut item_b = build_item("librace", "1.0.0", b"race-payload-b");
+    item_b.subpkg = item_a.subpkg.clone();
+    assert_ne!(item_a.manifest_bytes, item_b.manifest_bytes);
+
+    let barrier = Barrier::new(2);
+    let (out_a, out_b) = std::thread::scope(|s| {
+        let ha = s.spawn(|| {
+            let repo = Repo::open(&root).unwrap();
+            barrier.wait();
+            repo.publish_layer(std::slice::from_ref(&item_a), None).unwrap()
+        });
+        let hb = s.spawn(|| {
+            let repo = Repo::open(&root).unwrap();
+            barrier.wait();
+            repo.publish_layer(std::slice::from_ref(&item_b), None).unwrap()
+        });
+        (ha.join().unwrap(), hb.join().unwrap())
+    });
+
+    let committed = [&out_a, &out_b]
+        .iter()
+        .filter(|o| matches!(o, PublishOutcome::Committed { .. }))
+        .count();
+    let rejected = [&out_a, &out_b]
+        .iter()
+        .filter(|o| matches!(o, PublishOutcome::Rejected { .. }))
+        .count();
+    assert_eq!(committed, 1, "exactly one publish must commit: a={out_a:?} b={out_b:?}");
+    assert_eq!(rejected, 1, "the loser must be Rejected, not silently Committed");
+
+    // On-disk pkg-meta must equal whichever item actually committed.
+    let on_disk = std::fs::read(canonical_meta_path(&root, &item_a)).unwrap();
+    let winner = if matches!(out_a, PublishOutcome::Committed { .. }) {
+        &item_a.manifest_bytes
+    } else {
+        &item_b.manifest_bytes
+    };
+    assert_eq!(&on_disk, winner, "on-disk bytes must match the committed publish");
+}
+
+#[test]
 fn publish_dedups_data_blob_across_two_packages_sharing_payload() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();
