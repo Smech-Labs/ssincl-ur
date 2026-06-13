@@ -229,14 +229,19 @@ fn recipe_has_source(dir: &Path) -> bool {
 /// `~/.local/state/upstream-watcher` -- mirrors the watcher's default
 /// so a config that omits `state_root` still finds the status dir.
 fn default_state_root() -> Option<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
+    state_root_from_env(
+        std::env::var("XDG_STATE_HOME").ok(),
+        std::env::var("HOME").ok(),
+    )
+}
+
+fn state_root_from_env(xdg: Option<String>, home: Option<String>) -> Option<PathBuf> {
+    if let Some(xdg) = xdg {
         if !xdg.is_empty() {
             return Some(PathBuf::from(xdg).join("upstream-watcher"));
         }
     }
-    std::env::var("HOME")
-        .ok()
-        .filter(|h| !h.is_empty())
+    home.filter(|h| !h.is_empty())
         .map(|h| PathBuf::from(h).join(".local/state/upstream-watcher"))
 }
 
@@ -329,5 +334,63 @@ mod tests {
         assert_eq!(v.upstreams[0].backend, "anitya gnupg2");
         assert_eq!(v.upstreams[0].age, "-");
         assert!(v.coverage.is_none()); // no recipe_root
+    }
+
+    #[test]
+    fn unreadable_config_is_an_error_not_none() {
+        let d = tempfile::tempdir().unwrap();
+        // A directory at the config path makes read_to_string fail with
+        // a kind other than NotFound, which must surface as Err.
+        fs::create_dir_all(d.path().join("config/upstream-watch.toml")).unwrap();
+        assert!(load_upstreams(d.path(), 1000).is_err());
+    }
+
+    #[test]
+    fn age_buckets_by_second_minute_hour_day() {
+        assert_eq!(age(100, 100), "0s");
+        assert_eq!(age(159, 100), "59s");
+        assert_eq!(age(160, 100), "1m");
+        assert_eq!(age(100 + 3599, 100), "59m");
+        assert_eq!(age(100 + 3600, 100), "1h");
+        assert_eq!(age(100 + 86_399, 100), "23h");
+        assert_eq!(age(100 + 86_400, 100), "1d");
+    }
+
+    #[test]
+    fn age_saturates_when_then_is_in_the_future() {
+        assert_eq!(age(100, 500), "0s");
+    }
+
+    #[test]
+    fn now_unix_is_a_recent_timestamp() {
+        assert!(now_unix() > 1_700_000_000);
+    }
+
+    #[test]
+    fn state_root_prefers_xdg_then_home() {
+        assert_eq!(
+            state_root_from_env(Some("/x/state".into()), Some("/home/u".into())),
+            Some(PathBuf::from("/x/state/upstream-watcher"))
+        );
+        assert_eq!(
+            state_root_from_env(None, Some("/home/u".into())),
+            Some(PathBuf::from("/home/u/.local/state/upstream-watcher"))
+        );
+        // Empty values are ignored, not treated as a root.
+        assert_eq!(
+            state_root_from_env(Some(String::new()), Some("/home/u".into())),
+            Some(PathBuf::from("/home/u/.local/state/upstream-watcher"))
+        );
+        assert_eq!(state_root_from_env(None, Some(String::new())), None);
+        assert_eq!(state_root_from_env(None, None), None);
+    }
+
+    #[test]
+    fn default_state_root_resolves_a_named_path_from_ambient_env() {
+        if std::env::var_os("HOME").is_none() && std::env::var_os("XDG_STATE_HOME").is_none() {
+            return; // no ambient env to resolve against
+        }
+        let p = default_state_root().expect("a state root from ambient env");
+        assert!(p.ends_with("upstream-watcher"), "got {p:?}");
     }
 }
