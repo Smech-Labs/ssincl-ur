@@ -2,8 +2,25 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-11"
+last_updated = "2026-06-13"
 notes = """
+2026-06-13: cargo-mutants coverage sweep. Killed missed mutants across
+config (default-value providers + CPU-derived parallelism), repro_delta
+(line_diff prefix/suffix boundaries + LineBuf truncation), gc (plan
+emptiness, free-bytes, estimate, mtime, disk-pressure escalation via an
+in-memory store), source_diff (dir_size, line-delta, file status, rename
+pairing + extracted exceeds_diff_cap), convergence (parse_unix + backoff
+cap boundary), scheduler_local (scratch-dispatch validation guards),
+worker_pipeline (error classification, install formatting, repo
+enumeration, point_build_symlink), state_sqlite / executor / signing_hot /
+publisher_fs / event_bus / auth_paseto (Debug + small accessors), and
+main (preview_retract key filtering). Residual MISSED are equivalent
+mutants (e.g. empty defensive branches, max-idempotent >/>=, OpenFlags
+|/^, trait-default methods overridden in production) or
+integration-only paths (CLI command handlers in main, the daemon and api
+HTTP request handlers, execute_run/assemble_sysroot orchestration) that
+need a live daemon/socket harness rather than unit tests.
+
 2026-06-11: host-only build-dep cycles no longer deadlock convergence
 (bugfix). The planner treated [build_deps].host_only edges exactly like
 [build_deps].needed edges -- both had to be built in stage-dev before a
