@@ -150,9 +150,14 @@ const DEFAULT_FETCH_MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// env here is safe for reproducibility -- the cap only gates failure,
 /// it never changes the output bytes.
 fn fetch_max_bytes() -> u64 {
-    std::env::var("URLINUX_FETCH_MAX_BYTES")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
+    parse_fetch_max(std::env::var("URLINUX_FETCH_MAX_BYTES").ok())
+}
+
+/// Pure cap resolution, split out from the env read so it is testable
+/// without mutating process-global state: a missing, unparseable, or
+/// zero value falls back to the default.
+fn parse_fetch_max(raw: Option<String>) -> u64 {
+    raw.and_then(|v| v.parse::<u64>().ok())
         .filter(|n| *n > 0)
         .unwrap_or(DEFAULT_FETCH_MAX_BYTES)
 }
@@ -245,6 +250,19 @@ mod tests {
         if std::env::var_os("URLINUX_FETCH_MAX_BYTES").is_none() {
             assert_eq!(super::fetch_max_bytes(), super::DEFAULT_FETCH_MAX_BYTES);
         }
+    }
+
+    #[test]
+    fn parse_fetch_max_resolves_overrides_and_falls_back() {
+        // Default floor pinned to its literal value so a mutation of the
+        // 256 * 1024 * 1024 product can't move test and code together.
+        assert_eq!(super::parse_fetch_max(None), 268_435_456);
+        assert_eq!(super::parse_fetch_max(Some("not-a-number".into())), 268_435_456);
+        // Zero is rejected by the `> 0` filter and falls back.
+        assert_eq!(super::parse_fetch_max(Some("0".into())), 268_435_456);
+        // A valid positive override is taken verbatim.
+        assert_eq!(super::parse_fetch_max(Some("5".into())), 5);
+        assert_eq!(super::parse_fetch_max(Some("1048576".into())), 1_048_576);
     }
 
     #[test]
