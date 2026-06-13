@@ -374,6 +374,49 @@ maintainer before shipping alpha versions.\n\n\
         assert!(scan_contained(&store, &[0xff, 0xfe, 0x00], HIGH_CONFIDENCE).is_empty());
     }
 
+    fn corpus_text(id: &str) -> &'static str {
+        crate::CORPUS
+            .iter()
+            .find(|(n, _)| *n == id)
+            .map(|(_, t)| *t)
+            .unwrap()
+    }
+
+    #[test]
+    fn scan_contained_dedupes_a_repeated_license() {
+        // Two copies of the same body in one file must collapse to a
+        // single entry: the dedup guard (score-gate AND not-already-seen)
+        // is what keeps a doubled license from being reported twice.
+        let store = crate::builtin_store();
+        let mit = corpus_text("MIT");
+        let combined = format!("{mit}\n\n----------------------------------------\n\n{mit}");
+        let out = scan_contained(&store, combined.as_bytes(), HIGH_CONFIDENCE);
+        let mit_hits = out.iter().filter(|(n, _)| n == "MIT").count();
+        assert_eq!(mit_hits, 1, "repeated MIT must dedup to one entry, got {out:?}");
+    }
+
+    #[test]
+    fn scan_contained_keeps_two_distinct_licenses() {
+        // Distinct bodies must both survive the dedup loop, in sorted
+        // order -- guards the name comparison in the not-already-seen test.
+        let store = crate::builtin_store();
+        let combined = format!("{}\n\n=====\n\n{}", corpus_text("MIT"), corpus_text("0BSD"));
+        let out = scan_contained(&store, combined.as_bytes(), HIGH_CONFIDENCE);
+        assert!(out.iter().any(|(n, _)| n == "MIT"), "expected MIT, got {out:?}");
+        assert!(out.iter().any(|(n, _)| n == "0BSD"), "expected 0BSD, got {out:?}");
+    }
+
+    #[test]
+    fn scan_contained_plain_single_license_meets_threshold() {
+        // A clean single-license body: whichever rung askalono reports it
+        // on, the result must clear HIGH_CONFIDENCE and come back.
+        let store = crate::builtin_store();
+        let out = scan_contained(&store, corpus_text("MIT").as_bytes(), HIGH_CONFIDENCE);
+        assert_eq!(out.len(), 1, "expected exactly MIT, got {out:?}");
+        assert_eq!(out[0].0, "MIT");
+        assert!(out[0].1 >= HIGH_CONFIDENCE, "score below threshold: {out:?}");
+    }
+
     #[test]
     fn candidates_root_names() {
         assert!(is_license_candidate(p("LICENSE")));
