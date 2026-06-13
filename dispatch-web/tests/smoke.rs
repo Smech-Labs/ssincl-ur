@@ -5,9 +5,10 @@
 //! Full proxy behaviour against a stub dispatcher lands in the
 //! implementing phase.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn bin() -> std::path::PathBuf {
@@ -93,14 +94,9 @@ fn check_config_rejects_missing_file() {
 
 #[test]
 fn serve_returns_index_html_at_root_with_bundle_and_style_links() {
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve", "--listen", &listen, "--socket", "/tmp/unused.sock"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn dispatch-web serve");
+    let mut cmd = Command::new(bin());
+    cmd.args(["serve", "--listen", "127.0.0.1:0", "--socket", "/tmp/unused.sock"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let body = match wait_for_get(&listen, "/", Duration::from_secs(5)) {
         Ok(b) => b,
@@ -122,14 +118,9 @@ fn serve_returns_index_html_at_root_with_bundle_and_style_links() {
 
 #[test]
 fn serve_returns_bundle_js() {
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve", "--listen", &listen, "--socket", "/tmp/unused.sock"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn dispatch-web serve");
+    let mut cmd = Command::new(bin());
+    cmd.args(["serve", "--listen", "127.0.0.1:0", "--socket", "/tmp/unused.sock"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_get_full(&listen, "/bundle.js", Duration::from_secs(5));
     let _ = child.kill();
@@ -166,14 +157,9 @@ fn serve_returns_bundle_js() {
 
 #[test]
 fn serve_returns_style_css() {
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve", "--listen", &listen, "--socket", "/tmp/unused.sock"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn dispatch-web serve");
+    let mut cmd = Command::new(bin());
+    cmd.args(["serve", "--listen", "127.0.0.1:0", "--socket", "/tmp/unused.sock"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_get_full(&listen, "/style.css", Duration::from_secs(5));
     let _ = child.kill();
@@ -195,16 +181,9 @@ fn serve_data_dir_form_starts_and_serves_index() {
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
 
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn dispatch-web serve <data-dir>");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_get(&listen, "/", Duration::from_secs(5));
     let _ = child.kill();
@@ -232,16 +211,9 @@ fn serve_data_dir_local_catalog_404_when_absent() {
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(&listen, "/local/catalog", Duration::from_secs(5));
     let _ = child.kill();
@@ -254,16 +226,9 @@ fn serve_data_dir_local_designer_404_when_absent() {
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(&listen, "/local/designer", Duration::from_secs(5));
     let _ = child.kill();
@@ -281,16 +246,9 @@ fn serve_data_dir_local_designer_target_route_is_registered_and_404s_when_absent
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(
         &listen,
@@ -316,16 +274,9 @@ fn serve_data_dir_local_designer_run_index_route_is_registered_and_404s_when_abs
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(
         &listen,
@@ -346,16 +297,9 @@ fn serve_data_dir_local_packages_404_when_absent() {
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(&listen, "/local/packages", Duration::from_secs(5));
     let _ = child.kill();
@@ -388,16 +332,9 @@ fn serve_data_dir_local_package_contents_renders_pkg_meta() {
     std::fs::create_dir_all(&pkg_dir).unwrap();
     std::fs::write(pkg_dir.join("pkg-meta"), MINIMAL_PKG_META).unwrap();
 
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
     let result = try_get(&listen, "/local/packages/hello/1.0.0/3/contents");
@@ -435,16 +372,9 @@ fn serve_data_dir_local_scratch_job_filter_scopes_to_one_attempt() {
         std::fs::write(pkg_dir.join("pkg-meta"), MINIMAL_PKG_META).unwrap();
     }
 
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
     let scoped = try_get(&listen, "/local/scratch?job=01KSJOBA");
@@ -475,16 +405,9 @@ fn serve_data_dir_local_package_contents_404_when_stage_repo_absent() {
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(
         &listen,
@@ -546,16 +469,9 @@ fn serve_data_dir_local_repos_404_when_repo_root_absent() {
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
     let result = wait_for_status(&listen, "/local/repos", Duration::from_secs(5));
     let _ = child.kill();
     let _ = child.wait();
@@ -581,16 +497,9 @@ fn serve_data_dir_local_repos_enumerates_stage_repos() {
         .unwrap();
     }
 
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
     let result = try_get(&listen, "/local/repos");
@@ -609,16 +518,9 @@ fn serve_data_dir_local_stages_404_when_no_roots() {
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
     let result = wait_for_status(&listen, "/local/stages", Duration::from_secs(5));
     let _ = child.kill();
     let _ = child.wait();
@@ -640,16 +542,9 @@ fn serve_data_dir_local_stages_derives_chain_from_repo_root() {
         .unwrap();
     }
 
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
     let result = try_get(&listen, "/local/stages");
@@ -668,16 +563,9 @@ fn serve_data_dir_local_trust_404_when_absent() {
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(&listen, "/local/trust", Duration::from_secs(5));
     let _ = child.kill();
@@ -690,16 +578,9 @@ fn serve_data_dir_local_diskfree_reports_space() {
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
     let result = try_get(&listen, "/local/diskfree");
@@ -721,16 +602,9 @@ fn serve_data_dir_designer_route_is_mounted_and_proxied() {
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
     let result = try_get(&listen, "/designer/v1/healthz");
@@ -745,14 +619,9 @@ fn serve_data_dir_designer_route_is_mounted_and_proxied() {
 fn serve_explicit_config_local_diskfree_404() {
     // Explicit-config form has no data-dir -> /local/diskfree 404,
     // and the header indicator stays hidden.
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve", "--listen", &listen, "--socket", "/tmp/unused.sock"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.args(["serve", "--listen", "127.0.0.1:0", "--socket", "/tmp/unused.sock"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(&listen, "/local/diskfree", Duration::from_secs(5));
     let _ = child.kill();
@@ -777,16 +646,9 @@ fn serve_data_dir_local_recipe_nvr_reads_recipe_toml() {
     )
     .unwrap();
 
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let q = format!(
         "/local/recipe-nvr?path={}",
@@ -832,16 +694,9 @@ fn serve_data_dir_local_recipe_toml_returns_raw_text() {
     let recipe_body = "[recipe]\nname    = \"tar\"\nversion = \"1.35\"\nrelease = 2\n";
     std::fs::write(recipe_dir.join("recipe.toml"), recipe_body).unwrap();
 
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let q = format!(
         "/local/recipe-toml?path={}",
@@ -889,16 +744,9 @@ fn serve_data_dir_local_recipe_files_lists_candidate_dir() {
     )
     .unwrap();
 
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let q = format!(
         "/local/recipe-files?path={}",
@@ -950,14 +798,9 @@ fn urlencode(s: &str) -> String {
 #[test]
 fn serve_explicit_config_local_catalog_404() {
     // Explicit-config form has no data-dir -> /local/catalog 404.
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve", "--listen", &listen, "--socket", "/tmp/unused.sock"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.args(["serve", "--listen", "127.0.0.1:0", "--socket", "/tmp/unused.sock"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(&listen, "/local/catalog", Duration::from_secs(5));
     let _ = child.kill();
@@ -980,27 +823,16 @@ fn serve_data_dir_mints_token_from_dev_seed() {
     )
     .unwrap();
 
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args(["serve"])
-        .arg(tmp.path())
-        .args(["--listen", &listen])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn");
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, stderr_buf) = spawn_web(&mut cmd);
 
     let result = wait_for_get(&listen, "/", Duration::from_secs(5));
-    let mut stderr_buf = Vec::new();
     let _ = child.kill();
-    if let Some(mut s) = child.stderr.take() {
-        let _ = s.read_to_end(&mut stderr_buf);
-    }
     let _ = child.wait();
     result.expect("GET /");
 
-    let stderr = String::from_utf8_lossy(&stderr_buf);
+    let stderr = stderr_buf.lock().unwrap().clone();
     assert!(stderr.contains("minted in-process"), "stderr = {stderr:?}");
     assert!(stderr.contains("auth-dev.seed.hex"), "stderr = {stderr:?}");
 }
@@ -1011,20 +843,15 @@ fn serve_api_proxy_path_returns_502_when_uds_missing() {
     // proxy should answer 502 (rather than crash) and stay alive for
     // subsequent requests. End-to-end forwarding against a real stub
     // dispatcher lives in tests/proxy.rs.
-    let port = ephemeral_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut child = Command::new(bin())
-        .args([
-            "serve",
-            "--listen",
-            &listen,
-            "--socket",
-            "/tmp/dispatch-web-smoke-nonexistent.sock",
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn dispatch-web serve");
+    let mut cmd = Command::new(bin());
+    cmd.args([
+        "serve",
+        "--listen",
+        "127.0.0.1:0",
+        "--socket",
+        "/tmp/dispatch-web-smoke-nonexistent.sock",
+    ]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(&listen, "/api/v1/runs", Duration::from_secs(5));
     let _ = child.kill();
@@ -1034,11 +861,51 @@ fn serve_api_proxy_path_returns_502_when_uds_missing() {
     assert_eq!(status, 502);
 }
 
-fn ephemeral_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
-    let p = l.local_addr().unwrap().port();
-    drop(l);
-    p
+// Spawn the dispatch-web binary (caller passes the `serve ...` args
+// except --listen, which must be 127.0.0.1:0). Returns the child, the
+// kernel-assigned listen address learned from the startup banner, and
+// a buffer accumulating the child's stderr. Binding :0 in the child
+// and learning the port avoids the TOCTOU where pre-binding a port
+// here, dropping the listener, and re-binding it in the child loses a
+// race to a parallel test binary for the freed port.
+fn spawn_web(cmd: &mut Command) -> (std::process::Child, String, Arc<Mutex<String>>) {
+    let mut child = cmd
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn dispatch-web");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let (addr, buf) = read_bound_addr(stderr);
+    (child, addr, buf)
+}
+
+fn read_bound_addr(stderr: std::process::ChildStderr) -> (String, Arc<Mutex<String>>) {
+    let buf = Arc::new(Mutex::new(String::new()));
+    let mut reader = BufReader::new(stderr);
+    let marker = "serving on http://";
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).expect("read dispatch-web stderr");
+        if n == 0 {
+            panic!("dispatch-web exited before binding a port");
+        }
+        let addr = line.split(marker).nth(1).map(|rest| {
+            rest.split_whitespace()
+                .next()
+                .expect("address after marker")
+                .to_string()
+        });
+        buf.lock().unwrap().push_str(&line);
+        if let Some(addr) = addr {
+            let buf2 = buf.clone();
+            std::thread::spawn(move || {
+                let mut rest = String::new();
+                let _ = reader.read_to_string(&mut rest);
+                buf2.lock().unwrap().push_str(&rest);
+            });
+            return (addr, buf);
+        }
+    }
 }
 
 fn wait_for_get(addr: &str, path: &str, deadline: Duration) -> Result<String, String> {
