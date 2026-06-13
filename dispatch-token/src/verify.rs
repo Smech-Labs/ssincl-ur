@@ -116,7 +116,7 @@ impl PasetoVerifier {
                 reason: format!("token expired ({} <= {})", claims.exp, now),
             });
         }
-        if claims.iat > now + IAT_SKEW_TOLERANCE_SECS {
+        if !iat_within_skew(claims.iat, now) {
             return Err(Error::Verify {
                 reason: format!(
                     "token issued in the future ({} > {} + {})",
@@ -175,6 +175,13 @@ pub fn authorize(
         }
     }
     AuthorizationDecision::Granted
+}
+
+/// Whether an issued-at timestamp is acceptable: at or before now plus
+/// the small clock-skew tolerance. A token issued further in the future
+/// than the tolerance is rejected.
+fn iat_within_skew(iat: i64, now: i64) -> bool {
+    iat <= now + IAT_SKEW_TOLERANCE_SECS
 }
 
 fn unix_seconds_now() -> i64 {
@@ -348,6 +355,62 @@ mod tests {
         );
         assert!(matches!(
             authorize(&claims, Role::Admin, None, None),
+            AuthorizationDecision::Denied { .. }
+        ));
+    }
+
+    #[test]
+    fn short_hex_is_sixteen_chars_plus_ellipsis() {
+        assert_eq!(short_hex(&[0xab; 32]), "abababababababab...");
+    }
+
+    #[test]
+    fn debug_renders_the_key_fingerprint() {
+        let v = PasetoVerifier::from_bytes([0xab; 32]);
+        let s = format!("{v:?}");
+        assert!(s.contains("PasetoVerifier"), "got {s:?}");
+        assert!(s.contains("abababababababab"), "got {s:?}");
+    }
+
+    #[test]
+    fn public_key_bytes_returns_the_stored_key() {
+        let key = [7u8; 32];
+        assert_eq!(PasetoVerifier::from_bytes(key).public_key_bytes(), key);
+    }
+
+    #[test]
+    fn iat_within_skew_accepts_up_to_the_tolerance_boundary() {
+        assert!(iat_within_skew(100, 100));
+        assert!(iat_within_skew(100 + IAT_SKEW_TOLERANCE_SECS, 100));
+        assert!(!iat_within_skew(100 + IAT_SKEW_TOLERANCE_SECS + 1, 100));
+    }
+
+    #[test]
+    fn role_hierarchy_viewer_satisfies_viewer_only() {
+        assert!(role_satisfies(Role::Viewer, Role::Viewer));
+        assert!(!role_satisfies(Role::Viewer, Role::Curator));
+        assert!(!role_satisfies(Role::Viewer, Role::Operator));
+    }
+
+    #[test]
+    fn authorize_denies_out_of_scope_stage_repo() {
+        let claims = TokenClaims {
+            sub: "auke".into(),
+            role: Role::Operator,
+            scope: Scope {
+                registries: vec!["*".into()],
+                stage_repos: vec!["bootstrap-*".into()],
+            },
+            iat: now() - 30,
+            exp: now() + 3600,
+            aud: TOKEN_AUDIENCE.into(),
+        };
+        assert_eq!(
+            authorize(&claims, Role::Operator, None, Some("bootstrap-core")),
+            AuthorizationDecision::Granted
+        );
+        assert!(matches!(
+            authorize(&claims, Role::Operator, None, Some("release")),
             AuthorizationDecision::Denied { .. }
         ));
     }
