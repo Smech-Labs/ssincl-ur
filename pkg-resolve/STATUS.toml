@@ -4,6 +4,27 @@ spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
 last_updated = "2026-06-13"
 notes = """
+2026-06-13 (mutation): cargo-mutants swept the crate (220 mutants). All
+non-equivalent missed mutants killed (was 27 missed + 13 timeout). Added in-file
+version.rs unit tests pinning Atom::parse exact (op, version) per prefix shape
+and the (^,^) both-caret vercmp arm; new tests/resolver_branches.rs +
+tests/render_and_ctor.rs flip an observable closure or error for
+pick_candidate highest-wins, satisfy_virtual repo/state provider selection,
+parse_pkg_id empty-subpkg fallthrough, find_blame full name+subpkg+version
+match, pkg-id explicit conflict, promote_to_requirer field rewrites,
+install_goal/satisfy_pkg_id transitive enqueue, the non-held single-installable
+upgrade gate vs HoldViolated, and final_manifests dropping the replaced version
+on upgrade. Residual 5 missed are equivalent mutants: chosen_contains->false
+and id_fully_removed->false (only benign final_manifests duplication / a
+hold+removed state that is mutually exclusive), the (^,_)/(_,^) caret arms
+(deleting either falls through to the segment compare where the caret-side
+segment is empty, yielding the identical Less/Greater), and strip_leading_zeros
+> -> >= (the single-"0" boundary has no observable effect on any vercmp
+Ordering). 13 timeouts are infinite-loop mutants in trim_separators/take_segment
+(counter += -> *=, loop-bound flips) plus one proptest-dominated satisfy_virtual
+delete-!; an infinite loop can only ever be detected as a timeout, so these are
+accepted-hard, not coverage gaps.
+
 2026-06-13: STATUS honesty -- the documented cross-repo overlay build-input
 API (from_overlay(stack), <name>/<sub> shadow-key precedence, sibling-run
 isolation, [[shadowed]] audit rows; spec section "Cross-repo overlay") is
