@@ -1197,4 +1197,261 @@ mod tests {
         assert!(!is_safe_subpkg("lang/."));
         assert!(!is_safe_subpkg("a//b"));
     }
+
+    fn write_empty_repo(root: &Path, name: &str) {
+        let meta = root.join(name).join("metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(
+            meta.join("targets.json"),
+            r#"{"signed":{"_type":"targets","version":1,"expires":"2099-01-01T00:00:00Z","targets":{}},"signatures":[]}"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn enumerate_repo_metadata_dirs_lists_all_sorted() {
+        let d = tempfile::tempdir().unwrap();
+        write_empty_repo(d.path(), "bootstrap-stage1");
+        write_empty_repo(d.path(), "bootstrap-stage0");
+        let all = enumerate_repo_metadata_dirs(d.path(), None).unwrap();
+        let names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["bootstrap-stage0", "bootstrap-stage1"]);
+        assert!(all[0].1.ends_with("bootstrap-stage0/metadata"), "got {:?}", all[0].1);
+    }
+
+    #[test]
+    fn enumerate_repo_metadata_dirs_filters_to_one_repo() {
+        let d = tempfile::tempdir().unwrap();
+        write_empty_repo(d.path(), "bootstrap-stage0");
+        write_empty_repo(d.path(), "bootstrap-stage1");
+        let one = enumerate_repo_metadata_dirs(d.path(), Some("bootstrap-stage1")).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].0, "bootstrap-stage1");
+    }
+
+    #[test]
+    fn enumerate_repo_metadata_dirs_missing_filter_is_not_found() {
+        let d = tempfile::tempdir().unwrap();
+        write_empty_repo(d.path(), "bootstrap-stage0");
+        let err = enumerate_repo_metadata_dirs(d.path(), Some("nope")).unwrap_err();
+        assert!(err.contains("not found:"), "got {err}");
+    }
+
+    // --- async handler harness: assert HTTP status for the local
+    // file-system endpoints, exercising the not-configured / not-found
+    // / proceed control flow directly (no live socket). ---
+
+    fn arc(p: &Path) -> Option<Arc<PathBuf>> {
+        Some(Arc::new(p.to_path_buf()))
+    }
+
+    fn lp_with_root(repo_root: Option<Arc<PathBuf>>) -> LocalPackages {
+        LocalPackages {
+            metadata_dir: None,
+            repo_root,
+            scratch_root: None,
+            closures_root: None,
+        }
+    }
+
+    fn contents_query(
+        scratch: Option<&str>,
+        repo: Option<&str>,
+        subpkg: Option<&str>,
+    ) -> ContentsQuery {
+        ContentsQuery {
+            repo: repo.map(String::from),
+            subpkg: subpkg.map(String::from),
+            scratch: scratch.map(String::from),
+        }
+    }
+
+    fn path3(a: &str, b: &str, c: &str) -> axum::extract::Path<(String, String, String)> {
+        axum::extract::Path((a.into(), b.into(), c.into()))
+    }
+
+    #[tokio::test]
+    async fn not_found_handler_is_404() {
+        assert_eq!(not_found().await.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn local_upstreams_without_data_dir_is_404() {
+        let r = serve_local_upstreams(State(LocalUpstreams { data_dir: None })).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn local_runs_without_root_is_404() {
+        let r = serve_local_runs(State(LocalRepos { repo_root: None })).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn local_repo_detail_without_root_is_404() {
+        let r = serve_local_repo_detail(
+            State(LocalRepos { repo_root: None }),
+            axum::extract::Path("x".into()),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn local_repo_detail_missing_repo_is_404() {
+        let d = tempfile::tempdir().unwrap();
+        let r = serve_local_repo_detail(
+            State(LocalRepos { repo_root: arc(d.path()) }),
+            axum::extract::Path("nope".into()),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn local_repo_detail_malformed_metadata_is_422() {
+        let d = tempfile::tempdir().unwrap();
+        let meta = d.path().join("bootstrap-stage0").join("metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("targets.json"), "{ not valid json").unwrap();
+        let r = serve_local_repo_detail(
+            State(LocalRepos { repo_root: arc(d.path()) }),
+            axum::extract::Path("bootstrap-stage0".into()),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn local_packages_missing_filter_is_404() {
+        let d = tempfile::tempdir().unwrap();
+        write_empty_repo(d.path(), "bootstrap-stage0");
+        let r = serve_local_packages(
+            State(lp_with_root(arc(d.path()))),
+            Query(PackagesQuery { repo: Some("nope".into()) }),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn local_packages_unreadable_root_is_422() {
+        let r = serve_local_packages(
+            State(lp_with_root(Some(Arc::new("/no/such/repo/root".into())))),
+            Query(PackagesQuery { repo: None }),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn package_contents_rejects_unsafe_name() {
+        let r = serve_local_package_contents(
+            State(lp_with_root(None)),
+            path3("../etc", "1.0", "1"),
+            Query(contents_query(None, None, None)),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn package_contents_valid_scratch_job_unconfigured_is_404() {
+        let r = serve_local_package_contents(
+            State(lp_with_root(None)),
+            path3("gawk", "5.3", "1"),
+            Query(contents_query(Some("01KSZPWW6CYB0K53MC1QRTWEQ2"), None, None)),
+        )
+        .await;
+        // A valid job_id passes the guard; scratch is just not wired.
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn package_contents_with_scratch_root_proceeds() {
+        let d = tempfile::tempdir().unwrap();
+        let r = serve_local_package_contents(
+            State(LocalPackages {
+                metadata_dir: None,
+                repo_root: None,
+                scratch_root: arc(d.path()),
+                closures_root: None,
+            }),
+            path3("gawk", "5.3", "1"),
+            Query(contents_query(Some("01KSZPWW6CYB0K53MC1QRTWEQ2"), None, None)),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn package_contents_with_repo_root_proceeds() {
+        let d = tempfile::tempdir().unwrap();
+        let r = serve_local_package_contents(
+            State(lp_with_root(arc(d.path()))),
+            path3("gawk", "5.3", "1"),
+            Query(contents_query(None, Some("bootstrap-stage0"), None)),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn package_contents_valid_subpkg_proceeds() {
+        let d = tempfile::tempdir().unwrap();
+        let r = serve_local_package_contents(
+            State(lp_with_root(arc(d.path()))),
+            path3("gawk", "5.3", "1"),
+            Query(contents_query(None, Some("bootstrap-stage0"), Some("bin"))),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    fn designer_journal_with_empty_targets(dir: &Path) -> PathBuf {
+        let p = dir.join("journal.sqlite");
+        let conn = rusqlite::Connection::open(&p).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE targets (id TEXT, name TEXT, state TEXT, topo_rank INTEGER,
+                                   upstream TEXT, recipe_path TEXT, attempts_used INTEGER,
+                                   blocked_on TEXT, created_at TEXT, updated_at TEXT);",
+        )
+        .unwrap();
+        p
+    }
+
+    #[tokio::test]
+    async fn designer_target_without_journal_is_404() {
+        let r = serve_local_designer_target(
+            State(LocalDesigner { journal_path: None }),
+            axum::extract::Path("t1".into()),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn designer_target_missing_row_is_404() {
+        let d = tempfile::tempdir().unwrap();
+        let p = designer_journal_with_empty_targets(d.path());
+        let r = serve_local_designer_target(
+            State(LocalDesigner { journal_path: arc(&p) }),
+            axum::extract::Path("nonesuch".into()),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn designer_target_open_error_is_422() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("not-a-db.sqlite");
+        std::fs::write(&p, "this is not a sqlite database").unwrap();
+        let r = serve_local_designer_target(
+            State(LocalDesigner { journal_path: arc(&p) }),
+            axum::extract::Path("anything".into()),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
 }
