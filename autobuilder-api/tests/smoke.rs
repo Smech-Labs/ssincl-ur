@@ -402,7 +402,7 @@ fn token_claims_round_trip_and_audience() {
 fn scope_glob_match() {
     let s = Scope {
         registries: vec!["dev-*".into(), "native".into()],
-        stage_repos: vec!["*".into()],
+        stage_repos: vec!["bootstrap-*".into(), "native".into()],
     };
     assert!(s.matches_registry("native"));
     assert!(s.matches_registry("dev-foo"));
@@ -411,6 +411,8 @@ fn scope_glob_match() {
     assert!(!s.matches_registry("anything-dev"));
     assert!(s.matches_stage_repo("bootstrap-stage1"));
     assert!(s.matches_stage_repo("native"));
+    assert!(!s.matches_stage_repo("release"));
+    assert!(!s.matches_stage_repo("dev-foo"));
 }
 
 #[test]
