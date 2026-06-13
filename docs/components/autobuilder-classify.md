@@ -45,8 +45,8 @@ Default ruleset (initial):
 /usr/share/info/**                -> info
 /usr/share/doc/**                 -> doc
 /usr/share/locale/<L>/**          -> lang/<L>
-/usr/lib*/**           [elf]      -> lib
 /usr/bin/**, /usr/sbin/**, /usr/libexec/** -> bin
+/usr/lib*/**           [elf]      -> lib
 **                     [elf]      -> lib
 default                           -> data
 ```
@@ -66,11 +66,13 @@ arch objects too deeply nested for the targeted rules (gcc's
 build-id-less plugin sonames) that the shallow, name-keyed `.so` rules
 miss. It is ordered AFTER every `/usr/lib*` dev rule (`.so` symlink,
 `.la`, `pkgconfig`, `cmake`, `.o`), so the link-time surface still routes
-to `dev` even though `.o` relocatables are themselves arch objects. The
-trailing `[elf]` net is ordered AFTER the `bin` rules (so real
-executables still route to `bin`) and catches any remaining arch object a
-prior rule did not claim, e.g. binutils cross-tools under
-`/usr/<triple>/bin/`.
+to `dev` even though `.o` relocatables are themselves arch objects. Both
+`[elf]` nets are ordered AFTER the `bin` rules so real executables still
+route to `bin`: this matters for the first net too, because `lib*` matches
+`libexec`, so `/usr/lib*/** [elf]` would otherwise claim the ELF helpers
+under `/usr/libexec/` that belong in `bin`. The trailing net catches any
+remaining arch object a prior rule did not claim, e.g. binutils cross-tools
+under `/usr/<triple>/bin/`.
 
 ## Key invariants
 

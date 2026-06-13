@@ -279,6 +279,17 @@ fn bin_bins_sbins_and_libexec() {
 }
 
 #[test]
+fn elf_libexec_helper_routes_to_bin_not_lib() {
+    // lib* matches libexec, so the /usr/lib*/** ELF backstop must not
+    // claim an arch helper under /usr/libexec/ before the bin rule runs.
+    let c = default_classifier();
+    let files = vec![elf("/usr/libexec/foo/helper")];
+    let out = classify_all(&c, &files);
+    assert_eq!(paths_in(&out, "bin"), vec!["/usr/libexec/foo/helper"]);
+    assert!(paths_in(&out, "lib").is_empty());
+}
+
+#[test]
 fn unmatched_falls_to_data() {
     let c = default_classifier();
     let files = vec![

@@ -163,6 +163,13 @@ pub fn default_classifier() -> Classifier {
             Rule::fixed("/usr/share/info/**", "info"),
             Rule::fixed("/usr/share/doc/**", "doc"),
             Rule::locale("/usr/share/locale/<L>/**", "lang"),
+            // Ordered before the /usr/lib*/** ELF backstop below: lib*
+            // matches libexec, so that backstop would otherwise claim ELF
+            // helpers under /usr/libexec/ (which belong in bin) before this
+            // rule ran. /usr/bin and /usr/sbin do not intersect lib*.
+            Rule::fixed("/usr/bin/**", "bin"),
+            Rule::fixed("/usr/sbin/**", "bin"),
+            Rule::fixed("/usr/libexec/**", "bin"),
             // dlopen modules in libdir subtrees (PAM security/, glibc
             // gconv/, p11-kit pkcs11/, perl/python extension dirs),
             // extensionless ELF helpers (bash builtins, e2initrd_helper),
@@ -174,9 +181,6 @@ pub fn default_classifier() -> Classifier {
             // content (see EntryKind::ElfRegular), so build-id-less objects
             // are caught too.
             Rule::fixed_elf("/usr/lib*/**", "lib"),
-            Rule::fixed("/usr/bin/**", "bin"),
-            Rule::fixed("/usr/sbin/**", "bin"),
-            Rule::fixed("/usr/libexec/**", "bin"),
             // Safety net: any ELF no earlier rule claimed (e.g. binutils
             // cross-tools under /usr/<triple>/bin/) routes to lib, never
             // data. An arch object must never ship from a noarch subpkg.

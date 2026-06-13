@@ -2,8 +2,25 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-classify.md"
 progress_pct = 100
-last_updated = "2026-06-10"
+last_updated = "2026-06-13"
 notes = """
+2026-06-13: ELF helpers in /usr/libexec now route to bin, not lib.
+
+`lib*` matches `libexec`, so the `/usr/lib*/** [elf] -> lib` backstop
+claimed any arch helper under /usr/libexec/ before the `/usr/libexec/**
+-> bin` rule ran (first-match-wins). The spec's own prose already
+required "real executables route to bin"; the ruleset table violated it
+for libexec. Fix: the three bin rules (/usr/bin, /usr/sbin, /usr/libexec)
+now precede the first `[elf]` backstop in both the spec table and
+default_classifier(). Only libexec was affected -- /usr/bin and /usr/sbin
+do not intersect lib*. Non-ELF libexec files already reached bin (they
+fall through the elf predicate), so only registered arch objects moved.
+New test defaults.rs elf_libexec_helper_routes_to_bin_not_lib (27 total).
+Surfaced live by the `less` recipe; the per-recipe override there is a
+correct local fix and can be dropped once this lands. Operational:
+rebuild + restart dispatcher re-splits affected packages on next build;
+existing artifacts keep their old split.
+
 2026-06-10: arch-object detection is content-based (ELF magic +
 a.out), not GNU build-id; `.o`/`.a` rules are depth-aware.
 
