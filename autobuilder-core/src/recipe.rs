@@ -1071,6 +1071,10 @@ sha256 = "{SHA}"
         };
         write(&root.join("recipe.toml"), &body(""));
         assert!(parse_recipe(&root).unwrap().build.hardening);
+        // [build] present but hardening omitted: the field-level serde
+        // default (default_true) fires, distinct from RawBuild::default.
+        write(&root.join("recipe.toml"), &body("\n[build]\nserial = true\n"));
+        assert!(parse_recipe(&root).unwrap().build.hardening);
         write(&root.join("recipe.toml"), &body("\n[build]\nhardening = false\n"));
         assert!(!parse_recipe(&root).unwrap().build.hardening);
     }
