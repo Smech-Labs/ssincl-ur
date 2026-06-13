@@ -426,6 +426,14 @@ mod tests {
         "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899";
 
     #[test]
+    fn layout_error_displays_the_bad_input() {
+        let e = LayoutError::InvalidSha256("nope".into());
+        let s = e.to_string();
+        assert!(s.contains("not a 64-char lowercase-hex sha256"), "{s}");
+        assert!(s.contains("nope"), "{s}");
+    }
+
+    #[test]
     fn data_path_uses_two_level_shard_prefix() {
         let p = data_path(Path::new("/srv/repo"), SHA).unwrap();
         assert_eq!(
