@@ -2,8 +2,11 @@
 //!
 //! Talks to a UDS path resolved from (in order) `--socket PATH`,
 //! `$DISPATCH_SOCKET`, or errors out. Auth tokens (PASETO v4 public)
-//! come from `--token TOKEN`, `$DISPATCH_TOKEN`, or are omitted for
-//! endpoints that don't require auth.
+//! come from (in order) `--token-file PATH`, `--token TOKEN`, or
+//! `$DISPATCH_TOKEN`, or are omitted for endpoints that don't require
+//! auth. Prefer `--token-file` / `$DISPATCH_TOKEN`: `--token` exposes
+//! the secret via `/proc/<pid>/cmdline`, `ps`, and shell history, and
+//! warns when used.
 //!
 //! v0 subcommands:
 //!
@@ -538,7 +541,20 @@ fn resolve_socket() -> Result<PathBuf, Error> {
 
 fn resolve_token() -> Result<String, Error> {
     let args: Vec<String> = std::env::args().collect();
+    // Prefer channels that do not expose the bearer token in argv.
+    // --token-file reads from a file; $DISPATCH_TOKEN from the env.
+    // --token remains for compatibility but is world-readable via
+    // /proc/<pid>/cmdline and `ps`, and lands in shell history, so it
+    // warns. Flag-over-env precedence is preserved.
+    if let Some(p) = parse_flag(&args, "--token-file") {
+        let raw = std::fs::read_to_string(&p)
+            .map_err(|source| Error::TokenFile { path: PathBuf::from(&p), source })?;
+        return Ok(raw.trim().to_string());
+    }
     if let Some(t) = parse_flag(&args, "--token") {
+        eprintln!(
+            "dispatch-cli: warning: --token exposes the bearer token via /proc/<pid>/cmdline, `ps`, and shell history; prefer --token-file PATH or $DISPATCH_TOKEN"
+        );
         return Ok(t);
     }
     if let Ok(t) = std::env::var("DISPATCH_TOKEN") {

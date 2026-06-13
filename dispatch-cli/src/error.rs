@@ -11,8 +11,11 @@ pub enum Error {
     #[error("no socket path: set $DISPATCH_SOCKET or pass --socket PATH")]
     NoSocket,
 
-    #[error("no token: set $DISPATCH_TOKEN or pass --token TOKEN")]
+    #[error("no token: pass --token-file PATH, set $DISPATCH_TOKEN, or pass --token TOKEN")]
     NoToken,
+
+    #[error("read token file {path}: {source}")]
+    TokenFile { path: PathBuf, source: io::Error },
 
     #[error("connect {path}: {source}")]
     Connect { path: PathBuf, source: io::Error },

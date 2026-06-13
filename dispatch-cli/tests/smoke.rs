@@ -115,6 +115,38 @@ fn closed_stdout_pipe_does_not_panic() {
 }
 
 #[test]
+fn token_on_argv_warns() {
+    // A real socket path lets resolve_socket pass so resolve_token runs;
+    // the connect then fails, but the --token warning must have printed.
+    let out = Command::new(cli_bin())
+        .env_remove("DISPATCH_TOKEN")
+        .args(["submit", "--registry", "dev", "--socket", "/nonexistent/dispatch.sock", "--token", "SECRET"])
+        .output()
+        .expect("run");
+    let s = String::from_utf8_lossy(&out.stderr);
+    assert!(s.contains("warning: --token exposes"), "stderr = {s:?}");
+    assert!(!s.contains("no token"), "token was accepted, stderr = {s:?}");
+}
+
+#[test]
+fn token_file_is_accepted_without_warning() {
+    let tok_path = std::env::temp_dir().join(format!("dispatch-cli-tok-{}", std::process::id()));
+    std::fs::write(&tok_path, "v4.public.TOKENBYTES\n").unwrap();
+    let out = Command::new(cli_bin())
+        .env_remove("DISPATCH_TOKEN")
+        .args(["submit", "--registry", "dev", "--socket", "/nonexistent/dispatch.sock", "--token-file"])
+        .arg(&tok_path)
+        .output()
+        .expect("run");
+    let _ = std::fs::remove_file(&tok_path);
+    let s = String::from_utf8_lossy(&out.stderr);
+    // token-file path taken: no warning, no "no token", reaches connect.
+    assert!(!s.contains("warning: --token exposes"), "stderr = {s:?}");
+    assert!(!s.contains("no token"), "stderr = {s:?}");
+    assert!(s.contains("connect"), "should fail at connect, stderr = {s:?}");
+}
+
+#[test]
 fn submit_with_no_socket_set_errors() {
     // Clear env so we don't accidentally pick up a real socket.
     let out = Command::new(cli_bin())
