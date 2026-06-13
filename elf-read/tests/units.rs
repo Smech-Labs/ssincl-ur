@@ -58,6 +58,16 @@ fn is_elf_file_false_for_short_files() {
 }
 
 #[test]
+fn is_elf_file_propagates_non_eof_read_errors() {
+    // A directory opened as a File reads with IsADirectory, not
+    // UnexpectedEof: the error must propagate, not be swallowed as Ok(false).
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = std::fs::File::open(dir.path()).unwrap();
+    let err = is_elf_file(&mut f).unwrap_err();
+    assert_ne!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+}
+
+#[test]
 fn class_dispatch() {
     assert_eq!(class(&build(&Fixture::default())), Some(Class::Elf64));
     assert_eq!(
