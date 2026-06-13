@@ -1359,6 +1359,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "pkg-format",
+ "pkg-resolve",
  "pkg-sign",
  "pkg-sysroot",
  "pkg-tuf",

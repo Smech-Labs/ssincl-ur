@@ -76,6 +76,9 @@ pub enum Error {
     #[error("signing: {message}")]
     Signing { message: String },
 
+    #[error("closed-set check: {message}")]
+    ClosedCheck { message: String },
+
     #[error("deps: {0}")]
     Deps(#[from] autobuilder_deps::Error),
 

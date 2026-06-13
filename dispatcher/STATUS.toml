@@ -4,6 +4,26 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-06-13"
 notes = """
+2026-06-13: closed_check module added (bootstrap closed-set gate, P3
+keystone). New production ClosureResolver: RepoManifestResolver reads
+one stage repo's pkg-meta into a pkg_resolve::RepoIndex and answers
+autobuilder_deps::ClosureResolver by resolving each build-dep's
+subpackage closure (best-effort per subpkg; debug/debugsrc skipped).
+pub fn check_bootstrap_closed(registry, buildroot_root) feeds
+autobuilder_deps::check_closed; a non-closed registry surfaces as
+Error::Deps(ClosureEscape). The repo you point it at sets the meaning:
+stage0 seed = cheap pre-round pre-flight (P1, warn-only -- seed
+metadata is Fedora's, over-reports); stage1 outputs = faithful
+post-build gate (P2, hard-fail in the round-driver). New additive
+Error::ClosedCheck variant for repo-read failures (missing pkgs/ is an
+error, not a silent pass). New dep: pkg-resolve. api_stable holds
+(purely additive surface). 6 in-module unit tests (resolver
+resolution, debug-skip, release passthrough, unknown-name-empty,
+pkg-meta roundtrip, missing-pkgs error) + 3 e2e in tests/closed_check.rs
+(seed-only escape attribution, fully-produced-closure closed, missing
+repo errors). Not yet called in production -- P1/P2 call sites land
+next.
+
 2026-06-13: cargo-mutants coverage sweep. Killed missed mutants across
 config (default-value providers + CPU-derived parallelism), repro_delta
 (line_diff prefix/suffix boundaries + LineBuf truncation), gc (plan

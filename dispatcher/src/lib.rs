@@ -26,6 +26,7 @@ mod api;
 mod auth;
 mod auth_paseto;
 mod clock;
+mod closed_check;
 mod config;
 mod convergence;
 mod daemon;
@@ -50,6 +51,7 @@ mod worker_subprocess;
 pub use api::{ApiErr, AppState, routes};
 pub use auth::{AuthorizationDecision, TokenVerifier};
 pub use auth_paseto::PasetoTokenVerifier;
+pub use closed_check::check_bootstrap_closed;
 pub use config::{Config, GcConfig, RegistryConfig, StageRepoConfig, WorkerMode, load_config};
 pub use gc::{
     GcPlan, GcReport, JobMeta, apply_plan, build_sweep_plan, estimate_bytes, plan_sweep,
