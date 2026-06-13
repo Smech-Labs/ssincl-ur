@@ -22,7 +22,7 @@ use autobuilder_core::{BuildEnv, PathPattern, Probe, ProbePolicy};
 use pkg_build::BuildPlan;
 
 /// Stateless autotools probe. Construct via [`probe`].
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct AutotoolsProbe;
 
 /// Probe constructor. Returns a value, not a `Box<dyn Probe>` -- the

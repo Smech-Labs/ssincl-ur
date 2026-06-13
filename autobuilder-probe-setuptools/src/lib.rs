@@ -13,7 +13,7 @@ use std::path::Path;
 use autobuilder_core::{BuildEnv, PathPattern, Probe, ProbePolicy};
 use pkg_build::BuildPlan;
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct SetuptoolsProbe;
 
 pub fn probe() -> SetuptoolsProbe {
