@@ -148,6 +148,61 @@ fn verify_all_aggregates_across_crates() {
 }
 
 #[test]
+fn verify_all_missing_outcomes_file_fails_not_aborts() {
+    // A gated crate whose <crate>.json is absent must FAIL the gate
+    // (exit 1), not abort the whole run as an I/O error (exit 3): a
+    // crashed cargo-mutants run for one crate has to be distinguishable
+    // from clean. pkg-sign has outcomes; pkg-format's file is missing.
+    let schedule = write_schedule(&[("pkg-sign", 80), ("pkg-format", 80)]);
+    let outcomes_dir = TempDir::new().unwrap();
+    let mut f_sign = std::fs::File::create(outcomes_dir.path().join("pkg-sign.json")).unwrap();
+    write!(
+        f_sign,
+        r#"{{"outcomes":[{}]}}"#,
+        std::iter::repeat_n(r#"{ "scenario": { "Mutant": { "package": "pkg-sign" } }, "summary": "CaughtMutant" }"#, 18)
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+    .unwrap();
+
+    let out = Command::new(bin_path())
+        .args([
+            "verify-all",
+            "--schedule",
+            schedule.path().to_str().unwrap(),
+            "--outcomes-dir",
+            outcomes_dir.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(1), "stdout={stdout} stderr={stderr}");
+    assert!(stdout.contains("pkg-format"), "missing crate must still be reported: {stdout}");
+}
+
+#[test]
+fn verify_all_malformed_outcomes_file_still_aborts() {
+    // A present-but-unparseable file is a hard ParseOutcomes error
+    // (exit 3), distinct from the missing-file FAIL above.
+    let schedule = write_schedule(&[("pkg-sign", 80)]);
+    let outcomes_dir = TempDir::new().unwrap();
+    std::fs::write(outcomes_dir.path().join("pkg-sign.json"), b"{ not json").unwrap();
+
+    let out = Command::new(bin_path())
+        .args([
+            "verify-all",
+            "--schedule",
+            schedule.path().to_str().unwrap(),
+            "--outcomes-dir",
+            outcomes_dir.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "malformed file must abort");
+}
+
+#[test]
 fn usage_with_no_args_exits_two() {
     let out = Command::new(bin_path()).output().unwrap();
     assert_eq!(out.status.code(), Some(2));

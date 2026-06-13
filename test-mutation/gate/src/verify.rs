@@ -62,8 +62,23 @@ pub fn verify_all(schedule: &Schedule, outcomes_dir: &Path) -> Result<Verdict, E
     let mut crates = Vec::with_capacity(schedule.crates.len());
     for target in &schedule.crates {
         let path = outcomes_dir.join(format!("{}.json", target.id));
-        let outcomes = parse_outcomes(&path)?;
-        let verdict = verify_crate(&target.id, &outcomes, schedule)?;
+        // A missing per-crate file is a gate FAILURE (cargo-mutants
+        // produced no results for a gated crate), not a hard error:
+        // it must yield a failed verdict (exit 1) so it is reported
+        // alongside the other crates, distinct from a malformed file
+        // which stays a ParseOutcomes hard error (exit 3).
+        let verdict = if path.exists() {
+            let outcomes = parse_outcomes(&path)?;
+            verify_crate(&target.id, &outcomes, schedule)?
+        } else {
+            CrateVerdict {
+                id: target.id.clone(),
+                target: target.kill_rate_target,
+                counts: Counts::default(),
+                kill_rate: None,
+                passed: false,
+            }
+        };
         crates.push(verdict);
     }
     let passed = crates.iter().all(|c| c.passed);
