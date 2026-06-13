@@ -2,8 +2,10 @@ phase = "implementing"
 api_stable = false
 spec = "docs/design/debuginfo.md"
 progress_pct = 60
-last_updated = "2026-06-06"
+last_updated = "2026-06-13"
 notes = """
+2026-06-13: cargo-mutants sweep -- 41 mutants, 40 caught / 0 missed / 1 unviable (100% kill rate). Added tests for the big-endian (ELFDATA2MSB) e_type read in scan, strip_tree non-empty outcome, EuStripSeparator surfacing eu-strip non-zero/spawn failure as Err, and the build_id_link_path len-3 (< vs <=) boundary.
+
 2026-06-06: migrated onto the shared elf-read foundation crate.
 
 Local ELF dispatch deleted: src/elf.rs removed entirely. is_elf is now
