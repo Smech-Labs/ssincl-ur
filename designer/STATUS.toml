@@ -2,8 +2,23 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-06-12"
+last_updated = "2026-06-13"
 notes = """
+2026-06-13: cargo-mutants coverage pass over the pure/projection files
+(run memory-capped via systemd-run --scope MemoryMax=16G per the OOM
+note). rows + model already clean; killed all missed mutants in abi_index
+(all_packages on a populated index) and decision (propose_rule mutation-body
+shape validation for each recognized shape + an unrecognized one, and the
+graduate_rule curated/classification guards plus the no-pid wake side
+effect, via an in-memory Journal + DecisionCtx). recipe_fmt's two
+`pos += 1` -> `*= 1` mutants are equivalent (toml_edit breaks set_position
+ties by insertion order, so all-zero positions render identically). The
+large integration files (runner, mcp, journal, review, promote, http,
+proposal_diff, recipe_gen, closure, reap, reconcile) were not swept this
+pass -- they need a dedicated capped run with journal/dispatcher-stub
+fixtures, and several carry the ~21GB ballooning-mutant hazard that the
+memory cap is there to contain.
+
 2026-06-12: ABI-cascade wiring landed (docs/design/abi-rebuild.md). New
 abi_index.rs = concrete ReverseDepIndex over the stage repo;
 runner.rs::cascade_abi_rebuilds redo-seeds release-bumped consumer
