@@ -212,6 +212,13 @@ mod tests {
             suggest_track(Series { major: 2, minor: 0 }, Series { major: 2, minor: 2 }),
             None
         );
+        // Same parity with a non-zero even minor: isolates `cs.minor % 2`
+        // (4.2 -> 4.4). `% -> /` reads 2/2 == 1 != 4 % 2 == 0 and wrongly
+        // takes the parity branch.
+        assert_eq!(
+            suggest_track(Series { major: 4, minor: 2 }, Series { major: 4, minor: 4 }),
+            None
+        );
         // Same parity, higher major -> pin the major.
         assert_eq!(
             suggest_track(Series { major: 2, minor: 0 }, Series { major: 3, minor: 0 }).as_deref(),
