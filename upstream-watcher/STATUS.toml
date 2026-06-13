@@ -4,6 +4,21 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-06-13"
 notes = """
+2026-06-13 (mutation): cargo-mutants sweep (475 mutants, was 101 missed + 6
+timeout). Killed the pure-logic gaps: version Series Display + all-zero
+trailing-strip guard; branch suggest_track parity/major gates (% -> /, > -> >=)
+and series_summary keep-first-of-equal; index history 200/404 paths; state::load
+and status::load_all non-NotFound read-error propagation; status now_unix recency;
+artifact 4 GiB cap constant; watchfile DEFAULT_POLL_INTERVAL_SECS product; generate
+quote() escape arms; bump major_minor four-way reject chain. Residual ~60,
+harness-bound not unit-coverable: main.rs (48) is the CLI binary (subcommand
+dispatch, arg parse, stdout/exit glue -- needs a run-the-binary harness); watch.rs
+(8) is the Scheduler/run_due pipeline; fetcher.rs (4) is UreqFetcher (real HTTP).
+A few left in generate/bump (load_overrides env/NotFound, render branch, verify
+Ok-stub, key_of, replace_int_value) and branch assess `< -> <=` (equivalent: the
+cs==os case already returns None above it) -- targeted-fixture or equivalent, a
+follow-up bucket. 6 timeouts are slow-test-dominated, not coverage gaps.
+
 2026-06-13: KNOWN GAP (security audit) -- artifact authenticity. The
 watcher fetches the new tarball from a string-substituted URL
 (bump::derive_url) and stamps its OWN computed sha256 into the candidate
