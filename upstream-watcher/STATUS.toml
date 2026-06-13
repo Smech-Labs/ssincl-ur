@@ -2,8 +2,26 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-06-08"
+last_updated = "2026-06-13"
 notes = """
+2026-06-13: KNOWN GAP (security audit) -- artifact authenticity. The
+watcher fetches the new tarball from a string-substituted URL
+(bump::derive_url) and stamps its OWN computed sha256 into the candidate
+recipe as the new pin: bot-performed TOFU. The recipe directory's
+upstream-key.asc (recipes.md: optional OpenPGP pubkey for source-sig
+verify) is copied verbatim into the staged candidate by stage_candidate
+but is NEVER consulted, and no published-checksum / detached-sig is
+verified. A compromised mirror or hijacked release-asset URL would have
+its tarball hash silently baked into the candidate. Mitigated (not
+closed) by design: the designer re-fetches and a human reviews the
+four-line diff before promotion, and a parallel review surface was
+deliberately dropped 2026-06-07. Opportunistic verification is now a
+feasible follow-up: pkg-fetch Verification::GpgSig works (rejects
+revoked/expired keys) and could verify the artifact against the
+recipe's upstream-key.asc + a derivable .sig URL when both exist,
+failing the submission closed on a present-key mismatch. Maintainer
+decision (changes the watcher behavior contract); recorded, not coded.
+
 2026-06-08 (22): BRANCH DETECTOR RECALIBRATED from the first real
 sweep (5d4c7ae). That sweep (96 upstreams via the systemd unit)
 over-flagged: 13 of 27 submitted candidates flagged series-cross, but
