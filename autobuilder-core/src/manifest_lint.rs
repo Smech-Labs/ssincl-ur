@@ -885,6 +885,25 @@ mod tests {
     }
 
     #[test]
+    fn leaves_non_doc_symlink_untouched() {
+        // The Symlink compression arm is gated on is_doc_page; a symlink
+        // outside the doc prefixes (e.g. a shared-library soname link)
+        // must be left exactly as-is.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("usr/lib")).unwrap();
+        std::os::unix::fs::symlink("libfoo.so.1", root.join("usr/lib/libfoo.so")).unwrap();
+
+        let mut m = pkg(vec![link("/usr/lib/libfoo.so", "libfoo.so.1")]);
+        let done = compress_docs(&mut m, root).unwrap();
+
+        assert!(done.is_empty(), "a non-doc symlink is not a compression target");
+        assert_eq!(paths(&m), vec!["/usr/lib/libfoo.so"]);
+        assert!(root.join("usr/lib/libfoo.so").symlink_metadata().is_ok());
+        assert!(root.join("usr/lib/libfoo.so.gz").symlink_metadata().is_err());
+    }
+
+    #[test]
     fn compresses_localized_man_tree() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
