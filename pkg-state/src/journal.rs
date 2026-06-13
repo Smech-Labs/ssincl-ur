@@ -39,15 +39,21 @@ impl PlanEntry {
     // would let recovery delete or move directories outside installed/.
     // serde does not validate these (unlike pkg_format::parse), so the
     // recovery path -- which runs unattended at open() -- must fail
-    // closed: every component must be a single safe path segment.
+    // closed: name and variant are single safe segments; subpkg is a
+    // safe multi-segment relative path (no "..", absolute, or empty
+    // segment), matching what Transaction::add commits.
     fn validate(&self, path: &Path) -> Result<(), Error> {
-        for field in [self.name.as_str(), self.subpkg.as_str()] {
-            if !is_safe_component(field) {
-                return Err(invalid_data(
-                    path,
-                    "plan entry name/subpkg is not a safe path component",
-                ));
-            }
+        if !is_safe_component(&self.name) {
+            return Err(invalid_data(
+                path,
+                "plan entry name is not a safe path component",
+            ));
+        }
+        if !is_safe_subpkg(&self.subpkg) {
+            return Err(invalid_data(
+                path,
+                "plan entry subpkg is not a safe path",
+            ));
         }
         if let Some(v) = &self.variant {
             if !is_safe_component(v) {
@@ -59,6 +65,24 @@ impl PlanEntry {
         }
         Ok(())
     }
+}
+
+// Subpkg depth bound. A logical subpkg name is one or more
+// `/`-separated segments today (`bin`, `lang/en`); pkg-format caps
+// the on-disk walk at the same headroom. relative_path() pushes the
+// raw subpkg string, so recovery must accept the same multi-segment
+// shape Transaction::add committed -- a single-component check would
+// brick State::open for any locale slice.
+const MAX_SUBPKG_SEGMENTS: usize = 4;
+
+// A subpkg is a non-empty relative path of safe segments: rejects
+// "", ".", "..", absolute/rooted forms, empty (leading/trailing/
+// doubled-slash) segments, and anything deeper than the cap.
+fn is_safe_subpkg(s: &str) -> bool {
+    let segments: Vec<&str> = s.split('/').collect();
+    !segments.is_empty()
+        && segments.len() <= MAX_SUBPKG_SEGMENTS
+        && segments.iter().all(|seg| is_safe_component(seg))
 }
 
 // True only for a single normal path segment: rejects "", ".", "..",

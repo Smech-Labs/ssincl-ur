@@ -117,6 +117,47 @@ fn recovery_rollback_with_missing_target_is_noop() {
 }
 
 #[test]
+fn recovery_accepts_multi_segment_subpkg() {
+    // Regression: a legal multi-segment subpkg (e.g. a locale slice
+    // "lang/en", which Transaction::add commits fine) must not brick
+    // State::open during orphan-txn recovery. Previously the plan
+    // validator required exactly one path component and rejected any
+    // "/"-bearing subpkg, propagating InvalidData out of open() so the
+    // store could not be reopened until the txn dir was hand-deleted.
+    let tmp = TempDir::new().unwrap();
+    let _seed = State::open(tmp.path()).unwrap();
+    let txn = tmp.path().join("installed.staging/txn-99999-9");
+    fs::create_dir(&txn).unwrap();
+    fs::write(
+        txn.join("plan.toml"),
+        b"[[add]]\nname = \"python\"\nsubpkg = \"lang/en\"\n",
+    )
+    .unwrap();
+    let state = State::open(tmp.path()).expect("multi-segment subpkg must recover, not error");
+    assert_eq!(state.list().count(), 0);
+    assert!(!txn.exists(), "recovery must clean up the orphan txn dir");
+}
+
+#[test]
+fn recovery_rejects_traversal_subpkg() {
+    // The multi-segment relaxation must still fail closed on traversal:
+    // a "/"-separated ".." segment in subpkg cannot reach open().
+    let tmp = TempDir::new().unwrap();
+    let _seed = State::open(tmp.path()).unwrap();
+    let txn = tmp.path().join("installed.staging/txn-99999-10");
+    fs::create_dir(&txn).unwrap();
+    fs::write(
+        txn.join("plan.toml"),
+        b"[[add]]\nname = \"python\"\nsubpkg = \"lang/../../etc\"\n",
+    )
+    .unwrap();
+    assert!(
+        State::open(tmp.path()).is_err(),
+        "traversal subpkg must still be rejected"
+    );
+}
+
+#[test]
 fn recovery_rollback_with_missing_backup_skips_restore() {
     // Plan claims a remove for ghost/main but backup/ghost/main is absent
     // (rename-out never ran or backup was already cleared). Recovery must
