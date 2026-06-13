@@ -198,6 +198,39 @@ fn suggest_track(cs: Series, os: Series) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn suggest_track_uses_parity_and_major_gates() {
+        // Differing minor parity -> a parity track. `% -> /` would read
+        // 4/2 == 5/2 (both 2) and skip this branch.
+        assert_eq!(
+            suggest_track(Series { major: 2, minor: 4 }, Series { major: 2, minor: 5 }).as_deref(),
+            Some("{int}.{even}")
+        );
+        // Same parity, same major -> nothing. `> -> >=` on os.major would
+        // wrongly emit a major pin here.
+        assert_eq!(
+            suggest_track(Series { major: 2, minor: 0 }, Series { major: 2, minor: 2 }),
+            None
+        );
+        // Same parity, higher major -> pin the major.
+        assert_eq!(
+            suggest_track(Series { major: 2, minor: 0 }, Series { major: 3, minor: 0 }).as_deref(),
+            Some("2.{int}")
+        );
+    }
+
+    #[test]
+    fn series_summary_keeps_the_first_of_equal_versions() {
+        // "1.2" and "1.2.0" are equal; the `v > cell.0` keep-highest must
+        // not replace the first with an equal one (`> -> >=` would, and
+        // the recorded raw string would flip to "1.2.0").
+        let h = vec!["1.2".to_string(), "1.2.0".to_string()];
+        let summary = series_summary(&h);
+        assert_eq!(summary.len(), 1);
+        assert_eq!(summary[0].latest, "1.2");
+        assert_eq!(summary[0].count, 2);
+    }
+
     /// The real gnupg2 stable_versions history (release-monitoring.org
     /// projects endpoint, 2026-06-08), trimmed but structurally
     /// intact: dev 2.5.x, stable 2.4.x at the recipe pin, deep

@@ -189,10 +189,26 @@ pub(crate) fn normalize(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{TagTemplate, Version, normalize};
+    use super::{Series, TagTemplate, Version, normalize};
 
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()
+    }
+
+    #[test]
+    fn series_displays_major_dot_minor() {
+        assert_eq!(Series { major: 2, minor: 4 }.to_string(), "2.4");
+        assert_eq!(Series { major: 10, minor: 0 }.to_string(), "10.0");
+    }
+
+    #[test]
+    fn all_zero_version_survives_the_trailing_zero_strip() {
+        // The strip loop guards on `len > 1`; `> -> >=` would pop the
+        // final 0 too and leave an empty (None) version.
+        assert!(Version::parse("0").is_some());
+        assert!(Version::parse("0.0").is_some());
+        assert_eq!(v("0"), v("0.0"));
+        assert!(v("0") < v("0.1"));
     }
 
     #[test]

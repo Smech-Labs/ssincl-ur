@@ -190,6 +190,33 @@ mod tests {
     }
 
     #[test]
+    fn history_returns_every_matched_version_on_a_200() {
+        // Kills the body stub and the `!resp.is_success()` delete-! (a
+        // 200 must yield the versions, not an error / fixed vec).
+        let f = OneShot::new(200, ISL_INDEX);
+        let h = history("https://libisl.sourceforge.io/", ISL_RE, &f).unwrap();
+        // Each .xz appears in both the href and the link text; history is
+        // the raw (undeduped) match list for branch detection.
+        assert_eq!(
+            h,
+            vec![
+                "0.26".to_string(),
+                "0.26".to_string(),
+                "0.27".to_string(),
+                "0.27".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn history_on_404_is_empty_not_error() {
+        // `status == 404 -> !=` would fall through to the !is_success
+        // error arm.
+        let f = OneShot::new(404, "");
+        assert_eq!(history("https://x/", ISL_RE, &f).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
     fn server_error_surfaces() {
         let f = OneShot::new(503, "");
         let err = poll("https://x/", ISL_RE, &f).unwrap_err();

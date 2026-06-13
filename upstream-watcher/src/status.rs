@@ -131,6 +131,23 @@ mod tests {
     }
 
     #[test]
+    fn now_unix_is_a_recent_timestamp() {
+        // A constant stub (0 or 1) makes every age computation absurd;
+        // pin it to something well past 2023.
+        assert!(now_unix() > 1_700_000_000);
+    }
+
+    #[test]
+    fn load_all_propagates_a_non_notfound_read_dir_error() {
+        // A plain file where the status/ dir should be makes read_dir
+        // fail with NotADirectory (not NotFound); the guard must not
+        // swallow it into Ok(empty).
+        let dir = tempdir().unwrap();
+        std::fs::write(status_dir(dir.path()), "i am a file").unwrap();
+        assert!(load_all(dir.path()).is_err());
+    }
+
+    #[test]
     fn write_creates_the_status_dir_and_uses_atomic_rename() {
         let dir = tempdir().unwrap();
         let root = dir.path().join("state");

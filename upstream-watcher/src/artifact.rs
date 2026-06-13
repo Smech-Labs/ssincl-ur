@@ -97,6 +97,13 @@ mod tests {
     use super::*;
     use std::io;
 
+    #[test]
+    fn default_max_artifact_bytes_is_4_gib() {
+        // Pins the 4 * 1024 * 1024 * 1024 product; any `* -> +` shrinks
+        // the cap drastically.
+        assert_eq!(DEFAULT_MAX_ARTIFACT_BYTES, 4_294_967_296);
+    }
+
     struct MemSource(Vec<u8>);
 
     impl ByteSource for MemSource {

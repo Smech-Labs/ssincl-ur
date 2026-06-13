@@ -91,6 +91,16 @@ mod tests {
     }
 
     #[test]
+    fn load_propagates_a_non_notfound_read_error() {
+        // A directory sitting where the state file should be makes
+        // read_to_string fail with IsADirectory (not NotFound); the
+        // `e.kind() == NotFound` guard must NOT swallow it into Ok(None).
+        let dir = tempdir().unwrap();
+        std::fs::create_dir(state_path(dir.path(), "bash")).unwrap();
+        assert!(load(dir.path(), "bash").is_err());
+    }
+
+    #[test]
     fn store_then_load_roundtrips() {
         let dir = tempdir().unwrap();
         let state = TreeState {
