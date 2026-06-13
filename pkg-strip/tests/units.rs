@@ -3,7 +3,8 @@ use std::path::Path;
 
 use pkg_strip::{
     build_id_link_path, build_id_link_target, debug_file_path, eu_strip_argv, is_elf,
-    read_build_id, scan, strip_entries, ElfScan, Separator, StripConfig,
+    read_build_id, scan, strip_entries, strip_tree, ElfScan, EuStripSeparator, Separator,
+    StripConfig,
 };
 
 /// Records the inputs it was handed and writes a placeholder debug file,
@@ -129,6 +130,67 @@ fn scan_skips_relocatable_objects() {
     let found = scan(root.path()).unwrap();
     assert_eq!(found.len(), 1, "ET_REL skipped, ET_EXEC kept");
     assert_eq!(found[0].install_path, "/usr/bin/tool");
+}
+
+#[test]
+fn scan_reads_e_type_big_endian() {
+    // A big-endian (ELFDATA2MSB) image: e_type is read with the MSB arm. The
+    // ET_REL object must be skipped and the ET_EXEC kept -- which only holds
+    // if the big-endian arm survives (deleting it makes elf_object_type
+    // return None, so the ET_REL would slip through as a kept binary).
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("usr/lib/gcc")).unwrap();
+    fs::create_dir_all(root.path().join("usr/bin")).unwrap();
+
+    // ELFCLASS64, big-endian; e_type at offsets 16..18 in big-endian order.
+    let header = |etype: u8| {
+        let mut h = vec![0u8; 20];
+        h[..6].copy_from_slice(b"\x7fELF\x02\x02");
+        h[17] = etype; // big-endian low byte
+        h
+    };
+    fs::write(root.path().join("usr/lib/gcc/crtbegin.o"), header(1)).unwrap(); // ET_REL
+    fs::write(root.path().join("usr/bin/tool"), header(2)).unwrap(); // ET_EXEC
+
+    let found = scan(root.path()).unwrap();
+    assert_eq!(found.len(), 1, "BE ET_REL skipped, BE ET_EXEC kept");
+    assert_eq!(found[0].install_path, "/usr/bin/tool");
+}
+
+#[test]
+fn strip_tree_scans_then_strips() {
+    // strip_tree is scan + strip_entries; a tree with one ELF must produce a
+    // non-empty outcome (a stub that returns Default would report nothing).
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("usr/bin")).unwrap();
+    fs::write(root.path().join("usr/bin/foo"), b"\x7fELF\x02binary").unwrap();
+
+    let outcome = strip_tree(root.path(), &MockSeparator::new(), &StripConfig::default()).unwrap();
+    assert_eq!(outcome.stripped.len(), 1);
+    assert_eq!(outcome.stripped[0].install_path, "/usr/bin/foo");
+    assert!(root.path().join("usr/lib/debug/usr/bin/foo.debug").is_file());
+}
+
+#[test]
+fn build_id_link_path_accepts_minimum_length_three() {
+    // The guard is `len < 3`: exactly three hex chars must pass, splitting
+    // into a two-char prefix and a one-char rest. `< -> <=` would reject it.
+    assert_eq!(
+        build_id_link_path("abc").as_deref(),
+        Some("/usr/lib/debug/.build-id/ab/c.debug")
+    );
+}
+
+#[test]
+fn eu_strip_separator_errors_on_unstrippable_input() {
+    // EuStripSeparator shells out to eu-strip. A missing input makes the real
+    // tool exit non-zero (or fail to spawn when absent); either way separate
+    // must surface an Err -- not the Ok(()) of a stubbed body, and not the
+    // fall-through of a dropped `!` on the success check.
+    let dir = tempfile::tempdir().unwrap();
+    let debug_out = dir.path().join("out.debug");
+    let missing = dir.path().join("does-not-exist.elf");
+    assert!(EuStripSeparator.separate(&missing, &debug_out).is_err());
 }
 
 #[test]
