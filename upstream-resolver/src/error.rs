@@ -9,6 +9,9 @@ pub enum Error {
     #[error("http error: {0}")]
     Http(String),
 
+    #[error("response from {url} exceeds the {limit}-byte cap")]
+    Oversize { url: String, limit: u64 },
+
     #[error("openpgp error: {0}")]
     Pgp(String),
 

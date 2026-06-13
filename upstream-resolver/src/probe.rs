@@ -186,12 +186,10 @@ impl Fetcher for UreqFetcher {
     fn get_text(&self, url: &str, max_bytes: u64) -> Result<Option<String>, Error> {
         match self.agent.get(url).call() {
             Ok(resp) => {
-                use std::io::Read;
-                let mut buf = String::new();
-                resp.into_reader()
-                    .take(max_bytes)
-                    .read_to_string(&mut buf)?;
-                Ok(Some(buf))
+                let buf = read_capped(resp, url, max_bytes)?;
+                let s = String::from_utf8(buf)
+                    .map_err(|e| Error::Http(format!("invalid utf-8 from {url}: {e}")))?;
+                Ok(Some(s))
             }
             Err(ureq::Error::Status(404, _)) => Ok(None),
             Err(e) => Err(Error::Http(e.to_string())),
@@ -200,16 +198,30 @@ impl Fetcher for UreqFetcher {
 
     fn get_bytes(&self, url: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, Error> {
         match self.agent.get(url).call() {
-            Ok(resp) => {
-                use std::io::Read;
-                let mut buf = Vec::new();
-                resp.into_reader().take(max_bytes).read_to_end(&mut buf)?;
-                Ok(Some(buf))
-            }
+            Ok(resp) => Ok(Some(read_capped(resp, url, max_bytes)?)),
             Err(ureq::Error::Status(404, _)) => Ok(None),
             Err(e) => Err(Error::Http(e.to_string())),
         }
     }
+}
+
+// Read the body capped at max_bytes. Reads one byte past the cap so an
+// over-limit response is detected and rejected with Error::Oversize
+// rather than silently truncated -- a truncated SHA256SUMS or public
+// key is integrity-material the caller must not treat as complete.
+fn read_capped(resp: ureq::Response, url: &str, max_bytes: u64) -> Result<Vec<u8>, Error> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(Error::Oversize {
+            url: url.to_string(),
+            limit: max_bytes,
+        });
+    }
+    Ok(buf)
 }
 
 impl Head {
@@ -390,6 +402,23 @@ mod tests {
         let h = f.head(&format!("{base}/needs-get")).unwrap();
         assert!(h.exists);
         assert_eq!(h.status, 200);
+    }
+
+    #[test]
+    fn ureq_oversize_body_errors_not_truncates() {
+        let base = spawn_server();
+        let f = UreqFetcher::default();
+        // /f.tar.xz serves "tarball-bytes" (13 bytes); cap at 5.
+        let url = format!("{base}/f.tar.xz");
+        let e = f.get_bytes(&url, 5).expect_err("oversize body must error");
+        assert!(matches!(e, Error::Oversize { limit: 5, .. }), "{e:?}");
+        let e = f.get_text(&url, 5).expect_err("oversize text must error");
+        assert!(matches!(e, Error::Oversize { limit: 5, .. }), "{e:?}");
+        // At/under the cap it still succeeds.
+        assert_eq!(
+            f.get_bytes(&url, 13).unwrap().unwrap(),
+            b"tarball-bytes"
+        );
     }
 
     #[test]
