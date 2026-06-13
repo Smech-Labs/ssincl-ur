@@ -112,7 +112,7 @@ fn serve(args: &[String]) -> Result<(), UsageError> {
     // mode-specific flags; otherwise a resolvable data root
     // ($URLINUX_DATA_ROOT / ~/.config/urlinux/deploy.env) implies
     // the trivial-startup mode, same root the systemd unit passes.
-    let explicit_mode = args.iter().any(|a| a == "--config" || a == "--socket");
+    let explicit_mode = has_explicit_mode_flag(args);
     if !explicit_mode {
         match deploy_env::data_root() {
             Ok(Some(r)) => {
@@ -393,4 +393,25 @@ fn serve_explicit(args: &[String]) -> Result<(), UsageError> {
     let server = Server::from_config(config)?;
     server.run()?;
     Ok(())
+}
+
+/// Whether argv carries an explicit-config-mode flag (`--config` /
+/// `--socket`). Absent these, a resolvable data root selects the
+/// trivial-startup mode.
+fn has_explicit_mode_flag(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--config" || a == "--socket")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_mode_flag_detects_config_and_socket() {
+        assert!(has_explicit_mode_flag(&["--config".into(), "c.toml".into()]));
+        assert!(has_explicit_mode_flag(&["--socket".into(), "s.sock".into()]));
+        assert!(!has_explicit_mode_flag(&["/some/data/dir".into()]));
+        assert!(!has_explicit_mode_flag(&["--verbose".into()]));
+        assert!(!has_explicit_mode_flag(&[]));
+    }
 }
