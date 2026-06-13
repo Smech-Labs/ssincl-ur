@@ -3,8 +3,20 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 97
 last_invocation_works = true
-last_updated = "2026-06-08"
+last_updated = "2026-06-13"
 notes = """
+2026-06-13: cargo-mutants coverage sweep. Added unit and async-handler
+tests crate-wide; MISSED now down to a handful of provably-equivalent
+mutants. Extracted pure helpers for deterministic coverage
+(upstreams::state_root_from_env, stages::pick_newest, diskfree::usable_bytes,
+scratch::pkg_matches_nvr, main::has_explicit_mode_flag); added a tokio
+handler-status harness in server.rs exercising the serve_local_* 404/422/400/200
+paths (including the package-contents path-traversal guards and the scratch
+per-job/closure-fallback precedence) and a designer journal-fixture test for the
+rule/curation/attempt loaders. Residual MISSED are equivalent only: OpenFlags
+`|` vs `^` over non-overlapping bits, max-idempotent `>` vs `>=`, and the
+empty-dirs is_empty arm.
+
 2026-06-08: source-diff diffstat on the target detail page
 (SOURCE-DIFF-SLICE-2026-06-08 lane 3). Backend resolve_source_diffs
 pairs the candidate recipe's remote [[source]] shas against the
