@@ -1091,6 +1091,123 @@ args = ["$jobs_flag"]
     }
 
     #[test]
+    fn subst_quoted_handles_braces_and_escape() {
+        let v = vars();
+        // ${name} braced form.
+        assert_eq!(subst_quoted("-L${libdir}", &v).unwrap(), "-L'lib64'");
+        // $$ is a literal dollar, not a variable reference.
+        assert_eq!(subst_quoted("price=$$5", &v).unwrap(), "price=$5");
+        // Both forms in one template.
+        assert_eq!(
+            subst_quoted("${prefix}/$libdir", &v).unwrap(),
+            "'/usr'/'lib64'"
+        );
+    }
+
+    #[test]
+    fn check_vars_accepts_known_and_rejects_unknown() {
+        // Braced + bare + escaped, all naming known vars: Ok.
+        check_vars("${prefix} $libdir $$literal", &["prefix", "libdir"]).unwrap();
+        // A braced unknown var is reported.
+        assert!(matches!(
+            check_vars("${nope}", &["prefix"]),
+            Err(PolicyError::UnknownVar(v)) if v == "nope"
+        ));
+        // A bare unknown var is reported.
+        assert!(matches!(
+            check_vars("$nope", &["prefix"]),
+            Err(PolicyError::UnknownVar(v)) if v == "nope"
+        ));
+    }
+
+    #[test]
+    fn jobs_accessor_returns_the_tuning_value() {
+        let p = ProbePolicy::parse(MINIMAL).unwrap();
+        assert_eq!(p.jobs(), 4);
+    }
+
+    #[test]
+    fn check_phase_parses_and_wraps_to_phase_check() {
+        use crate::probe::BuildEnv;
+        use std::path::PathBuf;
+        let policy = ProbePolicy::parse(
+            r#"
+schema_version = 1
+order = ["demo"]
+[tuning]
+jobs = 4
+[probe.demo]
+phases = ["check"]
+[probe.demo.check]
+command = "/usr/bin/make"
+args = ["check"]
+"#,
+        )
+        .expect("a check phase must parse");
+        let env = BuildEnv {
+            extra_env: vec![],
+            source_date_epoch: 0,
+            arch: "x86_64".into(),
+            staging: PathBuf::from("/staging"),
+            sysroot: None,
+            probe_args: vec![],
+            libdir: "lib64".into(),
+            serial: false,
+            hardening: false,
+        };
+        let plan = policy.build_plan_for("demo", &PathBuf::from("/src"), &env);
+        assert!(
+            plan.phases.iter().any(|p| matches!(p, Phase::Check(_))),
+            "the check phase must wrap to Phase::Check"
+        );
+    }
+
+    #[test]
+    fn floor_only_probe_still_composes_cflags() {
+        use crate::probe::BuildEnv;
+        use std::path::PathBuf;
+        // inject_floor with inject_repro = false and hardening off: only
+        // the baseline is present. compose_env must still take the
+        // flag-composition branch (the second `||`), not pass extra_env
+        // through untouched.
+        let policy = ProbePolicy::parse(
+            r#"
+schema_version = 1
+order = ["floory"]
+[tuning]
+jobs = 4
+[env.baseline.x86_64]
+cflags = ["-march=x86-64-v2"]
+[probe.floory]
+phases = ["build"]
+inject_floor = true
+inject_repro = false
+[probe.floory.build]
+command = "/usr/bin/make"
+"#,
+        )
+        .unwrap();
+        let env = BuildEnv {
+            extra_env: vec![],
+            source_date_epoch: 0,
+            arch: "x86_64".into(),
+            staging: PathBuf::from("/staging"),
+            sysroot: None,
+            probe_args: vec![],
+            libdir: "lib64".into(),
+            serial: false,
+            hardening: false,
+        };
+        let plan = policy.build_plan_for("floory", &PathBuf::from("/src"), &env);
+        let cflags = plan.env.iter().find(|(k, _)| k == "CFLAGS");
+        assert_eq!(
+            cflags.map(|(_, v)| v.as_str()),
+            Some("-march=x86-64-v2"),
+            "baseline-only probe must still emit a composed CFLAGS"
+        );
+    }
+
+    #[test]
     fn jobs_flag_splat_respects_serial() {
         let serial = Ctx {
             vars: BTreeMap::new(),
@@ -1139,6 +1256,49 @@ args = ["$jobs_flag"]
             off,
             "-ffile-prefix-map=/src=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition"
         );
+    }
+
+    #[test]
+    fn user_compiler_flags_are_folded_into_the_composed_values() {
+        use crate::probe::BuildEnv;
+        use std::path::PathBuf;
+        // Recipe-provided CFLAGS/CXXFLAGS/LDFLAGS are pulled out of
+        // extra_env and merged into the single composed value for each,
+        // never duplicated as a trailing pass-through key.
+        let env = BuildEnv {
+            extra_env: vec![
+                ("CFLAGS".into(), "-DUSER_C".into()),
+                ("CXXFLAGS".into(), "-DUSER_CXX".into()),
+                ("LDFLAGS".into(), "-Wl,--user".into()),
+            ],
+            source_date_epoch: 0,
+            arch: "x86_64".into(),
+            staging: PathBuf::from("/staging"),
+            sysroot: None,
+            probe_args: vec![],
+            libdir: "lib64".into(),
+            serial: false,
+            hardening: true,
+        };
+        let plan = ProbePolicy::builtin().build_plan_for("autotools", &PathBuf::from("/src"), &env);
+        let get = |key: &str| {
+            plan.env
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
+        };
+        let cflags = get("CFLAGS");
+        assert_eq!(cflags.len(), 1, "exactly one CFLAGS in {:?}", plan.env);
+        assert!(cflags[0].contains("-DUSER_C"), "CFLAGS: {}", cflags[0]);
+        let cxx = get("CXXFLAGS");
+        assert_eq!(cxx.len(), 1, "exactly one CXXFLAGS");
+        assert!(cxx[0].contains("-DUSER_CXX"), "CXXFLAGS: {}", cxx[0]);
+        let ld = get("LDFLAGS");
+        assert_eq!(ld.len(), 1, "exactly one LDFLAGS in {:?}", plan.env);
+        // compose_ldflags must emit a real value carrying the user flag.
+        assert!(ld[0].contains("-Wl,--user"), "LDFLAGS: {}", ld[0]);
+        assert!(!ld[0].is_empty() && ld[0] != "xyzzy");
     }
 
     #[test]
