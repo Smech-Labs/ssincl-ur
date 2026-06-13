@@ -586,14 +586,12 @@ fn bootstrap_closed_preflight(
         return None;
     }
     let seed_name = reg.buildroot_repo.as_deref()?;
-    let Some(seed) = stage_repos.iter().find(|s| s.name == seed_name) else {
-        return Some(format!(
-            "buildroot_repo {seed_name} is not a configured stage repo; pre-flight skipped"
-        ));
-    };
-    match crate::closed_check::check_bootstrap_closed(registry, &seed.root) {
+    // Same gate the round-driver uses (check_round_closed), but
+    // warn-mapped instead of propagated: a missing seed repo or a real
+    // escape both surface as a non-fatal log line here.
+    match crate::closed_check::check_round_closed(registry, stage_repos, seed_name) {
         Ok(()) => None,
-        Err(e) => Some(format!("not closed against seed {seed_name}: {e}")),
+        Err(e) => Some(format!("{e}")),
     }
 }
 

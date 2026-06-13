@@ -28,6 +28,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use crate::config::StageRepoConfig;
 use autobuilder_deps::{ClosureResolver, ManifestRef, RecipeName, Registry};
 use pkg_format::Manifest;
 use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, Resolver};
@@ -149,6 +150,36 @@ pub fn check_bootstrap_closed(registry: &Registry, buildroot_root: &Path) -> Res
     let resolver = RepoManifestResolver::from_repo_root(buildroot_root)?;
     autobuilder_deps::check_closed(registry, &resolver)?;
     Ok(())
+}
+
+/// Closed-set gate keyed by stage-repo *name* -- the form both call
+/// sites use, resolving `repo_name` against the configured
+/// `stage_repos`. The repo decides the meaning:
+///
+/// - **P1 pre-flight (converge loop):** point at the bootstrap
+///   registry's `buildroot_repo` (the stage0 seed) and map any `Err`
+///   to a non-fatal warning. Cheap and early, but the seed's metadata
+///   is the upstream's, so it over-reports.
+/// - **P2 round gate (round-driver):** point at the registry's
+///   stage1-output repo and `?`-propagate -- a genuine escape against
+///   urlinux's own metadata fails the round before stage2.
+///
+/// Same function, opposite caller policy (warn vs propagate). Returns
+/// [`Error::ClosedCheck`] if `repo_name` is not a configured stage repo,
+/// or [`Error::Deps`] wrapping `ClosureEscape` when the registry is not
+/// closed against it.
+pub fn check_round_closed(
+    registry: &Registry,
+    stage_repos: &[StageRepoConfig],
+    repo_name: &str,
+) -> Result<(), Error> {
+    let repo = stage_repos
+        .iter()
+        .find(|s| s.name == repo_name)
+        .ok_or_else(|| Error::ClosedCheck {
+            message: format!("{repo_name} is not a configured stage repo"),
+        })?;
+    check_bootstrap_closed(registry, &repo.root)
 }
 
 #[cfg(test)]

@@ -4,6 +4,24 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-06-13"
 notes = """
+2026-06-13: P2 round gate -- check_round_closed(registry, stage_repos,
+repo_name). Resolves a stage repo by NAME from the config and runs the
+closed-set check against it; missing repo -> Error::ClosedCheck, escape
+-> Error::Deps(ClosureEscape). Same gate, opposite caller policy from
+the P1 pre-flight: the round-driver will `?`-propagate it against the
+registry's stage1-output repo to FAIL the round before stage2, where
+resolution is against urlinux's own metadata (faithful, no
+Fedora-seed false positives). The P1 pre-flight (converge loop) now
+DELEGATES to check_round_closed and warn-maps the Err, so the function
+is live-exercised in production today -- only the hard-propagate call
+site is pending. That call site IS the bootstrap round-driver
+(stage1->stage2 walk + fixed-point comparator + attestation emitter),
+which does not exist yet; building it is the larger item, separate from
+wiring the closed-set check. The one line it needs:
+check_round_closed(&registry, &cfg.stage_repos, &reg.default_stage_repo)?
+after stage1 completes. 3 e2e tests (unknown-repo errors, hard-fail on
+escape against stage1 outputs, closed passes). api_stable holds.
+
 2026-06-13: closed-set pre-flight wired into the converge loop (P1).
 New optional RegistryConfig.buildroot_repo (serde-default None) names a
 bootstrap registry's seed stage repo. compute_pass_plan calls a new

@@ -199,3 +199,60 @@ fn missing_seed_repo_is_an_error_not_a_silent_pass() {
         other => panic!("expected ClosedCheck, got {other:?}"),
     }
 }
+
+fn stage_cfg(name: &str, root: PathBuf) -> dispatcher::StageRepoConfig {
+    dispatcher::StageRepoConfig {
+        name: name.into(),
+        root,
+        trust_root_path: PathBuf::from("/tmp/trust"),
+        retention_days: 30,
+        signing_key_seed_hex: None,
+    }
+}
+
+#[test]
+fn round_gate_errors_when_repo_name_is_unconfigured() {
+    let reg = registry(vec![recipe("app", &[])]);
+    match dispatcher::check_round_closed(&reg, &[], "bootstrap-stage1") {
+        Err(dispatcher::Error::ClosedCheck { message }) => {
+            assert!(message.contains("not a configured stage repo"), "got {message}");
+        }
+        other => panic!("expected ClosedCheck, got {other:?}"),
+    }
+}
+
+#[test]
+fn round_gate_hard_fails_on_escape_against_stage1_outputs() {
+    // The P2 contract: resolved by repo NAME against the stage1 output
+    // repo, an escape is propagated as an Err -- the round-driver `?`s
+    // this and fails the round before dispatching stage2.
+    let reg = registry(vec![recipe("app", &["tool"]), recipe("tool", &[])]);
+    let s1 = tempfile::tempdir().unwrap();
+    write_pkg_meta(s1.path(), &mani("app", "bin", &[], &[]));
+    write_pkg_meta(s1.path(), &mani("tool", "bin", &["libseed.so.1"], &[]));
+    write_pkg_meta(s1.path(), &mani("libseed", "lib", &[], &["libseed.so.1"]));
+    let repos = vec![stage_cfg("bootstrap-stage1", s1.path().to_path_buf())];
+
+    match dispatcher::check_round_closed(&reg, &repos, "bootstrap-stage1") {
+        Err(dispatcher::Error::Deps(autobuilder_deps::Error::ClosureEscape { escapes, .. })) => {
+            assert!(escapes.contains("app -> libseed"), "got {escapes}");
+        }
+        other => panic!("expected a propagated ClosureEscape, got {other:?}"),
+    }
+}
+
+#[test]
+fn round_gate_passes_for_closed_registry() {
+    let reg = registry(vec![
+        recipe("app", &["tool"]),
+        recipe("tool", &["libtool"]),
+        recipe("libtool", &[]),
+    ]);
+    let s1 = tempfile::tempdir().unwrap();
+    write_pkg_meta(s1.path(), &mani("app", "bin", &[], &[]));
+    write_pkg_meta(s1.path(), &mani("tool", "bin", &["libtool.so.1"], &[]));
+    write_pkg_meta(s1.path(), &mani("libtool", "lib", &[], &["libtool.so.1"]));
+    let repos = vec![stage_cfg("bootstrap-stage1", s1.path().to_path_buf())];
+
+    assert!(dispatcher::check_round_closed(&reg, &repos, "bootstrap-stage1").is_ok());
+}
