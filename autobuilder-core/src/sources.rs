@@ -160,6 +160,40 @@ mod tests {
     }
 
     #[test]
+    fn is_executable_reads_the_exec_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir().unwrap();
+        let f = tmp.path().join("f");
+        std::fs::write(&f, b"x").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable(&f));
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable(&f));
+    }
+
+    #[test]
+    fn remote_url_reflects_origin() {
+        let remote = Source {
+            name: "m".into(),
+            sha256: "deadbeef".into(),
+            unpack_to: PathBuf::from("."),
+            origin: SourceOrigin::Remote {
+                url: "https://example.org/x.tar".into(),
+            },
+        };
+        assert_eq!(remote.remote_url(), Some("https://example.org/x.tar"));
+        let intree = Source {
+            name: "m".into(),
+            sha256: "deadbeef".into(),
+            unpack_to: PathBuf::from("."),
+            origin: SourceOrigin::InTree {
+                path: PathBuf::from("src"),
+            },
+        };
+        assert_eq!(intree.remote_url(), None);
+    }
+
+    #[test]
     fn intree_digest_includes_symlink_targets() {
         let tmp = tempdir().unwrap();
         let dir = tmp.path().join("source");
