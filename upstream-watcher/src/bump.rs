@@ -478,6 +478,18 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    #[test]
+    fn major_minor_requires_two_nonempty_numeric_components() {
+        // The four-way `|| -> &&` reject chain: each input trips exactly
+        // one disjunct, so loosening any `||` to `&&` lets a bad shape
+        // through as Some.
+        assert_eq!(major_minor("2.42").as_deref(), Some("2.42"));
+        assert_eq!(major_minor(".5"), None); // empty major
+        assert_eq!(major_minor("1."), None); // empty minor
+        assert_eq!(major_minor("1.x"), None); // non-numeric minor
+        assert_eq!(major_minor("x.1"), None); // non-numeric major
+    }
+
     const SHA_NEW: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
 
     const RHASH: &str = r#"[recipe]

@@ -410,6 +410,12 @@ fn interval(
 mod tests {
     use super::*;
 
+    #[test]
+    fn default_poll_interval_is_six_hours() {
+        // 6 * 60 * 60; any `* -> +`/`/` distorts the cadence.
+        assert_eq!(DEFAULT_POLL_INTERVAL_SECS, 21_600);
+    }
+
     fn parse_str(text: &str) -> Result<WatchSet, Error> {
         parse(text, Path::new("/etc/uw/watch.toml"))
     }

@@ -275,6 +275,14 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    #[test]
+    fn quote_escapes_backslash_and_doublequote() {
+        // Deleting either match arm leaves the metacharacter unescaped.
+        assert_eq!(quote(r"a\b"), r#""a\\b""#);
+        assert_eq!(quote("a\"b"), r#""a\"b""#);
+        assert_eq!(quote("plain"), r#""plain""#);
+    }
+
     fn plant(root: &Path, name: &str, body: &str) {
         let d = root.join(name);
         std::fs::create_dir_all(&d).unwrap();
