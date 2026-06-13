@@ -461,3 +461,39 @@ fn parse_flag(args: &[String], flag: &str) -> Option<String> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_retract_matches_only_the_full_pkg_meta_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stage = tmp.path();
+        let meta = stage.join("metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        // One exact match, one same-name wrong-arch (prefix matches but
+        // suffix does not), one unrelated package (neither matches).
+        let targets = r#"{
+          "signed": { "targets": {
+            "pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta": {},
+            "pkgs/m4/bin/1.4.19/1/aarch64/pkg-meta": {},
+            "pkgs/bzip2/bin/1.0.8/1/x86_64/pkg-meta": {}
+          }}
+        }"#;
+        std::fs::write(meta.join("targets.json"), targets).unwrap();
+
+        let out = preview_retract(stage, "m4", "1.4.19", 1, "x86_64").unwrap();
+        assert_eq!(
+            out.removed_target_keys,
+            vec!["pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta".to_string()]
+        );
+    }
+
+    #[test]
+    fn preview_retract_errors_when_targets_json_is_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = preview_retract(tmp.path(), "m4", "1.4.19", 1, "x86_64").unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }));
+    }
+}
