@@ -24,6 +24,13 @@ pub enum RemoveBlocker {
     KernelModuleHolds {
         module: String,
     },
+    /// A required /proc safety scan could not be performed for a reason
+    /// other than the path being absent (e.g. /proc unreadable). Fail
+    /// closed: refuse the removal rather than treat an unverifiable live
+    /// state as "nothing holds this".
+    ScanUnavailable {
+        what: String,
+    },
 }
 
 impl std::fmt::Display for RemoveBlocker {
@@ -43,6 +50,9 @@ impl std::fmt::Display for RemoveBlocker {
             ),
             RemoveBlocker::KernelModuleHolds { module } => {
                 write!(f, "kernel module '{}' is loaded", module)
+            }
+            RemoveBlocker::ScanUnavailable { what } => {
+                write!(f, "safety scan unavailable: {}", what)
             }
         }
     }
@@ -148,7 +158,14 @@ impl Scanner {
         if module_basenames.is_empty() {
             return None;
         }
-        let loaded = proc_modules::loaded(&self.proc_dir).unwrap_or_default();
+        let loaded = match proc_modules::loaded(&self.proc_dir) {
+            Ok(l) => l,
+            Err(e) => {
+                return Some(RemoveBlocker::ScanUnavailable {
+                    what: format!("reading {}: {e}", self.proc_dir.join("modules").display()),
+                });
+            }
+        };
         for name in &module_basenames {
             if loaded.iter().any(|m| m == name) {
                 return Some(RemoveBlocker::KernelModuleHolds { module: name.clone() });
@@ -191,7 +208,14 @@ impl Scanner {
         if candidate_paths.is_empty() {
             return None;
         }
-        let entries = proc_maps::scan(&self.proc_dir).unwrap_or_default();
+        let entries = match proc_maps::scan(&self.proc_dir) {
+            Ok(e) => e,
+            Err(e) => {
+                return Some(RemoveBlocker::ScanUnavailable {
+                    what: format!("scanning {}: {e}", self.proc_dir.display()),
+                });
+            }
+        };
         for entry in entries {
             for mapped in &entry.mapped_paths {
                 if candidate_paths.contains(mapped) {

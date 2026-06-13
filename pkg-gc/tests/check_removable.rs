@@ -17,6 +17,60 @@ fn install(state: &mut State, m: pkg_format::Manifest) {
 }
 
 #[test]
+fn fails_closed_when_proc_maps_scan_errors() {
+    // A non-NotFound /proc failure (here: proc_dir is a regular file, so
+    // read_dir returns NotADirectory) must block the removal rather than
+    // be swallowed into "no running process holds this".
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_file = tempdir().unwrap();
+    let proc_path = proc_file.path().join("not-a-dir");
+    std::fs::write(&proc_path, b"x").unwrap();
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(rootfs.path(), "/usr/bin/foo", b"\x7fELF placeholder");
+    install(
+        &mut state,
+        manifest("foo", "bin", "1.0", vec![regular("/usr/bin/foo")]),
+    );
+
+    let scanner = Scanner::new(rootfs.path(), &proc_path);
+    let err = scanner
+        .check_removable(&state, &PackageId::new("foo", "bin"))
+        .unwrap_err();
+    assert!(
+        matches!(err, RemoveBlocker::ScanUnavailable { .. }),
+        "expected ScanUnavailable, got {err:?}"
+    );
+}
+
+#[test]
+fn fails_closed_when_proc_modules_read_errors() {
+    // proc_dir/modules is a directory, so reading it errors with a
+    // non-NotFound kind; a package shipping a .ko must then fail closed.
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    std::fs::create_dir(proc_dir.path().join("modules")).unwrap();
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(rootfs.path(), "/usr/lib/modules/myfs.ko", b"elf");
+    install(
+        &mut state,
+        manifest("myfs", "mod", "1.0", vec![regular("/usr/lib/modules/myfs.ko")]),
+    );
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    let err = scanner
+        .check_removable(&state, &PackageId::new("myfs", "mod"))
+        .unwrap_err();
+    assert!(
+        matches!(err, RemoveBlocker::ScanUnavailable { .. }),
+        "expected ScanUnavailable, got {err:?}"
+    );
+}
+
+#[test]
 fn removable_when_no_other_package_uses_lib() {
     let pkg_root = tempdir().unwrap();
     let rootfs = tempdir().unwrap();

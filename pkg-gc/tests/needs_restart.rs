@@ -41,6 +41,22 @@ fn no_processes_means_empty_restart_list() {
 }
 
 #[test]
+fn fails_closed_when_proc_scan_errors() {
+    // proc_dir is a regular file -> read_dir errors with a non-NotFound
+    // kind. The advisory restart scan must not silently report "nothing
+    // needs restart"; it surfaces a pid -1 sentinel instead.
+    let proc_file = tempdir().unwrap();
+    let proc_path = proc_file.path().join("not-a-dir");
+    std::fs::write(&proc_path, b"x").unwrap();
+    let scanner = Scanner::new("/", &proc_path);
+    let updated: BTreeSet<PathBuf> = [PathBuf::from("/usr/lib/x")].into_iter().collect();
+    let restart = scanner.needs_restart_for_paths(&updated);
+    assert_eq!(restart.len(), 1, "scan error must not yield an empty list");
+    assert_eq!(restart[0].pid, -1, "sentinel pid signals an unverifiable scan");
+    assert!(restart[0].command.contains("scan unavailable"));
+}
+
+#[test]
 fn empty_updated_set_yields_empty_result() {
     let proc_dir = tempdir().unwrap();
     write_proc_pid(proc_dir.path(), 1, "init", &["/sbin/init"]);

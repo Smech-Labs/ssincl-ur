@@ -43,7 +43,23 @@ impl Scanner {
         if updated_paths.is_empty() {
             return Vec::new();
         }
-        let entries = proc_maps::scan(&self.proc_dir).unwrap_or_default();
+        let entries = match proc_maps::scan(&self.proc_dir) {
+            Ok(e) => e,
+            Err(e) => {
+                // Fail closed: a scan we could not perform must not read
+                // as "nothing needs restart". Surface a sentinel entry
+                // (pid -1) so the caller learns the live-process check was
+                // inconclusive rather than silently clean.
+                return vec![NeedsRestart {
+                    pid: -1,
+                    command: format!(
+                        "<restart scan unavailable: scanning {}: {e}>",
+                        self.proc_dir.display()
+                    ),
+                    stale_mappings: updated_paths.iter().cloned().collect(),
+                }];
+            }
+        };
         let mut out = Vec::new();
         for entry in entries {
             let stale: Vec<PathBuf> = entry
