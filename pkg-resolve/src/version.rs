@@ -303,4 +303,48 @@ mod tests {
         assert!(VersionConstraint::parse(">=").is_err());
         assert!(VersionConstraint::parse(">=1.0,").is_err());
     }
+
+    fn only_atom(s: &str) -> Atom {
+        match VersionConstraint::parse(s).unwrap() {
+            VersionConstraint::All(mut atoms) => {
+                assert_eq!(atoms.len(), 1, "expected single atom for {s:?}");
+                atoms.pop().unwrap()
+            }
+            VersionConstraint::Any => panic!("{s:?} parsed as Any"),
+        }
+    }
+
+    #[test]
+    fn parse_assigns_exact_op_and_version() {
+        // Pin both the operator AND the version slice for every prefix
+        // shape. The `&&`/`==`/`!` mutants in Atom::parse's operator
+        // detection ladder leave the parse succeeding but shift either the
+        // op or the version body (e.g. a bare "1.0" mis-read as Lt ".0"),
+        // so asserting the exact (op, version) pair is what kills them.
+        for (s, op, ver) in [
+            ("1.0", Op::Eq, "1.0"),
+            ("=1.0", Op::Eq, "1.0"),
+            ("==1.0", Op::Eq, "1.0"),
+            ("!=1.0", Op::Ne, "1.0"),
+            (">1.0", Op::Gt, "1.0"),
+            (">=1.0", Op::Ge, "1.0"),
+            ("<1.0", Op::Lt, "1.0"),
+            ("<=1.0", Op::Le, "1.0"),
+        ] {
+            let a = only_atom(s);
+            assert_eq!(a.op, op, "op for {s:?}");
+            assert_eq!(a.version, ver, "version for {s:?}");
+        }
+    }
+
+    #[test]
+    fn caret_both_sides_compares_continuation_tail() {
+        // Both operands carry a '^' post-release marker: the (Some('^'),
+        // Some('^')) arm must consume both carets and compare the tails,
+        // so the higher tail wins. Deleting that arm collapses to the
+        // single-caret arm (always Less), which the reverse direction
+        // below catches.
+        assert_eq!(ord("1.0^b", "1.0^a"), Ordering::Greater);
+        assert_eq!(ord("1.0^a", "1.0^b"), Ordering::Less);
+    }
 }
