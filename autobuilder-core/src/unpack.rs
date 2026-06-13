@@ -644,10 +644,37 @@ mod tests {
     fn capped_vec_refuses_to_grow_past_limit() {
         use std::io::Write;
         let mut c = CappedVec::new(4);
+        assert!(!c.exceeded(), "a fresh sink has not exceeded");
         assert_eq!(c.write(b"abc").unwrap(), 3);
+        assert!(!c.exceeded(), "under the limit is not exceeded");
         assert!(c.write(b"de").is_err(), "3 + 2 > 4 must be refused");
         assert!(c.exceeded());
         assert_eq!(c.into_inner(), b"abc");
+    }
+
+    #[test]
+    fn capped_vec_accepts_exactly_the_limit() {
+        use std::io::Write;
+        // len + data == limit is within bounds: the cap is a strict `>`.
+        let mut c = CappedVec::new(4);
+        assert_eq!(c.write(b"abcd").unwrap(), 4);
+        assert!(!c.exceeded());
+        assert_eq!(c.into_inner(), b"abcd");
+    }
+
+    #[test]
+    fn slurp_reports_a_plain_io_error_as_read_not_too_large() {
+        // A read error that is NOT the cap must surface as Error::Read --
+        // the UnpackTooLarge arm is gated on out.exceeded(), not on any
+        // copy failure.
+        struct Failing;
+        impl Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "boom"))
+            }
+        }
+        let err = slurp(Failing, Path::new("/x.tar.gz"), 1024).unwrap_err();
+        assert!(matches!(err, Error::Read { .. }), "{err:?}");
     }
 
     #[test]
@@ -684,6 +711,9 @@ mod tests {
         let small = tmp.path().join("small");
         write(&small, &[0u8; 16]);
         assert_eq!(decompress_limit(&small).unwrap(), MIN_DECOMPRESS_CEILING);
+        // Pin the floor to its literal value so a mutation of the
+        // 256 * 1024 * 1024 product cannot move test and code together.
+        assert_eq!(decompress_limit(&small).unwrap(), 268_435_456);
 
         let big = tmp.path().join("big");
         let big_size = (MIN_DECOMPRESS_CEILING / MAX_DECOMPRESS_RATIO) + 1024;
@@ -853,6 +883,37 @@ mod tests {
             }
             other => panic!("expected UnpackUnsafePath for hard-link target, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn unpack_skips_hardlink_whose_target_is_the_strip_prefix() {
+        // After strip=1, a hard link pointing at the stripped top
+        // directory rebases to an empty target; rebase_link_target
+        // returns None so the link is skipped rather than linked onto
+        // dest itself (which would error).
+        let tmp = tempdir().unwrap();
+        let mut ar = tar::Builder::new(Vec::new());
+        let body = b"hi\n";
+        let mut h = tar::Header::new_gnu();
+        h.set_size(body.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        ar.append_data(&mut h, "pkg/real", &body[..]).unwrap();
+
+        let mut lh = tar::Header::new_gnu();
+        lh.set_entry_type(tar::EntryType::Link);
+        lh.set_size(0);
+        lh.set_mode(0o644);
+        ar.append_link(&mut lh, "pkg/link", "pkg").unwrap();
+        let tarball = ar.into_inner().unwrap();
+
+        let archive = tmp.path().join("hl.tar.gz");
+        write(&archive, &gzip(&tarball));
+        let dest = tmp.path().join("out");
+        let strip = unpack(&archive, &dest).unwrap();
+        assert_eq!(strip.as_deref(), Some("pkg"));
+        assert!(dest.join("real").is_file());
+        assert!(!dest.join("link").exists(), "empty-target hard link is skipped");
     }
 
     #[test]
