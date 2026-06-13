@@ -74,6 +74,11 @@ pub fn read_elf_deps(path: &Path) -> Option<ElfDeps> {
             return None;
         }
     };
+    // A directory opens cleanly on Linux but reads as EISDIR; a symlink
+    // resolving to one (zoneinfo's `posix -> .`) is non-ELF, not an error.
+    if matches!(f.metadata(), Ok(m) if m.is_dir()) {
+        return None;
+    }
     match elf_read::is_elf_file(&mut f) {
         Ok(true) => {}
         Ok(false) => return None,
@@ -162,6 +167,14 @@ mod tests {
     fn missing_file_returns_none() {
         let dir = tempfile::tempdir().unwrap();
         assert!(read_elf_deps(&dir.path().join("nope")).is_none());
+    }
+
+    #[test]
+    fn directory_returns_none_without_eisdir() {
+        // A symlink-to-directory (e.g. zoneinfo's `posix -> .`) resolves to a
+        // dir; it opens cleanly but is non-ELF, so it skips quietly.
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_elf_deps(dir.path()).is_none());
     }
 
     #[test]
