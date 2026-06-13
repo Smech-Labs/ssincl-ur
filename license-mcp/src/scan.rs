@@ -1420,4 +1420,161 @@ PROGRAM=libtool\n";
         assert_eq!(r.stats.low_confidence, 1);
         assert_eq!(r.stats.unknowns, 0, "low-confidence is not residue");
     }
+
+    const GPL3_NOTICE: &[u8] = b"This program is free software: you can redistribute it \
+and/or modify it under the terms of the GNU General Public License as published by the \
+Free Software Foundation, either version 3 of the License, or (at your option) any later version.";
+
+    // merge_reports must SUM every stats field. Distinct per-field values
+    // make a `+= -> *=` mutation land on a wrong product and a `+= -> -=`
+    // underflow-panic (usize), so each field assertion pins one mutant.
+    #[test]
+    fn merge_reports_sums_every_field() {
+        let pf = PerFile {
+            label: "x".into(),
+            source: DetectionSource::NoMatch,
+            spdx: vec![],
+            score: None,
+            low_confidence: None,
+            template_name: None,
+        };
+        let u = Unknown {
+            id: "id".into(),
+            label: "x".into(),
+            snippet: "s".into(),
+            suggested_spdx: None,
+            suggested_score: None,
+        };
+        let mut into = ScanReport {
+            per_file: vec![],
+            unknowns: vec![],
+            stats: ScanStats {
+                submitted: 1,
+                spdx_tag: 2,
+                spdx_tag_conflict: 3,
+                gnu_notice: 4,
+                askalono_builtin: 5,
+                askalono_custom: 6,
+                askalono_contained: 7,
+                low_confidence: 8,
+                unknowns: 9,
+                excluded: 10,
+            },
+        };
+        let chunk = ScanReport {
+            per_file: vec![pf],
+            unknowns: vec![u],
+            stats: ScanStats {
+                submitted: 100,
+                spdx_tag: 200,
+                spdx_tag_conflict: 300,
+                gnu_notice: 400,
+                askalono_builtin: 500,
+                askalono_custom: 600,
+                askalono_contained: 700,
+                low_confidence: 800,
+                unknowns: 900,
+                excluded: 1000,
+            },
+        };
+        merge_reports(&mut into, chunk);
+        assert_eq!(into.per_file.len(), 1);
+        assert_eq!(into.unknowns.len(), 1);
+        assert_eq!(into.stats.submitted, 101);
+        assert_eq!(into.stats.spdx_tag, 202);
+        assert_eq!(into.stats.spdx_tag_conflict, 303);
+        assert_eq!(into.stats.gnu_notice, 404);
+        assert_eq!(into.stats.askalono_builtin, 505);
+        assert_eq!(into.stats.askalono_custom, 606);
+        assert_eq!(into.stats.askalono_contained, 707);
+        assert_eq!(into.stats.low_confidence, 808);
+        assert_eq!(into.stats.unknowns, 909);
+        assert_eq!(into.stats.excluded, 1010);
+    }
+
+    // scan_submissions tallies one GnuNotice per detected notice. `+= ->
+    // *=` freezes the counter at 0; `+= -> -=` underflows.
+    #[test]
+    fn gnu_notice_files_are_counted() {
+        let r = scan_submissions(
+            &[sub("a.c", GPL3_NOTICE), sub("b.c", GPL3_NOTICE)],
+            &empty(),
+            &empty(),
+            &no_lookup(),
+            &HashSet::new(),
+        );
+        assert_eq!(r.stats.gnu_notice, 2);
+        assert!(r.per_file.iter().all(|p| p.source == DetectionSource::GnuNotice));
+    }
+
+    // scan_one's exclusion gate is `!excluded.is_empty() && contains`.
+    // A non-empty excluded set that does NOT carry this snippet must
+    // leave the file an unknown; `&& -> ||` would wrongly exclude it.
+    #[test]
+    fn non_matching_excluded_set_does_not_suppress() {
+        let mut excluded = HashSet::new();
+        excluded.insert("some other file's snippet entirely".to_string());
+        let r = scan_submissions(
+            &[sub("mystery.dat", b"this file has no recognizable license at all")],
+            &empty(),
+            &empty(),
+            &no_lookup(),
+            &excluded,
+        );
+        assert_eq!(r.per_file[0].source, DetectionSource::NoMatch);
+        assert_eq!(r.stats.unknowns, 1);
+        assert_eq!(r.stats.excluded, 0);
+    }
+
+    // decode_submissions enforces the per-file cap with `>`, so exactly
+    // MAX_FILE_BYTES is accepted; `> -> >=` would reject the boundary.
+    #[test]
+    fn decode_accepts_exactly_max_file_bytes() {
+        use base64::Engine as _;
+        let payload = vec![0u8; MAX_FILE_BYTES];
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&payload);
+        let arr = vec![serde_json::json!({ "label": "big", "bytes_base64": b64 })];
+        let decoded = decode_submissions(&arr).expect("exactly MAX_FILE_BYTES must be accepted");
+        assert_eq!(decoded[0].1.len(), MAX_FILE_BYTES);
+    }
+
+    // containment_candidate's small-file cap is 8 KiB and the size gate
+    // is exclusive. A non-doc-named, grant-worded file of exactly 8 KiB
+    // is eligible; `8 * 1024 -> 8 + 1024` and `> -> >=` both reject it.
+    #[test]
+    fn containment_small_file_cap_boundary() {
+        let mut at_cap = b"permission is hereby granted ".to_vec();
+        at_cap.resize(8 * 1024, b' ');
+        assert!(containment_candidate(&sub("foo.c", &at_cap)));
+        let mut mid = b"permission is hereby granted ".to_vec();
+        mid.resize(4096, b' ');
+        assert!(containment_candidate(&sub("foo.c", &mid)));
+    }
+
+    // header_block_end must track a multi-line /* */ header and stop at
+    // the first code line. delete-! on the open-detect inverts the block
+    // state and stops a line early.
+    #[test]
+    fn header_block_end_tracks_multiline_block() {
+        let text = "/* line1\n   line2 */\nint main(){}\n";
+        assert_eq!(header_block_end(text), Some(21));
+    }
+
+    // A one-line /* ... */ comment must NOT open a block; block_closes
+    // returning false (the stubbed body) would swallow the next code line.
+    #[test]
+    fn header_block_end_one_line_block_then_code() {
+        let text = "/* a one line comment */\nint main(){}\n";
+        let expect = "/* a one line comment */\n".len();
+        assert_eq!(header_block_end(text), Some(expect));
+    }
+
+    // block_closes_on_line searches for "*/" AFTER the opening "/*"
+    // (i + 2). `i + 2 -> i * 2` only matters when "/*" is off column 0.
+    #[test]
+    fn block_closes_searches_after_the_open_marker() {
+        assert!(block_closes_on_line("/* x */"));
+        assert!(!block_closes_on_line("/* unterminated"));
+        assert!(block_closes_on_line("aaaaa/*x*/yyyy"));
+    }
 }

@@ -150,6 +150,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn find_subslice_boundaries() {
+        // present, absent, and the equal-length case the `<` guard admits
+        // (a full-length needle must still be found, so `< -> ==`/`<=`
+        // that early-return None on equal lengths are killed).
+        assert_eq!(find_subslice(b"hello world", b"o w"), Some(4));
+        assert_eq!(find_subslice(b"hello", b"zz"), None);
+        assert_eq!(find_subslice(b"abc", b"abc"), Some(0));
+        assert_eq!(find_subslice(b"ab", b"abc"), None);
+        // empty needle short-circuits to None; `|| -> &&` would fall
+        // through to windows(0) and panic.
+        assert_eq!(find_subslice(b"hello", b""), None);
+    }
+
+    #[test]
     fn no_tag_returns_none() {
         assert_eq!(detect_spdx_tag(b""), SpdxTagOutcome::None);
         assert_eq!(
