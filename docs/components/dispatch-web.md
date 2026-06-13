@@ -27,8 +27,10 @@ one binary:
   with live event stream + live log tail, registries list,
   per-registry recipes list, recipe detail (verbatim TOML),
   audit tail, catalog (local), designer (local), packages (local,
-  stage repo), and trust (local TUF metadata). No login, no
-  privileged actions.
+  stage repo), and trust (local TUF metadata). These views are
+  read-only; the curator approve/reject/resolve actions go through the
+  authenticated designer-api / license-api RBAC proxy (see Key
+  invariants), not the dashboard's Viewer-token surface.
 - **Activity feed (`#/`).** Default landing view: a chronological
   merge of build jobs (`/api/v1/jobs`, with `started_at` decoded
   client-side from the job's ULID since the wire shape carries
@@ -412,10 +414,19 @@ opaque byte streams.
   proxying needs the daemon to do something differently, that is a
   signal to revisit the design, not to grow daemon-side compatibility
   shims.
-- **No privileged actions in v0.** The dashboard is read-only. PASETO
-  bearer tokens are not held in the browser. Operator actions (submit,
-  cancel, registry refresh) wait for the browser-session story called
-  out as post-MVP in `dispatcher.md`.
+- **Read-only dashboard; writes only through the authenticated RBAC
+  proxy.** The dispatcher-facing dashboard (`/api/v1/*`, `/local/*`) is
+  read-only and injects the daemon's Viewer token. The one privileged
+  surface is the RBAC approval path: when started with a designer-api /
+  license-api socket, dispatch-web mounts `/designer/v1/{*rest}` and
+  `/license/v1/{*rest}` and forwards every method (incl. POST/PUT/DELETE)
+  plus the *operator's own* bearer token to those RBAC endpoints
+  (approve/reject proposals, retire rules, resolve license verdicts).
+  Authorization is enforced by the upstream service against the
+  forwarded token's role; dispatch-web adds no privilege of its own and
+  injects no Viewer token on these routes. Dispatcher-side operator
+  actions (submit, cancel, registry refresh) still wait for the
+  browser-session story called out as post-MVP in `dispatcher.md`.
 - **Viewer-token trust bridge.** The dispatcher requires a Viewer-role
   PASETO on every GET. The browser holds no credentials, so
   dispatch-web (loopback-only) holds the token and injects it on
