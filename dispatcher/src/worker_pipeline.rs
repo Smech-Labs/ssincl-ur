@@ -1987,4 +1987,104 @@ mod tests {
         a.warnings.push(autobuilder_core::Warning::new("x", "y"));
         assert_reproducible(&a, &b).expect("warnings don't gate");
     }
+
+    #[test]
+    fn classify_pipeline_error_buckets_each_known_failure() {
+        use autobuilder_api::JobFailureKind;
+        assert_eq!(
+            classify_pipeline_error(&Error::ReproGate { message: "x".into() }),
+            JobFailureKind::Repro
+        );
+        assert_eq!(
+            classify_pipeline_error(&Error::Core(autobuilder_core::Error::BuildFailed {
+                probe: "make".into(),
+                message: "boom".into(),
+            })),
+            JobFailureKind::Compile
+        );
+        assert_eq!(
+            classify_pipeline_error(&Error::Core(autobuilder_core::Error::EmptyInstall {
+                probes: vec!["make".into()],
+            })),
+            JobFailureKind::Compile
+        );
+        assert_eq!(
+            classify_pipeline_error(&Error::Core(autobuilder_core::Error::ManifestPolicy {
+                package: "p".into(),
+                count: 1,
+                paths: "/x".into(),
+            })),
+            JobFailureKind::Compile
+        );
+        // Anything outside the known set flattens to Other.
+        assert_eq!(
+            classify_pipeline_error(&Error::Publish { message: "n".into() }),
+            JobFailureKind::Other
+        );
+    }
+
+    #[test]
+    fn format_installed_renders_the_repo_coordinate() {
+        let p = pkg_sysroot::InstalledPackage {
+            name: "m4".into(),
+            subpkg: "bin".into(),
+            version: "1.4.21".into(),
+            release: 7,
+            arch: "x86_64".into(),
+            file_count: 12,
+            origin: std::path::PathBuf::from("/x"),
+        };
+        assert_eq!(
+            format_installed(&p, "stage0"),
+            "+ stage0:m4/bin-1.4.21-7.x86_64 (12 files)"
+        );
+    }
+
+    #[test]
+    fn repo_label_maps_origin_to_its_chain_name_else_question_mark() {
+        let a = std::path::Path::new("/repo/stage0");
+        let b = std::path::Path::new("/repo/stage-dev");
+        let labels = [(a, "stage0"), (b, "stage-dev")];
+        assert_eq!(repo_label(b, &labels), "stage-dev");
+        assert_eq!(repo_label(a, &labels), "stage0");
+        assert_eq!(repo_label(std::path::Path::new("/repo/other"), &labels), "?");
+    }
+
+    #[test]
+    fn enumerate_stage_repo_pkgs_lists_pairs_sorted_and_skips_stray_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (name, sub) in [("m4", "bin"), ("m4", "doc"), ("bzip2", "bin")] {
+            let meta = repo_layout::pkgs_path(root, name, sub, "1.0", 1, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        }
+        // A stray file directly under pkgs/ must be skipped, not enumerated.
+        std::fs::write(root.join("pkgs").join("README"), "ignore me").unwrap();
+
+        assert_eq!(
+            enumerate_stage_repo_pkgs(root).unwrap(),
+            vec![
+                "bzip2/bin".to_string(),
+                "m4/bin".to_string(),
+                "m4/doc".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn point_build_symlink_creates_and_repoints_the_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("build");
+        let t1 = tmp.path().join("build-1");
+        let t2 = tmp.path().join("build-2");
+        std::fs::create_dir_all(&t1).unwrap();
+        std::fs::create_dir_all(&t2).unwrap();
+
+        point_build_symlink(&link, &t1).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), t1);
+        // Re-point atomically onto the second target.
+        point_build_symlink(&link, &t2).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), t2);
+    }
 }
