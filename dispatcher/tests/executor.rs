@@ -327,10 +327,16 @@ fn run_sweep_reaps_terminal_dirs_against_live_store() {
         }
     }
 
+    // min_free_bytes: 0 disables the disk-pressure backstop so this
+    // test exercises only the time+count retention policy. With the
+    // 50 GiB default floor, a host whose tempdir filesystem has less
+    // than that free escalates the sweep and reaps the recent failed
+    // dir this test expects to survive -- an environment-fragile pass.
+    let cfg = GcConfig { min_free_bytes: 0, ..Default::default() };
     let report = dispatcher::run_sweep(
         &*fx.state.clone() as &dyn StateStore,
         &fx.state_dir,
-        &GcConfig::default(),
+        &cfg,
         time::OffsetDateTime::now_utc(),
     )
     .unwrap();
