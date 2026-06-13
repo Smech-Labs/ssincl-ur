@@ -248,4 +248,127 @@ mod tests {
         assert!(!d.contains("h1"), "distant prefix trimmed: {d}");
         assert!(!d.contains("s6"), "distant suffix trimmed: {d}");
     }
+
+    #[test]
+    fn line_diff_exact_output_pins_boundaries_and_line_numbers() {
+        let a = "a\nb\nc\nd\nOLD\nf\ng\nh";
+        let b = "a\nb\nc\nd\nNEW\nf\ng\nh";
+        assert_eq!(
+            line_diff(a, b),
+            vec![
+                "      2 b".to_string(),
+                "      3 c".to_string(),
+                "      4 d".to_string(),
+                "-     5 OLD".to_string(),
+                "+     5 NEW".to_string(),
+                "      6 f".to_string(),
+                "      7 g".to_string(),
+                "      8 h".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn line_diff_handles_pure_insertion_at_the_tail() {
+        // `a` is a strict prefix of `b`: the prefix scan consumes all of
+        // `a`, so the loop bounds must stop exactly at the shorter length.
+        assert_eq!(
+            line_diff("x\ny", "x\ny\nz"),
+            vec![
+                "      1 x".to_string(),
+                "      2 y".to_string(),
+                "+     3 z".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn line_diff_handles_pure_deletion_at_the_tail() {
+        // `b` is a strict prefix of `a`: the mirror of the above.
+        assert_eq!(
+            line_diff("x\ny\nz", "x\ny"),
+            vec![
+                "      1 x".to_string(),
+                "      2 y".to_string(),
+                "-     3 z".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn line_diff_handles_insertion_at_the_head() {
+        // No common prefix; the whole common part is the suffix, so the
+        // suffix-scan bound (al.len() - pre, with pre = 0) is exercised.
+        assert_eq!(
+            line_diff("y", "x\ny"),
+            vec!["+     1 x".to_string(), "      1 y".to_string()]
+        );
+    }
+
+    #[test]
+    fn line_diff_handles_deletion_at_the_head() {
+        assert_eq!(
+            line_diff("x\ny", "y"),
+            vec!["-     1 x".to_string(), "      2 y".to_string()]
+        );
+    }
+
+    #[test]
+    fn line_diff_suffix_bound_stops_at_a_len_not_beyond() {
+        // The last prefix line ("B") recurs inside b's tail, so an
+        // over-wide suffix bound (al.len()+pre) would keep matching past
+        // al.len()-pre and mangle the hunk. The real bound stops at C.
+        let a = "A\nB\nC";
+        let b = "A\nB\nX\nB\nC";
+        assert_eq!(
+            line_diff(a, b),
+            vec![
+                "      1 A".to_string(),
+                "      2 B".to_string(),
+                "+     3 X".to_string(),
+                "+     4 B".to_string(),
+                "      3 C".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn line_diff_suffix_bound_stops_at_b_len_not_beyond() {
+        // Mirror of the above with the long side on `a`, exercising the
+        // bl.len()-pre bound.
+        let a = "A\nB\nX\nB\nC";
+        let b = "A\nB\nC";
+        assert_eq!(
+            line_diff(a, b),
+            vec![
+                "      1 A".to_string(),
+                "      2 B".to_string(),
+                "-     3 X".to_string(),
+                "-     4 B".to_string(),
+                "      5 C".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn line_buf_renders_without_truncation_under_cap() {
+        let mut b = LineBuf::new(3);
+        b.push("one".into());
+        b.push("two".into());
+        assert!(!b.is_empty());
+        let out = b.render();
+        assert_eq!(out, "one\ntwo");
+        assert!(!out.contains("truncated"));
+    }
+
+    #[test]
+    fn line_buf_counts_and_announces_dropped_lines() {
+        let mut b = LineBuf::new(2);
+        b.push("one".into());
+        b.push("two".into());
+        b.push("three".into()); // dropped
+        b.push("four".into()); // dropped
+        let out = b.render();
+        assert_eq!(out, "one\ntwo\n... 2 more line(s) truncated (cap 2)");
+    }
 }
