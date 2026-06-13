@@ -830,4 +830,81 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn gc_plan_is_empty_only_when_both_lists_are_empty() {
+        assert!(GcPlan::default().is_empty());
+        let only_work = GcPlan {
+            work_dirs: vec![PathBuf::from("/x")],
+            logs: vec![],
+        };
+        assert!(!only_work.is_empty());
+        let only_logs = GcPlan {
+            work_dirs: vec![],
+            logs: vec![PathBuf::from("/y")],
+        };
+        assert!(!only_logs.is_empty());
+    }
+
+    #[test]
+    fn free_bytes_reports_a_real_filesystems_availability() {
+        let d = tempfile::tempdir().unwrap();
+        let f = free_bytes(d.path());
+        assert!(f.is_some(), "statvfs on a real dir must succeed");
+        assert!(f.unwrap() > 1, "a real fs has more than a byte free");
+    }
+
+    #[test]
+    fn estimate_bytes_sums_work_dirs_and_logs() {
+        let d = tempfile::tempdir().unwrap();
+        let work = d.path().join("work-job");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("artifact"), vec![0u8; 100]).unwrap();
+        let log = d.path().join("job.log");
+        std::fs::write(&log, vec![0u8; 25]).unwrap();
+        let plan = GcPlan {
+            work_dirs: vec![work],
+            logs: vec![log],
+        };
+        assert_eq!(estimate_bytes(&plan), 125);
+    }
+
+    #[test]
+    fn mtime_reads_an_existing_file_and_is_none_when_absent() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("f");
+        std::fs::write(&f, "x").unwrap();
+        assert!(mtime(&f).is_some());
+        assert!(mtime(&d.path().join("nonexistent")).is_none());
+    }
+
+    #[test]
+    fn build_sweep_plan_escalates_under_disk_pressure() {
+        let store = crate::SqliteStateStore::open_in_memory().expect("store");
+        let d = tempfile::tempdir().unwrap();
+        let orphan = d.path().join("work").join("01ORPHAN");
+        std::fs::create_dir_all(&orphan).unwrap();
+        std::fs::write(orphan.join("blob"), vec![0u8; 64]).unwrap();
+        std::fs::create_dir_all(d.path().join("logs")).unwrap();
+        let now = OffsetDateTime::now_utc();
+
+        // A fresh orphan is not reapable by the time+count policy, and with
+        // the floor disabled the disk-pressure backstop is gated off too.
+        let mut c = cfg();
+        c.min_free_bytes = 0;
+        let calm = build_sweep_plan(&store, d.path(), &c, now).expect("calm");
+        assert!(
+            !calm.work_dirs.iter().any(|p| p.ends_with("01ORPHAN")),
+            "fresh orphan must survive without pressure: {calm:?}"
+        );
+
+        // An impossibly-high floor keeps free space perpetually below it, so
+        // the backstop escalates and reaps the otherwise-kept orphan.
+        c.min_free_bytes = u64::MAX;
+        let pressured = build_sweep_plan(&store, d.path(), &c, now).expect("pressured");
+        assert!(
+            pressured.work_dirs.iter().any(|p| p.ends_with("01ORPHAN")),
+            "disk pressure must reap the orphan: {pressured:?}"
+        );
+    }
 }
