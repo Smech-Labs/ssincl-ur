@@ -7,6 +7,30 @@ notes = """
 2026-06-13: new `designer import-registry <data-dir> <closure> <tree-dir>
 [--note TEXT] [--paused]` subcommand (closure::import_registry_tree).
 Imports an exported registry tree (a dir holding registry.toml +
+recipes/<pkg>/, e.g. an untarred `make export` slice) as a fresh closure.
+Each [[recipe]] is CLONED into a designer-owned candidate (recipe_gen::
+clone_recipe_with_release) with [recipe].release stamped so the rebuild
+lands a distinct N-V-R: one past the recipe's release in the canonical
+registry (config canonical_recipes_root, recipes/<name>/recipe.toml) when
+it already exists there, else 1 for a new package. The source export tree
+is never mutated -- designer owns the bump in its data dir. Each clone is
+filed as a Pending target (intree:<name> upstream). Closure filed Paused
+so pick_next_target (active-only) can't claim a half-loaded set;
+build_deps scanned in a SECOND pass (so a dep already in the import isn't
+a spurious ClosureExpand suggestion); resumed to Active unless --paused.
+Front-loaded validation: missing/empty registry.toml, duplicate or
+`..`-traversing recipe path, any path lacking recipe.toml, or a malformed
+canonical recipe aborts before the journal is touched. Synthesized
+closure.toml under data/designer/closures/<name>/ records provenance
+(seeds point at the source tree; runner builds the candidate on the
+target row). No canonical_recipes_root configured -> all release 1 + a
+stderr warning. 8 unit tests + recipe_gen clone-with-release helper.
+Smoke-tested: export-2026-0613 acl (canonical rel 7 -> candidate rel 8),
+attr (absent -> rel 1), source tree untouched.
+
+2026-06-13: new `designer import-registry <data-dir> <closure> <tree-dir>
+[--note TEXT] [--paused]` subcommand (closure::import_registry_tree).
+Imports an exported registry tree (a dir holding registry.toml +
 recipes/<pkg>/, e.g. an untarred `make export` slice) as a fresh
 closure: every [[recipe]] becomes a Pending target with recipe_path
 pointing at the tree in place (intree:<name> upstream). Files the

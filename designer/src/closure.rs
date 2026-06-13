@@ -279,6 +279,9 @@ pub struct ImportOutcome {
     /// `ClosureExpand` suggestions emitted for build_deps not already
     /// in the imported set.
     pub suggestions: u32,
+    /// Recipes whose release was bumped past a canonical-registry entry
+    /// (the rest got release 1 as new packages).
+    pub release_bumped: usize,
     /// True when the closure was resumed to `Active` at the end.
     pub activated: bool,
 }
@@ -287,22 +290,32 @@ pub struct ImportOutcome {
 /// `registry.toml` plus a `recipes/<pkg>/recipe.toml` layout, e.g. an
 /// untarred `make export` slice -- as a fresh closure.
 ///
-/// The closure is filed in `Paused` state first, then every
-/// registered recipe becomes a `Pending` target whose `recipe_path`
-/// points at the tree in place. Filing while paused keeps the runner
-/// from claiming a half-loaded closure (`pick_next_target` only sees
-/// `Active` closures). Once every target exists, build_deps are
-/// scanned -- in a second pass, so a dep already present in the import
-/// doesn't surface as a spurious suggestion -- and, when `activate`,
-/// the closure flips to `Active` so a resident designer picks it up.
+/// Each registered recipe is cloned into a designer-owned candidate
+/// dir with `[recipe].release` stamped so the rebuild lands a distinct
+/// N-V-R: if the package is already in the canonical registry
+/// (`canonical_root/recipes/<name>/recipe.toml`) the release is one
+/// past that promoted release (superseding the built artifact);
+/// otherwise it is 1 (a new package). The source tree is never
+/// mutated -- designer owns the release bump in its own data dir.
+///
+/// The closure is filed in `Paused` state first, then every recipe
+/// becomes a `Pending` target pointing at its candidate. Filing while
+/// paused keeps the runner from claiming a half-loaded closure
+/// (`pick_next_target` only sees `Active` closures). Once every target
+/// exists, build_deps are scanned -- in a second pass, so a dep
+/// already present in the import doesn't surface as a spurious
+/// suggestion -- and, when `activate`, the closure flips to `Active`
+/// so a resident designer picks it up.
 ///
 /// Validation is front-loaded: a missing `registry.toml`, an empty
-/// listing, a duplicate or traversing recipe path, or any registered
-/// path lacking a `recipe.toml` aborts before the journal is touched.
+/// listing, a duplicate or traversing recipe path, any registered path
+/// lacking a `recipe.toml`, or a clash on the closure name aborts
+/// before the journal is touched.
 pub fn import_registry_tree(
     journal: &Journal,
     dirs: &DataDirs,
     tree_dir: &Path,
+    canonical_root: Option<&Path>,
     closure_name: &str,
     note: Option<&str>,
     activate: bool,
@@ -334,7 +347,7 @@ pub fn import_registry_tree(
     }
 
     // Resolve + validate every recipe before mutating the journal.
-    let mut seeds: Vec<ClosureSeed> = Vec::with_capacity(rel_paths.len());
+    let mut sources: Vec<(String, PathBuf)> = Vec::with_capacity(rel_paths.len());
     let mut seen: HashSet<String> = HashSet::new();
     let mut missing: Vec<String> = Vec::new();
     for rel in &rel_paths {
@@ -370,11 +383,7 @@ pub fn import_registry_tree(
             missing.push(rel.clone());
             continue;
         }
-        seeds.push(ClosureSeed {
-            name: name.clone(),
-            upstream: format!("intree:{name}"),
-            recipe_path: Some(recipe_dir.display().to_string()),
-        });
+        sources.push((name, recipe_dir));
     }
     if !missing.is_empty() {
         return Err(Error::ConfigInvalid {
@@ -393,16 +402,41 @@ pub fn import_registry_tree(
         });
     }
 
-    // Persist a synthesized closure.toml for the record (the runner
-    // reads targets.recipe_path, not this file, but it keeps the
-    // import inspectable and gives the closure a real spec_path).
+    // Clone each recipe into a candidate with the release stamped per
+    // the canonical-registry rule. All disk work (and any malformed-
+    // recipe error) happens here, before the journal is touched.
+    let mut prepared: Vec<(String, PathBuf, u32)> = Vec::with_capacity(sources.len());
+    let mut release_bumped = 0usize;
+    for (name, src_dir) in &sources {
+        let release = match canonical_recipe_release(canonical_root, name)? {
+            Some(r) => {
+                release_bumped += 1;
+                (r.max(0) + 1) as u32
+            }
+            None => 1,
+        };
+        let candidate =
+            crate::recipe_gen::clone_recipe_with_release(dirs, name, src_dir, release)?;
+        prepared.push((name.clone(), candidate, release));
+    }
+
+    // Persist a synthesized closure.toml for the record -- seeds point
+    // at the durable import source (provenance); the runner builds the
+    // candidate recorded on each target row, not this file.
     let spec = ClosureSpec {
         closure: ClosureHeader {
             name: closure_name.to_string(),
             description: note.unwrap_or("").to_string(),
             base_stage: String::new(),
         },
-        seeds,
+        seeds: sources
+            .iter()
+            .map(|(name, src_dir)| ClosureSeed {
+                name: name.clone(),
+                upstream: format!("intree:{name}"),
+                recipe_path: Some(src_dir.display().to_string()),
+            })
+            .collect(),
     };
     let spec_path = dirs.closures.join(closure_name).join("closure.toml");
     write_spec_file(&spec_path, &spec)?;
@@ -415,21 +449,18 @@ pub fn import_registry_tree(
         ClosureState::Paused,
         note,
     )?;
-    for seed in &spec.seeds {
+    for (name, candidate, _release) in &prepared {
         journal.insert_target(&NewTarget {
             closure_id: closure_id.clone(),
-            name: seed.name.clone(),
-            upstream: seed.upstream.clone(),
+            name: name.clone(),
+            upstream: format!("intree:{name}"),
             topo_rank: 0,
-            recipe_path: seed.recipe_path.clone(),
+            recipe_path: Some(candidate.display().to_string()),
         })?;
     }
     let mut suggestions = 0u32;
-    for seed in &spec.seeds {
-        if let Some(rp) = seed.recipe_path.as_deref() {
-            suggestions +=
-                seed_build_deps_from_recipe(journal, &closure_id, Path::new(rp), &seed.name)?;
-        }
+    for (name, candidate, _release) in &prepared {
+        suggestions += seed_build_deps_from_recipe(journal, &closure_id, candidate, name)?;
     }
     if activate {
         journal.set_closure_state(
@@ -444,10 +475,31 @@ pub fn import_registry_tree(
         closure_id,
         closure_name: closure_name.to_string(),
         spec_path,
-        recipes: spec.seeds.len(),
+        recipes: prepared.len(),
         suggestions,
+        release_bumped,
         activated: activate,
     })
+}
+
+/// The `[recipe].release` of
+/// `<canonical_root>/recipes/<name>/recipe.toml`, or `None` when the
+/// package is not in the canonical registry (no root configured, or no
+/// recipe.toml on disk). A present-but-malformed canonical recipe is a
+/// hard error, not a silent "absent".
+fn canonical_recipe_release(
+    canonical_root: Option<&Path>,
+    name: &str,
+) -> Result<Option<i64>, Error> {
+    let Some(root) = canonical_root else {
+        return Ok(None);
+    };
+    let recipe_dir = root.join("recipes").join(name);
+    if !recipe_dir.join("recipe.toml").is_file() {
+        return Ok(None);
+    }
+    let (_, _, release) = recipe_nvr(&recipe_dir)?;
+    Ok(Some(release))
 }
 
 /// Parse the `path` field of every `[[recipe]]` in a `registry.toml`,
@@ -853,8 +905,9 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
 "#;
 
     /// Lay out `<root>/recipes/dev/` with a `registry.toml` listing
-    /// `recipes/<name>` for each name and a real recipe.toml per dir.
-    /// `extra_unbacked` are listed in the registry but get NO dir.
+    /// `recipes/<name>` for each name and a real recipe.toml per dir
+    /// (version "1", release 1). `extra_unbacked` are listed in the
+    /// registry but get NO dir.
     fn make_registry_tree(root: &Path, recipes: &[(&str, &[&str])], extra_unbacked: &[&str]) -> PathBuf {
         let tree = root.join("recipes/dev");
         std::fs::create_dir_all(tree.join("recipes")).unwrap();
@@ -862,7 +915,7 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         for (name, needed) in recipes {
             let dir = tree.join("recipes").join(name);
             std::fs::create_dir_all(&dir).unwrap();
-            let mut body = format!("[recipe]\nname = \"{name}\"\nversion = \"1\"\n");
+            let mut body = format!("[recipe]\nname = \"{name}\"\nversion = \"1\"\nrelease = 1\n");
             if !needed.is_empty() {
                 let list = needed
                     .iter()
@@ -881,6 +934,26 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         tree
     }
 
+    /// A canonical registry holding `<name>` at the given release.
+    fn make_canonical(root: &Path, recipes: &[(&str, i64)]) -> PathBuf {
+        let canon = root.join("canonical");
+        for (name, release) in recipes {
+            let dir = canon.join("recipes").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("recipe.toml"),
+                format!("[recipe]\nname = \"{name}\"\nversion = \"1\"\nrelease = {release}\n"),
+            )
+            .unwrap();
+        }
+        canon
+    }
+
+    /// `[recipe].release` of the recipe.toml in `dir`.
+    fn release_of(dir: &Path) -> i64 {
+        recipe_nvr(dir).unwrap().2
+    }
+
     #[test]
     fn import_registry_tree_activates_and_files_targets() {
         let tmp = tempdir().unwrap();
@@ -888,9 +961,10 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
 
-        let out =
-            import_registry_tree(&j, &dirs, &tree, "import-x", Some("an import"), true).unwrap();
+        let out = import_registry_tree(&j, &dirs, &tree, None, "import-x", Some("an import"), true)
+            .unwrap();
         assert_eq!(out.recipes, 2);
+        assert_eq!(out.release_bumped, 0);
         assert!(out.activated);
 
         let closure = j.get_closure(&out.closure_id).unwrap().unwrap();
@@ -905,10 +979,41 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         for t in &pending {
             assert_eq!(t.topo_rank, 0);
             assert_eq!(t.upstream, format!("intree:{}", t.name));
+            // recipe_path is a designer-owned candidate, not the source.
             let rp = t.recipe_path.as_deref().unwrap();
-            assert!(rp.ends_with(&format!("recipes/{}", t.name)), "{rp}");
-            assert!(Path::new(rp).join("recipe.toml").is_file());
+            assert!(rp.contains(&format!("candidates/{}", t.name)), "{rp}");
+            let cand = Path::new(rp);
+            assert!(cand.join("recipe.toml").is_file());
+            // No canonical registry -> fresh package at release 1.
+            assert_eq!(release_of(cand), 1);
         }
+    }
+
+    #[test]
+    fn import_registry_tree_bumps_release_past_canonical() {
+        let tmp = tempdir().unwrap();
+        // acl is already in the canonical registry at release 4; attr is
+        // not. Import should stamp acl release 5, attr release 1.
+        let tree = make_registry_tree(tmp.path(), &[("acl", &[]), ("attr", &[])], &[]);
+        let canon = make_canonical(tmp.path(), &[("acl", 4)]);
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+
+        let out =
+            import_registry_tree(&j, &dirs, &tree, Some(&canon), "rel-x", None, true).unwrap();
+        assert_eq!(out.release_bumped, 1);
+
+        let by_name = |n: &str| {
+            let t = j
+                .target_by_name_in_closure(&out.closure_id, n)
+                .unwrap()
+                .unwrap();
+            release_of(Path::new(t.recipe_path.as_deref().unwrap()))
+        };
+        assert_eq!(by_name("acl"), 5, "acl should bump past canonical release 4");
+        assert_eq!(by_name("attr"), 1, "attr is new -> release 1");
+        // The source tree is never mutated.
+        assert_eq!(release_of(&tree.join("recipes/acl")), 1);
     }
 
     #[test]
@@ -917,7 +1022,7 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         let tree = make_registry_tree(tmp.path(), &[("acl", &[])], &[]);
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
-        let out = import_registry_tree(&j, &dirs, &tree, "paused-x", None, false).unwrap();
+        let out = import_registry_tree(&j, &dirs, &tree, None, "paused-x", None, false).unwrap();
         assert!(!out.activated);
         let closure = j.get_closure(&out.closure_id).unwrap().unwrap();
         assert_eq!(closure.state, ClosureState::Paused);
@@ -935,7 +1040,7 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         );
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
-        let out = import_registry_tree(&j, &dirs, &tree, "deps-x", None, true).unwrap();
+        let out = import_registry_tree(&j, &dirs, &tree, None, "deps-x", None, true).unwrap();
         assert_eq!(out.suggestions, 1);
         assert!(j
             .pending_suggestion_exists_in_closure(&out.closure_id, "libfoo")
@@ -951,7 +1056,7 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         let tree = make_registry_tree(tmp.path(), &[("acl", &[])], &["ghost"]);
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
-        let err = import_registry_tree(&j, &dirs, &tree, "x", None, true).unwrap_err();
+        let err = import_registry_tree(&j, &dirs, &tree, None, "x", None, true).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("ghost") && msg.contains("recipe.toml"), "{msg}");
         // Nothing was filed.
@@ -964,8 +1069,8 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         let tree = make_registry_tree(tmp.path(), &[("acl", &[])], &[]);
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
-        import_registry_tree(&j, &dirs, &tree, "dup", None, false).unwrap();
-        let err = import_registry_tree(&j, &dirs, &tree, "dup", None, false).unwrap_err();
+        import_registry_tree(&j, &dirs, &tree, None, "dup", None, false).unwrap();
+        let err = import_registry_tree(&j, &dirs, &tree, None, "dup", None, false).unwrap_err();
         assert!(format!("{err}").contains("already exists"));
     }
 
@@ -975,8 +1080,8 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         std::fs::create_dir_all(tmp.path().join("empty")).unwrap();
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
-        let err =
-            import_registry_tree(&j, &dirs, &tmp.path().join("empty"), "x", None, true).unwrap_err();
+        let err = import_registry_tree(&j, &dirs, &tmp.path().join("empty"), None, "x", None, true)
+            .unwrap_err();
         assert!(format!("{err}").contains("registry.toml"));
     }
 
@@ -992,7 +1097,7 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         .unwrap();
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
-        let err = import_registry_tree(&j, &dirs, &tree, "x", None, true).unwrap_err();
+        let err = import_registry_tree(&j, &dirs, &tree, None, "x", None, true).unwrap_err();
         assert!(format!("{err}").contains("escapes"));
     }
 

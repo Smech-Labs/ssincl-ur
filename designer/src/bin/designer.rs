@@ -73,11 +73,17 @@ usage:
                                                       import an exported registry tree (a dir
                                                       holding registry.toml + recipes/<pkg>/,
                                                       e.g. an untarred `make export` slice) as
-                                                      a new closure. Every registered recipe
-                                                      becomes a Pending target whose recipe_path
-                                                      points at the tree in place. The closure
-                                                      is filed Paused so the runner can't claim
-                                                      a half-loaded set, then resumed to Active
+                                                      a new closure. Every registered recipe is
+                                                      cloned into a designer-owned candidate
+                                                      with [recipe].release stamped so the
+                                                      rebuild lands a distinct N-V-R: one past
+                                                      the recipe's release in the canonical
+                                                      registry (canonical_recipes_root) if it is
+                                                      already there, else 1 (a new package). The
+                                                      source tree is never modified. Each recipe
+                                                      becomes a Pending target. The closure is
+                                                      filed Paused so the runner can't claim a
+                                                      half-loaded set, then resumed to Active
                                                       (building) once every target is filed --
                                                       pass --paused to leave it paused for review
                                                       instead. A synthesized closure.toml is
@@ -738,21 +744,40 @@ fn import_registry<I: Iterator<Item = String>>(args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // The canonical registry sets each imported recipe's release: one
+    // past a promoted entry, or 1 for a new package. With no
+    // canonical_recipes_root configured there is nothing to compare
+    // against, so every recipe gets release 1 -- warn, since that can
+    // collide with an already-built artifact.
+    let canonical_root = Config::read(&dirs.config_path)
+        .ok()
+        .and_then(|c| c.canonical_recipes_root.clone())
+        .map(PathBuf::from);
+    if canonical_root.is_none() {
+        eprintln!(
+            "designer import-registry: no canonical_recipes_root in {}; every recipe \
+             gets release 1 (no registry to bump past)",
+            dirs.config_path.display()
+        );
+    }
     match closure::import_registry_tree(
         &j,
         &dirs,
         Path::new(&tree_dir),
+        canonical_root.as_deref(),
         &closure_name,
         note.as_deref(),
         activate,
     ) {
         Ok(o) => {
             println!(
-                "designer import-registry: ok\n  closure:      {} (id {})\n  state:        {}\n  recipes:      {}\n  build_deps:   {} suggestion(s)\n  spec:         {}\n  data dir:     {}",
+                "designer import-registry: ok\n  closure:      {} (id {})\n  state:        {}\n  recipes:      {} ({} release-bumped past canonical, {} new at release 1)\n  build_deps:   {} suggestion(s)\n  spec:         {}\n  data dir:     {}",
                 o.closure_name,
                 o.closure_id,
                 if o.activated { "active (building)" } else { "paused" },
                 o.recipes,
+                o.release_bumped,
+                o.recipes - o.release_bumped,
                 o.suggestions,
                 o.spec_path.display(),
                 dirs.root.display(),

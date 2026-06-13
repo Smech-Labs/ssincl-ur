@@ -518,6 +518,72 @@ pub fn redo_from_recipe(
     Ok((candidate_dir, bumped))
 }
 
+/// Clone an existing recipe directory into a fresh candidate dir,
+/// stamping `[recipe].release` to an absolute value (and re-emitting
+/// the recipe in canonical order). Unlike [`redo_from_recipe`], which
+/// increments the source's own release by one, this writes a release
+/// computed elsewhere -- the registry-import flow derives it from the
+/// canonical tree (one past the promoted release, or 1 when the
+/// package is not yet in the registry).
+pub fn clone_recipe_with_release(
+    dirs: &DataDirs,
+    name: &str,
+    src_recipe_dir: &Path,
+    release: u32,
+) -> Result<PathBuf, Error> {
+    let src_recipe_path = src_recipe_dir.join("recipe.toml");
+    let bytes = std::fs::read(&src_recipe_path)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("{} is not UTF-8", src_recipe_path.display()),
+    })?;
+    let mut doc: toml::Value = toml::from_str(text).map_err(|e| Error::ConfigInvalid {
+        field: "recipe.toml",
+        reason: format!("parse {}: {e}", src_recipe_path.display()),
+    })?;
+
+    let candidate_dir = make_candidate_dir(dirs, name)?;
+    clone_dir_contents(src_recipe_dir, &candidate_dir)?;
+    std::fs::create_dir_all(candidate_dir.join("patches"))?;
+    set_recipe_release(&mut doc, &candidate_dir, release)?;
+    write_recipe_doc(&candidate_dir, &doc)?;
+    Ok(candidate_dir)
+}
+
+/// Stamp `[recipe].release` to an absolute value in `doc`. Requires an
+/// existing integer release (matching [`bump_recipe_release`]'s
+/// strictness) so a malformed recipe is rejected loudly rather than
+/// silently gaining a release key.
+fn set_recipe_release(
+    doc: &mut toml::Value,
+    candidate_dir: &Path,
+    release: u32,
+) -> Result<(), Error> {
+    let root = recipe_root_table(doc, candidate_dir)?;
+    let recipe = root
+        .get_mut("recipe")
+        .and_then(|v| v.as_table_mut())
+        .ok_or_else(|| Error::ConfigInvalid {
+            field: "recipe.toml [recipe]",
+            reason: format!(
+                "[recipe] in {} is missing or not a table",
+                candidate_dir.join("recipe.toml").display()
+            ),
+        })?;
+    recipe
+        .get("release")
+        .and_then(toml::Value::as_integer)
+        .ok_or_else(|| Error::ConfigInvalid {
+            field: "recipe.toml [recipe].release",
+            reason: format!(
+                "[recipe].release in {} is missing or not an integer",
+                candidate_dir.join("recipe.toml").display()
+            ),
+        })?;
+    recipe.insert("release".to_string(), toml::Value::Integer(release as i64));
+    Ok(())
+}
+
 /// Set description/homepage/summary on a cloned candidate's
 /// `recipe.toml` via [`crate::recipe_fmt::set_recipe_meta`],
 /// rewriting it atomically in canonical form. No-op when all are
