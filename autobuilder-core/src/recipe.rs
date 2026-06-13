@@ -1023,6 +1023,86 @@ strip = 2
     }
 
     #[test]
+    fn patch_strip_defaults_to_one_when_omitted() {
+        let (_td, root) = minimal_recipe_dir();
+        std::fs::create_dir_all(root.join("patches")).unwrap();
+        write(&root.join("patches").join("0001-x.patch"), "");
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[[patch]]
+file = "0001-x.patch"
+stage = "pre-probe"
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.patches.patches[0].strip, 1);
+    }
+
+    #[test]
+    fn build_hardening_defaults_to_true_and_can_opt_out() {
+        let (_td, root) = minimal_recipe_dir();
+        let body = |build: &str| {
+            format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+{build}"#
+            )
+        };
+        write(&root.join("recipe.toml"), &body(""));
+        assert!(parse_recipe(&root).unwrap().build.hardening);
+        write(&root.join("recipe.toml"), &body("\n[build]\nhardening = false\n"));
+        assert!(!parse_recipe(&root).unwrap().build.hardening);
+    }
+
+    #[test]
+    fn bare_scheme_url_is_rejected() {
+        // "https://" is exactly 8 bytes: is_http_url requires len > 8 so
+        // a scheme with no host is not a usable remote source.
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        match parse_recipe(&root) {
+            Err(Error::SourcesUrlInvalid { name }) => assert_eq!(name, "main"),
+            other => panic!("expected SourcesUrlInvalid, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn empty_patch_array_parses_to_no_patches() {
         let (_td, root) = minimal_recipe_dir();
         write(
