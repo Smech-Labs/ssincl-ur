@@ -28,6 +28,7 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
             local_path: PathBuf::from("/nonexistent"),
             default_stage_repo: "test".into(),
             default_mode: BuildMode::Release,
+            buildroot_repo: None,
         }],
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),

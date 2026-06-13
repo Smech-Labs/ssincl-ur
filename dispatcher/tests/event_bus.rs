@@ -83,6 +83,7 @@ fn build_state_and_scheduler() -> (Arc<SqliteStateStore>, LocalScheduler, tempfi
             local_path: registry_path,
             default_stage_repo: "test-stage".into(),
             default_mode: BuildMode::Release,
+            buildroot_repo: None,
         }],
         store.clone() as Arc<dyn StateStore>,
     );

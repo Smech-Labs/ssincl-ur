@@ -136,6 +136,7 @@ fn build_fixture() -> Fixture {
         local_path: registry_path,
         default_stage_repo: "test-stage".into(),
         default_mode: BuildMode::Release,
+        buildroot_repo: None,
     }];
     let scheduler =
         Arc::new(LocalScheduler::new(registries.clone(), store.clone() as Arc<dyn StateStore>));
@@ -418,6 +419,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         local_path: registry_path,
         default_stage_repo: "test-stage".into(),
         default_mode: BuildMode::Release,
+        buildroot_repo: None,
     }];
     let scheduler =
         Arc::new(LocalScheduler::new(registries.clone(), store.clone() as Arc<dyn StateStore>));
@@ -481,6 +483,7 @@ async fn converge_status_reports_built_buildable_blocked() {
         local_path: registry_path,
         default_stage_repo: "test-stage".into(),
         default_mode: BuildMode::Release,
+        buildroot_repo: None,
     }];
     let scheduler =
         Arc::new(LocalScheduler::new(registries.clone(), store.clone() as Arc<dyn StateStore>));
@@ -865,6 +868,7 @@ unpack_to = "."
         local_path: registry_path,
         default_stage_repo: "test-stage".into(),
         default_mode: BuildMode::Release,
+        buildroot_repo: None,
     }];
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),

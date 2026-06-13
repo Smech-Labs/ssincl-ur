@@ -4,6 +4,23 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-06-13"
 notes = """
+2026-06-13: closed-set pre-flight wired into the converge loop (P1).
+New optional RegistryConfig.buildroot_repo (serde-default None) names a
+bootstrap registry's seed stage repo. compute_pass_plan calls a new
+pure helper bootstrap_closed_preflight(reg, registry, stage_repos)
+right after registry load: for a bootstrap registry with buildroot_repo
+set, it resolves every recipe's build closure against that seed repo
+and, on any escape, logs a NON-FATAL warning -- it never blocks
+dispatch. Rationale: the seed's dependency metadata is the upstream's,
+not urlinux's, so the pre-flight can over-report; the post-stage1 gate
+(P2) and the fixed-point check are the hard arbiters. Release
+registries and bootstrap registries without buildroot_repo return None
+without touching disk. api_stable holds (additive Option field). 4
+routing unit tests in daemon::tests (release-skip, no-buildroot-skip,
+unconfigured-buildroot warns, closed-empty passes) + buildroot_repo
+config round-trip assertions. All 17 in-tree RegistryConfig test
+literals updated with buildroot_repo: None.
+
 2026-06-13: closed_check module added (bootstrap closed-set gate, P3
 keystone). New production ClosureResolver: RepoManifestResolver reads
 one stage repo's pkg-meta into a pkg_resolve::RepoIndex and answers

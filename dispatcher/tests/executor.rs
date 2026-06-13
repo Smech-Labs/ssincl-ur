@@ -119,6 +119,7 @@ fn build_fixture() -> Fixture {
         local_path: registry_path,
         default_stage_repo: "test-stage".into(),
         default_mode: BuildMode::Release,
+        buildroot_repo: None,
     }];
     let scheduler =
         LocalScheduler::new(registries, state.clone() as Arc<dyn StateStore>);

@@ -112,6 +112,7 @@ fn build_fixture() -> Fixture {
         local_path: registry_path.clone(),
         default_stage_repo: "test-stage".to_string(),
         default_mode: BuildMode::Release,
+        buildroot_repo: None,
     }];
 
     let scheduler = LocalScheduler::new(registries, state.clone() as Arc<dyn StateStore>);
@@ -395,6 +396,7 @@ fn dispatch_with_missing_registry_path_errors_via_deps() {
         local_path: PathBuf::from("/nonexistent/ghost-registry"),
         default_stage_repo: "ghost-stage".to_string(),
         default_mode: BuildMode::Release,
+        buildroot_repo: None,
     }];
     let scheduler = LocalScheduler::new(registries, state as Arc<dyn StateStore>);
     let req = DispatchRequest {

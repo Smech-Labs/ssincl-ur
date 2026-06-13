@@ -568,6 +568,35 @@ struct PassPlan {
 }
 
 /// Plan one convergence pass: for each registry (optionally just
+/// Bootstrap closed-set pre-flight. Returns a human-readable warning
+/// when a bootstrap registry's resolved build closure escapes into its
+/// seed (some package the registry never rebuilds), or `None` when the
+/// check passes, is disabled, or doesn't apply. Non-fatal by
+/// construction: the caller logs the string and proceeds. The seed's
+/// dependency metadata is the upstream's, not urlinux's, so this can
+/// over-report -- the post-stage1 gate and the fixed-point check are
+/// the hard arbiters. Release registries (and bootstrap registries with
+/// no `buildroot_repo`) return `None` without touching disk.
+fn bootstrap_closed_preflight(
+    reg: &RegistryConfig,
+    registry: &autobuilder_deps::Registry,
+    stage_repos: &[StageRepoConfig],
+) -> Option<String> {
+    if reg.default_mode != BuildMode::Bootstrap {
+        return None;
+    }
+    let seed_name = reg.buildroot_repo.as_deref()?;
+    let Some(seed) = stage_repos.iter().find(|s| s.name == seed_name) else {
+        return Some(format!(
+            "buildroot_repo {seed_name} is not a configured stage repo; pre-flight skipped"
+        ));
+    };
+    match crate::closed_check::check_bootstrap_closed(registry, &seed.root) {
+        Ok(()) => None,
+        Err(e) => Some(format!("not closed against seed {seed_name}: {e}")),
+    }
+}
+
 /// `only`) run the planner, derive that registry's job guards (scoped
 /// to its own runs, so other registries and _scratch builds don't
 /// pollute its backoff), accumulate its built/buildable/blocked counts,
@@ -634,6 +663,9 @@ fn compute_pass_plan(
             }
         };
         let load_ms = load_started.elapsed().as_millis();
+        if let Some(warning) = bootstrap_closed_preflight(reg, &registry, stage_repos) {
+            eprintln!("converge: [closed-set pre-flight] registry {}: {warning}", reg.name);
+        }
         // Guard scoped to THIS registry: the run ids whose `registry`
         // is `reg` (a stage repo may host more than one registry, and
         // _scratch runs can share it). Jobs outside this set -- scratch
@@ -871,6 +903,87 @@ mod tests {
         if state != JobState::Pending {
             store.update_job_state(&JobId::from(id), state).expect("set state");
         }
+    }
+
+    fn empty_registry() -> autobuilder_deps::Registry {
+        autobuilder_deps::Registry {
+            root: PathBuf::from("/tmp/reg"),
+            manifest: autobuilder_deps::RegistryToml {
+                registry: autobuilder_deps::RegistryHeader {
+                    name: "bootstrap".into(),
+                    description: String::new(),
+                    seed: "stub".into(),
+                    stage_max: None,
+                    require_pins: false,
+                    required_in_closure: None,
+                },
+                recipes: Vec::new(),
+            },
+            recipes: std::collections::BTreeMap::new(),
+        }
+    }
+
+    fn reg_cfg(mode: BuildMode, buildroot: Option<&str>) -> RegistryConfig {
+        RegistryConfig {
+            name: "bootstrap".into(),
+            git_url: "https://example.invalid/b".into(),
+            local_path: PathBuf::from("/tmp/b"),
+            default_stage_repo: "bootstrap-stage1".into(),
+            default_mode: mode,
+            buildroot_repo: buildroot.map(|s| s.into()),
+        }
+    }
+
+    fn stage_cfg(name: &str, root: PathBuf) -> StageRepoConfig {
+        StageRepoConfig {
+            name: name.into(),
+            root,
+            trust_root_path: PathBuf::from("/tmp/trust"),
+            retention_days: 30,
+            signing_key_seed_hex: None,
+        }
+    }
+
+    #[test]
+    fn preflight_skips_release_registries() {
+        assert!(
+            bootstrap_closed_preflight(&reg_cfg(BuildMode::Release, Some("x")), &empty_registry(), &[])
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn preflight_skips_bootstrap_without_buildroot_repo() {
+        assert!(
+            bootstrap_closed_preflight(&reg_cfg(BuildMode::Bootstrap, None), &empty_registry(), &[])
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn preflight_warns_when_buildroot_repo_unconfigured() {
+        let w = bootstrap_closed_preflight(
+            &reg_cfg(BuildMode::Bootstrap, Some("bootstrap-stage0")),
+            &empty_registry(),
+            &[],
+        );
+        assert!(w.is_some_and(|m| m.contains("not a configured stage repo")), "expected unconfigured warning");
+    }
+
+    #[test]
+    fn preflight_passes_for_closed_registry_against_present_seed() {
+        let seed = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(seed.path().join("pkgs")).unwrap();
+        let repos = vec![stage_cfg("bootstrap-stage0", seed.path().to_path_buf())];
+        // Empty registry has nothing to escape, so it is closed.
+        assert!(
+            bootstrap_closed_preflight(
+                &reg_cfg(BuildMode::Bootstrap, Some("bootstrap-stage0")),
+                &empty_registry(),
+                &repos,
+            )
+            .is_none()
+        );
     }
 
     #[test]

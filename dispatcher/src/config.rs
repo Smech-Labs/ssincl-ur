@@ -337,6 +337,16 @@ pub struct RegistryConfig {
     pub default_stage_repo: String,
     #[serde(default = "default_mode")]
     pub default_mode: BuildMode,
+    /// For a bootstrap registry (`default_mode = "bootstrap"`): the
+    /// name of the stage repo that seeds stage1 (typically
+    /// `bootstrap-stage0`). When set, the converge loop runs the
+    /// closed-set pre-flight against this repo's manifests before
+    /// dispatching the round -- a non-fatal warning naming any recipe
+    /// whose build closure still escapes the registry into the seed.
+    /// `None` (the default, and the only sensible value for a release
+    /// registry) disables the pre-flight.
+    #[serde(default)]
+    pub buildroot_repo: Option<String>,
 }
 
 fn default_mode() -> BuildMode {
@@ -527,6 +537,21 @@ mod tests {
         )
         .expect("parse registry");
         assert_eq!(reg.default_mode, BuildMode::Release);
+        assert_eq!(reg.buildroot_repo, None);
+
+        let boot: RegistryConfig = toml::from_str(
+            r#"
+            name = "bootstrap"
+            git_url = "https://example/b.git"
+            local_path = "/x/bootstrap"
+            default_stage_repo = "bootstrap-stage1"
+            default_mode = "bootstrap"
+            buildroot_repo = "bootstrap-stage0"
+        "#,
+        )
+        .expect("parse bootstrap registry");
+        assert_eq!(boot.default_mode, BuildMode::Bootstrap);
+        assert_eq!(boot.buildroot_repo.as_deref(), Some("bootstrap-stage0"));
 
         let stage: StageRepoConfig = toml::from_str(
             r#"

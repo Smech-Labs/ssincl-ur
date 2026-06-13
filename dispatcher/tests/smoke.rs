@@ -360,6 +360,7 @@ fn sample_config() -> Config {
             local_path: PathBuf::from("/var/lib/autobuilder/registries/native"),
             default_stage_repo: "native".into(),
             default_mode: BuildMode::Release,
+            buildroot_repo: None,
         }],
         stage_repos: vec![StageRepoConfig {
             name: "native".into(),
