@@ -58,6 +58,17 @@ fn rejects_workspace_only_cargo_toml() {
 }
 
 #[test]
+fn rejects_workspace_root_even_with_main_rs() {
+    // A workspace-only Cargo.toml (no [package]) is not a cargo package
+    // even when a stray src/main.rs would otherwise look like a binary
+    // target: the [package] block is the gate, not the binary heuristic.
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "Cargo.toml", "[workspace]\nmembers = [\"a\"]\n");
+    write_src(t.path(), "main.rs", "fn main() {}\n");
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
 fn rejects_empty_tree() {
     let t = tempfile::tempdir().unwrap();
     assert!(!probe().applies(t.path()));
