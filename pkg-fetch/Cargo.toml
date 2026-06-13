@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Fetch a source tarball from an http(s):// or file:// URL, verify it (operator-paste sha256, sibling .sha256 / SHA256SUMS lookups, or no-verify when explicitly allowed), and report the resulting sha256+size+verification-outcome. GPG signature verification is API-shaped but not yet implemented."
+description = "Fetch a source tarball from an http(s):// or file:// URL, verify it (operator-paste sha256, sibling .sha256 / SHA256SUMS lookups, GPG detached-signature against a caller-supplied keyring, or no-verify when explicitly allowed), and report the resulting sha256+size+verification-outcome."
 
 [lib]
 

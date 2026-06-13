@@ -59,7 +59,7 @@ pub struct FetchRequest<'a> {
 pub enum Verification<'a> {
     KnownSha256 { sha256: &'a str },
     Auto,
-    GpgSig { sig_url: &'a str, keyring: &'a Path },  // NotImplemented in v0
+    GpgSig { sig_url: &'a str, keyring: &'a Path },
     None,
 }
 
@@ -84,7 +84,7 @@ pub fn host_allowed(url: &str, allowed: &[String]) -> Result<bool, Error>;
 |------|--------------|----------|
 | `KnownSha256` | Bytes must hash to the operator-supplied sha256. | Operator pastes a release-page hash; upstream-watcher passes a checksum learned from upstream metadata. |
 | `Auto` | Probes `<url>.sha256` and a sibling `SHA256SUMS` for the file's hash, uses whichever yields a usable hex; fails loudly if no source is found. | Bootstrap mode for hosts that publish checksums alongside artifacts. |
-| `GpgSig` | Verify an `.sig` / `.asc` against a caller-supplied keyring. | The ftp.gnu.org canonical path; not implemented yet. |
+| `GpgSig` | Verify a detached `.sig` / `.asc` against a caller-supplied keyring via rpgp; rejects revoked or expired signing keys. | The ftp.gnu.org canonical path. |
 | `None` | Fetch + hash, return `NotVerified`. | Operator explicitly trusts the URL (typically combined with an allowed-hosts policy on the caller side). |
 
 `Auto` mode is **strict by design**: a missing checksum source is
@@ -162,8 +162,9 @@ effective coverage:
 
 ## Acceptance for MVP
 
-- [ ] All five verification modes either work or return a clearly
-      named `NotImplemented` (currently: GpgSig).
+- [x] All five verification modes work (GpgSig verifies a detached
+      signature against a caller keyring via rpgp, rejecting revoked
+      and expired keys).
 - [ ] Stream-and-hash invariants hold under fuzz.
 - [ ] Auto-mode covers ftp.gnu.org (sibling .sha256 today; GPG
       later) and GitHub release assets (sibling SHA256SUMS).
@@ -172,11 +173,6 @@ effective coverage:
 
 ## Out of scope (v0)
 
-- **GPG signature verification.** Deferred until the Rust GPG
-  ecosystem decision (gpgme vs rpgp vs sequoia) lands. The
-  `GpgSig` variant exists in the API surface and returns
-  `NotImplemented`; callers know to feature-gate any flow that
-  relies on it.
 - **Mirroring / caching.** pkg-fetch fetches once per call; if
   the autobuilder grows a content-addressed cache it'll wrap
   pkg-fetch rather than live inside it.
@@ -186,8 +182,7 @@ effective coverage:
 ## Phase exits (mirror STATUS.toml)
 
 - **design -> scaffolded** (this commit): doc + crate skeleton +
-  fetch() + sha256 paths + Auto mode + tests; GpgSig is the
-  documented gap.
+  fetch() + sha256 paths + Auto mode + tests.
 - **scaffolded -> implementing**: real HTTP integration tests
   against a stub server; GitHub release-asset Auto probe;
   designer's `add-seed --from-url` flow consumes pkg-fetch.

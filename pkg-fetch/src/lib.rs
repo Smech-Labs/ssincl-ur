@@ -26,9 +26,10 @@
 //!   upstream gets a loud "tell me how to verify this" surface
 //!   rather than a quiet trust.
 //!
-//! - **`GpgSig`**: API-shaped, currently returns
-//!   [`Error::NotImplemented`]. The wider GPG decision lands when
-//!   the Rust GPG ecosystem story has been settled.
+//! - **`GpgSig`**: fetch the detached `.sig` / `.asc`, verify it
+//!   against a caller-supplied keyring via rpgp, and reject revoked
+//!   or expired signing keys. Returns `Verified { method: "gpg_sig" }`
+//!   or a typed GPG error.
 //!
 //! - **`None`**: fetch, hash, return [`VerificationOutcome::NotVerified`].
 //!   Callers (designer) are expected to refuse to *use* the result
