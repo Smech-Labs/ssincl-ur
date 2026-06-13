@@ -2,8 +2,8 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/elf-read.md"
 progress_pct = 60
-last_updated = "2026-06-06"
-notes = "Scaffold: full spec API implemented (is_elf, is_elf_file, class, dynamic_deps, build_id) with shared EI_CLASS dispatch; 28 tests over synthetic 32/64-bit LE/BE fixtures incl. build-id notes and malformed/truncated inputs. Owns the workspace object pin once joined. Not yet in workspace members; consumers (pkg-gc, pkg-strip, autobuilder-core) not yet migrated."
+last_updated = "2026-06-13"
+notes = "Scaffold: full spec API implemented (is_elf, is_elf_file, class, dynamic_deps, build_id) with shared EI_CLASS dispatch; 29 tests over synthetic 32/64-bit LE/BE fixtures incl. build-id notes and malformed/truncated inputs. Owns the workspace object pin once joined. Not yet in workspace members; consumers (pkg-gc, pkg-strip, autobuilder-core) not yet migrated. Mutation sweep 2026-06-13 (cargo-mutants): 32 mutants, 29 caught / 0 missed / 3 unviable -- 100% kill rate; added the is_elf_file non-EOF read-error propagation test."
 
 [blockers]
 internal = []
