@@ -370,31 +370,65 @@ fn verify_gpg_sig(
     }
 
     // Try the primary key + every subkey of every transferable
-    // public-key block. First match wins.
+    // public-key block. First match wins. `sig.verify` checks only
+    // the signature math, so once a key matches we gate it on key
+    // validity (revocation + expiration) before reporting Verified --
+    // otherwise a revoked or expired upstream key would still pass.
+    // Validity is keyed off the primary block: a revoked or expired
+    // primary invalidates its subkeys too. (Subkey-granular revocation
+    // /expiration under a still-valid primary is a further refinement.)
     for key in &keys {
-        if sig.verify(&key.primary_key, data).is_ok() {
-            return Ok(VerificationOutcome::Verified {
-                method: "gpg_sig",
-                source: format!(
-                    "gpg:{}",
-                    hex::encode(key.primary_key.fingerprint().as_bytes())
-                ),
-            });
+        let matched = sig.verify(&key.primary_key, data).is_ok()
+            || key
+                .public_subkeys
+                .iter()
+                .any(|sk| sig.verify(&sk.key, data).is_ok());
+        if !matched {
+            continue;
         }
-        for subkey in &key.public_subkeys {
-            if sig.verify(&subkey.key, data).is_ok() {
-                return Ok(VerificationOutcome::Verified {
-                    method: "gpg_sig",
-                    source: format!(
-                        "gpg:{} (subkey of {})",
-                        hex::encode(subkey.key.fingerprint().as_bytes()),
-                        hex::encode(key.primary_key.fingerprint().as_bytes()),
-                    ),
-                });
-            }
-        }
+        let fpr = hex::encode(key.primary_key.fingerprint().as_bytes());
+        check_key_validity(key, &fpr)?;
+        return Ok(VerificationOutcome::Verified {
+            method: "gpg_sig",
+            source: format!("gpg:{fpr}"),
+        });
     }
     Err(Error::GpgKeyMissing)
+}
+
+/// Reject a matched signing key that is revoked or expired. `sig.verify`
+/// proves only that the bytes were signed by the key, not that the key
+/// is still trustworthy.
+fn check_key_validity(
+    key: &pgp::composed::SignedPublicKey,
+    fingerprint: &str,
+) -> Result<(), Error> {
+    if !key.details.revocation_signatures.is_empty() {
+        return Err(Error::GpgKeyRevoked {
+            fingerprint: fingerprint.to_string(),
+        });
+    }
+    if let Some(exp) = key.expires_at() {
+        let exp = exp.timestamp();
+        if is_expired(exp, unix_now()) {
+            return Err(Error::GpgKeyExpired {
+                fingerprint: fingerprint.to_string(),
+                expired_at: exp,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn is_expired(expires_at_unix: i64, now_unix: i64) -> bool {
+    expires_at_unix <= now_unix
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Load every transferable public-key block findable under
@@ -990,6 +1024,65 @@ mod tests {
             VerificationOutcome::Verified { method, .. } => assert_eq!(*method, "gpg_sig"),
             other => panic!("expected Verified, got {other:?}"),
         }
+    }
+
+    fn signed_public(
+        signing_key: &pgp::composed::SignedSecretKey,
+    ) -> pgp::composed::SignedPublicKey {
+        use pgp::types::SecretKeyTrait;
+        let mut rng = rand::thread_rng();
+        signing_key
+            .public_key()
+            .sign(&mut rng, signing_key, String::new)
+            .unwrap()
+    }
+
+    /// A self-issued signature packet, used here only to populate a
+    /// key's revocation_signatures vector in tests.
+    fn a_signature(signing_key: &pgp::composed::SignedSecretKey) -> pgp::packet::Signature {
+        use pgp::crypto::hash::HashAlgorithm;
+        use pgp::packet::{SignatureConfig, SignatureType, Subpacket, SubpacketData};
+        use pgp::types::PublicKeyTrait;
+        // SignatureType is irrelevant here: the validity check only
+        // inspects whether revocation_signatures is non-empty, and
+        // rpgp 0.14's signer rejects the KeyRevocation type on this
+        // path, so use Binary to produce a well-formed packet.
+        let mut cfg = SignatureConfig::v4(
+            SignatureType::Binary,
+            signing_key.algorithm(),
+            HashAlgorithm::SHA2_256,
+        );
+        cfg.hashed_subpackets = vec![Subpacket::regular(SubpacketData::SignatureCreationTime(
+            std::time::SystemTime::now().into(),
+        ))];
+        cfg.unhashed_subpackets = vec![Subpacket::regular(SubpacketData::Issuer(
+            signing_key.key_id(),
+        ))];
+        cfg.sign(signing_key, String::new, std::io::Cursor::new(&[][..]))
+            .unwrap()
+    }
+
+    #[test]
+    fn is_expired_compares_against_now() {
+        assert!(is_expired(100, 200), "past expiry is expired");
+        assert!(is_expired(100, 100), "expiring exactly now is expired");
+        assert!(!is_expired(200, 100), "future expiry is valid");
+    }
+
+    #[test]
+    fn check_key_validity_rejects_revoked_key() {
+        let (signing_key, _armored) = make_test_key();
+        let mut pubkey = signed_public(&signing_key);
+        assert!(
+            check_key_validity(&pubkey, "fpr").is_ok(),
+            "a fresh, unrevoked, non-expiring key must be valid"
+        );
+        pubkey
+            .details
+            .revocation_signatures
+            .push(a_signature(&signing_key));
+        let err = check_key_validity(&pubkey, "fpr").unwrap_err();
+        assert!(matches!(err, Error::GpgKeyRevoked { .. }), "got {err:?}");
     }
 
     #[test]

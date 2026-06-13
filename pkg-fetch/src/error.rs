@@ -29,6 +29,15 @@ pub enum Error {
     #[error("gpg signature could not be verified by any key in the keyring")]
     GpgKeyMissing,
 
+    #[error("gpg signing key {fingerprint} is revoked")]
+    GpgKeyRevoked { fingerprint: String },
+
+    #[error("gpg signing key {fingerprint} expired at {expired_at} (unix)")]
+    GpgKeyExpired {
+        fingerprint: String,
+        expired_at: i64,
+    },
+
     #[error("URL host {host:?} is not on the allowed-hosts list")]
     HostNotAllowed { host: String },
 
