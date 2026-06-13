@@ -2,8 +2,22 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-resolver.md"
 progress_pct = 90
-last_updated = "2026-06-06"
+last_updated = "2026-06-13"
 notes = """
+2026-06-13 (mutation): cargo-mutants sweep (182 mutants, was 16 missed).
+Killed config read_or_default-reads-a-present-file, the freedesktop ecosystem
+candidate, ToolError::message, the SHA256SUMS blank-line skip (lookup_in_sha256sums
+|| -> && early-returns via split_once?), parse_and_match suffix match on a
+16-hex key id, and the http routing guards (GET-not-healthz, 1-segment no-panic,
+wrong-namespace 404, sig-inspect route reachable). Residual 4-5: bin/
+upstream-resolver-api.rs arg-parse guard (CLI entrypoint), the guarded empty-bearer
+guard ->true (verify fails 401 either way -- status-equivalent), keycache
+sig_is_from || -> && (depends on which issuer subpacket a self-sig carries; not
+deterministically constructible from make_test_key), and probe head_from_resp
+exists && (200..400) (reachable only through UreqFetcher; needs a tiny_http
+loopback returning a chosen status, integration-style). All four are
+harness-bound or equivalent, not unit-coverable gaps.
+
 2026-06-06: deploy-env wiring -- serve's <data-dir> may be omitted in
 both binaries; it resolves like the systemd units do
 ($URLINUX_DATA_ROOT, then ~/.config/urlinux/deploy.env; these
