@@ -244,7 +244,7 @@ fn load_fixed_point(repo_root: &Path, links: &[StageLink]) -> Option<FixedPointV
 /// descending (round ids are ULIDs -- monotonic by mint time). `None`
 /// when the dir is absent or holds no `.toml`.
 fn newest_toml(dir: &Path) -> Option<PathBuf> {
-    let mut best: Option<(u64, PathBuf)> = None;
+    let mut candidates: Vec<(u64, PathBuf)> = Vec::new();
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("toml") {
@@ -256,15 +256,24 @@ fn newest_toml(dir: &Path) -> Option<PathBuf> {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        let better = match &best {
-            None => true,
-            Some((bm, bp)) => mtime > *bm || (mtime == *bm && &path > bp),
-        };
-        if better {
-            best = Some((mtime, path));
-        }
+        candidates.push((mtime, path));
     }
-    best.map(|(_, p)| p)
+    pick_newest(candidates)
+}
+
+/// Pick the `(mtime, path)` with the greatest mtime, ties broken by the
+/// greater path. Order-independent for any set of distinct paths.
+fn pick_newest(candidates: Vec<(u64, PathBuf)>) -> Option<PathBuf> {
+    candidates
+        .into_iter()
+        .reduce(|best, cur| {
+            if cur.0 > best.0 || (cur.0 == best.0 && cur.1 > best.1) {
+                cur
+            } else {
+                best
+            }
+        })
+        .map(|(_, p)| p)
 }
 
 /// Immediate `bootstrap-stage<N>` child directories of `repo_root`.
@@ -401,6 +410,60 @@ mod tests {
             "[attestation]\nround_id = \"r\"\nrecipes_total = 198\nrecipes_pass = 197\nrecipes_fail = 1\n",
         )
         .unwrap();
+        let v = load_view(None, None, Some(d.path()));
+        assert_eq!(v.fixed_point.unwrap().status, "fail");
+    }
+
+    fn pn(items: &[(u64, &str)]) -> Option<String> {
+        let v: Vec<(u64, PathBuf)> = items.iter().map(|(m, p)| (*m, PathBuf::from(p))).collect();
+        pick_newest(v).map(|p| p.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn pick_newest_takes_greatest_mtime_regardless_of_order() {
+        assert_eq!(pn(&[(1000, "b.toml"), (2000, "a.toml")]).as_deref(), Some("a.toml"));
+        assert_eq!(pn(&[(2000, "a.toml"), (1000, "b.toml")]).as_deref(), Some("a.toml"));
+    }
+
+    #[test]
+    fn pick_newest_breaks_mtime_ties_by_greater_path() {
+        assert_eq!(pn(&[(1000, "a.toml"), (1000, "b.toml")]).as_deref(), Some("b.toml"));
+        assert_eq!(pn(&[(1000, "b.toml"), (1000, "a.toml")]).as_deref(), Some("b.toml"));
+    }
+
+    #[test]
+    fn pick_newest_is_none_on_empty() {
+        assert_eq!(pn(&[]), None);
+    }
+
+    fn write_attestation(root: &Path, total: u64, pass: u64, fail: u64) {
+        let att = root.join("bootstrap-stage2").join("attestations");
+        fs::create_dir_all(&att).unwrap();
+        fs::write(
+            att.join("01J6XYZ.toml"),
+            format!(
+                "[attestation]\nround_id = \"r\"\nrecipes_total = {total}\nrecipes_pass = {pass}\nrecipes_fail = {fail}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn fixed_point_fails_when_not_every_recipe_passed_even_with_zero_failures() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "bootstrap-stage2", 2);
+        // No outright failures, but pass < total (still building): not a pass.
+        write_attestation(d.path(), 198, 100, 0);
+        let v = load_view(None, None, Some(d.path()));
+        assert_eq!(v.fixed_point.unwrap().status, "fail");
+    }
+
+    #[test]
+    fn fixed_point_fails_on_an_empty_round() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "bootstrap-stage2", 2);
+        // total == 0: a zero-recipe round is never a pass.
+        write_attestation(d.path(), 0, 0, 0);
         let v = load_view(None, None, Some(d.path()));
         assert_eq!(v.fixed_point.unwrap().status, "fail");
     }
