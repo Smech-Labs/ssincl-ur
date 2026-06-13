@@ -1218,4 +1218,35 @@ mod tests {
         // Neither matches version 1.0.8 / release 1 / x86_64.
         assert!(!recipe_built_at_nvr(root, "bzip2", "1.0.8", 1, "x86_64"));
     }
+
+    #[test]
+    fn parse_unix_round_trips_a_timestamp_and_rejects_garbage() {
+        assert_eq!(parse_unix("2024-01-01T00:00:00Z"), Some(1_704_067_200));
+        assert_eq!(parse_unix("not-a-timestamp"), None);
+    }
+
+    #[test]
+    fn backoff_verdict_still_retries_exactly_at_the_failure_cap() {
+        // consecutive == max_auto_retries (3) is the last allowed timed
+        // retry, not yet exhausted -- the guard is `> max`, not `>= max`.
+        let mut failed = BTreeMap::new();
+        failed.insert(
+            "c".to_string(),
+            fg("1.0", 1, "fpc", 3, "2026-05-26T00:00:00Z"),
+        );
+        let guards = JobGuards {
+            in_flight: BTreeSet::new(),
+            failed,
+        };
+        let nvr = nvr_table(&[("c", "1.0", 1)]);
+        let fp = fp_table(&[("c", "fpc")]);
+        // shift = (3-1).min(20) = 2 -> delay = 3600 * 4 = 14400s; step just
+        // past the window so the timed retry is due.
+        let now = unix("2026-05-26T00:00:00Z") + 14_400 + 1;
+        let v = backoff_verdict(&RecipeName::from("c"), &guards, now, &TEST_CFG, &nvr, &fp);
+        assert!(
+            matches!(v, Verdict::Ready),
+            "consecutive == cap must still get its retry, not be suppressed"
+        );
+    }
 }
