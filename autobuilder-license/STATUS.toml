@@ -2,8 +2,13 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-license.md"
 progress_pct = 100
-last_updated = "2026-06-08"
+last_updated = "2026-06-13"
 notes = """
+2026-06-13: mutation-testing coverage. Added scan_contained_prepared
+tests for the dedup guard (repeated and distinct licenses) and the
+single-license fallback threshold; cargo-mutants now catches all three
+former survivors in detect.rs. Suite green.
+
 2026-06-08: FIXED a license-discovery crash that aborted whole package
 builds. A meson build died with "license discovery failed: invalid
 SPDX expression: Linux-syscall-note". Root cause: the operator SPDX
