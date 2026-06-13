@@ -263,6 +263,12 @@ pub(crate) fn convert(
                 target: consumes,
             });
         }
+        if !consumes.snapshot_id_valid() {
+            return Err(Error::InvalidConsumesSnapshot {
+                registry: name.clone(),
+                target: consumes,
+            });
+        }
         let decl = ImageRegistryDecl {
             name: name.clone(),
             git_url: ir.git_url,

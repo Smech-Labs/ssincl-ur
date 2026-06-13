@@ -215,6 +215,31 @@ impl RepoSnapshotRef {
         }
         Some(lhs.strip_prefix("stage:").unwrap_or(lhs))
     }
+
+    /// The snapshot identifier on the right of the first `@` -- the
+    /// date, sha, or run-id the repo is pinned at (see images.md
+    /// `repo_snapshot`). `None` if the ref has no `@`.
+    pub fn snapshot_id(&self) -> Option<&str> {
+        self.0.split_once('@').map(|(_, rhs)| rhs)
+    }
+
+    /// Whether the snapshot identifier is well-formed: present,
+    /// non-empty, and a single token of `[A-Za-z0-9._-]` (covers the
+    /// date / sha / ULID run-id forms in images.md). A trailing `@`,
+    /// a second `@`, or stray punctuation is rejected. A ref with no
+    /// `@` returns true here -- absence is reported as DanglingConsumes
+    /// upstream. This validates shape only, never existence.
+    pub fn snapshot_id_valid(&self) -> bool {
+        match self.snapshot_id() {
+            None => true,
+            Some(id) => {
+                !id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+            }
+        }
+    }
 }
 
 impl fmt::Display for RepoSnapshotRef {

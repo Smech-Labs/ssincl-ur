@@ -75,6 +75,12 @@ pub enum Error {
         target: RepoSnapshotRef,
     },
 
+    #[error("registry {registry} consumes {target} with an invalid snapshot identifier")]
+    InvalidConsumesSnapshot {
+        registry: RegistryName,
+        target: RepoSnapshotRef,
+    },
+
     #[error("duplicate {kind} name: {name}")]
     DuplicateName { kind: &'static str, name: String },
 

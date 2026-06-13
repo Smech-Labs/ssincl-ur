@@ -172,6 +172,41 @@ fn dangling_consumes_when_at_missing() {
 }
 
 #[test]
+fn invalid_consumes_snapshot_empty_id() {
+    let mut fx = Fixture::build();
+    let bad = fx
+        .catalog_toml
+        .replace("consumes = \"release@2026-05-15\"", "consumes = \"release@\"");
+    fx.replace_catalog(bad);
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("empty snapshot id");
+    assert!(matches!(err, Error::InvalidConsumesSnapshot { .. }), "{err:?}");
+}
+
+#[test]
+fn invalid_consumes_snapshot_double_at() {
+    let mut fx = Fixture::build();
+    let bad = fx.catalog_toml.replace(
+        "consumes = \"release@2026-05-15\"",
+        "consumes = \"release@@2026-05-15\"",
+    );
+    fx.replace_catalog(bad);
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("double @ in consumes");
+    assert!(matches!(err, Error::InvalidConsumesSnapshot { .. }), "{err:?}");
+}
+
+#[test]
+fn invalid_consumes_snapshot_garbage_chars() {
+    let mut fx = Fixture::build();
+    let bad = fx.catalog_toml.replace(
+        "consumes = \"release@2026-05-15\"",
+        "consumes = \"release@not a snapshot\"",
+    );
+    fx.replace_catalog(bad);
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("garbage snapshot id");
+    assert!(matches!(err, Error::InvalidConsumesSnapshot { .. }), "{err:?}");
+}
+
+#[test]
 fn consumes_against_stage_repo_resolves() {
     let mut fx = Fixture::build();
     let bad = fx.catalog_toml.replace(

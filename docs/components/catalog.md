@@ -138,6 +138,7 @@ pub enum Error {
     // Cross-references
     DanglingPublishesTo { registry: RegistryName, target: RepoName },
     DanglingConsumes    { registry: RegistryName, target: RepoSnapshotRef },
+    InvalidConsumesSnapshot { registry: RegistryName, target: RepoSnapshotRef },
     DuplicateName       { kind: &'static str, name: String },
     DuplicatePublishTarget { repo: RepoName, registries: Vec<RegistryName> },
 
