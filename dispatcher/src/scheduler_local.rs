@@ -412,3 +412,77 @@ fn mint_job_id() -> JobId {
     JobId::from(ulid::Ulid::new().to_string().as_str())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn scheduler() -> LocalScheduler {
+        let store = Arc::new(crate::SqliteStateStore::open_in_memory().unwrap());
+        LocalScheduler::new(vec![], store)
+    }
+
+    fn trigger() -> Trigger {
+        Trigger::Manual {
+            operator: "tester".into(),
+        }
+    }
+
+    #[test]
+    fn debug_names_the_scheduler() {
+        let s = format!("{:?}", scheduler());
+        assert!(s.contains("LocalScheduler"), "got {s}");
+    }
+
+    #[test]
+    fn dispatch_scratch_rejects_a_relative_recipe_path() {
+        let err = scheduler()
+            .dispatch_scratch(
+                PathBuf::from("relative/recipe"),
+                StageRepoName::from("scratch"),
+                None,
+                BuildMode::Release,
+                trigger(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::ConfigInvalid { ref message } if message.contains("recipe_path") && message.contains("must be absolute")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn dispatch_scratch_rejects_a_relative_closure_store() {
+        let err = scheduler()
+            .dispatch_scratch(
+                PathBuf::from("/abs/recipe"),
+                StageRepoName::from("scratch"),
+                Some(PathBuf::from("relative/store")),
+                BuildMode::Release,
+                trigger(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::ConfigInvalid { ref message } if message.contains("closure_store") && message.contains("must be absolute")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn dispatch_scratch_rejects_a_recipe_path_that_is_not_a_directory() {
+        let err = scheduler()
+            .dispatch_scratch(
+                PathBuf::from("/nonexistent/scratch/recipe/xyz"),
+                StageRepoName::from("scratch"),
+                None,
+                BuildMode::Release,
+                trigger(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::ConfigInvalid { ref message } if message.contains("is not a directory")),
+            "{err:?}"
+        );
+    }
+}
+
