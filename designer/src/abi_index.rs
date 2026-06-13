@@ -343,6 +343,21 @@ mod tests {
     }
 
     #[test]
+    fn all_packages_lists_every_package_with_requires() {
+        let tmp = fixture();
+        let idx = StageRepoIndex::load(tmp.path());
+        let mut got: Vec<String> = idx
+            .all_packages()
+            .iter()
+            .map(|p| p.as_str().to_string())
+            .collect();
+        got.sort();
+        assert!(!got.is_empty(), "a populated index must list packages");
+        assert!(got.contains(&"perl".to_string()), "got {got:?}");
+        assert!(got.contains(&"shadow".to_string()), "got {got:?}");
+    }
+
+    #[test]
     fn nvr_key_orders_numeric_components() {
         assert!(nvr_key("1.10", 1) > nvr_key("1.9", 1));
         assert!(nvr_key("4.5.2", 11) > nvr_key("4.5.2", 9));
