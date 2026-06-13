@@ -125,6 +125,39 @@ fn custom_profile_without_mmap_kills_bin_true_with_sigsys() {
     );
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn unclassified_syscall_still_dies_fatally_via_the_gap_trap_tier() {
+    // The filter is tiered: known-dangerous syscalls -> KillProcess, allowed
+    // syscalls -> Allow, everything else (unclassified) -> Trap. The point of
+    // the Trap tier is triage, NOT permissiveness: an unclassified syscall
+    // must still be fatal. getcpu(2) is benign and on neither list, so it
+    // exercises the gap tier. Assert the probe is killed by SIGSYS rather than
+    // surviving -- if a future change flipped the gap mismatch action to
+    // Errno/Allow, this would catch the fail-open regression.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = launchable(SyscallProfile::Build);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg("getcpu")).unwrap();
+    assert_eq!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "unclassified syscall must trap fatally (SIGSYS), got status={:?} stdout={:?}",
+        o.status,
+        String::from_utf8_lossy(&o.stdout),
+    );
+    assert!(
+        !String::from_utf8_lossy(&o.stdout).contains("probe_returned"),
+        "gap-tier syscall must NOT execute/return; stdout={:?}",
+        String::from_utf8_lossy(&o.stdout),
+    );
+}
+
 #[test]
 fn unknown_syscall_name_in_custom_is_a_typed_error() {
     // No userns probe needed: rejection happens at compile time in the

@@ -21,46 +21,128 @@
 //! entries, so the Minimal/Build profiles compile to a kernel-correct
 //! BPF on each supported host.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
 
 use crate::{Error, SyscallProfile};
 
-pub fn compile(profile: &SyscallProfile) -> Result<BpfProgram, Error> {
-    let names: Vec<&str> = match profile {
+/// Compiles a profile to a stack of BPF layers the launcher installs in order.
+/// Two layers, so a denied syscall is classifiable from its coredump alone:
+///
+///   1. deny -- known-dangerous syscalls (see `DENY`) -> `KillProcess`. An
+///      uncatchable, deliberate block. Everything else -> `Allow` (this layer
+///      only has an opinion about the denylist).
+///   2. gap  -- allowlisted syscalls -> `Allow`. Everything else -> `Trap`:
+///      still fatal (an uncaught `SIGSYS` cores the child), but catchable and
+///      semantically "we never classified this syscall" rather than "we
+///      deliberately blocked it".
+///
+/// The kernel runs every installed filter and applies the most severe action,
+/// so KILL (deny) beats TRAP (gap) beats ALLOW. A denylisted syscall is killed
+/// outright; an allowlisted one is permitted (and is subtracted from the deny
+/// set below so an explicit allow always wins); anything else traps.
+///
+/// The payoff is triage: a `KillProcess` core reads as "something tried a
+/// forbidden op", a `Trap` core reads as "our allowlist has a gap" -- the
+/// bucket that benign omissions like restart_syscall / msync / mlock landed
+/// in, where they masqueraded as deliberate denials.
+///
+/// Tradeoff: TRAP is catchable, so a hostile child that installs a SIGSYS
+/// handler can survive (not execute -- just survive) an unclassified syscall,
+/// where KILL gave it no choice. The genuinely dangerous set stays on the
+/// uncatchable KILL layer, so this only softens the unclassified tail.
+pub fn compile(profile: &SyscallProfile) -> Result<Vec<BpfProgram>, Error> {
+    let allow_names: Vec<&str> = match profile {
         SyscallProfile::Minimal => MINIMAL.to_vec(),
         SyscallProfile::Build => MINIMAL.iter().chain(BUILD_EXTRA.iter()).copied().collect(),
         SyscallProfile::Custom(list) => list.iter().map(String::as_str).collect(),
     };
 
-    let mut numbers: BTreeMap<i64, Vec<seccompiler::SeccompRule>> = BTreeMap::new();
-    for name in &names {
-        let nr = name_to_nr(name).ok_or_else(|| Error::UnknownSyscall((*name).to_string()))?;
-        numbers.entry(nr).or_default();
-    }
-
     let arch: TargetArch = std::env::consts::ARCH
         .try_into()
         .map_err(|_| Error::SeccompUnsupportedArch(std::env::consts::ARCH))?;
-    let filter = SeccompFilter::new(
-        numbers.into_iter().collect(),
-        SeccompAction::KillProcess,
-        SeccompAction::Allow,
-        arch,
-    )
-    .map_err(|e| Error::SeccompCompile(e.to_string()))?;
-    let bpf: BpfProgram = filter
+
+    let mut allow_nrs: BTreeSet<i64> = BTreeSet::new();
+    for name in &allow_names {
+        let nr = name_to_nr(name).ok_or_else(|| Error::UnknownSyscall((*name).to_string()))?;
+        allow_nrs.insert(nr);
+    }
+    let allow: BTreeMap<i64, Vec<seccompiler::SeccompRule>> =
+        allow_nrs.iter().map(|nr| (*nr, Vec::new())).collect();
+
+    let deny: BTreeMap<i64, Vec<seccompiler::SeccompRule>> =
+        deny_set(&allow_nrs).iter().map(|nr| (*nr, Vec::new())).collect();
+
+    let mut layers: Vec<BpfProgram> = Vec::new();
+
+    // Deny layer (skipped when empty: seccompiler rejects an empty rule map).
+    if !deny.is_empty() {
+        let filter =
+            SeccompFilter::new(deny, SeccompAction::Allow, SeccompAction::KillProcess, arch)
+                .map_err(|e| Error::SeccompCompile(e.to_string()))?;
+        layers.push(
+            filter
+                .try_into()
+                .map_err(|e: seccompiler::BackendError| Error::SeccompCompile(e.to_string()))?,
+        );
+    }
+
+    // Gap layer: allow the allowlist, TRAP everything else.
+    let filter = SeccompFilter::new(allow, SeccompAction::Trap, SeccompAction::Allow, arch)
+        .map_err(|e| Error::SeccompCompile(e.to_string()))?;
+    let mut gap: BpfProgram = filter
         .try_into()
         .map_err(|e: seccompiler::BackendError| Error::SeccompCompile(e.to_string()))?;
-    Ok(bpf)
+    tag_trap_data(&mut gap, GAP_TRAP_TAG);
+    layers.push(gap);
+
+    Ok(layers)
 }
 
-pub fn apply(bpf: &BpfProgram) -> std::io::Result<()> {
-    seccompiler::apply_filter(bpf).map_err(|e| match e {
-        seccompiler::Error::Prctl(io) | seccompiler::Error::Seccomp(io) => io,
-        other => std::io::Error::other(other.to_string()),
-    })
+/// Known-dangerous syscall numbers minus anything explicitly allowed. An
+/// explicit allow always wins, so the deny layer must never name an allowlisted
+/// syscall (a KILL would otherwise override the gap layer's ALLOW). Names that
+/// do not resolve on this arch are silently skipped.
+fn deny_set(allow_nrs: &BTreeSet<i64>) -> BTreeSet<i64> {
+    DENY.iter()
+        .filter_map(|name| name_to_nr(name))
+        .filter(|nr| !allow_nrs.contains(nr))
+        .collect()
+}
+
+/// `SECCOMP_RET_DATA` sentinel OR'd into the gap layer's TRAP return. The
+/// kernel copies these low 16 bits into `siginfo.si_errno` when it delivers
+/// the SIGSYS, so a coredump tells the two denial classes apart at a glance:
+/// a deliberate deny (KILL_PROCESS) leaves `si_errno == 0`, an unclassified
+/// gap (TRAP) leaves `si_errno == GAP_TRAP_TAG`. seccompiler emits TRAP with
+/// zero data, so we stamp it post-compilation. "FA11" reads as "fall-through"
+/// -- a syscall that fell off the allowlist.
+const GAP_TRAP_TAG: u32 = 0xFA11;
+
+/// Rewrites every `SECCOMP_RET_TRAP` return in a compiled program to carry
+/// `tag` in its `SECCOMP_RET_DATA` field. Only TRAP returns are touched; ALLOW
+/// and KILL returns (different action bits) are left intact.
+fn tag_trap_data(bpf: &mut BpfProgram, tag: u32) {
+    const BPF_RET_K: u16 = 0x06; // BPF_RET | BPF_K
+    const SECCOMP_RET_TRAP: u32 = 0x0003_0000;
+    const ACTION_MASK: u32 = 0xffff_0000;
+    const DATA_MASK: u32 = 0x0000_ffff;
+    for insn in bpf.iter_mut() {
+        if insn.code == BPF_RET_K && (insn.k & ACTION_MASK) == SECCOMP_RET_TRAP {
+            insn.k = SECCOMP_RET_TRAP | (tag & DATA_MASK);
+        }
+    }
+}
+
+pub fn apply(layers: &[BpfProgram]) -> std::io::Result<()> {
+    for bpf in layers {
+        seccompiler::apply_filter(bpf).map_err(|e| match e {
+            seccompiler::Error::Prctl(io) | seccompiler::Error::Seccomp(io) => io,
+            other => std::io::Error::other(other.to_string()),
+        })?;
+    }
+    Ok(())
 }
 
 /// Resolves a syscall name to its arch-specific number. The table is
@@ -100,6 +182,11 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "munmap" => libc::SYS_munmap,
         "mremap" => libc::SYS_mremap,
         "madvise" => libc::SYS_madvise,
+        "msync" => libc::SYS_msync,
+        "mlock" => libc::SYS_mlock,
+        "munlock" => libc::SYS_munlock,
+        "getpriority" => libc::SYS_getpriority,
+        "setpriority" => libc::SYS_setpriority,
         "execve" => libc::SYS_execve,
         "execveat" => libc::SYS_execveat,
         "exit" => libc::SYS_exit,
@@ -326,9 +413,59 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         #[cfg(target_arch = "x86_64")]
         "eventfd" => libc::SYS_eventfd,
 
+        // Known-dangerous syscalls (see DENY). Resolved here so the deny layer
+        // can name them; none of these is ever in the allowlist.
+        "ptrace" => libc::SYS_ptrace,
+        "process_vm_readv" => libc::SYS_process_vm_readv,
+        "process_vm_writev" => libc::SYS_process_vm_writev,
+        "kexec_load" => libc::SYS_kexec_load,
+        "init_module" => libc::SYS_init_module,
+        "finit_module" => libc::SYS_finit_module,
+        "delete_module" => libc::SYS_delete_module,
+        "reboot" => libc::SYS_reboot,
+        "bpf" => libc::SYS_bpf,
+        "perf_event_open" => libc::SYS_perf_event_open,
+        "userfaultfd" => libc::SYS_userfaultfd,
+        "swapon" => libc::SYS_swapon,
+        "swapoff" => libc::SYS_swapoff,
+        "pivot_root" => libc::SYS_pivot_root,
+        "syslog" => libc::SYS_syslog,
+        "fsopen" => libc::SYS_fsopen,
+        "move_mount" => libc::SYS_move_mount,
+        "open_tree" => libc::SYS_open_tree,
+        "setns" => libc::SYS_setns,
+        "unshare" => libc::SYS_unshare,
+        "mount" => libc::SYS_mount,
+        "umount2" => libc::SYS_umount2,
+        "add_key" => libc::SYS_add_key,
+        "request_key" => libc::SYS_request_key,
+        "keyctl" => libc::SYS_keyctl,
+
         _ => return None,
     })
 }
+
+/// Known-dangerous syscalls: the curated "known bad" set. These get an
+/// explicit, uncatchable `KillProcess` (a deliberate block that reads loudly
+/// in a coredump) instead of falling through to the gap layer's `Trap`. It is
+/// the same set the escape suite probes. It need not be exhaustive -- anything
+/// dangerous-but-unlisted still dies via the gap TRAP and surfaces as an
+/// unclassified gap to triage, then either allow or add here. Names must
+/// resolve in `name_to_nr`; an unresolved name is silently skipped (it cannot
+/// be issued on this arch anyway).
+#[rustfmt::skip]
+const DENY: &[&str] = &[
+    // debugging / cross-process memory
+    "ptrace", "process_vm_readv", "process_vm_writev",
+    // kernel module + machine-state control
+    "kexec_load", "init_module", "finit_module", "delete_module", "reboot",
+    "bpf", "perf_event_open", "userfaultfd",
+    // swap + filesystem / namespace mutation
+    "swapon", "swapoff", "pivot_root", "mount", "umount2",
+    "fsopen", "move_mount", "open_tree", "setns", "unshare",
+    // kernel log + kernel keyring
+    "syslog", "add_key", "request_key", "keyctl",
+];
 
 /// Bare-essential syscalls for executing a statically- or dynamically-linked
 /// program that reads input, writes output, and exits. Sized for /bin/true,
@@ -351,8 +488,13 @@ const MINIMAL: &[&str] = &[
     "fcntl", "ioctl", "dup", "dup3",
     "pipe2",
 
-    // memory management (libc + dynamic loader)
-    "brk", "mmap", "mprotect", "munmap", "mremap", "madvise",
+    // memory management (libc + dynamic loader). msync flushes an mmap'd
+    // region to its backing store; gcc 16's cc1plus reaches it on its
+    // mmap-based output/PCH paths and dies with SIGSYS without it (six
+    // identical cc1plus coredumps during a gcc-16.1.0 libstdc++ build, each
+    // cascading into an xgcc driver SIGSEGV). Metadata/data-flush against the
+    // process's own mappings -- landlock still gates the backing files.
+    "brk", "mmap", "mprotect", "munmap", "mremap", "madvise", "msync",
 
     // signals and process state (libc startup). restart_syscall is never
     // issued by userspace directly: the kernel injects it when a signal
@@ -423,6 +565,23 @@ const BUILD_EXTRA: &[&str] = &[
     // ("Bad system call") at `make install`. Metadata-only against the calling
     // process -- landlock + the uid map still gate which files are reachable.
     "setfsuid", "setfsgid",
+
+    // secure-memory locking. libgcrypt's configure probes mlock() to decide
+    // whether it can lock gcry secmem so secret key material never swaps to
+    // disk. Killed under seccomp, the conftest SIGSYS-dies, configure reads it
+    // as "mlock absent", and libgcrypt silently ships WITHOUT secure-memory
+    // locking -- a crypto-hygiene regression with no build failure to flag it
+    // (six libgcrypt conftest coredumps observed). munlock is its symmetric
+    // companion. Metadata against the process's own address space (memory
+    // residency); no escape vector.
+    "mlock", "munlock",
+
+    // scheduling-priority probe. CPython's configure probes getpriority(2)
+    // to configure os.getpriority/os.setpriority into the stdlib; killed, the
+    // conftest dies and Python silently ships without nice-level introspection
+    // (four python-3.14 conftest coredumps observed). setpriority is the
+    // write side. Read-only / own-process metadata; no escape surface.
+    "getpriority", "setpriority",
 
     // working directory (`getcwd` is in Minimal -- shells use it everywhere).
     "chdir", "fchdir",
@@ -562,3 +721,74 @@ const BUILD_EXTRA: &[&str] = &[
     #[cfg(target_arch = "x86_64")] "eventfd",
     #[cfg(target_arch = "x86_64")] "select",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BPF_RET_K: u16 = 0x06;
+    const ACTION_MASK: u32 = 0xffff_0000;
+    const RET_TRAP: u32 = 0x0003_0000;
+    const RET_ALLOW: u32 = 0x7fff_0000;
+    const RET_KILL_PROCESS: u32 = 0x8000_0000;
+    const DATA_MASK: u32 = 0x0000_ffff;
+
+    fn rets(bpf: &BpfProgram) -> Vec<u32> {
+        bpf.iter()
+            .filter(|i| i.code == BPF_RET_K)
+            .map(|i| i.k)
+            .collect()
+    }
+
+    #[test]
+    fn build_compiles_to_a_deny_then_gap_layer_stack() {
+        let layers = compile(&SyscallProfile::Build).unwrap();
+        assert_eq!(layers.len(), 2, "expected deny + gap layers");
+        let deny = rets(&layers[0]);
+        let gap = rets(&layers[1]);
+        assert!(
+            deny.iter().any(|k| k & ACTION_MASK == RET_KILL_PROCESS),
+            "deny layer must KILL_PROCESS the denylist",
+        );
+        assert!(
+            gap.iter().any(|k| k & ACTION_MASK == RET_ALLOW),
+            "gap layer must ALLOW the allowlist",
+        );
+    }
+
+    #[test]
+    fn every_gap_trap_carries_the_classification_tag() {
+        let layers = compile(&SyscallProfile::Build).unwrap();
+        let gap = &layers[layers.len() - 1];
+        let traps: Vec<u32> = rets(gap)
+            .into_iter()
+            .filter(|k| k & ACTION_MASK == RET_TRAP)
+            .collect();
+        assert!(!traps.is_empty(), "gap layer must TRAP non-allowlisted syscalls");
+        for k in traps {
+            assert_eq!(
+                k & DATA_MASK,
+                GAP_TRAP_TAG & DATA_MASK,
+                "every gap TRAP must carry GAP_TRAP_TAG in SECCOMP_RET_DATA so the \
+                 coredump distinguishes a gap from a deliberate deny",
+            );
+        }
+    }
+
+    #[test]
+    fn deny_set_excludes_anything_explicitly_allowed() {
+        // An explicit allow always wins: a syscall on both DENY and the
+        // allowlist must be dropped from the deny set, so the deny layer's
+        // KILL never overrides the gap layer's ALLOW.
+        let ptrace = name_to_nr("ptrace").unwrap();
+        assert!(
+            deny_set(&BTreeSet::new()).contains(&ptrace),
+            "ptrace must be denied when not allowlisted",
+        );
+        let allowed: BTreeSet<i64> = [ptrace].into_iter().collect();
+        assert!(
+            !deny_set(&allowed).contains(&ptrace),
+            "an explicit allow of ptrace must remove it from the deny set",
+        );
+    }
+}
