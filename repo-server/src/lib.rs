@@ -272,7 +272,7 @@ impl Repo {
         // pass 3, and a concurrent gc can delete a pass-2 data blob
         // before pass 3/4 reference it. The pass-4 TUF roll runs under
         // this same lock (roll_tuf_metadata assumes the caller holds it).
-        let _lock = lock_metadata(root)?;
+        let _lock = lock_repo(root)?;
 
         // Pass 1: validate every item up-front.
         for item in items {
@@ -395,7 +395,7 @@ impl Repo {
         if !targets_path.exists() {
             return Err(Error::TufMetadataMissing { path: targets_path });
         }
-        let _lock = MetadataLock::acquire(&meta_dir)?;
+        let _lock = lock_repo(root)?;
         let mut targets =
             read_signed_or_init::<Targets>(&targets_path, |v| Targets::new(v, far_future_expires()))?;
 
@@ -464,7 +464,7 @@ impl Repo {
         // validate() could belong to a publish in flight (pass 2 wrote
         // the blob, pass 3 has not yet written its referencing pkg-meta),
         // so scanning and deleting without the lock can corrupt it.
-        let _lock = lock_metadata(self.root.as_path())?;
+        let _lock = lock_repo(self.root.as_path())?;
         let report = self.validate()?;
         let now = SystemTime::now();
         let mut stats = GcStats::default();
@@ -746,43 +746,40 @@ fn pkgs_path_for(root: &Path, item: &PublishItem) -> PathBuf {
 /// to v2, and the later writer would clobber the earlier one's
 /// new entry (lost update). The per-job in-memory mutex upstream
 /// cannot help -- each job builds its own publisher. An flock on
-/// a dedicated lock file under `metadata/` serialises the window
+/// a dedicated lock file at the repo root serialises the window
 /// across jobs and across processes. Released on drop (fd close).
+/// The lock lives at the root, not under `metadata/`, so a publish
+/// with no signer (which writes no TUF metadata) does not create a
+/// `metadata/` directory just to hold the lock.
 struct MetadataLock {
     _file: std::fs::File,
 }
 
 impl MetadataLock {
-    fn acquire(meta_dir: &Path) -> Result<Self, Error> {
-        let path = meta_dir.join(".roll.lock");
+    fn acquire(lock_path: &Path) -> Result<Self, Error> {
         let file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(&path)
+            .open(lock_path)
             .map_err(|source| Error::Io {
-                path: path.clone(),
+                path: lock_path.to_path_buf(),
                 source,
             })?;
         rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
             .map_err(|e| Error::Io {
-                path,
+                path: lock_path.to_path_buf(),
                 source: std::io::Error::from(e),
             })?;
         Ok(MetadataLock { _file: file })
     }
 }
 
-/// Acquire the repo's single advisory lock (`metadata/.roll.lock`),
-/// creating `metadata/` if needed. Publish, retract, and gc all take
-/// this lock so their data/ and pkgs/ mutations cannot interleave.
-fn lock_metadata(root: &Path) -> Result<MetadataLock, Error> {
-    let meta_dir = root.join("metadata");
-    std::fs::create_dir_all(&meta_dir).map_err(|source| Error::Io {
-        path: meta_dir.clone(),
-        source,
-    })?;
-    MetadataLock::acquire(&meta_dir)
+/// Acquire the repo's single advisory lock (`<root>/.repo.lock`).
+/// Publish, retract, and gc all take this one lock so their data/ and
+/// pkgs/ mutations cannot interleave. The repo root already exists.
+fn lock_repo(root: &Path) -> Result<MetadataLock, Error> {
+    MetadataLock::acquire(&root.join(".repo.lock"))
 }
 
 /// Roll the repo's TUF metadata forward to include the items'
