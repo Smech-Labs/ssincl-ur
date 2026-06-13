@@ -689,9 +689,9 @@ fn scan_detail(state: &ApiState, id: &str) -> HttpResponse {
     for u in &unknowns {
         if let Some(pid) = u.resolved_by_pattern_id.as_ref() {
             let key = pid.to_string();
-            if !booked_spdx.contains_key(&key) {
+            if let std::collections::hash_map::Entry::Vacant(e) = booked_spdx.entry(key) {
                 if let Ok(Some(p)) = j.get_pattern(pid) {
-                    booked_spdx.insert(key, p.spdx);
+                    e.insert(p.spdx);
                 }
             }
         }

@@ -106,7 +106,7 @@ mod tests {
 
     fn collect_o_options(args: &[String]) -> Vec<String> {
         args.windows(2)
-            .filter(|&w| (w[0] == "-o")).map(|w| w[1].clone())
+            .filter(|&w| w[0] == "-o").map(|w| w[1].clone())
             .collect()
     }
 

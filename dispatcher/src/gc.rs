@@ -313,7 +313,7 @@ fn select_under_pressure(
     if min_free_bytes == 0 || free_bytes >= min_free_bytes {
         return Vec::new();
     }
-    candidates.sort_by(|a, b| a.reference.cmp(&b.reference));
+    candidates.sort_by_key(|a| a.reference);
     let mut projected = free_bytes;
     let mut selected = Vec::new();
     for c in candidates {

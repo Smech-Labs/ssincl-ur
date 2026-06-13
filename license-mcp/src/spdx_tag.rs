@@ -130,8 +130,8 @@ fn extract_spdx_expression_from_line(line: &[u8]) -> Option<String> {
 fn strip_comment_terminators(s: &str) -> &str {
     let s = s.trim();
     let s = s.strip_suffix("*/").unwrap_or(s).trim_end();
-    let s = s.strip_suffix("-->").unwrap_or(s).trim_end();
-    s
+    
+    (s.strip_suffix("-->").unwrap_or(s).trim_end()) as _
 }
 
 /// `slice::windows`-based subslice search. License-mcp caps
@@ -373,7 +373,7 @@ mod tests {
         // ignore binaries by file extension at a higher layer.
         let mut src: Vec<u8> = vec![0, 1, 2, 3, 0xff, 0xfe];
         src.extend_from_slice(b"SPDX-License-Identifier: MIT\n");
-        src.extend(std::iter::repeat(0u8).take(16));
+        src.extend(std::iter::repeat_n(0u8, 16));
         assert_eq!(
             detect_spdx_tag(&src),
             SpdxTagOutcome::Found("MIT".into())

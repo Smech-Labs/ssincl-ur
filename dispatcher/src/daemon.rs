@@ -686,8 +686,8 @@ fn compute_pass_plan(
             &guards,
             now,
             &backoff_cfg,
-            &current_nvr,
-            &current_fingerprint,
+            current_nvr,
+            current_fingerprint,
         )
         .len();
         for recipe in crate::convergence::select_dispatch(
@@ -696,8 +696,8 @@ fn compute_pass_plan(
             budget,
             now,
             &backoff_cfg,
-            &current_nvr,
-            &current_fingerprint,
+            current_nvr,
+            current_fingerprint,
         ) {
             // Recompute the fingerprint for the recipe we are about to
             // dispatch (it had no failed guard, so select_dispatch did

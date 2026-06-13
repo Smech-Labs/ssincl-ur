@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use autobuilder_core::UpstreamTree;
 use autobuilder_deps::{
     BuildOrder, Error, RecipeName, RecipeRef, Registry, RegistryHeader, RegistryToml, Stage, order,
 };

@@ -1337,7 +1337,7 @@ PROGRAM=libtool\n";
         // U+00E9 'é' is 2 bytes in UTF-8; placing it so it
         // crosses the budget forces truncation.
         bytes.extend_from_slice("é".as_bytes());
-        bytes.extend(std::iter::repeat(b'b').take(50));
+        bytes.extend(std::iter::repeat_n(b'b', 50));
         let snip = first_utf8_snippet(&bytes, UNKNOWN_SNIPPET_BYTES);
         // The snippet must be valid UTF-8 (the function returns
         // a String; this is by construction) and short enough
