@@ -972,4 +972,33 @@ mod tests {
             .set_dep_fingerprint(&JobId("ghost".to_string()), "x")
             .expect("noop ok");
     }
+
+    #[test]
+    fn debug_names_the_store() {
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        assert!(format!("{store:?}").contains("SqliteStateStore"));
+    }
+
+    #[test]
+    fn trigger_kind_str_maps_each_variant() {
+        assert_eq!(
+            trigger_kind_str(&Trigger::RegistryPush { git_sha: "x".into() }),
+            "registry-push"
+        );
+        assert_eq!(trigger_kind_str(&Trigger::Scheduled), "scheduled");
+        assert_eq!(
+            trigger_kind_str(&Trigger::Manual { operator: "op".into() }),
+            "manual"
+        );
+    }
+
+    #[test]
+    fn event_ts_extracts_the_timestamp() {
+        let e = JobEvent::StateChange {
+            ts: "2026-06-13T00:00:00Z".into(),
+            from: JobState::Pending,
+            to: JobState::Running,
+        };
+        assert_eq!(event_ts(&e), "2026-06-13T00:00:00Z");
+    }
 }
