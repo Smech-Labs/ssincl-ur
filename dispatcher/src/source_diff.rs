@@ -487,6 +487,11 @@ fn load_side(root: &Path, rel: &Path) -> Result<Option<Side>, Error> {
     }
 }
 
+/// Either side past the inline-diff byte cap: render sizes only.
+fn exceeds_diff_cap(old_bytes: u64, new_bytes: u64) -> bool {
+    old_bytes > FILE_DIFF_MAX_BYTES || new_bytes > FILE_DIFF_MAX_BYTES
+}
+
 fn compute_file(
     old_root: &Path,
     new_root: &Path,
@@ -512,7 +517,7 @@ fn compute_file(
 
     let any_binary = old.as_ref().is_some_and(|s| is_binary(&s.bytes))
         || new.as_ref().is_some_and(|s| is_binary(&s.bytes));
-    let too_large = old_bytes > FILE_DIFF_MAX_BYTES || new_bytes > FILE_DIFF_MAX_BYTES;
+    let too_large = exceeds_diff_cap(old_bytes, new_bytes);
 
     let (diff, note) = if any_binary {
         (None, Some("binary; sizes only".to_string()))
@@ -823,5 +828,158 @@ mod tests {
         assert!(s.renames_truncated);
         assert!(s.entries.iter().any(|e| matches!(e.status, SourceDiffStatus::Removed)));
         assert!(s.entries.iter().any(|e| matches!(e.status, SourceDiffStatus::Added)));
+    }
+
+    #[test]
+    fn dir_size_sums_every_regular_file() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a"), vec![0u8; 100]).unwrap();
+        let sub = d.path().join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("b"), vec![0u8; 23]).unwrap();
+        assert_eq!(dir_size(d.path()), 123);
+    }
+
+    #[test]
+    fn line_delta_counts_inserts_and_deletes() {
+        let (added, removed, binary) = line_delta(b"a\nb\nc\n", b"a\nX\nc\nd\n");
+        assert!(!binary);
+        assert_eq!(removed, 1, "b deleted");
+        assert_eq!(added, 2, "X and d added");
+    }
+
+    #[test]
+    fn line_delta_flags_binary_pairs() {
+        let (added, removed, binary) = line_delta(b"a\x00b", b"text");
+        assert!(binary);
+        assert_eq!((added, removed), (0, 0));
+    }
+
+    #[test]
+    fn exceeds_diff_cap_trips_only_strictly_over_the_cap() {
+        assert!(!exceeds_diff_cap(0, 0));
+        assert!(!exceeds_diff_cap(FILE_DIFF_MAX_BYTES, FILE_DIFF_MAX_BYTES));
+        assert!(exceeds_diff_cap(FILE_DIFF_MAX_BYTES + 1, 0));
+        assert!(exceeds_diff_cap(0, FILE_DIFF_MAX_BYTES + 1));
+    }
+
+    #[test]
+    fn load_side_propagates_non_not_found_errors() {
+        let d = tempfile::tempdir().unwrap();
+        // A file occupies a path component, so descending into it is
+        // ENOTDIR -- not NotFound, so it must surface as Err.
+        std::fs::write(d.path().join("file"), "x").unwrap();
+        assert!(
+            load_side(d.path(), Path::new("file/below")).is_err(),
+            "ENOTDIR must propagate as an error, not a silent None"
+        );
+        // A genuinely-absent path is None, not an error.
+        assert!(load_side(d.path(), Path::new("absent")).unwrap().is_none());
+    }
+
+    fn compute(old_root: &Path, new_root: &Path, rel: &str) -> SourceDiffFile {
+        compute_file(old_root, new_root, rel, Path::new(rel)).unwrap()
+    }
+
+    #[test]
+    fn compute_file_flags_a_binary_side_without_diffing() {
+        let o = tempfile::tempdir().unwrap();
+        let n = tempfile::tempdir().unwrap();
+        std::fs::write(o.path().join("f"), b"plain text\n").unwrap();
+        std::fs::write(n.path().join("f"), b"has a \x00 null").unwrap();
+        let f = compute(o.path(), n.path(), "f");
+        assert!(f.diff.is_none());
+        assert_eq!(f.note.as_deref(), Some("binary; sizes only"));
+    }
+
+    #[test]
+    fn compute_file_reports_no_content_change_for_identical_bytes() {
+        let o = tempfile::tempdir().unwrap();
+        let n = tempfile::tempdir().unwrap();
+        std::fs::write(o.path().join("f"), b"same\nlines\n").unwrap();
+        std::fs::write(n.path().join("f"), b"same\nlines\n").unwrap();
+        let f = compute(o.path(), n.path(), "f");
+        assert!(matches!(f.status, SourceDiffStatus::Modified));
+        assert!(f.diff.is_none());
+        assert_eq!(f.note.as_deref(), Some("no content change"));
+    }
+
+    #[test]
+    fn compute_file_diffs_changed_text() {
+        let o = tempfile::tempdir().unwrap();
+        let n = tempfile::tempdir().unwrap();
+        std::fs::write(o.path().join("f"), b"one\ntwo\n").unwrap();
+        std::fs::write(n.path().join("f"), b"one\nTWO\n").unwrap();
+        let f = compute(o.path(), n.path(), "f");
+        assert!(f.note.is_none());
+        let diff = f.diff.expect("a diff");
+        assert!(diff.contains("-two") && diff.contains("+TWO"), "{diff}");
+    }
+
+    fn rename_fixture(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for (name, body) in files {
+            std::fs::write(d.path().join(name), body).unwrap();
+        }
+        d
+    }
+
+    fn rename_maps(d: &Path, names: &[&str]) -> BTreeMap<String, Node> {
+        names
+            .iter()
+            .map(|n| {
+                (
+                    n.to_string(),
+                    Node {
+                        abs: d.join(n),
+                        symlink: false,
+                        size: 0,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn detect_renames_picks_the_highest_ratio_even_when_listed_last() {
+        // `low` (0.6 ratio) is listed before `high` (0.8); the greedy pass
+        // must still claim `high`, which only holds if the "strictly more
+        // similar" comparison is a real `>`.
+        let d = rename_fixture(&[
+            ("old.txt", "A\nB\nC\nD\nE\n"),
+            ("low.txt", "A\nB\nC\nY\nZ\n"),
+            ("high.txt", "A\nB\nC\nD\nX\n"),
+        ]);
+        let old = rename_maps(d.path(), &["old.txt"]);
+        let new = rename_maps(d.path(), &["low.txt", "high.txt"]);
+        let (pairs, _) = detect_renames(
+            &old,
+            &new,
+            &["old.txt".to_string()],
+            &["low.txt".to_string(), "high.txt".to_string()],
+        )
+        .unwrap();
+        assert_eq!(pairs, vec![("old.txt".to_string(), "high.txt".to_string())]);
+    }
+
+    #[test]
+    fn detect_renames_breaks_ratio_ties_toward_the_first_candidate() {
+        // Two equally-similar candidates: a strict `>` keeps the first one
+        // seen; `>=` would flip to the second.
+        let d = rename_fixture(&[
+            ("old.txt", "A\nB\nC\nD\nE\n"),
+            ("tie_a.txt", "A\nB\nC\nD\nX\n"),
+            ("tie_b.txt", "A\nB\nC\nD\nY\n"),
+        ]);
+        let old = rename_maps(d.path(), &["old.txt"]);
+        let new = rename_maps(d.path(), &["tie_a.txt", "tie_b.txt"]);
+        let (pairs, _) = detect_renames(
+            &old,
+            &new,
+            &["old.txt".to_string()],
+            &["tie_a.txt".to_string(), "tie_b.txt".to_string()],
+        )
+        .unwrap();
+        assert_eq!(pairs, vec![("old.txt".to_string(), "tie_a.txt".to_string())]);
     }
 }
