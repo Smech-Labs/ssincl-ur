@@ -248,6 +248,56 @@ mod tests {
     }
 
     #[test]
+    fn error_display_and_source_per_variant() {
+        use std::error::Error as _;
+        let io = ClientError::Io(std::io::Error::other("boom"));
+        assert_eq!(io.to_string(), "io: boom");
+        assert!(io.source().is_some());
+
+        assert_eq!(ClientError::Eof.to_string(), "server closed the stream mid-request");
+        assert!(ClientError::Eof.source().is_none());
+
+        let parse = ClientError::Parse {
+            line: "{".into(),
+            source: serde_json::from_str::<Value>("{").unwrap_err(),
+        };
+        assert!(parse.to_string().starts_with("unparseable response"));
+        assert!(parse.source().is_some());
+
+        assert_eq!(
+            ClientError::Rpc { code: -7, message: "nope".into() }.to_string(),
+            "rpc error -7: nope"
+        );
+        assert!(ClientError::Rpc { code: -7, message: "nope".into() }.source().is_none());
+        assert_eq!(ClientError::Tool { message: "broke".into() }.to_string(), "tool error: broke");
+        assert_eq!(
+            ClientError::Protocol { message: "bad".into() }.to_string(),
+            "protocol violation: bad"
+        );
+    }
+
+    #[test]
+    fn request_ids_increment_per_call() {
+        // The server records each request id; `next_id += 1 -> *= 1` would
+        // freeze the id at 1, so the captured ids stay [1, 1].
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_srv = seen.clone();
+        let (server_rx, client_tx) = std::io::pipe().unwrap();
+        let (client_rx, server_tx) = std::io::pipe().unwrap();
+        std::thread::spawn(move || {
+            let _ = serve(BufReader::new(server_rx), server_tx, move |req| {
+                let id = req.id?;
+                seen_srv.lock().unwrap().push(id.clone());
+                Some(success_response(&id, json!({})))
+            });
+        });
+        let mut c = Client::new(BufReader::new(client_rx), client_tx);
+        c.request("a", json!({})).unwrap();
+        c.request("b", json!({})).unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec![json!(1), json!(2)]);
+    }
+
+    #[test]
     fn request_round_trips_result() {
         let mut c = paired(|req| {
             let id = req.id?;
