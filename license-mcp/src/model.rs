@@ -82,3 +82,49 @@ impl fmt::Display for PatternStatus {
         f.write_str(self.as_str())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [PatternStatus; 4] = [
+        PatternStatus::Candidate,
+        PatternStatus::Proposed,
+        PatternStatus::Curated,
+        PatternStatus::Retired,
+    ];
+
+    #[test]
+    fn as_str_and_from_str_round_trip_each_variant() {
+        for (st, s) in [
+            (PatternStatus::Candidate, "candidate"),
+            (PatternStatus::Proposed, "proposed"),
+            (PatternStatus::Curated, "curated"),
+            (PatternStatus::Retired, "retired"),
+        ] {
+            assert_eq!(st.as_str(), s);
+            assert_eq!(st.to_string(), s);
+            assert_eq!(PatternStatus::from_str(s), Some(st));
+        }
+    }
+
+    #[test]
+    fn from_str_rejects_unknown() {
+        assert_eq!(PatternStatus::from_str("bogus"), None);
+        assert_eq!(PatternStatus::from_str(""), None);
+        assert_eq!(PatternStatus::from_str("Candidate"), None);
+    }
+
+    #[test]
+    fn only_proposed_and_curated_match() {
+        for st in ALL {
+            let expect = matches!(st, PatternStatus::Proposed | PatternStatus::Curated);
+            assert_eq!(st.is_active_in_matching(), expect, "{st:?}");
+        }
+        // Pin the exact truth table so a `matches!`-to-bool mutation flips.
+        assert!(!PatternStatus::Candidate.is_active_in_matching());
+        assert!(PatternStatus::Proposed.is_active_in_matching());
+        assert!(PatternStatus::Curated.is_active_in_matching());
+        assert!(!PatternStatus::Retired.is_active_in_matching());
+    }
+}

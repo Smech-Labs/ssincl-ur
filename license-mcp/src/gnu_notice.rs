@@ -300,4 +300,101 @@ under the terms of the GNU General Public License as published by the Free Softw
 Foundation; either version 3 of the License.";
         assert_eq!(detect_gnu_notice(text), None);
     }
+
+    // Each of these maps a (family, version) arm that no other test
+    // exercises; deleting the arm drops to `_ => continue` and yields None.
+    #[test]
+    fn gpl_version_1_maps_to_gpl_1_0() {
+        let text = b"under the terms of the GNU General Public License as published by \
+the Free Software Foundation; version 1 of the License.";
+        assert_eq!(detect_gnu_notice(text).as_deref(), Some("GPL-1.0-only"));
+    }
+
+    #[test]
+    fn lesser_version_2_1_maps_to_lgpl_2_1() {
+        // Also pins keep_dot: "2.1" must survive normalization as one token.
+        let text = b"under the terms of the GNU Lesser General Public License as \
+published by the Free Software Foundation; either version 2.1 of the License, or \
+(at your option) any later version.";
+        assert_eq!(detect_gnu_notice(text).as_deref(), Some("LGPL-2.1-or-later"));
+    }
+
+    #[test]
+    fn affero_version_1_maps_to_agpl_1_0() {
+        let text = b"under the terms of the GNU Affero General Public License as \
+published by the Free Software Foundation; version 1 of the License.";
+        assert_eq!(detect_gnu_notice(text).as_deref(), Some("AGPL-1.0-only"));
+    }
+
+    #[test]
+    fn gfdl_1_1_and_1_2_map() {
+        let t11 = b"under the terms of the GNU Free Documentation License, Version 1.1 \
+published by the Free Software Foundation.";
+        assert_eq!(detect_gnu_notice(t11).as_deref(), Some("GFDL-1.1-only"));
+        let t12 = b"under the terms of the GNU Free Documentation License, Version 1.2 \
+published by the Free Software Foundation.";
+        assert_eq!(detect_gnu_notice(t12).as_deref(), Some("GFDL-1.2-only"));
+    }
+
+    // Dual-grant join keyed on "under either" alone (no "dual licensed"
+    // cue): the `||` in the len==2 arm must accept either cue. `|| -> &&`
+    // would demand both and fall through to None.
+    #[test]
+    fn dual_join_on_under_either_cue_alone() {
+        let text = b"You can redistribute it and/or modify it under either - the terms \
+of the GNU Lesser General Public License as published by the Free Software Foundation, \
+either version 3, or (at your option) any later version, or - the terms of the GNU \
+General Public License as published by the Free Software Foundation; either version 2, \
+or (at your option) any later version.";
+        assert_eq!(
+            detect_gnu_notice(text).as_deref(),
+            Some("GPL-2.0-or-later OR LGPL-3.0-or-later")
+        );
+    }
+
+    // Head cap (16 * 1024): a notice that begins past 1 KiB but within
+    // 16 KiB must still be found. `* -> +` shrinks the window to 1040
+    // bytes and the notice is truncated away.
+    #[test]
+    fn notice_past_one_kib_but_within_window_is_found() {
+        let mut text = vec![b'x'; 1100];
+        text.extend_from_slice(
+            b"\nit under the terms of the GNU General Public License as published by \
+the Free Software Foundation, either version 3 of the License, or (at your option) \
+any later version.",
+        );
+        assert_eq!(detect_gnu_notice(&text).as_deref(), Some("GPL-3.0-or-later"));
+    }
+
+    // Valid UTF-8 prefix then an invalid byte: the recovery arm
+    // (valid_up_to() > 0) must reparse the good prefix and still detect.
+    #[test]
+    fn invalid_utf8_tail_recovers_valid_prefix() {
+        let mut text = b"it under the terms of the GNU General Public License as published \
+by the Free Software Foundation, either version 3 of the License, or (at your option) \
+any later version."
+            .to_vec();
+        text.push(0xff);
+        assert_eq!(detect_gnu_notice(&text).as_deref(), Some("GPL-3.0-or-later"));
+    }
+
+    // keep_dot index guard (i > 0): a leading '.' must not underflow the
+    // i-1 lookup. `i > 0 -> i >= 0` panics on subtract-overflow here.
+    #[test]
+    fn leading_dot_does_not_underflow() {
+        assert_eq!(detect_gnu_notice(b".."), None);
+        assert_eq!(detect_gnu_notice(b".0abc"), None);
+    }
+
+    // window after the family name is bounded (fam_len + 220): a version
+    // that sits far past the family name must NOT be attached to it.
+    // `+ -> *` widens the window to the whole tail and wrongly grabs it.
+    #[test]
+    fn version_far_past_family_name_is_not_attached() {
+        let mut text =
+            b"it under the terms of the GNU General Public License ".to_vec();
+        text.extend_from_slice(&b"padding ".repeat(30));
+        text.extend_from_slice(b"version 2 of the License.");
+        assert_eq!(detect_gnu_notice(&text), None);
+    }
 }
