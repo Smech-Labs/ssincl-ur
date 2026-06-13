@@ -223,3 +223,14 @@ fn ensure_root_dir(root: &Path) -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_names_the_publisher() {
+        let p = FilesystemPublisher::new(std::iter::empty::<(String, PathBuf)>());
+        assert!(format!("{p:?}").contains("FilesystemPublisher"));
+    }
+}

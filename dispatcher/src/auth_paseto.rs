@@ -86,4 +86,10 @@ mod tests {
         let key = PasetoTokenVerifier::from_hex_key(&"00".repeat(32)).unwrap();
         assert_eq!(key.public_key_bytes(), [0u8; 32]);
     }
+
+    #[test]
+    fn public_key_bytes_returns_the_decoded_nonzero_key() {
+        let v = PasetoTokenVerifier::from_hex_key(&"ab".repeat(32)).unwrap();
+        assert_eq!(v.public_key_bytes(), [0xab; 32]);
+    }
 }

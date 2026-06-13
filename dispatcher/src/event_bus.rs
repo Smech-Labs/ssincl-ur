@@ -89,3 +89,13 @@ impl Default for EventBus {
 /// that hold it (AppState, Daemon, LayerExecutor) all agree on the
 /// type.
 pub type EventBusHandle = Arc<EventBus>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_names_the_bus() {
+        assert!(format!("{:?}", EventBus::new(16)).contains("EventBus"));
+    }
+}

@@ -164,4 +164,9 @@ mod tests {
         assert_eq!(s.key_id(SigningKeyRole::StageHot).unwrap(), expected);
         assert_eq!(expected.len(), 16);
     }
+
+    #[test]
+    fn debug_names_the_service() {
+        assert!(format!("{:?}", HotSigningService::new()).contains("HotSigningService"));
+    }
 }
