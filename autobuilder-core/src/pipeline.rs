@@ -543,37 +543,7 @@ pub fn run(
     // declaration is what we carry) but is flagged. A non-NOASSERTION askalono
     // aggregate that differs from the hint means the scan saw a license the
     // recipe does not mention -- the hint may be incomplete.
-    if autobuilder_license::SpdxExpression::parse(license_hint).is_err() {
-        warnings.push(Warning::new(
-            "license-hint-invalid-spdx",
-            format!("recipe license_hint {license_hint:?} is not a valid SPDX expression; shipped verbatim as the manifest aggregate"),
-        ));
-    }
-    let detected = licenses.aggregate.as_str();
-    if detected != "NOASSERTION" && detected != license_hint {
-        warnings.push(Warning::new(
-            "license-aggregate-divergence",
-            format!("askalono detected {detected:?} but recipe license_hint is {license_hint:?}; the hint is authoritative -- reconcile if the scan is right"),
-        ));
-    }
-    if !licenses.low_confidence.is_empty() {
-        warnings.push(Warning::new(
-            "license-low-confidence",
-            format!(
-                "{} file(s) matched license templates below the high-confidence threshold; see autobuilder-license output for the list",
-                licenses.low_confidence.len()
-            ),
-        ));
-    }
-    if !licenses.conflicts.is_empty() {
-        warnings.push(Warning::new(
-            "license-conflict",
-            format!(
-                "{} known license conflict pair(s) detected; review aggregate SPDX expression",
-                licenses.conflicts.len()
-            ),
-        ));
-    }
+    warnings.extend(license_warnings(license_hint, &licenses));
 
     eprintln!("autobuilder-core: [phase] summary {}", phases.summary());
 
@@ -1718,6 +1688,47 @@ fn check_install_nonempty(outputs: &[(String, BuildOutput)]) -> Result<(), Error
         });
     }
     Ok(())
+}
+
+/// Cross-check the authoritative `license_hint` against askalono's
+/// independent read and surface the divergences as warnings. The hint is
+/// always carried verbatim; these only flag it for review. An invalid
+/// SPDX hint, a non-NOASSERTION aggregate that differs from the hint,
+/// low-confidence matches, and known-conflict pairs each warn.
+fn license_warnings(license_hint: &str, licenses: &LicenseReport) -> Vec<Warning> {
+    let mut warnings = Vec::new();
+    if autobuilder_license::SpdxExpression::parse(license_hint).is_err() {
+        warnings.push(Warning::new(
+            "license-hint-invalid-spdx",
+            format!("recipe license_hint {license_hint:?} is not a valid SPDX expression; shipped verbatim as the manifest aggregate"),
+        ));
+    }
+    let detected = licenses.aggregate.as_str();
+    if detected != "NOASSERTION" && detected != license_hint {
+        warnings.push(Warning::new(
+            "license-aggregate-divergence",
+            format!("askalono detected {detected:?} but recipe license_hint is {license_hint:?}; the hint is authoritative -- reconcile if the scan is right"),
+        ));
+    }
+    if !licenses.low_confidence.is_empty() {
+        warnings.push(Warning::new(
+            "license-low-confidence",
+            format!(
+                "{} file(s) matched license templates below the high-confidence threshold; see autobuilder-license output for the list",
+                licenses.low_confidence.len()
+            ),
+        ));
+    }
+    if !licenses.conflicts.is_empty() {
+        warnings.push(Warning::new(
+            "license-conflict",
+            format!(
+                "{} known license conflict pair(s) detected; review aggregate SPDX expression",
+                licenses.conflicts.len()
+            ),
+        ));
+    }
+    warnings
 }
 
 /// Render a phase's command line for the build-plan log: program
@@ -3113,6 +3124,46 @@ mod mutant_coverage_tests {
         let mut hw = HashingWriter::new(Flagged(flag.clone()));
         std::io::Write::flush(&mut hw).unwrap();
         assert!(flag.get(), "flush must reach the inner writer");
+    }
+
+    #[test]
+    fn license_warnings_flags_divergence_low_conf_and_conflicts() {
+        use autobuilder_license::{Conflict, LicenseReport, SpdxExpression};
+        let mk = |aggregate: &str, low: Vec<PathBuf>, conflicts: Vec<Conflict>| LicenseReport {
+            aggregate: SpdxExpression::parse(aggregate).unwrap(),
+            per_file: BTreeMap::new(),
+            conflicts,
+            low_confidence: low,
+        };
+        let has = |ws: &[Warning], kind: &str| ws.iter().any(|w| w.kind == kind);
+
+        // Hint matches the detected aggregate, nothing low/conflicting.
+        assert!(license_warnings("MIT", &mk("MIT", vec![], vec![])).is_empty());
+
+        // Detected differs from the hint (and is not NOASSERTION).
+        let diverge = license_warnings("MIT", &mk("GPL-3.0-only", vec![], vec![]));
+        assert!(has(&diverge, "license-aggregate-divergence"));
+
+        // NOASSERTION never diverges (first != guard).
+        let noassert = license_warnings("MIT", &mk("NOASSERTION", vec![], vec![]));
+        assert!(!has(&noassert, "license-aggregate-divergence"));
+
+        // A matching detected aggregate must not warn (the && guard, not ||).
+        let matching = license_warnings("GPL-3.0-only", &mk("GPL-3.0-only", vec![], vec![]));
+        assert!(!has(&matching, "license-aggregate-divergence"));
+
+        // Low-confidence files warn.
+        let lowconf = license_warnings("MIT", &mk("MIT", vec![PathBuf::from("a")], vec![]));
+        assert!(has(&lowconf, "license-low-confidence"));
+
+        // Known conflicts warn.
+        let conflict = Conflict {
+            a: SpdxExpression::parse("MIT").unwrap(),
+            b: SpdxExpression::parse("GPL-3.0-only").unwrap(),
+            reason: "incompatible".into(),
+        };
+        let conf = license_warnings("MIT", &mk("MIT", vec![], vec![conflict]));
+        assert!(has(&conf, "license-conflict"));
     }
 
     #[test]
