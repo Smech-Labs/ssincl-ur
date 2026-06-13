@@ -322,7 +322,11 @@ fn default_max_parallel_builds() -> usize {
     let n = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2);
-    (n / 2).max(1)
+    parallel_builds_for(n)
+}
+
+fn parallel_builds_for(cpus: usize) -> usize {
+    (cpus / 2).max(1)
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -450,5 +454,88 @@ mod tests {
         );
         let parsed: Config = toml::from_str(&serialised).expect("toml parse");
         assert_eq!(parsed.scratch_repo_root, None);
+    }
+
+    #[test]
+    fn converge_config_default_values() {
+        let c = ConvergeConfig::default();
+        assert!(c.enabled);
+        assert_eq!(c.interval_secs, 120);
+        assert_eq!(c.max_in_flight, 4);
+        assert_eq!(c.arch, "x86_64");
+        assert_eq!(c.retry_base_secs, 3600);
+        assert_eq!(c.max_auto_retries, 3);
+    }
+
+    #[test]
+    fn gc_config_default_values() {
+        let g = GcConfig::default();
+        assert!(g.enabled);
+        assert_eq!(g.work_retention_days, 7);
+        assert_eq!(g.max_kept_failures, 20);
+        assert_eq!(g.log_retention_days, 5);
+        assert_eq!(g.sweep_interval_secs, 3600);
+        assert_eq!(g.min_free_bytes, 50 * 1024 * 1024 * 1024);
+        assert_eq!(g.min_free_bytes, 53_687_091_200);
+        assert_eq!(g.pressure_check_interval_secs, 60);
+    }
+
+    #[test]
+    fn parallel_builds_for_is_half_the_cpus_floored_at_one() {
+        assert_eq!(parallel_builds_for(16), 8);
+        assert_eq!(parallel_builds_for(8), 4);
+        assert_eq!(parallel_builds_for(3), 1);
+        assert_eq!(parallel_builds_for(2), 1);
+        assert_eq!(parallel_builds_for(1), 1);
+    }
+
+    #[test]
+    fn default_max_parallel_builds_tracks_the_detected_cpu_count() {
+        let detected = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2);
+        assert!(default_max_parallel_builds() >= 1);
+        assert_eq!(default_max_parallel_builds(), parallel_builds_for(detected));
+    }
+
+    #[test]
+    fn config_fills_scalar_defaults_when_omitted() {
+        let toml_src = r#"
+            socket_path = "/x/api.sock"
+            state_dir = "/x/state"
+            auth_verify_key_hex = "00"
+        "#;
+        let c: Config = toml::from_str(toml_src).expect("parse");
+        assert_eq!(c.interrupt_retry_cap, 3);
+        assert!(c.worker_run_pipeline);
+        assert!(c.max_parallel_builds >= 1);
+        assert_eq!(c.worker_mode, WorkerMode::Subprocess);
+        // Omitted [converge] / [gc] sections fall back to their defaults.
+        assert_eq!(c.converge, ConvergeConfig::default());
+        assert_eq!(c.gc, GcConfig::default());
+    }
+
+    #[test]
+    fn registry_and_stage_repo_fill_their_defaults() {
+        let reg: RegistryConfig = toml::from_str(
+            r#"
+            name = "dev"
+            git_url = "https://example/x.git"
+            local_path = "/x/recipes"
+            default_stage_repo = "stage-dev"
+        "#,
+        )
+        .expect("parse registry");
+        assert_eq!(reg.default_mode, BuildMode::Release);
+
+        let stage: StageRepoConfig = toml::from_str(
+            r#"
+            name = "stage-dev"
+            root = "/x/repo"
+            trust_root_path = "/x/trust"
+        "#,
+        )
+        .expect("parse stage repo");
+        assert_eq!(stage.retention_days, 30);
     }
 }
