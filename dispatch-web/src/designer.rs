@@ -2497,4 +2497,59 @@ release = 1
         assert_eq!(v.open_blocks[0].id, "b-open");
         assert_eq!(v.open_blocks[0].state, "open");
     }
+
+    #[test]
+    fn load_view_surfaces_rules_curation_rules_and_attempts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (11, 'x');
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
+                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0, recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0, blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
+                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
+                 CREATE TABLE curation_rules (id TEXT, slug TEXT, kind TEXT, match_type TEXT, pattern TEXT, reason TEXT, state TEXT, created_at TEXT, created_by TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT);
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('t1', 'c1', 'm4', 'pending');
+                 INSERT INTO knowledge_rules VALUES ('r1', 'mature-rule', 'curated', 'a mature rule', 3, 0, 't0', 'auke');
+                 INSERT INTO knowledge_rules VALUES ('r2', 'baby-rule', 'candidate', 'a probationary rule', 0, 0, NULL, NULL);
+                 INSERT INTO curation_rules VALUES ('cr1', 'deny-foo', 'deny', 'glob', 'foo-*', 'banned upstream', 'active', 't0', 'auke');
+                 INSERT INTO attempts (id, target_id, run_id, job_id, verdict, created_at) VALUES ('a1', 't1', 'run1', 'job1', 'pass', 't5');",
+            )
+            .unwrap();
+        }
+        let v = load_view(&p).unwrap();
+        assert_eq!(v.curated_rules.len(), 1);
+        assert_eq!(v.curated_rules[0].slug, "mature-rule");
+        assert_eq!(v.candidate_rules.len(), 1);
+        assert_eq!(v.candidate_rules[0].slug, "baby-rule");
+        assert_eq!(v.curation_rules.len(), 1);
+        assert_eq!(v.curation_rules[0].slug, "deny-foo");
+        assert_eq!(v.recent_attempts.len(), 1);
+        assert_eq!(v.recent_attempts[0].id, "a1");
+    }
+
+    #[test]
+    fn derive_job_id_strips_log_extension_from_the_basename() {
+        assert_eq!(
+            derive_job_id_from_log_path(Some("/data/state/logs/01KJOB.log")).as_deref(),
+            Some("01KJOB")
+        );
+        // No extension is fine: the whole basename is the stem.
+        assert_eq!(
+            derive_job_id_from_log_path(Some("01KBARE")).as_deref(),
+            Some("01KBARE")
+        );
+        assert_eq!(derive_job_id_from_log_path(None), None);
+        // A path that is all directory has no file stem.
+        assert_eq!(derive_job_id_from_log_path(Some("/")), None);
+    }
 }
