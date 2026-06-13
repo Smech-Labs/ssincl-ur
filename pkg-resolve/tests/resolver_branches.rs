@@ -150,3 +150,92 @@ fn promoted_conflict_names_the_requiring_package_and_key() {
     assert!(msg.contains("app/bin"), "requirer should be app/bin: {msg}");
     assert!(msg.contains("requires 'package:zlib/bin'"), "requirement should be the dep key: {msg}");
 }
+
+// install_goal state-match path (delete ! at 192): an already-installed,
+// constraint-satisfying package must still have its requires enqueued so
+// a missing transitive dep gets pulled. `!chosen_contains -> chosen_contains`
+// makes the body never run, so the dep walk is skipped.
+#[test]
+fn installed_package_still_pulls_its_missing_transitive_dep() {
+    let state = StateView::from_manifests([manifest(
+        "app", "bin", "1.0",
+        &[("libfoo/bin", "*")],
+        &[], &[], false,
+    )]);
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("libfoo", "bin", "1.0"));
+    let resolver = Resolver::from_both(&repo, &state);
+    let closure = resolver
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
+        .unwrap();
+    assert!(closure.install.contains(&sel("libfoo", "bin", "1.0")), "{:?}", closure.install);
+}
+
+// satisfy_pkg_id installed-match path (delete ! at 408): a dependency
+// satisfied by an installed version must still enqueue that version's
+// own requires. Inverting the guard skips the enqueue, dropping the
+// grandchild dep.
+#[test]
+fn dep_satisfied_by_state_still_pulls_its_grandchild() {
+    let state = StateView::from_manifests([manifest(
+        "libfoo", "bin", "1.0",
+        &[("libbar/bin", "*")],
+        &[], &[], false,
+    )]);
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("libbar", "bin", "1.0"));
+    repo.insert(manifest("app", "bin", "1.0", &[("libfoo/bin", ">=1.0")], &[], &[], false));
+    let resolver = Resolver::from_both(&repo, &state);
+    let closure = resolver
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
+        .unwrap();
+    assert!(closure.install.contains(&sel("libbar", "bin", "1.0")), "{:?}", closure.install);
+}
+
+// satisfy_pkg_id hold check (&& at 415): a single-installable dep whose
+// installed version misses the constraint and is NOT held must upgrade
+// from the repo. `&& -> ||` makes the not-held single-installable trip
+// HoldViolated.
+#[test]
+fn unheld_single_installable_dep_upgrades_instead_of_hold_violation() {
+    let state = StateView::from_manifests([simple("libfoo", "bin", "1.0")]);
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("libfoo", "bin", "2.0"));
+    repo.insert(manifest("app", "bin", "1.0", &[("libfoo/bin", ">=2.0")], &[], &[], false));
+    let resolver = Resolver::from_both(&repo, &state);
+    let closure = resolver
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
+        .unwrap();
+    assert!(
+        closure.upgrade.contains(&(sel("libfoo", "bin", "1.0"), sel("libfoo", "bin", "2.0"))),
+        "{:?}",
+        closure.upgrade
+    );
+}
+
+// final_manifests replaced-version drop (delete ! at 516 and 517): when a
+// single-installable is upgraded, the old version must leave the final
+// set. If it lingers, an `app conflicts foo <2.0` clause that the new
+// foo 2.0 clears spuriously fires against the retained foo 1.0.
+#[test]
+fn upgraded_old_version_leaves_final_set() {
+    let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("foo", "bin", "2.0"));
+    repo.insert(manifest(
+        "app", "bin", "1.0",
+        &[("foo/bin", ">=2.0")],
+        &[],
+        &[("foo/bin", "<2.0")],
+        false,
+    ));
+    let resolver = Resolver::from_both(&repo, &state);
+    let closure = resolver
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
+        .expect("foo 1.0 must drop out so the <2.0 conflict does not fire");
+    assert!(
+        closure.upgrade.contains(&(sel("foo", "bin", "1.0"), sel("foo", "bin", "2.0"))),
+        "{:?}",
+        closure.upgrade
+    );
+}
