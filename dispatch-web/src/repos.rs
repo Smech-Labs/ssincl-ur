@@ -692,4 +692,29 @@ state = "failed"
         // four pkg-meta entries (compose/... is skipped).
         assert_eq!(v, 4);
     }
+
+    #[test]
+    fn newest_mtime_ms_takes_the_largest_modified_time() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let d = tempfile::tempdir().unwrap();
+        let older = d.path().join("older");
+        let newer = d.path().join("newer");
+        fs::write(&older, "a").unwrap();
+        fs::write(&newer, "b").unwrap();
+        let set = |p: &Path, ms: u64| {
+            std::fs::File::open(p)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_millis(ms))
+                .unwrap();
+        };
+        set(&older, 1000);
+        set(&newer, 2000);
+
+        // Independent of slice order, the max wins.
+        assert_eq!(newest_mtime_ms(&[older.as_path(), newer.as_path()]), 2000);
+        assert_eq!(newest_mtime_ms(&[newer.as_path(), older.as_path()]), 2000);
+        // No paths, or an unreadable path, yields 0.
+        assert_eq!(newest_mtime_ms(&[]), 0);
+        assert_eq!(newest_mtime_ms(&[Path::new("/no/such/file/here")]), 0);
+    }
 }
