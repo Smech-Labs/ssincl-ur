@@ -3059,3 +3059,120 @@ mod skeleton_prune_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod mutant_coverage_tests {
+    use super::*;
+    use pkg_build::Command;
+    use pkg_format::RegularFile;
+
+    #[test]
+    fn phase_log_summary_records_each_mark() {
+        let mut p = PhaseLog::new();
+        p.mark("fetch");
+        p.mark("build");
+        let s = p.summary();
+        assert!(s.contains("fetch="), "summary missing fetch: {s:?}");
+        assert!(s.contains("build="), "summary missing build: {s:?}");
+    }
+
+    #[test]
+    fn render_phase_cmd_joins_program_and_args() {
+        let phase = Phase::Build(Command::new("/usr/bin/make").arg("-j4").arg("V=1"));
+        assert_eq!(render_phase_cmd(&phase), "/usr/bin/make -j4 V=1");
+    }
+
+    #[test]
+    fn snapshot_source_files_lists_regular_files_relative() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("README"), b"x").unwrap();
+        std::fs::write(root.join("sub/a.c"), b"x").unwrap();
+        let set = snapshot_source_files(root).unwrap();
+        assert!(set.contains(&PathBuf::from("README")));
+        assert!(set.contains(&PathBuf::from("sub/a.c")));
+        assert_eq!(set.len(), 2);
+    }
+
+    #[test]
+    fn hashing_writer_flush_propagates_to_inner() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        struct Flagged(Rc<Cell<bool>>);
+        impl std::io::Write for Flagged {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.0.set(true);
+                Ok(())
+            }
+        }
+        let flag = Rc::new(Cell::new(false));
+        let mut hw = HashingWriter::new(Flagged(flag.clone()));
+        std::io::Write::flush(&mut hw).unwrap();
+        assert!(flag.get(), "flush must reach the inner writer");
+    }
+
+    #[test]
+    fn bin_subpackage_requires_data_but_lib_does_not() {
+        // emit_manifests adds an implicit bin -> <name>/data edge gated on
+        // `subpkg == "bin" && data_survives`. A non-bin subpackage must
+        // never gain that edge even when data survives.
+        let merged = tempfile::tempdir().unwrap();
+        let root = merged.path();
+        for rel in ["usr/bin/foo", "usr/lib64/libfoo.so", "usr/share/foo/d.txt"] {
+            let on_disk = root.join(rel);
+            std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+            std::fs::write(&on_disk, b"").unwrap();
+        }
+        let reg = |p: &str| {
+            FileEntry::Regular(RegularFile {
+                path: p.into(),
+                ..Default::default()
+            })
+        };
+        let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subpackages.insert("bin".into(), vec![reg("/usr/bin/foo")]);
+        subpackages.insert("lib".into(), vec![reg("/usr/lib64/libfoo.so")]);
+        subpackages.insert("data".into(), vec![reg("/usr/share/foo/d.txt")]);
+
+        let identity = PackageIdentity {
+            name: "foo".into(),
+            version: "1.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        };
+        let src = tempfile::tempdir().unwrap();
+        let snap = snapshot_source_files(src.path()).unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
+        let remap = std::collections::HashMap::new();
+        let overrides = crate::overrides::OverridesToml::default();
+        let (manifests, _) = emit_manifests(
+            &identity,
+            &subpackages,
+            &licenses,
+            &remap,
+            root,
+            &overrides,
+            &BTreeSet::new(),
+            "MIT",
+            &Meta::default(),
+        )
+        .unwrap();
+
+        let bin = manifests.iter().find(|m| m.package.subpkg == "bin").unwrap();
+        assert_eq!(
+            bin.deps.requires.get(&Capability::package("foo/data")),
+            Some(&"=1.0".to_string()),
+            "bin must pull in its data sibling"
+        );
+        let lib = manifests.iter().find(|m| m.package.subpkg == "lib").unwrap();
+        assert!(
+            !lib.deps.requires.contains_key(&Capability::package("foo/data")),
+            "non-bin subpackage must not gain the data edge: {:?}",
+            lib.deps.requires
+        );
+    }
+}
