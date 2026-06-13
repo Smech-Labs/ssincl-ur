@@ -304,4 +304,10 @@ mod tests {
         let err = resolve_data_dir(d.path()).unwrap_err();
         assert!(matches!(err, Error::Server(_)), "got {err:?}");
     }
+
+    #[test]
+    fn viewer_token_lifetime_is_twenty_four_hours() {
+        assert_eq!(VIEWER_TOKEN_EXP_SECS, 24 * 3600);
+        assert_eq!(VIEWER_TOKEN_EXP_SECS, 86_400);
+    }
 }
