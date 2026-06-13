@@ -499,3 +499,98 @@ pub fn retire_curation_rule(
         designer_woken,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn journal() -> Journal {
+        Journal::open_in_memory().unwrap()
+    }
+
+    fn ctx(j: &Journal) -> DecisionCtx<'_> {
+        DecisionCtx {
+            journal: j,
+            pid_path: None,
+            data_dirs: None,
+            canonical_recipes_root: None,
+        }
+    }
+
+    fn propose_mutation(
+        j: &Journal,
+        slug: &str,
+        mutation: &str,
+    ) -> Result<KnowledgeRule, DecisionError> {
+        propose_rule(
+            &ctx(j),
+            slug.to_string(),
+            "desc".to_string(),
+            RuleKind::Mutation,
+            "{}".to_string(),
+            mutation.to_string(),
+            None,
+        )
+    }
+
+    #[test]
+    fn propose_rule_accepts_each_recognized_mutation_shape() {
+        let j = journal();
+        assert!(propose_mutation(&j, "r-deps", r#"{"add_build_deps": ["readline"]}"#).is_ok());
+        assert!(propose_mutation(&j, "r-serial", r#"{"set_overrides_build_serial": true}"#).is_ok());
+        assert!(
+            propose_mutation(&j, "r-hard", r#"{"set_overrides_build_hardening": true}"#).is_ok()
+        );
+        assert!(
+            propose_mutation(&j, "r-probe", r#"{"add_probe_args": {"cmake": ["-DX=ON"]}}"#).is_ok()
+        );
+    }
+
+    #[test]
+    fn propose_rule_rejects_an_unrecognized_mutation_shape() {
+        let j = journal();
+        let err = propose_mutation(&j, "r-bad", r#"{"nonsense": 1}"#).unwrap_err();
+        assert!(matches!(err, DecisionError::BadRequest(_)), "{err:?}");
+    }
+
+    #[test]
+    fn graduate_rule_promotes_a_curated_classification_rule_without_waking() {
+        let j = journal();
+        let id = j
+            .insert_rule(&NewKnowledgeRule {
+                slug: "cls".into(),
+                description: "d".into(),
+                condition: "{}".into(),
+                mutation: r#"{"emit_suggestion": {"name_template": "readline"}}"#.into(),
+                budget_class: None,
+                kind: Some(RuleKind::Classification),
+                derived_from_block_id: None,
+            })
+            .unwrap();
+        j.promote_rule(&id, "auke").unwrap();
+
+        let out = graduate_rule(&ctx(&j), &id, "auke", r#"{"add_build_deps": ["readline"]}"#)
+            .expect("a curated classification rule graduates");
+        // pid_path is None, so the wake side effect must report not-woken.
+        assert!(!out.designer_woken);
+    }
+
+    #[test]
+    fn graduate_rule_refuses_a_non_curated_rule() {
+        let j = journal();
+        // Inserted rules start as candidates, not curated.
+        let id = j
+            .insert_rule(&NewKnowledgeRule {
+                slug: "cand".into(),
+                description: "d".into(),
+                condition: "{}".into(),
+                mutation: r#"{"emit_suggestion": {"name_template": "x"}}"#.into(),
+                budget_class: None,
+                kind: Some(RuleKind::Classification),
+                derived_from_block_id: None,
+            })
+            .unwrap();
+        let res = graduate_rule(&ctx(&j), &id, "auke", r#"{"add_build_deps": ["x"]}"#);
+        assert!(matches!(res, Err(DecisionError::BadRequest(_))));
+    }
+}
