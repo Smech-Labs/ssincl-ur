@@ -1454,4 +1454,109 @@ mod tests {
         .await;
         assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
+
+    async fn body_json(r: Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn write_repo_with_package(root: &Path, name: &str) {
+        let meta = root.join(name).join("metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(
+            meta.join("targets.json"),
+            r#"{"signed":{"_type":"targets","version":1,"expires":"2099-01-01T00:00:00Z","targets":{"pkgs/hello/bin/1.0.0/1/x86_64/pkg-meta":{"length":1,"hashes":{"sha256":"aa"}}}},"signatures":[]}"#,
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn local_packages_with_populated_repo_lists_packages() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo_with_package(d.path(), "bootstrap-stage0");
+        let r = serve_local_packages(
+            State(lp_with_root(arc(d.path()))),
+            Query(PackagesQuery { repo: None }),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let v = body_json(r).await;
+        assert!(
+            !v["packages"].as_array().unwrap().is_empty(),
+            "non-empty enumeration must surface packages, got {v}"
+        );
+    }
+
+    const SCRATCH_JOB: &str = "01KSZPWW6CYB0K53MC1QRTWEQ2";
+
+    fn scratch_query(
+        job: Option<&str>,
+        name: Option<&str>,
+        version: Option<&str>,
+        release: Option<&str>,
+    ) -> ScratchQuery {
+        ScratchQuery {
+            job: job.map(String::from),
+            name: name.map(String::from),
+            version: version.map(String::from),
+            release: release.map(String::from),
+        }
+    }
+
+    #[tokio::test]
+    async fn scratch_closure_fallback_rejects_unsafe_coordinate() {
+        let d = tempfile::tempdir().unwrap();
+        let r = serve_local_scratch(
+            State(LocalScratch { root: None, closures_root: arc(d.path()) }),
+            Query(scratch_query(Some(SCRATCH_JOB), Some("../x"), Some("5.3"), Some("1"))),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn scratch_closure_fallback_accepts_safe_coordinate() {
+        let d = tempfile::tempdir().unwrap();
+        let r = serve_local_scratch(
+            State(LocalScratch { root: None, closures_root: arc(d.path()) }),
+            Query(scratch_query(Some(SCRATCH_JOB), Some("gawk"), Some("5.3"), Some("1"))),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn scratch_per_job_with_packages_short_circuits_closure_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let clo = tempfile::tempdir().unwrap();
+        let pkg = root
+            .path()
+            .join(SCRATCH_JOB)
+            .join("pkgs/gawk/bin/5.3/1/x86_64/pkg-meta");
+        std::fs::create_dir_all(pkg.parent().unwrap()).unwrap();
+        std::fs::write(&pkg, "x").unwrap();
+        // The closure coordinate is unsafe; reaching its validation would
+        // 400. A non-empty per-job view must short-circuit to 200 first.
+        let r = serve_local_scratch(
+            State(LocalScratch { root: arc(root.path()), closures_root: arc(clo.path()) }),
+            Query(scratch_query(Some(SCRATCH_JOB), Some("../x"), Some("5.3"), Some("1"))),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn scratch_empty_per_job_falls_through_to_closure_validation() {
+        let root = tempfile::tempdir().unwrap();
+        let clo = tempfile::tempdir().unwrap();
+        // Job dir exists but holds no pkg-meta -> pkg_metas == 0, so the
+        // per-job view must NOT short-circuit; the bad coordinate 400s.
+        std::fs::create_dir_all(root.path().join(SCRATCH_JOB)).unwrap();
+        let r = serve_local_scratch(
+            State(LocalScratch { root: arc(root.path()), closures_root: arc(clo.path()) }),
+            Query(scratch_query(Some(SCRATCH_JOB), Some("../x"), Some("5.3"), Some("1"))),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    }
 }
