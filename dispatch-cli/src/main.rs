@@ -776,4 +776,47 @@ mod tests {
         let back: JobSubmitRequest = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(req, back);
     }
+
+    #[test]
+    fn has_flag_detects_presence_and_absence() {
+        assert!(has_flag(&argv_log(&["JOB-1", "--follow"]), "--follow"));
+        assert!(!has_flag(&argv_log(&["JOB-1"]), "--follow"));
+        // Skips the program name and subcommand, so a flag-named
+        // subcommand is not a match.
+        assert!(!has_flag(
+            &vec!["dispatch-cli".into(), "--follow".into()],
+            "--follow"
+        ));
+    }
+
+    #[test]
+    fn check_status_passes_2xx_and_rejects_others() {
+        assert!(check_status(200, b"").is_ok());
+        assert!(check_status(299, b"").is_ok());
+        let err =
+            check_status(404, br#"{"status":404,"code":"not_found","message":"nope"}"#).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Api { status: 404, ref code, .. } if code == "not_found"
+        ));
+        // 3xx and 1xx are not success.
+        assert!(check_status(301, b"").is_err());
+        assert!(check_status(100, b"").is_err());
+    }
+
+    #[test]
+    fn check_status_falls_back_when_body_is_not_an_api_error() {
+        let err = check_status(500, b"plain text boom").unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Api { status: 500, ref code, ref message }
+                if code.is_empty() && message == "plain text boom"
+        ));
+    }
+
+    #[test]
+    fn sse_follow_timeout_is_one_year() {
+        assert_eq!(SSE_FOLLOW_TIMEOUT.as_secs(), 60 * 60 * 24 * 365);
+        assert_eq!(SSE_FOLLOW_TIMEOUT.as_secs(), 31_536_000);
+    }
 }
