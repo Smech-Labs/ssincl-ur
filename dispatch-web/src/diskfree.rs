@@ -36,9 +36,13 @@ pub fn load_diskfree(path: &Path) -> Result<DiskFreeView, String> {
     let frsize = stat.f_frsize;
     Ok(DiskFreeView {
         path: path.display().to_string(),
-        free_bytes: stat.f_bavail * frsize,
-        total_bytes: stat.f_blocks * frsize,
+        free_bytes: usable_bytes(stat.f_bavail, frsize),
+        total_bytes: usable_bytes(stat.f_blocks, frsize),
     })
+}
+
+fn usable_bytes(blocks: u64, frsize: u64) -> u64 {
+    blocks * frsize
 }
 
 fn statvfs(path: &Path) -> Result<libc::statvfs, String> {
@@ -70,6 +74,12 @@ mod tests {
         assert_eq!(v.path, d.path().display().to_string());
         assert!(v.total_bytes > 0, "total should be positive");
         assert!(v.free_bytes <= v.total_bytes, "free must not exceed total");
+    }
+
+    #[test]
+    fn usable_bytes_multiplies_blocks_by_fragment_size() {
+        assert_eq!(usable_bytes(3, 1024), 3072);
+        assert_eq!(usable_bytes(0, 4096), 0);
     }
 
     #[test]
