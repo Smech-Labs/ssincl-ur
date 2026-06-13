@@ -29,6 +29,30 @@ fn has_package_block(manifest: &Path) -> bool {
     text.lines().any(|l| l.trim_start().starts_with("[package]"))
 }
 
+// The cargo probe's build plan is `cargo install --path .`, which
+// stages only binary targets. A library-only crate satisfies
+// has_package_block yet `cargo install` fails with "there is nothing
+// to install" and stages zero /usr/bin -- so the probe must apply only
+// when the tree actually produces a binary. Mirrors cargo's default
+// target auto-discovery: src/main.rs, any src/bin/ entry, or an
+// explicit [[bin]] target in the manifest.
+fn produces_binary(source_tree: &Path, manifest: &Path) -> bool {
+    if source_tree.join("src/main.rs").is_file() {
+        return true;
+    }
+    if let Ok(mut entries) = fs::read_dir(source_tree.join("src/bin")) {
+        if entries.any(|e| e.is_ok()) {
+            return true;
+        }
+    }
+    if let Ok(text) = fs::read_to_string(manifest) {
+        if text.lines().any(|l| l.trim_start().starts_with("[[bin]]")) {
+            return true;
+        }
+    }
+    false
+}
+
 impl Probe for CargoProbe {
     fn name(&self) -> &str {
         "cargo"
@@ -36,7 +60,9 @@ impl Probe for CargoProbe {
 
     fn applies(&self, source_tree: &Path) -> bool {
         let manifest = source_tree.join("Cargo.toml");
-        manifest.is_file() && has_package_block(&manifest)
+        manifest.is_file()
+            && has_package_block(&manifest)
+            && produces_binary(source_tree, &manifest)
     }
 
     fn owned_files(&self, _source_tree: &Path) -> Vec<PathPattern> {

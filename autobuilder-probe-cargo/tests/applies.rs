@@ -7,11 +7,47 @@ fn write(dir: &std::path::Path, name: &str, body: &str) {
     fs::write(dir.join(name), body).unwrap();
 }
 
+fn write_src(dir: &std::path::Path, name: &str, body: &str) {
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(dir.join("src").join(name), body).unwrap();
+}
+
 #[test]
-fn applies_to_cargo_package_root() {
+fn applies_to_cargo_package_with_main_rs() {
     let t = tempfile::tempdir().unwrap();
     write(t.path(), "Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.1.0\"\n");
+    write_src(t.path(), "main.rs", "fn main() {}\n");
     assert!(probe().applies(t.path()));
+}
+
+#[test]
+fn applies_to_cargo_package_with_explicit_bin() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "Cargo.toml",
+        "[package]\nname = \"x\"\nversion = \"0.1.0\"\n[[bin]]\nname = \"x\"\npath = \"x.rs\"\n",
+    );
+    assert!(probe().applies(t.path()));
+}
+
+#[test]
+fn applies_to_cargo_package_with_src_bin_entry() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.1.0\"\n");
+    fs::create_dir_all(t.path().join("src/bin")).unwrap();
+    fs::write(t.path().join("src/bin/tool.rs"), "fn main() {}\n").unwrap();
+    assert!(probe().applies(t.path()));
+}
+
+#[test]
+fn rejects_library_only_package() {
+    // [package] with only src/lib.rs and no bin target: `cargo install`
+    // would fail "nothing to install", so the cargo probe must not apply.
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.1.0\"\n[lib]\n");
+    write_src(t.path(), "lib.rs", "pub fn f() {}\n");
+    assert!(!probe().applies(t.path()));
 }
 
 #[test]
