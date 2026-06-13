@@ -1912,4 +1912,70 @@ MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.");
         let c = post_op(&st, "/license/v1/scan/chunk", &chunk_body(&first, &[("a", b"x")]));
         assert_eq!(c.status, 404, "{:?}", c.body);
     }
+
+    // --- routing guards (handle_request line 144) ---
+
+    #[test]
+    fn single_segment_path_is_404_not_panic() {
+        // `segs.len() < 2` must guard the segs[1] access; `< -> ==`
+        // lets a 1-segment path fall through and index-panic.
+        let r = handle_request(&state(), "GET", "/license", None, "");
+        assert_eq!(r.status, 404);
+    }
+
+    #[test]
+    fn wrong_namespace_does_not_reach_a_handler() {
+        // `|| -> &&` on the namespace guard would route "/x/v1/patterns"
+        // into patterns_list instead of 404ing.
+        let st = state();
+        let tok = token(Role::Viewer, "alice");
+        let r = handle_request(&st, "GET", "/x/v1/patterns", Some(&tok), "");
+        assert_eq!(r.status, 404, "{:?}", r.body);
+    }
+
+    // --- pure helpers ---
+
+    #[test]
+    fn evidence_key_is_deterministic_and_distinguishing() {
+        assert_eq!(evidence_key("a", Some("MIT")), evidence_key("a", Some("MIT")));
+        assert_ne!(evidence_key("a", None), evidence_key("b", None));
+        assert_ne!(evidence_key("a", Some("MIT")), evidence_key("a", Some("ISC")));
+        assert_ne!(evidence_key("a", None), evidence_key("a", Some("MIT")));
+    }
+
+    #[test]
+    fn head_passes_short_and_marks_truncation() {
+        assert_eq!(head("abc", 5), "abc");
+        assert_eq!(head("abcde", 5), "abcde");
+        assert_eq!(head("abcdef", 5), "abcde ...");
+    }
+
+    // --- empty-field guards reject before the journal lookup ---
+
+    #[test]
+    fn pattern_retire_rejects_blank_reason() {
+        let st = state();
+        let r = handle_request(
+            &st, "POST", "/license/v1/patterns/nope/retire",
+            Some(&token(Role::Curator, "sofar")), r#"{"reason":"  "}"#,
+        );
+        assert_eq!(r.status, 400, "{:?}", r.body);
+    }
+
+    #[test]
+    fn excluded_retire_distinguishes_blank_reason_from_missing_row() {
+        let st = state();
+        let tok = token(Role::Curator, "sofar");
+        // blank reason -> 400 before the lookup (kills guard -> true)
+        let blank = handle_request(
+            &st, "POST", "/license/v1/excluded/nope/retire", Some(&tok), r#"{"reason":"  "}"#,
+        );
+        assert_eq!(blank.status, 400, "{:?}", blank.body);
+        // valid reason, missing row -> 404 past the guard (kills guard
+        // -> false and the deleted negation)
+        let missing = handle_request(
+            &st, "POST", "/license/v1/excluded/nope/retire", Some(&tok), r#"{"reason":"obsolete"}"#,
+        );
+        assert_eq!(missing.status, 404, "{:?}", missing.body);
+    }
 }
