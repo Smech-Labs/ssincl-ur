@@ -2,8 +2,39 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-06-09"
+last_updated = "2026-06-13"
 notes = """
+2026-06-13 (mutation): cargo-mutants sweep (576 mutants, was 124 missed).
+Drove the pure-logic modules to equivalent-only: id.rs 8->0 (ULID-newtype
+as_str/Display/From/ToSql/FromSql round-trips + InvalidType on a non-text
+column), model.rs 3->0 (PatternStatus as_str/from_str/is_active truth table),
+spdx_tag.rs 3->0 (find_subslice equal-length + empty-needle boundaries),
+scan.rs 23->1 (merge_reports per-field sums, GnuNotice tally, scan_one
+excluded gate, MAX_FILE_BYTES decode boundary, containment 8 KiB cap,
+header_block_end block tracking, block_closes offset). gnu_notice.rs 18->6:
+killed the GPL-1.0/LGPL-2.1/AGPL-1.0/GFDL-1.1/1.2 map arms, the under-either
+dual cue, the 16 KiB head cap, the valid-UTF-8-prefix recovery, the
+leading-dot index guard, the fam_len+220 window. http.rs 45->~32: killed
+the namespace/length routing guards, evidence_key, head truncation, the
+blank-required-field guards (pattern_retire/excluded_retire), and the
+scan_finish matched_count + -> * cluster via a 3-source flow.
+
+Residual (equivalent / harness-bound, not coverage gaps):
+- gnu_notice (6): the (^,_)/(_,^)-arm-deletes and the keep_dot 51:13/53:24/
+  54:24 variants fall through to the identical segment compare; the
+  (Lesser,_) arm delete collapses to the same _=>continue; 37:19->true and
+  37:35->>= reduce to the empty-recovery path. scan.rs first_utf8_snippet
+  >=/-=/= : the end=0 from_utf8([..0]) succeeds either way (one is a
+  timeout, an infinite-loop-class detection only).
+- http.rs (~32): the three askalono + -> - matched_count addends need
+  builtin+custom store fixtures; reference_list / resolve_reference_text /
+  reference_nominate need a reference_dir corpus tempdir; scan_begin
+  eviction and pattern_promote threshold need multi-session / promote
+  flows; a few guard ->true variants are status-equivalent (verify fails
+  401 either way). mcp.rs (10) is the MCP JSON-RPC dispatch, journal.rs (3)
+  the sqlite layer, and the bin/ entrypoints (11) -- all need a stdio-MCP
+  or live-sqlite harness. These are a coherent follow-up bucket.
+
 2026-06-09: "no license" disposition (migration 0007). The per-file
 review queue had exactly one exit -- resolve_unknown, which books an
 SPDX pattern. Added the curator disposition for "this snippet is not
