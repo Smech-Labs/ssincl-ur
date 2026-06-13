@@ -59,6 +59,22 @@ fn missing_file_returns_none_not_error() {
 }
 
 #[test]
+fn unreadable_file_errors_rather_than_none() {
+    // Only a NotFound open error collapses to Ok(None); any other open
+    // failure (here EACCES via mode 000) must propagate as Err. Replacing
+    // the NotFound guard with `true` would swallow it as a missing file.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("noperm.so");
+    std::fs::write(&path, b"\x7fELF\x02\x01stuff").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let result = pkg_gc::elf::read_deps(&path);
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644));
+    assert!(result.is_err(), "a non-NotFound open error must surface as Err");
+}
+
+#[test]
 fn parses_elfclass32_dt_needed_and_dt_soname() {
     let bytes = build_elf32_with_needed(Some("libfoo.so.2"), &["libc.so.6", "libm.so.6"]);
     let dir = tempdir().unwrap();

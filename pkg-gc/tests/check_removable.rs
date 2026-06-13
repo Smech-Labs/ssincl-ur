@@ -275,6 +275,66 @@ fn refuses_when_compressed_kernel_module_loaded() {
 }
 
 #[test]
+fn non_ko_file_matching_a_loaded_module_name_does_not_block() {
+    // module_blocker only treats .ko / .ko.* files as kernel modules. A
+    // regular non-module file whose basename coincides with a loaded module
+    // name must not be mistaken for one -- replacing the .ko guard with
+    // `true` would block this removal.
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(rootfs.path(), "/usr/bin/ext4", b"not a kernel module");
+    install(
+        &mut state,
+        manifest("tools", "bin", "1.0", vec![regular("/usr/bin/ext4")]),
+    );
+    write_proc_modules(proc_dir.path(), &["ext4"]);
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    scanner
+        .check_removable(&state, &PackageId::new("tools", "bin"))
+        .unwrap();
+}
+
+#[test]
+fn non_library_file_with_a_soname_does_not_provide_it() {
+    // sonames_provided only inspects library-path files (.so / .so.*). A
+    // non-library ELF that happens to carry a DT_SONAME must not be treated
+    // as providing that soname -- replacing is_library_path with `true`
+    // would collect it and falsely block on a consumer that needs it.
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(
+        rootfs.path(),
+        "/usr/bin/oddly-soname",
+        &build_elf_with_needed(Some("libweird.so.1"), &[]),
+    );
+    place_file(
+        rootfs.path(),
+        "/usr/bin/consumer",
+        &build_elf_with_needed(None, &["libweird.so.1"]),
+    );
+    install(
+        &mut state,
+        manifest("odd", "bin", "1.0", vec![regular("/usr/bin/oddly-soname")]),
+    );
+    install(
+        &mut state,
+        manifest("user", "bin", "1.0", vec![regular("/usr/bin/consumer")]),
+    );
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    scanner
+        .check_removable(&state, &PackageId::new("odd", "bin"))
+        .unwrap();
+}
+
+#[test]
 fn module_not_loaded_does_not_block() {
     let pkg_root = tempdir().unwrap();
     let rootfs = tempdir().unwrap();
