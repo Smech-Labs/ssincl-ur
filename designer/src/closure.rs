@@ -20,7 +20,7 @@ use crate::error::Error;
 use crate::id::{ClosureId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
-use crate::model::{SuggestionConfidence, SuggestionSource, TargetState};
+use crate::model::{ClosureState, SuggestionConfidence, SuggestionSource, TargetState};
 use crate::rows::{NewClosure, NewSeedSuggestion, NewTarget};
 
 /// The on-disk TOML shape. Free-form `description` and `base_stage`
@@ -265,6 +265,248 @@ pub fn seed_build_deps_from_recipe(
         emitted += 1;
     }
     Ok(emitted)
+}
+
+/// What [`import_registry_tree`] did.
+#[derive(Debug)]
+pub struct ImportOutcome {
+    pub closure_id: ClosureId,
+    pub closure_name: String,
+    /// The synthesized `closure.toml` written under `data/designer/`.
+    pub spec_path: PathBuf,
+    /// Recipes filed as `Pending` targets.
+    pub recipes: usize,
+    /// `ClosureExpand` suggestions emitted for build_deps not already
+    /// in the imported set.
+    pub suggestions: u32,
+    /// True when the closure was resumed to `Active` at the end.
+    pub activated: bool,
+}
+
+/// Import an exported registry tree -- a directory holding
+/// `registry.toml` plus a `recipes/<pkg>/recipe.toml` layout, e.g. an
+/// untarred `make export` slice -- as a fresh closure.
+///
+/// The closure is filed in `Paused` state first, then every
+/// registered recipe becomes a `Pending` target whose `recipe_path`
+/// points at the tree in place. Filing while paused keeps the runner
+/// from claiming a half-loaded closure (`pick_next_target` only sees
+/// `Active` closures). Once every target exists, build_deps are
+/// scanned -- in a second pass, so a dep already present in the import
+/// doesn't surface as a spurious suggestion -- and, when `activate`,
+/// the closure flips to `Active` so a resident designer picks it up.
+///
+/// Validation is front-loaded: a missing `registry.toml`, an empty
+/// listing, a duplicate or traversing recipe path, or any registered
+/// path lacking a `recipe.toml` aborts before the journal is touched.
+pub fn import_registry_tree(
+    journal: &Journal,
+    dirs: &DataDirs,
+    tree_dir: &Path,
+    closure_name: &str,
+    note: Option<&str>,
+    activate: bool,
+) -> Result<ImportOutcome, Error> {
+    if !is_valid_closure_name(closure_name) {
+        return Err(Error::ConfigInvalid {
+            field: "closure.name",
+            reason: format!("{closure_name:?} must match [a-z0-9][a-z0-9._-]*"),
+        });
+    }
+    let tree = tree_dir.canonicalize().map_err(|e| Error::ConfigInvalid {
+        field: "tree-dir",
+        reason: format!("{}: {e}", tree_dir.display()),
+    })?;
+    if !tree.is_dir() {
+        return Err(Error::ConfigInvalid {
+            field: "tree-dir",
+            reason: format!("{} is not a directory", tree.display()),
+        });
+    }
+
+    let registry_path = tree.join("registry.toml");
+    let rel_paths = parse_registry_recipe_paths(&registry_path)?;
+    if rel_paths.is_empty() {
+        return Err(Error::ConfigInvalid {
+            field: "registry.toml",
+            reason: format!("{} lists no [[recipe]] entries", registry_path.display()),
+        });
+    }
+
+    // Resolve + validate every recipe before mutating the journal.
+    let mut seeds: Vec<ClosureSeed> = Vec::with_capacity(rel_paths.len());
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut missing: Vec<String> = Vec::new();
+    for rel in &rel_paths {
+        let rel_p = Path::new(rel);
+        if rel_p
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
+        {
+            return Err(Error::ConfigInvalid {
+                field: "registry.toml",
+                reason: format!("recipe path {rel:?} escapes the tree"),
+            });
+        }
+        let name = rel_p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        if name.is_empty() {
+            return Err(Error::ConfigInvalid {
+                field: "registry.toml",
+                reason: format!("recipe path {rel:?} has no final component"),
+            });
+        }
+        if !seen.insert(name.clone()) {
+            return Err(Error::ConfigInvalid {
+                field: "registry.toml",
+                reason: format!("duplicate recipe name {name:?}"),
+            });
+        }
+        let recipe_dir = tree.join(rel_p);
+        if !recipe_dir.join("recipe.toml").is_file() {
+            missing.push(rel.clone());
+            continue;
+        }
+        seeds.push(ClosureSeed {
+            name: name.clone(),
+            upstream: format!("intree:{name}"),
+            recipe_path: Some(recipe_dir.display().to_string()),
+        });
+    }
+    if !missing.is_empty() {
+        return Err(Error::ConfigInvalid {
+            field: "registry.toml",
+            reason: format!(
+                "{} registered path(s) have no recipe.toml: {}",
+                missing.len(),
+                missing.join(", ")
+            ),
+        });
+    }
+    if journal.closure_by_name(closure_name)?.is_some() {
+        return Err(Error::ConfigInvalid {
+            field: "closure.name",
+            reason: format!("closure {closure_name:?} already exists; abandon it first to recreate"),
+        });
+    }
+
+    // Persist a synthesized closure.toml for the record (the runner
+    // reads targets.recipe_path, not this file, but it keeps the
+    // import inspectable and gives the closure a real spec_path).
+    let spec = ClosureSpec {
+        closure: ClosureHeader {
+            name: closure_name.to_string(),
+            description: note.unwrap_or("").to_string(),
+            base_stage: String::new(),
+        },
+        seeds,
+    };
+    let spec_path = dirs.closures.join(closure_name).join("closure.toml");
+    write_spec_file(&spec_path, &spec)?;
+
+    let closure_id = journal.insert_closure_with_state(
+        &NewClosure {
+            name: closure_name.to_string(),
+            spec_path: spec_path.to_string_lossy().into_owned(),
+        },
+        ClosureState::Paused,
+        note,
+    )?;
+    for seed in &spec.seeds {
+        journal.insert_target(&NewTarget {
+            closure_id: closure_id.clone(),
+            name: seed.name.clone(),
+            upstream: seed.upstream.clone(),
+            topo_rank: 0,
+            recipe_path: seed.recipe_path.clone(),
+        })?;
+    }
+    let mut suggestions = 0u32;
+    for seed in &spec.seeds {
+        if let Some(rp) = seed.recipe_path.as_deref() {
+            suggestions +=
+                seed_build_deps_from_recipe(journal, &closure_id, Path::new(rp), &seed.name)?;
+        }
+    }
+    if activate {
+        journal.set_closure_state(
+            closure_name,
+            ClosureState::Active,
+            &[ClosureState::Paused],
+            None,
+        )?;
+    }
+
+    Ok(ImportOutcome {
+        closure_id,
+        closure_name: closure_name.to_string(),
+        spec_path,
+        recipes: spec.seeds.len(),
+        suggestions,
+        activated: activate,
+    })
+}
+
+/// Parse the `path` field of every `[[recipe]]` in a `registry.toml`,
+/// preserving the raw path strings (unlike
+/// [`crate::reconcile::read_registered_recipe_names`], which strips
+/// the `recipes/` prefix). A missing file or a `[[recipe]]` without a
+/// string `path` is an error -- the import refuses to silently drop a
+/// recipe.
+fn parse_registry_recipe_paths(registry: &Path) -> Result<Vec<String>, Error> {
+    let text = std::fs::read_to_string(registry).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Error::ConfigInvalid {
+                field: "registry.toml",
+                reason: format!(
+                    "{} not found (is this an exported registry tree?)",
+                    registry.display()
+                ),
+            }
+        } else {
+            Error::from(e)
+        }
+    })?;
+    let doc: toml::Value = toml::from_str(&text).map_err(|e| Error::ConfigInvalid {
+        field: "registry.toml",
+        reason: format!("parse {}: {e}", registry.display()),
+    })?;
+    let Some(arr) = doc.get("recipe").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let path = entry
+            .get("path")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| Error::ConfigInvalid {
+                field: "registry.toml",
+                reason: format!(
+                    "a [[recipe]] entry in {} has no string `path`",
+                    registry.display()
+                ),
+            })?;
+        out.push(path.to_string());
+    }
+    Ok(out)
+}
+
+/// Serialize a [`ClosureSpec`] to `path` via tmp + rename.
+fn write_spec_file(path: &Path, spec: &ClosureSpec) -> Result<(), Error> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let body = toml::to_string(spec).map_err(|e| Error::ConfigInvalid {
+        field: "closure.toml",
+        reason: format!("serialize {}: {e}", path.display()),
+    })?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, body.as_bytes())?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 /// Read a recipe's `[build_deps].needed` names. Best-effort: a missing
@@ -609,6 +851,150 @@ upstream = "https://download.gnome.org/gnome-shell.tar.xz"
 name     = "mutter"
 upstream = "https://download.gnome.org/mutter.tar.xz"
 "#;
+
+    /// Lay out `<root>/recipes/dev/` with a `registry.toml` listing
+    /// `recipes/<name>` for each name and a real recipe.toml per dir.
+    /// `extra_unbacked` are listed in the registry but get NO dir.
+    fn make_registry_tree(root: &Path, recipes: &[(&str, &[&str])], extra_unbacked: &[&str]) -> PathBuf {
+        let tree = root.join("recipes/dev");
+        std::fs::create_dir_all(tree.join("recipes")).unwrap();
+        let mut reg = String::from("[registry]\nname = \"t\"\n");
+        for (name, needed) in recipes {
+            let dir = tree.join("recipes").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut body = format!("[recipe]\nname = \"{name}\"\nversion = \"1\"\n");
+            if !needed.is_empty() {
+                let list = needed
+                    .iter()
+                    .map(|d| format!("\"{d}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                body.push_str(&format!("\n[build_deps]\nneeded = [{list}]\n"));
+            }
+            std::fs::write(dir.join("recipe.toml"), body).unwrap();
+            reg.push_str(&format!("\n[[recipe]]\npath = \"recipes/{name}\"\n"));
+        }
+        for name in extra_unbacked {
+            reg.push_str(&format!("\n[[recipe]]\npath = \"recipes/{name}\"\n"));
+        }
+        std::fs::write(tree.join("registry.toml"), reg).unwrap();
+        tree
+    }
+
+    #[test]
+    fn import_registry_tree_activates_and_files_targets() {
+        let tmp = tempdir().unwrap();
+        let tree = make_registry_tree(tmp.path(), &[("acl", &[]), ("attr", &[])], &[]);
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+
+        let out =
+            import_registry_tree(&j, &dirs, &tree, "import-x", Some("an import"), true).unwrap();
+        assert_eq!(out.recipes, 2);
+        assert!(out.activated);
+
+        let closure = j.get_closure(&out.closure_id).unwrap().unwrap();
+        assert_eq!(closure.state, ClosureState::Active);
+        assert_eq!(closure.spec_path, out.spec_path.to_string_lossy());
+        assert!(out.spec_path.is_file(), "closure.toml not written");
+
+        let pending = j
+            .list_targets_by_state(&out.closure_id, TargetState::Pending)
+            .unwrap();
+        assert_eq!(pending.len(), 2);
+        for t in &pending {
+            assert_eq!(t.topo_rank, 0);
+            assert_eq!(t.upstream, format!("intree:{}", t.name));
+            let rp = t.recipe_path.as_deref().unwrap();
+            assert!(rp.ends_with(&format!("recipes/{}", t.name)), "{rp}");
+            assert!(Path::new(rp).join("recipe.toml").is_file());
+        }
+    }
+
+    #[test]
+    fn import_registry_tree_paused_leaves_runner_blind() {
+        let tmp = tempdir().unwrap();
+        let tree = make_registry_tree(tmp.path(), &[("acl", &[])], &[]);
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+        let out = import_registry_tree(&j, &dirs, &tree, "paused-x", None, false).unwrap();
+        assert!(!out.activated);
+        let closure = j.get_closure(&out.closure_id).unwrap().unwrap();
+        assert_eq!(closure.state, ClosureState::Paused);
+    }
+
+    #[test]
+    fn import_registry_tree_seeds_only_absent_build_deps() {
+        let tmp = tempdir().unwrap();
+        // acl needs attr (in the set) and libfoo (absent). Only libfoo
+        // should surface as a suggestion.
+        let tree = make_registry_tree(
+            tmp.path(),
+            &[("acl", &["attr", "libfoo"]), ("attr", &[])],
+            &[],
+        );
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+        let out = import_registry_tree(&j, &dirs, &tree, "deps-x", None, true).unwrap();
+        assert_eq!(out.suggestions, 1);
+        assert!(j
+            .pending_suggestion_exists_in_closure(&out.closure_id, "libfoo")
+            .unwrap());
+        assert!(!j
+            .pending_suggestion_exists_in_closure(&out.closure_id, "attr")
+            .unwrap());
+    }
+
+    #[test]
+    fn import_registry_tree_rejects_unbacked_path() {
+        let tmp = tempdir().unwrap();
+        let tree = make_registry_tree(tmp.path(), &[("acl", &[])], &["ghost"]);
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+        let err = import_registry_tree(&j, &dirs, &tree, "x", None, true).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("ghost") && msg.contains("recipe.toml"), "{msg}");
+        // Nothing was filed.
+        assert!(j.closure_by_name("x").unwrap().is_none());
+    }
+
+    #[test]
+    fn import_registry_tree_refuses_duplicate_closure() {
+        let tmp = tempdir().unwrap();
+        let tree = make_registry_tree(tmp.path(), &[("acl", &[])], &[]);
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+        import_registry_tree(&j, &dirs, &tree, "dup", None, false).unwrap();
+        let err = import_registry_tree(&j, &dirs, &tree, "dup", None, false).unwrap_err();
+        assert!(format!("{err}").contains("already exists"));
+    }
+
+    #[test]
+    fn import_registry_tree_missing_registry_is_error() {
+        let tmp = tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("empty")).unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+        let err =
+            import_registry_tree(&j, &dirs, &tmp.path().join("empty"), "x", None, true).unwrap_err();
+        assert!(format!("{err}").contains("registry.toml"));
+    }
+
+    #[test]
+    fn import_registry_tree_rejects_traversing_path() {
+        let tmp = tempdir().unwrap();
+        let tree = tmp.path().join("recipes/dev");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(
+            tree.join("registry.toml"),
+            "[registry]\nname = \"t\"\n\n[[recipe]]\npath = \"../escape\"\n",
+        )
+        .unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+        let err = import_registry_tree(&j, &dirs, &tree, "x", None, true).unwrap_err();
+        assert!(format!("{err}").contains("escapes"));
+    }
 
     #[test]
     fn parse_str_round_trip() {

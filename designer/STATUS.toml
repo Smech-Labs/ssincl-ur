@@ -4,6 +4,22 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-13"
 notes = """
+2026-06-13: new `designer import-registry <data-dir> <closure> <tree-dir>
+[--note TEXT] [--paused]` subcommand (closure::import_registry_tree).
+Imports an exported registry tree (a dir holding registry.toml +
+recipes/<pkg>/, e.g. an untarred `make export` slice) as a fresh
+closure: every [[recipe]] becomes a Pending target with recipe_path
+pointing at the tree in place (intree:<name> upstream). Files the
+closure Paused so pick_next_target (active-only) can't claim a
+half-loaded set, scans build_deps in a SECOND pass (so a dep already in
+the import doesn't surface as a spurious ClosureExpand suggestion), then
+resumes to Active unless --paused. Front-loaded validation: missing/empty
+registry.toml, duplicate or `..`-traversing recipe path, or any
+registered path lacking recipe.toml aborts before the journal is touched.
+Writes a synthesized closure.toml under data/designer/closures/<name>/
+for the record (runner reads targets.recipe_path, not the spec). 7 unit
+tests. Smoke-tested on export-2026-0613/recipes/dev (119 recipes).
+
 2026-06-13: cargo-mutants coverage pass over the pure/projection files
 (run memory-capped via systemd-run --scope MemoryMax=16G per the OOM
 note). rows + model already clean; killed all missed mutants in abi_index

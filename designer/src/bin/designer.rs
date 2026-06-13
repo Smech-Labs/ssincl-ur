@@ -24,6 +24,7 @@ fn main() -> ExitCode {
         Some("init") => init(args),
         Some("status") => status(args),
         Some("load-closure") => load_closure(args),
+        Some("import-registry") => import_registry(args),
         Some("add-seed") => add_seed(args),
         Some("redo") => redo(args),
         Some("reap") => reap(args),
@@ -68,6 +69,20 @@ usage:
     designer init         <data-dir>                  lay out <data-dir>/, create journal + config.toml
     designer status       <data-dir>                  report schema version + row counts
     designer load-closure <data-dir> <closure.toml>   load a closure spec into the journal
+    designer import-registry <data-dir> <closure> <tree-dir> [--note TEXT] [--paused]
+                                                      import an exported registry tree (a dir
+                                                      holding registry.toml + recipes/<pkg>/,
+                                                      e.g. an untarred `make export` slice) as
+                                                      a new closure. Every registered recipe
+                                                      becomes a Pending target whose recipe_path
+                                                      points at the tree in place. The closure
+                                                      is filed Paused so the runner can't claim
+                                                      a half-loaded set, then resumed to Active
+                                                      (building) once every target is filed --
+                                                      pass --paused to leave it paused for review
+                                                      instead. A synthesized closure.toml is
+                                                      written under data/designer/closures/<closure>/.
+                                                      Refuses if the closure name already exists.
     designer add-seed     <data-dir> <closure> <name>
                           [--upstream URL] [--recipe-path PATH]
                           [--from-url URL --license SPDX
@@ -662,6 +677,97 @@ fn load_closure<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         }
         Err(e) => {
             eprintln!("designer load-closure: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn import_registry<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let mut args: Vec<String> = args.collect();
+    // Forms: <data-dir> <closure> <tree-dir> [flags], or with an
+    // implied data dir: <closure> <tree-dir> [flags].
+    if leading_count(&args, 3) == 2 {
+        if let Err(code) = reject_pathlike("import-registry", "<closure>", &args[0]) {
+            return code;
+        }
+        match implied_data_dir("import-registry") {
+            Ok(d) => args.insert(0, d),
+            Err(code) => return code,
+        }
+    }
+    if args.len() < 3 {
+        eprintln!("designer import-registry: needs [<data-dir>] <closure> <tree-dir>");
+        return ExitCode::from(2);
+    }
+    let data_dir = args[0].clone();
+    let closure_name = args[1].clone();
+    let tree_dir = args[2].clone();
+    let mut note: Option<String> = None;
+    let mut activate = true;
+    let mut i = 3;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--note" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => note = Some(v.clone()),
+                    None => {
+                        eprintln!("designer import-registry: --note needs a value");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--paused" => activate = false,
+            other => {
+                eprintln!("designer import-registry: unknown flag {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+
+    let dirs = DataDirs::at(&data_dir);
+    if let Err(e) = init_data_dir(&dirs) {
+        eprintln!("designer import-registry: layout: {e}");
+        return ExitCode::FAILURE;
+    }
+    let j = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer import-registry: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match closure::import_registry_tree(
+        &j,
+        &dirs,
+        Path::new(&tree_dir),
+        &closure_name,
+        note.as_deref(),
+        activate,
+    ) {
+        Ok(o) => {
+            println!(
+                "designer import-registry: ok\n  closure:      {} (id {})\n  state:        {}\n  recipes:      {}\n  build_deps:   {} suggestion(s)\n  spec:         {}\n  data dir:     {}",
+                o.closure_name,
+                o.closure_id,
+                if o.activated { "active (building)" } else { "paused" },
+                o.recipes,
+                o.suggestions,
+                o.spec_path.display(),
+                dirs.root.display(),
+            );
+            if o.activated {
+                eprintln!(
+                    "designer import-registry: closure is active; wake a resident \
+                     `designer run --watch` with `systemctl --user kill -s USR1 designer-run` \
+                     to pick it up immediately"
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("designer import-registry: {e}");
             ExitCode::FAILURE
         }
     }
