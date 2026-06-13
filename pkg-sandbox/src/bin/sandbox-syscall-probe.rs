@@ -42,6 +42,7 @@ fn main() -> std::process::ExitCode {
         "setfsuid" => libc::SYS_setfsuid,
         "setfsgid" => libc::SYS_setfsgid,
         "times" => libc::SYS_times,
+        "restart_syscall" => libc::SYS_restart_syscall,
         "semget" => libc::SYS_semget,
         "msgget" => libc::SYS_msgget,
         "shmget" => libc::SYS_shmget,

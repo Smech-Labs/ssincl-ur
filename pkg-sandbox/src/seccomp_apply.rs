@@ -108,6 +108,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "rt_sigprocmask" => libc::SYS_rt_sigprocmask,
         "rt_sigpending" => libc::SYS_rt_sigpending,
         "rt_sigreturn" => libc::SYS_rt_sigreturn,
+        "restart_syscall" => libc::SYS_restart_syscall,
         "sigaltstack" => libc::SYS_sigaltstack,
         "prctl" => libc::SYS_prctl,
         "set_tid_address" => libc::SYS_set_tid_address,
@@ -353,8 +354,15 @@ const MINIMAL: &[&str] = &[
     // memory management (libc + dynamic loader)
     "brk", "mmap", "mprotect", "munmap", "mremap", "madvise",
 
-    // signals and process state (libc startup)
-    "rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sigaltstack",
+    // signals and process state (libc startup). restart_syscall is never
+    // issued by userspace directly: the kernel injects it when a signal
+    // interrupts a restartable blocking call (futex with timeout, ppoll,
+    // clock_nanosleep, wait4, ...) so the call resumes after the handler
+    // returns. Omitting it means any blocking syscall that catches a signal
+    // mid-flight dies with SIGSYS -- an intermittent, timing-dependent kill
+    // that surfaces under heavy SIGCHLD churn (e.g. `cargo build -j N`
+    // reaping many rustc children). Fundamental enough to live in Minimal.
+    "rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "restart_syscall", "sigaltstack",
     "set_tid_address", "set_robust_list", "rseq",
     "prctl", "prlimit64", "getrlimit",
     "getpid", "getppid", "gettid",
