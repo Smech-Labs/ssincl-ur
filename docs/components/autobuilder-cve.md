@@ -44,8 +44,8 @@ CREATE TABLE osv_vuln (
     pkg_name    TEXT NOT NULL,          -- affected[].package.name
     introduced  TEXT,                   -- range start (upstream version)
     fixed       TEXT,                   -- range end; NULL means open
-    severity    TEXT,                   -- worst CVSS v3 vector in the record
-    cvss_score  REAL,                   -- numeric score (0.0-10.0)
+    severity    TEXT,                   -- highest CVSS vector string (v4 > v3 > v2)
+    cvss_score  REAL,                   -- numeric score from that vector (0.0-10.0)
     summary     TEXT,                   -- OSV record summary
     PRIMARY KEY (osv_id, pkg_name)
 );
@@ -86,8 +86,8 @@ pub struct CveGroup {
     pub version: String,
     pub cve_ids: Vec<String>,        // all CVE aliases from matching OSV records
     pub osv_ids: Vec<String>,        // OSV record ids
-    pub max_severity: Severity,
-    pub max_cvss: f32,
+    pub max_severity: Severity,      // derived from highest CVSS version present (v4 > v3 > v2)
+    pub max_cvss: f32,               // 0.0-10.0 from that version
     pub summary: String,             // concatenated OSV summaries
     pub status: CveStatus,
     pub verdict: Option<CveVerdict>,
@@ -160,8 +160,8 @@ CREATE TABLE cve_groups (
     purl         TEXT NOT NULL,
     cve_ids      TEXT NOT NULL,     -- JSON array of CVE-YYYY-NNNN strings
     osv_ids      TEXT NOT NULL,     -- JSON array of OSV record ids
-    max_severity TEXT NOT NULL,
-    max_cvss     REAL NOT NULL,
+    max_severity TEXT NOT NULL,      -- Severity enum (Unknown/Low/Medium/High/Critical)
+    max_cvss     REAL NOT NULL,      -- numeric score from highest CVSS version present
     summary      TEXT NOT NULL,
     status       TEXT NOT NULL,     -- CveStatus variant name
     scanned_at   TEXT NOT NULL,     -- ISO-8601
