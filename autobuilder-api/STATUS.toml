@@ -2,8 +2,15 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-api.md"
 progress_pct = 95
-last_updated = "2026-06-12"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14: cargo-mutants sweep -- 100% kill rate. 57 mutants:
+46 caught, 11 unviable, 0 missed. The proptest serde round-trips,
+the openapi-contract assertions, and the smoke suite already pin
+every viable mutant (newtype as_str/From accessors, the auth
+glob_match/Scope matchers, and the path builders); no new tests
+needed.
+
 2026-06-12: Reached MVP. The crate is the live wire-protocol contract
 the whole pipeline compiles against, consumed by 9 crates: dispatcher
 (daemon/server side), designer, dispatch-cli, dispatch-token,
