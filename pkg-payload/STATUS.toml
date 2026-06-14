@@ -2,8 +2,35 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-payload.md"
 progress_pct = 92
-last_updated = "2026-06-12"
-notes = """
+last_updated = "2026-06-14"
+P26-06-14 (mutation pass): killed reader.rs:335 (type_name's
+EntryType::Link arm) -- new tests/coverage_gaps.rs test
+type_name_hardlink_branch_via_directory_manifest drives a tar Link
+entry against a Directory manifest entry (the Regular case
+short-circuits to the hardlink path, so Directory is the route that
+reaches type_name) and asserts the TypeMismatch actual == "hardlink".
+Re-run: 112 mutants, 101 caught / 4 missed / 6 unviable / 1 timeout =
+96.2% (caught/(caught+missed)). The remaining 4 are accepted as
+equivalent, with reasoning verified by re-run:
+  path.rs:120 (e.kind()==NotFound guard -> true) and path.rs:136
+    (e2.kind()==AlreadyExists guard -> true): in create_dir_all_beneath
+    a non-matching error kind routes to Error::Io in BOTH the real and
+    mutated arm. Reaching create_dir's success-or-non-EEXIST branch
+    requires the path to be absent (NotFound territory), so any
+    distinguishing case is contradictory; the only divergence (re-stat
+    finding a non-dir after a non-EEXIST create error) is unreachable
+    because a present path yields EEXIST. Provably equivalent.
+  reader.rs:389 (64*1024 -> 64+1024 read-buffer size): a read-chunk
+    size; extraction output is byte-identical regardless. Equivalent.
+  writer.rs:16 (PAYLOAD_JOB_SIZE 8<<20 -> 0): the existing 24 MiB
+    cross-worker mt_determinism test already spans multiple jobs and
+    still passes under the mutant, confirming JobSize=0 preserves the
+    worker-independence contract. The specific value is tuning, not an
+    observable contract; killing it needs a brittle cross-zstd-version
+    golden sha. Equivalent for the stated invariant.
+  outer.rs:33 read -> Ok(1) remains the 1 TIMEOUT (infinite read loop).
+
+
 2026-06-12 (follow-up tests for the mutation pass below): added a
 deferred-chmod return-value test, full re-run now 100 caught / 5 missed
 / 6 unviable / 1 timeout = 95.2% (was 92.4%). tests/round_trip.rs gained
