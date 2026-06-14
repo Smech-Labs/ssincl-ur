@@ -2,8 +2,16 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-sysroot.md"
 progress_pct = 25
-last_updated = "2026-05-22"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14 (mutation pass): cargo-mutants 76 mutants, 68 caught /
+0 missed / 8 unviable = 100% kill rate. Added an end-to-end assemble
+test (real tar.zst payload + content-addressed blob + path-encoded
+pkg-meta) that drives the extraction path the prior suite skipped,
+plus direct apply_dir_chmod_pass and worker_count checks; killed the
+bytes-accumulator, extract-side-effect, payload.is_file-guard,
+apply-chmod, and worker_count survivors. sha2/hex added as dev-deps.
+
 2026-05-22: AssembleRequest accepts a chain of stage repos.
 
 `stage_repo: &Path` -> `stage_repos: &[&Path]`. Each install
