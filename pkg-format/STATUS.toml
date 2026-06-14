@@ -2,8 +2,24 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-06-12"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14 (mutation pass): re-ran cargo mutants -p pkg-format. 255
+mutants: 235 caught, 0 missed, 20 unviable -- 100% kill rate. Closed the
+five contents.rs survivors left below (137/148/237/405). They were
+"no observable effect on rendered output" only because the listing's
+footer entry-count, the errors section, and the filtered-walk depth cap
+were untested. New contents.rs tests:
+build_contents_view_footer_counts_every_entry (pins the running entry
+total -> kills the += -> *= freeze), the
+{build_contents_view,subpkg_view} errors-section tests (a mixed
+good+bad manifest set reaches both `if !errors.is_empty()` guards, plus
+a clean-view no-errors assertion), and
+filtered_view_does_not_descend_past_the_subpkg_segment_cap (a subpkg
+buried past MAX_SUBPKG_SEGMENTS must not be found -> kills the
+`depth - 1` -> `+`/`/` mutants). All other files unchanged from the
+2026-06-12 follow-up.
+
 2026-06-12 (follow-up tests for the mutation pass below): added
 validator tests, full re-run now 230 caught / 5 missed / 20 unviable =
 97.9% (was 94.9%). tests/units.rs gained: namespace_accepts_lowercase_
