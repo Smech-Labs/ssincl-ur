@@ -313,6 +313,32 @@ fn type_name_directory_branch_via_regular_manifest() {
 }
 
 #[test]
+fn type_name_hardlink_branch_via_directory_manifest() {
+    // tar entry is a hardlink (EntryType::Link), manifest says directory.
+    // A Link only short-circuits to the hardlink path when the manifest
+    // entry is Regular; against a Directory it falls through to
+    // extract_directory's type check, which names the tar type via
+    // type_name's Link arm -> "hardlink".
+    let payload = build_zst(|builder| {
+        let mut header = Header::new_gnu();
+        header.set_path("x").unwrap();
+        header.set_link_name("target").unwrap();
+        header.set_entry_type(EntryType::Link);
+        fill_common(&mut header, 0o755, 0);
+        header.set_cksum();
+        builder.append(&header, std::io::empty()).unwrap();
+    });
+    let mut manifest = make_manifest(vec![directory("/x", 0o755)]);
+    finalize_outer(&mut manifest, &payload);
+    let dest = tempdir().unwrap();
+    let err = open(&payload[..], &manifest).extract_to(dest.path()).unwrap_err();
+    match err {
+        Error::TypeMismatch { actual, .. } => assert_eq!(actual, "hardlink"),
+        other => panic!("expected TypeMismatch, got {other:?}"),
+    }
+}
+
+#[test]
 fn type_name_char_and_block_branches() {
     // type_name has dedicated arms for char-device and block-device tar
     // entries. The catchall `_ => "other"` is reserved for tar extension
