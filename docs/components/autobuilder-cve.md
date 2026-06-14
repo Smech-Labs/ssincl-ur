@@ -85,13 +85,17 @@ pub struct CveGroup {
     pub id: Ulid,
     pub source_name: String,
     pub version: String,
+    pub purl: String,
     pub cve_ids: Vec<String>,        // all CVE aliases from matching OSV records
     pub osv_ids: Vec<String>,        // OSV record ids
+    pub fixed_version: Option<String>, // earliest fixed version across all matching records
     pub max_severity: Severity,      // derived from highest CVSS version present (v4 > v3 > v2)
     pub max_cvss: f32,               // 0.0-10.0 from that version
+    pub max_epss: f32,               // highest EPSS score across CVEs in group (0.0-1.0)
+    pub kev_count: u32,              // number of CVEs in this group that appear in CISA KEV
     pub summary: String,             // concatenated OSV summaries
     pub status: CveStatus,
-    pub verdict: Option<CveVerdict>,
+    pub verdicts: Vec<CveVerdict>,   // full history, most recent last
 }
 
 pub enum Severity { Unknown, Low, Medium, High, Critical }
@@ -155,18 +159,21 @@ version may re-hit the same CVEs if they are not fixed, requiring a new verdict.
 
 ```sql
 CREATE TABLE cve_groups (
-    id           TEXT PRIMARY KEY,  -- ULID
-    source_name  TEXT NOT NULL,
-    version      TEXT NOT NULL,
-    purl         TEXT NOT NULL,
-    cve_ids      TEXT NOT NULL,     -- JSON array of CVE-YYYY-NNNN strings
-    osv_ids      TEXT NOT NULL,     -- JSON array of OSV record ids
-    max_severity TEXT NOT NULL,      -- Severity enum (Unknown/Low/Medium/High/Critical)
-    max_cvss     REAL NOT NULL,      -- numeric score from highest CVSS version present
-    summary      TEXT NOT NULL,
-    status       TEXT NOT NULL,     -- CveStatus variant name
-    scanned_at   TEXT NOT NULL,     -- ISO-8601
-    UNIQUE (source_name, version)   -- one group per (name, version)
+    id            TEXT PRIMARY KEY,  -- ULID
+    source_name   TEXT NOT NULL,
+    version       TEXT NOT NULL,
+    purl          TEXT NOT NULL,
+    cve_ids       TEXT NOT NULL,     -- JSON array of CVE-YYYY-NNNN strings
+    osv_ids       TEXT NOT NULL,     -- JSON array of OSV record ids
+    fixed_version TEXT,              -- earliest fixed version across all matching records
+    max_severity  TEXT NOT NULL,     -- Severity enum (Unknown/Low/Medium/High/Critical)
+    max_cvss      REAL NOT NULL,     -- numeric score from highest CVSS version present
+    max_epss      REAL NOT NULL DEFAULT 0, -- highest EPSS probability across CVEs in group
+    kev_count     INTEGER NOT NULL DEFAULT 0, -- count of CVEs in CISA KEV
+    summary       TEXT NOT NULL,
+    status        TEXT NOT NULL,     -- CveStatus variant name
+    scanned_at    TEXT NOT NULL,     -- ISO-8601
+    UNIQUE (source_name, version)    -- one group per (name, version)
 );
 
 CREATE TABLE cve_verdicts (
@@ -179,15 +186,22 @@ CREATE TABLE cve_verdicts (
 );
 
 CREATE TABLE cve_exposures (
-    id           TEXT PRIMARY KEY,  -- ULID
-    source_name  TEXT NOT NULL,
-    version      TEXT NOT NULL,
-    purl         TEXT NOT NULL,
-    osv_id       TEXT NOT NULL,
-    cve_aliases  TEXT NOT NULL,
-    severity     TEXT NOT NULL,
-    detected_at  TEXT NOT NULL,
-    rebuild_proposed_at TEXT,       -- set when cve-watcher submits a rebuild
+    id                  TEXT PRIMARY KEY,  -- ULID
+    source_name         TEXT NOT NULL,
+    version             TEXT NOT NULL,
+    purl                TEXT NOT NULL,
+    osv_id              TEXT NOT NULL,
+    cve_aliases         TEXT NOT NULL,
+    severity            TEXT NOT NULL,
+    cvss_vector         TEXT,
+    cvss_score          REAL,
+    epss_score          REAL,             -- at time of detection
+    epss_percentile     REAL,
+    kev                 INTEGER NOT NULL DEFAULT 0,  -- 1 if in CISA KEV
+    fixed_version       TEXT,             -- from osv_vuln.fixed
+    references          TEXT,             -- JSON [{type, url}]
+    detected_at         TEXT NOT NULL,
+    rebuild_proposed_at TEXT,             -- set when cve-watcher submits a rebuild
     UNIQUE (source_name, version, osv_id)
 );
 ```
