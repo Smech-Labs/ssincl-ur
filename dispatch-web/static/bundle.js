@@ -1227,6 +1227,35 @@
     );
   }
 
+  // Coarse build phases the worker emits as PhaseStart/PhaseEnd, in
+  // order. One bar cell per phase; the in-flight phase counts as
+  // filled so the bar and label agree (build in flight -> "build
+  // (2/4)" -> ██░░). `repro` is the reproducibility re-build -- a
+  // full second pass -- so it gets its own cell, not folded into
+  // "build". `started`/`ended` are Sets of phase names seen so far.
+  const BUILD_PHASES = ["sysroot", "build", "repro", "publish"];
+  function renderPhaseStrip(started, ended) {
+    let last = -1;
+    for (let i = 0; i < BUILD_PHASES.length; i++) {
+      if (started.has(BUILD_PHASES[i]) || ended.has(BUILD_PHASES[i])) last = i;
+    }
+    const allDone = BUILD_PHASES.every((p) => ended.has(p));
+    if (last < 0 && !allDone) {
+      return h("span", { class: "fg-mute" }, "no build phase yet");
+    }
+    const total = BUILD_PHASES.length;
+    const filled = allDone ? total : last + 1;
+    const label = allDone
+      ? `done (${total}/${total})`
+      : `${BUILD_PHASES[last]} (${last + 1}/${total})`;
+    return h(
+      "span",
+      { class: "phase-strip" },
+      renderProgressBar(filled, total, { width: total, title: BUILD_PHASES.join(" -> ") }),
+      h("span", { class: "phase-strip-label" }, " " + label),
+    );
+  }
+
   function renderActivityList(events) {
     return h(
       "ul",
@@ -1943,6 +1972,16 @@
     root.appendChild(titleSlot);
     const metaSlot = h("div", { class: "job-meta" });
     const outputsSlot = h("div", { class: "outputs-pane" });
+    const phaseStarted = new Set();
+    const phaseEnded = new Set();
+    const phaseSlot = h("div", { class: "phase-pane" }, h("h2", null, "build phase"));
+    const phaseStripSlot = h("div");
+    phaseSlot.appendChild(phaseStripSlot);
+    function updatePhaseStrip() {
+      clear(phaseStripSlot);
+      phaseStripSlot.appendChild(renderPhaseStrip(phaseStarted, phaseEnded));
+    }
+    updatePhaseStrip();
     const eventsSlot = h("div", { class: "events-pane" }, h("h2", null, "events"));
     const eventsList = h("ul", { class: "events" });
     eventsSlot.appendChild(eventsList);
@@ -1963,6 +2002,7 @@
     });
     root.appendChild(metaSlot);
     root.appendChild(outputsSlot);
+    root.appendChild(phaseSlot);
     root.appendChild(eventsSlot);
     root.appendChild(logSlot);
 
@@ -2058,7 +2098,16 @@
     // Subscribe to events SSE (replay + live tail).
     const evES = sse(
       `/api/v1/jobs/${encodeURIComponent(jobId)}/events`,
-      (ev) => eventsList.appendChild(renderEvent(ev)),
+      (ev) => {
+        eventsList.appendChild(renderEvent(ev));
+        if (ev && ev.kind === "phase-start" && ev.phase) {
+          phaseStarted.add(ev.phase);
+          updatePhaseStrip();
+        } else if (ev && ev.kind === "phase-end" && ev.phase) {
+          phaseEnded.add(ev.phase);
+          updatePhaseStrip();
+        }
+      },
       (_e) => {
         eventsList.appendChild(
           h("li", { class: "ev-err" }, "[events stream closed]"),
