@@ -5,7 +5,7 @@
 //!   F1  per-section key order (recipe/source/patch prefixes)
 //!   F2  one space around `=`
 //!   F3  flush keys, 4-space-indented nesting
-//!   F4  `[*_deps]` string arrays one-per-line (empty stays inline)
+//!   F4  string arrays one-per-line (empty stays inline)
 //!   F5  exactly one blank line between sections
 //!   F6  comments preserved
 //!
@@ -251,8 +251,6 @@ fn normalize_table(t: &mut Table, section: &str) {
         _ => {}
     }
 
-    let is_deps = section == "deps" || section.ends_with("_deps");
-
     for (mut key, item) in t.iter_mut() {
         // Keys heading nested tables / arrays-of-tables render inside a
         // [...] / [[...]] header; the key-value suffix decor (" ") would
@@ -264,10 +262,8 @@ fn normalize_table(t: &mut Table, section: &str) {
         key.leaf_decor_mut().set_prefix(comments);
         key.leaf_decor_mut().set_suffix(" ");
 
-        if is_deps {
-            if let Some(arr) = v.as_array_mut() {
-                reformat_deps_array(arr);
-            }
+        if let Some(arr) = v.as_array_mut() {
+            reformat_string_array(arr);
         }
         let trailing = trailing_comment(&decor_suffix(v.decor_mut()));
         let d = v.decor_mut();
@@ -329,10 +325,10 @@ fn trailing_comment(raw: &str) -> String {
     }
 }
 
-/// Rewrite a `[*_deps]` string array per F4: one entry per line,
-/// 4-space indented, trailing comma; empty stays inline `[]`. Non-string
-/// arrays are left untouched.
-fn reformat_deps_array(arr: &mut Array) {
+/// Rewrite a string array per F4: one entry per line, 4-space indented,
+/// trailing comma; empty stays inline `[]`. Non-string arrays are left
+/// untouched.
+fn reformat_string_array(arr: &mut Array) {
     let strings: Vec<String> = arr
         .iter()
         .filter_map(|v| v.as_str().map(str::to_string))
@@ -616,10 +612,26 @@ host_only = []
     }
 
     #[test]
-    fn non_deps_arrays_left_inline() {
-        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[probe_args]\nautotools = [\"--a\", \"--b\"]\n";
+    fn non_deps_string_arrays_also_expand() {
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[probe_args]\nautotools = [\"--a\", \"--b\"]\nempty = []\n";
         let out = fmt(src);
-        assert!(out.contains("autotools = [\"--a\", \"--b\"]"), "{out}");
+        assert!(out.contains("autotools = [\n    \"--a\",\n    \"--b\",\n]"), "{out}");
+        assert!(out.contains("empty = []"), "{out}");
+        assert_eq!(fmt(&out), out, "not idempotent:\n{out}");
+    }
+
+    #[test]
+    fn single_element_string_array_expands() {
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[probe_args]\nmake = [\"lib-release\"]\n";
+        let out = fmt(src);
+        assert!(out.contains("make = [\n    \"lib-release\",\n]"), "{out}");
+    }
+
+    #[test]
+    fn non_string_arrays_left_inline() {
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[probes]\nnums = [1, 2, 3]\n";
+        let out = fmt(src);
+        assert!(out.contains("nums = [1, 2, 3]"), "{out}");
     }
 
     #[test]

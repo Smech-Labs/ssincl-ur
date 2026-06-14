@@ -136,12 +136,15 @@ lint`) reports deviations and exits non-zero without writing.
 - **F3 -- Flush keys, indented nesting.** Keys sit flush-left under
   their `[header]`. Only the *elements* of a multiline value are
   indented -- 4 spaces per level.
-- **F4 -- Dependency arrays are one-per-line.** The string-array
-  values in `[build_deps]` and any `[*_deps]` table (`needed`,
-  `host_only`, `extra_requires`, `extra_conflicts`) render one entry
-  per line, 4-space indented, each with a trailing comma. An empty
-  array stays inline as `[]`. A one-line add/remove then produces a
-  one-line diff.
+- **F4 -- String arrays are one-per-line.** Every string-array value,
+  in any table, renders one entry per line, 4-space indented, each with
+  a trailing comma. This covers the dependency arrays in `[build_deps]`
+  and any `[*_deps]` table (`needed`, `host_only`, `extra_requires`,
+  `extra_conflicts`) as well as the longer argument lists elsewhere
+  (e.g. `make`, `meson`, `autotools` in `[probe_args]`): no list ever
+  collapses onto one comma-packed line. An empty array stays inline as
+  `[]`. A one-line add/remove then produces a one-line diff.
+  Non-string arrays (e.g. integer lists) are left inline.
 - **F5 -- One blank line between sections.** Exactly one, never two;
   none between keys within a section (a comment line is not a blank
   line).
