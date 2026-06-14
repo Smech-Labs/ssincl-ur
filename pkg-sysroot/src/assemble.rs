@@ -526,4 +526,144 @@ mod tests {
         let err = assemble(&req).unwrap_err();
         assert!(matches!(err, Error::StageRepoEmpty { .. }));
     }
+
+    // ---- end-to-end extraction over a real payload ----
+
+    use pkg_format::{
+        Deps, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
+        RegularFile, Signature,
+    };
+    use sha2::{Digest, Sha256};
+
+    fn sha_hex(bytes: &[u8]) -> String {
+        hex::encode(Sha256::digest(bytes))
+    }
+
+    /// Build a one-file `<name>/bin` stage repo under `root` and return the
+    /// payload byte length so the caller can assert `bytes_extracted`.
+    fn seed_one_file_repo(root: &Path, name: &str, file_path: &str, content: &[u8]) -> u64 {
+        let mut manifest = Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: "bin".into(),
+                version: "1.0.0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "00".repeat(32),
+                size: 0,
+            },
+            deps: Deps {
+                requires: Default::default(),
+                provides: Default::default(),
+                conflicts: Default::default(),
+            },
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Default::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: vec![FileEntry::Regular(RegularFile {
+                path: file_path.into(),
+                mode: 0o644,
+                sha256: sha_hex(content),
+                size: content.len() as u64,
+                uid: 0,
+                gid: 0,
+                build_id: None,
+            })],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        };
+
+        let staging = root.join("staging");
+        let rel = file_path.trim_start_matches('/');
+        let p = staging.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, content).unwrap();
+
+        let mut payload = Vec::new();
+        pkg_payload::write_payload(&staging, &manifest, &mut payload).unwrap();
+        manifest.payload.size = payload.len() as u64;
+        manifest.payload.sha256 = sha_hex(&payload);
+
+        let blob = repo_layout::data_path(root, &manifest.payload.sha256).unwrap();
+        fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        fs::write(&blob, &payload).unwrap();
+
+        let meta_dir = root
+            .join("pkgs")
+            .join(name)
+            .join(repo_layout::encode_subpkg_path("bin"))
+            .join("1.0.0/1/x86_64");
+        fs::create_dir_all(&meta_dir).unwrap();
+        fs::write(meta_dir.join("pkg-meta"), pkg_format::write(&manifest)).unwrap();
+
+        payload.len() as u64
+    }
+
+    #[test]
+    fn assemble_extracts_a_real_payload_into_the_sysroot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("stage");
+        let content = b"#!/bin/sh\necho hi\n";
+        let payload_len = seed_one_file_repo(&repo, "demo", "/usr/bin/demo", content);
+
+        let sysroot = tmp.path().join("sysroot");
+        let install = vec!["demo".to_string()];
+        let repo_ref: &Path = &repo;
+        let req = AssembleRequest {
+            stage_repos: &[repo_ref],
+            install: &install,
+            sysroot: &sysroot,
+        };
+        let summary = assemble(&req).unwrap();
+
+        // The file is actually written: kills the extract -> Ok(vec![..])
+        // mutants (which skip the extraction side effect) and the
+        // `delete !` on the payload.is_file() guard (which would mis-report
+        // a present payload as missing and fail the whole assemble).
+        let installed = sysroot.join("usr/bin/demo");
+        assert!(installed.is_file(), "payload file must be extracted");
+        assert_eq!(fs::read(&installed).unwrap(), content);
+
+        // bytes_extracted accumulates the payload size: kills the
+        // += -> -= and += -> *= mutants (0 -= n and 0 *= n are not n).
+        assert_eq!(summary.bytes_extracted, payload_len);
+        assert!(payload_len > 0);
+        assert_eq!(summary.installed.len(), 1);
+        assert_eq!(summary.installed[0].name, "demo");
+        assert_eq!(summary.installed[0].file_count, 1);
+    }
+
+    #[test]
+    fn apply_dir_chmod_pass_actually_applies_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("locked");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // A no-op (apply -> Ok(())) would leave the mode at 0o700.
+        apply_dir_chmod_pass(&[(dir.clone(), 0o755)], tmp.path()).unwrap();
+        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "pending chmod must reach the directory");
+    }
+
+    #[test]
+    fn worker_count_default_is_four() {
+        // The crate forbids unsafe, so the override env var cannot be set
+        // from a test; pin the documented default instead. This is enough
+        // to kill the `worker_count -> 1` mutant (the default is 4, not 1).
+        // Guarded so a developer box that exports the override does not see
+        // a spurious failure.
+        if std::env::var_os("URLINUX_SYSROOT_EXTRACT_THREADS").is_none() {
+            assert_eq!(worker_count(), 4, "default must be 4, not 1");
+        }
+    }
 }
