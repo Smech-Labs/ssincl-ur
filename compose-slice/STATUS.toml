@@ -2,8 +2,27 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-slice.md"
 progress_pct = 65
-last_updated = "2026-05-15"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14: cargo-mutants sweep -- 95% kill rate (18 caught, 1
+missed, 9 unviable of 28). Refactor: extracted spawn_err() and
+exit_code() as pure helpers and added a #[cfg(test)] unit suite,
+killing 5 previously-missed mutants in the mkfs error path
+(build_erofs's NotFound classification, the which_mkfs match
+guard true/false/!= variants, and the signal-death exit-code
+default -1).
+
+1 equivalent survivor, documented: which_mkfs -> Ok(()) (lib.rs
+:340). which_mkfs probes `mkfs.erofs --help`; on any box with
+erofs-utils installed (a declared build dependency of this
+backend) the probe always succeeds, so the real body and Ok(())
+are observationally identical -- the divergence only exists when
+mkfs.erofs is absent from PATH. forbid(unsafe_code) rules out a
+set_var-based PATH-absence test (std::env::set_var is unsafe in
+edition 2024), so this cannot be killed in-process on a host that
+has the tool. Left as an honest equivalent rather than removing
+the fail-fast guard.
+
 2026-05-15 (3): coverage measured. cargo llvm-cov -p compose-slice:
 
   lines:     91.33%  (196 lines, 17 missed)   PASSES the >=90% gate
