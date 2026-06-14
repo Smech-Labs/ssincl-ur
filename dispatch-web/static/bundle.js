@@ -1202,6 +1202,31 @@
     );
   }
 
+  // Minimal progress strip: done/total drawn as a fixed-width block
+  // bar (filled vs remaining). Geometric glyphs, same carve-out as
+  // OUTCOME_GLYPH. The title carries the raw fraction so a predicted
+  // ETA can join it in the tooltip later. A started-but-barely build
+  // keeps at least one filled cell, and an unfinished one keeps at
+  // least one empty cell, so the glyph never lies about done-ness.
+  const PROGRESS_WIDTH = 10;
+  const PROGRESS_FILL = "█"; // FULL BLOCK    -- completed
+  const PROGRESS_VOID = "░"; // LIGHT SHADE   -- remaining
+  function renderProgressBar(done, total, opts) {
+    const t = Math.max(0, Math.trunc(total) || 0);
+    if (t === 0) return h("span", { class: "fg-mute" }, "--");
+    const d = Math.max(0, Math.min(t, Math.trunc(done) || 0));
+    const width = (opts && opts.width) || PROGRESS_WIDTH;
+    let filled = Math.round((d / t) * width);
+    if (filled === 0 && d > 0) filled = 1;
+    if (filled === width && d < t) filled = width - 1;
+    const title = (opts && opts.title) || `${d}/${t}`;
+    return h(
+      "span",
+      { class: "progress-bar", title },
+      PROGRESS_FILL.repeat(filled) + PROGRESS_VOID.repeat(width - filled),
+    );
+  }
+
   function renderActivityList(events) {
     return h(
       "ul",
@@ -1427,6 +1452,16 @@
     { key: "pending",   outcome: "wait" },
     { key: "skipped",   outcome: "wait" },
   ];
+  // Per-build completion: jobs that have left the queue (anything not
+  // pending or running) over the build's total job count. The status
+  // strip beside it carries the ok/fail/skip breakdown; this bar just
+  // answers "how far along".
+  function renderBuildProgress(r) {
+    const total = r.jobs.length;
+    const done = total - (r.states.pending || 0) - (r.states.running || 0);
+    return renderProgressBar(done, total, { title: `${done}/${total} jobs done` });
+  }
+
   function renderBuildStatusStrip(states) {
     const parts = [];
     for (const b of BUILD_STATUS_BUCKETS) {
@@ -1508,6 +1543,7 @@
           h("th", null, "started"),
           h("th", null, "duration"),
           h("th", null, "jobs"),
+          h("th", null, "progress"),
           h("th", null, "status"),
           h("th", null, "packages"),
         ),
@@ -1529,6 +1565,7 @@
             h("td", null, fmtAgo(r.anchor_at)),
             h("td", null, dur != null ? fmtDuration(dur) : "--"),
             h("td", null, String(r.jobs.length)),
+            h("td", null, renderBuildProgress(r)),
             h("td", null, renderBuildStatusStrip(r.states)),
             h("td", { class: "build-packages" }, renderBuildPackages(r)),
           );
@@ -3004,6 +3041,13 @@
           ` -- ${fp.recipes_pass}/${fp.recipes_total} matched` +
           (fp.recipes_fail ? `, ${fp.recipes_fail} diverged` : ""),
       ),
+      h(
+        "span",
+        { class: "fixed-point-progress" },
+        renderProgressBar(fp.recipes_pass, fp.recipes_total, {
+          title: `${fp.recipes_pass}/${fp.recipes_total} recipes matched`,
+        }),
+      ),
     );
   }
 
@@ -3361,6 +3405,7 @@
           h("th", { class: "num" }, "blk"),
           h("th", { class: "num" }, "abnd"),
           h("th", { class: "num" }, "total"),
+          h("th", null, "progress"),
           h("th", { class: "num" }, "pkgs"),
           h("th", { class: "num" }, "disk"),
         ),
@@ -3389,6 +3434,9 @@
             ),
             h("td", { class: "num" }, String(t.abandoned)),
             h("td", { class: "num" }, String(t.total)),
+            h("td", null, renderProgressBar(t.total - t.pending - t.building, t.total, {
+              title: `${t.total - t.pending - t.building}/${t.total} targets settled`,
+            })),
             h("td", { class: "num" }, sc ? String(sc.pkgs) : ""),
             h(
               "td",
