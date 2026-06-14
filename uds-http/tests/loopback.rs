@@ -301,6 +301,276 @@ fn sse_non_2xx_is_a_status_error() {
 }
 
 #[test]
+fn default_constants_have_expected_values() {
+    // 64 MiB body cap, 30s timeout. Pins the arithmetic constants so a
+    // mutated `*` (-> + or /) in their definition is caught.
+    assert_eq!(uds_http::DEFAULT_MAX_BODY, 67_108_864);
+    assert_eq!(uds_http::DEFAULT_TIMEOUT, Duration::from_secs(30));
+}
+
+#[test]
+fn body_exactly_at_cap_succeeds() {
+    // Two 3-byte chunks, cap 6: the accumulated body is exactly the cap,
+    // which must succeed. `>` -> `>=` would reject it, and `+` -> `*`
+    // (3*3=9 > 6) would too.
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    let response = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n".to_vec();
+    let _rx = stub_server(socket.clone(), response);
+    let resp = Client::new(&socket)
+        .max_body(6)
+        .request("GET", "/x", &[], None)
+        .unwrap();
+    assert_eq!(resp.body, b"abcdef");
+}
+
+#[test]
+fn content_length_exactly_at_cap_succeeds() {
+    // Declared length equals the cap: `> max_body` is false, so it is read.
+    // `> ` -> `>=` would fail it closed.
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    let response =
+        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec();
+    let _rx = stub_server(socket.clone(), response);
+    let resp = Client::new(&socket)
+        .max_body(5)
+        .request("GET", "/x", &[], None)
+        .unwrap();
+    assert_eq!(resp.body, b"hello");
+}
+
+#[test]
+fn chunk_size_exactly_at_cap_succeeds() {
+    // A single chunk whose size equals the cap is allowed; `>` -> `>=` on
+    // the per-chunk cap check would reject it.
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    let response = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n".to_vec();
+    let _rx = stub_server(socket.clone(), response);
+    let resp = Client::new(&socket)
+        .max_body(5)
+        .request("GET", "/x", &[], None)
+        .unwrap();
+    assert_eq!(resp.body, b"hello");
+}
+
+#[test]
+fn non_chunked_transfer_encoding_uses_content_length() {
+    // Transfer-Encoding present but not "chunked": the body is framed by
+    // Content-Length. The `k == "transfer-encoding" && v == "chunked"`
+    // guard must require both -- `&&` -> `||` would switch to chunked
+    // framing on the header name alone and misparse the body.
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    let response = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec();
+    let _rx = stub_server(socket.clone(), response);
+    let resp = Client::new(&socket)
+        .request("GET", "/x", &[], None)
+        .unwrap();
+    assert_eq!(resp.body, b"hello");
+}
+
+#[test]
+fn truncated_content_length_errors_in_request() {
+    // Declares 100 bytes, sends 5 then closes. In request mode the
+    // unexpected EOF is an error (lenient_eof is false), so the graceful
+    // guard must not fire.
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    let response =
+        b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort".to_vec();
+    let _rx = stub_server(socket.clone(), response);
+    let err = Client::new(&socket)
+        .request("GET", "/x", &[], None)
+        .unwrap_err();
+    assert!(matches!(err, Error::Io(_)), "got {err:?}");
+}
+
+#[test]
+fn truncated_content_length_ends_sse_gracefully() {
+    // Same truncation, but SSE mode treats the unclean EOF as a graceful
+    // end. The guard `lenient_eof && is_graceful` (and is_graceful itself)
+    // must hold -- a forced-false guard would error here.
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    let response = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100\r\nConnection: close\r\n\r\ndata: a\n\n".to_vec();
+    let _rx = stub_server(socket.clone(), response);
+    Client::new(&socket)
+        .sse("/e", &[], |_| ControlFlow::Continue(()))
+        .unwrap();
+}
+
+#[test]
+fn truncated_chunk_body_errors_in_request() {
+    // Chunk declares 6 bytes, only 3 arrive before close: the read_exact of
+    // the chunk body hits EOF, which is an error in request mode.
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    let response =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nhel".to_vec();
+    let _rx = stub_server(socket.clone(), response);
+    let err = Client::new(&socket)
+        .request("GET", "/x", &[], None)
+        .unwrap_err();
+    assert!(matches!(err, Error::Io(_)), "got {err:?}");
+}
+
+#[test]
+fn truncated_chunk_body_ends_sse_gracefully() {
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    let response = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nhel".to_vec();
+    let _rx = stub_server(socket.clone(), response);
+    Client::new(&socket)
+        .sse("/e", &[], |_| ControlFlow::Continue(()))
+        .unwrap();
+}
+
+#[test]
+fn missing_chunk_trailing_crlf_errors_in_request() {
+    // Chunk body fully arrives but the connection closes before the
+    // trailing CRLF: the read_exact of the CRLF hits EOF, an error in
+    // request mode.
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    let response =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc".to_vec();
+    let _rx = stub_server(socket.clone(), response);
+    let err = Client::new(&socket)
+        .request("GET", "/x", &[], None)
+        .unwrap_err();
+    assert!(matches!(err, Error::Io(_)), "got {err:?}");
+}
+
+#[test]
+fn missing_chunk_trailing_crlf_ends_sse_gracefully() {
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    let response = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc".to_vec();
+    let _rx = stub_server(socket.clone(), response);
+    Client::new(&socket)
+        .sse("/e", &[], |_| ControlFlow::Continue(()))
+        .unwrap();
+}
+
+#[test]
+fn invalid_utf8_chunk_size_line_errors_even_in_sse() {
+    // The chunk-size line carries non-UTF-8 bytes: read_line surfaces
+    // InvalidData, which is NOT a graceful EOF. Even an SSE stream must
+    // error rather than end silently -- pins is_graceful's classification
+    // and the size-line graceful guard.
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    let mut response =
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+    response.extend_from_slice(&[0xff, 0xff, b'\r', b'\n']);
+    let _rx = stub_server(socket.clone(), response);
+    let err = Client::new(&socket)
+        .sse("/e", &[], |_| ControlFlow::Continue(()))
+        .unwrap_err();
+    assert!(matches!(err, Error::Io(_)), "got {err:?}");
+}
+
+/// Sends `response`, then holds the connection open for 600ms before
+/// closing -- so a client read past the response blocks and times out.
+fn holding_server(socket: PathBuf, response: Vec<u8>) {
+    let listener = UnixListener::bind(&socket).unwrap();
+    thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut scratch = [0u8; 4096];
+        let _ = conn.read(&mut scratch);
+        let _ = conn.write_all(&response);
+        let _ = conn.flush();
+        thread::sleep(Duration::from_millis(600));
+        drop(conn);
+    });
+}
+
+#[test]
+fn until_eof_read_timeout_errors_in_request() {
+    // No Content-Length and no chunked framing -> read-until-EOF. The
+    // server holds the connection open, so the read times out; in request
+    // mode a timeout is an error (the graceful guard must stay false).
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    holding_server(
+        socket.clone(),
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec(),
+    );
+    let err = Client::new(&socket)
+        .timeout(Duration::from_millis(100))
+        .request("GET", "/x", &[], None)
+        .unwrap_err();
+    assert!(matches!(err, Error::Io(_)), "got {err:?}");
+}
+
+#[test]
+fn until_eof_read_timeout_ends_sse_gracefully() {
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    holding_server(
+        socket.clone(),
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".to_vec(),
+    );
+    Client::new(&socket)
+        .timeout(Duration::from_millis(100))
+        .sse("/e", &[], |_| ControlFlow::Continue(()))
+        .unwrap();
+}
+
+#[test]
+fn chunked_size_line_read_timeout_ends_sse_gracefully() {
+    // One full chunk arrives, then the server stalls before the next
+    // size line. In SSE mode the read-line timeout ends the stream
+    // gracefully; the size-line graceful guard must fire on a timeout.
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("s.sock");
+    holding_server(
+        socket.clone(),
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n".to_vec(),
+    );
+    Client::new(&socket)
+        .timeout(Duration::from_millis(100))
+        .sse("/e", &[], |_| ControlFlow::Continue(()))
+        .unwrap();
+}
+
+#[test]
+fn shutdown_stops_serving() {
+    // After shutdown the workers are unblocked and joined and the server
+    // is dropped, so the socket is no longer served. A no-op shutdown
+    // would leave the workers running and the request would still succeed.
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("api.sock");
+    let handle = serve_unix(&socket, 1, |_| HttpResponse::json(200, "{}")).unwrap();
+    Client::new(&socket).request("GET", "/", &[], None).unwrap();
+    handle.shutdown();
+    let res = Client::new(&socket)
+        .timeout(Duration::from_millis(200))
+        .request("GET", "/", &[], None);
+    assert!(res.is_err(), "server must stop serving after shutdown");
+}
+
+#[test]
+fn join_blocks_until_workers_exit() {
+    // join() blocks until the workers exit; with the server still running
+    // they never do, so the joining thread must not finish. A no-op join
+    // would return immediately.
+    let tmp = tempdir().unwrap();
+    let socket = tmp.path().join("api.sock");
+    let handle = serve_unix(&socket, 1, |_| HttpResponse::json(200, "{}")).unwrap();
+    let joiner = thread::spawn(move || handle.join());
+    thread::sleep(Duration::from_millis(150));
+    assert!(
+        !joiner.is_finished(),
+        "join must block while the server is still running"
+    );
+    // The joiner is intentionally left blocked (handle was moved into it);
+    // the leaked thread and server are reaped at process exit.
+}
+
+#[test]
 fn serve_unix_routes_and_survives_handler_panics() {
     let tmp = tempdir().unwrap();
     let socket = tmp.path().join("api.sock");
