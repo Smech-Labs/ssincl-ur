@@ -2,8 +2,13 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
-last_updated = "2026-06-13"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14 (mutation pass): cargo-mutants 51 mutants, 41 caught /
+0 missed / 10 unviable = 100% kill rate; no new tests needed. The
+registry load/order/closure/check_closed suite already kills every
+viable mutant.
+
 2026-06-13: check_closed() added -- the closed-subset escape check
 from docs/design/bootstrap-rebuild.md ("a recipe whose closure
 escapes the registry is a registry error"), previously deferred.
@@ -262,7 +267,6 @@ pipeline, which goes through `recipe.tree` -- unaffected.
 Remaining (post-MVP polish, not gating):
   - A 10-recipe synthetic bootstrap fixture under test-corpus
     with a golden BuildOrder asserted byte-for-byte.
-  - Mutation testing pass (cargo mutants -p autobuilder-deps).
 """
 
 [blockers]
