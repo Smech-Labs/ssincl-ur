@@ -3,8 +3,20 @@ api_stable = false
 spec = "docs/components/dispatch-cli.md"
 progress_pct = 55
 last_invocation_works = true
-last_updated = "2026-06-06"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14 (mutation pass): cargo-mutants 56 mutants, 54 caught /
+0 missed / 2 unviable = 100% kill rate (was 18 missed). Added a
+fake-daemon integration harness over uds_http::serve_unix: each
+subcommand is driven against a temp UDS (DISPATCH_SOCKET/
+DISPATCH_TOKEN, serialized via an env lock) and asserted to send the
+expected method+path, killing the Ok(())-body mutants on rebuild/
+rebuild-world/converge/runs/jobs/job/log/events/stream_sse/registries.
+Dedicated tests cover the jobs/events query assembly, the stream_sse
+non-2xx structured-error recovery (both guard arms), and the socket/
+token env-resolver precedence. Extracted job_line() so the L<layer>
+default is unit-testable. tempfile added as a dev-dep.
+
 2026-06-06: migrated to the uds-http foundation crate.
 
 src/http.rs (323 lines) and src/sse.rs (202 lines) deleted; all
