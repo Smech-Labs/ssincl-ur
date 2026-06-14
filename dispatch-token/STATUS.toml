@@ -3,8 +3,10 @@ api_stable = false
 spec = "docs/design/autobuilder-pipeline.md#auth-model"
 progress_pct = 70
 last_invocation_works = true
-last_updated = "2026-05-18"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14: cargo-mutants sweep -- 41 mutants, 36 caught / 0 missed / 5 unviable (100% kill rate). The mint (lib.rs) and verify/authorize (verify.rs, since added here) paths are fully pinned by the existing unit suite: seed/key decode boundaries, the iat-skew and exp window arithmetic, the role hierarchy and scope-glob authorization, and the mint/verify round-trip. No new tests required.
+
 Initial scaffold. Extracted from two pre-existing inline copies of
 the same PASETO v4 public minting routine:
 
