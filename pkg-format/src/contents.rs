@@ -606,6 +606,74 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
     }
 
     #[test]
+    fn build_contents_view_footer_counts_every_entry() {
+        // minimal_meta carries exactly three file entries (a dir, a
+        // regular, a symlink). The footer's running total must reflect
+        // that; a frozen counter (e.g. `*= 1`, stuck at 0) would print
+        // "0 entries".
+        let tmp = tempfile::tempdir().unwrap();
+        write_meta(tmp.path(), "bin", "1.0.0", &minimal_meta("bin", "1.0.0"));
+        let (_, body) = build_contents_view(tmp.path(), "hello");
+        assert!(body.contains("3 entries"), "{body}");
+    }
+
+    #[test]
+    fn build_contents_view_appends_errors_section_only_when_errors_exist() {
+        // One parseable subpkg plus one unparseable pkg-meta in a
+        // sibling subpkg: the good manifest renders AND a trailing
+        // errors section is appended because errors is non-empty. A
+        // mutant dropping the `!` would skip the section here (and emit
+        // a bogus empty one on clean views).
+        let tmp = tempfile::tempdir().unwrap();
+        write_meta(tmp.path(), "bin", "1.0.0", &minimal_meta("bin", "1.0.0"));
+        write_meta(tmp.path(), "broken", "1.0.0", "not valid TOML !!");
+        let (_, body) = build_contents_view(tmp.path(), "hello");
+        assert!(body.contains("[bin "), "{body}");
+        assert!(body.contains("errors:"), "{body}");
+        assert!(body.contains("parse "), "{body}");
+
+        // A fully clean view carries no errors section at all.
+        let clean = tempfile::tempdir().unwrap();
+        write_meta(clean.path(), "bin", "1.0.0", &minimal_meta("bin", "1.0.0"));
+        let (_, clean_body) = build_contents_view(clean.path(), "hello");
+        assert!(!clean_body.contains("errors:"), "{clean_body}");
+    }
+
+    #[test]
+    fn subpkg_view_appends_errors_section_when_some_meta_fails() {
+        // Two arch dirs under one subpkg coordinate: one parses, one
+        // does not. The good manifest renders and the parse failure is
+        // surfaced in a trailing errors section (errors non-empty).
+        let tmp = tempfile::tempdir().unwrap();
+        let good = tmp.path().join("pkgs/hello/bin/1.0.0/1/x86_64");
+        std::fs::create_dir_all(&good).unwrap();
+        std::fs::write(good.join("pkg-meta"), minimal_meta("bin", "1.0.0")).unwrap();
+        let bad = tmp.path().join("pkgs/hello/bin/1.0.0/1/badarch");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(bad.join("pkg-meta"), "not valid TOML !!").unwrap();
+        let body = build_subpkg_contents_view(tmp.path(), "hello", "bin", "1.0.0", 1);
+        assert!(body.contains("hello 1.0.0-1.x86_64"), "{body}");
+        assert!(body.contains("errors:"), "{body}");
+        assert!(body.contains("parse "), "{body}");
+    }
+
+    #[test]
+    fn filtered_view_does_not_descend_past_the_subpkg_segment_cap() {
+        // MAX_SUBPKG_SEGMENTS bounds the filtered walk; a coordinate
+        // buried far deeper than the cap is intentionally not found.
+        // This only holds if the depth counter decrements on each
+        // descent -- a mutant freezing (`/ 1`) or growing (`+ 1`) it
+        // would walk arbitrarily deep and surface the buried meta.
+        let tmp = tempfile::tempdir().unwrap();
+        write_meta_encoded(tmp.path(), "a/b/c/d/e/f", "a/b/c/d/e/f", "1.0.0", 1);
+        let (_, body) = build_contents_view_filtered(tmp.path(), "hello", Some(("1.0.0", 1)));
+        assert!(
+            body.contains("no parseable pkg-meta"),
+            "a subpkg past the segment cap must not be found: {body}"
+        );
+    }
+
+    #[test]
     fn build_contents_view_merges_multiple_subpackages_sorted() {
         let tmp = tempfile::tempdir().unwrap();
         write_meta(tmp.path(), "bin", "1.0.0", &minimal_meta("bin", "1.0.0"));
