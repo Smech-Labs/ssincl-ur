@@ -47,6 +47,7 @@ CREATE TABLE osv_vuln (
     severity    TEXT,                   -- highest CVSS vector string (v4 > v3 > v2)
     cvss_score  REAL,                   -- numeric score from that vector (0.0-10.0)
     summary     TEXT,                   -- OSV record summary
+    references  TEXT,                   -- JSON array of {type, url} from OSV references[]
     PRIMARY KEY (osv_id, pkg_name)
 );
 CREATE INDEX osv_vuln_pkg ON osv_vuln(pkg_name);
