@@ -145,10 +145,17 @@
   // are already there. Tracked document-wide on capture so it works
   // regardless of which handler opens the dialog; keyboard activation
   // falls back to wherever the pointer last was.
+  //
+  // Clicks landing while a dialog is already open (e.g. a confirm
+  // button) do NOT move lastPointer: a chained sequence -- reap's
+  // confirm-then-info, say -- must keep every dialog anchored to the
+  // original click, not jump to wherever the previous one's button sat.
   let lastPointer = null;
+  let openDialogs = 0;
   document.addEventListener(
     "mousedown",
     (ev) => {
+      if (openDialogs > 0) return;
       lastPointer = { x: ev.clientX, y: ev.clientY };
     },
     true,
@@ -167,6 +174,7 @@
       settled = true;
       teardown();
       backdrop.remove();
+      openDialogs -= 1;
       return true;
     };
     const dismiss = () => {
@@ -213,6 +221,7 @@
     document.addEventListener("keydown", onKey);
     window.addEventListener("hashchange", dismiss);
     document.body.appendChild(backdrop);
+    openDialogs += 1;
     if (lastPointer) {
       const place = () => {
         const r = dialog.getBoundingClientRect();
