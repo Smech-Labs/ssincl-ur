@@ -2,8 +2,39 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 80
-last_updated = "2026-06-09"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14 (mutation pass): cargo mutants -p pkg-cli, initial run 67
+mutants -> 47 caught / 12 missed / 8 unviable (79.7%). The survivors
+were all in the command-dispatch + output + discovery paths, which the
+existing e2e/unit suites did not assert. Closed all 12; final run 68
+mutants, 60 caught / 0 missed / 8 unviable = 100%.
+
+Added (commit set):
+  common/store.rs: two unit tests pin that the canonical->flat fallback
+    only fires on NotFound -- a non-NotFound error at the canonical open
+    (ENOTDIR via a file where a dir is expected) or the flat open (EACCES,
+    root-skipped) propagates rather than being masked by the fallback or
+    relabelled NotFound.
+  common/repo.rs: a flat .pkg-meta manifest is indexed (not only .toml),
+    and a stray non-pkg-meta file in the canonical walk is skipped, not
+    parsed (kills the != and && mutants in the two scanners).
+  tests/mutation_kills.rs (new) + shared payload/sign/tuf helpers in
+    tests/support: query requires BOTH name and subpkg to match (kills
+    && -> ||); install --dry-run prints the fetch line when a blob is
+    needed (print_plan !is_empty guard); compose image dry-run prints the
+    resolved closure (image body -> Ok(())); compose root/slice print
+    their success line in human mode (the !ctx.json guards; slice gated on
+    mkfs.erofs); a bundle create -> install round-trip prints both
+    success lines.
+  cmd/install.rs: print_result could only be reached after Engine::apply,
+    which pkg_install::open hardwires to rootfs "/" -- the CLI has no
+    rootfs override, so no e2e test could drive it without writing to the
+    host, leaving its body -> () mutant unkillable. Replaced the void
+    print_result with a pure render_result(&TxResult, json) -> String and
+    moved the println! to the install/remove/upgrade callers; two unit
+    tests pin the human and json renderings. install.rs is now 9/9 caught.
+
 2026-06-09: `pkg compose root` -- materialize a closure into a
 target root directory via the compose-fhs backend.
 
