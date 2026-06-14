@@ -2,8 +2,11 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-disk.md"
 progress_pct = 10
-last_updated = "2026-05-15"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14 (mutation pass): cargo-mutants 7 mutants, 4 caught / 0 missed / 3 unviable = 100% kill
+rate; no new tests needed.
+
 2026-05-15: scaffolded. Crate compiles standalone and is wired to be
 added to the workspace `members` array via a separate isolated commit
 (per the scaffold-workspace-last rule).
