@@ -2,8 +2,16 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/catalog.md"
 progress_pct = 95
-last_updated = "2026-06-04"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14 (mutation pass): cargo mutants -p catalog under the
+workspace test-mutation config. 90 mutants: 78 caught, 0 missed, 12
+unviable -- 100% kill rate. No new tests needed; the existing
+load/signature/trust/types/raw-convert suites already pin every viable
+mutant (cross-reference checks, fingerprint/schema gates, trust-root
+path confinement and hash compare, snapshot-ref parsing). This clears
+the "Mutation testing pass" item listed under post-MVP polish below.
+
 2026-06-04 (latest): tuf_root_path is now confined to the
 trust/ directory fail-closed before any filesystem join.
 
