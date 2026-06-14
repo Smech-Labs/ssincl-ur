@@ -2,8 +2,17 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tar.md"
 progress_pct = 80
-last_updated = "2026-06-12"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14 (mutation pass): re-ran cargo mutants -p pkg-tar. 98
+mutants: 84 caught, 0 missed, 14 unviable -- 100% kill rate. Killed the
+one residual left below (read.rs:465 stage_file `+=` -> `*=`). The
+earlier read was that the staged-tmp counter had no observable effect,
+but freezing it at 0 hands two same-destination files identical tmp
+suffixes. New in-file unit test stage_file_advances_the_tmp_counter_per_call
+stages twice and pins both that the counter reaches 2 and that the two
+tmp siblings differ.
+
 2026-06-12 (follow-up tests for the mutation pass below): added
 boundary + role-name tests, full re-run now 83 caught / 1 missed / 14
 unviable = 98.8% (was 88.1%). tests/read.rs gained entry_count /
