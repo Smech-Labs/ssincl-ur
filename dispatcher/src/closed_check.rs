@@ -31,18 +31,24 @@ use std::path::Path;
 use crate::config::StageRepoConfig;
 use autobuilder_deps::{ClosureResolver, ManifestRef, RecipeName, Registry};
 use pkg_format::Manifest;
-use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, Resolver};
+use pkg_resolve::{ConflictReason, Goal, PackageId, PackageSpec, RepoIndex, ResolutionError, Resolver};
 
 use crate::error::Error;
 
 /// A [`ClosureResolver`] backed by the manifests of one stage repo.
 struct RepoManifestResolver {
     index: RepoIndex,
+    /// When true (the faithful native-only model), a build-dep whose
+    /// closure cannot be satisfied from this index yields a synthetic
+    /// escape naming the unsatisfiable capability -- the thing only the
+    /// seed could have provided. When false (the chain model), an
+    /// unsatisfiable goal is best-effort-skipped.
+    surface_failures: bool,
 }
 
 impl RepoManifestResolver {
     fn from_repo_root(root: &Path) -> Result<Self, Error> {
-        Self::from_repo_roots(&[root])
+        Self::from_repo_roots(&[root], false)
     }
 
     /// Build the index from a priority chain of repo roots (highest
@@ -50,13 +56,14 @@ impl RepoManifestResolver {
     /// one index; the resolver's newest-(version, release)-wins
     /// selection lets a native rebuild shadow the seed build of the same
     /// capability, matching the layered buildroot a real build sees.
-    fn from_repo_roots(roots: &[&Path]) -> Result<Self, Error> {
+    fn from_repo_roots(roots: &[&Path], surface_failures: bool) -> Result<Self, Error> {
         let mut manifests = Vec::new();
         for root in roots {
             manifests.extend(read_repo_manifests(root)?);
         }
         Ok(Self {
             index: RepoIndex::from_manifests(manifests),
+            surface_failures,
         })
     }
 
@@ -86,25 +93,60 @@ impl ClosureResolver for RepoManifestResolver {
             if id.name != name.as_str() || id.subpkg == "debug" || id.subpkg == "debugsrc" {
                 continue;
             }
-            let Ok(closure) = resolver.resolve(&[Goal::Install(PackageSpec::any(id.clone()))])
-            else {
-                continue;
-            };
-            for sel in closure.install {
-                let key = (sel.id.name.clone(), sel.id.subpkg.clone(), sel.version.clone());
-                if !seen.insert(key) {
-                    continue;
+            match resolver.resolve(&[Goal::Install(PackageSpec::any(id.clone()))]) {
+                Ok(closure) => {
+                    for sel in closure.install {
+                        let key = (sel.id.name.clone(), sel.id.subpkg.clone(), sel.version.clone());
+                        if !seen.insert(key) {
+                            continue;
+                        }
+                        let release = self.release_of(&sel.id, &sel.version);
+                        out.push(ManifestRef {
+                            name: sel.id.name,
+                            subpackage: sel.id.subpkg,
+                            version: sel.version,
+                            release,
+                        });
+                    }
                 }
-                let release = self.release_of(&sel.id, &sel.version);
-                out.push(ManifestRef {
-                    name: sel.id.name,
-                    subpackage: sel.id.subpkg,
-                    version: sel.version,
-                    release,
-                });
+                Err(e) => {
+                    // Faithful model: an unsatisfiable closure means the
+                    // registry cannot supply this build-dep without the
+                    // seed. Surface the missing capability as a synthetic
+                    // escape (it names no recipe, so check_closed flags
+                    // it). Chain model: best-effort skip.
+                    if self.surface_failures {
+                        if let Some(missing) = unsatisfiable_capability(&e) {
+                            let key = (missing.clone(), "<unresolved>".to_string(), String::new());
+                            if seen.insert(key) {
+                                out.push(ManifestRef {
+                                    name: missing,
+                                    subpackage: "<unresolved>".to_string(),
+                                    version: String::new(),
+                                    release: 0,
+                                });
+                            }
+                        }
+                    }
+                }
             }
         }
         Ok(out)
+    }
+}
+
+/// The capability a resolution failure could not satisfy, when the
+/// failure is a missing provider (the closed-set-relevant case). Version
+/// conflicts and explicit conflicts are different problems and return
+/// `None`.
+fn unsatisfiable_capability(e: &ResolutionError) -> Option<String> {
+    match e {
+        ResolutionError::NoCandidate { name, .. } => Some(name.clone()),
+        ResolutionError::Conflict(c) => match &c.reason {
+            ConflictReason::MissingProvider { missing } => Some(missing.clone()),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -172,7 +214,26 @@ pub fn check_bootstrap_closed(registry: &Registry, buildroot_root: &Path) -> Res
 /// seed underneath, so an escape names a package the build actually
 /// pulled from the seed and that no registry recipe rebuilds.
 pub fn check_bootstrap_closed_chain(registry: &Registry, roots: &[&Path]) -> Result<(), Error> {
-    let resolver = RepoManifestResolver::from_repo_roots(roots)?;
+    let resolver = RepoManifestResolver::from_repo_roots(roots, false)?;
+    autobuilder_deps::check_closed(registry, &resolver)?;
+    Ok(())
+}
+
+/// The faithful closed-set check: resolve every recipe's declared build
+/// closure against the **native output repo alone** (`native_root` --
+/// `stage-dev`, or `bootstrap-stage1` once the round runs), with no seed
+/// in the index. This models stage2's all-native buildroot, the state
+/// the closed-set check exists to prove we can reach.
+///
+/// Unlike the chain forms, a build-dep whose closure the registry can't
+/// satisfy surfaces as an escape naming the missing capability (the
+/// resolver's `surface_failures` mode), rather than being shadowed by a
+/// newer seed copy. This is the form that does not throw the
+/// perl-interpreter-style false positive: our `perl` ships `/usr/bin/perl`,
+/// so a native-only resolution of a perl-needing closure succeeds and
+/// never reaches for the seed.
+pub fn check_native_closed(registry: &Registry, native_root: &Path) -> Result<(), Error> {
+    let resolver = RepoManifestResolver::from_repo_roots(&[native_root], true)?;
     autobuilder_deps::check_closed(registry, &resolver)?;
     Ok(())
 }
@@ -279,7 +340,7 @@ mod tests {
             mani("foo", "bin", &["libfoo.so.1"], &[]),
             mani("libfoo", "lib", &[], &["libfoo.so.1"]),
         ]);
-        let r = RepoManifestResolver { index };
+        let r = RepoManifestResolver { index, surface_failures: false };
         let mut got: Vec<String> = r
             .resolve(&"foo".into())
             .unwrap()
@@ -299,7 +360,7 @@ mod tests {
             mani("foo", "debug", &["libdebugonly.so.1"], &[]),
             mani("libdebugonly", "lib", &[], &["libdebugonly.so.1"]),
         ]);
-        let r = RepoManifestResolver { index };
+        let r = RepoManifestResolver { index, surface_failures: false };
         let got: Vec<String> = r
             .resolve(&"foo".into())
             .unwrap()
@@ -314,7 +375,7 @@ mod tests {
         let mut m = mani("foo", "bin", &[], &[]);
         m.package.release = 7;
         let index = RepoIndex::from_manifests(vec![m]);
-        let r = RepoManifestResolver { index };
+        let r = RepoManifestResolver { index, surface_failures: false };
         let out = r.resolve(&"foo".into()).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].release, 7);
@@ -323,7 +384,7 @@ mod tests {
     #[test]
     fn resolve_unknown_name_is_empty() {
         let index = RepoIndex::from_manifests(vec![mani("foo", "bin", &[], &[])]);
-        let r = RepoManifestResolver { index };
+        let r = RepoManifestResolver { index, surface_failures: false };
         assert!(r.resolve(&"ghost".into()).unwrap().is_empty());
     }
 

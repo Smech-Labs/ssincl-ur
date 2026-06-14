@@ -270,6 +270,41 @@ fn chain_resolution_surfaces_seed_leak_that_single_repo_hides() {
 }
 
 #[test]
+fn native_check_flags_capability_no_recipe_provides() {
+    // Faithful native-only model: `tool`'s closure needs a soname no
+    // native package provides -> resolution fails -> the missing
+    // capability is the escape (not a shadowed seed manifest).
+    let reg = registry(vec![recipe("app", &["tool"]), recipe("tool", &[])]);
+    let native = tempfile::tempdir().unwrap();
+    write_pkg_meta(native.path(), &mani("app", "bin", &[], &[]));
+    write_pkg_meta(native.path(), &mani("tool", "bin", &["libgone.so.1"], &[]));
+
+    match dispatcher::check_native_closed(&reg, native.path()) {
+        Err(dispatcher::Error::Deps(autobuilder_deps::Error::ClosureEscape { escapes, .. })) => {
+            assert!(escapes.contains("libgone.so.1"), "got {escapes}");
+        }
+        other => panic!("expected a ClosureEscape, got {other:?}"),
+    }
+}
+
+#[test]
+fn native_check_passes_when_provider_is_native() {
+    // Same shape, but a native recipe provides the soname -> the closure
+    // resolves entirely within the registry -> closed. No seed needed.
+    let reg = registry(vec![
+        recipe("app", &["tool"]),
+        recipe("tool", &["libgone"]),
+        recipe("libgone", &[]),
+    ]);
+    let native = tempfile::tempdir().unwrap();
+    write_pkg_meta(native.path(), &mani("app", "bin", &[], &[]));
+    write_pkg_meta(native.path(), &mani("tool", "bin", &["libgone.so.1"], &[]));
+    write_pkg_meta(native.path(), &mani("libgone", "lib", &[], &["libgone.so.1"]));
+
+    assert!(dispatcher::check_native_closed(&reg, native.path()).is_ok());
+}
+
+#[test]
 fn round_gate_passes_for_closed_registry() {
     let reg = registry(vec![
         recipe("app", &["tool"]),

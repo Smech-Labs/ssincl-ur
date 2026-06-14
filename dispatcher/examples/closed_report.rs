@@ -1,27 +1,27 @@
 //! Ad-hoc closed-set diagnostic: load a recipe registry and resolve
-//! every recipe's build closure against a priority chain of stage repos,
-//! printing each package the builds pull that no recipe in the registry
-//! rebuilds (i.e. what the registry still leans on the seed for).
+//! every recipe's declared build closure against the NATIVE output repo
+//! alone (the faithful stage2 model -- no seed), printing each capability
+//! the registry cannot satisfy from its own outputs.
 //!
 //!   cargo run -p dispatcher --example closed_report -- \
-//!       data/recipes/dev  data/repo/stage-dev data/repo/stage0
+//!       data/recipes/dev  data/repo/stage-dev
 //!
-//! First arg: registry dir (holds registry.toml). Remaining args: stage
-//! repo roots, highest priority first (native outputs, then the seed).
+//! First arg: registry dir (holds registry.toml). Second arg: the native
+//! output repo root (stage-dev, or bootstrap-stage1 once the round runs).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.len() < 2 {
+    if args.len() != 2 {
         eprintln!(
-            "usage: closed_report <registry-dir> <repo-root> [<repo-root> ...]\n\
-             example: closed_report data/recipes/dev data/repo/stage-dev data/repo/stage0"
+            "usage: closed_report <registry-dir> <native-repo-root>\n\
+             example: closed_report data/recipes/dev data/repo/stage-dev"
         );
         std::process::exit(2);
     }
     let registry_dir = PathBuf::from(&args[0]);
-    let roots: Vec<PathBuf> = args[1..].iter().map(PathBuf::from).collect();
+    let native_root = PathBuf::from(&args[1]);
 
     let registry = match autobuilder_deps::load(&registry_dir) {
         Ok(r) => r,
@@ -30,20 +30,14 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
-
     eprintln!(
-        "registry {} ({} recipes) resolved against: {}",
+        "registry {} ({} recipes) resolved against native repo: {}",
         registry.manifest.registry.name,
         registry.recipes.len(),
-        roots
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join(" -> ")
+        native_root.display()
     );
 
-    match dispatcher::check_bootstrap_closed_chain(&registry, &root_refs) {
+    match dispatcher::check_native_closed(&registry, &native_root) {
         Ok(()) => println!("CLOSED: every build closure is produced within the registry."),
         Err(dispatcher::Error::Deps(autobuilder_deps::Error::ClosureEscape { count, escapes })) => {
             println!("NOT CLOSED: {count} escape(s):");

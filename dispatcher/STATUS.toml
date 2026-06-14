@@ -4,6 +4,37 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-06-13"
 notes = """
+2026-06-14: closed-set check FIDELITY FIX. The chain model
+(resolve over [stage-dev, stage0], newest-wins) was wrong: it injected
+the seed (absent at stage2) and let a newer seed copy shadow a native
+provider -- the perl-interpreter false positive (our perl ships
+/usr/bin/perl; the seed's newer perl-interpreter 5.42.2 won newest-wins
+over our 5.40.4). New faithful model: check_native_closed(registry,
+native_root) resolves each declared build closure against the native
+output repo ALONE (stage2's all-native buildroot), and a build-dep whose
+closure the registry can't satisfy surfaces as an escape naming the
+missing capability (RepoManifestResolver.surface_failures via
+pkg_resolve NoCandidate/MissingProvider). Needed a one-line additive
+export of pkg_resolve::ConflictReason.
+
+First faithful run, dev registry over stage-dev: perl-interpreter GONE
+(was a false positive); 17 real escapes, two root causes:
+  - soname:libbz2.so.1 -- our bzip2 ships only /usr/lib/libbz2.a
+    (subpkgs bin/debug/dev/man/staticdev, NO shared lib). python,
+    systemd, setuptools, etc. link libbz2.so.1; they got it from the
+    seed at build, unresolvable at stage2.
+  - interp:python -- our python ships /usr/bin/python3 + python3.14 but
+    no bare /usr/bin/python, so #!/usr/bin/env python scripts can't
+    resolve without the seed.
+Both are recipe-level fixes via designer (bzip2 build the shared lib;
+python add the /usr/bin/python symlink or consumers use python3).
+
+closed_report example now takes (registry, native-repo) and calls
+check_native_closed. The chain forms (check_bootstrap_closed/_chain) and
+P1/P2 wiring are unchanged but point at the wrong repo under the new
+model -- re-pointing them to native outputs is a follow-up. 2 new tests
+(faithful escape, native-provider closed); 9 in tests/closed_check.rs.
+
 2026-06-14: closed-set diagnostic + chain resolution. New
 check_bootstrap_closed_chain(registry, &[roots]) resolves against a
 priority chain of stage repos (native outputs over seed, newest-wins) --
