@@ -2,8 +2,11 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/test-repro.md"
 progress_pct = 95
-last_updated = "2026-06-06"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14 (mutation pass): cargo-mutants 10 mutants, 8 caught / 0 missed / 2 unviable = 100% kill
+rate; no new tests needed.
+
 2026-06-06: entry_digest rewired onto pkg-build's newly exported
 pub fn entry_digest_bytes(&FileEntry) -> Vec<u8>. The local hand-copy
 of the per-entry byte layout (TAG_* constants + the match arm encoder
