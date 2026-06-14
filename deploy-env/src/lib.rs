@@ -319,4 +319,32 @@ mod tests {
             "/h/d.env"
         );
     }
+
+    // The two process-env entry points read real env vars, so they sit
+    // apart from the pure-arg tests above. No other test in this crate
+    // touches HOME or URLINUX_DATA_ROOT, so manipulating them here does
+    // not race the rest of the suite.
+    #[test]
+    fn env_entry_points_read_the_process_environment() {
+        unsafe {
+            std::env::set_var("HOME", "/env-home");
+            std::env::remove_var(DATA_ROOT_VAR);
+        }
+        assert_eq!(
+            deploy_env_path(),
+            Some(PathBuf::from("/env-home").join(DEPLOY_ENV_SUBPATH)),
+            "deploy_env_path must join HOME with the subpath, not return None or an empty path"
+        );
+
+        unsafe {
+            std::env::set_var(DATA_ROOT_VAR, "/from-real-env");
+        }
+        let r = data_root().unwrap().expect("env var set, must resolve");
+        assert_eq!(r.path, Path::new("/from-real-env"));
+        assert_eq!(r.source, Source::EnvVar);
+
+        unsafe {
+            std::env::remove_var(DATA_ROOT_VAR);
+        }
+    }
 }
