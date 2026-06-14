@@ -2,8 +2,13 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-classify.md"
 progress_pct = 100
-last_updated = "2026-06-13"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14 (mutation pass): cargo-mutants 36 mutants, 26 caught /
+0 missed / 10 unviable = 100% kill rate (no new tests needed). This
+supersedes the "mutation testing not run yet" note in the 2026-05-11
+block below; the existing suite already kills every viable mutant.
+
 2026-06-13: ELF helpers in /usr/libexec now route to bin, not lib.
 
 `lib*` matches `libexec`, so the `/usr/lib*/** [elf] -> lib` backstop
