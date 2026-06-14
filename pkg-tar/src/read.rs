@@ -579,6 +579,27 @@ mod cleanup_guard_tests {
     }
 
     #[test]
+    fn stage_file_advances_the_tmp_counter_per_call() {
+        // The counter disambiguates staged tmp siblings; it must advance
+        // on every stage_file call. A mutant that froze it (e.g. `*= 1`,
+        // leaving it at 0) would hand identical tmp suffixes to two files
+        // staged at the same destination. Drive two calls and pin both the
+        // counter and that the two staged tmps differ.
+        let tmp_dir = TempDir::new().unwrap();
+        let mut counter: u64 = 0;
+        let mut guard = CleanupGuard::arm();
+        stage_file(tmp_dir.path(), "a", b"a", &mut counter, &mut guard).unwrap();
+        stage_file(tmp_dir.path(), "a", b"a", &mut counter, &mut guard).unwrap();
+        assert_eq!(counter, 2, "counter must advance once per stage_file");
+        assert_ne!(
+            guard.staged[0].tmp, guard.staged[1].tmp,
+            "same-destination stages must get distinct tmp siblings"
+        );
+        // Disarm so Drop does not race the TempDir teardown.
+        guard.commit_all().unwrap();
+    }
+
+    #[test]
     fn commit_all_disarms_drop() {
         let tmp_dir = TempDir::new().unwrap();
         let tmp_a = tmp_dir.path().join("a.pkgtar-tmp.0");
