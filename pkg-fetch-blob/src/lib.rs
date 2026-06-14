@@ -297,6 +297,14 @@ mod tests {
     const SHA: &str = "1122334455667788990011223344556677889900112233445566778899001122";
 
     #[test]
+    fn default_max_bytes_is_exactly_four_gib() {
+        // Pins the documented 4 GiB cap so the constant's arithmetic
+        // (4 * 1024 * 1024 * 1024) cannot drift to a different operator.
+        assert_eq!(DEFAULT_MAX_BYTES, 4u64 * 1024 * 1024 * 1024);
+        assert_eq!(DEFAULT_MAX_BYTES, 4_294_967_296);
+    }
+
+    #[test]
     fn blob_url_is_canonical_layout() {
         let store = HttpStore::new("https://example.com").unwrap();
         assert_eq!(

@@ -303,3 +303,70 @@ fn http_get_streaming(url: &str, read_timeout_secs: u64) -> Result<Box<dyn Read 
     };
     Ok(Box::new(resp.into_reader()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pkg_tuf::{Root, Snapshot, TargetFile, Targets, Timestamp, Verified};
+    use std::collections::BTreeMap;
+
+    fn view_with_keys(keys: &[&str]) -> TufView {
+        let exp = "2099-01-01T00:00:00Z".to_string();
+        let mut targets = Targets::new(1, exp.clone());
+        for k in keys {
+            targets.targets.insert(
+                (*k).to_string(),
+                TargetFile {
+                    length: 0,
+                    hashes: BTreeMap::new(),
+                    custom: None,
+                },
+            );
+        }
+        TufView {
+            verified: Verified {
+                root: Root::new(1, exp.clone()),
+                timestamp: Timestamp::new(1, exp.clone()),
+                snapshot: Snapshot::new(1, exp),
+                targets,
+            },
+        }
+    }
+
+    #[test]
+    fn metadata_max_default_is_exactly_sixteen_mib() {
+        assert_eq!(DEFAULT_METADATA_MAX_BYTES, 16u64 * 1024 * 1024);
+        assert_eq!(DEFAULT_METADATA_MAX_BYTES, 16_777_216);
+    }
+
+    #[test]
+    fn pkg_meta_keys_requires_both_prefix_and_suffix() {
+        let view = view_with_keys(&[
+            "pkgs/foo/bin/1.0.0/1/x86_64/pkg-meta", // matches both predicates
+            "pkgs/foo/bin/1.0.0/1/x86_64/data",     // prefix only
+            "metadata/snapshot/pkg-meta",           // suffix only
+        ]);
+        let got: Vec<&String> = view.pkg_meta_keys().collect();
+        assert_eq!(got.len(), 1, "only pkgs/.../pkg-meta qualifies: {got:?}");
+        assert!(got[0].starts_with("pkgs/") && got[0].ends_with("/pkg-meta"));
+        // target_keys is the unfiltered view -- it sees all three.
+        assert_eq!(view.target_keys().count(), 3);
+        assert!(view.target("pkgs/foo/bin/1.0.0/1/x86_64/data").is_some());
+    }
+
+    #[test]
+    fn base_url_strips_trailing_slash_and_is_returned_verbatim() {
+        let exp = "2099-01-01T00:00:00Z".to_string();
+        let client = TufClient::new("https://example.com/repo/", Root::new(1, exp)).unwrap();
+        assert_eq!(client.base_url(), "https://example.com/repo");
+    }
+
+    #[test]
+    fn new_rejects_a_non_http_base_url() {
+        let exp = "2099-01-01T00:00:00Z".to_string();
+        assert!(matches!(
+            TufClient::new("ftp://example.com", Root::new(1, exp)),
+            Err(Error::InvalidBaseUrl(..))
+        ));
+    }
+}

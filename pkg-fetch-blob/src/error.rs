@@ -68,3 +68,33 @@ impl Error {
         std::io::Error::new(kind, self.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn into_io_preserves_the_inner_io_kind() {
+        // The Error::Io arm must forward the wrapped source's kind, not
+        // collapse to ErrorKind::Other like the catch-all does.
+        let inner = std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "short read");
+        let io = Error::Io {
+            url: "http://x/blob".into(),
+            source: inner,
+        }
+        .into_io();
+        assert_eq!(io.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn into_io_maps_notfound_and_falls_through_to_other() {
+        assert_eq!(
+            Error::NotFound { sha256: "ab".into(), url: "u".into() }.into_io().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            Error::TufChain("bad".into()).into_io().kind(),
+            std::io::ErrorKind::Other
+        );
+    }
+}

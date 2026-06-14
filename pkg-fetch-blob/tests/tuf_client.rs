@@ -317,6 +317,58 @@ fn target_missing_from_view_surfaces_clearly() {
 }
 
 #[test]
+fn open_target_accepts_a_body_exactly_at_the_size_cap() {
+    // cap == target.length must be allowed: the check is `cap >
+    // target_max_bytes`, so an off-by-one to `>=`/`==` would reject a
+    // body sized exactly at the limit.
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    let manifest_bytes = publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view = client.refresh().unwrap();
+    let key = view.pkg_meta_keys().next().unwrap().clone();
+    let len = view.target(&key).unwrap().length;
+
+    let capped =
+        TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap().with_target_max_bytes(len);
+    let view = capped.refresh().unwrap();
+    let mut reader = capped
+        .open_target(&view, &key)
+        .expect("a body exactly at the cap must be accepted");
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf).expect("read");
+    assert_eq!(buf, manifest_bytes);
+}
+
+#[test]
+fn refresh_accepts_metadata_exactly_at_the_size_cap() {
+    // Set metadata_max_bytes to the largest of the three metadata
+    // files: that file's running total reaches the cap exactly at EOF,
+    // and the check `total > metadata_max_bytes` must still pass.
+    // `>=`/`==` mutants would trip BodyTooLarge and fail the refresh.
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let largest = ["timestamp.json", "snapshot.json", "targets.json"]
+        .iter()
+        .map(|n| std::fs::metadata(tmp.path().join("metadata").join(n)).unwrap().len())
+        .max()
+        .unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_metadata_max_bytes(largest);
+    let view = client.refresh().expect("metadata exactly at the cap must verify");
+    assert_eq!(view.pkg_meta_keys().count(), 1);
+}
+
+#[test]
 fn two_publishes_visible_after_re_refresh() {
     // Targets get added across publishes; a re-refresh sees both.
     let tmp = tempfile::tempdir().unwrap();
