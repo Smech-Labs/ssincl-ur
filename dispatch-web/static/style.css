@@ -279,7 +279,7 @@ table.builds td:first-child, table.builds th:first-child {
   font-family: var(--mono);
   white-space: nowrap;
   letter-spacing: -0.05em;
-  color: var(--running);
+  color: var(--fg-mute);
 }
 .fixed-point-progress { display: block; margin-top: 0.3em; }
 .phase-strip-label { color: var(--fg-mute); font-variant-numeric: tabular-nums; }
