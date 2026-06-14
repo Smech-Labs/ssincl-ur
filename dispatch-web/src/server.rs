@@ -415,7 +415,11 @@ fn router(
 /// Wraps every route (local handlers and the dispatcher/designer/license
 /// proxies alike), so a slow page localizes to one endpoint before
 /// drilling into whether the cost is a local journal read or the proxied
-/// upstream. Read-only profiling; never touches the response.
+/// upstream. Read-only profiling; never touches the response. Only requests
+/// at or above SLOW_REQUEST_MS are logged -- fast polls (slots, diskfree)
+/// would otherwise drown the journal once the warm path is fast.
+const SLOW_REQUEST_MS: u128 = 250;
+
 async fn time_request(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let method = req.method().clone();
     let path = req
@@ -425,11 +429,13 @@ async fn time_request(req: axum::extract::Request, next: axum::middleware::Next)
         .unwrap_or_else(|| req.uri().path().to_string());
     let started = std::time::Instant::now();
     let resp = next.run(req).await;
-    eprintln!(
-        "dispatch-web: [req] {method} {path} -> {} {} ms",
-        resp.status().as_u16(),
-        started.elapsed().as_millis()
-    );
+    let elapsed = started.elapsed().as_millis();
+    if elapsed >= SLOW_REQUEST_MS {
+        eprintln!(
+            "dispatch-web: [req] {method} {path} -> {} {elapsed} ms",
+            resp.status().as_u16(),
+        );
+    }
     resp
 }
 
