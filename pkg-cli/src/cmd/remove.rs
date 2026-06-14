@@ -28,6 +28,6 @@ pub fn run(ctx: &Ctx, args: RemoveArgs) -> Result<(), Error> {
     let result = engine
         .apply(plan)
         .map_err(|e| Error::Install(e.to_string()))?;
-    super::install::print_result(&result, ctx.json);
+    println!("{}", super::install::render_result(&result, ctx.json));
     Ok(())
 }

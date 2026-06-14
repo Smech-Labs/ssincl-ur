@@ -25,7 +25,7 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     let result = engine
         .apply(plan)
         .map_err(|e| Error::Install(e.to_string()))?;
-    print_result(&result, ctx.json);
+    println!("{}", render_result(&result, ctx.json));
     Ok(())
 }
 
@@ -76,7 +76,10 @@ pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool) {
     }
 }
 
-pub(crate) fn print_result(r: &pkg_install::TxResult, json: bool) {
+/// Render the transaction-result summary. Pure so it is unit-testable
+/// without driving a real `Engine::apply` (which targets rootfs `/` and
+/// cannot be sandboxed from the CLI). Callers `println!` the result.
+pub(crate) fn render_result(r: &pkg_install::TxResult, json: bool) -> String {
     if json {
         let v = serde_json::json!({
             "ok": true,
@@ -84,10 +87,13 @@ pub(crate) fn print_result(r: &pkg_install::TxResult, json: bool) {
             "installed_count": r.installed.len(),
             "removed_count":   r.removed.len(),
         });
-        println!("{}", serde_json::to_string_pretty(&v).unwrap());
-        return;
+        return serde_json::to_string_pretty(&v).unwrap();
     }
-    println!("Transaction complete: {} installed, {} removed", r.installed.len(), r.removed.len());
+    format!(
+        "Transaction complete: {} installed, {} removed",
+        r.installed.len(),
+        r.removed.len()
+    )
 }
 
 fn sel_json(s: &pkg_resolve::Selected) -> serde_json::Value {
@@ -96,4 +102,38 @@ fn sel_json(s: &pkg_resolve::Selected) -> serde_json::Value {
         "subpkg":  s.id.subpkg,
         "version": s.version,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(installed: usize, removed: usize) -> pkg_install::TxResult {
+        let mk = |n, who: &str| {
+            (0..n)
+                .map(|i| pkg_state::PackageId::new(format!("{who}{i}"), "bin"))
+                .collect::<Vec<_>>()
+        };
+        pkg_install::TxResult {
+            installed: mk(installed, "in"),
+            removed: mk(removed, "rm"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn render_result_human_reports_counts() {
+        let s = render_result(&result(2, 1), false);
+        assert_eq!(s, "Transaction complete: 2 installed, 1 removed");
+    }
+
+    #[test]
+    fn render_result_json_carries_counts() {
+        let s = render_result(&result(3, 0), true);
+        let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["kind"], "tx-result");
+        assert_eq!(v["installed_count"], 3);
+        assert_eq!(v["removed_count"], 0);
+    }
 }
