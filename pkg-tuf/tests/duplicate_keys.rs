@@ -192,6 +192,38 @@ fn unsupported_spec_version_is_rejected_at_parse() {
 }
 
 #[test]
+fn non_object_for_unique_map_field_names_the_expected_shape() {
+    // When a field that uses the unique-keys visitor receives a non-object
+    // (here `keys` is a string), serde surfaces the visitor's `expecting`
+    // description in the error. Pins that the visitor actually describes
+    // "a JSON object with unique keys" rather than emitting an empty
+    // expectation -- a wrong-type root must still produce an actionable
+    // diagnostic, not a blank "expected ".
+    let json = r#"{
+        "signed": {
+            "_type": "root",
+            "spec_version": "1.0.30",
+            "version": 1,
+            "expires": "2099-01-01T00:00:00Z",
+            "consistent_snapshot": true,
+            "keys": "not-an-object",
+            "roles": {}
+        },
+        "signatures": []
+    }"#;
+    match Signed::<pkg_tuf::Root>::parse(json.as_bytes()) {
+        Err(Error::Json(e)) => {
+            let msg = e.to_string();
+            assert!(
+                msg.contains("a JSON object with unique keys"),
+                "error must carry the visitor's expecting description, got: {msg}"
+            );
+        }
+        other => panic!("expected Error::Json type error, got {other:?}"),
+    }
+}
+
+#[test]
 fn unique_keys_still_parse_cleanly() {
     // Negative test: ensure the new validation doesn't reject the
     // canonical no-duplicate shape.
