@@ -2,8 +2,28 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tuf.md"
 progress_pct = 95
-last_updated = "2026-06-12"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14 (mutation pass): cargo mutants -p pkg-tuf, 244 mutants ->
+215 caught / 4 missed / 25 unviable (98.2%). All 4 survivors were in
+de.rs's duplicate-key visitors. Killed the one that is observable:
+de.rs:49 UniqueMapVisitor::expecting -> Ok(()) -- a new test feeds a
+non-object for a unique-map field (root "keys" as a string) so serde
+surfaces the visitor's expecting description, asserting the error
+carries "a JSON object with unique keys" (tests/duplicate_keys.rs
+non_object_for_unique_map_field_names_the_expected_shape). Scoped
+re-run of de.rs: 13 mutants, 6 caught / 3 missed / 4 unviable; new
+crate kill rate 216/219 = 98.6%. The remaining 3 are equivalent:
+  de.rs:75 visit_none and de.rs:79 visit_unit -> Ok(Default::default()):
+    the visitor's Value is Option<BTreeMap<..>>, whose Default is None,
+    identical to the real Ok(None). No test can distinguish.
+  de.rs:71 UniqueMapOptVisitor::expecting -> Ok(()): serde_json's
+    deserialize_option dispatches null -> visit_none and present ->
+    visit_some(deserializer) and never type-checks against this
+    visitor, so its expecting text is unreachable. A wrong-type value
+    for an Option<map> field routes through visit_some into the inner
+    UniqueMapVisitor (de.rs:49, now killed), never this one.
+
 2026-06-12 (mutation pass): cargo mutants -p pkg-tuf re-run on the
 current tree. 244 mutants: 215 caught, 4 missed, 25 unviable -- 98.2%
 kill rate (caught/(caught+missed)), comfortably above the >=80%
