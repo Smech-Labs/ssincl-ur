@@ -21,6 +21,7 @@ Can all start on day one, in parallel.
 | `triggers-core` | -- | M (3w) |
 | `autobuilder-patch` | -- | S (2w) |
 | `autobuilder-license` | askalono | S (2w) |
+| `autobuilder-cve` | rusqlite | S (3w) |
 | `test-vm` | qemu | M (4w) |
 | `test-fuzz` | cargo-fuzz | M (3w) |
 | `test-corpus` | -- | continuous |
@@ -44,6 +45,8 @@ Can all start on day one, in parallel.
 | `pkg-build` (core) | pkg-format, pkg-sandbox, pkg-strip |
 | `triggers-runner` | triggers-core, pkg-sandbox |
 | `autobuilder-classify` | pkg-format |
+| `repo-search` | pkg-format (+ rusqlite/FTS5) |
+| `cve-mcp` | autobuilder-cve, mcp-stdio, dispatch-token |
 
 `pkg-build`'s core (sandbox + phase runner) is Tier 1. Its **hermetic-build mode** -- which materializes a buildroot via `compose-fhs` from a `pkg-resolve` closure -- requires `compose-fhs` (Tier 4) and so comes online at Tier 5. The component itself doesn't move tiers; the feature does. See [`design/buildroot.md`](design/buildroot.md).
 
@@ -76,7 +79,8 @@ Can all start on day one, in parallel.
 | `autobuilder-deps` | autobuilder-core (recipe parsing), pkg-format |
 | `compose-registry` | compose-core, pkg-format, pkg-resolve, pkg-tuf |
 | `upstream-watcher` | designer (designer-mcp tool surface) |
-| `dispatcher` | autobuilder-core, autobuilder-deps, autobuilder-api, pkg-format, pkg-sign, pkg-tuf |
+| `dispatcher` | autobuilder-core, autobuilder-deps, autobuilder-api, pkg-format, pkg-sign, pkg-tuf, repo-search |
+| `cve-watcher` | autobuilder-cve, autobuilder-rebuild, repo-server (promoted-set read) |
 | `submission-ui` | autobuilder-core, manifest-diff-ui |
 | `removal-workflow` | pkg-resolve, repo-server |
 
