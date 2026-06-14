@@ -48,10 +48,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use autobuilder_api::{ArtifactRef, JobId};
+use autobuilder_api::{ArtifactRef, JobEvent, JobId};
 use sha2::{Digest, Sha256};
 
 use crate::Error;
+use crate::clock::now_rfc3339;
 use crate::config::{StageRepoConfig, load_config};
 use crate::publisher::{PublishItem, StageRepoPublisher};
 use crate::publisher_fs::FilesystemPublisher;
@@ -179,6 +180,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             &job.run_id,
             cfg.license_reference_dir.as_deref(),
             closure_store.as_deref(),
+            &store,
         )
         .inspect_err(|e| {
             // Classify before propagating so the executor's
@@ -505,7 +507,27 @@ fn run_real_pipeline(
     run_id: &autobuilder_api::RunId,
     license_reference_dir: Option<&Path>,
     closure_store: Option<&Path>,
+    store: &dyn StateStore,
 ) -> Result<Vec<ArtifactRef>, Error> {
+    // Coarse build-phase progress for the job-detail view. The worker
+    // is the only place that sees these boundaries (the daemon spawns
+    // it as a subprocess), so it appends the events to job_events via
+    // its own store handle; the events SSE replays them. Best-effort:
+    // a progress event must never fail the build, hence `let _ =`.
+    let phase_jid = JobId::from(job_id);
+    let phase_start = |phase: &str| {
+        let _ = store.append_event(
+            &phase_jid,
+            &JobEvent::PhaseStart { ts: now_rfc3339(), phase: phase.to_string() },
+        );
+    };
+    let phase_end = |phase: &str, duration_s: u64| {
+        let _ = store.append_event(
+            &phase_jid,
+            &JobEvent::PhaseEnd { ts: now_rfc3339(), phase: phase.to_string(), duration_s },
+        );
+    };
+
     let seed_hex = stage_cfg
         .signing_key_seed_hex
         .as_ref()
@@ -526,10 +548,13 @@ fn run_real_pipeline(
 
     let probes = default_probes();
 
+    phase_start("sysroot");
+    let sysroot_started = Instant::now();
     let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, recipe, stage_repos, closure_store, WORKER_STRIP_POLICY)? {
         Some((dir, manifests)) => (Some(dir), manifests),
         None => (None, Vec::new()),
     };
+    phase_end("sysroot", sysroot_started.elapsed().as_secs());
     let eu_strip_present = sysroot
         .as_deref()
         .is_some_and(|s| s.join("usr/bin/eu-strip").exists());
@@ -561,6 +586,7 @@ fn run_real_pipeline(
         })?,
         arch: "x86_64".to_string(),
     });
+    phase_start("build");
     let first_started = Instant::now();
     let first = autobuilder_core::run(
         &recipe.tree,
@@ -577,6 +603,7 @@ fn run_real_pipeline(
         Some(&privkey),
     )?;
     let first_elapsed_ms = first_started.elapsed().as_millis();
+    phase_end("build", (first_elapsed_ms / 1000) as u64);
 
     for warning in &first.warnings {
         eprintln!(
@@ -621,6 +648,7 @@ fn run_real_pipeline(
     })?;
     point_build_symlink(&build_link, &second_target)?;
     eprintln!("worker: starting reproducibility re-build");
+    phase_start("repro");
     let second_started = Instant::now();
     let second = autobuilder_core::run(
         &recipe.tree,
@@ -638,6 +666,7 @@ fn run_real_pipeline(
     )?;
     let second_elapsed_ms = second_started.elapsed().as_millis();
     assert_reproducible(&first, &second)?;
+    phase_end("repro", (second_elapsed_ms / 1000) as u64);
     eprintln!(
         "worker: reproducibility gate passed ({} manifest(s)) in {} ms",
         first.manifests.len(),
@@ -645,6 +674,8 @@ fn run_real_pipeline(
     );
     let result = first;
 
+    phase_start("publish");
+    let publish_started = Instant::now();
     let mut items = Vec::with_capacity(result.manifests.len());
     for (manifest, (_rel, payload_path)) in
         result.manifests.iter().zip(result.payloads.iter())
@@ -671,6 +702,7 @@ fn run_real_pipeline(
             message: format!("real-pipeline publish_layer: {e}"),
         })?;
     publish_outcome_to_count("real-pipeline", outcome, count)?;
+    phase_end("publish", publish_started.elapsed().as_secs());
     Ok(items.into_iter().map(|i| i.artifact).collect())
 }
 
