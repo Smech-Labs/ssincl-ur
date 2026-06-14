@@ -35,35 +35,19 @@ use pkg_resolve::{ConflictReason, Goal, PackageId, PackageSpec, RepoIndex, Resol
 
 use crate::error::Error;
 
-/// A [`ClosureResolver`] backed by the manifests of one stage repo.
+/// A [`ClosureResolver`] backed by one stage repo's manifests -- the
+/// native output repo. A build-dep whose closure cannot be satisfied
+/// from this index yields a synthetic escape naming the unsatisfiable
+/// capability (the thing only the seed could have provided). There is no
+/// seed in the index: this models stage2's all-native buildroot.
 struct RepoManifestResolver {
     index: RepoIndex,
-    /// When true (the faithful native-only model), a build-dep whose
-    /// closure cannot be satisfied from this index yields a synthetic
-    /// escape naming the unsatisfiable capability -- the thing only the
-    /// seed could have provided. When false (the chain model), an
-    /// unsatisfiable goal is best-effort-skipped.
-    surface_failures: bool,
 }
 
 impl RepoManifestResolver {
     fn from_repo_root(root: &Path) -> Result<Self, Error> {
-        Self::from_repo_roots(&[root], false)
-    }
-
-    /// Build the index from a priority chain of repo roots (highest
-    /// priority first, e.g. `[stage-dev, stage0]`). All manifests share
-    /// one index; the resolver's newest-(version, release)-wins
-    /// selection lets a native rebuild shadow the seed build of the same
-    /// capability, matching the layered buildroot a real build sees.
-    fn from_repo_roots(roots: &[&Path], surface_failures: bool) -> Result<Self, Error> {
-        let mut manifests = Vec::new();
-        for root in roots {
-            manifests.extend(read_repo_manifests(root)?);
-        }
         Ok(Self {
-            index: RepoIndex::from_manifests(manifests),
-            surface_failures,
+            index: RepoIndex::from_manifests(read_repo_manifests(root)?),
         })
     }
 
@@ -110,22 +94,19 @@ impl ClosureResolver for RepoManifestResolver {
                     }
                 }
                 Err(e) => {
-                    // Faithful model: an unsatisfiable closure means the
-                    // registry cannot supply this build-dep without the
-                    // seed. Surface the missing capability as a synthetic
-                    // escape (it names no recipe, so check_closed flags
-                    // it). Chain model: best-effort skip.
-                    if self.surface_failures {
-                        if let Some(missing) = unsatisfiable_capability(&e) {
-                            let key = (missing.clone(), "<unresolved>".to_string(), String::new());
-                            if seen.insert(key) {
-                                out.push(ManifestRef {
-                                    name: missing,
-                                    subpackage: "<unresolved>".to_string(),
-                                    version: String::new(),
-                                    release: 0,
-                                });
-                            }
+                    // An unsatisfiable closure means the registry cannot
+                    // supply this build-dep without the seed. Surface the
+                    // missing capability as a synthetic escape -- it names
+                    // no recipe, so check_closed flags it.
+                    if let Some(missing) = unsatisfiable_capability(&e) {
+                        let key = (missing.clone(), "<unresolved>".to_string(), String::new());
+                        if seen.insert(key) {
+                            out.push(ManifestRef {
+                                name: missing,
+                                subpackage: "<unresolved>".to_string(),
+                                version: String::new(),
+                                release: 0,
+                            });
                         }
                     }
                 }
@@ -191,69 +172,37 @@ fn read_repo_manifests(root: &Path) -> Result<Vec<Manifest>, Error> {
     Ok(manifests)
 }
 
-/// Gate: verify `registry` is closed under its build-time closure,
-/// resolving each recipe's build-deps against the manifests in
-/// `buildroot_root` (the stage0 seed pre-round, or the stage1 outputs
-/// post-build).
+/// The closed-set check: resolve every recipe's declared build closure
+/// against the **native output repo** (`native_root` -- `stage-dev`, or
+/// `bootstrap-stage1` once the round runs), with no seed in the index.
+/// This models stage2's all-native buildroot, the state the check exists
+/// to prove the registry can reach.
 ///
-/// Returns `Ok(())` when closed. A non-closed registry surfaces as
-/// [`autobuilder_deps::Error::ClosureEscape`] wrapped in
-/// [`Error::Deps`], whose message names every `recipe -> escaping
-/// manifest` pair. The caller chooses warn-vs-fail: log the error for a
-/// pre-round pre-flight, or propagate it to fail a round.
-pub fn check_bootstrap_closed(registry: &Registry, buildroot_root: &Path) -> Result<(), Error> {
-    let resolver = RepoManifestResolver::from_repo_root(buildroot_root)?;
-    autobuilder_deps::check_closed(registry, &resolver)?;
-    Ok(())
-}
-
-/// Like [`check_bootstrap_closed`] but resolves against a priority chain
-/// of repo roots (highest first) -- the layered buildroot a real build
-/// sees, e.g. `[stage-dev, stage0]`. This is the faithful form: it
-/// resolves each build-dep's closure across the native outputs *and* the
-/// seed underneath, so an escape names a package the build actually
-/// pulled from the seed and that no registry recipe rebuilds.
-pub fn check_bootstrap_closed_chain(registry: &Registry, roots: &[&Path]) -> Result<(), Error> {
-    let resolver = RepoManifestResolver::from_repo_roots(roots, false)?;
-    autobuilder_deps::check_closed(registry, &resolver)?;
-    Ok(())
-}
-
-/// The faithful closed-set check: resolve every recipe's declared build
-/// closure against the **native output repo alone** (`native_root` --
-/// `stage-dev`, or `bootstrap-stage1` once the round runs), with no seed
-/// in the index. This models stage2's all-native buildroot, the state
-/// the closed-set check exists to prove we can reach.
+/// A build-dep whose closure the registry can't satisfy surfaces as an
+/// escape naming the missing capability (rather than being shadowed by a
+/// newer seed copy, which is why the earlier chain model threw the
+/// perl-interpreter false positive: our `perl` ships `/usr/bin/perl`, so
+/// a native-only resolution of a perl-needing closure succeeds and never
+/// reaches for the seed).
 ///
-/// Unlike the chain forms, a build-dep whose closure the registry can't
-/// satisfy surfaces as an escape naming the missing capability (the
-/// resolver's `surface_failures` mode), rather than being shadowed by a
-/// newer seed copy. This is the form that does not throw the
-/// perl-interpreter-style false positive: our `perl` ships `/usr/bin/perl`,
-/// so a native-only resolution of a perl-needing closure succeeds and
-/// never reaches for the seed.
+/// Returns `Ok(())` when closed; a non-closed registry surfaces as
+/// [`autobuilder_deps::Error::ClosureEscape`] wrapped in [`Error::Deps`],
+/// naming every `recipe -> missing capability` pair.
 pub fn check_native_closed(registry: &Registry, native_root: &Path) -> Result<(), Error> {
-    let resolver = RepoManifestResolver::from_repo_roots(&[native_root], true)?;
+    let resolver = RepoManifestResolver::from_repo_root(native_root)?;
     autobuilder_deps::check_closed(registry, &resolver)?;
     Ok(())
 }
 
-/// Closed-set gate keyed by stage-repo *name* -- the form both call
-/// sites use, resolving `repo_name` against the configured
-/// `stage_repos`. The repo decides the meaning:
+/// Closed-set gate keyed by stage-repo *name*, resolving `repo_name`
+/// against the configured `stage_repos`. Both call sites point it at the
+/// registry's **native output repo** (`default_stage_repo`): the P1
+/// pre-flight (converge loop) warn-maps the `Err`; the P2 round gate
+/// (round-driver) `?`-propagates it to fail the round before stage2.
 ///
-/// - **P1 pre-flight (converge loop):** point at the bootstrap
-///   registry's `buildroot_repo` (the stage0 seed) and map any `Err`
-///   to a non-fatal warning. Cheap and early, but the seed's metadata
-///   is the upstream's, so it over-reports.
-/// - **P2 round gate (round-driver):** point at the registry's
-///   stage1-output repo and `?`-propagate -- a genuine escape against
-///   urlinux's own metadata fails the round before stage2.
-///
-/// Same function, opposite caller policy (warn vs propagate). Returns
-/// [`Error::ClosedCheck`] if `repo_name` is not a configured stage repo,
-/// or [`Error::Deps`] wrapping `ClosureEscape` when the registry is not
-/// closed against it.
+/// Returns [`Error::ClosedCheck`] if `repo_name` is not a configured
+/// stage repo, or [`Error::Deps`] wrapping `ClosureEscape` when the
+/// registry is not closed against its outputs.
 pub fn check_round_closed(
     registry: &Registry,
     stage_repos: &[StageRepoConfig],
@@ -265,7 +214,7 @@ pub fn check_round_closed(
         .ok_or_else(|| Error::ClosedCheck {
             message: format!("{repo_name} is not a configured stage repo"),
         })?;
-    check_bootstrap_closed(registry, &repo.root)
+    check_native_closed(registry, &repo.root)
 }
 
 #[cfg(test)]
@@ -340,7 +289,7 @@ mod tests {
             mani("foo", "bin", &["libfoo.so.1"], &[]),
             mani("libfoo", "lib", &[], &["libfoo.so.1"]),
         ]);
-        let r = RepoManifestResolver { index, surface_failures: false };
+        let r = RepoManifestResolver { index };
         let mut got: Vec<String> = r
             .resolve(&"foo".into())
             .unwrap()
@@ -360,7 +309,7 @@ mod tests {
             mani("foo", "debug", &["libdebugonly.so.1"], &[]),
             mani("libdebugonly", "lib", &[], &["libdebugonly.so.1"]),
         ]);
-        let r = RepoManifestResolver { index, surface_failures: false };
+        let r = RepoManifestResolver { index };
         let got: Vec<String> = r
             .resolve(&"foo".into())
             .unwrap()
@@ -375,7 +324,7 @@ mod tests {
         let mut m = mani("foo", "bin", &[], &[]);
         m.package.release = 7;
         let index = RepoIndex::from_manifests(vec![m]);
-        let r = RepoManifestResolver { index, surface_failures: false };
+        let r = RepoManifestResolver { index };
         let out = r.resolve(&"foo".into()).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].release, 7);
@@ -384,7 +333,7 @@ mod tests {
     #[test]
     fn resolve_unknown_name_is_empty() {
         let index = RepoIndex::from_manifests(vec![mani("foo", "bin", &[], &[])]);
-        let r = RepoManifestResolver { index, surface_failures: false };
+        let r = RepoManifestResolver { index };
         assert!(r.resolve(&"ghost".into()).unwrap().is_empty());
     }
 

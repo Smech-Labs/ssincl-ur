@@ -337,14 +337,12 @@ pub struct RegistryConfig {
     pub default_stage_repo: String,
     #[serde(default = "default_mode")]
     pub default_mode: BuildMode,
-    /// For a bootstrap registry (`default_mode = "bootstrap"`): the
-    /// name of the stage repo that seeds stage1 (typically
-    /// `bootstrap-stage0`). When set, the converge loop runs the
-    /// closed-set pre-flight against this repo's manifests before
-    /// dispatching the round -- a non-fatal warning naming any recipe
-    /// whose build closure still escapes the registry into the seed.
-    /// `None` (the default, and the only sensible value for a release
-    /// registry) disables the pre-flight.
+    /// For a bootstrap registry (`default_mode = "bootstrap"`): the name
+    /// of the stage repo that seeds stage1 (typically `bootstrap-stage0`).
+    /// This is the round-driver's stage1 buildroot pointer. It is NOT the
+    /// closed-set check's input -- that check resolves against the
+    /// registry's own `default_stage_repo` (native outputs), per the
+    /// faithful stage2 model. `None` for release registries.
     #[serde(default)]
     pub buildroot_repo: Option<String>,
 }

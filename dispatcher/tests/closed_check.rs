@@ -153,18 +153,18 @@ fn write_pkg_meta(root: &Path, m: &Manifest) {
 }
 
 #[test]
-fn escape_via_seed_only_runtime_dep_is_attributed_to_consuming_recipe() {
-    // Registry: `app` build-depends on `tool`; both are registry recipes.
-    // In the seed, `tool` requires `libseed.so.1`, provided by `libseed`
-    // -- which has NO registry recipe. So app's build closure escapes.
+fn escape_when_closure_pulls_a_manifest_with_no_recipe() {
+    // `app` build-depends on `tool`; `tool` requires `libseed.so.1`,
+    // provided by `libseed` -- present in the native repo but produced by
+    // NO recipe. So app's closure escapes (flagged by manifest name).
     let reg = registry(vec![recipe("app", &["tool"]), recipe("tool", &[])]);
 
-    let seed = tempfile::tempdir().unwrap();
-    write_pkg_meta(seed.path(), &mani("app", "bin", &[], &[]));
-    write_pkg_meta(seed.path(), &mani("tool", "bin", &["libseed.so.1"], &[]));
-    write_pkg_meta(seed.path(), &mani("libseed", "lib", &[], &["libseed.so.1"]));
+    let native = tempfile::tempdir().unwrap();
+    write_pkg_meta(native.path(), &mani("app", "bin", &[], &[]));
+    write_pkg_meta(native.path(), &mani("tool", "bin", &["libseed.so.1"], &[]));
+    write_pkg_meta(native.path(), &mani("libseed", "lib", &[], &["libseed.so.1"]));
 
-    match dispatcher::check_bootstrap_closed(&reg, seed.path()) {
+    match dispatcher::check_native_closed(&reg, native.path()) {
         Err(dispatcher::Error::Deps(autobuilder_deps::Error::ClosureEscape { escapes, .. })) => {
             assert!(escapes.contains("app -> libseed"), "got {escapes}");
         }
@@ -173,28 +173,10 @@ fn escape_via_seed_only_runtime_dep_is_attributed_to_consuming_recipe() {
 }
 
 #[test]
-fn registry_that_produces_its_whole_closure_is_closed() {
-    // Same shape, but now `libseed`'s role is played by `libtool`, which
-    // IS a registry recipe -- so nothing escapes.
-    let reg = registry(vec![
-        recipe("app", &["tool"]),
-        recipe("tool", &["libtool"]),
-        recipe("libtool", &[]),
-    ]);
-
-    let seed = tempfile::tempdir().unwrap();
-    write_pkg_meta(seed.path(), &mani("app", "bin", &[], &[]));
-    write_pkg_meta(seed.path(), &mani("tool", "bin", &["libtool.so.1"], &[]));
-    write_pkg_meta(seed.path(), &mani("libtool", "lib", &[], &["libtool.so.1"]));
-
-    assert!(dispatcher::check_bootstrap_closed(&reg, seed.path()).is_ok());
-}
-
-#[test]
-fn missing_seed_repo_is_an_error_not_a_silent_pass() {
+fn missing_repo_is_an_error_not_a_silent_pass() {
     let reg = registry(vec![recipe("app", &[])]);
     let empty = tempfile::tempdir().unwrap();
-    match dispatcher::check_bootstrap_closed(&reg, empty.path()) {
+    match dispatcher::check_native_closed(&reg, empty.path()) {
         Err(dispatcher::Error::ClosedCheck { .. }) => {}
         other => panic!("expected ClosedCheck, got {other:?}"),
     }
@@ -238,34 +220,6 @@ fn round_gate_hard_fails_on_escape_against_stage1_outputs() {
             assert!(escapes.contains("app -> libseed"), "got {escapes}");
         }
         other => panic!("expected a propagated ClosureEscape, got {other:?}"),
-    }
-}
-
-#[test]
-fn chain_resolution_surfaces_seed_leak_that_single_repo_hides() {
-    // The faithful buildroot is the native outputs layered over the
-    // seed. Resolving against the native repo ALONE makes a seed-only
-    // requirement unsatisfiable -> best-effort skip -> false "closed".
-    // Resolving against [native, seed] surfaces the real leak.
-    let reg = registry(vec![recipe("app", &["tool"]), recipe("tool", &[])]);
-
-    let native = tempfile::tempdir().unwrap();
-    write_pkg_meta(native.path(), &mani("app", "bin", &[], &[]));
-    write_pkg_meta(native.path(), &mani("tool", "bin", &["libseed.so.1"], &[]));
-
-    let seed = tempfile::tempdir().unwrap();
-    write_pkg_meta(seed.path(), &mani("libseed", "lib", &[], &["libseed.so.1"]));
-
-    // Native only: the libseed requirement can't resolve, so nothing is
-    // flagged -- the false negative.
-    assert!(dispatcher::check_bootstrap_closed(&reg, native.path()).is_ok());
-
-    // Native over seed: libseed resolves, and it has no recipe -> escape.
-    match dispatcher::check_bootstrap_closed_chain(&reg, &[native.path(), seed.path()]) {
-        Err(dispatcher::Error::Deps(autobuilder_deps::Error::ClosureEscape { escapes, .. })) => {
-            assert!(escapes.contains("app -> libseed"), "got {escapes}");
-        }
-        other => panic!("expected a ClosureEscape, got {other:?}"),
     }
 }
 

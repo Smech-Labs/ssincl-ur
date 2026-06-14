@@ -569,14 +569,17 @@ struct PassPlan {
 
 /// Plan one convergence pass: for each registry (optionally just
 /// Bootstrap closed-set pre-flight. Returns a human-readable warning
-/// when a bootstrap registry's resolved build closure escapes into its
-/// seed (some package the registry never rebuilds), or `None` when the
-/// check passes, is disabled, or doesn't apply. Non-fatal by
-/// construction: the caller logs the string and proceeds. The seed's
-/// dependency metadata is the upstream's, not urlinux's, so this can
-/// over-report -- the post-stage1 gate and the fixed-point check are
-/// the hard arbiters. Release registries (and bootstrap registries with
-/// no `buildroot_repo`) return `None` without touching disk.
+/// when a bootstrap registry's build closure is not satisfiable from its
+/// own native outputs (some capability no recipe provides), or `None`
+/// when the check passes, is skipped, or doesn't apply. Non-fatal: the
+/// caller logs the string and proceeds; the round-driver runs the same
+/// gate (`check_round_closed`) hard.
+///
+/// Resolves against the registry's `default_stage_repo` -- its native
+/// output set -- which is the faithful stage2 buildroot, NOT the seed.
+/// Skips (returns `None`) for release registries and when the output
+/// repo isn't populated yet (`ClosedCheck` -- nothing to resolve
+/// against), so an empty repo early in a round doesn't warn-spam.
 fn bootstrap_closed_preflight(
     reg: &RegistryConfig,
     registry: &autobuilder_deps::Registry,
@@ -585,12 +588,10 @@ fn bootstrap_closed_preflight(
     if reg.default_mode != BuildMode::Bootstrap {
         return None;
     }
-    let seed_name = reg.buildroot_repo.as_deref()?;
-    // Same gate the round-driver uses (check_round_closed), but
-    // warn-mapped instead of propagated: a missing seed repo or a real
-    // escape both surface as a non-fatal log line here.
-    match crate::closed_check::check_round_closed(registry, stage_repos, seed_name) {
+    match crate::closed_check::check_round_closed(registry, stage_repos, &reg.default_stage_repo) {
         Ok(()) => None,
+        // Output repo absent / unpopulated: nothing to check yet.
+        Err(crate::Error::ClosedCheck { .. }) => None,
         Err(e) => Some(format!("{e}")),
     }
 }
@@ -945,13 +946,15 @@ mod tests {
     #[test]
     fn preflight_skips_release_registries() {
         assert!(
-            bootstrap_closed_preflight(&reg_cfg(BuildMode::Release, Some("x")), &empty_registry(), &[])
+            bootstrap_closed_preflight(&reg_cfg(BuildMode::Release, None), &empty_registry(), &[])
                 .is_none()
         );
     }
 
     #[test]
-    fn preflight_skips_bootstrap_without_buildroot_repo() {
+    fn preflight_skips_when_output_repo_unconfigured() {
+        // default_stage_repo absent from stage_repos -> nothing to
+        // resolve against yet -> skip.
         assert!(
             bootstrap_closed_preflight(&reg_cfg(BuildMode::Bootstrap, None), &empty_registry(), &[])
                 .is_none()
@@ -959,24 +962,28 @@ mod tests {
     }
 
     #[test]
-    fn preflight_warns_when_buildroot_repo_unconfigured() {
-        let w = bootstrap_closed_preflight(
-            &reg_cfg(BuildMode::Bootstrap, Some("bootstrap-stage0")),
-            &empty_registry(),
-            &[],
+    fn preflight_skips_when_output_repo_unpopulated() {
+        let out = tempfile::tempdir().unwrap(); // no pkgs/ dir
+        let repos = vec![stage_cfg("bootstrap-stage1", out.path().to_path_buf())];
+        assert!(
+            bootstrap_closed_preflight(
+                &reg_cfg(BuildMode::Bootstrap, None),
+                &empty_registry(),
+                &repos,
+            )
+            .is_none()
         );
-        assert!(w.is_some_and(|m| m.contains("not a configured stage repo")), "expected unconfigured warning");
     }
 
     #[test]
-    fn preflight_passes_for_closed_registry_against_present_seed() {
-        let seed = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(seed.path().join("pkgs")).unwrap();
-        let repos = vec![stage_cfg("bootstrap-stage0", seed.path().to_path_buf())];
-        // Empty registry has nothing to escape, so it is closed.
+    fn preflight_passes_for_closed_registry_against_native_outputs() {
+        let out = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(out.path().join("pkgs")).unwrap();
+        let repos = vec![stage_cfg("bootstrap-stage1", out.path().to_path_buf())];
+        // Empty registry has nothing to escape -> closed.
         assert!(
             bootstrap_closed_preflight(
-                &reg_cfg(BuildMode::Bootstrap, Some("bootstrap-stage0")),
+                &reg_cfg(BuildMode::Bootstrap, None),
                 &empty_registry(),
                 &repos,
             )

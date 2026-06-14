@@ -4,6 +4,32 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-06-13"
 notes = """
+2026-06-14: re-pointed the closed-set gate to native outputs and
+removed the wrong chain model. There is now ONE closed-set check,
+check_native_closed(registry, native_root): resolve declared closures
+against the native output repo alone (stage2's seedless buildroot).
+check_bootstrap_closed and check_bootstrap_closed_chain (the chain /
+newest-wins-over-seed model that threw the perl false positive) are
+GONE. RepoManifestResolver lost its surface_failures flag -- it always
+surfaces an unsatisfiable closure as the missing-capability escape.
+
+check_round_closed now delegates to check_native_closed (by-name, points
+at the registry's default_stage_repo). The P1 converge pre-flight
+(daemon::bootstrap_closed_preflight) resolves against default_stage_repo
+too, gated on default_mode==Bootstrap, skipping (None) when the output
+repo isn't populated yet (ClosedCheck) so an empty repo early in a round
+doesn't warn-spam. RegistryConfig.buildroot_repo is retained but is now
+documented as the round-driver's stage1 buildroot pointer, NOT the
+closed-set input.
+
+Tests reworked: dropped the chain-model cases (escape_via_seed_only,
+registry_that_produces, chain_resolution); kept/repointed the
+present-manifest-no-recipe and missing-repo cases to check_native_closed;
+daemon preflight tests now exercise the native-output routing
+(release-skip, unconfigured-output-skip, unpopulated-output-skip, closed-
+empty pass). All 16 dispatcher suites green; example unchanged (still 17
+real escapes over stage-dev).
+
 2026-06-14: closed-set check FIDELITY FIX. The chain model
 (resolve over [stage-dev, stage0], newest-wins) was wrong: it injected
 the seed (absent at stage2) and let a newer seed copy shadow a native
