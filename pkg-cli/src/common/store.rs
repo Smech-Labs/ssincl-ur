@@ -129,4 +129,51 @@ mod tests {
         assert!(msg.contains("data/11/22"), "msg: {}", msg);
         assert!(msg.contains(SHA), "msg: {}", msg);
     }
+
+    #[test]
+    fn non_notfound_error_on_canonical_open_is_not_masked_by_flat_fallback() {
+        // The flat fallback only fires on a genuine NotFound at the
+        // canonical path. A different IO error there (here ENOTDIR,
+        // because data/11/22 is a file, not a directory) must propagate
+        // -- otherwise a real storage fault is silently papered over by a
+        // present flat blob. Pin that open() errors rather than returning
+        // the flat bytes.
+        let tmp = tempfile::tempdir().unwrap();
+        let data_11 = tmp.path().join("data").join(&SHA[..2]);
+        std::fs::create_dir_all(&data_11).unwrap();
+        std::fs::write(data_11.join(&SHA[2..4]), b"i am a file, not a dir").unwrap();
+        std::fs::write(tmp.path().join(format!("{}.pkg-data", SHA)), b"flat").unwrap();
+
+        let store = FilesystemStore { dir: tmp.path().to_path_buf() };
+        let err = store
+            .open(SHA)
+            .err()
+            .expect("non-NotFound canonical error must propagate");
+        assert_ne!(err.kind(), ErrorKind::NotFound, "{err}");
+    }
+
+    #[test]
+    fn non_notfound_error_on_flat_open_is_not_reported_as_notfound() {
+        use std::os::unix::fs::PermissionsExt;
+        // Canonical absent (NotFound) + flat present but unreadable: open()
+        // must surface the real error (permission denied), not the
+        // synthetic "not found". A widened guard would relabel it NotFound.
+        let tmp = tempfile::tempdir().unwrap();
+        let flat = tmp.path().join(format!("{}.pkg-data", SHA));
+        std::fs::write(&flat, b"secret").unwrap();
+        std::fs::set_permissions(&flat, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        // Root ignores the 0 mode; skip rather than assert a guarantee the
+        // filesystem won't enforce.
+        if std::fs::File::open(&flat).is_ok() {
+            return;
+        }
+
+        let store = FilesystemStore { dir: tmp.path().to_path_buf() };
+        let err = store
+            .open(SHA)
+            .err()
+            .expect("non-NotFound flat error must propagate");
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied, "{err}");
+    }
 }

@@ -209,4 +209,45 @@ mod tests {
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
         assert!(idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"));
     }
+
+    #[test]
+    fn load_flat_accepts_pkg_meta_extension() {
+        // The flat scanner accepts both `.toml` and `.pkg-meta`. The
+        // `.pkg-meta` case is the one published-stage-repo files use, and
+        // it must be loaded, not skipped -- a regression that drops the
+        // `.pkg-meta` arm of the extension filter would silently ignore
+        // every dispatcher-published flat manifest.
+        let tmp = tempfile::tempdir().unwrap();
+        let m = fixture("libmeta", "1.0.0");
+        std::fs::write(
+            tmp.path().join("libmeta.pkg-meta"),
+            pkg_format::canonical_bytes(&m),
+        )
+        .unwrap();
+
+        let idx = load(tmp.path()).unwrap();
+        let id = pkg_resolve::PackageId::new("libmeta", "bin");
+        assert!(
+            idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"),
+            "a flat .pkg-meta manifest must be indexed"
+        );
+    }
+
+    #[test]
+    fn load_canonical_ignores_non_pkg_meta_files() {
+        // The canonical walk inserts a manifest only for files actually
+        // named `pkg-meta`. A stray non-manifest file in the tree (a
+        // README, a checksum sidecar) must be skipped, not parsed -- if
+        // the name guard were loosened to "any file", load() would try to
+        // parse the stray and fail the whole index build.
+        let tmp = tempfile::tempdir().unwrap();
+        let m = fixture("libfoo", "1.0.0");
+        write_canonical(tmp.path(), &m);
+        // Drop a stray file right where the walk will encounter it.
+        std::fs::write(tmp.path().join("pkgs").join("README"), b"not a manifest").unwrap();
+
+        let idx = load(tmp.path()).expect("stray non-pkg-meta file must not fail the walk");
+        let id = pkg_resolve::PackageId::new("libfoo", "bin");
+        assert!(idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"));
+    }
 }
