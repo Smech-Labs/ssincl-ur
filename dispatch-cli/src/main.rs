@@ -368,17 +368,24 @@ fn jobs(args: &[String]) -> Result<(), Error> {
             println!("(no jobs)");
         } else {
             for j in arr {
-                let id = j.get("id").and_then(|x| x.as_str()).unwrap_or("?");
-                let state = j.get("state").and_then(|x| x.as_str()).unwrap_or("?");
-                let recipe = j.get("recipe").and_then(|x| x.as_str()).unwrap_or("?");
-                let layer = j.get("layer").and_then(|x| x.as_i64()).unwrap_or(-1);
-                println!("{id}  L{layer:<2} {recipe:<24} {state}");
+                println!("{}", job_line(j));
             }
         }
     } else {
         println!("{}", serde_json::to_string_pretty(&v)?);
     }
     Ok(())
+}
+
+/// One-line summary of a job JSON object for the `jobs` listing. A
+/// missing `layer` renders as `L-1` (no layer assigned yet); other
+/// missing fields render as `?`.
+fn job_line(j: &serde_json::Value) -> String {
+    let id = j.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+    let state = j.get("state").and_then(|x| x.as_str()).unwrap_or("?");
+    let recipe = j.get("recipe").and_then(|x| x.as_str()).unwrap_or("?");
+    let layer = j.get("layer").and_then(|x| x.as_i64()).unwrap_or(-1);
+    format!("{id}  L{layer:<2} {recipe:<24} {state}")
 }
 
 fn job(args: &[String]) -> Result<(), Error> {
@@ -818,5 +825,275 @@ mod tests {
     fn sse_follow_timeout_is_one_year() {
         assert_eq!(SSE_FOLLOW_TIMEOUT.as_secs(), 60 * 60 * 24 * 365);
         assert_eq!(SSE_FOLLOW_TIMEOUT.as_secs(), 31_536_000);
+    }
+
+    // --- fake-daemon integration harness -------------------------------
+    //
+    // The subcommand bodies and the socket/token resolvers are otherwise
+    // untested -- they reach the network. These drive each one against a
+    // real `uds_http::serve_unix` instance over a temp socket, recording
+    // the requests it receives. A subcommand whose body is replaced by
+    // `Ok(())` makes no request, so "the daemon saw GET/POST <path>" is
+    // the kill assertion.
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+    use uds_http::{HttpResponse, serve_unix};
+
+    type Responder = Arc<dyn Fn(&str, &str) -> (u16, String) + Send + Sync>;
+
+    // DISPATCH_SOCKET / DISPATCH_TOKEN are process-global; serialize every
+    // env-touching test through one lock (recovering a poisoned lock so one
+    // failing test does not cascade).
+    fn env_lock() -> MutexGuard<'static, ()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Canned responses for the happy-path endpoints.
+    fn ok_responder() -> Responder {
+        Arc::new(|method: &str, url: &str| {
+            let path = url.split('?').next().unwrap_or("");
+            match (method, path) {
+                ("POST", "/api/v1/jobs") => (200, r#"{"id":"run-xyz"}"#.into()),
+                ("GET", "/api/v1/jobs") => (200, "[]".into()),
+                ("POST", "/api/v1/converge") => (
+                    200,
+                    r#"{"dispatched":[],"built":0,"buildable":0,"blocked":0}"#.into(),
+                ),
+                ("GET", "/api/v1/registries") => (200, r#"{"registries":[]}"#.into()),
+                (_, p) if p.starts_with("/api/v1/jobs/") => {
+                    (200, r#"{"id":"job-1","state":"succeeded"}"#.into())
+                }
+                _ => (404, r#"{"code":"not_found","message":"x"}"#.into()),
+            }
+        })
+    }
+
+    /// Spin up a fake daemon answering via `responder`, point the CLI at it
+    /// through the env, run `body`, and return the "METHOD URL" lines the
+    /// daemon received.
+    fn with_daemon(responder: Responder, body: impl FnOnce()) -> Vec<String> {
+        let _g = env_lock();
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let rec = Arc::clone(&seen);
+        let resp = Arc::clone(&responder);
+        let handle = serve_unix(&socket, 2, move |req| {
+            let method = req.method().as_str().to_string();
+            let url = req.url().to_string();
+            rec.lock().unwrap().push(format!("{method} {url}"));
+            let (status, b) = resp(&method, &url);
+            HttpResponse::json(status, b)
+        })
+        .unwrap();
+
+        unsafe {
+            std::env::set_var("DISPATCH_SOCKET", &socket);
+            std::env::set_var("DISPATCH_TOKEN", "test-token");
+        }
+        body();
+        unsafe {
+            std::env::remove_var("DISPATCH_SOCKET");
+            std::env::remove_var("DISPATCH_TOKEN");
+        }
+
+        handle.shutdown();
+        let out = seen.lock().unwrap().clone();
+        out
+    }
+
+    fn saw(seen: &[String], needle: &str) -> bool {
+        seen.iter().any(|r| r == needle)
+    }
+
+    #[test]
+    fn rebuild_posts_a_job() {
+        let seen = with_daemon(ok_responder(), || {
+            rebuild(&argv(&["--registry", "core", "--recipe", "make"])).unwrap();
+        });
+        assert!(saw(&seen, "POST /api/v1/jobs"), "{seen:?}");
+    }
+
+    #[test]
+    fn rebuild_world_posts_a_job() {
+        let seen = with_daemon(ok_responder(), || {
+            rebuild_world(&argv(&["--registry", "core"])).unwrap();
+        });
+        assert!(saw(&seen, "POST /api/v1/jobs"), "{seen:?}");
+    }
+
+    #[test]
+    fn converge_posts_to_converge_endpoint() {
+        let seen = with_daemon(ok_responder(), || {
+            converge(&argv(&[])).unwrap();
+        });
+        assert!(saw(&seen, "POST /api/v1/converge"), "{seen:?}");
+    }
+
+    #[test]
+    fn runs_lists_jobs() {
+        let seen = with_daemon(ok_responder(), || {
+            runs(&argv(&[])).unwrap();
+        });
+        assert!(saw(&seen, "GET /api/v1/jobs"), "{seen:?}");
+    }
+
+    #[test]
+    fn job_gets_the_job_by_id() {
+        let seen = with_daemon(ok_responder(), || {
+            job(&argv(&["job-42"])).unwrap();
+        });
+        assert!(saw(&seen, "GET /api/v1/jobs/job-42"), "{seen:?}");
+    }
+
+    #[test]
+    fn registries_gets_the_registries_endpoint() {
+        let seen = with_daemon(ok_responder(), || {
+            registries(&argv(&[])).unwrap();
+        });
+        assert!(saw(&seen, "GET /api/v1/registries"), "{seen:?}");
+    }
+
+    #[test]
+    fn jobs_appends_query_string_built_from_flags() {
+        // Kills both the `jobs` body (no request) and the `if !query.is_empty()`
+        // guard (which, deleted, drops the query and hits the bare path).
+        let seen = with_daemon(ok_responder(), || {
+            jobs(&argv(&["--run", "R7", "--state", "failed"])).unwrap();
+        });
+        assert!(
+            seen.iter().any(|r| r.contains("/api/v1/jobs?")
+                && r.contains("run_id=R7")
+                && r.contains("state=failed")),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn jobs_without_flags_hits_the_bare_path() {
+        let seen = with_daemon(ok_responder(), || {
+            jobs(&argv(&[])).unwrap();
+        });
+        assert!(saw(&seen, "GET /api/v1/jobs"), "{seen:?}");
+    }
+
+    #[test]
+    fn log_streams_the_log_endpoint() {
+        let seen = with_daemon(ok_responder(), || {
+            log(&argv(&["job-9"])).unwrap();
+        });
+        assert!(saw(&seen, "GET /api/v1/jobs/job-9/log"), "{seen:?}");
+    }
+
+    #[test]
+    fn events_appends_query_and_streams_events_endpoint() {
+        // Kills the `events` body and the `if !query.is_empty()` guard.
+        let seen = with_daemon(ok_responder(), || {
+            events(&argv(&["job-3", "--after", "C5", "--limit", "9"])).unwrap();
+        });
+        assert!(
+            seen.iter().any(|r| r.contains("/api/v1/jobs/job-3/events?")
+                && r.contains("after=C5")
+                && r.contains("limit=9")),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn stream_sse_surfaces_structured_error_on_non_2xx() {
+        // SSE returns non-2xx -> stream_sse re-fetches buffered to recover the
+        // daemon's structured code/message. The `!(200..300).contains(..)`
+        // guard, forced false or with the `!` deleted, would drop the body and
+        // surface an empty code; assert the real code survives.
+        let always_404: Responder = Arc::new(|_: &str, _: &str| {
+            (404, r#"{"status":404,"code":"upstream_fail","message":"boom"}"#.into())
+        });
+        let mut err = None;
+        with_daemon(always_404, || {
+            err = Some(stream_sse("/api/v1/jobs/J/log", false, |_| {}).unwrap_err());
+        });
+        match err.unwrap() {
+            Error::Api { code, .. } => assert_eq!(code, "upstream_fail"),
+            other => panic!("expected Error::Api with structured code, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stream_sse_keeps_status_error_when_refetch_is_2xx() {
+        // SSE 404 then a 2xx buffered re-fetch. Real code takes the `_ =>` arm
+        // (guard false) and returns Err; the guard-forced-true / `!`-deleted
+        // mutants would run check_status on the 2xx body and return Ok.
+        let n = Arc::new(AtomicUsize::new(0));
+        let flapping: Responder = Arc::new(move |_: &str, _: &str| {
+            if n.fetch_add(1, Ordering::Relaxed) == 0 {
+                (404, r#"{"code":"x","message":"y"}"#.into())
+            } else {
+                (200, "{}".into())
+            }
+        });
+        let mut res = None;
+        with_daemon(flapping, || {
+            res = Some(stream_sse("/api/v1/jobs/J/log", false, |_| {}));
+        });
+        assert!(
+            res.unwrap().is_err(),
+            "a 2xx buffered re-fetch must not mask the SSE status error"
+        );
+    }
+
+    #[test]
+    fn job_line_defaults_missing_layer_to_minus_one() {
+        let j = serde_json::json!({"id": "j1", "state": "running", "recipe": "make"});
+        let line = job_line(&j);
+        assert!(line.contains("L-1"), "missing layer must render L-1: {line}");
+        assert!(line.contains("j1") && line.contains("make") && line.contains("running"));
+
+        let j2 = serde_json::json!({"id": "j2", "state": "done", "recipe": "gcc", "layer": 4});
+        assert!(job_line(&j2).contains("L4"), "{}", job_line(&j2));
+
+        let bare = serde_json::json!({});
+        assert!(job_line(&bare).contains("L-1"));
+        assert!(job_line(&bare).contains('?'));
+    }
+
+    #[test]
+    fn resolve_socket_reads_dispatch_socket_env() {
+        let _g = env_lock();
+        unsafe { std::env::set_var("DISPATCH_SOCKET", "/run/d.sock") };
+        let got = resolve_socket();
+        unsafe { std::env::remove_var("DISPATCH_SOCKET") };
+        assert_eq!(got.unwrap(), PathBuf::from("/run/d.sock"));
+    }
+
+    #[test]
+    fn resolve_socket_rejects_empty_env() {
+        let _g = env_lock();
+        unsafe { std::env::set_var("DISPATCH_SOCKET", "") };
+        let got = resolve_socket();
+        unsafe { std::env::remove_var("DISPATCH_SOCKET") };
+        assert!(matches!(got, Err(Error::NoSocket)), "{got:?}");
+    }
+
+    #[test]
+    fn resolve_token_reads_dispatch_token_env() {
+        let _g = env_lock();
+        unsafe { std::env::set_var("DISPATCH_TOKEN", "abc123") };
+        let got = resolve_token();
+        unsafe { std::env::remove_var("DISPATCH_TOKEN") };
+        assert_eq!(got.unwrap(), "abc123");
+    }
+
+    #[test]
+    fn resolve_token_rejects_empty_env() {
+        let _g = env_lock();
+        unsafe { std::env::set_var("DISPATCH_TOKEN", "") };
+        let got = resolve_token();
+        unsafe { std::env::remove_var("DISPATCH_TOKEN") };
+        assert!(matches!(got, Err(Error::NoToken)), "{got:?}");
     }
 }
