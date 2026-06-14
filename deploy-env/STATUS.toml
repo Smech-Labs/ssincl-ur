@@ -2,7 +2,7 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/deploy-env.md"
 progress_pct = 95
-last_updated = "2026-06-06"
+last_updated = "2026-06-14"
 notes = """
 Tier-0 foundation crate (ownership contract: docs/design/
 foundations.md). Zero external dependencies, std only.
@@ -27,9 +27,14 @@ Surface:
 Consumers: designer (3 bins), license-mcp (2 bins),
 upstream-resolver (2 bins), dispatch-web, dispatcher.
 
-16 unit tests: parse subset matrix, precedence, empty-value and
+17 unit tests: parse subset matrix, precedence, empty-value and
 absent-file fallthrough, fail-loud malformed file, suffix join,
-error display contract.
+error display contract, process-env entry points.
+
+2026-06-14 (mutation pass): cargo-mutants 41 mutants, 37 caught /
+0 missed / 4 unviable = 100% kill rate. Added env_entry_points test
+covering deploy_env_path and data_root (the two functions reading the
+real process env), killing the three None/Ok(None)/Default survivors.
 """
 
 [blockers]
