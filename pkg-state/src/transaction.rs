@@ -272,3 +272,20 @@ fn maybe_crash_at(point: &str) {
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fsync_dir_surfaces_open_errors() {
+        // fsync_dir is the durability barrier behind every commit rename;
+        // it must actually open and sync the path. A path that can't be
+        // opened has to error -- a silently-Ok no-op would drop the fsync
+        // and the crash-consistency guarantee with it.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let missing = tmp.path().join("nonexistent");
+        let err = fsync_dir(&missing).expect_err("unopenable path must error");
+        assert!(matches!(err, Error::Io { .. }), "{err:?}");
+    }
+}

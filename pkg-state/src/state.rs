@@ -251,4 +251,42 @@ mod tests {
         let installed = tmp.path().join("installed-stub");
         recover_orphan_txns(&missing, &installed).expect("missing staging dir is a no-op");
     }
+
+    #[test]
+    fn load_all_propagates_non_notfound_read_dir_error() {
+        // Only a genuine NotFound is the "empty store" sentinel; any other
+        // read_dir error (here ENOTDIR, because installed is a file) must
+        // surface, not be swallowed as an empty install set.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let not_a_dir = tmp.path().join("installed-is-a-file");
+        fs::write(&not_a_dir, b"x").unwrap();
+        let err = load_all(&not_a_dir).expect_err("non-NotFound read_dir error must propagate");
+        assert!(matches!(err, Error::Io { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn recover_orphan_txns_propagates_non_notfound_read_dir_error() {
+        // Same NotFound-vs-other distinction for the recovery scan: a
+        // staging path that exists but is not a directory must error, not
+        // be treated like a missing (never-used) staging area.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let not_a_dir = tmp.path().join("staging-is-a-file");
+        fs::write(&not_a_dir, b"x").unwrap();
+        let installed = tmp.path().join("installed-stub");
+        let err = recover_orphan_txns(&not_a_dir, &installed)
+            .expect_err("non-NotFound read_dir error must propagate");
+        assert!(matches!(err, Error::Io { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn check_same_filesystem_surfaces_metadata_errors() {
+        // The same-filesystem precondition cannot be silently skipped: if
+        // either path can't be stat'd the check must error rather than
+        // wave the transaction through.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let missing = tmp.path().join("nonexistent");
+        let err = check_same_filesystem(&missing, tmp.path())
+            .expect_err("unstattable path must error, not pass the check");
+        assert!(matches!(err, Error::Io { .. }), "{err:?}");
+    }
 }
