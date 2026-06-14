@@ -906,6 +906,13 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     }
 
+    if let Some(p) = recipe_path.as_deref() {
+        if !Path::new(p).is_absolute() {
+            eprintln!("designer add-seed: --recipe-path must be absolute; got {p:?}");
+            return ExitCode::from(2);
+        }
+    }
+
     let upstream = upstream.unwrap_or_else(|| "(operator-added; no upstream URL yet)".into());
 
     let journal = match Journal::open_or_init(&dirs.journal_path) {
@@ -1044,6 +1051,10 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if !src.is_absolute() {
+        eprintln!("designer redo: --recipe-path must be absolute; got {:?}", src);
+        return ExitCode::from(2);
+    }
     if !src.join("recipe.toml").is_file() {
         eprintln!(
             "designer redo: {}/recipe.toml: file not found",
