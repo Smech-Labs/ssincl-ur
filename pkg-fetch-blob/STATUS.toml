@@ -2,8 +2,27 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 90
-last_updated = "2026-06-06"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14: cargo-mutants sweep -- 96% kill rate (53 caught, 2
+missed, 18 unviable, 1 timeout of 74). Went from 19 missed to 2 by
+adding white-box unit tests (synthetic TufView/TufClient via the
+pkg_tuf role constructors) and two HTTP-server cap-boundary
+integration tests: constant value pins (DEFAULT_MAX_BYTES,
+DEFAULT_METADATA_MAX_BYTES), Error::into_io Io-arm kind forwarding,
+pkg_meta_keys prefix-AND-suffix (&& not ||), target_keys unfiltered,
+base_url round-trip, validate_base_url scheme rejection, and the
+open_target / refresh "exactly at the cap" boundaries.
+
+2 equivalent survivors, both the read-buffer size 64 * 1024 ->
+64 + 1024 (lib.rs:262 in fetch_to, tuf_client.rs:238 in
+fetch_metadata): the buffer is a chunking detail; output bytes and
+the cumulative-byte cap checks are identical for any positive
+buffer size, so the mutation cannot change observable behavior.
+Separately, VerifyingReader::read -> Ok(1) is caught by the 30s
+timeout (it loops forever returning uninitialized bytes), not a
+live survivor.
+
 2026-06-06: fetch_to routed through
 repo_layout::atomic_write_streamed (foundations.md migration).
 Deleted the hand-rolled writer: fixed .blob-tmp sibling (the
