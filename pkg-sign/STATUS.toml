@@ -2,8 +2,18 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-sign.md"
 progress_pct = 90
-last_updated = "2026-06-12"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14 (mutation pass): re-ran cargo mutants -p pkg-sign. 39
+mutants: 26 caught, 0 missed, 13 unviable -- 100% kill rate. The two
+PrivateKey::as_bytes misses noted on 2026-06-12 are now killed: the
+prior position (an accessor not worth a dedicated assertion) was wrong --
+a stub returning a leaked Box of [0; 32] / [1; 32] type-checks and leaves
+the key usable, so nothing caught it. New test
+private_key_as_bytes_returns_the_seed_not_a_fabricated_array pins the
+exact bytes against a known seed and asserts two distinct seeds differ.
+Test totals: 53 (was 52).
+
 2026-06-12 (mutation pass): cargo mutants -p pkg-sign re-run on the
 current tree. 39 mutants: 24 caught, 2 missed, 13 unviable -- 92.3%
 kill rate (caught/(caught+missed)), comfortably above the >=80%
