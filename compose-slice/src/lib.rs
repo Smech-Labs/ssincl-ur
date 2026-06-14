@@ -320,16 +320,10 @@ pub fn build_erofs(staging_dir: &Path, output: &Path) -> Result<SliceManifest, E
         .arg(output)
         .arg(staging_dir)
         .output()
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Error::MkfsMissing
-            } else {
-                Error::io("mkfs.erofs", e)
-            }
-        })?;
+        .map_err(|e| spawn_err("mkfs.erofs", e))?;
     if !out.status.success() {
         return Err(Error::Mkfs {
-            code: out.status.code().unwrap_or(-1),
+            code: exit_code(&out.status),
             stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
         });
     }
@@ -346,8 +340,57 @@ fn which_mkfs() -> Result<(), Error> {
     let probe = Command::new("mkfs.erofs").arg("--help").output();
     match probe {
         Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::MkfsMissing),
-        Err(e) => Err(Error::io("mkfs.erofs", e)),
+        Err(e) => Err(spawn_err("mkfs.erofs", e)),
+    }
+}
+
+/// Classify a process-spawn `io::Error`: a missing binary becomes the
+/// distinct [`Error::MkfsMissing`]; anything else is a generic io
+/// error tagged with the tool name. Pure, so the NotFound-vs-other
+/// split is unit-testable without removing erofs-utils from PATH.
+fn spawn_err(tool: &str, e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        Error::MkfsMissing
+    } else {
+        Error::io(tool, e)
+    }
+}
+
+/// Process exit code, normalizing signal death (no numeric code) to
+/// `-1`. Pure, so the signal-death default is unit-testable.
+fn exit_code(status: &std::process::ExitStatus) -> i32 {
+    status.code().unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spawn_err_maps_notfound_to_mkfs_missing() {
+        let e = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(matches!(spawn_err("mkfs.erofs", e), Error::MkfsMissing));
+    }
+
+    #[test]
+    fn spawn_err_maps_other_kinds_to_generic_io() {
+        let e = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(matches!(spawn_err("mkfs.erofs", e), Error::Io { .. }));
+    }
+
+    #[test]
+    fn exit_code_returns_real_code_on_normal_exit() {
+        let status = Command::new("sh").arg("-c").arg("exit 3").status().unwrap();
+        assert_eq!(exit_code(&status), 3);
+    }
+
+    #[test]
+    fn exit_code_defaults_to_minus_one_on_signal_death() {
+        // `kill -TERM $$` terminates by signal, so `code()` is None and
+        // the default must be the negative sentinel, not 1.
+        let status = Command::new("sh").arg("-c").arg("kill -TERM $$").status().unwrap();
+        assert!(status.code().is_none(), "expected signal death, got {status:?}");
+        assert_eq!(exit_code(&status), -1);
     }
 }
 
