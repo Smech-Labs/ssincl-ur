@@ -2,8 +2,26 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-state.md"
 progress_pct = 95
-last_updated = "2026-06-06"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14 (mutation pass): cargo mutants -p pkg-state, 88 mutants ->
+62 caught / 4 missed / 22 unviable initially (93.9%). All 4 survivors
+were error-propagation gaps on safety/durability code where a body ->
+Ok(()) or a NotFound error-guard -> true went unobserved:
+state.rs check_same_filesystem (skip the cross-fs precondition),
+state.rs load_all + recover_orphan_txns (a non-NotFound read_dir error
+swallowed as "empty store"), transaction.rs fsync_dir (the commit
+durability barrier turned no-op). Added four lib unit tests that feed a
+missing-or-not-a-directory path so the real function returns Error::Io
+while the mutant returns Ok -- check_same_filesystem_surfaces_metadata
+_errors, load_all_propagates_non_notfound_read_dir_error,
+recover_orphan_txns_propagates_non_notfound_read_dir_error (state.rs),
+fsync_dir_surfaces_open_errors (transaction.rs). Re-run: 88 mutants,
+66 caught / 0 missed / 22 unviable = 100% kill rate. (Mutation run used
+PKG_STATE_PROPTEST_CASES=32 to keep each scenario's test pass fast; the
+proptest still runs, and the deterministic unit/integration suites do
+the killing. The committed 10_000-case default is unchanged.)
+
 2026-06-06: durable writes routed through repo_layout::atomic_write
 (foundations.md migration). Deleted the local write_file_durably
 (transaction.rs) and the direct create+write+sync_all bodies of
