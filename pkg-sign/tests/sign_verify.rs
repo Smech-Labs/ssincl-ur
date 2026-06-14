@@ -95,6 +95,20 @@ fn private_key_as_bytes_borrows_without_consuming() {
 }
 
 #[test]
+fn private_key_as_bytes_returns_the_seed_not_a_fabricated_array() {
+    // as_bytes must expose the actual seed; a stub that returns a fresh
+    // [0; 32] / [1; 32] would still type-check and leave the key usable,
+    // so pin the exact bytes against a known seed.
+    let seed = [0x3Cu8; 32];
+    let sk = PrivateKey::from_bytes(seed);
+    assert_eq!(*sk.as_bytes(), seed);
+
+    // And a distinct seed yields distinct bytes -- rules out a constant.
+    let other = PrivateKey::from_bytes([0xA5u8; 32]);
+    assert_ne!(*other.as_bytes(), *sk.as_bytes());
+}
+
+#[test]
 fn private_key_from_seed_hex_signs_and_verifies() {
     let seed_hex = "0123456789abcdef".repeat(4);
     let sk = PrivateKey::from_seed_hex(&seed_hex).unwrap();
