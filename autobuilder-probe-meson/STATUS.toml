@@ -2,8 +2,11 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 30
-last_updated = "2026-05-29"
+last_updated = "2026-06-14"
 notes = """
+2026-06-14 (mutation pass): cargo-mutants 8 mutants, 5 caught / 0 missed / 3 unviable = 100% kill
+rate; no new tests needed.
+
 2026-05-29: setup now appends env.probe_args (parity with cmake +
 autotools).
 
