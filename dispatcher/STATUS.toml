@@ -4,6 +4,24 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-06-13"
 notes = """
+2026-06-14: closed-set diagnostic + chain resolution. New
+check_bootstrap_closed_chain(registry, &[roots]) resolves against a
+priority chain of stage repos (native outputs over seed, newest-wins) --
+the faithful layered buildroot; resolving against the native repo alone
+hides seed leaks (the requirement just fails to resolve and is skipped).
+New examples/closed_report.rs prints the escape list for a registry +
+repo chain.
+
+First real run -- dev registry (120 recipes) over [stage-dev, stage0]:
+NOT CLOSED, 4 escapes, ALL one root cause -- perl-interpreter/main from
+the seed, pulled by audit, bc, groff, man-db (they run perl at build).
+The urlinux `perl` recipe produces perl/{bin,lib,man,...} but does NOT
+provide the `perl-interpreter` package name Fedora's seed perl carries,
+so a perl build requirement resolves to the seed. Fix is recipe-level
+(perl should Provide perl-interpreter, or the 4 consumers drop the
+name-pinned require) -- via designer, a maintainer call. The registry is
+otherwise closed under its own build closure.
+
 2026-06-13: P2 round gate -- check_round_closed(registry, stage_repos,
 repo_name). Resolves a stage repo by NAME from the config and runs the
 closed-set check against it; missing repo -> Error::ClosedCheck, escape

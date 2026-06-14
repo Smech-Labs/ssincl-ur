@@ -42,8 +42,21 @@ struct RepoManifestResolver {
 
 impl RepoManifestResolver {
     fn from_repo_root(root: &Path) -> Result<Self, Error> {
+        Self::from_repo_roots(&[root])
+    }
+
+    /// Build the index from a priority chain of repo roots (highest
+    /// priority first, e.g. `[stage-dev, stage0]`). All manifests share
+    /// one index; the resolver's newest-(version, release)-wins
+    /// selection lets a native rebuild shadow the seed build of the same
+    /// capability, matching the layered buildroot a real build sees.
+    fn from_repo_roots(roots: &[&Path]) -> Result<Self, Error> {
+        let mut manifests = Vec::new();
+        for root in roots {
+            manifests.extend(read_repo_manifests(root)?);
+        }
         Ok(Self {
-            index: RepoIndex::from_manifests(read_repo_manifests(root)?),
+            index: RepoIndex::from_manifests(manifests),
         })
     }
 
@@ -148,6 +161,18 @@ fn read_repo_manifests(root: &Path) -> Result<Vec<Manifest>, Error> {
 /// pre-round pre-flight, or propagate it to fail a round.
 pub fn check_bootstrap_closed(registry: &Registry, buildroot_root: &Path) -> Result<(), Error> {
     let resolver = RepoManifestResolver::from_repo_root(buildroot_root)?;
+    autobuilder_deps::check_closed(registry, &resolver)?;
+    Ok(())
+}
+
+/// Like [`check_bootstrap_closed`] but resolves against a priority chain
+/// of repo roots (highest first) -- the layered buildroot a real build
+/// sees, e.g. `[stage-dev, stage0]`. This is the faithful form: it
+/// resolves each build-dep's closure across the native outputs *and* the
+/// seed underneath, so an escape names a package the build actually
+/// pulled from the seed and that no registry recipe rebuilds.
+pub fn check_bootstrap_closed_chain(registry: &Registry, roots: &[&Path]) -> Result<(), Error> {
+    let resolver = RepoManifestResolver::from_repo_roots(roots)?;
     autobuilder_deps::check_closed(registry, &resolver)?;
     Ok(())
 }
