@@ -1,0 +1,326 @@
+//! End-to-end tests over a synthetic OSV index: scan, gate, decide.
+
+use autobuilder_cve::{
+    CveStatus, GroupId, PromotionBlocked, Severity, decide, get_group, list_groups, open_in_memory,
+    open_or_init, promotion_gate, scan,
+};
+use rusqlite::{Connection, params};
+
+/// Insert one OSV record into the (cve-watcher-owned) index.
+#[allow(clippy::too_many_arguments)]
+fn osv(
+    conn: &Connection,
+    osv_id: &str,
+    cve_aliases: &str,
+    pkg: &str,
+    introduced: Option<&str>,
+    fixed: Option<&str>,
+    cvss: f64,
+    summary: &str,
+) {
+    conn.execute(
+        "INSERT INTO osv_vuln
+         (osv_id, cve_aliases, pkg_name, ecosystem, introduced, fixed, severity,
+          cvss_score, summary, \"references\", refreshed_at)
+         VALUES (?1,?2,?3,'Debian',?4,?5,'CVSS:3.1',?6,?7,'[]','2026-06-15T00:00:00.000Z')",
+        params![osv_id, cve_aliases, pkg, introduced, fixed, cvss, summary],
+    )
+    .unwrap();
+}
+
+fn epss(conn: &Connection, cve: &str, score: f64) {
+    conn.execute(
+        "INSERT INTO cve_epss (cve_id, epss_score, epss_percentile, fetched_at)
+         VALUES (?1, ?2, 0.9, '2026-06-15T00:00:00.000Z')",
+        params![cve, score],
+    )
+    .unwrap();
+}
+
+fn kev(conn: &Connection, cve: &str) {
+    conn.execute(
+        "INSERT INTO cve_kev (cve_id, vendor_project, product, date_added,
+         short_description, fetched_at)
+         VALUES (?1, 'v', 'p', '2026-06-01', 'exploited', '2026-06-15T00:00:00.000Z')",
+        params![cve],
+    )
+    .unwrap();
+}
+
+fn purl(name: &str, version: &str) -> String {
+    format!("pkg:rpm/urlinux/{name}@{version}-1")
+}
+
+#[test]
+fn clean_scan_records_sentinel_and_gate_passes() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "openssl", Some("3.0.0"), Some("3.0.8"), 7.5, "x");
+
+    // zlib has no index entry at all.
+    let res = scan(&conn, "zlib", "1.3", &purl("zlib", "1.3")).unwrap();
+    assert!(res.group.is_none(), "no hits -> clean");
+
+    // A clean scan passes the gate...
+    assert!(promotion_gate(&conn, "zlib", "1.3").is_ok());
+    // ...but a never-scanned package does not.
+    assert_eq!(
+        promotion_gate(&conn, "never", "9").unwrap_err(),
+        PromotionBlocked::NoScan
+    );
+}
+
+#[test]
+fn version_outside_range_is_clean() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "openssl", Some("3.0.0"), Some("3.0.8"), 7.5, "x");
+    // 3.0.8 is the fixed (exclusive) bound -> not affected.
+    let res = scan(&conn, "openssl", "3.0.8", &purl("openssl", "3.0.8")).unwrap();
+    assert!(res.group.is_none());
+    assert!(promotion_gate(&conn, "openssl", "3.0.8").is_ok());
+}
+
+#[test]
+fn hit_creates_needsreview_group_and_blocks_gate() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "openssl", Some("3.0.0"), Some("3.0.8"), 7.5, "boom");
+    osv(&conn, "OSV-2", "CVE-2026-0002", "openssl", Some("3.0.5"), None, 9.8, "kaboom");
+    epss(&conn, "CVE-2026-0002", 0.7);
+    kev(&conn, "CVE-2026-0002");
+
+    let res = scan(&conn, "openssl", "3.0.7", &purl("openssl", "3.0.7")).unwrap();
+    let g = res.group.expect("hits");
+    assert_eq!(g.status, CveStatus::NeedsReview);
+    assert_eq!(g.cve_ids, vec!["CVE-2026-0001", "CVE-2026-0002"]);
+    assert_eq!(g.osv_ids, vec!["OSV-1", "OSV-2"]);
+    assert_eq!(g.max_severity, Severity::Critical);
+    assert!((g.max_cvss - 9.8).abs() < 1e-5);
+    assert!((g.max_epss - 0.7).abs() < 1e-5);
+    assert_eq!(g.kev_count, 1);
+    assert_eq!(g.fixed_version.as_deref(), Some("3.0.8"));
+    assert!(g.summary.contains("boom"));
+
+    match promotion_gate(&conn, "openssl", "3.0.7").unwrap_err() {
+        PromotionBlocked::NeedsReview { cve_count, max_severity, .. } => {
+            assert_eq!(cve_count, 2);
+            assert_eq!(max_severity, Severity::Critical);
+        }
+        other => panic!("expected NeedsReview, got {other:?}"),
+    }
+}
+
+#[test]
+fn accepted_risk_and_waived_pass_the_gate() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "curl", Some("8.0"), Some("8.5"), 6.5, "y");
+    let res = scan(&conn, "curl", "8.2", &purl("curl", "8.2")).unwrap();
+    let id = res.scan_id;
+
+    let g = decide(&conn, &id, CveStatus::AcceptedRisk, "patched downstream", "alice").unwrap();
+    assert_eq!(g.status, CveStatus::AcceptedRisk);
+    assert_eq!(g.verdicts.len(), 1);
+    assert_eq!(g.verdicts[0].decided_by, "alice");
+    assert!(promotion_gate(&conn, "curl", "8.2").is_ok());
+
+    // Correcting to Waived is allowed; history is retained.
+    let g = decide(&conn, &id, CveStatus::Waived, "feature not compiled", "bob").unwrap();
+    assert_eq!(g.status, CveStatus::Waived);
+    assert_eq!(g.verdicts.len(), 2);
+    assert!(promotion_gate(&conn, "curl", "8.2").is_ok());
+}
+
+#[test]
+fn rejected_blocks_forever_and_cannot_be_relifted() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "bash", Some("5.0"), Some("5.3"), 9.1, "shellshock-ish");
+    let res = scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap();
+    let id = res.scan_id;
+
+    decide(&conn, &id, CveStatus::Rejected, "no acceptable mitigation", "alice").unwrap();
+    match promotion_gate(&conn, "bash", "5.1").unwrap_err() {
+        PromotionBlocked::Rejected { rationale, .. } => {
+            assert_eq!(rationale, "no acceptable mitigation");
+        }
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+
+    // No un-reject: any further decision is refused.
+    assert!(decide(&conn, &id, CveStatus::AcceptedRisk, "changed my mind", "alice").is_err());
+    assert!(decide(&conn, &id, CveStatus::Waived, "nope", "alice").is_err());
+}
+
+#[test]
+fn decide_requires_rationale_and_valid_status() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "vim", Some("9.0"), Some("9.1"), 5.0, "z");
+    let res = scan(&conn, "vim", "9.0.5", &purl("vim", "9.0.5")).unwrap();
+    let id = res.scan_id;
+
+    assert!(decide(&conn, &id, CveStatus::AcceptedRisk, "   ", "alice").is_err());
+    assert!(decide(&conn, &id, CveStatus::Waived, "", "alice").is_err());
+    // Clean / NeedsReview are scanner states, not reviewer decisions.
+    assert!(decide(&conn, &id, CveStatus::NeedsReview, "x", "alice").is_err());
+    assert!(decide(&conn, &id, CveStatus::Clean, "x", "alice").is_err());
+    // Still NeedsReview after the rejected attempts.
+    let g = get_group(&conn, &id).unwrap().unwrap();
+    assert_eq!(g.status, CveStatus::NeedsReview);
+}
+
+#[test]
+fn rescan_with_new_cve_resets_settled_verdict() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "nginx", Some("1.20"), Some("1.30"), 6.0, "a");
+    let res = scan(&conn, "nginx", "1.25", &purl("nginx", "1.25")).unwrap();
+    let id = res.scan_id;
+    decide(&conn, &id, CveStatus::AcceptedRisk, "accepted", "alice").unwrap();
+    assert!(promotion_gate(&conn, "nginx", "1.25").is_ok());
+
+    // A new advisory appears covering the same version.
+    osv(&conn, "OSV-2", "CVE-2026-0002", "nginx", Some("1.24"), Some("1.31"), 8.0, "b");
+    let res2 = scan(&conn, "nginx", "1.25", &purl("nginx", "1.25")).unwrap();
+    let g = res2.group.unwrap();
+    assert_eq!(g.id, id, "same (name, version) -> same group row");
+    assert_eq!(g.status, CveStatus::NeedsReview, "new CVE resets the verdict");
+    assert_eq!(g.verdicts.len(), 1, "old verdict retained for audit");
+    assert!(promotion_gate(&conn, "nginx", "1.25").is_err());
+}
+
+#[test]
+fn rescan_without_new_cve_preserves_verdict() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "tar", Some("1.30"), Some("1.40"), 6.0, "a");
+    let res = scan(&conn, "tar", "1.34", &purl("tar", "1.34")).unwrap();
+    let id = res.scan_id;
+    decide(&conn, &id, CveStatus::AcceptedRisk, "ok", "alice").unwrap();
+
+    // Re-scan, same advisory set.
+    let g = scan(&conn, "tar", "1.34", &purl("tar", "1.34")).unwrap().group.unwrap();
+    assert_eq!(g.status, CveStatus::AcceptedRisk, "verdict preserved");
+    assert!(promotion_gate(&conn, "tar", "1.34").is_ok());
+}
+
+#[test]
+fn open_range_with_no_fixed_matches() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "loglib", Some("1.0"), None, 10.0, "still vuln");
+    let g = scan(&conn, "loglib", "2.5", &purl("loglib", "2.5")).unwrap().group.unwrap();
+    assert_eq!(g.max_severity, Severity::Critical);
+    assert!(g.fixed_version.is_none());
+}
+
+#[test]
+fn record_with_no_cvss_is_unknown_severity() {
+    let conn = open_in_memory().unwrap();
+    conn.execute(
+        "INSERT INTO osv_vuln
+         (osv_id, cve_aliases, pkg_name, ecosystem, introduced, fixed, severity,
+          cvss_score, summary, \"references\", refreshed_at)
+         VALUES ('OSV-1','CVE-2026-0001','foo','Debian','1.0','2.0',NULL,
+                 NULL,'no score','[]','2026-06-15T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let g = scan(&conn, "foo", "1.5", &purl("foo", "1.5")).unwrap().group.unwrap();
+    assert_eq!(g.max_severity, Severity::Unknown);
+    assert_eq!(g.max_cvss, 0.0);
+    assert_eq!(g.max_epss, 0.0);
+    assert_eq!(g.kev_count, 0);
+}
+
+#[test]
+fn list_groups_filters_by_status() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "a", Some("1"), Some("2"), 7.0, "x");
+    osv(&conn, "OSV-2", "CVE-2026-0002", "b", Some("1"), Some("2"), 7.0, "y");
+    scan(&conn, "a", "1.5", &purl("a", "1.5")).unwrap();
+    let r = scan(&conn, "b", "1.5", &purl("b", "1.5")).unwrap();
+    scan(&conn, "c", "1.0", &purl("c", "1.0")).unwrap(); // clean
+
+    decide(&conn, &r.scan_id, CveStatus::Waived, "fp", "alice").unwrap();
+
+    assert_eq!(list_groups(&conn, Some(CveStatus::NeedsReview), 50).unwrap().len(), 1);
+    assert_eq!(list_groups(&conn, Some(CveStatus::Waived), 50).unwrap().len(), 1);
+    assert_eq!(list_groups(&conn, Some(CveStatus::Clean), 50).unwrap().len(), 1);
+    assert_eq!(list_groups(&conn, None, 50).unwrap().len(), 3);
+}
+
+#[test]
+fn decide_on_unknown_group_errors() {
+    let conn = open_in_memory().unwrap();
+    let bogus = "01ARZ3NDEKTSV4RRFFQ69G5FAV".into();
+    assert!(decide(&conn, &bogus, CveStatus::Waived, "x", "alice").is_err());
+    assert!(get_group(&conn, &bogus).unwrap().is_none());
+}
+
+#[test]
+fn open_or_init_persists_and_reopens_idempotently() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.sqlite");
+
+    {
+        let conn = open_or_init(&path).unwrap();
+        osv(&conn, "OSV-1", "CVE-2026-0001", "gzip", Some("1.0"), Some("1.13"), 7.0, "x");
+        scan(&conn, "gzip", "1.12", &purl("gzip", "1.12")).unwrap();
+    }
+    // Re-open: migrations are a no-op, the group survived.
+    let conn = open_or_init(&path).unwrap();
+    let g = get_group(&conn, &scan(&conn, "gzip", "1.12", &purl("gzip", "1.12")).unwrap().scan_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(g.source_name, "gzip");
+    assert_eq!(g.status, CveStatus::NeedsReview);
+}
+
+#[test]
+fn rescan_clean_stays_clean() {
+    let conn = open_in_memory().unwrap();
+    let first = scan(&conn, "musl", "1.2", &purl("musl", "1.2")).unwrap();
+    let second = scan(&conn, "musl", "1.2", &purl("musl", "1.2")).unwrap();
+    assert!(second.group.is_none());
+    assert_eq!(first.scan_id, second.scan_id, "clean sentinel row reused");
+    assert!(promotion_gate(&conn, "musl", "1.2").is_ok());
+}
+
+#[test]
+fn decide_on_clean_group_is_rejected() {
+    let conn = open_in_memory().unwrap();
+    let res = scan(&conn, "expat", "2.5", &purl("expat", "2.5")).unwrap();
+    assert!(res.group.is_none());
+    // The clean sentinel has no finding to rule on.
+    assert!(decide(&conn, &res.scan_id, CveStatus::Waived, "x", "alice").is_err());
+}
+
+#[test]
+fn promotion_blocked_displays() {
+    let needs = PromotionBlocked::NeedsReview {
+        group_id: GroupId::from("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+        cve_count: 3,
+        max_severity: Severity::High,
+    };
+    assert!(needs.to_string().contains("needs review"));
+    assert!(needs.to_string().contains("High"));
+
+    let rej = PromotionBlocked::Rejected {
+        group_id: GroupId::from("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+        rationale: "no fix".into(),
+    };
+    assert!(rej.to_string().contains("rejected"));
+    assert!(rej.to_string().contains("no fix"));
+
+    assert!(PromotionBlocked::NoScan.to_string().contains("never"));
+}
+
+#[test]
+fn clean_then_hit_flips_to_needsreview() {
+    let conn = open_in_memory().unwrap();
+    // First scan clean.
+    let res = scan(&conn, "openssl", "3.0.7", &purl("openssl", "3.0.7")).unwrap();
+    assert!(res.group.is_none());
+    assert!(promotion_gate(&conn, "openssl", "3.0.7").is_ok());
+
+    // Advisory lands later covering the already-scanned version.
+    osv(&conn, "OSV-1", "CVE-2026-0001", "openssl", Some("3.0.0"), Some("3.0.8"), 7.5, "x");
+    let res = scan(&conn, "openssl", "3.0.7", &purl("openssl", "3.0.7")).unwrap();
+    let g = res.group.unwrap();
+    assert_eq!(g.status, CveStatus::NeedsReview);
+    assert!(promotion_gate(&conn, "openssl", "3.0.7").is_err());
+}

@@ -1,0 +1,61 @@
+phase = "mvp"
+api_stable = false
+spec = "docs/components/autobuilder-cve.md"
+progress_pct = 70
+last_updated = "2026-06-15"
+notes = """
+2026-06-15: Initial scaffold + core library landed, building and testing
+in isolation (temporary [workspace] block in Cargo.toml; not yet joined to
+the workspace members array).
+
+Implemented:
+- Full CVE journal schema (migrations/0001_initial.sql). This crate is the
+  Tier-0 schema owner of data/cve/journal.sqlite. The single file holds
+  BOTH the OSV index tables written by cve-watcher and read here at scan
+  time (osv_vuln, cve_epss, cve_kev, osv_refresh_log) AND the verdict
+  tables (cve_groups, cve_verdicts, cve_exposures). cve-watcher/cve-mcp
+  depend on this crate for the schema.
+- scan(): query osv_vuln by pkg_name, half-open range match
+  (introduced <= version < fixed), group all hits per (source_name,
+  version), enrich with max EPSS (cve_epss) and KEV count (cve_kev),
+  derive max_severity from max CVSS, persist. Re-scan preserves an
+  existing verdict unless a new OSV id appeared (then resets to
+  NeedsReview).
+- promotion_gate(): Clean/AcceptedRisk/Waived pass; NeedsReview/Rejected
+  block; never-scanned -> NoScan (blocks).
+- decide(): records a verdict + flips group status; rationale mandatory;
+  Clean/NeedsReview are not valid decisions; Rejected is permanent (no
+  un-reject).
+- list_groups()/get_group() read helpers for the cve-mcp surface.
+- Version comparator (no semver crate): component-wise, epoch-stripped,
+  numeric-outranks-text. Documented simplification; false positives are
+  acceptable (surface as NeedsReview -> Waived), false negatives are not.
+
+Two deliberate divergences from the spec docs, both noted in the migration
+and lib headers:
+1. A Clean scan stores a sentinel cve_groups row (status='Clean'). The doc
+   says "no group row" for clean, but the gate cannot then distinguish
+   clean-scanned (pass) from never-scanned (block). The sentinel fixes
+   that; scan() still returns group=None for clean.
+2. cve_verdicts uses a ULID surrogate PK instead of the doc's
+   (group_id, decided_at) composite -- two corrections in the same
+   millisecond are a real collision.
+
+Tests: 28 total (15 unit + 13 integration). Coverage: lines 96.25%,
+regions 92.04%, functions 94.44% (all >= 90% gate). Remaining region gaps
+are defensive JSON-corruption error paths.
+
+Remaining for MVP:
+- Workspace join (drop temp [workspace] block + add to root members) --
+  deferred: root Cargo.toml/Cargo.lock currently carry another agent's
+  uncommitted changes; needs a clean isolated commit.
+- autobuilder-core integration: call scan() post-build and promotion_gate()
+  before closure promotion (cross-component; maintainer-gated).
+- Typed exposure-row API for cve-watcher to write cve_exposures (the table
+  + schema exist; the write helpers belong with cve-watcher's work).
+- proptest on the version comparator; mutation pass.
+"""
+
+[blockers]
+internal = []
+external = []

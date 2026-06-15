@@ -1,0 +1,44 @@
+use thiserror::Error;
+
+/// Errors surfaced by autobuilder-cve.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// Anything sqlite-shaped: open, prepare, execute, migration failure.
+    #[error("sqlite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+
+    /// A JSON array column (cve_ids / osv_ids / references) failed to
+    /// (de)serialize. A corrupt or hand-edited journal lands here.
+    #[error("json {context}: {source}")]
+    Json {
+        context: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
+
+    /// `decide` was called for a group id with no matching row.
+    #[error("cve group {id} not found")]
+    GroupNotFound { id: String },
+
+    /// `decide` requires a non-empty rationale. A permanent block or an
+    /// accepted risk with no recorded justification is never useful.
+    #[error("decide requires a non-empty rationale for group {id}")]
+    RationaleRequired { id: String },
+
+    /// A status the reviewer is not allowed to set directly. `Clean` is
+    /// the scanner's verdict, never a reviewer's; `NeedsReview` is the
+    /// scanner's pending state.
+    #[error("status {status:?} is not a valid reviewer decision for group {id}")]
+    InvalidDecision { id: String, status: String },
+
+    /// The group is already `Rejected`. Rejection is permanent for the
+    /// (name, version): only building a new upstream version (a fresh
+    /// group) can lift the block. There is no un-reject.
+    #[error("cve group {id} is Rejected; rejection is permanent for this version")]
+    RejectedPermanent { id: String },
+
+    /// `decide` was called on the `Clean` sentinel row -- there is no
+    /// open finding to rule on.
+    #[error("cve group {id} is Clean; nothing to decide")]
+    NothingToDecide { id: String },
+}

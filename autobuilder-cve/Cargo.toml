@@ -1,0 +1,45 @@
+[package]
+name = "autobuilder-cve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Build-time CVE scan gate over a local OSV index: version-range matching, CVE grouping per (source, version), a verdict journal, and the promotion-gate predicate the dispatcher checks before a package enters a closure. See docs/components/autobuilder-cve.md."
+
+[lib]
+
+[dependencies]
+# Journal + OSV index storage. `bundled` is mandatory: the
+# reproducibility CI gate cannot depend on the host's libsqlite3.
+# Same convention as designer and license-mcp.
+rusqlite = { workspace = true }
+# ULID row ids (sortable + stable; stored as TEXT, greppable).
+ulid = { workspace = true }
+# cve_ids / osv_ids / references are JSON arrays in TEXT columns.
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = "1"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+# --- temporary workspace block: lets the crate build in isolation
+# before the join commit. The join commit drops everything from
+# `[workspace]` down and adds "autobuilder-cve" to the root members.
+[workspace]
+members = ["."]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+ulid = "1"
+tempfile = "3"

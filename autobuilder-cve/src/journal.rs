@@ -1,0 +1,560 @@
+//! The CVE journal: SQLite at `data/cve/journal.sqlite`.
+//!
+//! [`open_or_init`] applies the embedded migrations and hands back a
+//! `Connection`. The public operations (`scan`, `promotion_gate`,
+//! `decide`, `list_groups`, `get_group`) are free functions over a
+//! `&Connection`, matching the API shape in
+//! `docs/components/autobuilder-cve.md`.
+
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use ulid::Ulid;
+
+use crate::error::Error;
+use crate::id::GroupId;
+use crate::model::{CveStatus, Severity};
+use crate::version::{compare, in_range};
+use crate::{CveGroup, CveScanResult, CveVerdict, PromotionBlocked};
+
+/// Highest schema version this binary applies. Bump in lockstep with
+/// each new migration file.
+pub const SCHEMA_VERSION: i64 = 1;
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_initial.sql"))];
+
+const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+
+/// Open the journal at `path`, creating + migrating it if absent.
+pub fn open_or_init(path: &Path) -> Result<Connection, Error> {
+    let conn = Connection::open(path)?;
+    apply_migrations(&conn)?;
+    Ok(conn)
+}
+
+/// Open an in-memory journal (tests, ephemeral scans).
+pub fn open_in_memory() -> Result<Connection, Error> {
+    let conn = Connection::open_in_memory()?;
+    apply_migrations(&conn)?;
+    Ok(conn)
+}
+
+fn apply_migrations(conn: &Connection) -> Result<(), Error> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_version (
+             version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+    )?;
+    let applied: i64 = conn
+        .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_version", [], |r| {
+            r.get(0)
+        })?;
+    for (ver, sql) in MIGRATIONS {
+        if *ver > applied {
+            conn.execute_batch(sql)?;
+            conn.execute(
+                &format!("INSERT INTO schema_version (version, applied_at) VALUES (?1, {NOW})"),
+                params![ver],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+// ----- scan ----------------------------------------------------------
+
+struct MatchRow {
+    osv_id: String,
+    cve_aliases: Vec<String>,
+    fixed: Option<String>,
+    cvss: f32,
+    summary: Option<String>,
+}
+
+fn query_matches(
+    conn: &Connection,
+    source_name: &str,
+    version: &str,
+) -> Result<Vec<MatchRow>, Error> {
+    let mut stmt = conn.prepare(
+        "SELECT osv_id, cve_aliases, introduced, fixed, cvss_score, summary
+         FROM osv_vuln WHERE pkg_name = ?1",
+    )?;
+    let rows = stmt.query_map(params![source_name], |r| {
+        let osv_id: String = r.get(0)?;
+        let aliases: Option<String> = r.get(1)?;
+        let introduced: Option<String> = r.get(2)?;
+        let fixed: Option<String> = r.get(3)?;
+        let cvss: Option<f64> = r.get(4)?;
+        let summary: Option<String> = r.get(5)?;
+        Ok((osv_id, aliases, introduced, fixed, cvss, summary))
+    })?;
+
+    let mut out = Vec::new();
+    for row in rows {
+        let (osv_id, aliases, introduced, fixed, cvss, summary) = row?;
+        if !in_range(version, introduced.as_deref(), fixed.as_deref()) {
+            continue;
+        }
+        let cve_aliases = aliases
+            .as_deref()
+            .map(parse_csv)
+            .unwrap_or_default();
+        out.push(MatchRow {
+            osv_id,
+            cve_aliases,
+            fixed,
+            cvss: cvss.unwrap_or(0.0) as f32,
+            summary,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_csv(s: &str) -> Vec<String> {
+    s.split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+fn max_epss_for(conn: &Connection, cve_ids: &BTreeSet<String>) -> Result<f32, Error> {
+    let mut max = 0.0_f32;
+    for id in cve_ids {
+        let score: Option<f64> = conn
+            .query_row(
+                "SELECT epss_score FROM cve_epss WHERE cve_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(s) = score {
+            max = max.max(s as f32);
+        }
+    }
+    Ok(max)
+}
+
+fn kev_count_for(conn: &Connection, cve_ids: &BTreeSet<String>) -> Result<u32, Error> {
+    let mut count = 0;
+    for id in cve_ids {
+        let hit: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM cve_kev WHERE cve_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if hit.is_some() {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+fn json_array(items: &BTreeSet<String>) -> Result<String, Error> {
+    let v: Vec<&String> = items.iter().collect();
+    serde_json::to_string(&v).map_err(|source| Error::Json {
+        context: "encode id array",
+        source,
+    })
+}
+
+fn parse_json_array(s: &str) -> Result<Vec<String>, Error> {
+    serde_json::from_str(s).map_err(|source| Error::Json {
+        context: "decode id array",
+        source,
+    })
+}
+
+/// Scan a package against the local OSV index, persist the result, and
+/// return it. `source_name`/`version` are the upstream identifiers;
+/// `purl` is the package URL recorded for downstream consumers.
+pub fn scan(
+    conn: &Connection,
+    source_name: &str,
+    version: &str,
+    purl: &str,
+) -> Result<CveScanResult, Error> {
+    let existing: Option<(GroupId, String, String)> = conn
+        .query_row(
+            "SELECT id, osv_ids, status FROM cve_groups
+             WHERE source_name = ?1 AND version = ?2",
+            params![source_name, version],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+
+    let matches = query_matches(conn, source_name, version)?;
+
+    if matches.is_empty() {
+        let id = upsert_clean(conn, existing.as_ref().map(|e| &e.0), source_name, version, purl)?;
+        return Ok(CveScanResult {
+            source_name: source_name.to_string(),
+            version: version.to_string(),
+            purl: purl.to_string(),
+            group: None,
+            scan_id: id,
+        });
+    }
+
+    let mut osv_ids = BTreeSet::new();
+    let mut cve_ids = BTreeSet::new();
+    let mut summaries = BTreeSet::new();
+    let mut max_cvss = 0.0_f32;
+    let mut fixed_version: Option<String> = None;
+    for m in &matches {
+        osv_ids.insert(m.osv_id.clone());
+        for a in &m.cve_aliases {
+            cve_ids.insert(a.clone());
+        }
+        if let Some(s) = &m.summary {
+            if !s.is_empty() {
+                summaries.insert(s.clone());
+            }
+        }
+        max_cvss = max_cvss.max(m.cvss);
+        if let Some(f) = &m.fixed {
+            if !f.is_empty() {
+                fixed_version = Some(match fixed_version {
+                    Some(cur) if compare(&cur, f) == Ordering::Greater => f.clone(),
+                    Some(cur) => cur,
+                    None => f.clone(),
+                });
+            }
+        }
+    }
+
+    let max_epss = max_epss_for(conn, &cve_ids)?;
+    let kev_count = kev_count_for(conn, &cve_ids)?;
+    let max_severity = Severity::from_score(max_cvss);
+    let summary = summaries.into_iter().collect::<Vec<_>>().join("; ");
+
+    let status = match &existing {
+        Some((_, old_osv_json, old_status)) => {
+            let old: BTreeSet<String> = parse_json_array(old_osv_json)?.into_iter().collect();
+            let new_appeared = osv_ids.iter().any(|id| !old.contains(id));
+            let prev = CveStatus::parse(old_status).unwrap_or(CveStatus::NeedsReview);
+            if new_appeared || prev == CveStatus::Clean {
+                CveStatus::NeedsReview
+            } else {
+                prev
+            }
+        }
+        None => CveStatus::NeedsReview,
+    };
+
+    let cve_ids_json = json_array(&cve_ids)?;
+    let osv_ids_json = json_array(&osv_ids)?;
+
+    let id = match &existing {
+        Some((id, _, _)) => {
+            conn.execute(
+                &format!(
+                    "UPDATE cve_groups SET purl=?2, cve_ids=?3, osv_ids=?4, fixed_version=?5,
+                     max_severity=?6, max_cvss=?7, max_epss=?8, kev_count=?9, summary=?10,
+                     status=?11, scanned_at={NOW} WHERE id=?1"
+                ),
+                params![
+                    id,
+                    purl,
+                    cve_ids_json,
+                    osv_ids_json,
+                    fixed_version,
+                    max_severity.as_str(),
+                    max_cvss,
+                    max_epss,
+                    kev_count,
+                    summary,
+                    status.as_str(),
+                ],
+            )?;
+            id.clone()
+        }
+        None => {
+            let id = GroupId::new();
+            conn.execute(
+                &format!(
+                    "INSERT INTO cve_groups
+                     (id, source_name, version, purl, cve_ids, osv_ids, fixed_version,
+                      max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,{NOW})"
+                ),
+                params![
+                    id,
+                    source_name,
+                    version,
+                    purl,
+                    cve_ids_json,
+                    osv_ids_json,
+                    fixed_version,
+                    max_severity.as_str(),
+                    max_cvss,
+                    max_epss,
+                    kev_count,
+                    summary,
+                    status.as_str(),
+                ],
+            )?;
+            id
+        }
+    };
+
+    let group = get_group(conn, &id)?;
+    Ok(CveScanResult {
+        source_name: source_name.to_string(),
+        version: version.to_string(),
+        purl: purl.to_string(),
+        group,
+        scan_id: id,
+    })
+}
+
+fn upsert_clean(
+    conn: &Connection,
+    existing: Option<&GroupId>,
+    source_name: &str,
+    version: &str,
+    purl: &str,
+) -> Result<GroupId, Error> {
+    match existing {
+        Some(id) => {
+            conn.execute(
+                &format!(
+                    "UPDATE cve_groups SET purl=?2, cve_ids='[]', osv_ids='[]',
+                     fixed_version=NULL, max_severity=?3, max_cvss=0, max_epss=0, kev_count=0,
+                     summary='', status='Clean', scanned_at={NOW} WHERE id=?1"
+                ),
+                params![id, purl, Severity::Unknown.as_str()],
+            )?;
+            Ok(id.clone())
+        }
+        None => {
+            let id = GroupId::new();
+            conn.execute(
+                &format!(
+                    "INSERT INTO cve_groups
+                     (id, source_name, version, purl, cve_ids, osv_ids, fixed_version,
+                      max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at)
+                     VALUES (?1,?2,?3,?4,'[]','[]',NULL,?5,0,0,0,'','Clean',{NOW})"
+                ),
+                params![id, source_name, version, purl, Severity::Unknown.as_str()],
+            )?;
+            Ok(id)
+        }
+    }
+}
+
+// ----- gate ----------------------------------------------------------
+
+/// Gate predicate the dispatcher checks before a package enters a
+/// closure. `Ok(())` means promotable; `Err` carries the block reason.
+pub fn promotion_gate(
+    conn: &Connection,
+    source_name: &str,
+    version: &str,
+) -> Result<(), PromotionBlocked> {
+    let row: Option<(GroupId, String, String, String, Option<String>)> = conn
+        .query_row(
+            "SELECT id, status, cve_ids, max_severity, fixed_version FROM cve_groups
+             WHERE source_name = ?1 AND version = ?2",
+            params![source_name, version],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()
+        .map_err(|_| PromotionBlocked::NoScan)?;
+
+    let (id, status_str, cve_ids_json, severity_str, _fixed) = match row {
+        Some(v) => v,
+        None => return Err(PromotionBlocked::NoScan),
+    };
+
+    let status = CveStatus::parse(&status_str).unwrap_or(CveStatus::NeedsReview);
+    if status.passes_gate() {
+        return Ok(());
+    }
+
+    match status {
+        CveStatus::Rejected => {
+            let rationale = latest_rationale(conn, &id).unwrap_or_default();
+            Err(PromotionBlocked::Rejected { group_id: id, rationale })
+        }
+        _ => {
+            let cve_count = parse_json_array(&cve_ids_json).map(|v| v.len()).unwrap_or(0);
+            Err(PromotionBlocked::NeedsReview {
+                group_id: id,
+                cve_count,
+                max_severity: Severity::parse(&severity_str),
+            })
+        }
+    }
+}
+
+fn latest_rationale(conn: &Connection, id: &GroupId) -> Option<String> {
+    conn.query_row(
+        "SELECT rationale FROM cve_verdicts WHERE group_id = ?1 AND status = 'Rejected'
+         ORDER BY id DESC LIMIT 1",
+        params![id],
+        |r| r.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+// ----- decide --------------------------------------------------------
+
+/// Record a reviewer's verdict on a group and update its gate status.
+/// `status` must be a decision (`AcceptedRisk`, `Waived`, `Rejected`);
+/// `rationale` must be non-empty. A `Rejected` group cannot be re-decided.
+pub fn decide(
+    conn: &Connection,
+    group_id: &GroupId,
+    status: CveStatus,
+    rationale: &str,
+    decided_by: &str,
+) -> Result<CveGroup, Error> {
+    let current: Option<String> = conn
+        .query_row(
+            "SELECT status FROM cve_groups WHERE id = ?1",
+            params![group_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let current = current.ok_or_else(|| Error::GroupNotFound {
+        id: group_id.to_string(),
+    })?;
+    let current = CveStatus::parse(&current).unwrap_or(CveStatus::NeedsReview);
+
+    if current == CveStatus::Clean {
+        return Err(Error::NothingToDecide {
+            id: group_id.to_string(),
+        });
+    }
+    if current == CveStatus::Rejected {
+        return Err(Error::RejectedPermanent {
+            id: group_id.to_string(),
+        });
+    }
+    if !status.is_decision() {
+        return Err(Error::InvalidDecision {
+            id: group_id.to_string(),
+            status: status.as_str().to_string(),
+        });
+    }
+    if rationale.trim().is_empty() {
+        return Err(Error::RationaleRequired {
+            id: group_id.to_string(),
+        });
+    }
+
+    let verdict_id = Ulid::new().to_string();
+    conn.execute(
+        &format!(
+            "INSERT INTO cve_verdicts (id, group_id, status, rationale, decided_by, decided_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, {NOW})"
+        ),
+        params![verdict_id, group_id, status.as_str(), rationale, decided_by],
+    )?;
+    conn.execute(
+        "UPDATE cve_groups SET status = ?2 WHERE id = ?1",
+        params![group_id, status.as_str()],
+    )?;
+
+    get_group(conn, group_id)?.ok_or_else(|| Error::GroupNotFound {
+        id: group_id.to_string(),
+    })
+}
+
+// ----- read ----------------------------------------------------------
+
+/// Load one group, including its full verdict history (oldest first).
+pub fn get_group(conn: &Connection, id: &GroupId) -> Result<Option<CveGroup>, Error> {
+    let row = conn
+        .query_row(
+            "SELECT id, source_name, version, purl, cve_ids, osv_ids, fixed_version,
+                    max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at
+             FROM cve_groups WHERE id = ?1",
+            params![id],
+            map_group_row,
+        )
+        .optional()?;
+    let mut group = match row {
+        Some(g) => g,
+        None => return Ok(None),
+    };
+    group.verdicts = load_verdicts(conn, id)?;
+    Ok(Some(group))
+}
+
+/// List groups, optionally filtered by status, newest scan first.
+pub fn list_groups(
+    conn: &Connection,
+    status: Option<CveStatus>,
+    limit: usize,
+) -> Result<Vec<CveGroup>, Error> {
+    let base = "SELECT id, source_name, version, purl, cve_ids, osv_ids, fixed_version,
+                max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at
+                FROM cve_groups";
+    let mut groups = match status {
+        Some(s) => {
+            let mut stmt = conn.prepare(&format!(
+                "{base} WHERE status = ?1 ORDER BY scanned_at DESC, id DESC LIMIT ?2"
+            ))?;
+            let rows = stmt.query_map(params![s.as_str(), limit as i64], map_group_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        }
+        None => {
+            let mut stmt =
+                conn.prepare(&format!("{base} ORDER BY scanned_at DESC, id DESC LIMIT ?1"))?;
+            let rows = stmt.query_map(params![limit as i64], map_group_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        }
+    };
+    for g in &mut groups {
+        g.verdicts = load_verdicts(conn, &g.id)?;
+    }
+    Ok(groups)
+}
+
+fn map_group_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CveGroup> {
+    let cve_ids_json: String = r.get(4)?;
+    let osv_ids_json: String = r.get(5)?;
+    let severity_str: String = r.get(7)?;
+    let status_str: String = r.get(12)?;
+    Ok(CveGroup {
+        id: r.get(0)?,
+        source_name: r.get(1)?,
+        version: r.get(2)?,
+        purl: r.get(3)?,
+        cve_ids: serde_json::from_str(&cve_ids_json).unwrap_or_default(),
+        osv_ids: serde_json::from_str(&osv_ids_json).unwrap_or_default(),
+        fixed_version: r.get(6)?,
+        max_severity: Severity::parse(&severity_str),
+        max_cvss: r.get::<_, f64>(8)? as f32,
+        max_epss: r.get::<_, f64>(9)? as f32,
+        kev_count: r.get::<_, i64>(10)? as u32,
+        summary: r.get(11)?,
+        status: CveStatus::parse(&status_str).unwrap_or(CveStatus::NeedsReview),
+        verdicts: Vec::new(),
+    })
+}
+
+fn load_verdicts(conn: &Connection, id: &GroupId) -> Result<Vec<CveVerdict>, Error> {
+    let mut stmt = conn.prepare(
+        "SELECT status, rationale, decided_by, decided_at FROM cve_verdicts
+         WHERE group_id = ?1 ORDER BY id ASC",
+    )?;
+    let rows = stmt.query_map(params![id], |r| {
+        let status_str: String = r.get(0)?;
+        Ok(CveVerdict {
+            status: CveStatus::parse(&status_str).unwrap_or(CveStatus::NeedsReview),
+            rationale: r.get(1)?,
+            decided_by: r.get(2)?,
+            decided_at: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}

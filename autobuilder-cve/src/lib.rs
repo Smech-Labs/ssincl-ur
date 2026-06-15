@@ -1,0 +1,119 @@
+//! Build-time CVE scan gate for the urlinux autobuilder.
+//!
+//! Queries a local OSV advisory index (populated by `cve-watcher`) for
+//! every package name + upstream version passing through
+//! `autobuilder-core`, groups the hits into one review unit per
+//! `(source_name, version)`, persists the result and any human verdict in
+//! `data/cve/journal.sqlite`, and exposes [`promotion_gate`] -- the
+//! predicate the dispatcher checks before a package enters a closure.
+//!
+//! urlinux ships upstream versions without backporting, so the match key
+//! is `(source_name, upstream_version)` -- the same tuple OSV files CVEs
+//! against. No CPE, no OVAL, no distro EVR comparison.
+//!
+//! This crate is the Tier-0 owner of the CVE journal schema; `cve-mcp`
+//! (review surface) and `cve-watcher` (index refresh + advisory feed)
+//! depend on it for that schema.
+
+mod error;
+mod id;
+mod journal;
+mod model;
+mod version;
+
+pub use error::Error;
+pub use id::GroupId;
+pub use journal::{
+    SCHEMA_VERSION, decide, get_group, list_groups, open_in_memory, open_or_init, promotion_gate,
+    scan,
+};
+pub use model::{CveStatus, Severity};
+pub use version::{compare, in_range};
+
+use serde::{Deserialize, Serialize};
+
+/// Outcome of a [`scan`]. `group` is `None` when the scan is clean (no
+/// OSV hits); the journal still records a `Clean` sentinel so the gate
+/// can distinguish clean from never-scanned.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CveScanResult {
+    pub source_name: String,
+    pub version: String,
+    pub purl: String,
+    pub group: Option<CveGroup>,
+    pub scan_id: GroupId,
+}
+
+/// One CVE review unit: all OSV records affecting a single
+/// `(source_name, version)`, plus its verdict history.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CveGroup {
+    pub id: GroupId,
+    pub source_name: String,
+    pub version: String,
+    pub purl: String,
+    /// All CVE aliases across matching OSV records (sorted, deduped).
+    pub cve_ids: Vec<String>,
+    /// The OSV record ids that matched (sorted, deduped).
+    pub osv_ids: Vec<String>,
+    /// Earliest fixed version across matching records, if any.
+    pub fixed_version: Option<String>,
+    pub max_severity: Severity,
+    pub max_cvss: f32,
+    pub max_epss: f32,
+    pub kev_count: u32,
+    pub summary: String,
+    pub status: CveStatus,
+    /// Full verdict history, oldest first.
+    pub verdicts: Vec<CveVerdict>,
+}
+
+/// One recorded reviewer decision on a group.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CveVerdict {
+    pub status: CveStatus,
+    pub rationale: String,
+    /// PASETO token `sub` (or operator-supplied actor) that decided.
+    pub decided_by: String,
+    /// RFC3339 UTC millisecond timestamp.
+    pub decided_at: String,
+}
+
+/// Why [`promotion_gate`] blocked a package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromotionBlocked {
+    /// Hits present with no settling verdict (or new CVEs since the last
+    /// verdict reset the group).
+    NeedsReview {
+        group_id: GroupId,
+        cve_count: usize,
+        max_severity: Severity,
+    },
+    /// A human rejected this version; the block is permanent.
+    Rejected { group_id: GroupId, rationale: String },
+    /// The package has never been scanned. Treated as `NeedsReview` for
+    /// gate purposes: it blocks until a scan runs.
+    NoScan,
+}
+
+impl std::fmt::Display for PromotionBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PromotionBlocked::NeedsReview {
+                group_id,
+                cve_count,
+                max_severity,
+            } => write!(
+                f,
+                "group {group_id} needs review: {cve_count} CVE(s), max severity {}",
+                max_severity.as_str()
+            ),
+            PromotionBlocked::Rejected { group_id, rationale } => {
+                write!(f, "group {group_id} rejected: {rationale}")
+            }
+            PromotionBlocked::NoScan => write!(f, "package has never been CVE-scanned"),
+        }
+    }
+}
+
+impl std::error::Error for PromotionBlocked {}
