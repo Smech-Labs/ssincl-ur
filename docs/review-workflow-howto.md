@@ -67,6 +67,25 @@ final message instead. The report content matters; its storage does not.
 
 ## Phase 0 -- scope and inputs (read first, measure second)
 
+**Model.** Your dispatch should name a model tier; if it does not, ask
+before starting -- do not silently under-review a crate on a cheap model.
+The tiers:
+
+- **Opus** -- the first deep pass on a big logic crate (dispatcher,
+  designer, autobuilder-core, dispatch-web, compose-*). Phase 2 here is
+  dense with doc/code drift, cross-crate near-duplication, and `unsafe`
+  soundness judgment -- the subtle cross-referencing that a weaker model
+  either rubber-stamps (missing real drift) or hallucinates (noise). A
+  missed finding on these crates is the most costly.
+- **Sonnet** -- the default for the fan-out: first pass on leaf and
+  small crates, where the judgment surface is thinner. Capable enough,
+  and far cheaper across the whole workspace.
+- **Sonnet or Haiku** -- recurring Phase-1-only regression sweeps. The
+  mechanical sweep is deterministic; pay nothing for it.
+
+Match the tier to the work, not the crate's importance in the abstract:
+a Phase-1-only re-run of dispatcher is still a cheap-model job.
+
 Before any command, load the contract you are reviewing against:
 
 1. The crate's `STATUS.toml` -- note `phase`, `api_stable`, claimed
@@ -187,7 +206,7 @@ One file, `review-reports/<crate>.md`. Structure it so two runs diff
 cleanly:
 
 ```
-# Review: <crate>  (commit <short-sha>, <ISO date>)
+# Review: <crate>  (commit <short-sha>, <ISO date>, model <tier>, phases <1|1+2>)
 
 ## Summary
 - clippy: <N> warnings (<dominant lint> xM, ...)
