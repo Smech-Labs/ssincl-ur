@@ -67,6 +67,22 @@ pub struct DemoWorkerArgs {
     pub config_path: PathBuf,
 }
 
+/// Resolve `<data-root>/cve/journal.sqlite` -- the OSV index cve-watcher
+/// populates -- via the same `deploy_env` path cve-watcher and cve-mcp use,
+/// so the build worker reads exactly what cve-watcher writes. Returns
+/// `None` when the data root is unresolved or the journal does not exist
+/// yet: the post-build CVE scan stays dormant until the CVE infra is
+/// deployed, then activates automatically once cve-watcher creates the
+/// journal. `explicit_cve_dir` overrides the resolution (the directory is
+/// used as-is, matching `deploy_env::resolve_data_dir`'s explicit arm) --
+/// used by tests.
+fn resolve_cve_journal(explicit_cve_dir: Option<PathBuf>) -> Option<PathBuf> {
+    deploy_env::resolve_data_dir(explicit_cve_dir, "cve")
+        .ok()
+        .map(|r| r.path.join("journal.sqlite"))
+        .filter(|p| p.exists())
+}
+
 /// Run the v0 demo build pipeline for one job. Returns Ok on
 /// successful publish; any failure (job not found, registry
 /// missing, recipe missing, publish refusal) surfaces as an
@@ -546,6 +562,15 @@ fn run_real_pipeline(
         message: format!("mkdir {}: {e}", cache_root.display()),
     })?;
 
+    // Post-build CVE scan target (None until cve-watcher has created the
+    // journal). Only the first build scans; the reproducibility re-run does
+    // not -- the journal is already populated and the scan never affects
+    // build output, so re-scanning would only double the journal writes.
+    let cve_journal_path = resolve_cve_journal(None);
+    if let Some(p) = &cve_journal_path {
+        eprintln!("worker: CVE scan enabled against {}", p.display());
+    }
+
     let probes = default_probes();
 
     phase_start("sysroot");
@@ -599,11 +624,10 @@ fn run_real_pipeline(
             closure_manifests: closure_manifests.clone(),
             strip: run_strip,
             license_reference_dir: license_reference_dir.map(Path::to_path_buf),
-            // TODO(cve): pass Some(<data-root>/cve/journal.sqlite) to enable the
-            // post-build CVE scan once the data-root -> cve-journal path is
-            // threaded through here. None keeps the scan dormant (promotion_gate
-            // then treats packages as NoScan until a scan runs).
-            cve_journal_path: None,
+            // Scan the built (name, version) against the OSV index, recording
+            // a NeedsReview group and surfacing a warning. The hard block is
+            // promotion_gate() before closure promotion (not yet wired here).
+            cve_journal_path: cve_journal_path.clone(),
         },
         Some(&privkey),
     )?;
@@ -666,10 +690,9 @@ fn run_real_pipeline(
             closure_manifests: closure_manifests.clone(),
             strip: run_strip,
             license_reference_dir: license_reference_dir.map(Path::to_path_buf),
-            // TODO(cve): pass Some(<data-root>/cve/journal.sqlite) to enable the
-            // post-build CVE scan once the data-root -> cve-journal path is
-            // threaded through here. None keeps the scan dormant (promotion_gate
-            // then treats packages as NoScan until a scan runs).
+            // The reproducibility re-run does not re-scan: the first build
+            // already recorded the result, and the scan does not affect the
+            // build output the gate compares.
             cve_journal_path: None,
         },
         Some(&privkey),
@@ -1461,6 +1484,20 @@ pub fn pkg_meta_path(stage_repo_root: &Path, artifact: &ArtifactRef) -> PathBuf 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_cve_journal_only_when_file_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let cve_dir = dir.path().to_path_buf();
+        // No journal yet -> dormant.
+        assert!(resolve_cve_journal(Some(cve_dir.clone())).is_none());
+        // cve-watcher creates it -> the scan activates against that path.
+        std::fs::write(cve_dir.join("journal.sqlite"), b"").unwrap();
+        assert_eq!(
+            resolve_cve_journal(Some(cve_dir.clone())),
+            Some(cve_dir.join("journal.sqlite"))
+        );
+    }
 
     #[test]
     fn merge_build_dep_names_includes_host_only_sorted_deduped() {
