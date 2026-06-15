@@ -2,8 +2,22 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/test-vm.md"
 progress_pct = 98
-last_updated = "2026-05-15"
+last_updated = "2026-06-15"
 notes = """
+2026-06-15 (mutation pass): cargo-mutants 91 mutants, 56 caught / 15
+missed / 20 unviable after fixes (was 51 caught / 20 missed). Added 5
+inline tests killing the non-VM-dependent survivors: is_not_ready
+kind classification, QemuProcess::wait exit-code and Drop kill+reap
+(checked via /proc), a non-retryable ENOTDIR connect returning Io
+immediately, and hmp treating non-empty non-error monitor output as
+success (&& vs ||). qemu_proc.rs is now clean. 83 tests total (was
+78). The remaining 15 survivors are all in vm.rs: VM/ssh/scp
+integration paths needing a live qemu (boot, snapshot, restore, exec,
+copy_to/from, shutdown, run_scp, try_ssh_ready) plus the thin
+resolve_ssh_key/user/firmware env-readers, whose logic is covered via
+their _with/_from helpers -- killing the wrappers needs unsafe
+env::set_var the crate forbids (edition 2024 + forbid(unsafe_code)).
+
 2026-05-15: end-to-end integration test landed and green.
 tests/integration.rs runs the brief's full scenario (boot ->
 exec uname -> snapshot -> touch -> restore -> verify the
