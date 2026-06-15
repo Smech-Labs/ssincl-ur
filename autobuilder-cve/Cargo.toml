@@ -23,23 +23,3 @@ thiserror = "1"
 
 [dev-dependencies]
 tempfile = { workspace = true }
-
-# --- temporary workspace block: lets the crate build in isolation
-# before the join commit. The join commit drops everything from
-# `[workspace]` down and adds "autobuilder-cve" to the root members.
-[workspace]
-members = ["."]
-
-[workspace.package]
-version = "0.0.0"
-edition = "2024"
-license = "GPL-3.0-or-later"
-authors = ["Auke Kok <sofar@foo-projects.org>"]
-rust-version = "1.85"
-
-[workspace.dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", default-features = false, features = ["std"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
-ulid = "1"
-tempfile = "3"
