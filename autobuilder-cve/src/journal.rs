@@ -540,6 +540,7 @@ fn map_group_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CveGroup> {
         kev_count: r.get::<_, i64>(10)? as u32,
         summary: r.get(11)?,
         status: CveStatus::parse(&status_str).unwrap_or(CveStatus::NeedsReview),
+        scanned_at: r.get(13)?,
         verdicts: Vec::new(),
     })
 }

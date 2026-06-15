@@ -64,6 +64,8 @@ pub struct CveGroup {
     pub kev_count: u32,
     pub summary: String,
     pub status: CveStatus,
+    /// RFC3339 UTC millisecond timestamp of the most recent scan.
+    pub scanned_at: String,
     /// Full verdict history, oldest first.
     pub verdicts: Vec<CveVerdict>,
 }

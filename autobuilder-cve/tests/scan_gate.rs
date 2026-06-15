@@ -98,6 +98,7 @@ fn hit_creates_needsreview_group_and_blocks_gate() {
     assert_eq!(g.kev_count, 1);
     assert_eq!(g.fixed_version.as_deref(), Some("3.0.8"));
     assert!(g.summary.contains("boom"));
+    assert!(g.scanned_at.ends_with('Z'), "scanned_at is RFC3339 UTC");
 
     match promotion_gate(&conn, "openssl", "3.0.7").unwrap_err() {
         PromotionBlocked::NeedsReview { cve_count, max_severity, .. } => {
