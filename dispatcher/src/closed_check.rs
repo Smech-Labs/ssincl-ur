@@ -359,4 +359,46 @@ mod tests {
             other => panic!("expected ClosedCheck, got {other:?}"),
         }
     }
+
+    #[test]
+    fn unsatisfiable_capability_extracts_missing_names() {
+        use pkg_resolve::Conflict;
+        // NoCandidate names the unsatisfiable capability directly --
+        // this is the closed-set-relevant case and must round-trip the
+        // capability name out, not collapse to None.
+        assert_eq!(
+            unsatisfiable_capability(&ResolutionError::NoCandidate {
+                name: "libmissing.so.1".into(),
+                constraint: String::new(),
+            }),
+            Some("libmissing.so.1".into())
+        );
+        // A conflict whose reason is a missing provider also yields the
+        // capability name.
+        let missing = ResolutionError::Conflict(Box::new(Conflict {
+            requirer: PackageId::new("foo", "bin"),
+            requirement: "libbar.so.1".into(),
+            conflicting: PackageId::new("bar", "lib"),
+            reason: ConflictReason::MissingProvider {
+                missing: "libbar.so.1".into(),
+            },
+        }));
+        assert_eq!(unsatisfiable_capability(&missing), Some("libbar.so.1".into()));
+        // A version-range conflict is a different problem -> None.
+        let version = ResolutionError::Conflict(Box::new(Conflict {
+            requirer: PackageId::new("foo", "bin"),
+            requirement: "libbar.so.1".into(),
+            conflicting: PackageId::new("bar", "lib"),
+            reason: ConflictReason::NoVersionMatches {
+                available: vec!["2.0".into()],
+                constraint: ">=3.0".into(),
+            },
+        }));
+        assert_eq!(unsatisfiable_capability(&version), None);
+        // A non-closure error variant -> None.
+        assert_eq!(
+            unsatisfiable_capability(&ResolutionError::BadVersion("x".into())),
+            None
+        );
+    }
 }

@@ -991,6 +991,109 @@ mod tests {
         );
     }
 
+    // A registry with a single recipe `foo` that build-deps on `bar`,
+    // where `bar` is resolvable from the native repo but is NOT a recipe
+    // in the registry: foo's resolved build closure escapes the subset.
+    fn write_non_closed_registry(root: &std::path::Path) {
+        std::fs::write(
+            root.join("registry.toml"),
+            "[registry]\nname = \"bootstrap\"\nseed = \"stub\"\n\n[[recipe]]\npath = \"recipes/foo\"\n",
+        )
+        .unwrap();
+        let d = root.join("recipes/foo");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("recipe.toml"),
+            "[recipe]\nname = \"foo\"\nversion = \"1.0\"\nrelease = 1\n\
+             license_hint = \"MIT\"\n\n[[source]]\nname = \"main\"\n\
+             url = \"https://example.invalid/foo.tar.gz\"\n\
+             sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\n\
+             unpack_to = \".\"\n\n[build_deps]\nneeded = [\"bar\"]\n",
+        )
+        .unwrap();
+    }
+
+    // Place a `bar` pkg-meta under the native repo so the resolver can
+    // resolve foo's build-dep `bar` -- and so the repo is populated (an
+    // empty repo short-circuits to None before the closure check).
+    fn write_bar_pkg_meta(repo_root: &std::path::Path) {
+        use pkg_format::{
+            Capability, Deps, Drops, License, Manifest, Meta, MultiInstallable, PackageHeader,
+            PayloadRef, ProvideAttrs, Signature,
+        };
+        let m = Manifest {
+            package: PackageHeader {
+                name: "bar".into(),
+                subpkg: "lib".into(),
+                version: "1.0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "00".repeat(32),
+                size: 0,
+            },
+            deps: Deps {
+                requires: std::collections::BTreeMap::new(),
+                provides: std::iter::once((Capability::soname("libbar.so.1"), ProvideAttrs {}))
+                    .collect(),
+                conflicts: std::collections::BTreeMap::new(),
+            },
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Drops::default(),
+            license: License {
+                spdx: "MIT".into(),
+                files: vec![],
+            },
+            meta: Meta::default(),
+            files: Vec::new(),
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        };
+        let p = repo_layout::pkgs_path(repo_root, "bar", "lib", "1.0", 1, "x86_64");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, pkg_format::write(&m)).unwrap();
+    }
+
+    #[test]
+    fn preflight_reports_escape_for_non_closed_bootstrap_registry() {
+        // A Bootstrap registry that is not closed against its native
+        // outputs must surface the escape as Some(message). Pins the
+        // function against the whole-body `-> None` replacement, which
+        // every is_none()-only test above would otherwise survive.
+        let regdir = tempfile::tempdir().unwrap();
+        write_non_closed_registry(regdir.path());
+        let registry = autobuilder_deps::load(regdir.path()).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        write_bar_pkg_meta(out.path());
+        let repos = vec![stage_cfg("bootstrap-stage1", out.path().to_path_buf())];
+        let got = bootstrap_closed_preflight(&reg_cfg(BuildMode::Bootstrap, None), &registry, &repos);
+        let msg = got.expect("non-closed bootstrap registry must report an escape");
+        assert!(msg.contains("bar"), "escape should name the missing capability: {msg}");
+    }
+
+    #[test]
+    fn preflight_skips_release_even_when_not_closed() {
+        // Same non-closed fixture under a Release registry: the mode
+        // guard must short-circuit to None before the closure check.
+        // Pins `default_mode != Bootstrap` against `!= -> ==` (which
+        // would proceed and report the escape for a Release registry).
+        let regdir = tempfile::tempdir().unwrap();
+        write_non_closed_registry(regdir.path());
+        let registry = autobuilder_deps::load(regdir.path()).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        write_bar_pkg_meta(out.path());
+        let repos = vec![stage_cfg("bootstrap-stage1", out.path().to_path_buf())];
+        assert!(
+            bootstrap_closed_preflight(&reg_cfg(BuildMode::Release, None), &registry, &repos)
+                .is_none()
+        );
+    }
+
     #[test]
     fn is_build_completion_only_fires_on_terminal_state_change() {
         use autobuilder_api::JobEvent;
