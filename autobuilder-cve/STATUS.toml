@@ -49,14 +49,16 @@ are defensive JSON-corruption error paths.
 osv_vuln lost its composite PK (multi-range records). scan() is now wired
 into autobuilder-core's build pipeline (commit 1cf1c9f3): post-build it
 queries the OSV index for (name, version), records a NeedsReview group, and
-surfaces a warning. The dispatcher still passes cve_journal_path: None
-(activation is dispatcher-lane work); until it threads
-<data-root>/cve/journal.sqlite, the scan is dormant and promotion_gate sees
-NoScan.
+surfaces a warning. The dispatcher now threads the journal path (commit
+6571ae9a): the build worker resolves <data-root>/cve/journal.sqlite via the
+same deploy_env path cve-watcher uses, gated on the file existing, so the
+scan activates automatically once cve-watcher has created the journal. The
+first build scans; the reproducibility re-run does not.
 
 Remaining for MVP:
-- Dispatcher activation: thread the cve journal path into RunConfig, and
-  call promotion_gate() before closure promotion (dispatcher lane).
+- Hard gate: call promotion_gate() before closure promotion (dispatcher
+  lane). The scan now populates the journal during builds, but nothing
+  enforces the block yet.
 - Typed exposure-row API for cve-watcher to write cve_exposures (the table
   + schema exist; the write helpers belong with cve-watcher's work).
 - proptest on the version comparator; mutation pass.
