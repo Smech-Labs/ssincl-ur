@@ -3,8 +3,22 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 97
 last_invocation_works = true
-last_updated = "2026-06-13"
+last_updated = "2026-06-15"
 notes = """
+2026-06-15: builds list shows a live per-phase strip for single-job
+builds in flight. Previously the progress column rendered a useless
+0/1 -> 1/1 jobs-done toggle for the scratch / closure-member redos you
+sit and watch. Now an unfinished build with exactly one job subscribes
+to that job's /api/v1/jobs/{id}/events SSE (replay + tail, same feed
+the job-detail phase strip uses) and renders renderPhaseStrip
+(sysroot -> build -> repro -> publish) live in the row via
+renderLivePhaseCell. Stream registered in openStreams so navigation /
+the 120s soft refresh closes it and a fresh render re-subscribes.
+Bounded to MAX_LIVE_PHASE_ROWS (6) live rows to respect the HTTP/1.1
+per-host connection cap; overflow and multi-job convergence builds
+keep the jobs-done bar. bundle.js only; node --check clean, 33 crate
+tests green. Restart dispatch-web to deploy the static assets.
+
 2026-06-13: cargo-mutants coverage sweep. Added unit and async-handler
 tests crate-wide; MISSED now down to a handful of provably-equivalent
 mutants. Extracted pure helpers for deterministic coverage

@@ -1491,6 +1491,48 @@
     return renderProgressBar(done, total, { title: `${done}/${total} jobs done` });
   }
 
+  // For a single-job build still in flight the jobs-done bar is a
+  // useless 0/1 -> 1/1 toggle. Show the live per-phase strip instead,
+  // fed by the same events SSE the job-detail view uses (replay +
+  // tail), so the list reads as real-time progress for the scratch /
+  // closure-member redos you actually sit and watch. The stream is
+  // registered in openStreams, so the next navigation or 120s soft
+  // refresh closes it (and a fresh render re-subscribes). Multi-job
+  // convergence builds keep the jobs-done bar, where "7/20 done" stays
+  // the meaningful summary.
+  function renderLivePhaseCell(job) {
+    const slot = h("span", { class: "build-phase-live" });
+    const started = new Set();
+    const ended = new Set();
+    const update = () => {
+      clear(slot);
+      slot.appendChild(renderPhaseStrip(started, ended));
+    };
+    update();
+    const es = sse(
+      `/api/v1/jobs/${encodeURIComponent(job.id)}/events`,
+      (ev) => {
+        if (ev && ev.kind === "phase-start" && ev.phase) {
+          started.add(ev.phase);
+          update();
+        } else if (ev && ev.kind === "phase-end" && ev.phase) {
+          ended.add(ev.phase);
+          update();
+        }
+      },
+      null,
+    );
+    openStreams.push(es);
+    return slot;
+  }
+
+  // One EventSource per live row. Plain HTTP/1.1 caps a browser at ~6
+  // connections per host, so bound the live-phase rows and let the
+  // overflow fall back to the jobs-done bar. Unfinished builds already
+  // sort to the top, so the cap spends its budget on the freshest
+  // in-flight work -- exactly what's on screen when monitoring.
+  const MAX_LIVE_PHASE_ROWS = 6;
+
   function renderBuildStatusStrip(states) {
     const parts = [];
     for (const b of BUILD_STATUS_BUCKETS) {
@@ -1580,8 +1622,12 @@
       h(
         "tbody",
         null,
-        builds.map((r) => {
+        (() => {
+          let liveBudget = MAX_LIVE_PHASE_ROWS;
+          return builds.map((r) => {
           const dur = buildDurationSeconds(r);
+          const live = r.jobs.length === 1 && r.any_unfinished && liveBudget > 0;
+          if (live) liveBudget--;
           return h(
             "tr",
             null,
@@ -1594,11 +1640,12 @@
             h("td", null, fmtAgo(r.anchor_at)),
             h("td", null, dur != null ? fmtDuration(dur) : "--"),
             h("td", null, String(r.jobs.length)),
-            h("td", null, renderBuildProgress(r)),
+            h("td", null, live ? renderLivePhaseCell(r.jobs[0]) : renderBuildProgress(r)),
             h("td", null, renderBuildStatusStrip(r.states)),
             h("td", { class: "build-packages" }, renderBuildPackages(r)),
           );
-        }),
+        });
+        })(),
       ),
     );
   }
