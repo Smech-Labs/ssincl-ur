@@ -599,6 +599,11 @@ fn run_real_pipeline(
             closure_manifests: closure_manifests.clone(),
             strip: run_strip,
             license_reference_dir: license_reference_dir.map(Path::to_path_buf),
+            // TODO(cve): pass Some(<data-root>/cve/journal.sqlite) to enable the
+            // post-build CVE scan once the data-root -> cve-journal path is
+            // threaded through here. None keeps the scan dormant (promotion_gate
+            // then treats packages as NoScan until a scan runs).
+            cve_journal_path: None,
         },
         Some(&privkey),
     )?;
@@ -661,6 +666,11 @@ fn run_real_pipeline(
             closure_manifests: closure_manifests.clone(),
             strip: run_strip,
             license_reference_dir: license_reference_dir.map(Path::to_path_buf),
+            // TODO(cve): pass Some(<data-root>/cve/journal.sqlite) to enable the
+            // post-build CVE scan once the data-root -> cve-journal path is
+            // threaded through here. None keeps the scan dormant (promotion_gate
+            // then treats packages as NoScan until a scan runs).
+            cve_journal_path: None,
         },
         Some(&privkey),
     )?;

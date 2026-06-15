@@ -15,6 +15,7 @@ pkg-build = { path = "../pkg-build" }
 pkg-sandbox = { path = "../pkg-sandbox" }
 pkg-lua = { path = "../pkg-lua" }
 autobuilder-classify = { path = "../autobuilder-classify" }
+autobuilder-cve = { path = "../autobuilder-cve" }
 autobuilder-license = { path = "../autobuilder-license" }
 autobuilder-patch = { path = "../autobuilder-patch" }
 triggers-core = { path = "../triggers-core" }
@@ -37,5 +38,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# Seed osv_vuln rows in the cve_scan integration test.
+rusqlite = { workspace = true }
 autobuilder-probe-autotools = { path = "../autobuilder-probe-autotools" }
 autobuilder-probe-cmake = { path = "../autobuilder-probe-cmake" }

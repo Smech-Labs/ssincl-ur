@@ -132,6 +132,7 @@ sha256 = "{sha}"
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
     let result = run(&tree, &probes, &config, None).expect("pipeline run succeeds");
     FixtureRun {
@@ -527,6 +528,7 @@ sha256 = "{M4_SHA256}"
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
     let result = run(&tree, &probes, &config, None).expect("pipeline run on m4 succeeds");
 

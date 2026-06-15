@@ -228,6 +228,7 @@ fn run_end_to_end_with_no_probes_fails_empty_install() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
 
     match run(&tree, &probes, &config, None) {
@@ -259,6 +260,7 @@ fn run_surfaces_duplicate_probe_names_at_dispatch() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
 
     match run(&tree, &probes, &config, None) {
@@ -335,6 +337,7 @@ fn run_collects_build_plans_with_per_probe_staging() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
 
     let tree = UpstreamTree::load(&tree_root).unwrap();
@@ -401,6 +404,7 @@ unused-probe = ["--should-not-reach-anyone"]
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -442,6 +446,7 @@ fn run_best_probe_wins_runs_only_the_winner() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -491,6 +496,7 @@ fn run_preferred_probe_overrides_precedence() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -538,6 +544,7 @@ fn run_preferred_probe_that_does_not_apply_errors() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     match run(&tree, &probes, &config, None) {
@@ -621,6 +628,7 @@ fn run_build_makefile_forces_make_and_threads_flag() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -727,6 +735,7 @@ fn run_accepts_disjoint_probe_owned_files() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
     let _result = run(&tree, &probes, &config, None).expect("disjoint probes should pass overlap");
 }
@@ -756,6 +765,7 @@ fn run_rejects_overlapping_probe_owned_files() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
     match run(&tree, &probes, &config, None) {
         Err(Error::ProbeOverlap {
@@ -832,6 +842,7 @@ fn run_reaches_classify_after_install() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
 
     let _result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -877,6 +888,7 @@ fn run_merges_per_probe_staging_into_one_tree() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
 
     let _result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -916,6 +928,7 @@ fn run_fails_closed_when_two_probes_stage_the_same_file() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
 
     match run(&tree, &probes, &config, None) {
@@ -952,6 +965,7 @@ fn run_end_to_end_emits_manifest_and_payload() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
 
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
@@ -1017,6 +1031,7 @@ fn run_with_signing_key_emits_verifiable_signatures() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
     let (pubkey, privkey) = pkg_sign::generate();
 
@@ -1061,6 +1076,7 @@ fn run_with_signing_key_signs_canonical_bytes_with_value_cleared() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
     let (pubkey, privkey) = pkg_sign::generate();
 
@@ -1103,6 +1119,7 @@ fn run_uses_recipe_identity_when_no_hint() {
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
     let m = &result.manifests[0];
@@ -1151,6 +1168,7 @@ sha256 = "{sha}"
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
     let result = run(&tree, &probes, &config, None).expect("run should succeed");
     // Manifest's package.arch comes from per-file detection (noarch
@@ -1192,6 +1210,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
+        cve_journal_path: None,
     };
 
     match run(&tree, &probes, &config, None) {

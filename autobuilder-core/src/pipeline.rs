@@ -6,6 +6,7 @@ use autobuilder_patch::{PatchStage, apply_stage};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use autobuilder_classify::{default_classifier, from_overrides};
+use autobuilder_cve::CveGroup;
 use autobuilder_license::{LicenseReport, builtin_store, detect_with_store_filtered};
 use pkg_build::{BuildOutput, Phase, StripPolicy};
 use pkg_format::{
@@ -90,6 +91,15 @@ pub struct RunConfig {
     /// corpus for license discovery. `None` scans with the bundled
     /// corpus only.
     pub license_reference_dir: Option<PathBuf>,
+    /// Optional path to the CVE journal (`data/cve/journal.sqlite`,
+    /// populated by `cve-watcher`). When set, the post-build CVE scan
+    /// queries the local OSV index for the package's (name, version) and
+    /// records any hit as a `NeedsReview` group, surfacing a warning.
+    /// `None` skips the scan entirely (the dispatcher's
+    /// `autobuilder_cve::promotion_gate()` then blocks promotion as
+    /// `NoScan` until a scan runs). The block itself is the dispatcher's
+    /// job; the scan here is informational, like the license cross-check.
+    pub cve_journal_path: Option<PathBuf>,
 }
 
 /// Per-phase wall-clock for `run()`. `mark` records the span since the
@@ -544,6 +554,32 @@ pub fn run(
     // aggregate that differs from the hint means the scan saw a license the
     // recipe does not mention -- the hint may be incomplete.
     warnings.extend(license_warnings(license_hint, &licenses));
+
+    // CVE scan against the local OSV index, when a journal is configured.
+    // Like the license cross-check this is informational at build time and
+    // records the hit (`NeedsReview`) in the journal; the dispatcher's
+    // `autobuilder_cve::promotion_gate()` is the hard block before a
+    // package enters a closure.
+    if let Some(cve_path) = &config.cve_journal_path {
+        match cve_scan(cve_path, &identity) {
+            Ok(Some(group)) => warnings.push(Warning::new(
+                "cve-needs-review",
+                format!(
+                    "{}-{} matches {} CVE(s) (max severity {}); promotion is blocked until reviewed via cve-mcp",
+                    identity.name,
+                    identity.version,
+                    group.cve_ids.len(),
+                    group.max_severity.as_str(),
+                ),
+            )),
+            Ok(None) => {}
+            Err(e) => warnings.push(Warning::new(
+                "cve-scan-failed",
+                format!("CVE scan against {}: {e}", cve_path.display()),
+            )),
+        }
+    }
+    phases.mark("cve-scan");
 
     eprintln!("autobuilder-core: [phase] summary {}", phases.summary());
 
@@ -1737,6 +1773,90 @@ fn license_warnings(license_hint: &str, licenses: &LicenseReport) -> Vec<Warning
         ));
     }
     warnings
+}
+
+/// Scan the built package against the local OSV index and persist the
+/// result in the CVE journal (a hit becomes a `NeedsReview` group). The
+/// purl follows the journal's convention
+/// (`pkg:rpm/urlinux/<name>@<version>-<release>`). Returns the open group
+/// on a hit, `None` when clean. Informational at build time -- the hard
+/// block is the dispatcher's `autobuilder_cve::promotion_gate()`.
+fn cve_scan(
+    journal_path: &Path,
+    identity: &PackageIdentity,
+) -> Result<Option<CveGroup>, autobuilder_cve::Error> {
+    let conn = autobuilder_cve::open_or_init(journal_path)?;
+    let purl = format!(
+        "pkg:rpm/urlinux/{}@{}-{}",
+        identity.name, identity.version, identity.release
+    );
+    let result = autobuilder_cve::scan(&conn, &identity.name, &identity.version, &purl)?;
+    Ok(result.group)
+}
+
+#[cfg(test)]
+mod cve_scan_tests {
+    use super::*;
+    use rusqlite::params;
+
+    fn seed_osv(path: &Path) {
+        let conn = autobuilder_cve::open_or_init(path).unwrap();
+        conn.execute(
+            "INSERT INTO osv_vuln
+             (osv_id, cve_aliases, pkg_name, ecosystem, introduced, fixed, severity,
+              cvss_score, summary, \"references\", refreshed_at)
+             VALUES ('OSV-1','CVE-2026-0001','openssl','Debian','3.0.0','3.0.8','CVSS:3.1',
+                     9.8,'rce','[]','2026-06-15T00:00:00.000Z')",
+            params![],
+        )
+        .unwrap();
+    }
+
+    fn identity(name: &str, version: &str) -> PackageIdentity {
+        PackageIdentity {
+            name: name.to_string(),
+            version: version.to_string(),
+            release: 1,
+            arch: "x86_64".to_string(),
+        }
+    }
+
+    #[test]
+    fn reports_hit_and_persists_needsreview_group() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("journal.sqlite");
+        seed_osv(&path);
+
+        let group = cve_scan(&path, &identity("openssl", "3.0.7"))
+            .unwrap()
+            .expect("in-range version is a hit");
+        assert_eq!(group.cve_ids, vec!["CVE-2026-0001"]);
+        assert_eq!(group.max_severity, autobuilder_cve::Severity::Critical);
+        assert_eq!(group.purl, "pkg:rpm/urlinux/openssl@3.0.7-1");
+
+        // The scan persisted the group, so the dispatcher's gate blocks.
+        let conn = autobuilder_cve::open_or_init(&path).unwrap();
+        assert!(autobuilder_cve::promotion_gate(&conn, "openssl", "3.0.7").is_err());
+    }
+
+    #[test]
+    fn clean_when_out_of_range_or_unknown_package() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("journal.sqlite");
+        seed_osv(&path);
+        // 3.0.8 is the fixed (exclusive) bound -> not affected.
+        assert!(cve_scan(&path, &identity("openssl", "3.0.8")).unwrap().is_none());
+        // No index entry for zlib.
+        assert!(cve_scan(&path, &identity("zlib", "1.3")).unwrap().is_none());
+    }
+
+    #[test]
+    fn empty_index_is_clean() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("journal.sqlite");
+        let _ = autobuilder_cve::open_or_init(&path).unwrap(); // schema, no rows
+        assert!(cve_scan(&path, &identity("anything", "1.0")).unwrap().is_none());
+    }
 }
 
 /// Render a phase's command line for the build-plan log: program
