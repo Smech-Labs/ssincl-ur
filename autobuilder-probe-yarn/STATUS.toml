@@ -2,8 +2,14 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 30
-last_updated = "2026-05-15"
+last_updated = "2026-06-15"
 notes = """
+2026-06-15 (mutation pass): cargo-mutants 9 mutants, 6 caught / 0
+missed / 3 unviable = 100% kill rate. No new tests needed -- the
+applies (package.json AND yarn.lock), owned_files, and name surface
+is fully covered; build_plan delegates to ProbePolicy and its
+mutants are unviable.
+
 2026-05-15: Real Probe impl.
 
 Detection: top-level package.json AND yarn.lock. The npm probe
