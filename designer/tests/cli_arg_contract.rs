@@ -71,6 +71,9 @@ fn import_registry_three_explicit_args_skip_the_implied_form() {
     let err = stderr(&out);
     assert!(!err.contains("looks like a path"), "{err}");
     assert!(!err.contains("needs"), "{err}");
+    // The empty flag loop must not run an extra iteration: `< 3` -> `<=`
+    // would index args[len] and panic instead of skipping the loop.
+    assert!(!err.contains("panicked"), "{err}");
 }
 
 #[test]
