@@ -2,8 +2,24 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-fetch.md"
 progress_pct = 35
-last_updated = "2026-06-06"
+last_updated = "2026-06-15"
 notes = """
+2026-06-15 (mutation pass): cargo-mutants 75 mutants, 65 caught / 4
+missed / 6 unviable after fixes (was 56 caught / 13 missed). Added 5
+inline tests killing 9 survivors: DEFAULT_MAX_BYTES pinned to its
+literal (5 arithmetic mutants on 4*1024^3 all stay larger than any
+test body); body == max_bytes accepted (> vs >=); 64-char non-hex
+sha rejected as BadSha256Hex (|| vs &&); a directory sibling .sha256
+and a directory sig_url each surface as Io, not swallowed as absent
+(try_fetch_text / try_fetch_bytes NotFound match-guards vs true). 30
+tests total (was 23). Remaining 4 survivors are equivalent /
+impractical: the 64*1024 read-buffer size (any positive size behaves
+identically) and 3 unix_now() clock reads -- exercising the expiry
+branch needs a key whose expires_at() is populated, but rpgp 0.14's
+builder sets the legacy packet-expiration field, not the
+self-signature KeyExpirationTime subpacket expires_at() reads; the
+is_expired() comparator is already unit-tested across < == >.
+
 2026-06-06: artifact writer routed through
 repo_layout::atomic_write_streamed (foundations.md migration).
 Deleted the hand-rolled stream_to (create_new tmp + sync_all +
