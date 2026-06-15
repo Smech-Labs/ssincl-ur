@@ -1497,7 +1497,12 @@
   function renderBuildProgress(r) {
     const total = r.jobs.length;
     const done = total - (r.states.pending || 0) - (r.states.running || 0);
-    return renderProgressBar(done, total, { title: `${done}/${total} jobs done` });
+    // Width matches the compact phase strip (two cells per phase) so
+    // the jobs-done and per-phase bars line up in the progress column.
+    return renderProgressBar(done, total, {
+      width: BUILD_PHASES.length * 2,
+      title: `${done}/${total} jobs done`,
+    });
   }
 
   // For a single-job build still in flight the jobs-done bar is a
