@@ -1234,20 +1234,29 @@
   // full second pass -- so it gets its own cell, not folded into
   // "build". `started`/`ended` are Sets of phase names seen so far.
   const BUILD_PHASES = ["sysroot", "build", "repro", "publish"];
-  function renderPhaseStrip(started, ended) {
+  function renderPhaseStrip(started, ended, opts) {
+    const compact = !!(opts && opts.compact);
     let last = -1;
     for (let i = 0; i < BUILD_PHASES.length; i++) {
       if (started.has(BUILD_PHASES[i]) || ended.has(BUILD_PHASES[i])) last = i;
     }
     const allDone = BUILD_PHASES.every((p) => ended.has(p));
-    if (last < 0 && !allDone) {
+    if (last < 0 && !allDone && !compact) {
       return h("span", { class: "fg-mute" }, "no build phase yet");
     }
     const total = BUILD_PHASES.length;
-    const filled = allDone ? total : last + 1;
+    const filled = allDone ? total : Math.max(0, last + 1);
     const label = allDone
       ? `done (${total}/${total})`
-      : `${BUILD_PHASES[last]} (${last + 1}/${total})`;
+      : last < 0
+        ? `queued (0/${total})`
+        : `${BUILD_PHASES[last]} (${last + 1}/${total})`;
+    // Compact: a bare bar sized to sit beside the jobs-done bar in the
+    // builds list -- two cells per phase, the phase/progress text
+    // demoted to the hover title so the column stays narrow.
+    if (compact) {
+      return renderProgressBar(filled, total, { width: total * 2, title: label });
+    }
     return h(
       "span",
       { class: "phase-strip" },
@@ -1506,7 +1515,7 @@
     const ended = new Set();
     const update = () => {
       clear(slot);
-      slot.appendChild(renderPhaseStrip(started, ended));
+      slot.appendChild(renderPhaseStrip(started, ended, { compact: true }));
     };
     update();
     const es = sse(

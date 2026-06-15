@@ -17,7 +17,7 @@ the 120s soft refresh closes it and a fresh render re-subscribes.
 Bounded to MAX_LIVE_PHASE_ROWS (6) live rows to respect the HTTP/1.1
 per-host connection cap; overflow and multi-job convergence builds
 keep the jobs-done bar. bundle.js only; node --check clean, 33 crate
-tests green. Restart dispatch-web to deploy the static assets.
+tests green. Restart dispatch-web to deploy the static assets. The live-row strip renders in a compact form (renderPhaseStrip {compact}): a bare two-cells-per-phase bar (8 wide) with the phase/progress text moved to the hover title, so it sits beside the jobs-done bar; the job-detail "build phase" section keeps the full labelled strip.
 
 2026-06-13: cargo-mutants coverage sweep. Added unit and async-handler
 tests crate-wide; MISSED now down to a handful of provably-equivalent
