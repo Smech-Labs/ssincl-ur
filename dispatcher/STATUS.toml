@@ -2,8 +2,24 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-13"
+last_updated = "2026-06-15"
 notes = """
+2026-06-15: KNOWN LIMITATION (review-surfaced, not a regression) --
+the crate carries a 129-site result_large_err clippy cluster (117 fn +
+12 closure), the workspace's single largest. It roots in one oversized
+`Error` enum (src/error.rs) that embeds `Core(autobuilder_core::Error)`
+(a 52-variant enum) and `Deps(autobuilder_deps::Error)` by value via
+#[from]; the widest variant sets the size of every Result<T, Error> the
+crate returns. The earlier "clippy clean on changed lines" notes are
+true incrementally but step around this pre-existing cluster, so a
+phase=stable / 100% / no-blockers reader was not told it exists. The
+fix is to box the two embedded variants (or adopt a Box<Error> result
+alias), but `Error` is pub re-exported (lib.rs) and part of the
+api_stable=true surface, so it is an API-visible change to schedule
+deliberately, not a free tidy. Recorded here so "stable" is honest
+about the outstanding antipattern. Surfaced by the read-only review
+pass (docs/review-workflow-howto.md).
+
 2026-06-14: re-pointed the closed-set gate to native outputs and
 removed the wrong chain model. There is now ONE closed-set check,
 check_native_closed(registry, native_root): resolve declared closures
