@@ -370,6 +370,17 @@ mod tests {
     }
 
     #[test]
+    fn hmp_non_empty_non_error_output_is_ok() {
+        // A non-empty monitor response that does not start with "error"
+        // is success. Guards the `!empty && error-prefixed` against `||`.
+        let server =
+            format!("{GREETING_PLUS_CAPS}{{\"return\":\"Snapshot saved\",\"id\":1}}\n");
+        let mut c = mock_conn(&server);
+        c.handshake().unwrap();
+        hmp(&mut c, "savevm s1").unwrap();
+    }
+
+    #[test]
     fn hmp_is_case_insensitive_on_error_prefix() {
         let server =
             format!("{GREETING_PLUS_CAPS}{{\"return\":\"error: bad command\",\"id\":1}}\n");

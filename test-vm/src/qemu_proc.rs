@@ -267,4 +267,71 @@ mod tests {
             "Drop hung waiting for the sleep child"
         );
     }
+
+    #[test]
+    fn is_not_ready_classifies_error_kinds() {
+        use std::io::Error as IoErr;
+        assert!(is_not_ready(&IoErr::from(ErrorKind::NotFound)));
+        assert!(is_not_ready(&IoErr::from(ErrorKind::ConnectionRefused)));
+        assert!(!is_not_ready(&IoErr::from(ErrorKind::PermissionDenied)));
+    }
+
+    #[test]
+    fn wait_reports_the_child_exit_code() {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 7"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut proc = QemuProcess {
+            child,
+            qmp_socket: PathBuf::from("/nonexistent"),
+        };
+        let status = proc.wait().unwrap();
+        assert_eq!(status.code(), Some(7));
+    }
+
+    #[test]
+    fn drop_actually_kills_and_reaps_the_child() {
+        let child = Command::new("/bin/sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let proc = QemuProcess {
+            child,
+            qmp_socket: PathBuf::from("/nonexistent"),
+        };
+        drop(proc);
+        // A real Drop (kill + wait) reaps the child, so its pid leaves
+        // /proc; a no-op Drop leaves the sleep child running.
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "child pid {pid} still present after drop"
+        );
+    }
+
+    #[test]
+    fn non_retryable_connect_error_returns_io_immediately() {
+        // A socket path whose parent is a regular file yields ENOTDIR,
+        // which is not a "not ready" kind: the loop must return Io at
+        // once instead of retrying to the deadline.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, b"x").unwrap();
+        let socket = file.join("qmp.sock");
+
+        let start = Instant::now();
+        let err = connect_with_retry_until(&socket, fast_policy(5000), || None).unwrap_err();
+        assert!(matches!(err, ProcError::Io { .. }), "got {err:?}");
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "non-retryable error should not spin to the deadline"
+        );
+    }
 }
