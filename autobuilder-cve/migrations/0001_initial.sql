@@ -32,19 +32,25 @@ CREATE TABLE IF NOT EXISTS schema_version (
 -- OSV index (written by cve-watcher; read-only for autobuilder-cve)
 -- ---------------------------------------------------------------------
 
+-- No composite PK: one OSV record can carry several DISJOINT version
+-- ranges for the same (osv_id, pkg_name, ecosystem), and each range is its
+-- own row. A PK on those columns would collide and silently drop ranges
+-- (a false negative, which the matching strategy forbids). cve-watcher
+-- refreshes idempotently by deleting an ecosystem's rows and re-inserting,
+-- so per-row uniqueness is unnecessary; the implicit rowid + pkg index
+-- suffice. (Divergence from the spec docs, which show a composite PK.)
 CREATE TABLE IF NOT EXISTS osv_vuln (
     osv_id       TEXT NOT NULL,          -- OSV record id (may alias a CVE)
     cve_aliases  TEXT,                   -- comma-separated CVE-YYYY-NNNN
     pkg_name     TEXT NOT NULL,          -- affected[].package.name
-    ecosystem    TEXT NOT NULL,          -- affected[].package.ecosystem
+    ecosystem    TEXT NOT NULL,          -- affected[].package.ecosystem (base)
     introduced   TEXT,                   -- range start; NULL/"0" = from origin
     fixed        TEXT,                   -- range end; NULL = open (still vuln)
     severity     TEXT,                   -- highest CVSS vector string (v4 > v3 > v2)
     cvss_score   REAL,                   -- numeric score from that vector (0.0-10.0)
     summary      TEXT,                   -- OSV record summary
     "references" TEXT,                   -- JSON array of {type, url}
-    refreshed_at TEXT NOT NULL,          -- ISO-8601 of last index refresh
-    PRIMARY KEY (osv_id, pkg_name, ecosystem)
+    refreshed_at TEXT NOT NULL           -- ISO-8601 of last index refresh
 );
 CREATE INDEX IF NOT EXISTS osv_vuln_pkg ON osv_vuln(pkg_name);
 
