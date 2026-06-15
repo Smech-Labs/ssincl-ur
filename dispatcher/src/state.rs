@@ -56,7 +56,7 @@ pub struct RunRecord {
 /// State store trait. Backed by SQLite in the daemon; tests use an
 /// in-memory or stub implementation.
 ///
-/// Scaffold: every method returns [`Error::NotImplemented`].
+/// Live implementation: `SqliteStateStore` (`state_sqlite`).
 pub trait StateStore: Send + Sync {
     fn create_run(&self, run: &Run) -> Result<(), Error>;
     fn create_job(&self, job: &Job) -> Result<(), Error>;

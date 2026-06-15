@@ -52,7 +52,7 @@ pub enum DispatchKind {
 /// [`Job`] rows, walks layers, and spawns worker subprocesses for
 /// each.
 ///
-/// Scaffold: every method returns [`Error::NotImplemented`].
+/// Live implementation: `LocalScheduler` (`scheduler_local`).
 pub trait Scheduler: Send + Sync {
     fn dispatch_run(&self, req: DispatchRequest) -> Result<RunId, Error>;
     fn cancel_run(&self, id: &RunId) -> Result<(), Error>;

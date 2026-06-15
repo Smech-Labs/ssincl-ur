@@ -12,12 +12,15 @@
 //!
 //! ## Status
 //!
-//! Scaffold. The public surface is pinned -- traits declared, DTOs
-//! defined, the binary builds and accepts a `version` subcommand --
-//! but every operational entry point (the daemon's `run`, every trait
-//! method) currently returns [`Error::NotImplemented`]. Real backends
-//! (async runtime, HTTP server, SQLite, PASETO verifier, TUF stage-
-//! repo writer) land in the implementing phase.
+//! Implemented. [`Daemon::run`] (and [`Daemon::run_async`]) drive the
+//! live async runtime, HTTP+SSE server, DAG scheduler, worker
+//! supervision, stage-repo publishing, PASETO authn, and hot signing.
+//! Each trait seam has a real backend: [`TokenVerifier`] ->
+//! [`PasetoTokenVerifier`], `Scheduler` -> `LocalScheduler`,
+//! `SigningService` -> `HotSigningService`, `StateStore` ->
+//! `SqliteStateStore`, `WorkerHarness` -> `SubprocessWorkerHarness`.
+//! [`Error::NotImplemented`] survives as a mapped API status, not as a
+//! universal stub return.
 //!
 //! Authoritative spec: `docs/components/dispatcher.md`.
 //! Orchestration design: `docs/design/autobuilder-pipeline.md`.

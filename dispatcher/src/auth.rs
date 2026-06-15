@@ -13,7 +13,7 @@ pub enum AuthorizationDecision {
 /// public tokens against a long-lived verification key, then checks
 /// audience, expiry, and role/scope.
 ///
-/// Scaffold: every method returns [`Error::NotImplemented`].
+/// Live implementation: [`super::PasetoTokenVerifier`].
 pub trait TokenVerifier: Send + Sync {
     /// Verify a bearer token's signature and standard claims. On
     /// success, return the parsed claim set.

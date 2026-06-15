@@ -32,7 +32,7 @@ pub struct Signature {
 /// implementation; the airgap retrofit swaps the implementation
 /// without changing the trait.
 ///
-/// Scaffold: every method returns [`Error::NotImplemented`].
+/// Live implementation: `HotSigningService` (`signing_hot`).
 pub trait SigningService: Send + Sync {
     fn sign_manifest(
         &self,

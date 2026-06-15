@@ -24,7 +24,8 @@ pub enum WorkerExit {
 
 /// Trait owning the lifecycle of one per-recipe worker subprocess.
 ///
-/// Scaffold: every method returns [`Error::NotImplemented`].
+/// Live implementation: `SubprocessWorkerHarness` (`worker_subprocess`);
+/// `NoopWorkerHarness` below is the test stub.
 pub trait WorkerHarness: Send + Sync {
     fn spawn(&self, job_id: &JobId) -> Result<WorkerHandle, Error>;
     fn cancel(&self, handle: &WorkerHandle) -> Result<(), Error>;
