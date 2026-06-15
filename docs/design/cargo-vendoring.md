@@ -62,12 +62,10 @@ a silent gap.
 
 Each dependency is a pinned source; nothing is stored. The crate URLs
 and sha256s come straight out of `Cargo.lock`, so they are generated,
-never hand-written. Two shapes, and choosing between them is the one
-open decision below:
+never hand-written.
 
-**A. `Cargo.lock`-driven source kind (recommended).** One block; the
-fetch layer reads the lockfile and expands it into N pinned crate
-fetches:
+**`Cargo.lock`-driven source kind.** One block; the fetch layer reads
+the lockfile and expands it into N pinned crate fetches:
 
 ```toml
 [[source]]
@@ -87,15 +85,9 @@ pin; the dependency set follows the new lockfile automatically. The
 pin is still sound -- it derives from a `Cargo.lock` that itself sits
 inside the sha256-pinned upstream tarball.
 
-**B. Explicit per-crate sources.** 341 generated `[[source]]`
-`url`+`sha256` blocks, one per crate. Maximally explicit -- every crate
-is independently visible and pinned in `recipe.toml` -- at the cost of
-an enormous file regenerated on every bump. Needs zero new fetch logic
-(each block is an ordinary remote source), which is its sole advantage.
-
-Either way the dependency bytes flow through the same `pkg-fetch`
-`KnownSha256` path used for every other source: hashed during the
-stream, never landed on a mismatch.
+The dependency bytes flow through the same `pkg-fetch` `KnownSha256`
+path used for every other source: hashed during the stream, never
+landed on a mismatch.
 
 ## Prep-layer mechanism (transient)
 
@@ -103,10 +95,9 @@ After sources are fetched and unpacked, before the `cargo` probe runs,
 prep materializes a vendor directory in the build tree and deletes it
 with the sandbox:
 
-1. **Resolve** the dependency `.crate` set: for shape A, parse the
-   named `Cargo.lock` and collect every registry
-   `(name, version, checksum)`, erroring on any `git+`/`path` entry;
-   for shape B, it is just the fetched crate sources.
+1. **Resolve** the dependency `.crate` set: parse the named `Cargo.lock`
+   and collect every registry `(name, version, checksum)`, erroring on
+   any `git+`/`path` entry.
 2. **Extract** each `.crate` into `vendor/<name>-<version>/`.
 3. **Write** each crate's `.cargo-checksum.json` as
    `{"files":{},"package":"<checksum>"}`. The `files` map is
@@ -239,12 +230,12 @@ dependency appetite.
 ## Relationship to existing components
 
 - [`pkg-fetch`](../components/pkg-fetch.md) -- the `KnownSha256` stream
-  is the per-crate fetch primitive; for shape A the fetch layer gains a
-  lockfile-expansion front end, for shape B it is unchanged.
-- [`recipes.md`](recipes.md) -- owns the `[[source]]` schema; shape A
-  adds the `cargo-lock` source kind and its F-rule lint (a `cargo-lock`
-  source requires a sibling source to find `lock` in, and forbids
-  `url`/`path`/`sha256` on itself).
+  is the per-crate fetch primitive; the fetch layer gains a
+  lockfile-expansion front end for the `cargo-lock` source kind.
+- [`recipes.md`](recipes.md) -- owns the `[[source]]` schema; the
+  `cargo-lock` source kind and its F-rule lint (a `cargo-lock` source
+  requires a sibling source to find `lock` in, and forbids
+  `url`/`path`/`sha256` on itself) are the one schema extension.
 - `data/config/probes.toml` -- the `[probe.cargo]` `--frozen` build is
   the consumer; it needs no change, the vendor tree just appears before
   it runs.
@@ -259,13 +250,3 @@ the `ca-trust` way -- a maintainer-hosted pre-vendored tarball pinned
 by `url` + `sha256` -- but that is the thing this design exists to make
 unnecessary, and is not the intended path for cargo-audit.
 
-## Open question (for the maintainer)
-
-**Recipe shape A vs B.** The `cargo-lock` source kind (A) keeps recipes
-small and bump-friendly at the cost of new lockfile-expansion logic in
-the fetch layer; explicit per-crate sources (B) need no new fetch code
-but produce a 300+ line generated `recipe.toml` per Rust package. Both
-pin identically. Recommendation: A -- the expansion logic is small
-(parse lock, map to URLs, hand each to the existing `KnownSha256`
-fetch), and keeping 300+ generated source blocks out of the recipe tree
-is worth it. Decide before implementation.
