@@ -2,7 +2,7 @@
 
 **Layer:** Autobuilder
 **Sizing:** M (~5 weeks)
-**Status:** Not started
+**Status:** Implementing (~99%); fetch->emit pipeline ships
 
 ## Purpose
 
@@ -39,7 +39,8 @@ pub struct RunConfig {
 
 pub struct BuildResult {
     pub manifests: Vec<Manifest>,           // one per emitted subpackage
-    pub payloads: Vec<(PathBuf, Vec<u8>)>,  // (path, bytes) for each .pkg-data
+    pub payloads: Vec<(PathBuf, PathBuf)>,  // (canonical path, on-disk temp file) per .pkg-data;
+                                            // payloads stream to disk during emit, not buffered in RAM
     pub warnings: Vec<Warning>,
 }
 ```
@@ -119,18 +120,25 @@ model.
 
 - Remote sources fetched once, hash-verified before unpack; in-tree
   sources copied from the recipe, content-digested for identity.
-- All probes run; their owned-file sets must not overlap (overlap = error, override resolves).
-  When an upstream ships two build systems whose probes both `applies()` and claim the same staged paths, the recipe resolves with a `[probes]` block in `recipe.toml`:
+- Best-probe-wins: when several probes `applies()`, only the
+  highest-precedence one runs and the rest are ignored (since 2026-06-02;
+  there is no blanket overlap-is-error). Precedence is the `order` key in
+  the probe policy (`default_probes.toml`: cargo > meson > cmake >
+  autotools > ... > make). A recipe overrides the default selection with a
+  `[probes]` block in `recipe.toml`:
 
   ```toml
   [probes]
-  disabled = ["autotools"]   # keep meson, drop autotools
+  preferred = "autotools"      # force this one when several apply (e.g. a vestigial CMakeLists)
+  disabled = ["cmake"]         # never run these
+  allow_multiple = true        # opt in to running every applying probe instead of just the winner
   ```
 
   Names matching no probe in the applying set are silently ignored (defensive
   recipes can mention probes that don't apply to the current tree). Disabling
   every applying probe leaves the pipeline with nothing to build; downstream
-  surfaces that as an empty result rather than a typed error.
+  surfaces that as an empty result rather than a typed error. See
+  [`autobuilder-probes.md`](autobuilder-probes.md).
 - Classify pass divides staging output into subpackages by path-glob rules.
 - License discovery via askalono produces aggregate + per-file SPDX.
 - Output manifests are deterministic given the same inputs (reproducibility).
@@ -148,11 +156,11 @@ model.
 - **Unit:** per-stage logic.
 - **Integration:** end-to-end against >=10 representative upstream projects (autotools, cmake, meson, cargo, multi-source, polyglot).
 - **Reproducibility:** running the autobuilder twice on the same inputs produces byte-identical outputs.
-- **Probe-conflict handling:** overlapping probe outputs surface clearly; overrides resolve.
+- **Probe selection:** when several probes apply, the highest-precedence one wins; `[probes]` preferred/disabled/allow_multiple overrides resolve.
 
 ## Acceptance criteria for MVP
 
-- [ ] Pipeline runs end-to-end against >=10 hand-curated upstream projects.
-- [ ] Output is reproducible.
-- [ ] Probe overlap conflicts surface clearly.
+- [x] Pipeline runs end-to-end against >=10 hand-curated upstream projects.
+- [x] Output is reproducible.
+- [x] Probe overlap resolves by precedence (best-probe-wins).
 - [ ] Coverage >=90%.
