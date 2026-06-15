@@ -78,25 +78,29 @@ These are read-only references; do not copy spec macros wholesale.
 ## The campaign workflow
 
 The unit of batch work is a **closure** -- a named build campaign. The
-canonical sequence for "stage a batch of recipe changes without building
-them until I am ready" is: create-and-pause, seed, edit, lint, resume.
+canonical sequence is five steps in order: **create-paused, seed, edit,
+lint, resume.**
 
 ### 1. Create the closure already paused
 
-`closure_create(name, paused: true, note)` allocates the named campaign
-container in the paused state in a single atomic call -- `paused: true`
-is also the default. A paused closure is ignored by the runner, so it
-sits inert until you resume it; `closure_create` files **no** targets, it
-only allocates the container. It refuses if a closure with that name
-already exists, so a re-run needs a fresh name or a prior
-`closure_abandon`.
+`closure_create(name, note)` allocates the named campaign container.
+`paused: true` is the default, so the plain call gives you exactly what
+you want: a container the runner ignores until you `closure_resume` it.
+It files **no** targets -- it only allocates the container -- and refuses
+if the name is already taken (use a fresh name or `closure_abandon` the
+old one first).
 
-Always create the closure paused before inserting anything -- do not let
-`redo`/`candidate_submit` auto-create it (auto-creation starts it active).
-Then seed every target with `redo`/`candidate_submit` against the
-existing closure name, and `closure_resume` exactly once when the whole
-set is staged and lint-clean. Confirm state at any point with
-`closure_status(name)`.
+This step is not optional. `redo`/`candidate_submit` **will not
+auto-create** a missing closure -- they error and point you back here. So
+the old failure mode (file a recipe into a not-yet-existent name, get an
+*active* closure the runner grabs mid-stage) is gone: create the closure
+paused first, every time. Then seed every target against that existing
+name, and `closure_resume` exactly once when the whole set is staged and
+lint-clean. Confirm state any time with `closure_status(name)`.
+
+Only pass `paused: false` for the rare case where you genuinely want the
+runner building as targets land (no staging window). The default is the
+right choice for batch work.
 
 ### 2. Seed targets -- pick the right door
 
