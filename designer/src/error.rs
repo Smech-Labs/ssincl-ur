@@ -48,4 +48,7 @@ pub enum Error {
 
     #[error("license scan: {0}")]
     LicenseScan(String),
+
+    #[error("closure {name:?} does not exist; create it first with closure_create (paused by default), then file targets into it -- redo/candidate_submit no longer auto-create closures")]
+    ClosureNotFound { name: String },
 }

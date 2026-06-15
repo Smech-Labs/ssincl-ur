@@ -699,13 +699,10 @@ pub fn redo_into_closure(
         meta.summary.as_deref(),
     )?;
 
-    let closure_id = match journal.closure_by_name(closure_name)? {
-        Some(c) => c.id,
-        None => journal.insert_closure(&NewClosure {
-            name: closure_name.to_string(),
-            spec_path: String::new(),
-        })?,
-    };
+    let closure_id = journal
+        .closure_by_name(closure_name)?
+        .ok_or_else(|| Error::ClosureNotFound { name: closure_name.to_string() })?
+        .id;
 
     let recipe_path_str = candidate_dir.display().to_string();
     let upstream_for_row = upstream

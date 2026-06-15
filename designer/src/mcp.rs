@@ -352,7 +352,7 @@ fn tools_list_result() -> Value {
             {
                 "name": "closure_create",
                 "description":
-                    "Create a new, empty closure. With `paused: true` (the default for mass imports) it starts in the paused state, so the runner ignores it until `closure_resume` is called -- file every target with `redo`/`candidate_submit` first, then resume once. This avoids the create-then-pause race where the runner grabs the first submitted target before the pause lands. With `paused: false` the closure starts active, equivalent to letting `redo`/`candidate_submit` auto-create it. Refuses if a closure with this name already exists (abandon it first to recreate). `note` is recorded on the closure row. Creating a closure files no targets; it only allocates the named container.",
+                    "Create a new, empty closure. With `paused: true` (the default for mass imports) it starts in the paused state, so the runner ignores it until `closure_resume` is called -- file every target with `redo`/`candidate_submit` first, then resume once. This avoids the create-then-pause race where the runner grabs the first submitted target before the pause lands. With `paused: false` the closure starts active immediately. Either way you MUST create the closure here before filing any target into it: `redo`/`candidate_submit` no longer auto-create a missing closure -- they error pointing back at this tool. Refuses if a closure with this name already exists (abandon it first to recreate). `note` is recorded on the closure row. Creating a closure files no targets; it only allocates the named container.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -446,7 +446,7 @@ fn tools_list_result() -> Value {
             {
                 "name": "redo",
                 "description":
-                    "Re-file an existing canonical recipe as a fresh build target. Clones the recipe from `registry`'s `recipes/<name>/` into a new candidate under data/designer/candidates/<name>/<ulid>/, bumps its [recipe].release by +1 (unless no_release_bump=true), and files it into the named closure (creating the closure if absent). If a same-name target already exists in the closure -- including a terminal `promoted` one -- it is reopened against the new candidate instead of inserted (the (closure_id, name) key is unique). The release bump is what actually forces a rebuild: convergence skips an already-built N-V-R, so without it the target would no-op. The canonical recipe is never modified -- only the candidate clone is bumped (canonical changes stay human-gated via proposal_decide approve). Optional description/homepage/summary overwrite the candidate's [recipe] metadata (description one line, summary multi-line; omitted fields keep the recipe's existing values). All metadata is END-USER text answering 'what does this package do' -- functionality only; provenance, GPG/sha verification notes, TOFU dates, and dep-rationale belong in [[source]] comments or the commit message (docs/design/recipes.md L10/L11). build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir and a configured canonical_recipes_root.",
+                    "Re-file an existing canonical recipe as a fresh build target. Clones the recipe from `registry`'s `recipes/<name>/` into a new candidate under data/designer/candidates/<name>/<ulid>/, bumps its [recipe].release by +1 (unless no_release_bump=true), and files it into the named closure, which must already exist -- create it first with closure_create (paused by default); redo no longer auto-creates a missing closure and will error if you skip that step. If a same-name target already exists in the closure -- including a terminal `promoted` one -- it is reopened against the new candidate instead of inserted (the (closure_id, name) key is unique). The release bump is what actually forces a rebuild: convergence skips an already-built N-V-R, so without it the target would no-op. The canonical recipe is never modified -- only the candidate clone is bumped (canonical changes stay human-gated via proposal_decide approve). Optional description/homepage/summary overwrite the candidate's [recipe] metadata (description one line, summary multi-line; omitted fields keep the recipe's existing values). All metadata is END-USER text answering 'what does this package do' -- functionality only; provenance, GPG/sha verification notes, TOFU dates, and dep-rationale belong in [[source]] comments or the commit message (docs/design/recipes.md L10/L11). build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir and a configured canonical_recipes_root.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -465,7 +465,7 @@ fn tools_list_result() -> Value {
             {
                 "name": "candidate_submit",
                 "description":
-                    "File an externally-produced candidate recipe as a build target (the upstream-watcher version-bump handoff). `recipe_path` is an absolute dir holding a complete recipe.toml whose [recipe].name matches `name`; it is cloned into a fresh candidate under data/designer/candidates/<name>/<ulid>/ verbatim -- no release bump, the producer already stamped the version/release it wants built. Files the clone into the named closure (creating the closure if absent); a same-name target is reopened against the new candidate. Designer-side idempotency: if the closure's same-name target already carries a candidate with the same version+release, nothing is cloned or reopened and the existing target is returned with deduped=true -- safe for producers that re-submit after losing their own dedup state. `upstream` (optional) records provenance on the target row. The submitted dir is read-only input; promotion into the canonical tree stays human-gated via proposal_decide. build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir.",
+                    "File an externally-produced candidate recipe as a build target (the upstream-watcher version-bump handoff). `recipe_path` is an absolute dir holding a complete recipe.toml whose [recipe].name matches `name`; it is cloned into a fresh candidate under data/designer/candidates/<name>/<ulid>/ verbatim -- no release bump, the producer already stamped the version/release it wants built. Files the clone into the named closure, which must already exist -- create it first with closure_create (paused by default); candidate_submit no longer auto-creates a missing closure and will error if you skip that step. A same-name target is reopened against the new candidate. Designer-side idempotency: if the closure's same-name target already carries a candidate with the same version+release, nothing is cloned or reopened and the existing target is returned with deduped=true -- safe for producers that re-submit after losing their own dedup state. `upstream` (optional) records provenance on the target row. The submitted dir is read-only input; promotion into the canonical tree stays human-gated via proposal_decide. build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -4508,6 +4508,7 @@ host_only = []
         crate::layout::init_data_dir(&dirs).unwrap();
         let recipes_root = plant_registry_recipe(&tmp.path().join("recipes"), "dev", "widget", 2);
 
+        seed_closure(&j, "rebuild");
         let ctx = Context::read_only(&j)
             .with_data_dirs_inline(dirs)
             .with_canonical_root(recipes_root);
@@ -4523,7 +4524,7 @@ host_only = []
         assert_eq!(p["registry"], json!("dev"));
         assert_eq!(p["name"], json!("widget"));
 
-        // The closure was auto-created and now carries one pending target.
+        // The pre-seeded closure now carries one pending target.
         let closure = j.closure_by_name("rebuild").unwrap().unwrap();
         let target = j
             .target_by_name_in_closure(&closure.id, "widget")
@@ -4551,6 +4552,7 @@ host_only = []
         crate::layout::init_data_dir(&dirs).unwrap();
         let recipes_root = plant_registry_recipe(&tmp.path().join("recipes"), "dev", "widget", 2);
 
+        seed_closure(&j, "rebuild");
         let ctx = Context::read_only(&j)
             .with_data_dirs_inline(dirs)
             .with_canonical_root(recipes_root);
@@ -4616,6 +4618,7 @@ host_only = []
         crate::layout::init_data_dir(&dirs).unwrap();
         let recipes_root = plant_registry_recipe(&tmp.path().join("recipes"), "dev", "widget", 1);
 
+        seed_closure(&j, "rebuild");
         let ctx = Context::read_only(&j)
             .with_data_dirs_inline(dirs)
             .with_canonical_root(recipes_root);
@@ -4648,6 +4651,7 @@ host_only = []
         crate::layout::init_data_dir(&dirs).unwrap();
         let recipes_root = plant_registry_recipe(&tmp.path().join("recipes"), "dev", "widget", 5);
 
+        seed_closure(&j, "rebuild");
         let ctx = Context::read_only(&j)
             .with_data_dirs_inline(dirs)
             .with_canonical_root(recipes_root);
@@ -4701,6 +4705,30 @@ host_only = []
         assert!(tool_text(&v).contains("canonical_recipes_root"), "{}", tool_text(&v));
     }
 
+    #[test]
+    fn redo_refuses_unknown_closure() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::layout::DataDirs::at(tmp.path().join("designer"));
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let recipes_root = plant_registry_recipe(&tmp.path().join("recipes"), "dev", "widget", 2);
+
+        // The recipe resolves but the closure was never created: redo
+        // must refuse rather than silently auto-create an active closure.
+        let ctx = Context::read_only(&j)
+            .with_data_dirs_inline(dirs)
+            .with_canonical_root(recipes_root);
+        let v = call_with_ctx(&ctx, "redo", json!({
+            "name": "widget",
+            "registry": "dev",
+            "closure": "never-made",
+        }));
+        assert_eq!(v["result"]["isError"], json!(true), "{}", tool_text(&v));
+        assert!(tool_text(&v).contains("does not exist"), "{}", tool_text(&v));
+        assert!(tool_text(&v).contains("closure_create"), "{}", tool_text(&v));
+        assert!(j.closure_by_name("never-made").unwrap().is_none());
+    }
+
     // ---- candidate_submit ----
 
     /// Plant an external candidate recipe dir (what upstream-watcher
@@ -4734,6 +4762,7 @@ host_only = []
     fn candidate_submit_files_target_without_release_bump() {
         let j = fresh();
         let tmp = tempfile::tempdir().unwrap();
+        seed_closure(&j, "upstream-bumps");
         let ctx = submit_ctx(&j, tmp.path());
         let src = plant_candidate(&tmp.path().join("work"), "widget", "2.0.0", 1);
 
@@ -4770,6 +4799,7 @@ host_only = []
     fn candidate_submit_same_nvr_dedups() {
         let j = fresh();
         let tmp = tempfile::tempdir().unwrap();
+        seed_closure(&j, "upstream-bumps");
         let ctx = submit_ctx(&j, tmp.path());
         let src = plant_candidate(&tmp.path().join("work"), "widget", "2.0.0", 1);
         let args = json!({
@@ -4804,6 +4834,7 @@ host_only = []
     fn candidate_submit_new_nvr_reopens_target() {
         let j = fresh();
         let tmp = tempfile::tempdir().unwrap();
+        seed_closure(&j, "upstream-bumps");
         let ctx = submit_ctx(&j, tmp.path());
         let work = tmp.path().join("work");
         let src = plant_candidate(&work, "widget", "2.0.0", 1);
@@ -4891,6 +4922,25 @@ host_only = []
         }));
         assert_eq!(v["result"]["isError"], json!(true));
         assert!(tool_text(&v).contains("without a data dir"), "{}", tool_text(&v));
+    }
+
+    #[test]
+    fn candidate_submit_refuses_unknown_closure() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = submit_ctx(&j, tmp.path());
+        let src = plant_candidate(&tmp.path().join("work"), "widget", "2.0.0", 1);
+
+        // No seed_closure: the named campaign does not exist yet.
+        let v = call_with_ctx(&ctx, "candidate_submit", json!({
+            "closure": "never-made",
+            "name": "widget",
+            "recipe_path": src.display().to_string(),
+        }));
+        assert_eq!(v["result"]["isError"], json!(true), "{}", tool_text(&v));
+        assert!(tool_text(&v).contains("does not exist"), "{}", tool_text(&v));
+        assert!(tool_text(&v).contains("closure_create"), "{}", tool_text(&v));
+        assert!(j.closure_by_name("never-made").unwrap().is_none());
     }
 
     // ---- seed_attach_upstream ----
