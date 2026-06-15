@@ -384,8 +384,8 @@ rule bundles are meant to be committed and shared. See
 SQLite, WAL mode, FK on. ULIDs everywhere so rows sort
 chronologically without join gymnastics.
 
-This reflects the effective schema at `schema_version = 12` -- the
-cumulative result of `designer/migrations/0001`..`0012`. Columns and
+This reflects the effective schema at `schema_version = 14` -- the
+cumulative result of `designer/migrations/0001`..`0014`. Columns and
 tables added by later migrations carry an inline `(NNNN)` tag naming
 the migration that introduced them; everything untagged is original
 to `0001`. The migrations are the source of truth; this block tracks
@@ -409,13 +409,16 @@ CREATE TABLE targets (
     name          TEXT NOT NULL,
     upstream      TEXT NOT NULL,
     topo_rank     INTEGER NOT NULL,         -- 0 = leaf
-    state         TEXT NOT NULL,            -- pending | building | proposed
+    state         TEXT NOT NULL,            -- pending | building | proposed | accepted
                                             -- | promoted | blocked | abandoned
     attempts_used INTEGER NOT NULL DEFAULT 0,
     blocked_on    TEXT REFERENCES blocks(id),
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
     recipe_path   TEXT,                     -- (0002) per-target recipe dir for ad-hoc seeds
+    origin        TEXT NOT NULL DEFAULT 'operator',  -- (0014) who/what created the target
+                                            -- (operator | watcher bump | dep-expansion);
+                                            -- refreshed on re-open, read by the proposal rationale builder
     UNIQUE(closure_id, name)
 );
 
@@ -983,7 +986,12 @@ building -> proposed (attempt verdict = pass + repro gate green)
 building -> blocked (budget exhausted, novel failure, rust change needed, ...)
 blocked -> building (block resolved with Retry / TryMutation / ProposeRule)
 blocked -> abandoned (block resolved with Abandon)
-proposed -> promoted (human approves proposal + dispatch UI copies it over)
+proposed -> accepted (human approves; the approve + advance commit in one
+            transaction so an ABI cascade set can promote together)
+accepted -> promoted (cascade set complete; flush copies each member into
+            canonical + appends registry.toml. A target with no ABI
+            dependents flushes immediately, so accept reaches promoted in
+            the same operator action)
 proposed -> building (human rejects proposal; designer tries again)
 ```
 
