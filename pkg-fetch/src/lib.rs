@@ -1185,4 +1185,97 @@ mod tests {
         assert!(host_allowed("https://ftp.gnu.org/gnu/foo", &allowed).unwrap());
         assert!(!host_allowed("https://example.com/x", &allowed).unwrap());
     }
+
+    #[test]
+    fn default_max_bytes_is_four_gib() {
+        // Pin the constant: every arithmetic mutation of the
+        // 4*1024*1024*1024 expression still yields a value larger than
+        // any test body, so no behavioural test catches them.
+        assert_eq!(DEFAULT_MAX_BYTES, 4_294_967_296);
+    }
+
+    #[test]
+    fn body_exactly_at_max_bytes_is_accepted() {
+        // total == max_bytes must succeed; only total > max_bytes is an
+        // error. Guards the `>` boundary against `>=`.
+        let tmp = tempdir().unwrap();
+        let body = b"12345678";
+        let src = write_payload(tmp.path(), "src.bin", body);
+        let dest = tmp.path().join("dest.bin");
+        let req = FetchRequest {
+            url: &file_url(&src),
+            verification: Verification::None,
+            destination: &dest,
+            max_bytes: Some(body.len() as u64),
+        };
+        let r = fetch(&req).unwrap();
+        assert_eq!(r.size, body.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+    }
+
+    #[test]
+    fn known_sha256_rejects_64_char_non_hex() {
+        // 64 chars long but not hex: the length clause passes, so only
+        // the hex-digit clause rejects it. Guards `||` against `&&`.
+        let tmp = tempdir().unwrap();
+        let src = write_payload(tmp.path(), "src.bin", b"x");
+        let dest = tmp.path().join("dest.bin");
+        let bad = "z".repeat(64);
+        let req = FetchRequest {
+            url: &file_url(&src),
+            verification: Verification::KnownSha256 { sha256: &bad },
+            destination: &dest,
+            max_bytes: None,
+        };
+        let err = fetch(&req).unwrap_err();
+        assert!(matches!(err, Error::BadSha256Hex(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn auto_sibling_sha256_as_directory_surfaces_io_error() {
+        // A sibling `<url>.sha256` that is a directory makes the text
+        // fetch fail with a non-NotFound kind; that must surface as an
+        // Io error, not be swallowed as "absent" and fall through.
+        // Guards the try_fetch_text NotFound match-guard against `true`.
+        let tmp = tempdir().unwrap();
+        let src = write_payload(tmp.path(), "src.bin", b"hello\n");
+        std::fs::create_dir(tmp.path().join("src.bin.sha256")).unwrap();
+        let dest = tmp.path().join("dest.bin");
+        let req = FetchRequest {
+            url: &file_url(&src),
+            verification: Verification::Auto,
+            destination: &dest,
+            max_bytes: None,
+        };
+        let err = fetch(&req).unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "got {err:?}");
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn gpg_sig_url_as_directory_surfaces_io_error() {
+        // A sig_url that points at a directory makes the byte fetch
+        // fail with a non-NotFound kind; that must surface as Io, not
+        // be reported as "signature URL not found". Guards the
+        // try_fetch_bytes NotFound match-guard against `true`.
+        let tmp = tempdir().unwrap();
+        let src = write_payload(tmp.path(), "src.bin", b"data\n");
+        let (_signing, armored_pub) = make_test_key();
+        let keyring = tmp.path().join("keyring.asc");
+        std::fs::write(&keyring, armored_pub).unwrap();
+        let sig_dir = tmp.path().join("src.bin.sig");
+        std::fs::create_dir(&sig_dir).unwrap();
+        let dest = tmp.path().join("dest.bin");
+        let req = FetchRequest {
+            url: &file_url(&src),
+            verification: Verification::GpgSig {
+                sig_url: &file_url(&sig_dir),
+                keyring: &keyring,
+            },
+            destination: &dest,
+            max_bytes: None,
+        };
+        let err = fetch(&req).unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "got {err:?}");
+    }
 }
