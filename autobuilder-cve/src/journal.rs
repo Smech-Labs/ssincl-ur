@@ -17,7 +17,9 @@ use crate::error::Error;
 use crate::id::GroupId;
 use crate::model::{CveStatus, Severity};
 use crate::version::{compare, in_range};
-use crate::{CveGroup, CveScanResult, CveVerdict, PromotionBlocked};
+use crate::{
+    CveDetail, CveGroup, CveRef, CveScanResult, CveVerdict, Exposure, PromotionBlocked,
+};
 
 /// Highest schema version this binary applies. Bump in lockstep with
 /// each new migration file.
@@ -540,6 +542,124 @@ fn map_group_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CveGroup> {
         status: CveStatus::parse(&status_str).unwrap_or(CveStatus::NeedsReview),
         verdicts: Vec::new(),
     })
+}
+
+fn parse_refs(json: Option<&str>) -> Vec<CveRef> {
+    json.and_then(|s| serde_json::from_str::<Vec<CveRef>>(s).ok())
+        .unwrap_or_default()
+}
+
+fn epss_for(conn: &Connection, cve_ids: &[String]) -> Result<(Option<f32>, Option<f32>), Error> {
+    let mut best: Option<(f32, f32)> = None;
+    for id in cve_ids {
+        let row: Option<(f64, f64)> = conn
+            .query_row(
+                "SELECT epss_score, epss_percentile FROM cve_epss WHERE cve_id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((score, pct)) = row {
+            if best.map(|(b, _)| score as f32 > b).unwrap_or(true) {
+                best = Some((score as f32, pct as f32));
+            }
+        }
+    }
+    Ok(match best {
+        Some((s, p)) => (Some(s), Some(p)),
+        None => (None, None),
+    })
+}
+
+fn any_kev(conn: &Connection, cve_ids: &[String]) -> Result<bool, Error> {
+    for id in cve_ids {
+        let hit: Option<i64> = conn
+            .query_row("SELECT 1 FROM cve_kev WHERE cve_id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if hit.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Per-CVE detail for a group, re-joined from the OSV index. Returns an
+/// empty vec for an unknown group or one whose records have since left
+/// the index.
+pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetail>, Error> {
+    let group = match get_group(conn, id)? {
+        Some(g) => g,
+        None => return Ok(Vec::new()),
+    };
+    let mut out = Vec::new();
+    for osv_id in &group.osv_ids {
+        let row: Option<(Option<String>, Option<String>, Option<f64>, Option<String>,
+            Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT cve_aliases, severity, cvss_score, fixed, summary, \"references\"
+                 FROM osv_vuln WHERE osv_id = ?1 LIMIT 1",
+                params![osv_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()?;
+        let (aliases, severity, cvss, fixed, summary, refs_json) = match row {
+            Some(v) => v,
+            None => continue,
+        };
+        let cve_aliases = aliases.as_deref().map(parse_csv).unwrap_or_default();
+        let (epss_score, epss_percentile) = epss_for(conn, &cve_aliases)?;
+        let kev = any_kev(conn, &cve_aliases)?;
+        out.push(CveDetail {
+            osv_id: osv_id.clone(),
+            cve_aliases,
+            cvss_vector: severity,
+            cvss_score: cvss.map(|c| c as f32),
+            epss_score,
+            epss_percentile,
+            kev,
+            fixed_version: fixed,
+            summary: summary.unwrap_or_default(),
+            refs: parse_refs(refs_json.as_deref()),
+        });
+    }
+    Ok(out)
+}
+
+/// List post-promotion exposure records, newest first.
+pub fn list_exposures(conn: &Connection, limit: usize) -> Result<Vec<Exposure>, Error> {
+    let mut stmt = conn.prepare(
+        "SELECT id, source_name, version, purl, osv_id, cve_aliases, severity, cvss_vector,
+                cvss_score, epss_score, epss_percentile, kev, fixed_version, \"references\",
+                detected_at, rebuild_proposed_at
+         FROM cve_exposures ORDER BY detected_at DESC, id DESC LIMIT ?1",
+    )?;
+    let rows = stmt.query_map(params![limit as i64], |r| {
+        let aliases: String = r.get(5)?;
+        let severity_str: String = r.get(6)?;
+        let refs_json: Option<String> = r.get(13)?;
+        let kev: i64 = r.get(11)?;
+        Ok(Exposure {
+            id: r.get(0)?,
+            source_name: r.get(1)?,
+            version: r.get(2)?,
+            purl: r.get(3)?,
+            osv_id: r.get(4)?,
+            cve_aliases: parse_csv(&aliases),
+            severity: Severity::parse(&severity_str),
+            cvss_vector: r.get(7)?,
+            cvss_score: r.get::<_, Option<f64>>(8)?.map(|c| c as f32),
+            epss_score: r.get::<_, Option<f64>>(9)?.map(|c| c as f32),
+            epss_percentile: r.get::<_, Option<f64>>(10)?.map(|c| c as f32),
+            kev: kev != 0,
+            fixed_version: r.get(12)?,
+            refs: parse_refs(refs_json.as_deref()),
+            detected_at: r.get(14)?,
+            rebuild_proposed_at: r.get(15)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 fn load_verdicts(conn: &Connection, id: &GroupId) -> Result<Vec<CveVerdict>, Error> {

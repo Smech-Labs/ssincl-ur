@@ -1,8 +1,8 @@
 //! End-to-end tests over a synthetic OSV index: scan, gate, decide.
 
 use autobuilder_cve::{
-    CveStatus, GroupId, PromotionBlocked, Severity, decide, get_group, list_groups, open_in_memory,
-    open_or_init, promotion_gate, scan,
+    CveStatus, GroupId, PromotionBlocked, Severity, decide, get_group, group_cve_details,
+    list_exposures, list_groups, open_in_memory, open_or_init, promotion_gate, scan,
 };
 use rusqlite::{Connection, params};
 
@@ -307,6 +307,71 @@ fn promotion_blocked_displays() {
     assert!(rej.to_string().contains("no fix"));
 
     assert!(PromotionBlocked::NoScan.to_string().contains("never"));
+}
+
+#[test]
+fn group_cve_details_enriches_from_index() {
+    let conn = open_in_memory().unwrap();
+    conn.execute(
+        "INSERT INTO osv_vuln
+         (osv_id, cve_aliases, pkg_name, ecosystem, introduced, fixed, severity,
+          cvss_score, summary, \"references\", refreshed_at)
+         VALUES ('OSV-1','CVE-2026-0001','ssl','Debian','1.0','2.0','CVSS:3.1/AV:N',
+                 9.8,'rce','[{\"type\":\"ADVISORY\",\"url\":\"https://x/1\"}]',
+                 '2026-06-15T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    epss(&conn, "CVE-2026-0001", 0.42);
+    kev(&conn, "CVE-2026-0001");
+
+    let res = scan(&conn, "ssl", "1.5", &purl("ssl", "1.5")).unwrap();
+    let details = group_cve_details(&conn, &res.scan_id).unwrap();
+    assert_eq!(details.len(), 1);
+    let d = &details[0];
+    assert_eq!(d.osv_id, "OSV-1");
+    assert_eq!(d.cve_aliases, vec!["CVE-2026-0001"]);
+    assert_eq!(d.cvss_vector.as_deref(), Some("CVSS:3.1/AV:N"));
+    assert!((d.cvss_score.unwrap() - 9.8).abs() < 1e-5);
+    assert!((d.epss_score.unwrap() - 0.42).abs() < 1e-5);
+    assert!(d.kev);
+    assert_eq!(d.fixed_version.as_deref(), Some("2.0"));
+    assert_eq!(d.refs.len(), 1);
+    assert_eq!(d.refs[0].kind, "ADVISORY");
+    assert_eq!(d.refs[0].url, "https://x/1");
+
+    // Unknown group -> empty.
+    assert!(group_cve_details(&conn, &GroupId::from("nope")).unwrap().is_empty());
+}
+
+#[test]
+fn list_exposures_reads_watcher_rows() {
+    let conn = open_in_memory().unwrap();
+    // No exposures yet.
+    assert!(list_exposures(&conn, 50).unwrap().is_empty());
+
+    // cve-watcher writes a post-promotion exposure.
+    conn.execute(
+        "INSERT INTO cve_exposures
+         (id, source_name, version, purl, osv_id, cve_aliases, severity, cvss_vector,
+          cvss_score, epss_score, epss_percentile, kev, fixed_version, \"references\",
+          detected_at, rebuild_proposed_at)
+         VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV','openssl','3.0.7','pkg:rpm/urlinux/openssl@3.0.7-1',
+                 'OSV-9','CVE-2026-9999','Critical','CVSS:3.1',9.9,0.88,0.99,1,'3.0.8',
+                 '[{\"type\":\"FIX\",\"url\":\"https://x/fix\"}]','2026-06-15T01:00:00.000Z',NULL)",
+        [],
+    )
+    .unwrap();
+
+    let rows = list_exposures(&conn, 50).unwrap();
+    assert_eq!(rows.len(), 1);
+    let e = &rows[0];
+    assert_eq!(e.source_name, "openssl");
+    assert_eq!(e.cve_aliases, vec!["CVE-2026-9999"]);
+    assert_eq!(e.severity, Severity::Critical);
+    assert!(e.kev);
+    assert_eq!(e.refs[0].kind, "FIX");
+    assert!(e.rebuild_proposed_at.is_none());
 }
 
 #[test]

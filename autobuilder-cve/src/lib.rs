@@ -24,8 +24,8 @@ mod version;
 pub use error::Error;
 pub use id::GroupId;
 pub use journal::{
-    SCHEMA_VERSION, decide, get_group, list_groups, open_in_memory, open_or_init, promotion_gate,
-    scan,
+    SCHEMA_VERSION, decide, get_group, group_cve_details, list_exposures, list_groups,
+    open_in_memory, open_or_init, promotion_gate, scan,
 };
 pub use model::{CveStatus, Severity};
 pub use version::{compare, in_range};
@@ -77,6 +77,54 @@ pub struct CveVerdict {
     pub decided_by: String,
     /// RFC3339 UTC millisecond timestamp.
     pub decided_at: String,
+}
+
+/// One external reference attached to an OSV record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CveRef {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub url: String,
+}
+
+/// Per-CVE detail for a group, re-joined from the OSV index at read time
+/// (the group row stores only aggregates). Powers `cve-mcp`'s
+/// `group_inspect` / `GET /groups/{id}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CveDetail {
+    pub osv_id: String,
+    pub cve_aliases: Vec<String>,
+    /// The highest CVSS vector string on the OSV record, if any.
+    pub cvss_vector: Option<String>,
+    pub cvss_score: Option<f32>,
+    pub epss_score: Option<f32>,
+    pub epss_percentile: Option<f32>,
+    pub kev: bool,
+    pub fixed_version: Option<String>,
+    pub summary: String,
+    pub refs: Vec<CveRef>,
+}
+
+/// A post-promotion exposure: a promoted package that gained a CVE after
+/// it was built. Written by `cve-watcher`; surfaced read-only by `cve-mcp`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Exposure {
+    pub id: String,
+    pub source_name: String,
+    pub version: String,
+    pub purl: String,
+    pub osv_id: String,
+    pub cve_aliases: Vec<String>,
+    pub severity: Severity,
+    pub cvss_vector: Option<String>,
+    pub cvss_score: Option<f32>,
+    pub epss_score: Option<f32>,
+    pub epss_percentile: Option<f32>,
+    pub kev: bool,
+    pub fixed_version: Option<String>,
+    pub refs: Vec<CveRef>,
+    pub detected_at: String,
+    pub rebuild_proposed_at: Option<String>,
 }
 
 /// Why [`promotion_gate`] blocked a package.
