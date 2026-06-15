@@ -1554,6 +1554,54 @@ impl Journal {
         Ok(proposal)
     }
 
+    /// Approve a proposal and advance its target to `Accepted` in a
+    /// single transaction. The two writes must commit together: a crash
+    /// between separate `decide_proposal` + `advance_target_state` calls
+    /// would leave the proposal `Approved` while the target stayed
+    /// `Proposed` -- a pair no heal sweep repairs (the reconcile sweep
+    /// only mends `Promoted` + `pending`), permanently wedging the
+    /// target against re-approval. Returns the advanced target.
+    pub fn accept_proposal_advancing_target(
+        &self,
+        proposal_id: &ProposalId,
+        decided_by: &str,
+        note: Option<&str>,
+    ) -> Result<Target, Error> {
+        let now = now_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        let updated = tx.execute(
+            "UPDATE proposals SET state = ?1, decided_at = ?2, decided_by = ?3, \
+                                  decision_note = ?4 \
+             WHERE id = ?5 AND state = 'pending'",
+            params![ProposalState::Approved.as_str(), &now, decided_by, note, proposal_id],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "proposal.id",
+                reason: "proposal not found or already decided".into(),
+            });
+        }
+        let target_id = self
+            .get_proposal(proposal_id)?
+            .ok_or(Error::NotImplemented(
+                "proposal disappeared between update and read",
+            ))?
+            .target_id;
+        let advanced = tx.execute(
+            "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
+            params![TargetState::Accepted.as_str(), &now, &target_id],
+        )?;
+        if advanced == 0 {
+            return Err(Error::NotImplemented(
+                "target not found in accept_proposal_advancing_target",
+            ));
+        }
+        tx.commit()?;
+        self.get_target(&target_id)?.ok_or(Error::NotImplemented(
+            "target disappeared between update and read",
+        ))
+    }
+
     /// Withdraw every still-`pending` proposal for `target_id` inside
     /// an open transaction, stamping `decided_by`/`note`. Returns the
     /// withdrawn ids. Shared by the two supersede paths below; mirrors
@@ -3093,6 +3141,66 @@ mod tests {
         j.decide_proposal(&p, ProposalState::Approved, "auke", None).unwrap();
         let err = j.decide_proposal(&p, ProposalState::Rejected, "auke", None).unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn accept_proposal_advancing_target_sets_both_states() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "p".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let p = j.propose_promotion(&NewProposal {
+            target_id: t.clone(),
+            winning_attempt_id: a,
+            rationale: "x".into(),
+        }).unwrap();
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+
+        let target = j.accept_proposal_advancing_target(&p, "auke", Some("ship it")).unwrap();
+        assert_eq!(target.state, TargetState::Accepted);
+        let prop = j.get_proposal(&p).unwrap().unwrap();
+        assert_eq!(prop.state, ProposalState::Approved);
+        assert_eq!(prop.decided_by.as_deref(), Some("auke"));
+        assert_eq!(prop.decision_note.as_deref(), Some("ship it"));
+    }
+
+    #[test]
+    fn accept_proposal_advancing_target_is_atomic_on_already_decided() {
+        // A second accept must error and leave the target untouched --
+        // the proposal UPDATE matches no `pending` row, so the whole
+        // transaction (including the target advance) rolls back.
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "m4");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "p".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let p = j.propose_promotion(&NewProposal {
+            target_id: t.clone(),
+            winning_attempt_id: a,
+            rationale: "x".into(),
+        }).unwrap();
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+        j.accept_proposal_advancing_target(&p, "auke", None).unwrap();
+        // Drive the target onward, then a stale re-accept must not
+        // rewrite it back to Accepted.
+        j.advance_target_state(&t, TargetState::Promoted).unwrap();
+
+        let err = j.accept_proposal_advancing_target(&p, "auke", None).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }), "got {err:?}");
+        assert_eq!(j.get_target(&t).unwrap().unwrap().state, TargetState::Promoted);
     }
 
     // ---- blocks ----

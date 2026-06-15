@@ -19,8 +19,12 @@
 //! 2. Append a `[[recipe]] path = "recipes/<target.name>"` entry
 //!    to `<canonical_root>/registry.toml` if the recipe isn't
 //!    already listed.
-//! 3. Mark the proposal `approved` in the journal.
-//! 4. Advance the target's state to `promoted`.
+//! 3. Mark the proposal `approved` and advance its target to
+//!    `accepted` in one journal transaction
+//!    (`accept_proposal_advancing_target`), so a crash between the
+//!    two writes can never strand an `approved` proposal over a
+//!    still-`proposed` target -- a pair no heal sweep repairs.
+//! 4. Flush the cascade set to canonical if it is now complete.
 //!
 //! Filesystem failures abort before any journal write; journal
 //! failures after the copy leave the canonical tree containing
@@ -233,16 +237,11 @@ pub fn accept_or_flush(
         )),
         None => note.map(str::to_string),
     };
-    journal.decide_proposal(
+    let target = journal.accept_proposal_advancing_target(
         proposal_id,
-        ProposalState::Approved,
         decided_by,
         decision_note.as_deref(),
     )?;
-    journal.advance_target_state(&proposal.target_id, TargetState::Accepted)?;
-    let target = journal
-        .get_target(&proposal.target_id)?
-        .ok_or(Error::NotImplemented("promote: target vanished after accept"))?;
 
     // Phase two: flush the cascade set if it is now complete.
     match try_flush(journal, canonical_root, &target)? {
