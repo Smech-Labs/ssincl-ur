@@ -1,7 +1,7 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-cve.md"
-progress_pct = 70
+progress_pct = 80
 last_updated = "2026-06-15"
 notes = """
 2026-06-15: Initial scaffold + core library landed, building and testing
@@ -45,12 +45,18 @@ Tests: 28 total (15 unit + 13 integration). Coverage: lines 96.25%,
 regions 92.04%, functions 94.44% (all >= 90% gate). Remaining region gaps
 are defensive JSON-corruption error paths.
 
+2026-06-15: joined to the workspace; cve-mcp + cve-watcher built on top;
+osv_vuln lost its composite PK (multi-range records). scan() is now wired
+into autobuilder-core's build pipeline (commit 1cf1c9f3): post-build it
+queries the OSV index for (name, version), records a NeedsReview group, and
+surfaces a warning. The dispatcher still passes cve_journal_path: None
+(activation is dispatcher-lane work); until it threads
+<data-root>/cve/journal.sqlite, the scan is dormant and promotion_gate sees
+NoScan.
+
 Remaining for MVP:
-- Workspace join (drop temp [workspace] block + add to root members) --
-  deferred: root Cargo.toml/Cargo.lock currently carry another agent's
-  uncommitted changes; needs a clean isolated commit.
-- autobuilder-core integration: call scan() post-build and promotion_gate()
-  before closure promotion (cross-component; maintainer-gated).
+- Dispatcher activation: thread the cve journal path into RunConfig, and
+  call promotion_gate() before closure promotion (dispatcher lane).
 - Typed exposure-row API for cve-watcher to write cve_exposures (the table
   + schema exist; the write helpers belong with cve-watcher's work).
 - proptest on the version comparator; mutation pass.
