@@ -132,3 +132,51 @@ pub fn current_user_identity() -> UidMap {
         }],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn read_subid_for_self_parses_first_matching_entry() {
+        // First entry for the current user wins; a decoy line for
+        // another user and a second entry for us are both ignored.
+        let Some(user) = current_user_name() else {
+            eprintln!("skipping: current user has no passwd name");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("subid");
+        let mut f = std::fs::File::create(&path).unwrap();
+        writeln!(f, "someoneelse:1:2").unwrap();
+        writeln!(f, "{user}:100000:65536").unwrap();
+        writeln!(f, "{user}:900000:1000").unwrap();
+        drop(f);
+        assert_eq!(
+            read_subid_for_self(path.to_str().unwrap()).unwrap(),
+            (100000, 65536)
+        );
+    }
+
+    #[test]
+    fn read_subid_for_self_errors_when_user_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("subid");
+        std::fs::write(&path, b"otheruser:1:2\n").unwrap();
+        let err = read_subid_for_self(path.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("no entry"), "got {err}");
+    }
+
+    #[test]
+    fn read_subid_for_self_errors_on_unparseable_count() {
+        let Some(user) = current_user_name() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("subid");
+        std::fs::write(&path, format!("{user}:100000:notanum\n")).unwrap();
+        let err = read_subid_for_self(path.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("parse count"), "got {err}");
+    }
+}

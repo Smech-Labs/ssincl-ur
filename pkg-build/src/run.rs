@@ -947,4 +947,21 @@ mod tests {
         write_phase_trace(&mut log, &[], &cmd);
         assert_eq!(String::from_utf8(log).unwrap(), "+ /usr/bin/true\n");
     }
+
+    #[test]
+    fn tee_sink_accumulates_bytes_and_reports_full_length() {
+        // write() must return the full chunk length and append every
+        // byte to the shared buffer; unwrap_capture must hand back the
+        // accumulated bytes verbatim. Pins both against the
+        // Ok(0)/Ok(1) and vec![]/vec![0]/vec![1] body replacements.
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let mut sink = TeeSink(Arc::clone(&buf));
+        assert_eq!(sink.write(b"hello").unwrap(), 5);
+        assert_eq!(sink.write(b" world").unwrap(), 6);
+        sink.flush().unwrap();
+        drop(sink);
+        assert_eq!(unwrap_capture(buf), b"hello world".to_vec());
+    }
 }

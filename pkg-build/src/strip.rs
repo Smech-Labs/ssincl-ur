@@ -324,4 +324,30 @@ mod tests {
         assert!(step.build_ids.is_empty());
         assert!(step.warnings.is_empty());
     }
+
+    #[test]
+    fn capture_sink_accumulates_bytes_and_reports_full_length() {
+        // CaptureSink must append every byte to the shared buffer and
+        // report the full chunk length. Pins the Ok(0)/Ok(1) body
+        // replacement.
+        use std::io::Write;
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let mut sink = CaptureSink(Arc::clone(&buf));
+        assert_eq!(sink.write(b"out").unwrap(), 3);
+        assert_eq!(sink.write(b"err").unwrap(), 3);
+        sink.flush().unwrap();
+        drop(sink);
+        assert_eq!(buf.lock().unwrap().clone(), b"outerr".to_vec());
+    }
+
+    #[test]
+    fn discard_sink_reports_full_length() {
+        // Discard keeps nothing but must report the full chunk length
+        // so callers' write loops terminate. Pins the Ok(0)/Ok(1) body
+        // replacement.
+        use std::io::Write;
+        let mut sink = Discard;
+        assert_eq!(sink.write(b"abcde").unwrap(), 5);
+        sink.flush().unwrap();
+    }
 }

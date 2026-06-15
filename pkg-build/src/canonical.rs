@@ -225,6 +225,18 @@ mod tests {
     }
 
     #[test]
+    fn canonical_build_hostname_strips_trailing_separators_before_suffix() {
+        // An empty release leaves a trailing '-'; a version ending in
+        // '.' leaves a trailing '.'. Both must be peeled before the
+        // ".build" suffix so the nodename carries no dangling
+        // separator. Pins the `ends_with('.') || ends_with('-')` loop
+        // against the `||` -> `&&` mutation (which, since a label can
+        // only end in one character, would never strip at all).
+        assert_eq!(canonical_build_hostname("foo", "1", ""), "foo-1.build");
+        assert_eq!(canonical_build_hostname("foo", "1.", ""), "foo-1.build");
+    }
+
+    #[test]
     fn merge_env_overlay_wins_for_shared_keys() {
         let base = vec![("A".into(), "1".into()), ("B".into(), "2".into())];
         let overlay = vec![("B".into(), "9".into()), ("C".into(), "3".into())];
