@@ -7492,6 +7492,11 @@
   function cvePct(x) {
     return x == null ? "--" : `${(x * 100).toFixed(1)}%`;
   }
+  // CVSS base scores are one-decimal by definition; the journal stores an
+  // f32, so the JSON widens to noise (9.800000190734863). Round on display.
+  function cveCvss(x) {
+    return x == null ? "--" : Number(x).toFixed(1);
+  }
   function cveGroupLink(g, label) {
     return h("a", { href: `#/cve/groups/${encodeURIComponent(g.id)}` }, label);
   }
@@ -7581,7 +7586,7 @@
           h("td", { class: "mono" }, g.version),
           h("td", null, String((g.cve_ids || []).length)),
           h("td", null, cveSevBadge(g.max_severity)),
-          h("td", { class: "mono", title: `CVSS ${g.max_cvss}` }, cvePct(g.max_epss)),
+          h("td", { class: "mono", title: `CVSS ${cveCvss(g.max_cvss)}` }, cvePct(g.max_epss)),
           h("td", null, cveKevCell(g.kev_count || 0)),
           h("td", { class: "mono" }, g.fixed_version || "--"),
           whenCell(g.scanned_at),
@@ -7692,7 +7697,7 @@
           cveSevBadge(g.max_severity),
           "  ",
           cveStatusBadge(g.status),
-          `  |  CVSS ${g.max_cvss}  |  EPSS ${cvePct(g.max_epss)}  |  `,
+          `  |  CVSS ${cveCvss(g.max_cvss)}  |  EPSS ${cvePct(g.max_epss)}  |  `,
           cveKevCell(g.kev_count || 0),
           `  |  fixed ${g.fixed_version || "--"}`,
         ],
@@ -7711,7 +7716,7 @@
           h(
             "td",
             { class: "mono", title: c.cvss_vector || "" },
-            c.cvss_score == null ? "--" : String(c.cvss_score),
+            cveCvss(c.cvss_score),
           ),
           h("td", { class: "mono" }, cvePct(c.epss_score)),
           h("td", null, c.kev ? h("span", { class: "cve-kev" }, "KEV") : h("span", { class: "muted" }, "--")),
