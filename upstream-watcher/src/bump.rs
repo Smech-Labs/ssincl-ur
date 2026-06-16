@@ -88,6 +88,23 @@ pub(crate) fn primary_source_url(
     Ok(doc.sources.iter().find_map(|s| s.url.clone()))
 }
 
+/// The recipe's current version (`[recipe] version`), read from
+/// `<recipe_dir>/recipe.toml`. The on-demand `bump` path uses it to
+/// derive a default major-pin track so a bump never crosses a major
+/// series silently (the openssl 3.x -> 4.x ABI overshoot).
+pub fn current_version(recipe_dir: &Path) -> Result<String, Error> {
+    let path = recipe_path(recipe_dir);
+    let text = std::fs::read_to_string(&path).map_err(|source| Error::Read {
+        path: path.clone(),
+        source,
+    })?;
+    let doc: RecipeDoc = toml::from_str(&text).map_err(|source| Error::Parse {
+        path,
+        source,
+    })?;
+    Ok(doc.recipe.version)
+}
+
 /// The primary source's filename and the recipe's current version --
 /// the inputs the directory-index backend needs to auto-derive a
 /// version_regex when the watch-config omits an explicit pattern.

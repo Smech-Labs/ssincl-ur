@@ -2,8 +2,21 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-06-13"
+last_updated = "2026-06-16"
 notes = """
+2026-06-16: `bump` subcommand gained a major-series guardrail. It no
+longer hardcodes track=None ("go to latest"); it now defaults to pinning
+the recipe's current major (bump::current_version -> Track::pin_major), so
+an off-major "latest" falls to Outcome::OffTrack and is reported, not
+submitted. This stops a CVE-driven bump (cve-watcher) from overshooting a
+soname-breaking major (openssl 3.5.6 -> 4.0.1) and cascading a world
+rebuild. `--track TEMPLATE` overrides with an explicit series filter;
+`--allow-major` restores latest-across-majors for a deliberate migration
+(the two are mutually exclusive). KNOWN GAP: poll returns only the single
+latest version, so when latest is off-major the in-major fix is not
+auto-selected (it OffTracks instead) -- enumerate-and-pick-highest-on-track
+is a follow-up. Verified live: openssl pins major 3, OffTracks 4.0.1.
+
 2026-06-13 (mutation): cargo-mutants sweep (475 mutants, was 101 missed + 6
 timeout). Killed the pure-logic gaps: version Series Display + all-zero
 trailing-strip guard; branch suggest_track parity/major gates (% -> /, > -> >=)

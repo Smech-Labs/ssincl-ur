@@ -52,6 +52,21 @@ impl Track {
         Ok(Self { segs })
     }
 
+    /// A track that pins only the major component of `version`,
+    /// derived from a recipe's current version. `3.5.6` yields a
+    /// track that accepts `3.x.y` and rejects `4.0.0`, so an
+    /// on-demand bump stays on the current major series instead of
+    /// jumping to a new one (the openssl 3.x -> 4.x ABI overshoot
+    /// that cascades a world rebuild). Returns `None` when `version`
+    /// has no leading numeric component to pin.
+    pub fn pin_major(version: &str) -> Option<Track> {
+        let dotted = crate::version::normalize(version);
+        let major = dotted.split('.').next()?.parse::<u64>().ok()?;
+        Some(Track {
+            segs: vec![Seg::Lit(major)],
+        })
+    }
+
     /// Does `raw` (a tag or version as observed upstream) fall on
     /// this track? The tag prefix and separator are normalized away
     /// first (`v2.4.9` -> `2.4.9`, `R_2_8_1` -> `2.8.1`), then each
@@ -192,6 +207,30 @@ mod tests {
         // normalize leaves a versionless tail alone; "2.x" has a
         // non-numeric minor.
         assert!(!t.matches("2.x"));
+    }
+
+    #[test]
+    fn pin_major_keeps_same_major_rejects_jump() {
+        let t = Track::pin_major("3.5.6").unwrap();
+        assert!(t.matches("3.6.2"), "in-major fix");
+        assert!(t.matches("3.99.0"), "any 3.x minor");
+        assert!(!t.matches("4.0.1"), "major jump blocked");
+        assert!(!t.matches("2.9.9"), "older major blocked");
+    }
+
+    #[test]
+    fn pin_major_normalizes_tag_prefix() {
+        let t = Track::pin_major("openssl-3.5.6").unwrap();
+        assert!(t.matches("openssl-3.6.0"));
+        assert!(!t.matches("openssl-4.0.0"));
+        // round-trips through Display as a bare major literal
+        assert_eq!(t.to_string(), "3");
+    }
+
+    #[test]
+    fn pin_major_none_without_leading_number() {
+        assert!(Track::pin_major("").is_none());
+        assert!(Track::pin_major("rolling").is_none());
     }
 
     #[test]

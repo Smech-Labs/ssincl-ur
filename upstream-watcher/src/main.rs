@@ -25,8 +25,8 @@ use std::time::{Duration, Instant};
 
 use upstream_watcher::handoff::McpHandoff;
 use upstream_watcher::{
-    Outcome, Scheduler, SourceKind, WatchConfig, WatchEntry, assess_bump, bump, default_state_root,
-    load_state, poll_once, submit_once, watch, watchfile,
+    Outcome, Scheduler, SourceKind, Track, WatchConfig, WatchEntry, assess_bump, bump,
+    default_state_root, load_state, poll_once, submit_once, watch, watchfile,
 };
 
 const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
@@ -34,7 +34,7 @@ const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --ani
        upstream-watcher watch  --config FILE [--once]
        upstream-watcher status --config FILE
        upstream-watcher gen-config --recipe-root DIR --closure NAME --designer-mcp 'CMD' [--overrides FILE] [--state-root DIR] [--poll-interval SECS] [--out FILE]
-       upstream-watcher bump   --recipe-root DIR --recipe NAME --closure NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--state-root DIR]
+       upstream-watcher bump   --recipe-root DIR --recipe NAME --closure NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--track TEMPLATE | --allow-major] [--state-root DIR]
 
 poll runs one read-only poll of an upstream and reports what it
 observed, printing the recipe.toml bump a new version would produce
@@ -47,7 +47,12 @@ lives in --state-root (default: $XDG_STATE_HOME/upstream-watcher or
 name; never inside the tree. watch runs submit for every
 [[upstream]] entry in a watch-config file, forever (each on its own
 poll interval, failures backed off and isolated) -- or exactly once
-over all entries with --once.";
+over all entries with --once. bump performs a one-shot bump of a
+single recipe (backend inferred from its source url); it defaults to
+pinning the recipe's current major series so it never crosses a major
+silently (an off-major latest is reported OffTrack, not submitted).
+Pass --track TEMPLATE for an explicit series filter, or --allow-major
+to bump to the latest across majors.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -64,6 +69,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[derive(Debug)]
 enum Failure {
     Usage(String),
     Runtime(String),
@@ -395,6 +401,7 @@ fn report_outcome(outcome: Outcome) {
 /// from the recipe's source URL (no watch-config entry needed). Used by
 /// cve-watcher to hand a CVE-driven bump to upstream-watcher rather than
 /// reinventing the version-bump pipeline.
+#[derive(Debug)]
 struct BumpOpts {
     recipe_root: PathBuf,
     recipe: String,
@@ -403,6 +410,12 @@ struct BumpOpts {
     origin: String,
     note: Option<String>,
     state_root: PathBuf,
+    /// Explicit version-track template (`--track`). Overrides the
+    /// default major-pin.
+    track: Option<String>,
+    /// `--allow-major`: drop the default major-pin and bump to the
+    /// latest observed version even across a major series.
+    allow_major: bool,
 }
 
 impl BumpOpts {
@@ -414,6 +427,8 @@ impl BumpOpts {
         let mut origin = None;
         let mut note = None;
         let mut state_root = None;
+        let mut track = None;
+        let mut allow_major = false;
         let mut it = args.iter();
         while let Some(flag) = it.next() {
             let mut value = |what: &str| {
@@ -429,8 +444,15 @@ impl BumpOpts {
                 "--origin" => origin = Some(value("--origin")?),
                 "--note" => note = Some(value("--note")?),
                 "--state-root" => state_root = Some(PathBuf::from(value("--state-root")?)),
+                "--track" => track = Some(value("--track")?),
+                "--allow-major" => allow_major = true,
                 other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
             }
+        }
+        if track.is_some() && allow_major {
+            return Err(Failure::Usage(
+                "--track and --allow-major are mutually exclusive".into(),
+            ));
         }
         let recipe_root =
             recipe_root.ok_or_else(|| Failure::Usage("bump requires --recipe-root DIR".into()))?;
@@ -455,6 +477,8 @@ impl BumpOpts {
             origin: origin.unwrap_or_else(|| "cve-watcher".to_string()),
             note,
             state_root,
+            track,
+            allow_major,
         })
     }
 }
@@ -489,13 +513,45 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
         state_root: opts.state_root.clone(),
         poll_interval: Duration::from_secs(0),
     };
+    // A bump must not silently cross a major series: openssl 3.x -> 4.x
+    // is a soname break that cascades a world rebuild, and a CVE fix
+    // (3.5.6 -> 3.6.2) lives within the current major. So unless the
+    // caller asks otherwise, pin the recipe's current major and let an
+    // off-major "latest" fall to OffTrack (surfaced, not submitted).
+    let track = match (&opts.track, opts.allow_major) {
+        (Some(t), _) => {
+            let parsed =
+                Track::parse(t).map_err(|e| Failure::Usage(format!("--track {t:?}: {e}")))?;
+            println!("track:    {parsed} (explicit)");
+            Some(parsed)
+        }
+        (None, true) => {
+            println!("track:    none (--allow-major: bumps to latest across majors)");
+            None
+        }
+        (None, false) => {
+            let current = bump::current_version(&config.recipe_dir).map_err(runtime)?;
+            match Track::pin_major(&current) {
+                Some(t) => {
+                    println!(
+                        "track:    pinned to major {t} (from current {current}); --allow-major to override"
+                    );
+                    Some(t)
+                }
+                None => {
+                    println!(
+                        "track:    none (current version {current:?} has no major to pin)"
+                    );
+                    None
+                }
+            }
+        }
+    };
     let entry = WatchEntry {
         name: opts.recipe.clone(),
         closure: opts.closure.clone(),
         upstream_note,
-        // A CVE bump goes to the latest fixed release regardless of any
-        // stable/dev track; the designer candidate review is the gate.
-        track: None,
+        track,
         config,
         origin: opts.origin.clone(),
     };
@@ -729,5 +785,53 @@ fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
         Ok(())
     } else {
         watch(set.entries, &mcp, &mut emit).map_err(runtime)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bump_args(extra: &[&str]) -> Vec<String> {
+        let mut v = vec![
+            "--recipe-root", "/r",
+            "--recipe", "openssl",
+            "--closure", "upstream-bumps",
+            "--designer-mcp", "designer-mcp serve /d",
+            "--state-root", "/s",
+        ];
+        v.extend_from_slice(extra);
+        v.into_iter().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn bump_defaults_to_no_explicit_track_and_no_allow_major() {
+        let o = BumpOpts::parse(&bump_args(&[])).unwrap();
+        assert!(o.track.is_none());
+        assert!(!o.allow_major);
+        assert_eq!(o.origin, "cve-watcher");
+    }
+
+    #[test]
+    fn bump_parses_explicit_track() {
+        let o = BumpOpts::parse(&bump_args(&["--track", "3.{int}"])).unwrap();
+        assert_eq!(o.track.as_deref(), Some("3.{int}"));
+        assert!(!o.allow_major);
+    }
+
+    #[test]
+    fn bump_parses_allow_major() {
+        let o = BumpOpts::parse(&bump_args(&["--allow-major"])).unwrap();
+        assert!(o.allow_major);
+        assert!(o.track.is_none());
+    }
+
+    #[test]
+    fn bump_track_and_allow_major_conflict() {
+        let err = BumpOpts::parse(&bump_args(&["--track", "3", "--allow-major"])).unwrap_err();
+        match err {
+            Failure::Usage(m) => assert!(m.contains("mutually exclusive"), "{m}"),
+            other => panic!("{other:?}"),
+        }
     }
 }
