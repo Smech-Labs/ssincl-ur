@@ -7843,6 +7843,27 @@
       ? h("span", { class: "cve-kev" }, `KEV ${n}`)
       : h("span", { class: "muted" }, "--");
   }
+  // Source/provenance badges for a CVE: one chip per feed that flagged it
+  // (Debian, AlmaLinux, Alpine, Linux). More than one source is
+  // corroboration -- a higher-confidence finding than a single-feed (often
+  // Debian-only) record -- so it gets an "xN" marker.
+  function cveSourceBadges(sources) {
+    if (!sources || !sources.length) return h("span", { class: "muted" }, "--");
+    const out = [];
+    sources.forEach((s, i) => {
+      if (i) out.push(" ");
+      out.push(h("span", { class: "cve-source", title: `flagged by ${s}` }, s));
+    });
+    if (sources.length > 1)
+      out.push(
+        h(
+          "span",
+          { class: "cve-corrob", title: `corroborated by ${sources.length} sources` },
+          `x${sources.length}`,
+        ),
+      );
+    return out;
+  }
   // Friendly status label, shared by the CVE SPA and the target review
   // overview so the wording matches ("needs review", not "NeedsReview").
   function cveStatusLabel(status) {
@@ -8079,35 +8100,75 @@
     }
     const cves = g.cves || [];
     if (cves.length) {
-      const rows = cves.map((c) =>
+      // One OSV record per feed; group by the primary CVE id so a CVE
+      // corroborated by several sources is a single row carrying every
+      // source badge. Multi-source CVEs sort first (higher confidence);
+      // a Debian-only record is the low-confidence tail.
+      const byCve = new Map();
+      for (const c of cves) {
+        const key = (c.cve_aliases || [])[0] || c.osv_id;
+        let e = byCve.get(key);
+        if (!e) {
+          e = { key, recs: [] };
+          byCve.set(key, e);
+        }
+        e.recs.push(c);
+      }
+      const merged = [...byCve.values()].map((e) => {
+        const recs = e.recs;
+        const sources = [...new Set(recs.map((r) => r.source).filter(Boolean))].sort();
+        const best = recs.reduce((a, b) => ((b.cvss_score || 0) > (a.cvss_score || 0) ? b : a));
+        const refs = [];
+        const seen = new Set();
+        for (const r of recs)
+          for (const rf of r.refs || [])
+            if (!seen.has(rf.url)) {
+              seen.add(rf.url);
+              refs.push(rf);
+            }
+        return {
+          key: e.key,
+          sources,
+          cvss_score: best.cvss_score,
+          cvss_vector: best.cvss_vector,
+          epss_score: best.epss_score,
+          kev: recs.some((r) => r.kev),
+          fixed: recs.map((r) => r.fixed_version).find(Boolean) || "--",
+          refs,
+          summary: best.summary || recs.map((r) => r.summary).find(Boolean) || "",
+        };
+      });
+      merged.sort(
+        (a, b) =>
+          (b.sources.length > 1) - (a.sources.length > 1) ||
+          (b.cvss_score || 0) - (a.cvss_score || 0),
+      );
+      const rows = merged.map((m) =>
         h(
           "tr",
-          null,
-          h("td", { class: "mono" }, (c.cve_aliases || []).join(", ") || c.osv_id),
-          h(
-            "td",
-            { class: "mono", title: c.cvss_vector || "" },
-            cveCvss(c.cvss_score),
-          ),
-          h("td", { class: "mono" }, cvePct(c.epss_score)),
-          h("td", null, c.kev ? h("span", { class: "cve-kev" }, "KEV") : h("span", { class: "muted" }, "--")),
-          h("td", { class: "mono" }, c.fixed_version || "--"),
+          { class: m.sources.length > 1 ? "cve-corroborated" : null },
+          h("td", { class: "mono" }, m.key),
+          h("td", null, cveSourceBadges(m.sources)),
+          h("td", { class: "mono", title: m.cvss_vector || "" }, cveCvss(m.cvss_score)),
+          h("td", { class: "mono" }, cvePct(m.epss_score)),
+          h("td", null, m.kev ? h("span", { class: "cve-kev" }, "KEV") : h("span", { class: "muted" }, "--")),
+          h("td", { class: "mono" }, m.fixed),
           h(
             "td",
             null,
-            (c.refs || []).map((r, i) => [
+            m.refs.map((r, i) => [
               i ? " " : null,
               h("a", { href: r.url, target: "_blank", rel: "noopener" }, r.type || "ref"),
             ]),
           ),
-          h("td", { class: "muted" }, c.summary || ""),
+          h("td", { class: "muted cve-summary", title: m.summary }, m.summary),
         ),
       );
       wrap.appendChild(
         licenseSection(
           "CVEs",
-          cves.length,
-          ["cve", "cvss", "epss", "kev", "fixed", "refs", "summary"],
+          merged.length,
+          ["cve", "source", "cvss", "epss", "kev", "fixed", "refs", "summary"],
           rows,
         ),
       );

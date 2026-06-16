@@ -258,6 +258,25 @@ table.license-patterns td.reason {
 .license-corpus .cve-sev-low,
 .license-corpus .cve-sev-unknown { color: var(--fg-mute); font-weight: 400; }
 .license-corpus .cve-kev { color: var(--fail); font-weight: 700; font-family: var(--mono); }
+/* CVE provenance: one chip per feed that flagged the CVE; the corroboration
+   marker (xN) flags a finding seen by more than one source. */
+.license-corpus .cve-source {
+  font-family: var(--mono); font-size: 0.85em;
+  border: 1px solid var(--border); border-radius: 3px;
+  padding: 0 0.3em; color: var(--fg-mute);
+}
+.license-corpus .cve-corrob {
+  font-family: var(--mono); font-weight: 700; color: var(--ok);
+  margin-left: 0.3em;
+}
+/* A corroborated CVE (multiple sources) is higher-confidence: keep it
+   plain but let the single-source tail read as muted by contrast. */
+.license-corpus tr.cve-corroborated > td:first-child { border-left: 2px solid var(--ok); }
+/* Group-detail summary is free text; cap it so the table sizes to content,
+   full text on hover via the title attribute. */
+.license-corpus table.license-patterns td.cve-summary {
+  max-width: 32em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .cve-status { font-family: var(--mono); }
 /* CVE status colors -- shared by the CVE SPA and the target review overview
    (unscoped). Unified state semantic: yellow = needs action, green =
