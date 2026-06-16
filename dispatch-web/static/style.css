@@ -1108,6 +1108,9 @@ button.act.no { border-color: var(--fail); color: var(--fail); }
 /* neutral "set aside" disposition (waive / withdraw): one definite gray,
    between the green positive and red negative actions */
 button.act.mid { border-color: var(--fg-mute); color: var(--fg-mute); }
+/* caution disposition (CVE accept-risk: shipping a known-vulnerable build
+   is not a "good"/green action) */
+button.act.warn { border-color: var(--warn); color: var(--warn); }
 
 /* Curation deny-rule inline add form. */
 .curation-add {

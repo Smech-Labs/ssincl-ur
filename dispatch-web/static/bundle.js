@@ -5150,7 +5150,7 @@
   // A decide button for one CVE verdict (accept-risk / waive / reject):
   // prompts for a mandatory rationale, then POSTs to cve-api. Shared by the
   // target review overview and the CVE group-detail verdict form.
-  function cveDecideBtn(g, status, label, cls, title) {
+  function cveDecideBtn(g, status, label, cls, title, canned) {
     return decideBtn(
       label,
       cls,
@@ -5160,7 +5160,13 @@
           submitLabel: label,
           danger: status === "Rejected",
           fields: [
-            { key: "rationale", label: "rationale (required)", kind: "textarea", required: true },
+            {
+              key: "rationale",
+              label: "rationale (required)",
+              kind: "textarea",
+              required: true,
+              canned: canned || undefined,
+            },
           ],
         });
         if (!v) return false;
@@ -5172,6 +5178,47 @@
       undefined,
       title,
     );
+  }
+
+  // The three CVE verdict buttons (accept / waive / reject), consistent
+  // across the target review overview and the #/cve group-detail page.
+  // accept is amber (caution: shipping a known-vulnerable build, not a
+  // "good" outcome); waive is the neutral "set aside"; reject is red. Each
+  // carries an effect/consequence tooltip and canned rationale chips.
+  function cveDecideButtons(g) {
+    return [
+      cveDecideBtn(
+        g,
+        "AcceptedRisk",
+        "accept",
+        "warn",
+        "Accept the risk for this version: the CVEs are acknowledged and promotion may proceed even though the package stays vulnerable. Requires a rationale; published in the urlinux advisory feed.",
+      ),
+      cveDecideBtn(
+        g,
+        "Waived",
+        "waive",
+        "mid",
+        "Mark these CVEs inapplicable or already handled (patched in this recipe, false positive, feature not built, or code path unreachable): promotion may proceed. Requires a rationale; not published as an advisory.",
+        [
+          { text: "patched: a patch in this recipe removes or mitigates the vulnerability", node: "patched" },
+          { text: "false positive: a downstream-backported fix ships at the same upstream version", node: "false positive" },
+          { text: "the affected feature is not compiled in", node: "feature off" },
+          { text: "the vulnerable code path is not reachable in our build", node: "unreachable" },
+        ],
+      ),
+      cveDecideBtn(
+        g,
+        "Rejected",
+        "reject",
+        "no",
+        "Reject this version: promotion is blocked, permanently for this name+version. Only building a new upstream version starts a fresh review.",
+        [
+          { text: "no upstream fix is available and the risk is unacceptable", node: "no fix" },
+          { text: "must wait for a patched upstream release", node: "await upstream" },
+        ],
+      ),
+    ];
   }
 
   function review5Row(title, dispo, state, detail, freeform) {
@@ -5278,29 +5325,7 @@
         ]);
       }
       if (g.status === "NeedsReview") {
-        cveDispo = [
-          cveDecideBtn(
-            g,
-            "AcceptedRisk",
-            "accept",
-            "ok",
-            "Accept the risk for this version: the CVEs are acknowledged and promotion may proceed. Requires a rationale; published in the urlinux advisory feed.",
-          ),
-          cveDecideBtn(
-            g,
-            "Waived",
-            "waive",
-            "mid",
-            "Mark these CVEs inapplicable (false positive, feature not built, or code path unreachable): promotion may proceed. Requires a rationale; not published as an advisory.",
-          ),
-          cveDecideBtn(
-            g,
-            "Rejected",
-            "reject",
-            "no",
-            "Reject this version: promotion is blocked, permanently for this name+version. Only building a new upstream version starts a fresh review.",
-          ),
-        ];
+        cveDispo = cveDecideButtons(g);
       }
     }
 
@@ -8039,13 +8064,7 @@
         "rejected -- permanent for this version; only building a new upstream version starts a fresh group",
       );
     } else {
-      body = h(
-        "div",
-        { class: "actions" },
-        cveDecideBtn(g, "AcceptedRisk", "accept risk", "ok"),
-        cveDecideBtn(g, "Waived", "waive", null),
-        cveDecideBtn(g, "Rejected", "reject", "no"),
-      );
+      body = h("div", { class: "actions" }, cveDecideButtons(g));
     }
     return h("div", { class: "license-section" }, h("h3", null, "decision"), body);
   }
