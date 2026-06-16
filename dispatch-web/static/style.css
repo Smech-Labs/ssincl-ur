@@ -284,10 +284,13 @@ table.license-patterns td.reason {
   vertical-align: middle; white-space: nowrap;
 }
 .review-overview .review-dim { font-weight: 600; }
-/* Must out-specify the `td { white-space: nowrap }` default above, or the
-   freeform cell stays nowrap and rolls the table off the right edge. */
+/* Freeform column takes the remaining width and ellipsizes (full text in
+   the cell's title). `max-width: 0` is the table-cell ellipsis idiom: it
+   lets the column be sized by the table (leftover space) rather than its
+   content, so text-overflow can clip; nowrap is inherited from the td
+   default above. */
 .review-overview .review-rows td.review-free {
-  width: 100%; white-space: normal; overflow-wrap: anywhere; word-break: break-word;
+  max-width: 0; overflow: hidden; text-overflow: ellipsis;
 }
 .license-corpus .license-section h3 {
   font-family: var(--mono);

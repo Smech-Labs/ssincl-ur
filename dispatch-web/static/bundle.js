@@ -5220,7 +5220,7 @@
       : h("span", { class: "empty" }, licStateWord);
     const licDetail = ls ? scanDetailLink(ls, "scan") : null;
     const licFree = ls
-      ? h("span", { class: "mono", title: ls.aggregate || "" }, ellipsize(ls.aggregate || "--", 120))
+      ? h("span", { class: "mono", title: ls.aggregate || "" }, ls.aggregate || "--")
       : null;
 
     // 2. Vulnerabilities -- the CVE group for this (name, version), fetched
@@ -5254,7 +5254,11 @@
         cveFree = h("span", { class: "muted" }, "no CVEs");
       } else {
         const n = (g.cve_ids || []).length;
-        cveFree = h("span", null, [
+        const summary =
+          `${n} CVE${n === 1 ? "" : "s"} · max CVSS ${cveCvss(g.max_cvss)} · ` +
+          `EPSS ${cvePct(g.max_epss)}${g.kev_count > 0 ? " · KEV" : ""}: ` +
+          (g.cve_ids || []).join(", ");
+        cveFree = h("span", { title: summary }, [
           g.kev_count > 0 ? [cveKevCell(g.kev_count), " "] : null,
           `${n} CVE${n === 1 ? "" : "s"} · max CVSS ${cveCvss(g.max_cvss)} · EPSS ${cvePct(g.max_epss)}: `,
           h("span", { class: "mono" }, (g.cve_ids || []).join(", ")),
@@ -5303,16 +5307,13 @@
         decideBtn("withdraw", null, () => decide({ decision: "withdraw" })),
       ];
       const kind = d.recipe_kind && d.recipe_kind !== "unknown" ? `${d.recipe_kind}: ` : "";
-      codeFree = h(
-        "span",
-        { title: pp.rationale || "" },
-        `${kind}${ellipsize(pp.rationale || "(no rationale)", 140)}`,
-      );
+      const prose = `${kind}${pp.rationale || "(no rationale)"}`;
+      codeFree = h("span", { title: prose }, prose);
     } else {
       codeState = h("span", { class: stateClass(t.state) }, t.state);
       const last = (d.decided_proposals || [])[0];
       if (last && last.rationale) {
-        codeFree = h("span", { class: "muted", title: last.rationale }, ellipsize(last.rationale, 140));
+        codeFree = h("span", { class: "muted", title: last.rationale }, last.rationale);
       }
     }
     const codeDetail = h(
