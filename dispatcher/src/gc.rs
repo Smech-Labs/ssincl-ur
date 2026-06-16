@@ -29,9 +29,14 @@
 //! ([`plan_disk_pressure`]): a burst of crashed scratch compiles can
 //! fill the filesystem long before the 7-day / most-recent-N bounds
 //! trip. When free space falls below `min_free_bytes`, the sweep reaps
-//! the oldest non-live failed/cancelled/orphan work dirs the normal
-//! policy would have kept, oldest first, until projected free space
-//! clears the floor.
+//! the non-live failed/cancelled/orphan work dirs the normal policy
+//! would have kept, until projected free space clears the floor. The
+//! reap order is by disposability ([`pressure_priority`]): a `Cancelled`
+//! dir goes first (an operator deliberately discarded that build, so it
+//! is the safest to reclaim -- a multi-hour, 100+ GB cancelled compile
+//! is exactly what we want gone under pressure), then orphans, and a
+//! `Failed` dir last (kept as long as possible for post-mortem). Within
+//! a tier the oldest goes first.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -231,13 +236,31 @@ pub fn build_sweep_plan(
     Ok(plan)
 }
 
-/// A work dir reapable under disk pressure: pre-sized and time-stamped
-/// so [`select_under_pressure`] can stay a pure core.
+/// A work dir reapable under disk pressure: pre-sized, time-stamped,
+/// and tiered by disposability so [`select_under_pressure`] can stay a
+/// pure core.
 #[derive(Debug, Clone)]
 struct PressureCandidate {
     path: PathBuf,
     size: u64,
     reference: OffsetDateTime,
+    /// Reap order under pressure; lower goes first. See
+    /// [`pressure_priority`].
+    priority: u8,
+}
+
+/// Disk-pressure reap priority for a non-live work dir: lower is reaped
+/// first. A `Cancelled` build was explicitly discarded by an operator,
+/// so it is the most disposable; an orphan (no job row) is next; a
+/// `Failed` job is last, kept for post-mortem as long as the floor
+/// allows. (`Succeeded`/`Skipped` never reach here -- the normal policy
+/// already reaps them, so they are never pressure candidates.)
+fn pressure_priority(state: Option<JobState>) -> u8 {
+    match state {
+        Some(JobState::Cancelled) => 0,
+        Some(JobState::Failed) => 2,
+        _ => 1, // orphan (None) and any other non-live state
+    }
 }
 
 /// Escalate `plan` under disk pressure. When `free_bytes` (already the
@@ -296,15 +319,18 @@ fn gather_pressure_candidates(
         }
         let reference = reference_time(meta.and_then(|m| m.finished_at), &path);
         let size = dir_size(&path);
-        out.push(PressureCandidate { path, size, reference });
+        let priority = pressure_priority(meta.map(|m| m.state));
+        out.push(PressureCandidate { path, size, reference, priority });
     }
     Ok(out)
 }
 
-/// Pure core: pick the oldest candidates whose combined size lifts
-/// `free_bytes` to `min_free_bytes`. Returns the prefix of paths to
-/// reap (possibly all of them, if even that won't reach the floor --
-/// freeing what we can still beats ENOSPC).
+/// Pure core: pick candidates whose combined size lifts `free_bytes` to
+/// `min_free_bytes`. Most-disposable first (by [`pressure_priority`]),
+/// oldest-first within a tier -- so a freshly-cancelled build is
+/// reclaimed ahead of an older kept failure. Returns the prefix of
+/// paths to reap (possibly all of them, if even that won't reach the
+/// floor -- freeing what we can still beats ENOSPC).
 fn select_under_pressure(
     mut candidates: Vec<PressureCandidate>,
     free_bytes: u64,
@@ -313,7 +339,7 @@ fn select_under_pressure(
     if min_free_bytes == 0 || free_bytes >= min_free_bytes {
         return Vec::new();
     }
-    candidates.sort_by_key(|a| a.reference);
+    candidates.sort_by(|a, b| a.priority.cmp(&b.priority).then(a.reference.cmp(&b.reference)));
     let mut projected = free_bytes;
     let mut selected = Vec::new();
     for c in candidates {
@@ -695,10 +721,22 @@ mod tests {
     }
 
     fn candidate(path: &str, size: u64, ref_days_ago: i64, now: OffsetDateTime) -> PressureCandidate {
+        // Default tier (1); the priority-ordering tests build their own.
+        candidate_pri(path, size, ref_days_ago, 1, now)
+    }
+
+    fn candidate_pri(
+        path: &str,
+        size: u64,
+        ref_days_ago: i64,
+        priority: u8,
+        now: OffsetDateTime,
+    ) -> PressureCandidate {
         PressureCandidate {
             path: PathBuf::from(path),
             size,
             reference: now - Duration::days(ref_days_ago),
+            priority,
         }
     }
 
@@ -724,6 +762,64 @@ mod tests {
         // -> reaches 200 >= floor after two, newest spared.
         let picked = select_under_pressure(cands, 0, 150);
         assert_eq!(picked, vec![PathBuf::from("/old"), PathBuf::from("/mid")]);
+    }
+
+    #[test]
+    fn pressure_priority_orders_cancelled_first_failed_last() {
+        assert!(pressure_priority(Some(JobState::Cancelled)) < pressure_priority(None));
+        assert!(pressure_priority(None) < pressure_priority(Some(JobState::Failed)));
+    }
+
+    #[test]
+    fn select_under_pressure_reaps_cancelled_before_older_failed() {
+        let now = OffsetDateTime::now_utc();
+        // A freshly-cancelled dir (tier 0) vs a much older kept failure
+        // (tier 2). Only one is needed to clear the floor; disposability
+        // wins over age, so the cancelled dir goes despite being newer.
+        let cands = vec![
+            candidate_pri("/failed-old", 100, 30, pressure_priority(Some(JobState::Failed)), now),
+            candidate_pri(
+                "/cancelled-new",
+                100,
+                1,
+                pressure_priority(Some(JobState::Cancelled)),
+                now,
+            ),
+        ];
+        let picked = select_under_pressure(cands, 0, 100);
+        assert_eq!(picked, vec![PathBuf::from("/cancelled-new")]);
+    }
+
+    #[test]
+    fn plan_disk_pressure_prefers_cancelled_over_failed() {
+        let now = OffsetDateTime::now_utc();
+        let tmp = std::env::temp_dir().join(format!("gc-press-cancel-{}", ulid::Ulid::new()));
+        let work = tmp.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        // An old kept failure and a fresh cancelled build, both 1 KiB and
+        // both kept by the time+count policy. Floor needs only one reaped.
+        for id in ["f-old", "c-new"] {
+            std::fs::create_dir_all(work.join(id)).unwrap();
+            std::fs::write(work.join(id).join("blob"), vec![0u8; 1024]).unwrap();
+        }
+        let metas = vec![
+            meta("f-old", JobState::Failed, Some(6), now),
+            meta("c-new", JobState::Cancelled, Some(1), now),
+        ];
+        let small = GcConfig { min_free_bytes: 1024, max_kept_failures: 10, ..cfg() };
+        let mut plan = plan_sweep(&work, &tmp.join("logs"), &metas, &small, now).unwrap();
+        assert!(plan.work_dirs.is_empty(), "time+count policy keeps both");
+
+        plan_disk_pressure(&work, &metas, &small, 0, &mut plan).unwrap();
+        let reaped: HashSet<String> = plan
+            .work_dirs
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(reaped.contains("c-new"), "cancelled reaped first under pressure");
+        assert!(!reaped.contains("f-old"), "older failure spared -- post-mortem value");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
