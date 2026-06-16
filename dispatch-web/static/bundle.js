@@ -5167,14 +5167,28 @@
     });
   }
 
-  function reviewRow(actions, dim, status) {
+  function review5Row(title, dispo, state, detail, freeform) {
     return h(
       "tr",
       null,
-      h("td", { class: "actions" }, actions || h("span", { class: "muted" }, "--")),
-      h("td", { class: "review-dim" }, dim),
-      h("td", { class: "review-status" }, status),
+      h("td", { class: "review-dim" }, title),
+      h("td", { class: "actions" }, dispo || h("span", { class: "muted" }, "--")),
+      h("td", { class: "review-state" }, state),
+      h("td", { class: "review-detail" }, detail || h("span", { class: "muted" }, "--")),
+      h("td", { class: "review-free" }, freeform || h("span", { class: "muted" }, "--")),
     );
+  }
+
+  // Scroll to (and open) the code-review detail below the overview -- the
+  // review diff / recipe files / source diff / build outputs. Queried at
+  // click time so it works regardless of which sections rendered.
+  function scrollToReviewDetail() {
+    const el = document.querySelector(
+      ".designer-target-detail details.target-section, .designer-target-detail .target-section",
+    );
+    if (!el) return;
+    if (el.tagName === "DETAILS") el.open = true;
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   // Unified per-target review overview: one row each for the three review
@@ -5185,60 +5199,90 @@
   function renderTargetReview(d, cve, targetId) {
     const t = d.target;
 
-    // 1. License -- reuse the existing scan cell for status; resolve when
-    // the daemon flagged the aggregate as needs_review.
+    // 1. License -- state word + [resolve] when the daemon flagged the
+    //    aggregate needs_review; detail opens the scan-evidence modal;
+    //    freeform is the SPDX aggregate (not the package name).
     const scans = d.license_scans || [];
     const ls = scans.length
       ? scans.find((x) => x.matches_sources === true) || scans[0]
       : null;
-    const licActions =
+    const licDispo =
       ls && ls.status === "needs_review"
-        ? decideBtn("resolve license", "ok", () => licenseScanResolve(ls))
+        ? decideBtn("resolve", "ok", () => licenseScanResolve(ls))
         : null;
-    const licStatus = renderTargetLicenseCell(d.license_scans);
+    const licStateWord = !ls
+      ? "not scanned"
+      : ls.status === "needs_review"
+        ? "needs resolving"
+        : ls.status; // auto | resolved | attached
+    const licState = ls
+      ? h("span", { class: `scan-status ${ls.status}` }, licStateWord)
+      : h("span", { class: "empty" }, licStateWord);
+    const licDetail = ls ? scanDetailLink(ls, "scan") : null;
+    const licFree = ls
+      ? h("span", { class: "mono", title: ls.aggregate || "" }, ellipsize(ls.aggregate || "--", 120))
+      : null;
 
     // 2. Vulnerabilities -- the CVE group for this (name, version), fetched
-    // by the caller. accept-risk / waive / reject when NeedsReview.
-    let cveActions = null;
-    let cveStatus;
+    //    by the caller. State word + accept/waive/reject when NeedsReview;
+    //    detail links the group page; freeform is the CVE detail.
     const g = cve && cve.group;
+    let cveDispo = null;
+    let cveState;
+    let cveDetail = null;
+    let cveFree = null;
     if (cve && cve.error) {
-      cveStatus = h("span", { class: "muted", title: cve.error }, "unavailable (set token?)");
+      cveState = h("span", { class: "muted", title: cve.error }, "unavailable");
+      cveFree = h("span", { class: "muted" }, "set token to load");
     } else if (!g) {
-      cveStatus = h("span", { class: "empty" }, "not scanned");
-    } else if (g.status === "Clean") {
-      cveStatus = h("span", { class: "cve-status cve-status-clean" }, "clean");
+      cveState = h("span", { class: "empty" }, "not scanned");
     } else {
-      const n = (g.cve_ids || []).length;
-      cveStatus = h("span", null, [
-        cveStatusBadge(g.status),
-        " ",
-        cveSevBadge(g.max_severity),
-        ` ${n} CVE${n === 1 ? "" : "s"} `,
-        g.kev_count > 0 ? cveKevCell(g.kev_count) : null,
-        " ",
-        h("a", { href: `#/cve/groups/${encodeURIComponent(g.id)}` }, "detail"),
-      ]);
+      const words = {
+        NeedsReview: "needs review",
+        AcceptedRisk: "accepted",
+        Waived: "waived",
+        Rejected: "rejected",
+        Clean: "clean",
+      };
+      cveState = h(
+        "span",
+        { class: `cve-status cve-status-${String(g.status).toLowerCase()}` },
+        words[g.status] || g.status,
+      );
+      cveDetail = h("a", { href: `#/cve/groups/${encodeURIComponent(g.id)}` }, "group");
+      if (g.status === "Clean") {
+        cveFree = h("span", { class: "muted" }, "no CVEs");
+      } else {
+        const n = (g.cve_ids || []).length;
+        cveFree = h("span", null, [
+          g.kev_count > 0 ? [cveKevCell(g.kev_count), " "] : null,
+          `${n} CVE${n === 1 ? "" : "s"} · max CVSS ${cveCvss(g.max_cvss)} · EPSS ${cvePct(g.max_epss)}: `,
+          h("span", { class: "mono" }, (g.cve_ids || []).join(", ")),
+        ]);
+      }
       if (g.status === "NeedsReview") {
-        cveActions = [
-          cveDecideBtn(g, "AcceptedRisk", "accept risk", "ok"),
+        cveDispo = [
+          cveDecideBtn(g, "AcceptedRisk", "accept", "ok"),
           cveDecideBtn(g, "Waived", "waive", null),
           cveDecideBtn(g, "Rejected", "reject", "no"),
         ];
       }
     }
 
-    // 3. Code and outputs -- the designer proposal decision (approve/reject
-    // the candidate recipe + its build outputs). Falls back to the target
-    // state when there is no open proposal to act on.
+    // 3. Code and outputs -- the designer proposal decision (the recipe +
+    //    build-outputs review). approve/reject/withdraw when there is an
+    //    open proposal; state falls back to the target state; detail jumps
+    //    to the diff/recipe/outputs sections below; freeform is the
+    //    proposal rationale (the prose change summary).
     const pp = d.pending_proposal;
-    let codeActions = null;
-    let codeStatus;
+    let codeDispo = null;
+    let codeState;
+    let codeFree = null;
     if (pp && pp.state === "pending") {
-      codeStatus = h("span", { class: stateClass("pending") }, "pending decision");
+      codeState = h("span", { class: stateClass("pending") }, "needs decision");
       const decide = (body) =>
         apiPost(`/designer/v1/proposals/${encodeURIComponent(pp.id)}/decide`, body);
-      codeActions = [
+      codeDispo = [
         decideBtn("approve", "ok", () => decide({ decision: "approve" })),
         decideBtn("reject", "no", async () => {
           const v = await modalForm({
@@ -5256,10 +5300,33 @@
           if (!v) return false;
           return decide({ decision: "reject", note: v.note || null });
         }),
+        decideBtn("withdraw", null, () => decide({ decision: "withdraw" })),
       ];
+      const kind = d.recipe_kind && d.recipe_kind !== "unknown" ? `${d.recipe_kind}: ` : "";
+      codeFree = h(
+        "span",
+        { title: pp.rationale || "" },
+        `${kind}${ellipsize(pp.rationale || "(no rationale)", 140)}`,
+      );
     } else {
-      codeStatus = h("span", { class: stateClass(t.state) }, t.state);
+      codeState = h("span", { class: stateClass(t.state) }, t.state);
+      const last = (d.decided_proposals || [])[0];
+      if (last && last.rationale) {
+        codeFree = h("span", { class: "muted", title: last.rationale }, ellipsize(last.rationale, 140));
+      }
     }
+    const codeDetail = h(
+      "a",
+      {
+        href: "#",
+        title: "jump to the review diff / recipe files / build outputs below",
+        onclick: (ev) => {
+          ev.preventDefault();
+          scrollToReviewDetail();
+        },
+      },
+      "diff",
+    );
 
     return h(
       "div",
@@ -5269,11 +5336,24 @@
         "table",
         { class: "review-rows" },
         h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, ""),
+            h("th", null, "disposition"),
+            h("th", null, "state"),
+            h("th", null, "detail"),
+            h("th", null, ""),
+          ),
+        ),
+        h(
           "tbody",
           null,
-          reviewRow(licActions, "License", licStatus),
-          reviewRow(cveActions, "Vulnerabilities", cveStatus),
-          reviewRow(codeActions, "Code and outputs", codeStatus),
+          review5Row("License", licDispo, licState, licDetail, licFree),
+          review5Row("Vulnerabilities", cveDispo, cveState, cveDetail, cveFree),
+          review5Row("Code and outputs", codeDispo, codeState, codeDetail, codeFree),
         ),
       ),
     );
@@ -5321,37 +5401,21 @@
     // outputs) -- the quick-action summary, right under the meta table.
     wrap.appendChild(renderTargetReview(d, cve, targetId));
 
-    // Pending proposal first (right under the summary table): it's the
-    // actionable section, and its review diff is what an operator opens
-    // this page to decide on. The review diff (vs the target repo)
-    // follows immediately, above recipe files / build outputs.
-    wrap.appendChild(
-      h("h2", null, `pending proposal${d.pending_proposal ? "" : " (none)"}`),
-    );
-    if (d.pending_proposal) {
-      // Deciding the pending proposal is why an operator opened this
-      // page; once it's decided, send them back to the overview
-      // instead of repainting a page with nothing left to act on.
-      wrap.appendChild(renderProposalsTable([d.pending_proposal], {
-        afterDecide: () => {
-          window.location.hash = "#/designer";
-        },
-      }));
-      // NEW recipes: the diff degenerates to "everything added", which
-      // the recipe-files section below already shows -- omit it. For
-      // an UPDATE the delta is the whole review, so auto-open (the
-      // open flag fires toggle, which starts the lazy fetch). Unknown
-      // kind (no designer config readable) keeps the collapsed lazy
-      // disclosure.
-      if (d.recipe_kind !== "new") {
-        const diff = renderLazyDiff(
-          "review diff (vs target repo)",
-          "proposals",
-          d.pending_proposal.id,
-        );
-        if (d.recipe_kind === "update") diff.open = true;
-        wrap.appendChild(diff);
-      }
+    // The pending-proposal decision (approve/reject/withdraw + rationale)
+    // now lives in the review overview above (Code and outputs row). The
+    // review diff stays here -- it's the code-review detail the overview's
+    // "diff" link scrolls to. NEW recipes degenerate to "everything added"
+    // (the recipe-files section below shows that), so the diff is only for
+    // an UPDATE; auto-open it (toggle starts the lazy fetch). Unknown kind
+    // keeps the collapsed lazy disclosure.
+    if (d.pending_proposal && d.recipe_kind !== "new") {
+      const diff = renderLazyDiff(
+        "review diff (vs target repo)",
+        "proposals",
+        d.pending_proposal.id,
+      );
+      if (d.recipe_kind === "update") diff.open = true;
+      wrap.appendChild(diff);
     }
 
     // Upstream source diff: what changed in the release tarball(s)
