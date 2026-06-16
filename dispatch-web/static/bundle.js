@@ -397,11 +397,12 @@
   // operator cancelled a dialog). Errors are shown in a modal with the
   // server's message -- a viewer token hitting a curator endpoint
   // reads back as a 403 here.
-  function decideBtn(label, cls, run, after) {
+  function decideBtn(label, cls, run, after, title) {
     return h(
       "button",
       {
         class: cls ? `act ${cls}` : "act",
+        title: title || null,
         onclick: async (ev) => {
           const btn = ev.currentTarget;
           btn.disabled = true;
@@ -5149,22 +5150,28 @@
   // A decide button for one CVE verdict (accept-risk / waive / reject):
   // prompts for a mandatory rationale, then POSTs to cve-api. Shared by the
   // target review overview and the CVE group-detail verdict form.
-  function cveDecideBtn(g, status, label, cls) {
-    return decideBtn(label, cls, async () => {
-      const v = await modalForm({
-        title: `${label}: ${g.source_name} ${g.version}`,
-        submitLabel: label,
-        danger: status === "Rejected",
-        fields: [
-          { key: "rationale", label: "rationale (required)", kind: "textarea", required: true },
-        ],
-      });
-      if (!v) return false;
-      return apiPost(`/cve/v1/groups/${encodeURIComponent(g.id)}/decide`, {
-        status,
-        rationale: v.rationale.trim(),
-      });
-    });
+  function cveDecideBtn(g, status, label, cls, title) {
+    return decideBtn(
+      label,
+      cls,
+      async () => {
+        const v = await modalForm({
+          title: `${label}: ${g.source_name} ${g.version}`,
+          submitLabel: label,
+          danger: status === "Rejected",
+          fields: [
+            { key: "rationale", label: "rationale (required)", kind: "textarea", required: true },
+          ],
+        });
+        if (!v) return false;
+        return apiPost(`/cve/v1/groups/${encodeURIComponent(g.id)}/decide`, {
+          status,
+          rationale: v.rationale.trim(),
+        });
+      },
+      undefined,
+      title,
+    );
   }
 
   function review5Row(title, dispo, state, detail, freeform) {
@@ -5208,7 +5215,13 @@
       : null;
     const licDispo =
       ls && ls.status === "needs_review"
-        ? decideBtn("resolve", "ok", () => licenseScanResolve(ls))
+        ? decideBtn(
+            "resolve",
+            "ok",
+            () => licenseScanResolve(ls),
+            undefined,
+            "Record the final SPDX license aggregate for this recipe; clears it from the license review queue.",
+          )
         : null;
     const licStateWord = !ls
       ? "not scanned"
@@ -5266,9 +5279,27 @@
       }
       if (g.status === "NeedsReview") {
         cveDispo = [
-          cveDecideBtn(g, "AcceptedRisk", "accept", "ok"),
-          cveDecideBtn(g, "Waived", "waive", null),
-          cveDecideBtn(g, "Rejected", "reject", "no"),
+          cveDecideBtn(
+            g,
+            "AcceptedRisk",
+            "accept",
+            "ok",
+            "Accept the risk for this version: the CVEs are acknowledged and promotion may proceed. Requires a rationale; published in the urlinux advisory feed.",
+          ),
+          cveDecideBtn(
+            g,
+            "Waived",
+            "waive",
+            "mid",
+            "Mark these CVEs inapplicable (false positive, feature not built, or code path unreachable): promotion may proceed. Requires a rationale; not published as an advisory.",
+          ),
+          cveDecideBtn(
+            g,
+            "Rejected",
+            "reject",
+            "no",
+            "Reject this version: promotion is blocked, permanently for this name+version. Only building a new upstream version starts a fresh review.",
+          ),
         ];
       }
     }
@@ -5287,24 +5318,42 @@
       const decide = (body) =>
         apiPost(`/designer/v1/proposals/${encodeURIComponent(pp.id)}/decide`, body);
       codeDispo = [
-        decideBtn("approve", "ok", () => decide({ decision: "approve" })),
-        decideBtn("reject", "no", async () => {
-          const v = await modalForm({
-            title: "reject proposal",
-            submitLabel: "reject",
-            danger: true,
-            fields: [
-              {
-                key: "note",
-                label: "reason (optional)",
-                canned: ["not needed", "wrong approach", "duplicate"],
-              },
-            ],
-          });
-          if (!v) return false;
-          return decide({ decision: "reject", note: v.note || null });
-        }),
-        decideBtn("withdraw", null, () => decide({ decision: "withdraw" })),
+        decideBtn(
+          "approve",
+          "ok",
+          () => decide({ decision: "approve" }),
+          undefined,
+          "Approve the candidate: the recipe and its build outputs are promoted into the closure (becomes canonical).",
+        ),
+        decideBtn(
+          "withdraw",
+          "mid",
+          () => decide({ decision: "withdraw" }),
+          undefined,
+          "Withdraw: stop this recipe from being considered for mutation and remove it from the review list. No verdict is recorded.",
+        ),
+        decideBtn(
+          "reject",
+          "no",
+          async () => {
+            const v = await modalForm({
+              title: "reject proposal",
+              submitLabel: "reject",
+              danger: true,
+              fields: [
+                {
+                  key: "note",
+                  label: "reason (optional)",
+                  canned: ["not needed", "wrong approach", "duplicate"],
+                },
+              ],
+            });
+            if (!v) return false;
+            return decide({ decision: "reject", note: v.note || null });
+          },
+          undefined,
+          "Reject the candidate: it is not promoted and the recipe is sent back to be rebuilt / re-proposed.",
+        ),
       ];
       const kind = d.recipe_kind && d.recipe_kind !== "unknown" ? `${d.recipe_kind}: ` : "";
       const prose = `${kind}${pp.rationale || "(no rationale)"}`;

@@ -1105,6 +1105,9 @@ button.act:hover { border-color: var(--fg-mute); }
 button.act:disabled { opacity: 0.5; cursor: default; }
 button.act.ok { border-color: var(--ok); color: var(--ok); }
 button.act.no { border-color: var(--fail); color: var(--fail); }
+/* neutral "set aside" disposition (waive / withdraw): one definite gray,
+   between the green positive and red negative actions */
+button.act.mid { border-color: var(--fg-mute); color: var(--fg-mute); }
 
 /* Curation deny-rule inline add form. */
 .curation-add {
