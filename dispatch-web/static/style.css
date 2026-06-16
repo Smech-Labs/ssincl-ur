@@ -267,26 +267,26 @@ table.license-patterns td.reason {
 .license-corpus tr.cve-flagged > td { background: rgba(176, 0, 32, 0.06); }
 /* -- per-target unified review overview -- */
 .review-overview { margin: 0.6em 0 1.4em; }
-/* Re-assert fixed layout: the .designer-target-detail rule flips tables to
-   `auto`, which lets the long freeform column size the table past
-   --page-width. Fixed layout + explicit column widths cap the table at 100%
-   of its container; the freeform column (and any long token) wraps. */
+/* Auto layout: every column sizes to its content (kept on one line via
+   nowrap) EXCEPT the freeform column, which is the single flexible one --
+   it takes the remaining width and wraps (long tokens included). That caps
+   the table at --page-width without padding the small columns. */
 .review-overview table.review-rows {
-  width: 100%; border-collapse: collapse; table-layout: fixed;
+  width: 100%; border-collapse: collapse; table-layout: auto;
 }
 .review-overview .review-rows th {
   text-align: left; font-weight: 400; color: var(--fg-mute);
   font-size: 0.85em; padding: 0.2em 0.7em; border-bottom: 1px solid var(--border);
+  white-space: nowrap;
 }
 .review-overview .review-rows td {
   padding: 0.4em 0.7em; border-bottom: 1px solid var(--border);
-  vertical-align: middle; overflow-wrap: anywhere;
+  vertical-align: middle; white-space: nowrap;
 }
-.review-overview .review-dim { font-weight: 600; width: 10em; }
-.review-overview .review-rows td.actions { width: 15em; white-space: normal; }
-.review-overview .review-state { width: 9em; }
-.review-overview .review-detail { width: 4.5em; }
-.review-overview .review-free { width: auto; }
+.review-overview .review-dim { font-weight: 600; }
+.review-overview .review-free {
+  width: 100%; white-space: normal; overflow-wrap: anywhere;
+}
 .license-corpus .license-section h3 {
   font-family: var(--mono);
   font-size: 0.95em;
