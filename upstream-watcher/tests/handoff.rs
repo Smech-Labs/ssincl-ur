@@ -17,6 +17,7 @@ fn submission(dir: PathBuf) -> CandidateSubmission {
         name: "widget".into(),
         recipe_dir: dir,
         upstream: "https://example.org/widget/releases".into(),
+        origin: "upstream-watcher".into(),
     }
 }
 

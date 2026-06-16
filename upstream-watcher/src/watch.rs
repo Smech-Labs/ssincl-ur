@@ -161,6 +161,7 @@ pub fn submit_once_with(
         name: name.to_string(),
         recipe_dir: work_abs,
         upstream,
+        origin: entry.origin.clone(),
     })?;
     store(
         &config.state_root,
@@ -808,6 +809,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             upstream_note: "https://github.com/owner/repo (releases)".into(),
             track: None,
             config: github_cfg(base),
+            origin: "upstream-watcher".into(),
         }
     }
 
@@ -929,6 +931,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
                 state_root: dir.path().join("state"),
                 poll_interval: Duration::from_secs(60),
             },
+            origin: "upstream-watcher".into(),
         };
         // 1st GET = packages endpoint (the poll); 2nd = projects
         // endpoint (the lazy history fetch). The observed 2.5 series

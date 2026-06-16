@@ -83,6 +83,10 @@ pub struct WatchEntry {
     /// keeps a recipe on a stable even-minor series).
     pub track: Option<Track>,
     pub config: WatchConfig,
+    /// Designer `origin` for filed candidates. "upstream-watcher" for the
+    /// watch loop; the on-demand `bump` subcommand overrides it (e.g.
+    /// "cve-watcher") to attribute CVE-driven bumps.
+    pub origin: String,
 }
 
 #[derive(Deserialize)]
@@ -280,6 +284,7 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
                 state_root: state_root.clone(),
                 poll_interval,
             },
+            origin: "upstream-watcher".to_string(),
         });
     }
     Ok(WatchSet {

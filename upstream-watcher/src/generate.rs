@@ -134,7 +134,10 @@ fn explicit_backend(ov: Option<&Override>) -> Option<GenKind> {
     }
 }
 
-fn infer(recipe_root: &Path, name: &str) -> Result<GenKind, Error> {
+/// Infer a backend for a recipe from its source URL: github.com -> GitHub,
+/// else Anitya by name; source-less / unreadable -> Skipped. Reused by the
+/// on-demand `bump` subcommand to bump a recipe given only its name.
+pub fn infer(recipe_root: &Path, name: &str) -> Result<GenKind, Error> {
     let recipe = bump::recipe_path(&recipe_root.join(name));
     let text = match std::fs::read_to_string(&recipe) {
         Ok(t) => t,

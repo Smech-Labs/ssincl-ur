@@ -34,6 +34,7 @@ const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --ani
        upstream-watcher watch  --config FILE [--once]
        upstream-watcher status --config FILE
        upstream-watcher gen-config --recipe-root DIR --closure NAME --designer-mcp 'CMD' [--overrides FILE] [--state-root DIR] [--poll-interval SECS] [--out FILE]
+       upstream-watcher bump   --recipe-root DIR --recipe NAME --closure NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--state-root DIR]
 
 poll runs one read-only poll of an upstream and reports what it
 observed, printing the recipe.toml bump a new version would produce
@@ -92,6 +93,10 @@ fn run(args: &[String]) -> Result<(), Failure> {
         "gen-config" => {
             let opts = GenOpts::parse(rest)?;
             gen_cmd(&opts)
+        }
+        "bump" => {
+            let opts = BumpOpts::parse(rest)?;
+            bump_cmd(&opts)
         }
         other => Err(Failure::Usage(format!("unknown subcommand {other:?}"))),
     }
@@ -333,10 +338,16 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
         upstream_note: config.source_kind.provenance(),
         track: None,
         config,
+        origin: "upstream-watcher".to_string(),
     };
     let mcp = McpHandoff::new(designer_cmd).map_err(runtime)?;
     let outcome =
         submit_once(&entry, &mcp, &mut |line| println!("{line}")).map_err(runtime)?;
+    report_outcome(outcome);
+    Ok(())
+}
+
+fn report_outcome(outcome: Outcome) {
     match outcome {
         Outcome::Unchanged => {
             println!("verdict:  upstream unchanged; nothing to submit");
@@ -378,6 +389,119 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
             println!("state:    last_seen advanced to {observed}");
         }
     }
+}
+
+/// On-demand bump of a single recipe by name -- the backend is inferred
+/// from the recipe's source URL (no watch-config entry needed). Used by
+/// cve-watcher to hand a CVE-driven bump to upstream-watcher rather than
+/// reinventing the version-bump pipeline.
+struct BumpOpts {
+    recipe_root: PathBuf,
+    recipe: String,
+    closure: String,
+    designer_mcp: Vec<String>,
+    origin: String,
+    note: Option<String>,
+    state_root: PathBuf,
+}
+
+impl BumpOpts {
+    fn parse(args: &[String]) -> Result<Self, Failure> {
+        let mut recipe_root = None;
+        let mut recipe = None;
+        let mut closure = None;
+        let mut designer_mcp = None;
+        let mut origin = None;
+        let mut note = None;
+        let mut state_root = None;
+        let mut it = args.iter();
+        while let Some(flag) = it.next() {
+            let mut value = |what: &str| {
+                it.next()
+                    .cloned()
+                    .ok_or_else(|| Failure::Usage(format!("{what} needs a value")))
+            };
+            match flag.as_str() {
+                "--recipe-root" => recipe_root = Some(PathBuf::from(value("--recipe-root")?)),
+                "--recipe" => recipe = Some(value("--recipe")?),
+                "--closure" => closure = Some(value("--closure")?),
+                "--designer-mcp" => designer_mcp = Some(value("--designer-mcp")?),
+                "--origin" => origin = Some(value("--origin")?),
+                "--note" => note = Some(value("--note")?),
+                "--state-root" => state_root = Some(PathBuf::from(value("--state-root")?)),
+                other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
+            }
+        }
+        let recipe_root =
+            recipe_root.ok_or_else(|| Failure::Usage("bump requires --recipe-root DIR".into()))?;
+        let recipe = recipe.ok_or_else(|| Failure::Usage("bump requires --recipe NAME".into()))?;
+        let closure =
+            closure.ok_or_else(|| Failure::Usage("bump requires --closure NAME".into()))?;
+        let designer_mcp = designer_mcp
+            .ok_or_else(|| Failure::Usage("bump requires --designer-mcp 'CMD [ARGS...]'".into()))?;
+        let designer_mcp: Vec<String> =
+            designer_mcp.split_whitespace().map(str::to_string).collect();
+        if designer_mcp.is_empty() {
+            return Err(Failure::Usage("--designer-mcp command is empty".into()));
+        }
+        let state_root = state_root.or_else(default_state_root).ok_or_else(|| {
+            Failure::Usage("--state-root DIR is required (no XDG_STATE_HOME or HOME set)".into())
+        })?;
+        Ok(Self {
+            recipe_root,
+            recipe,
+            closure,
+            designer_mcp,
+            origin: origin.unwrap_or_else(|| "cve-watcher".to_string()),
+            note,
+            state_root,
+        })
+    }
+}
+
+fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
+    use upstream_watcher::generate::{self, GenKind};
+    let source_kind = match generate::infer(&opts.recipe_root, &opts.recipe).map_err(runtime)? {
+        GenKind::Github(repo) => SourceKind::GithubReleases { repo },
+        GenKind::Anitya { distro, package } => SourceKind::ReleaseMonitoringOrg {
+            distro: distro.unwrap_or_else(|| "Fedora".to_string()),
+            package,
+        },
+        GenKind::Index { .. } | GenKind::Excluded => {
+            return Err(Failure::Runtime(format!(
+                "recipe {:?} needs an explicit backend (directory-index / excluded); \
+                 on-demand bump only infers github / anitya",
+                opts.recipe
+            )));
+        }
+        GenKind::Skipped(why) => {
+            return Err(Failure::Runtime(format!("cannot bump {:?}: {why}", opts.recipe)));
+        }
+    };
+    let upstream_note = match &opts.note {
+        Some(n) => format!("{}\n{n}", source_kind.provenance()),
+        None => source_kind.provenance(),
+    };
+    let config = WatchConfig {
+        upstream_url: source_kind.default_api_base().to_string(),
+        source_kind,
+        recipe_dir: opts.recipe_root.join(&opts.recipe),
+        state_root: opts.state_root.clone(),
+        poll_interval: Duration::from_secs(0),
+    };
+    let entry = WatchEntry {
+        name: opts.recipe.clone(),
+        closure: opts.closure.clone(),
+        upstream_note,
+        // A CVE bump goes to the latest fixed release regardless of any
+        // stable/dev track; the designer candidate review is the gate.
+        track: None,
+        config,
+        origin: opts.origin.clone(),
+    };
+    let mcp = McpHandoff::new(opts.designer_mcp.clone()).map_err(runtime)?;
+    let outcome = submit_once(&entry, &mcp, &mut |line| println!("{line}")).map_err(runtime)?;
+    report_outcome(outcome);
     Ok(())
 }
 

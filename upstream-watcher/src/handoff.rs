@@ -26,6 +26,11 @@ pub struct CandidateSubmission {
     /// Provenance recorded on the designer's target row (which feed
     /// observed the version).
     pub upstream: String,
+    /// Who/why filed this candidate, stamped on the designer target's
+    /// `origin` (e.g. "upstream-watcher" for a routine bump, "cve-watcher"
+    /// for a CVE-driven one). The dispatch-web review surface attributes
+    /// the candidate by this.
+    pub origin: String,
 }
 
 /// What the designer answered: the filed (or deduped-against)
@@ -87,10 +92,10 @@ impl DesignerHandoff for McpHandoff {
                     "name": submission.name,
                     "recipe_path": submission.recipe_dir.display().to_string(),
                     "upstream": submission.upstream,
-                    // Self-identify so the designer attributes the
-                    // candidate to the watcher, not a hand-seeded
-                    // operator recipe, on the review surface.
-                    "origin": "upstream-watcher",
+                    // Self-identify so the designer attributes the candidate
+                    // (watcher bump vs cve-watcher vs hand-seeded operator
+                    // recipe) on the review surface.
+                    "origin": submission.origin,
                 }),
             )
             .map_err(|e| handoff_err(format!("candidate_submit: {e}")))?;
@@ -190,6 +195,7 @@ mod tests {
                 name: "n".into(),
                 recipe_dir: PathBuf::from("relative/dir"),
                 upstream: "u".into(),
+                origin: "upstream-watcher".into(),
             })
             .unwrap_err();
         match err {
@@ -207,6 +213,7 @@ mod tests {
                 name: "n".into(),
                 recipe_dir: PathBuf::from("/abs"),
                 upstream: "u".into(),
+                origin: "upstream-watcher".into(),
             })
             .unwrap_err();
         match err {
