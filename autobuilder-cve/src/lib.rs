@@ -95,6 +95,11 @@ pub struct CveRef {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CveDetail {
     pub osv_id: String,
+    /// The OSV feed this record came from (`osv_vuln.ecosystem`: Debian,
+    /// AlmaLinux, Alpine, Linux, ...). Lets the UI show provenance and
+    /// corroboration -- a CVE flagged by several sources is higher-confidence
+    /// than a Debian-only one.
+    pub source: String,
     pub cve_aliases: Vec<String>,
     /// The highest CVSS vector string on the OSV record, if any.
     pub cvss_vector: Option<String>,

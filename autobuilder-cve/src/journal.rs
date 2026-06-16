@@ -597,15 +597,15 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
     let mut out = Vec::new();
     for osv_id in &group.osv_ids {
         let row: Option<(Option<String>, Option<String>, Option<f64>, Option<String>,
-            Option<String>, Option<String>)> = conn
+            Option<String>, Option<String>, String)> = conn
             .query_row(
-                "SELECT cve_aliases, severity, cvss_score, fixed, summary, \"references\"
+                "SELECT cve_aliases, severity, cvss_score, fixed, summary, \"references\", ecosystem
                  FROM osv_vuln WHERE osv_id = ?1 LIMIT 1",
                 params![osv_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
             )
             .optional()?;
-        let (aliases, severity, cvss, fixed, summary, refs_json) = match row {
+        let (aliases, severity, cvss, fixed, summary, refs_json, source) = match row {
             Some(v) => v,
             None => continue,
         };
@@ -614,6 +614,7 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
         let kev = any_kev(conn, &cve_aliases)?;
         out.push(CveDetail {
             osv_id: osv_id.clone(),
+            source,
             cve_aliases,
             cvss_vector: severity,
             cvss_score: cvss.map(|c| c as f32),
