@@ -79,14 +79,78 @@ pub fn submit_once_with(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Outcome, Error> {
     let config = &entry.config;
+    let Some(observed) = poll_once_with(config, fetcher)? else {
+        return Ok(Outcome::Unchanged);
+    };
+    submit_observed_with(entry, observed, fetcher, bytes, handoff_to, progress)
+}
+
+/// Bump `entry`'s recipe to an explicit `version` rather than polling
+/// for the latest -- the `--to-version` path (cve-watcher hands the
+/// exact CVE-fixed version so an off-major "latest" never overshoots).
+/// Refuses to downgrade: if the recipe already sits at or past
+/// `version`, the result is `AlreadyCurrent`. The entry's track guard
+/// still applies, so an off-track forced version is `OffTrack`.
+pub fn bump_to_version(
+    entry: &WatchEntry,
+    version: &str,
+    handoff: &dyn DesignerHandoff,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Outcome, Error> {
+    bump_to_version_with(
+        entry,
+        version,
+        &UreqFetcher::new(),
+        &UreqByteSource::new(),
+        handoff,
+        progress,
+    )
+}
+
+/// [`bump_to_version`] with injected transport seams (tests).
+pub fn bump_to_version_with(
+    entry: &WatchEntry,
+    version: &str,
+    fetcher: &dyn Fetcher,
+    bytes: &dyn ByteSource,
+    handoff_to: &dyn DesignerHandoff,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Outcome, Error> {
+    let config = &entry.config;
+    let current = bump::current_version(&config.recipe_dir)?;
+    if crate::version::is_downgrade_or_same(version, &current) {
+        progress(&format!(
+            "at target: recipe already at {current} (>= {version}); nothing to do"
+        ));
+        return Ok(Outcome::AlreadyCurrent {
+            observed: version.to_string(),
+        });
+    }
+    let observed = NewVersion {
+        raw: version.to_string(),
+        artifact_url: String::new(),
+    };
+    submit_observed_with(entry, observed, fetcher, bytes, handoff_to, progress)
+}
+
+/// The bump pipeline for an already-decided `observed` version: track
+/// check -> plan -> fetch + hash -> stage -> designer handoff ->
+/// advance last_seen. Shared by the poll-driven [`submit_once_with`]
+/// and the forced-version [`bump_to_version_with`].
+fn submit_observed_with(
+    entry: &WatchEntry,
+    observed: NewVersion,
+    fetcher: &dyn Fetcher,
+    bytes: &dyn ByteSource,
+    handoff_to: &dyn DesignerHandoff,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Outcome, Error> {
+    let config = &entry.config;
     // The state/work key, derived exactly like poll_once derives it.
     // Equal to entry.name for every watchfile-built entry; the
     // designer's own recipe-name check catches a mismatched
     // hand-built one.
     let name = upstream_name(config)?;
-    let Some(observed) = poll_once_with(config, fetcher)? else {
-        return Ok(Outcome::Unchanged);
-    };
     progress(&format!(
         "observed: {} ({})",
         observed.raw, observed.artifact_url

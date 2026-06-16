@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use upstream_watcher::handoff::McpHandoff;
 use upstream_watcher::{
     Outcome, Scheduler, SourceKind, Track, WatchConfig, WatchEntry, assess_bump, bump,
-    default_state_root, load_state, poll_once, submit_once, watch, watchfile,
+    bump_to_version, default_state_root, load_state, poll_once, submit_once, watch, watchfile,
 };
 
 const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
@@ -34,7 +34,7 @@ const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --ani
        upstream-watcher watch  --config FILE [--once]
        upstream-watcher status --config FILE
        upstream-watcher gen-config --recipe-root DIR --closure NAME --designer-mcp 'CMD' [--overrides FILE] [--state-root DIR] [--poll-interval SECS] [--out FILE]
-       upstream-watcher bump   --recipe-root DIR --recipe NAME --closure NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--track TEMPLATE | --allow-major] [--state-root DIR]
+       upstream-watcher bump   --recipe-root DIR --recipe NAME --closure NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--track TEMPLATE | --allow-major] [--to-version V] [--state-root DIR]
 
 poll runs one read-only poll of an upstream and reports what it
 observed, printing the recipe.toml bump a new version would produce
@@ -52,7 +52,9 @@ single recipe (backend inferred from its source url); it defaults to
 pinning the recipe's current major series so it never crosses a major
 silently (an off-major latest is reported OffTrack, not submitted).
 Pass --track TEMPLATE for an explicit series filter, or --allow-major
-to bump to the latest across majors.";
+to bump to the latest across majors. --to-version V bumps to exactly V
+(skipping the poll) instead of the latest -- cve-watcher uses this to
+target the CVE-fixed version; it refuses to downgrade.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -416,6 +418,10 @@ struct BumpOpts {
     /// `--allow-major`: drop the default major-pin and bump to the
     /// latest observed version even across a major series.
     allow_major: bool,
+    /// `--to-version V`: bump to exactly `V` instead of polling for the
+    /// latest (cve-watcher hands the CVE-fixed version). Still subject
+    /// to the track guard; refuses to downgrade.
+    to_version: Option<String>,
 }
 
 impl BumpOpts {
@@ -429,6 +435,7 @@ impl BumpOpts {
         let mut state_root = None;
         let mut track = None;
         let mut allow_major = false;
+        let mut to_version = None;
         let mut it = args.iter();
         while let Some(flag) = it.next() {
             let mut value = |what: &str| {
@@ -446,6 +453,7 @@ impl BumpOpts {
                 "--state-root" => state_root = Some(PathBuf::from(value("--state-root")?)),
                 "--track" => track = Some(value("--track")?),
                 "--allow-major" => allow_major = true,
+                "--to-version" => to_version = Some(value("--to-version")?),
                 other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
             }
         }
@@ -479,6 +487,7 @@ impl BumpOpts {
             state_root,
             track,
             allow_major,
+            to_version,
         })
     }
 }
@@ -556,7 +565,14 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
         origin: opts.origin.clone(),
     };
     let mcp = McpHandoff::new(opts.designer_mcp.clone()).map_err(runtime)?;
-    let outcome = submit_once(&entry, &mcp, &mut |line| println!("{line}")).map_err(runtime)?;
+    let outcome = match &opts.to_version {
+        Some(v) => {
+            println!("target:   {v} (explicit --to-version)");
+            bump_to_version(&entry, v, &mcp, &mut |line| println!("{line}"))
+        }
+        None => submit_once(&entry, &mcp, &mut |line| println!("{line}")),
+    }
+    .map_err(runtime)?;
     report_outcome(outcome);
     Ok(())
 }
@@ -824,6 +840,12 @@ mod tests {
         let o = BumpOpts::parse(&bump_args(&["--allow-major"])).unwrap();
         assert!(o.allow_major);
         assert!(o.track.is_none());
+    }
+
+    #[test]
+    fn bump_parses_to_version() {
+        let o = BumpOpts::parse(&bump_args(&["--to-version", "3.6.2"])).unwrap();
+        assert_eq!(o.to_version.as_deref(), Some("3.6.2"));
     }
 
     #[test]

@@ -121,6 +121,18 @@ impl PartialOrd for Version {
     }
 }
 
+/// True when `target` is not an upgrade over `current` (a downgrade or
+/// the same version) -- the guard the `--to-version` bump path uses to
+/// refuse moving a recipe backwards. Conservative: if either string is
+/// unorderable (an rc/date tag), returns false and lets `bump::plan`'s
+/// own equality check decide.
+pub(crate) fn is_downgrade_or_same(target: &str, current: &str) -> bool {
+    match (Version::parse(target), Version::parse(current)) {
+        (Some(t), Some(c)) => t <= c,
+        _ => false,
+    }
+}
+
 /// The shape of an upstream tag around its embedded version: a
 /// literal prefix and a digit-group separator. Calibrated against
 /// the 2026-06-07 corpus sweep (upstream-sweep-2026-06-07.md):
@@ -189,10 +201,23 @@ pub(crate) fn normalize(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Series, TagTemplate, Version, normalize};
+    use super::{Series, TagTemplate, Version, is_downgrade_or_same, normalize};
 
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()
+    }
+
+    #[test]
+    fn downgrade_or_same_guards_to_version() {
+        assert!(is_downgrade_or_same("3.5.6", "3.6.2"), "downgrade");
+        assert!(is_downgrade_or_same("3.6.2", "3.6.2"), "same");
+        assert!(is_downgrade_or_same("3.6", "3.6.0"), "trailing-zero equal");
+        assert!(!is_downgrade_or_same("3.6.2", "3.5.6"), "upgrade");
+        assert!(!is_downgrade_or_same("4.0.0", "3.9.9"), "major upgrade");
+        // Unorderable target/current -> conservatively not-a-downgrade
+        // (let plan's equality check decide).
+        assert!(!is_downgrade_or_same("3.6.2rc1", "3.5.6"));
+        assert!(!is_downgrade_or_same("3.6.2", "main"));
     }
 
     #[test]
