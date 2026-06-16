@@ -52,6 +52,10 @@ pub struct Server {
     /// operator's bearer token forwarded unchanged -- same model as
     /// `designer_api_socket`.
     license_api_socket: Option<PathBuf>,
+    /// Unix socket of the cve-api process. When `Some`, the `/cve/v1/*`
+    /// CVE-review surface is proxied there with the operator's bearer token
+    /// forwarded unchanged -- same model as `license_api_socket`.
+    cve_api_socket: Option<PathBuf>,
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
@@ -71,11 +75,13 @@ impl Server {
         };
         let designer_api_socket = config.designer_api_socket.clone();
         let license_api_socket = config.license_api_socket.clone();
+        let cve_api_socket = config.cve_api_socket.clone();
         Ok(Self {
             config,
             viewer_token,
             designer_api_socket,
             license_api_socket,
+            cve_api_socket,
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
@@ -97,6 +103,7 @@ impl Server {
             viewer_token: viewer_token.map(Arc::new),
             designer_api_socket: None,
             license_api_socket: None,
+            cve_api_socket: None,
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
@@ -140,6 +147,15 @@ impl Server {
     /// route is not mounted (requests fall through to 404).
     pub fn with_license_api(mut self, socket: Option<PathBuf>) -> Self {
         self.license_api_socket = socket;
+        self
+    }
+
+    /// Attach the cve-api Unix socket. When `Some`, the `/cve/v1/*`
+    /// CVE-review surface is proxied there with the operator's bearer token
+    /// forwarded unchanged. When `None`, the route is not mounted (requests
+    /// fall through to 404).
+    pub fn with_cve_api(mut self, socket: Option<PathBuf>) -> Self {
+        self.cve_api_socket = socket;
         self
     }
 
@@ -240,11 +256,18 @@ impl Server {
             socket_path: Arc::new(p),
             viewer_token: None,
         });
+        // Same model again: the operator's own token is forwarded
+        // unchanged; cve-api RBAC-gates reads (viewer) and decides (curator).
+        let cve_target = self.cve_api_socket.map(|p| ProxyTarget {
+            socket_path: Arc::new(p),
+            viewer_token: None,
+        });
         let config = Arc::new(self.config);
         let app = router(
             target,
             designer_target,
             license_target,
+            cve_target,
             self.local_catalog,
             self.local_designer,
             self.local_packages,
@@ -318,6 +341,7 @@ fn router(
     target: ProxyTarget,
     designer_target: Option<ProxyTarget>,
     license_target: Option<ProxyTarget>,
+    cve_target: Option<ProxyTarget>,
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
@@ -386,6 +410,11 @@ fn router(
             .route("/license/v1/{*rest}", any(proxy::handler))
             .with_state(t)
     });
+    let cve_api = cve_target.map(|t| {
+        Router::new()
+            .route("/cve/v1/{*rest}", any(proxy::handler))
+            .with_state(t)
+    });
     let mut app = Router::new()
         .route("/", get(serve_index))
         .route("/bundle.js", get(serve_bundle_js))
@@ -406,6 +435,9 @@ fn router(
     }
     if let Some(license_api) = license_api {
         app = app.merge(license_api);
+    }
+    if let Some(cve_api) = cve_api {
+        app = app.merge(cve_api);
     }
     app.fallback(get(not_found))
         .layer(axum::middleware::from_fn(time_request))

@@ -46,6 +46,12 @@ pub struct Config {
     /// global, so the role gate is registry-agnostic.
     #[serde(default)]
     pub license_api_socket: Option<PathBuf>,
+    /// cve-api Unix socket. When `Some`, `/cve/v1/*` is proxied there with
+    /// the operator's bearer token forwarded unchanged -- same model as
+    /// `license_api_socket`. The CVE journal is global, so the role gate is
+    /// registry-agnostic.
+    #[serde(default)]
+    pub cve_api_socket: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -57,6 +63,7 @@ impl Default for Config {
             viewer_token_path: None,
             designer_api_socket: None,
             license_api_socket: None,
+            cve_api_socket: None,
         }
     }
 }

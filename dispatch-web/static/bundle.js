@@ -7468,6 +7468,333 @@
   // /license/v1 endpoints (license-api). Reads are Viewer-gated, so the
   // same operator token the designer surface uses must be set; without
   // it the lists read back 401 and the panel shows the reason.
+  // -- CVE / vulnerability review ------------------------------------
+  //
+  // Mirrors the license review surface: a needs-review queue above the
+  // settled audit trail, plus the post-promotion exposures list. Reads
+  // and decisions proxy to cve-api at /cve/v1/* (operator token required,
+  // same as license/designer). The scan that produces groups runs at
+  // build time in autobuilder-core; this is the curation surface.
+
+  function cveSevBadge(sev) {
+    const s = String(sev || "Unknown");
+    return h("span", { class: `cve-sev cve-sev-${s.toLowerCase()}` }, s);
+  }
+  function cveKevCell(n) {
+    return n > 0
+      ? h("span", { class: "cve-kev" }, `KEV ${n}`)
+      : h("span", { class: "muted" }, "--");
+  }
+  function cveStatusBadge(status) {
+    const s = String(status || "");
+    return h("span", { class: `cve-status cve-status-${s.toLowerCase()}` }, s);
+  }
+  function cvePct(x) {
+    return x == null ? "--" : `${(x * 100).toFixed(1)}%`;
+  }
+  function cveGroupLink(g, label) {
+    return h("a", { href: `#/cve/groups/${encodeURIComponent(g.id)}` }, label);
+  }
+  // Sort by exploitation urgency, not just severity: KEV (actively
+  // exploited) first, then EPSS, then CVSS. A CVSS 9.8 with EPSS 0.01% is
+  // less urgent than a CVSS 6.5 that is being exploited right now.
+  function cveUrgencySort(a, b) {
+    const k = Number((b.kev_count || 0) > 0) - Number((a.kev_count || 0) > 0);
+    if (k) return k;
+    const e = (b.max_epss || 0) - (a.max_epss || 0);
+    if (e) return e;
+    return (b.max_cvss || 0) - (a.max_cvss || 0);
+  }
+
+  async function viewCveGroups() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "CVE"));
+    const reviewSlot = h("div");
+    const auditSlot = h("div");
+    const exposureSlot = h("div");
+    root.appendChild(reviewSlot);
+    root.appendChild(auditSlot);
+    root.appendChild(exposureSlot);
+    reviewSlot.appendChild(renderLoading());
+    try {
+      const groups = (await apiGet("/cve/v1/groups")) || [];
+      clear(reviewSlot);
+      clear(auditSlot);
+      const parts = renderCveGroups(groups);
+      reviewSlot.appendChild(parts.review);
+      auditSlot.appendChild(parts.audit);
+    } catch (e) {
+      clear(reviewSlot);
+      reviewSlot.appendChild(renderError(e));
+    }
+    exposureSlot.appendChild(renderLoading());
+    try {
+      const exposures = (await apiGet("/cve/v1/exposures")) || [];
+      clear(exposureSlot);
+      exposureSlot.appendChild(renderCveExposures(exposures));
+    } catch (e) {
+      clear(exposureSlot);
+      exposureSlot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderCveGroups(groups) {
+    const wrap = h("div", { class: "license-corpus" });
+    const audit = h("div", { class: "license-corpus" });
+    const open = groups
+      .filter((g) => g.status === "NeedsReview")
+      .sort(cveUrgencySort);
+    const settled = groups
+      .filter(
+        (g) =>
+          g.status === "AcceptedRisk" ||
+          g.status === "Waived" ||
+          g.status === "Rejected",
+      )
+      .sort((a, b) => String(b.scanned_at).localeCompare(String(a.scanned_at)));
+    const clean = groups.filter((g) => g.status === "Clean").length;
+    wrap.appendChild(
+      h(
+        "p",
+        { class: "corpus-stats" },
+        `groups: needs review ${open.length}  |  settled ${settled.length}` +
+          `  |  clean ${clean}  |  total ${groups.length}`,
+      ),
+    );
+    if (!open.length) {
+      wrap.appendChild(
+        h(
+          "div",
+          { class: "license-section" },
+          h("h3", null, "needs review (0)"),
+          h("p", { class: "empty" }, "no open CVE groups -- queue clear"),
+        ),
+      );
+    } else {
+      const rows = open.map((g) =>
+        h(
+          "tr",
+          { class: g.kev_count > 0 || g.max_epss > 0.5 ? "cve-flagged" : null },
+          h("td", { class: "actions" }, cveGroupLink(g, "review")),
+          h("td", null, g.source_name),
+          h("td", { class: "mono" }, g.version),
+          h("td", null, String((g.cve_ids || []).length)),
+          h("td", null, cveSevBadge(g.max_severity)),
+          h("td", { class: "mono", title: `CVSS ${g.max_cvss}` }, cvePct(g.max_epss)),
+          h("td", null, cveKevCell(g.kev_count || 0)),
+          h("td", { class: "mono" }, g.fixed_version || "--"),
+          whenCell(g.scanned_at),
+        ),
+      );
+      wrap.appendChild(
+        licenseSection(
+          "needs review",
+          open.length,
+          ["", "package", "version", "cves", "max sev", "max epss", "kev", "fixed", "scanned"],
+          rows,
+        ),
+      );
+    }
+    if (settled.length) {
+      const rows = settled.map((g) =>
+        h(
+          "tr",
+          null,
+          h("td", { class: "actions" }, cveGroupLink(g, "view")),
+          h("td", null, g.source_name),
+          h("td", { class: "mono" }, g.version),
+          h("td", null, cveStatusBadge(g.status)),
+          h("td", null, cveSevBadge(g.max_severity)),
+          h("td", null, cveKevCell(g.kev_count || 0)),
+          whenCell(g.scanned_at),
+        ),
+      );
+      audit.appendChild(
+        licenseSection(
+          "settled",
+          settled.length,
+          ["", "package", "version", "verdict", "max sev", "kev", "scanned"],
+          rows,
+        ),
+      );
+    }
+    return { review: wrap, audit };
+  }
+
+  function renderCveExposures(exposures) {
+    const wrap = h("div", { class: "license-corpus" });
+    if (!exposures.length) {
+      wrap.appendChild(
+        h(
+          "div",
+          { class: "license-section" },
+          h("h3", null, "post-promotion exposures (0)"),
+          h("p", { class: "empty" }, "no exposures -- promoted packages match no new CVEs"),
+        ),
+      );
+      return wrap;
+    }
+    const rows = exposures
+      .slice()
+      .sort((a, b) => String(b.detected_at).localeCompare(String(a.detected_at)))
+      .map((e) =>
+        h(
+          "tr",
+          { class: e.kev || (e.epss_score || 0) > 0.5 ? "cve-flagged" : null },
+          h("td", null, e.source_name),
+          h("td", { class: "mono" }, e.version),
+          h("td", { class: "mono" }, (e.cve_aliases || []).join(", ") || e.osv_id),
+          h("td", null, cveSevBadge(e.severity)),
+          h("td", { class: "mono" }, cvePct(e.epss_score)),
+          h("td", null, e.kev ? h("span", { class: "cve-kev" }, "KEV") : h("span", { class: "muted" }, "--")),
+          h("td", { class: "mono" }, e.fixed_version || "--"),
+          h("td", { class: "muted" }, e.rebuild_proposed_at ? "proposed" : "--"),
+          whenCell(e.detected_at),
+        ),
+      );
+    wrap.appendChild(
+      licenseSection(
+        "post-promotion exposures",
+        exposures.length,
+        ["package", "version", "cve", "sev", "epss", "kev", "fixed", "rebuild", "detected"],
+        rows,
+      ),
+    );
+    return wrap;
+  }
+
+  async function viewCveGroupDetail(id) {
+    const root = h("section");
+    root.appendChild(h("p", null, h("a", { href: "#/cve" }, "<- back to CVE")));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const g = await apiGet(`/cve/v1/groups/${encodeURIComponent(id)}`);
+      clear(slot);
+      slot.appendChild(renderCveGroupDetail(g));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderCveGroupDetail(g) {
+    const wrap = h("div", { class: "license-corpus" });
+    wrap.appendChild(h("h1", null, `${g.source_name} ${g.version}`));
+    wrap.appendChild(
+      h(
+        "p",
+        { class: "corpus-stats" },
+        [
+          cveSevBadge(g.max_severity),
+          "  ",
+          cveStatusBadge(g.status),
+          `  |  CVSS ${g.max_cvss}  |  EPSS ${cvePct(g.max_epss)}  |  `,
+          cveKevCell(g.kev_count || 0),
+          `  |  fixed ${g.fixed_version || "--"}`,
+        ],
+      ),
+    );
+    if (g.status !== "Clean") {
+      wrap.appendChild(renderCveVerdictForm(g));
+    }
+    const cves = g.cves || [];
+    if (cves.length) {
+      const rows = cves.map((c) =>
+        h(
+          "tr",
+          null,
+          h("td", { class: "mono" }, (c.cve_aliases || []).join(", ") || c.osv_id),
+          h(
+            "td",
+            { class: "mono", title: c.cvss_vector || "" },
+            c.cvss_score == null ? "--" : String(c.cvss_score),
+          ),
+          h("td", { class: "mono" }, cvePct(c.epss_score)),
+          h("td", null, c.kev ? h("span", { class: "cve-kev" }, "KEV") : h("span", { class: "muted" }, "--")),
+          h("td", { class: "mono" }, c.fixed_version || "--"),
+          h(
+            "td",
+            null,
+            (c.refs || []).map((r, i) => [
+              i ? " " : null,
+              h("a", { href: r.url, target: "_blank", rel: "noopener" }, r.type || "ref"),
+            ]),
+          ),
+          h("td", { class: "muted" }, c.summary || ""),
+        ),
+      );
+      wrap.appendChild(
+        licenseSection(
+          "CVEs",
+          cves.length,
+          ["cve", "cvss", "epss", "kev", "fixed", "refs", "summary"],
+          rows,
+        ),
+      );
+    }
+    const verdicts = g.verdicts || [];
+    if (verdicts.length) {
+      const rows = verdicts
+        .slice()
+        .reverse()
+        .map((v) =>
+          h(
+            "tr",
+            null,
+            h("td", null, cveStatusBadge(v.status)),
+            h("td", null, v.rationale),
+            h("td", { class: "muted" }, v.decided_by),
+            whenCell(v.decided_at),
+          ),
+        );
+      wrap.appendChild(
+        licenseSection("verdict history", verdicts.length, ["verdict", "rationale", "by", "when"], rows),
+      );
+    }
+    if (g.source_note) wrap.appendChild(h("p", { class: "note" }, g.source_note));
+    return wrap;
+  }
+
+  function renderCveVerdictForm(g) {
+    const enc = encodeURIComponent(g.id);
+    const decide = (status, label) => async () => {
+      const v = await modalForm({
+        title: `${label}: ${g.source_name} ${g.version}`,
+        submitLabel: label,
+        danger: status === "Rejected",
+        fields: [
+          { key: "rationale", label: "rationale (required)", kind: "textarea", required: true },
+        ],
+      });
+      if (!v) return false;
+      return apiPost(`/cve/v1/groups/${enc}/decide`, {
+        status,
+        rationale: v.rationale.trim(),
+      });
+    };
+    let body;
+    if (g.status === "Rejected") {
+      body = h(
+        "p",
+        { class: "note" },
+        "rejected -- permanent for this version; only building a new upstream version starts a fresh group",
+      );
+    } else {
+      body = h(
+        "div",
+        { class: "actions" },
+        decideBtn("accept risk", "ok", decide("AcceptedRisk", "accept risk")),
+        decideBtn("waive", null, decide("Waived", "waive")),
+        decideBtn("reject", "no", decide("Rejected", "reject")),
+      );
+    }
+    return h("div", { class: "license-section" }, h("h3", null, "decision"), body);
+  }
+
   async function viewLicenseCorpus() {
     const root = h("section");
     root.appendChild(h("h1", null, "License"));
@@ -9016,6 +9343,12 @@
         }
       } else if (parts[0] === "license") {
         view = await viewLicenseCorpus();
+      } else if (parts[0] === "cve") {
+        if (parts.length >= 3 && parts[1] === "groups") {
+          view = await viewCveGroupDetail(parts[2]);
+        } else {
+          view = await viewCveGroups();
+        }
       } else if (parts[0] === "packages") {
         if (parts.length === 1) {
           view = await viewPackages(query);
@@ -9231,6 +9564,8 @@
       h("a", { href: "#/closures" }, "closures"),
       " | ",
       h("a", { href: "#/license" }, "license"),
+      " | ",
+      h("a", { href: "#/cve" }, "cve"),
       " | ",
       h("a", { href: "#/stages" }, "stages"),
       " | ",

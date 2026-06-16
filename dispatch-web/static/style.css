@@ -250,6 +250,21 @@ table.license-patterns td.reason {
 .license-corpus .scan-status.attached, .target-meta .scan-status.attached { color: var(--blocked); }
 .target-meta .scan-status.needs_review { color: var(--warn); }
 .license-corpus td.mono { font-family: var(--mono); }
+/* -- CVE / vulnerability review badges -- */
+.license-corpus .cve-sev { font-family: var(--mono); font-weight: 600; }
+.license-corpus .cve-sev-critical { color: var(--fail); }
+.license-corpus .cve-sev-high { color: var(--warn); }
+.license-corpus .cve-sev-medium { color: var(--warn); font-weight: 400; }
+.license-corpus .cve-sev-low,
+.license-corpus .cve-sev-unknown { color: var(--fg-mute); font-weight: 400; }
+.license-corpus .cve-kev { color: var(--fail); font-weight: 700; font-family: var(--mono); }
+.license-corpus .cve-status { font-family: var(--mono); }
+.license-corpus .cve-status-needsreview,
+.license-corpus .cve-status-acceptedrisk { color: var(--warn); }
+.license-corpus .cve-status-waived,
+.license-corpus .cve-status-clean { color: var(--ok); }
+.license-corpus .cve-status-rejected { color: var(--fail); font-weight: 600; }
+.license-corpus tr.cve-flagged > td { background: rgba(176, 0, 32, 0.06); }
 .license-corpus .license-section h3 {
   font-family: var(--mono);
   font-size: 0.95em;
