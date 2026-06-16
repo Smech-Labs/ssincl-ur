@@ -284,8 +284,10 @@ table.license-patterns td.reason {
   vertical-align: middle; white-space: nowrap;
 }
 .review-overview .review-dim { font-weight: 600; }
-.review-overview .review-free {
-  width: 100%; white-space: normal; overflow-wrap: anywhere;
+/* Must out-specify the `td { white-space: nowrap }` default above, or the
+   freeform cell stays nowrap and rolls the table off the right edge. */
+.review-overview .review-rows td.review-free {
+  width: 100%; white-space: normal; overflow-wrap: anywhere; word-break: break-word;
 }
 .license-corpus .license-section h3 {
   font-family: var(--mono);
