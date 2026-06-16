@@ -686,12 +686,12 @@ fn compute_pass_plan(
         let guards = registry_guards(&rows, &reg_run_ids);
         let plan_started = std::time::Instant::now();
         let registry_plan = crate::convergence::plan_registry(&registry, &stage.root, &cfg.arch);
-        eprintln!(
+        deploy_env::perf_log(&format!(
             "dispatcher: [converge] {} recipes={} load={load_ms} ms plan={} ms",
             reg.name,
             registry.recipes.len(),
             plan_started.elapsed().as_millis()
-        );
+        ));
         plan.built += registry_plan.built.len();
         plan.buildable += registry_plan.buildable.len();
         plan.blocked += registry_plan.blocked.len();
@@ -745,14 +745,14 @@ fn compute_pass_plan(
             budget -= 1;
         }
     }
-    eprintln!(
+    deploy_env::perf_log(&format!(
         "dispatcher: [converge] pass total={} ms (built={} buildable={} blocked={} suppressed={})",
         pass_started.elapsed().as_millis(),
         plan.built,
         plan.buildable,
         plan.blocked,
         plan.suppressed
-    );
+    ));
     plan
 }
 

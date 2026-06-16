@@ -28,6 +28,7 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 elf-read = { path = "../elf-read" }
 repo-layout = { path = "../repo-layout" }
+deploy-env = { path = "../deploy-env" }
 ureq = { workspace = true }
 tar = { workspace = true }
 zstd = { workspace = true }

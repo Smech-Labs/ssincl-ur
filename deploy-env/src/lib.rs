@@ -21,6 +21,35 @@ use std::path::{Path, PathBuf};
 pub const DATA_ROOT_VAR: &str = "URLINUX_DATA_ROOT";
 pub const DEPLOY_ENV_SUBPATH: &str = ".config/urlinux/deploy.env";
 
+/// Out-of-band sink for timing/performance lines. When set to a file path,
+/// `perf_log` appends there; when unset (the default), perf lines are
+/// dropped so the journal and build logs carry operational errors only.
+pub const PERF_LOG_VAR: &str = "URLINUX_PERF_LOG";
+
+/// Append a timing/performance line to the file named by `URLINUX_PERF_LOG`.
+///
+/// Unset (default) -> the line is dropped: timing never reaches stderr/the
+/// journal, leaving it for actual errors. Set to a path -> the line is
+/// appended, prefixed with UNIX-epoch milliseconds for correlation. `line`
+/// has no trailing newline. Any I/O failure is swallowed -- perf logging is
+/// best-effort and must never perturb a daemon or a build.
+pub fn perf_log(line: &str) {
+    let Some(path) = std::env::var_os(PERF_LOG_VAR) else {
+        return;
+    };
+    if path.is_empty() {
+        return;
+    }
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{ms} {line}");
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
     Explicit,
@@ -346,5 +375,48 @@ mod tests {
         unsafe {
             std::env::remove_var(DATA_ROOT_VAR);
         }
+    }
+
+    // perf_log is the only reader/writer of PERF_LOG_VAR in the suite, so
+    // toggling it here does not race the rest.
+    #[test]
+    fn perf_log_appends_only_when_var_set() {
+        let path =
+            std::env::temp_dir().join(format!("urlinux-perf-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+
+        unsafe {
+            std::env::remove_var(PERF_LOG_VAR);
+        }
+        perf_log("dropped while unset");
+        assert!(!path.exists(), "unset PERF_LOG_VAR must drop the line");
+
+        unsafe {
+            std::env::set_var(PERF_LOG_VAR, "");
+        }
+        perf_log("dropped while empty");
+        assert!(!path.exists(), "empty PERF_LOG_VAR must drop the line");
+
+        unsafe {
+            std::env::set_var(PERF_LOG_VAR, &path);
+        }
+        perf_log("first line");
+        perf_log("second line");
+        let body = std::fs::read_to_string(&path).expect("perf log must exist once set");
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(lines.len(), 2, "both calls must append");
+        assert!(
+            lines[0].ends_with(" first line") && lines[1].ends_with(" second line"),
+            "lines append in order with a numeric ms prefix: {body:?}"
+        );
+        assert!(
+            lines[0].split(' ').next().unwrap().parse::<u128>().is_ok(),
+            "each line is prefixed with epoch ms: {body:?}"
+        );
+
+        unsafe {
+            std::env::remove_var(PERF_LOG_VAR);
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }

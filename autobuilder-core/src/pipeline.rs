@@ -103,10 +103,10 @@ pub struct RunConfig {
 }
 
 /// Per-phase wall-clock for `run()`. `mark` records the span since the
-/// previous boundary and prints it as it goes, so a phase that fails the
-/// run still leaves its timing in the log. Stderr only -- never folded
-/// into manifests or payloads, so it does not perturb the deterministic
-/// output invariant.
+/// previous boundary and emits it as it goes (to the out-of-band perf sink
+/// via deploy_env::perf_log, never stderr), so a phase that fails the run
+/// still leaves its timing behind. Never folded into manifests or payloads,
+/// so it does not perturb the deterministic output invariant.
 struct PhaseLog {
     last: Instant,
     marks: Vec<(&'static str, u128)>,
@@ -119,7 +119,7 @@ impl PhaseLog {
 
     fn mark(&mut self, name: &'static str) {
         let ms = self.last.elapsed().as_millis();
-        eprintln!("autobuilder-core: [phase] {name} {ms} ms");
+        deploy_env::perf_log(&format!("autobuilder-core: [phase] {name} {ms} ms"));
         self.marks.push((name, ms));
         self.last = Instant::now();
     }
@@ -581,7 +581,7 @@ pub fn run(
     }
     phases.mark("cve-scan");
 
-    eprintln!("autobuilder-core: [phase] summary {}", phases.summary());
+    deploy_env::perf_log(&format!("autobuilder-core: [phase] summary {}", phases.summary()));
 
     Ok(BuildResult {
         manifests,
