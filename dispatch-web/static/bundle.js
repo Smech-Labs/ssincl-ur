@@ -132,6 +132,33 @@
     return json;
   }
 
+  // DELETE a dispatcher endpoint, carrying the operator's pasted token
+  // as the bearer. Unlike the tokenless /local/* reads, the proxy only
+  // injects its read-only viewer token when the browser sends none --
+  // so a mutating call (DELETE /api/v1/jobs/{id}, Operator-gated) must
+  // supply the operator token itself, which overrides the viewer one.
+  // A missing/insufficient token reads back as 401/403; a finished run
+  // as 409. Success is 204 No Content (empty body).
+  async function apiDelete(path) {
+    const headers = { Accept: "application/json" };
+    const tok = getDesignerToken();
+    if (tok) headers.Authorization = `Bearer ${tok}`;
+    const r = await fetch(path, { method: "DELETE", headers });
+    if (r.status === 204) return null;
+    const text = await r.text().catch(() => "");
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch (_e) {
+      /* non-JSON body (e.g. a proxy 502) -- fall back to raw text */
+    }
+    if (!r.ok) {
+      const msg = json && json.error ? json.error : text || `${r.status} ${r.statusText}`;
+      throw new Error(`${r.status}: ${msg}`);
+    }
+    return json;
+  }
+
   // -- Modal dialogs ---------------------------------------------------
   //
   // Promise-based replacements for window.prompt/confirm/alert. All
@@ -424,6 +451,41 @@
         },
       },
       label,
+    );
+  }
+
+  // True for job states a build can still be cancelled from. Terminal
+  // states (succeeded/failed/cancelled/skipped) have nothing to stop.
+  function isCancellableState(s) {
+    return s === "pending" || s === "running";
+  }
+
+  // A "cancel build" button. DELETE /api/v1/jobs/{id} cancels the
+  // job's *parent run* -- every still-pending job in the build is
+  // marked cancelled and the in-flight worker is signalled to stop --
+  // so the label says "build", not "job", even on the job page. Wraps
+  // decideBtn: confirm first, then DELETE, then the current view
+  // re-renders and the new states show. `jobId` is any job in the
+  // build; they all resolve to the same run.
+  function cancelBuildBtn(jobId) {
+    return decideBtn(
+      "cancel build",
+      "no",
+      async () => {
+        const go = await modalConfirm({
+          title: "cancel build?",
+          message:
+            "Cancel this build? Every still-pending job in it is marked " +
+            "cancelled and the in-flight job is signalled to stop. This " +
+            "cannot be undone.",
+          confirmLabel: "cancel build",
+          danger: true,
+        });
+        if (!go) return false;
+        await apiDelete(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
+      },
+      null,
+      "Cancel this build (requires an operator token)",
     );
   }
 
@@ -1784,7 +1846,7 @@
     const trigger = run && run.trigger
       ? formatTrigger(run.trigger)
       : null;
-    const rows = [
+    let rows = [
       metaRow("status", renderBuildStatusStrip(states)),
       metaRow("started", startedIso ? `${fmtAgo(startedIso)} (${startedIso})` : "--"),
       finishedIso && metaRow("finished", `${fmtAgo(finishedIso)} (${finishedIso})`),
@@ -1827,7 +1889,15 @@
         "recipe path",
         h("span", { class: "sha", title: run.recipe_path }, run.recipe_path),
       ),
-    ].filter(Boolean);
+    ];
+    // Cancel is offered while any job is still pending or running --
+    // a terminal build has nothing left to stop. Any active job's id
+    // targets the parent run.
+    const active = jobs.find((j) => isCancellableState(j.state));
+    if (active) {
+      rows.push(metaRow("actions", cancelBuildBtn(active.id)));
+    }
+    rows = rows.filter(Boolean);
     const table = h(
       "table",
       { class: "meta build-meta" },
@@ -2246,6 +2316,9 @@
         metaRow("started", j.started_at || "--"),
         metaRow("finished", j.finished_at || "--"),
         metaRow("duration", fmtDuration(j.duration_s)),
+        // Cancel acts on the parent run, so it stops the whole build,
+        // not just this job -- the button + its confirm say so.
+        isCancellableState(j.state) && metaRow("actions", cancelBuildBtn(j.id)),
       ),
     );
   }
