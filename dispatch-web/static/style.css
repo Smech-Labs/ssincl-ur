@@ -290,7 +290,7 @@ table.license-patterns td.reason {
    content, so text-overflow can clip; nowrap is inherited from the td
    default above. */
 .review-overview .review-rows td.review-free {
-  max-width: 0; overflow: hidden; text-overflow: ellipsis;
+  width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis;
 }
 .license-corpus .license-section h3 {
   font-family: var(--mono);
