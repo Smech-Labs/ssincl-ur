@@ -4928,6 +4928,23 @@
         return root;
       }
       const d = await r.json();
+      // The CVE group for this target's (name, version) -- one row in the
+      // review overview. Separate fetch (cve-api is a different journal);
+      // viewer-gated, so it carries the operator token and degrades to an
+      // "unavailable" status rather than failing the whole page.
+      const cve = { group: null, error: null };
+      const tname = d.target && d.target.name;
+      const tver =
+        d.target && d.target.version != null ? String(d.target.version) : null;
+      if (tname && tver) {
+        try {
+          const groups = (await apiGet("/cve/v1/groups")) || [];
+          cve.group =
+            groups.find((g) => g.source_name === tname && g.version === tver) || null;
+        } catch (e) {
+          cve.error = String((e && e.message) || e);
+        }
+      }
       clear(slot);
       // In-place contents modal for the build-outputs subpackages. The
       // scratch job-id comes from the proposal's winning attempt; a
@@ -4964,7 +4981,7 @@
             ),
         });
       }
-      slot.appendChild(renderTargetDetail(d, targetId, openContents));
+      slot.appendChild(renderTargetDetail(d, targetId, openContents, cve));
       // A deep link (?scratch=&subpkg= in the hash, set by a modifier-
       // click or a bookmark) opens the modal on first paint; every
       // open/close after that is DOM-only.
@@ -5129,7 +5146,140 @@
     ];
   }
 
-  function renderTargetDetail(d, targetId, onSubpkgClick) {
+  // A decide button for one CVE verdict (accept-risk / waive / reject):
+  // prompts for a mandatory rationale, then POSTs to cve-api. Shared by the
+  // target review overview and the CVE group-detail verdict form.
+  function cveDecideBtn(g, status, label, cls) {
+    return decideBtn(label, cls, async () => {
+      const v = await modalForm({
+        title: `${label}: ${g.source_name} ${g.version}`,
+        submitLabel: label,
+        danger: status === "Rejected",
+        fields: [
+          { key: "rationale", label: "rationale (required)", kind: "textarea", required: true },
+        ],
+      });
+      if (!v) return false;
+      return apiPost(`/cve/v1/groups/${encodeURIComponent(g.id)}/decide`, {
+        status,
+        rationale: v.rationale.trim(),
+      });
+    });
+  }
+
+  function reviewRow(actions, dim, status) {
+    return h(
+      "tr",
+      null,
+      h("td", { class: "actions" }, actions || h("span", { class: "muted" }, "--")),
+      h("td", { class: "review-dim" }, dim),
+      h("td", { class: "review-status" }, status),
+    );
+  }
+
+  // Unified per-target review overview: one row each for the three review
+  // dimensions -- License, Vulnerabilities, Code and outputs -- with action
+  // buttons on the left and status on the right. The deep-review surfaces
+  // (proposal diff, license scan evidence, CVE group detail) live in the
+  // sections below or on their own pages; this is the quick-action summary.
+  function renderTargetReview(d, cve, targetId) {
+    const t = d.target;
+
+    // 1. License -- reuse the existing scan cell for status; resolve when
+    // the daemon flagged the aggregate as needs_review.
+    const scans = d.license_scans || [];
+    const ls = scans.length
+      ? scans.find((x) => x.matches_sources === true) || scans[0]
+      : null;
+    const licActions =
+      ls && ls.status === "needs_review"
+        ? decideBtn("resolve license", "ok", () => licenseScanResolve(ls))
+        : null;
+    const licStatus = renderTargetLicenseCell(d.license_scans);
+
+    // 2. Vulnerabilities -- the CVE group for this (name, version), fetched
+    // by the caller. accept-risk / waive / reject when NeedsReview.
+    let cveActions = null;
+    let cveStatus;
+    const g = cve && cve.group;
+    if (cve && cve.error) {
+      cveStatus = h("span", { class: "muted", title: cve.error }, "unavailable (set token?)");
+    } else if (!g) {
+      cveStatus = h("span", { class: "empty" }, "not scanned");
+    } else if (g.status === "Clean") {
+      cveStatus = h("span", { class: "cve-status cve-status-clean" }, "clean");
+    } else {
+      const n = (g.cve_ids || []).length;
+      cveStatus = h("span", null, [
+        cveStatusBadge(g.status),
+        " ",
+        cveSevBadge(g.max_severity),
+        ` ${n} CVE${n === 1 ? "" : "s"} `,
+        g.kev_count > 0 ? cveKevCell(g.kev_count) : null,
+        " ",
+        h("a", { href: `#/cve/groups/${encodeURIComponent(g.id)}` }, "detail"),
+      ]);
+      if (g.status === "NeedsReview") {
+        cveActions = [
+          cveDecideBtn(g, "AcceptedRisk", "accept risk", "ok"),
+          cveDecideBtn(g, "Waived", "waive", null),
+          cveDecideBtn(g, "Rejected", "reject", "no"),
+        ];
+      }
+    }
+
+    // 3. Code and outputs -- the designer proposal decision (approve/reject
+    // the candidate recipe + its build outputs). Falls back to the target
+    // state when there is no open proposal to act on.
+    const pp = d.pending_proposal;
+    let codeActions = null;
+    let codeStatus;
+    if (pp && pp.state === "pending") {
+      codeStatus = h("span", { class: stateClass("pending") }, "pending decision");
+      const decide = (body) =>
+        apiPost(`/designer/v1/proposals/${encodeURIComponent(pp.id)}/decide`, body);
+      codeActions = [
+        decideBtn("approve", "ok", () => decide({ decision: "approve" })),
+        decideBtn("reject", "no", async () => {
+          const v = await modalForm({
+            title: "reject proposal",
+            submitLabel: "reject",
+            danger: true,
+            fields: [
+              {
+                key: "note",
+                label: "reason (optional)",
+                canned: ["not needed", "wrong approach", "duplicate"],
+              },
+            ],
+          });
+          if (!v) return false;
+          return decide({ decision: "reject", note: v.note || null });
+        }),
+      ];
+    } else {
+      codeStatus = h("span", { class: stateClass(t.state) }, t.state);
+    }
+
+    return h(
+      "div",
+      { class: "review-overview" },
+      h("h2", null, "review"),
+      h(
+        "table",
+        { class: "review-rows" },
+        h(
+          "tbody",
+          null,
+          reviewRow(licActions, "License", licStatus),
+          reviewRow(cveActions, "Vulnerabilities", cveStatus),
+          reviewRow(codeActions, "Code and outputs", codeStatus),
+        ),
+      ),
+    );
+  }
+
+  function renderTargetDetail(d, targetId, onSubpkgClick, cve) {
     const wrap = h("div", { class: "designer-target-detail" });
     const t = d.target;
 
@@ -5158,8 +5308,6 @@
         { class: t.recipe_path ? null : "empty" },
         renderRecipePathCell(t.recipe_path),
       ),
-      h("dt", null, "license"),
-      h("dd", null, renderTargetLicenseCell(d.license_scans)),
       h("dt", null, "attempts used"),
       h("dd", null, String(t.attempts_used)),
       h("dt", null, "created"),
@@ -5168,6 +5316,10 @@
       h("dd", { title: t.updated_at }, fmtAgo(t.updated_at)),
     );
     wrap.appendChild(meta);
+
+    // Unified review overview (License / Vulnerabilities / Code and
+    // outputs) -- the quick-action summary, right under the meta table.
+    wrap.appendChild(renderTargetReview(d, cve, targetId));
 
     // Pending proposal first (right under the summary table): it's the
     // actionable section, and its review diff is what an operator opens
@@ -7765,22 +7917,6 @@
   }
 
   function renderCveVerdictForm(g) {
-    const enc = encodeURIComponent(g.id);
-    const decide = (status, label) => async () => {
-      const v = await modalForm({
-        title: `${label}: ${g.source_name} ${g.version}`,
-        submitLabel: label,
-        danger: status === "Rejected",
-        fields: [
-          { key: "rationale", label: "rationale (required)", kind: "textarea", required: true },
-        ],
-      });
-      if (!v) return false;
-      return apiPost(`/cve/v1/groups/${enc}/decide`, {
-        status,
-        rationale: v.rationale.trim(),
-      });
-    };
     let body;
     if (g.status === "Rejected") {
       body = h(
@@ -7792,9 +7928,9 @@
       body = h(
         "div",
         { class: "actions" },
-        decideBtn("accept risk", "ok", decide("AcceptedRisk", "accept risk")),
-        decideBtn("waive", null, decide("Waived", "waive")),
-        decideBtn("reject", "no", decide("Rejected", "reject")),
+        cveDecideBtn(g, "AcceptedRisk", "accept risk", "ok"),
+        cveDecideBtn(g, "Waived", "waive", null),
+        cveDecideBtn(g, "Rejected", "reject", "no"),
       );
     }
     return h("div", { class: "license-section" }, h("h3", null, "decision"), body);
