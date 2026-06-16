@@ -244,11 +244,11 @@ table.license-patterns td.reason {
    #/license, but the same word also renders inline on the designer
    target page's license row (.target-meta), where it needs the
    amber. */
-.license-corpus .scan-status, .target-meta .scan-status { font-family: var(--mono); }
-.license-corpus .scan-status.auto, .target-meta .scan-status.auto { color: var(--ok); }
-.license-corpus .scan-status.resolved, .target-meta .scan-status.resolved { color: var(--link); }
-.license-corpus .scan-status.attached, .target-meta .scan-status.attached { color: var(--blocked); }
-.target-meta .scan-status.needs_review { color: var(--warn); }
+.license-corpus .scan-status, .target-meta .scan-status, .review-overview .scan-status { font-family: var(--mono); }
+.license-corpus .scan-status.auto, .target-meta .scan-status.auto, .review-overview .scan-status.auto { color: var(--ok); }
+.license-corpus .scan-status.resolved, .target-meta .scan-status.resolved, .review-overview .scan-status.resolved { color: var(--link); }
+.license-corpus .scan-status.attached, .target-meta .scan-status.attached, .review-overview .scan-status.attached { color: var(--blocked); }
+.target-meta .scan-status.needs_review, .review-overview .scan-status.needs_review { color: var(--warn); }
 .license-corpus td.mono { font-family: var(--mono); }
 /* -- CVE / vulnerability review badges -- */
 .license-corpus .cve-sev { font-family: var(--mono); font-weight: 600; }
@@ -258,12 +258,15 @@ table.license-patterns td.reason {
 .license-corpus .cve-sev-low,
 .license-corpus .cve-sev-unknown { color: var(--fg-mute); font-weight: 400; }
 .license-corpus .cve-kev { color: var(--fail); font-weight: 700; font-family: var(--mono); }
-.license-corpus .cve-status { font-family: var(--mono); }
-.license-corpus .cve-status-needsreview,
-.license-corpus .cve-status-acceptedrisk { color: var(--warn); }
-.license-corpus .cve-status-waived,
-.license-corpus .cve-status-clean { color: var(--ok); }
-.license-corpus .cve-status-rejected { color: var(--fail); font-weight: 600; }
+.cve-status { font-family: var(--mono); }
+/* CVE status colors -- shared by the CVE SPA and the target review overview
+   (unscoped). Unified state semantic: yellow = needs action, green =
+   auto-passable, blue = reviewed by a person. */
+.cve-status-needsreview { color: var(--warn); }
+.cve-status-clean { color: var(--ok); }
+.cve-status-acceptedrisk,
+.cve-status-waived,
+.cve-status-rejected { color: var(--link); }
 .license-corpus tr.cve-flagged > td { background: rgba(176, 0, 32, 0.06); }
 /* -- per-target unified review overview -- */
 .review-overview { margin: 0.6em 0 1.4em; }
@@ -292,6 +295,11 @@ table.license-patterns td.reason {
 .review-overview .review-rows td.review-free {
   width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis;
 }
+/* state-column semantic (matches the license/CVE status hues): yellow =
+   action needed, blue = reviewed by a person. green/auto come from the
+   scan-status/cve-status classes the license and CVE states reuse. */
+.review-overview .review-state .st-action { color: var(--warn); }
+.review-overview .review-state .st-done { color: var(--link); }
 .license-corpus .license-section h3 {
   font-family: var(--mono);
   font-size: 0.95em;

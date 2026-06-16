@@ -5297,30 +5297,19 @@
     } else if (!g) {
       cveState = h("span", { class: "empty" }, "not scanned");
     } else {
-      const words = {
-        NeedsReview: "needs review",
-        AcceptedRisk: "accepted",
-        Waived: "waived",
-        Rejected: "rejected",
-        Clean: "clean",
-      };
-      cveState = h(
-        "span",
-        { class: `cve-status cve-status-${String(g.status).toLowerCase()}` },
-        words[g.status] || g.status,
-      );
+      cveState = cveStatusBadge(g.status);
       cveDetail = h("a", { href: `#/cve/groups/${encodeURIComponent(g.id)}` }, "group");
       if (g.status === "Clean") {
         cveFree = h("span", { class: "muted" }, "no CVEs");
       } else {
         const n = (g.cve_ids || []).length;
         const summary =
-          `${n} CVE${n === 1 ? "" : "s"} · max CVSS ${cveCvss(g.max_cvss)} · ` +
+          `${n} CVE${n === 1 ? "" : "s"} · highest CVSS ${cveCvss(g.max_cvss)} · ` +
           `EPSS ${cvePct(g.max_epss)}${g.kev_count > 0 ? " · KEV" : ""}: ` +
           (g.cve_ids || []).join(", ");
         cveFree = h("span", { title: summary }, [
           g.kev_count > 0 ? [cveKevCell(g.kev_count), " "] : null,
-          `${n} CVE${n === 1 ? "" : "s"} · max CVSS ${cveCvss(g.max_cvss)} · EPSS ${cvePct(g.max_epss)}: `,
+          `${n} CVE${n === 1 ? "" : "s"} · highest CVSS ${cveCvss(g.max_cvss)} · EPSS ${cvePct(g.max_epss)}: `,
           h("span", { class: "mono" }, (g.cve_ids || []).join(", ")),
         ]);
       }
@@ -5339,7 +5328,7 @@
     let codeState;
     let codeFree = null;
     if (pp && pp.state === "pending") {
-      codeState = h("span", { class: stateClass("pending") }, "needs decision");
+      codeState = h("span", { class: "st-action" }, "needs decision");
       const decide = (body) =>
         apiPost(`/designer/v1/proposals/${encodeURIComponent(pp.id)}/decide`, body);
       codeDispo = [
@@ -5384,7 +5373,12 @@
       const prose = `${kind}${pp.rationale || "(no rationale)"}`;
       codeFree = h("span", { title: prose }, prose);
     } else {
-      codeState = h("span", { class: stateClass(t.state) }, t.state);
+      const reviewed = t.state === "promoted" || t.state === "accepted";
+      codeState = h(
+        "span",
+        { class: reviewed ? "st-done" : stateClass(t.state) },
+        t.state,
+      );
       const last = (d.decided_proposals || [])[0];
       if (last && last.rationale) {
         codeFree = h("span", { class: "muted", title: last.rationale }, last.rationale);
@@ -7776,9 +7770,22 @@
       ? h("span", { class: "cve-kev" }, `KEV ${n}`)
       : h("span", { class: "muted" }, "--");
   }
+  // Friendly status label, shared by the CVE SPA and the target review
+  // overview so the wording matches ("needs review", not "NeedsReview").
+  function cveStatusLabel(status) {
+    return (
+      {
+        NeedsReview: "needs review",
+        AcceptedRisk: "accepted",
+        Waived: "waived",
+        Rejected: "rejected",
+        Clean: "clean",
+      }[status] || String(status || "")
+    );
+  }
   function cveStatusBadge(status) {
     const s = String(status || "");
-    return h("span", { class: `cve-status cve-status-${s.toLowerCase()}` }, s);
+    return h("span", { class: `cve-status cve-status-${s.toLowerCase()}` }, cveStatusLabel(status));
   }
   function cvePct(x) {
     return x == null ? "--" : `${(x * 100).toFixed(1)}%`;
@@ -7887,7 +7894,7 @@
         licenseSection(
           "needs review",
           open.length,
-          ["", "package", "version", "cves", "max sev", "max epss", "kev", "fixed", "scanned"],
+          ["", "package", "version", "cves", "highest sev", "highest epss", "kev", "fixed", "scanned"],
           rows,
         ),
       );
@@ -7910,7 +7917,7 @@
         licenseSection(
           "settled",
           settled.length,
-          ["", "package", "version", "verdict", "max sev", "kev", "scanned"],
+          ["", "package", "version", "verdict", "highest sev", "kev", "scanned"],
           rows,
         ),
       );
