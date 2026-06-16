@@ -2,8 +2,10 @@ use autobuilder_api::JobId;
 
 use crate::Error;
 
-/// Opaque handle to a running worker subprocess. The scheduler holds
-/// one per in-flight job; cancellation flows through this handle.
+/// Opaque handle to a running worker subprocess, returned by
+/// [`WorkerHarness::spawn`] and consumed by [`WorkerHarness::wait`].
+/// Cancellation keys by `job_id` (see [`WorkerHarness::cancel`]), so a
+/// canceller that only knows the job id need not hold the handle.
 #[derive(Debug)]
 pub struct WorkerHandle {
     pub job_id: JobId,
@@ -28,7 +30,13 @@ pub enum WorkerExit {
 /// `NoopWorkerHarness` below is the test stub.
 pub trait WorkerHarness: Send + Sync {
     fn spawn(&self, job_id: &JobId) -> Result<WorkerHandle, Error>;
-    fn cancel(&self, handle: &WorkerHandle) -> Result<(), Error>;
+    /// Signal the in-flight worker for `job_id` to stop (SIGKILL). The
+    /// kill is fire-and-forget: a concurrent [`wait`](Self::wait) owns
+    /// reaping and will return [`WorkerExit::Killed`]. Returns `true`
+    /// if a live worker was found and signalled, `false` if there was
+    /// no in-flight worker for that job (already finished, or never
+    /// spawned in this process -- e.g. after a daemon restart).
+    fn cancel(&self, job_id: &JobId) -> Result<bool, Error>;
     fn wait(&self, handle: WorkerHandle) -> Result<WorkerExit, Error>;
 }
 
@@ -52,8 +60,8 @@ impl WorkerHarness for NoopWorkerHarness {
         Ok(WorkerExit::Ok)
     }
 
-    fn cancel(&self, _handle: &WorkerHandle) -> Result<(), Error> {
+    fn cancel(&self, _job_id: &JobId) -> Result<bool, Error> {
         // Nothing to cancel; a noop worker has no process to signal.
-        Ok(())
+        Ok(false)
     }
 }

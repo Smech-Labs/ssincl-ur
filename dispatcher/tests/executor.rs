@@ -183,8 +183,8 @@ impl WorkerHarness for ScriptedWorker {
             .unwrap_or(WorkerExit::Ok);
         Ok(exit)
     }
-    fn cancel(&self, _handle: &WorkerHandle) -> Result<(), Error> {
-        Ok(())
+    fn cancel(&self, _job_id: &JobId) -> Result<bool, Error> {
+        Ok(false)
     }
 }
 
@@ -691,8 +691,8 @@ impl WorkerHarness for ConcurrencyHarness {
         *self.current.lock().unwrap() -= 1;
         Ok(WorkerExit::Ok)
     }
-    fn cancel(&self, _handle: &WorkerHandle) -> Result<(), Error> {
-        Ok(())
+    fn cancel(&self, _job_id: &JobId) -> Result<bool, Error> {
+        Ok(false)
     }
 }
 

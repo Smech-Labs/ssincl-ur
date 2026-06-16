@@ -71,11 +71,12 @@ fn cancel_kills_long_running_subprocess() {
     );
     let handle = h.spawn(&JobId::from("j-sleep")).expect("spawn");
     let started = Instant::now();
-    h.cancel(&handle).expect("cancel");
-    // The cancel implementation reaps the child synchronously; a
-    // follow-up wait on the same job_id finds nothing and errors.
-    let err = h.wait(handle).expect_err("already reaped");
-    assert!(matches!(err, Error::WorkerSpawn { .. }), "{err:?}");
+    assert!(h.cancel(&JobId::from("j-sleep")).expect("cancel"), "live child");
+    // cancel only signals (SIGKILL); wait() owns reaping and observes
+    // the kill as WorkerExit::Killed -- the path the executor relies on
+    // to transition a cancelled job to Cancelled.
+    let exit = h.wait(handle).expect("wait reaps the killed child");
+    assert!(matches!(exit, WorkerExit::Killed { .. }), "{exit:?}");
     let elapsed = started.elapsed();
     assert!(
         elapsed < Duration::from_secs(5),
@@ -87,11 +88,10 @@ fn cancel_kills_long_running_subprocess() {
 fn cancel_unknown_job_is_noop_ok() {
     let (_tmp, sd) = state_dir();
     let h = harness_with_bin("/bin/true", sd);
-    h.cancel(&WorkerHandle {
-        job_id: JobId::from("nope"),
-        pid: 0,
-    })
-    .expect("cancel of unknown is silent");
+    assert!(
+        !h.cancel(&JobId::from("nope")).expect("cancel of unknown is silent"),
+        "no live child for an unknown job",
+    );
 }
 
 #[test]

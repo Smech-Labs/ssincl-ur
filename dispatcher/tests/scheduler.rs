@@ -5,11 +5,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use dispatcher::{
-    BuildMode, DispatchKind, DispatchRequest, Error, JobFilter, JobState, LocalScheduler, RecipeName,
-    RegistryConfig, RegistryName, Scheduler, SqliteStateStore, StageRepoName, StateStore, Trigger,
+    BuildMode, DispatchKind, DispatchRequest, Error, JobFilter, JobId, JobState, LocalScheduler,
+    RecipeName, RegistryConfig, RegistryName, Scheduler, SqliteStateStore, StageRepoName, StateStore,
+    Trigger, WorkerExit, WorkerHandle, WorkerHarness,
 };
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -380,6 +381,104 @@ fn cancel_run_emits_state_change_events() {
             other => panic!("unexpected event variant: {other:?}"),
         }
     }
+}
+
+/// Records every `cancel` call and reports a configurable liveness so
+/// the two `Running`-job paths in `cancel_run` can be exercised without
+/// a real subprocess: `found_live = true` mimics an in-flight worker
+/// (the executor would transition the job), `false` mimics no live
+/// worker (cancel_run must force the transition itself).
+struct RecordingHarness {
+    cancelled: Mutex<Vec<String>>,
+    found_live: bool,
+}
+
+impl WorkerHarness for RecordingHarness {
+    fn spawn(&self, job_id: &JobId) -> Result<WorkerHandle, Error> {
+        Ok(WorkerHandle { job_id: job_id.clone(), pid: 0 })
+    }
+    fn cancel(&self, job_id: &JobId) -> Result<bool, Error> {
+        self.cancelled.lock().unwrap().push(job_id.as_str().to_string());
+        Ok(self.found_live)
+    }
+    fn wait(&self, _handle: WorkerHandle) -> Result<WorkerExit, Error> {
+        Ok(WorkerExit::Ok)
+    }
+}
+
+// Dispatch a run, flip its layer-0 job to Running, then build a fresh
+// scheduler over the same state wired to `harness` and cancel. Returns
+// (run_id, the layer-0 job id, the rest) for assertions.
+fn dispatch_then_running(
+    fx: &Fixture,
+    harness: Arc<RecordingHarness>,
+) -> (dispatcher::RunId, JobId) {
+    let req = DispatchRequest {
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("test"),
+            recipe: None,
+        },
+        mode: BuildMode::Release,
+        trigger: Trigger::Scheduled,
+    };
+    let run_id = fx.scheduler.dispatch_run(req).unwrap();
+    let jobs = fx
+        .state
+        .list_jobs(&JobFilter { run_id: Some(run_id.clone()), ..Default::default() })
+        .unwrap();
+    let running = jobs.iter().find(|j| j.layer == 0).expect("a layer-0 job").id.clone();
+    assert!(fx.state.update_job_state(&running, JobState::Running).unwrap());
+
+    let registries = vec![RegistryConfig {
+        name: "test".to_string(),
+        git_url: "https://example.invalid/test".to_string(),
+        local_path: fx._dir.path().join("registry"),
+        default_stage_repo: "test-stage".to_string(),
+        default_mode: BuildMode::Release,
+        buildroot_repo: None,
+    }];
+    let scheduler = LocalScheduler::new(registries, fx.state.clone() as Arc<dyn StateStore>)
+        .with_harness(harness);
+    scheduler.cancel_run(&run_id).expect("cancel");
+    (run_id, running)
+}
+
+#[test]
+fn cancel_run_signals_live_worker_and_leaves_transition_to_executor() {
+    let fx = build_fixture();
+    let harness = Arc::new(RecordingHarness { cancelled: Mutex::new(vec![]), found_live: true });
+    let (run_id, running) = dispatch_then_running(&fx, harness.clone());
+
+    // The running job's worker was signalled...
+    assert_eq!(harness.cancelled.lock().unwrap().as_slice(), &[running.as_str().to_string()]);
+    // ...and cancel_run left its DB transition to the executor (which,
+    // in production, observes WorkerExit::Killed). So it is still Running.
+    let job = fx.state.get_job(&running).unwrap().unwrap();
+    assert_eq!(job.state, JobState::Running, "live-worker job is left for the executor");
+    // Every other (Pending) job was cancelled, and the run finished.
+    let jobs = fx
+        .state
+        .list_jobs(&JobFilter { run_id: Some(run_id.clone()), ..Default::default() })
+        .unwrap();
+    for j in jobs.iter().filter(|j| j.id != running) {
+        assert_eq!(j.state, JobState::Cancelled, "pending job {} cancelled", j.recipe.as_str());
+    }
+    assert!(fx.state.get_run(&run_id).unwrap().unwrap().finished_at.is_some());
+}
+
+#[test]
+fn cancel_run_force_cancels_running_job_with_no_live_worker() {
+    let fx = build_fixture();
+    // No live worker (daemon-restart scenario): cancel reports false.
+    let harness = Arc::new(RecordingHarness { cancelled: Mutex::new(vec![]), found_live: false });
+    let (_run_id, running) = dispatch_then_running(&fx, harness.clone());
+
+    // cancel was attempted...
+    assert_eq!(harness.cancelled.lock().unwrap().len(), 1);
+    // ...and with no worker to do it, cancel_run force-transitioned the
+    // orphaned Running job to Cancelled so it does not dangle.
+    let job = fx.state.get_job(&running).unwrap().unwrap();
+    assert_eq!(job.state, JobState::Cancelled, "orphaned running job force-cancelled");
 }
 
 #[test]

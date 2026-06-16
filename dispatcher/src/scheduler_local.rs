@@ -41,12 +41,18 @@ use crate::clock::now_rfc3339;
 use crate::config::RegistryConfig;
 use crate::scheduler::{DispatchKind, DispatchRequest, Scheduler};
 use crate::state::{JobFilter, StateStore};
+use crate::worker::WorkerHarness;
 
 /// Build a [`LocalScheduler`] from a list of registry configurations
 /// and a shared [`StateStore`].
 pub struct LocalScheduler {
     registries: BTreeMap<String, RegistryConfig>,
     state: Arc<dyn StateStore>,
+    /// Shared with the [`LayerExecutor`] so `cancel_run` can interrupt
+    /// the in-flight worker of a `Running` job. `None` (the default,
+    /// and what most tests construct) means cancellation only drains
+    /// `Pending` jobs -- there is no harness to signal a running build.
+    harness: Option<Arc<dyn WorkerHarness>>,
 }
 
 impl std::fmt::Debug for LocalScheduler {
@@ -67,13 +73,37 @@ impl LocalScheduler {
         LocalScheduler {
             registries: map,
             state,
+            harness: None,
         }
+    }
+
+    /// Wire the worker harness shared with the [`LayerExecutor`] so
+    /// `cancel_run` can SIGKILL a `Running` job's in-flight worker. The
+    /// daemon calls this; tests that don't exercise running-job
+    /// cancellation can skip it.
+    pub fn with_harness(mut self, harness: Arc<dyn WorkerHarness>) -> Self {
+        self.harness = Some(harness);
+        self
     }
 
     fn lookup_registry(&self, name: &RegistryName) -> Result<&RegistryConfig, Error> {
         self.registries
             .get(name.as_str())
             .ok_or_else(|| Error::RegistryUnknown(name.as_str().to_string()))
+    }
+
+    /// Transition a job to `Cancelled` and record the `StateChange`
+    /// event. Used by `cancel_run` for `Pending` jobs and for `Running`
+    /// jobs with no live worker to interrupt.
+    fn cancel_job_state(&self, id: &JobId, from: JobState, now: &str) -> Result<(), Error> {
+        self.state.update_job_state(id, JobState::Cancelled)?;
+        let event = JobEvent::StateChange {
+            ts: now.to_string(),
+            from,
+            to: JobState::Cancelled,
+        };
+        self.state.append_event(id, &event)?;
+        Ok(())
     }
 }
 
@@ -357,14 +387,20 @@ impl Scheduler for LocalScheduler {
     /// - Returns [`Error::Conflict`] if the run already has
     ///   `finished_at` set.
     /// - Marks every `Pending` job in the run as `Cancelled`, emits a
-    ///   `StateChange` event for each, increments `recipes_skip`, and
-    ///   sets `finished_at` on the run.
-    /// - `Running` jobs are **not** interrupted. The state machine has
-    ///   no state-check yet on `update_job_state`, so an already-
-    ///   running executor task could overwrite a `Cancelled` state on
-    ///   its next transition. Acceptable v0 caveat; real interruption
-    ///   needs either a watch channel into the executor or a state-
-    ///   machine-aware update_job_state. Documented in STATUS.toml.
+    ///   `StateChange` event for each, and increments `recipes_skip`.
+    /// - For every `Running` job, SIGKILLs its in-flight worker via the
+    ///   shared harness (when one is wired -- see [`Self::with_harness`]).
+    ///   The killed worker's exit is observed by the executor's
+    ///   `wait()`, which transitions the job `Running -> Cancelled` and
+    ///   accounts for it -- so a killed running job is *not* transitioned
+    ///   or counted here, avoiding a double count and the prior
+    ///   overwrite hazard. If the harness reports no live worker (e.g.
+    ///   the daemon restarted and no executor is parked on this job),
+    ///   the job is force-transitioned to `Cancelled` here so it does
+    ///   not dangle in `Running`.
+    /// - Sets `finished_at` on the run. The executor may also stamp it
+    ///   when its loop unwinds after the kill; the later write wins and
+    ///   both are harmless.
     fn cancel_run(&self, id: &RunId) -> Result<(), Error> {
         let run = self
             .state
@@ -384,16 +420,26 @@ impl Scheduler for LocalScheduler {
         let now = now_rfc3339();
         let mut cancelled = 0u32;
         for job in &jobs {
-            if job.state == JobState::Pending {
-                self.state
-                    .update_job_state(&job.id, JobState::Cancelled)?;
-                let event = JobEvent::StateChange {
-                    ts: now.clone(),
-                    from: JobState::Pending,
-                    to: JobState::Cancelled,
-                };
-                self.state.append_event(&job.id, &event)?;
-                cancelled += 1;
+            match job.state {
+                JobState::Pending => {
+                    self.cancel_job_state(&job.id, JobState::Pending, &now)?;
+                    cancelled += 1;
+                }
+                JobState::Running => {
+                    // Signal the worker; the executor's wait() turns the
+                    // kill into Running -> Cancelled. Only force the
+                    // transition ourselves when there is no live worker
+                    // to do it for us.
+                    let killed = match &self.harness {
+                        Some(h) => h.cancel(&job.id)?,
+                        None => false,
+                    };
+                    if !killed {
+                        self.cancel_job_state(&job.id, JobState::Running, &now)?;
+                        cancelled += 1;
+                    }
+                }
+                _ => {}
             }
         }
         let mut summary = run.summary;

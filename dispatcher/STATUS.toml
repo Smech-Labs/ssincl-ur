@@ -2,8 +2,23 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-15"
+last_updated = "2026-06-16"
 notes = """
+2026-06-16: cancel_run now interrupts RUNNING jobs, not just Pending
+ones. It SIGKILLs the in-flight worker via the harness shared with the
+LayerExecutor (LocalScheduler::with_harness wired in daemon::new); the
+executor's wait() observes WorkerExit::Killed and transitions the job
+Running -> Cancelled, so cancel_run does not double-transition or
+double-count it. A Running job with no live worker (e.g. after a daemon
+restart, where no executor is parked on it) is force-transitioned to
+Cancelled so it does not dangle. WorkerHarness::cancel is now
+signal-only (SIGKILL, no synchronous reap; returns whether a live
+worker was found) -- the prior reap-and-remove made a concurrent wait()
+error instead of returning Killed. This replaces the old v0 "Running
+jobs are not interrupted" caveat. NOTE: a cancelled job's work dir
+still lingers until GC (work_retention_days); immediate disk reclaim on
+operator cancel is a possible follow-up.
+
 2026-06-15: KNOWN LIMITATION (review-surfaced, not a regression) --
 the crate carries a 129-site result_large_err clippy cluster (117 fn +
 12 closure), the workspace's single largest. It roots in one oversized

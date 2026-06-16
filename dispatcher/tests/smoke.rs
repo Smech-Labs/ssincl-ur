@@ -258,7 +258,7 @@ impl WorkerHarness for StubWorker {
     fn spawn(&self, _: &JobId) -> Result<WorkerHandle, Error> {
         Err(Error::NotImplemented)
     }
-    fn cancel(&self, _: &WorkerHandle) -> Result<(), Error> {
+    fn cancel(&self, _: &JobId) -> Result<bool, Error> {
         Err(Error::NotImplemented)
     }
     fn wait(&self, _: WorkerHandle) -> Result<WorkerExit, Error> {

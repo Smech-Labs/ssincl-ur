@@ -72,10 +72,6 @@ impl Daemon {
 
         let store: Arc<dyn StateStore> =
             Arc::new(SqliteStateStore::open(&config.state_dir)?);
-        let scheduler: Arc<dyn Scheduler> = Arc::new(LocalScheduler::new(
-            config.registries.clone(),
-            store.clone(),
-        ));
         let verifier: Arc<dyn TokenVerifier> =
             Arc::new(PasetoTokenVerifier::from_hex_key(&config.auth_verify_key_hex)?);
         let bus = Arc::new(EventBus::default());
@@ -97,6 +93,13 @@ impl Daemon {
                 ))
             }
         };
+        // The scheduler shares the harness with the executor so
+        // cancel_run can SIGKILL a Running job's worker; the executor's
+        // wait() then transitions it to Cancelled.
+        let scheduler: Arc<dyn Scheduler> = Arc::new(
+            LocalScheduler::new(config.registries.clone(), store.clone())
+                .with_harness(harness.clone()),
+        );
         let run_record_sink: Arc<dyn crate::publisher::StageRepoPublisher> = Arc::new(
             crate::publisher_fs::FilesystemPublisher::from_stage_repo_configs(&config.stage_repos),
         );

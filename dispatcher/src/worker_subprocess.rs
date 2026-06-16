@@ -190,21 +190,21 @@ impl WorkerHarness for SubprocessWorkerHarness {
         }
     }
 
-    fn cancel(&self, handle: &WorkerHandle) -> Result<(), Error> {
+    fn cancel(&self, job_id: &JobId) -> Result<bool, Error> {
         let mut children = self.lock_children()?;
-        match children.get_mut(handle.job_id.as_str()) {
+        match children.get_mut(job_id.as_str()) {
             Some(child) => {
-                // Child::kill sends SIGKILL on Unix. The wait()
-                // polling loop will observe the resulting exit and
-                // return WorkerExit::Killed { signal: 9 }.
+                // Child::kill sends SIGKILL on Unix. We do NOT reap
+                // here: the executor is parked in wait() for this job
+                // (a job is only Running because wait() is polling it),
+                // and its next poll observes the exit, reaps, removes,
+                // and returns WorkerExit::Killed { signal: 9 } -- which
+                // the executor maps to Cancelled. Reaping here would
+                // race that wait() into a "no in-flight child" error.
                 let _ = child.kill();
-                // Reap immediately so the wait() loop on another
-                // thread doesn't race with us.
-                let _ = child.wait();
-                children.remove(handle.job_id.as_str());
-                Ok(())
+                Ok(true)
             }
-            None => Ok(()),
+            None => Ok(false),
         }
     }
 }
