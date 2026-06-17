@@ -9989,7 +9989,7 @@
               h("td", { class: u.available ? "up-behind" : "fg-mute" }, u.available || "-"),
               h("td", { class: u.available ? "up-behind" : "fg-mute" }, u.behind_age || "-"),
               u.target
-                ? h("td", null, h("a", { class: "id-target", href: targetHref(u.target) }, u.target))
+                ? h("td", null, h("a", { class: "id-target", href: targetHref(u.target), title: u.target }, shortHash(u.target)))
                 : h("td", { class: "fg-mute" }, "-"),
               h("td", { class: "fg-mute backend" }, u.backend),
               h("td", { class: upstreamOutcomeClass(u), title: u.detail }, u.outcome),
