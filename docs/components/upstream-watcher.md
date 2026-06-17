@@ -15,6 +15,15 @@ The watcher never writes the canonical recipe tree. Its bump output is candidate
 - **Depends on:** designer (the designer-mcp tool surface is the handoff contract); foundation crates for transport. No library coupling to autobuilder-core: the build of a bumped candidate is triggered by the designer/dispatcher, not by the watcher.
 - **Depended on by:** the maintainer workflow -- upstream releases -> watcher submits a bump candidate -> designer builds and gates it -> maintainer reviews and approves in dispatch-web.
 
+## Coverage model
+
+**Watch everything by default. Coverage is opt-out, not opt-in.**
+
+- The watched set lives in a watcher-owned **SQLite DB** (one row per registry recipe), not a hand-maintained config file. There is no config generator, no generated watch-config TOML, and **no "drift"** -- a recipe absent from the watch set is a bug, not a state.
+- **Auto-population by backfill reconcile.** On startup and on a timer, the watcher scans the canonical recipe registry and upserts a row for every recipe it does not yet track. A newly promoted package is watched within one backfill interval, with no coupling to the promotion path. Backend is inferred at insert time (a github.com source url -> GitHub releases; else Anitya by recipe name); a source-less recipe (a synthetic package, e.g. `filesystem`) is recorded **`unwatchable`**, never silently dropped.
+- **Opt-out, surfaced.** `unwatchable` rows and operator-disabled rows are the only items that need a human. dispatch-web surfaces them at the top of the Upstreams view; a curator either assigns a backend (or index + pattern) to make a row watchable, or disables it with a reason. Disabled rows neither poll nor nag.
+- **Curation is the only durable human input.** `make export` carries only the non-derivable decisions -- manual backend assignments, track constraints, and disable + reason. Auto-inserted rows are rebuilt by backfill on each machine and are never exported.
+
 ## Public API surface (CLI / service config)
 
 ```rust
@@ -42,7 +51,8 @@ fetcher pattern); the concrete client speaks MCP to designer-mcp.
 
 ## Key invariants
 
-- Stateless polling: no in-memory cache that affects correctness. Last-seen-version state lives in a per-upstream state file owned by the watcher (outside the canonical recipe tree).
+- Watch-by-default: every registry recipe is watched unless explicitly disabled or inferred unwatchable. No opt-in step, no drift.
+- Stateless polling: no in-memory cache that affects correctness. All watcher state -- the watch registry, per-upstream last-seen, and per-poll status -- lives in a single watcher-owned SQLite DB outside the canonical recipe tree; the watcher reads it fresh per poll.
 - Idempotent: polling twice for the same version doesn't submit two candidates. Two layers: the watcher's last-seen state, and the designer's own same-NVR dedup.
 - Read-only on the recipe tree: the watcher reads `recipe.toml` to plan a bump; the bumped text goes to the designer as candidate content. Nothing under the canonical tree is ever written by the watcher.
 - Rate-limited: respects upstream API rate limits (especially GitHub).
