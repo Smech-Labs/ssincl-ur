@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use autobuilder_api::{SourceDiffEntry, SourceDiffFile, SourceDiffStat, SourceDiffStatus};
 use similar::{ChangeTag, TextDiff};
@@ -45,10 +46,18 @@ const RENAME_THRESHOLD: f32 = 0.5;
 /// pathological release (mass move) cannot stall a stat request.
 const RENAME_PAIR_BUDGET: usize = 4_000;
 
-/// Per-side byte cap for the `file` endpoint. Nobody reads a 40k-line
-/// regenerated `configure` inline; the diffstat row already told the
-/// story. Beyond this, `file` returns sizes only.
+/// Rendered-diff byte cap for the `file` endpoint. Nobody reads a
+/// 40k-line regenerated `configure` inline; the diffstat row already
+/// told the story. The cap is on the unified-diff output, not the file
+/// size: a small change to a large file still renders, while a wholesale
+/// rewrite returns sizes only.
 const FILE_DIFF_MAX_BYTES: u64 = 1 << 20;
+
+/// Wall-clock bound on the Myers diff. A small edit to a large file
+/// converges well under this; a wholesale rewrite would otherwise be
+/// O(N*D) and stall the request, so past the deadline `similar` falls
+/// back to a coarser (larger) diff that the byte cap then rejects.
+const FILE_DIFF_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Bytes sniffed for a NUL when deciding "binary".
 const BINARY_SNIFF_BYTES: usize = 8192;
@@ -487,11 +496,6 @@ fn load_side(root: &Path, rel: &Path) -> Result<Option<Side>, Error> {
     }
 }
 
-/// Either side past the inline-diff byte cap: render sizes only.
-fn exceeds_diff_cap(old_bytes: u64, new_bytes: u64) -> bool {
-    old_bytes > FILE_DIFF_MAX_BYTES || new_bytes > FILE_DIFF_MAX_BYTES
-}
-
 fn compute_file(
     old_root: &Path,
     new_root: &Path,
@@ -517,17 +521,9 @@ fn compute_file(
 
     let any_binary = old.as_ref().is_some_and(|s| is_binary(&s.bytes))
         || new.as_ref().is_some_and(|s| is_binary(&s.bytes));
-    let too_large = exceeds_diff_cap(old_bytes, new_bytes);
 
     let (diff, note) = if any_binary {
         (None, Some("binary; sizes only".to_string()))
-    } else if too_large {
-        (
-            None,
-            Some(format!(
-                "file exceeds {FILE_DIFF_MAX_BYTES}-byte diff cap; sizes only"
-            )),
-        )
     } else {
         let empty: &[u8] = &[];
         let old_b = old.as_ref().map(|s| s.bytes.as_slice()).unwrap_or(empty);
@@ -537,11 +533,22 @@ fn compute_file(
                 (None, Some("no content change".to_string()))
             }
             (Ok(ot), Ok(nt)) => {
-                let text = TextDiff::from_lines(ot, nt)
+                let text = TextDiff::configure()
+                    .timeout(FILE_DIFF_TIMEOUT)
+                    .diff_lines(ot, nt)
                     .unified_diff()
                     .header(&format!("a/{path}"), &format!("b/{path}"))
                     .to_string();
-                (Some(text), None)
+                if text.len() as u64 > FILE_DIFF_MAX_BYTES {
+                    (
+                        None,
+                        Some(format!(
+                            "diff exceeds {FILE_DIFF_MAX_BYTES}-byte cap; sizes only"
+                        )),
+                    )
+                } else {
+                    (Some(text), None)
+                }
             }
             _ => (None, Some("not valid UTF-8; sizes only".to_string())),
         }
@@ -725,16 +732,36 @@ mod tests {
     }
 
     #[test]
-    fn file_endpoint_caps_large_files() {
+    fn file_endpoint_caps_on_diff_size_not_file_size() {
+        // A wholesale rewrite of a big file: every line changes, so the
+        // rendered diff is roughly twice the file -- past the cap.
         let (_t, cache, cr) = setup();
-        let big_old = vec![b'a'; (FILE_DIFF_MAX_BYTES + 10) as usize];
-        let mut big_new = big_old.clone();
-        big_new[0] = b'b';
-        let old = seed(&cr, &[("pkg-1.0/big.txt", &big_old)]);
-        let new = seed(&cr, &[("pkg-1.1/big.txt", &big_new)]);
+        let lines = (FILE_DIFF_MAX_BYTES / 8 + 8) as usize;
+        let big_old: String = (0..lines).map(|i| format!("old{i}\n")).collect();
+        let big_new: String = (0..lines).map(|i| format!("new{i}\n")).collect();
+        let old = seed(&cr, &[("pkg-1.0/big.txt", big_old.as_bytes())]);
+        let new = seed(&cr, &[("pkg-1.1/big.txt", big_new.as_bytes())]);
         let f = cache.file(&old, &new, "big.txt").unwrap();
         assert!(f.diff.is_none());
         assert!(f.note.unwrap().contains("cap"));
+    }
+
+    #[test]
+    fn file_endpoint_renders_small_diff_of_large_file() {
+        // A big file with a one-line change: file size is past the cap,
+        // but the diff is tiny, so it must still render inline.
+        let (_t, cache, cr) = setup();
+        let lines = (FILE_DIFF_MAX_BYTES / 8 + 8) as usize;
+        let big_old: String = (0..lines).map(|i| format!("line{i}\n")).collect();
+        let big_new = big_old.replacen("line0\n", "changed0\n", 1);
+        let old = seed(&cr, &[("pkg-1.0/big.txt", big_old.as_bytes())]);
+        let new = seed(&cr, &[("pkg-1.1/big.txt", big_new.as_bytes())]);
+        assert!(big_old.len() as u64 > FILE_DIFF_MAX_BYTES);
+        let f = cache.file(&old, &new, "big.txt").unwrap();
+        assert!(f.note.is_none(), "note was: {:?}", f.note);
+        let diff = f.diff.expect("text diff");
+        assert!(diff.contains("-line0"), "diff was: {diff}");
+        assert!(diff.contains("+changed0"), "diff was: {diff}");
         assert!(f.new_bytes > FILE_DIFF_MAX_BYTES);
     }
 
@@ -853,14 +880,6 @@ mod tests {
         let (added, removed, binary) = line_delta(b"a\x00b", b"text");
         assert!(binary);
         assert_eq!((added, removed), (0, 0));
-    }
-
-    #[test]
-    fn exceeds_diff_cap_trips_only_strictly_over_the_cap() {
-        assert!(!exceeds_diff_cap(0, 0));
-        assert!(!exceeds_diff_cap(FILE_DIFF_MAX_BYTES, FILE_DIFF_MAX_BYTES));
-        assert!(exceeds_diff_cap(FILE_DIFF_MAX_BYTES + 1, 0));
-        assert!(exceeds_diff_cap(0, FILE_DIFF_MAX_BYTES + 1));
     }
 
     #[test]
