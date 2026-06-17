@@ -31,6 +31,7 @@ pub mod generate;
 mod github;
 pub mod handoff;
 mod index;
+pub mod reconcile;
 mod state;
 pub mod status;
 pub mod track;
@@ -52,4 +53,5 @@ pub use watch::{
     poll_once_with, submit_once, submit_once_with, watch,
 };
 pub use status::StatusRecord;
+pub use reconcile::{ReconcileReport, ServiceDefaults, reconcile, watch_entry};
 pub use watchfile::{Coverage, WatchEntry, WatchSet, coverage};
