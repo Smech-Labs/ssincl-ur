@@ -35,6 +35,18 @@ pub struct StatusRecord {
     /// Consecutive failures (drives backoff); 0 when healthy.
     #[serde(default)]
     pub consecutive_failures: u32,
+    /// When the canonical recipe lags upstream: the newer version
+    /// `last_seen` advanced to (a submitted bump) that the recipe has
+    /// not adopted yet. `None` once the recipe catches up. This is the
+    /// actionable signal -- a release waiting on review/promotion --
+    /// distinct from `last_poll`, which only says when we last looked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available: Option<String>,
+    /// Unix seconds the `available` lag was first observed; carried
+    /// across polls while the lagging version is unchanged, so its age
+    /// measures how long the release has waited, not since the last poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind_since: Option<u64>,
 }
 
 /// Seconds since the unix epoch, now. Saturates to 0 before 1970
@@ -60,6 +72,14 @@ pub fn write(state_root: &Path, rec: &StatusRecord) -> Result<(), Error> {
     let path = status_path(state_root, &rec.name);
     let text = toml::to_string(rec).map_err(|source| Error::Serialize { source })?;
     repo_layout::atomic_write(&path, text.as_bytes()).map_err(|source| Error::Write { path, source })
+}
+
+/// Load one upstream's status record, or `None` if it was never
+/// polled (or the file is unreadable -- best-effort, like
+/// [`load_all`]). Used to carry `behind_since` forward across polls.
+pub fn load(state_root: &Path, name: &str) -> Option<StatusRecord> {
+    let text = std::fs::read_to_string(status_path(state_root, name)).ok()?;
+    toml::from_str(&text).ok()
 }
 
 /// Load every status record under `state_root`, sorted by name. A
@@ -110,6 +130,8 @@ mod tests {
             detail: "d".into(),
             flagged: false,
             consecutive_failures: 0,
+            available: None,
+            behind_since: None,
         }
     }
 
@@ -122,6 +144,24 @@ mod tests {
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].name, "acl");
         assert_eq!(all[1].name, "zlib");
+    }
+
+    #[test]
+    fn behind_fields_roundtrip_and_single_load() {
+        let dir = tempdir().unwrap();
+        let mut r = rec("acl", "submitted");
+        r.available = Some("2.3.2".into());
+        r.behind_since = Some(1_700_000_500);
+        write(dir.path(), &r).unwrap();
+        let got = load(dir.path(), "acl").unwrap();
+        assert_eq!(got.available.as_deref(), Some("2.3.2"));
+        assert_eq!(got.behind_since, Some(1_700_000_500));
+        // A caught-up record omits both keys from the file entirely.
+        write(dir.path(), &rec("zlib", "unchanged")).unwrap();
+        let text = std::fs::read_to_string(status_path(dir.path(), "zlib")).unwrap();
+        assert!(!text.contains("available"), "{text}");
+        assert!(!text.contains("behind_since"), "{text}");
+        assert!(load(dir.path(), "never-polled").is_none());
     }
 
     #[test]

@@ -398,7 +398,17 @@ impl Scheduler {
                     emit(&format!("{name}: error: {e}; backing off {}s", wait.as_secs()));
                 }
             }
-            let record = status_record(&name, &result, slot.failures);
+            let now = status::now_unix();
+            let prior = status::load(&slot.entry.config.state_root, &name);
+            let (available, behind_since) = behind_state(&slot.entry, prior.as_ref(), now);
+            let record = status_record(
+                &name,
+                &result,
+                slot.failures,
+                now,
+                available,
+                behind_since,
+            );
             if let Err(e) = status::write(&slot.entry.config.state_root, &record) {
                 emit(&format!("{name}: status write failed: {e}"));
             }
@@ -408,8 +418,17 @@ impl Scheduler {
     }
 }
 
-/// Build the observability record for a just-finished poll.
-fn status_record(name: &str, result: &Result<Outcome, Error>, failures: u32) -> status::StatusRecord {
+/// Build the observability record for a just-finished poll. `now`,
+/// `available` and `behind_since` come from the caller so the
+/// last-poll stamp and the behind-age share one clock.
+fn status_record(
+    name: &str,
+    result: &Result<Outcome, Error>,
+    failures: u32,
+    now: u64,
+    available: Option<String>,
+    behind_since: Option<u64>,
+) -> status::StatusRecord {
     let (outcome, detail, flagged) = match result {
         Ok(o) => {
             let kind = match o {
@@ -425,12 +444,48 @@ fn status_record(name: &str, result: &Result<Outcome, Error>, failures: u32) -> 
     };
     status::StatusRecord {
         name: name.to_string(),
-        last_poll: status::now_unix(),
+        last_poll: now,
         outcome,
         detail,
         flagged,
         consecutive_failures: failures,
+        available,
+        behind_since,
     }
+}
+
+/// Whether the canonical recipe still lags the version the watcher
+/// last advanced `last_seen` to (a submitted-but-unpromoted bump),
+/// and since when. `last_seen` jumps to the observed version the
+/// instant a bump is handed off, so a recipe that has not caught up
+/// reads as behind every poll thereafter -- the actionable backlog a
+/// fresh `last_poll` stamp would otherwise hide. `behind_since` is
+/// carried from `prior` while the lagging version is unchanged, so it
+/// measures how long the release has waited, not since the last poll.
+fn behind_state(
+    entry: &WatchEntry,
+    prior: Option<&status::StatusRecord>,
+    now: u64,
+) -> (Option<String>, Option<u64>) {
+    let Ok(name) = upstream_name(&entry.config) else {
+        return (None, None);
+    };
+    let Ok(current) = bump::current_version(&entry.config.recipe_dir) else {
+        return (None, None);
+    };
+    let Ok(Some(state)) = load(&entry.config.state_root, name) else {
+        return (None, None);
+    };
+    if !crate::version::is_behind(&current, &state.last_seen) {
+        return (None, None);
+    }
+    let since = match prior {
+        Some(p) if p.available.as_deref() == Some(state.last_seen.as_str()) => {
+            p.behind_since.unwrap_or(now)
+        }
+        _ => now,
+    };
+    (Some(state.last_seen), Some(since))
 }
 
 fn describe(outcome: &Outcome) -> String {
@@ -1125,6 +1180,100 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         assert_eq!(recs[0].name, "repo");
         assert_eq!(recs[0].outcome, "already-current");
         assert_eq!(recs[0].consecutive_failures, 0);
+    }
+
+    fn behind_prior(available: &str, since: u64) -> status::StatusRecord {
+        status::StatusRecord {
+            name: "repo".into(),
+            last_poll: since,
+            outcome: "submitted".into(),
+            detail: "d".into(),
+            flagged: false,
+            consecutive_failures: 0,
+            available: Some(available.into()),
+            behind_since: Some(since),
+        }
+    }
+
+    #[test]
+    fn behind_state_flags_recipe_lagging_last_seen_and_carries_since() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path()); // recipe version 1.2.2
+        // last_seen advanced past the recipe (a bump was submitted).
+        store(
+            &e.config.state_root,
+            "repo",
+            &TreeState {
+                last_seen: "v1.2.3".into(),
+            },
+        )
+        .unwrap();
+        // First observation of the lag: no prior -> since = now.
+        let (avail, since) = behind_state(&e, None, 1000);
+        assert_eq!(avail.as_deref(), Some("v1.2.3"));
+        assert_eq!(since, Some(1000));
+        // A later poll with the same lag carries the original since,
+        // so the age accrues rather than resetting each poll.
+        let prior = behind_prior("v1.2.3", 1000);
+        let (avail, since) = behind_state(&e, Some(&prior), 9999);
+        assert_eq!(avail.as_deref(), Some("v1.2.3"));
+        assert_eq!(since, Some(1000));
+    }
+
+    #[test]
+    fn behind_state_resets_since_when_a_newer_release_lands() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        store(
+            &e.config.state_root,
+            "repo",
+            &TreeState {
+                last_seen: "v1.3.0".into(),
+            },
+        )
+        .unwrap();
+        // The lagging version moved on (v1.2.3 -> v1.3.0): start fresh.
+        let prior = behind_prior("v1.2.3", 1000);
+        let (avail, since) = behind_state(&e, Some(&prior), 9999);
+        assert_eq!(avail.as_deref(), Some("v1.3.0"));
+        assert_eq!(since, Some(9999));
+    }
+
+    #[test]
+    fn behind_state_is_none_when_caught_up_or_missing() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path()); // recipe 1.2.2
+        // No state yet -> nothing to be behind on.
+        assert_eq!(behind_state(&e, None, 1000), (None, None));
+        // Recipe matches last_seen -> caught up.
+        store(
+            &e.config.state_root,
+            "repo",
+            &TreeState {
+                last_seen: "1.2.2".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(behind_state(&e, None, 1000), (None, None));
+    }
+
+    #[test]
+    fn scheduler_records_behind_after_a_submitted_bump() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path()); // recipe version 1.2.2
+        let state_root = e.config.state_root.clone();
+        let t0 = Instant::now();
+        let mut s = Scheduler::new(vec![e], t0).unwrap();
+        // Poll observes a newer release -> Submitted advances last_seen
+        // to v1.2.3 while the recipe stays at 1.2.2. GETs: release +
+        // tags history (branch check).
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3")), (200, "[]")]);
+        let h = MockHandoff::new();
+        s.run_due_with(t0, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {});
+        let rec = crate::status::load(&state_root, "repo").unwrap();
+        assert_eq!(rec.outcome, "submitted");
+        assert_eq!(rec.available.as_deref(), Some("v1.2.3"));
+        assert!(rec.behind_since.is_some());
     }
 
     #[test]

@@ -2,8 +2,21 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-06-16"
+last_updated = "2026-06-17"
 notes = """
+2026-06-17: status records gained behind-tracking. Each poll the
+Scheduler compares the canonical recipe's current version against the
+watcher's last_seen (which advances the instant a bump is submitted);
+when the recipe still lags, the StatusRecord carries `available` (the
+waiting version) + `behind_since` (unix secs, carried across polls so
+the age reflects how long the release has waited, not since the last
+poll). This surfaces submitted-but-unpromoted bumps that otherwise read
+as a reassuring "unchanged, just polled". version::is_behind is the
+conservative comparator (unorderable rc/date tag -> not behind);
+status::load reads one record to carry behind_since forward. dispatch-web
+reads these fields to bubble actionable upstreams to the top of the
+Upstreams SPA. No change to the idempotent poll core.
+
 2026-06-16: `bump` subcommand gained a major-series guardrail. It no
 longer hardcodes track=None ("go to latest"); it now defaults to pinning
 the recipe's current major (bump::current_version -> Track::pin_major), so

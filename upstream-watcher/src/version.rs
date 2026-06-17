@@ -133,6 +133,18 @@ pub(crate) fn is_downgrade_or_same(target: &str, current: &str) -> bool {
     }
 }
 
+/// True when `available` is strictly newer than the recipe's
+/// `current` version -- the recipe lags the upstream release the
+/// watcher already advanced `last_seen` to. Conservative: an
+/// unorderable pair (rc / date tag) is reported "not behind", so a
+/// pre-release never shows up as a pending upgrade.
+pub(crate) fn is_behind(current: &str, available: &str) -> bool {
+    match (Version::parse(current), Version::parse(available)) {
+        (Some(c), Some(a)) => a > c,
+        _ => false,
+    }
+}
+
 /// The shape of an upstream tag around its embedded version: a
 /// literal prefix and a digit-group separator. Calibrated against
 /// the 2026-06-07 corpus sweep (upstream-sweep-2026-06-07.md):
@@ -201,7 +213,7 @@ pub(crate) fn normalize(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Series, TagTemplate, Version, is_downgrade_or_same, normalize};
+    use super::{Series, TagTemplate, Version, is_behind, is_downgrade_or_same, normalize};
 
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()
@@ -218,6 +230,17 @@ mod tests {
         // (let plan's equality check decide).
         assert!(!is_downgrade_or_same("3.6.2rc1", "3.5.6"));
         assert!(!is_downgrade_or_same("3.6.2", "main"));
+    }
+
+    #[test]
+    fn is_behind_detects_a_strictly_newer_available() {
+        assert!(is_behind("1.2.2", "1.2.3"));
+        assert!(is_behind("1.2.2", "v1.2.3"), "tag prefix normalized");
+        assert!(is_behind("2.4.9", "2.5.20"));
+        assert!(!is_behind("1.2.3", "1.2.3"), "caught up");
+        assert!(!is_behind("1.2.3", "1.2.2"), "recipe ahead");
+        assert!(!is_behind("1.2", "1.2.0"), "trailing-zero equal");
+        assert!(!is_behind("1.2.2", "1.2.3rc1"), "unorderable -> not behind");
     }
 
     #[test]
