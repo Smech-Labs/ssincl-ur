@@ -9905,6 +9905,58 @@
     return "fg-mute";
   }
 
+  // Curator write: stop watching a recipe, with a reason. Prompts, then
+  // POSTs with the pasted token; dispatch-web verifies Curator + writes
+  // the watch DB. apiPost throws on 401/403/503, surfaced by decideBtn.
+  async function disableUpstreamRun(name) {
+    const reason = window.prompt(`Disable watching ${name} -- reason?`, "");
+    if (reason === null) return false;
+    await apiPost(`/local/upstreams/${encodeURIComponent(name)}/disable`, { reason });
+  }
+
+  // Curator write: assign a backend and (re-)watch. One prompt picks the
+  // backend kind + value; index also asks for a filename regex; an
+  // optional version track applies to all.
+  async function assignUpstreamRun(name) {
+    const spec = window.prompt(
+      `Assign backend for ${name}:\n  anitya <package>\n  github <owner/repo>\n  index <url>`,
+      `anitya ${name}`,
+    );
+    if (spec === null) return false;
+    const parts = spec.trim().split(/\s+/);
+    const kind = (parts[0] || "").toLowerCase();
+    const value = parts.slice(1).join(" ");
+    if (!value) {
+      await modalInfo("assign", "need a value, e.g. 'anitya gnupg2'");
+      return false;
+    }
+    const body = {};
+    if (kind === "anitya") body.anitya = value;
+    else if (kind === "github") body.github = value;
+    else if (kind === "index") {
+      body.index = value;
+      const pat = window.prompt(`Filename regex for ${name} (one capture group):`, `${name}-([0-9.]+)\\.tar\\.xz`);
+      if (pat === null) return false;
+      if (pat) body.pattern = pat;
+    } else {
+      await modalInfo("assign", `unknown backend "${kind}" -- use anitya, github, or index`);
+      return false;
+    }
+    const track = window.prompt(`Optional version track for ${name} (e.g. {int}.{even}); blank for none:`, "");
+    if (track && track.trim()) body.track = track.trim();
+    await apiPost(`/local/upstreams/${encodeURIComponent(name)}/assign`, body);
+  }
+
+  function curateBtns(name, state) {
+    return [
+      " ",
+      decideBtn("assign", "", () => assignUpstreamRun(name), null, "Assign a backend and watch (Curator token)"),
+      state === "disabled"
+        ? null
+        : decideBtn("disable", "danger", () => disableUpstreamRun(name), null, "Stop watching this recipe (Curator token)"),
+    ];
+  }
+
   function renderUpstreams(d) {
     const wrap = h("div");
 
@@ -9924,6 +9976,31 @@
               h("span", { class: "id-recipe" }, r.name),
               h("span", { class: r.state === "disabled" ? "fg-mute" : "up-behind" }, ` ${r.state}`),
               r.reason ? ` -- ${r.reason}` : ` (${r.backend})`,
+              ...curateBtns(r.name, r.state),
+            ),
+          ),
+        ),
+      );
+    }
+
+    // Watched rows erroring on their poll -- usually a wrong inferred
+    // backend (mis-mapped Anitya name, a release-asset url). Curatable
+    // here too: assign the right backend, or disable.
+    const erroring = d.upstreams.filter((u) => u.outcome === "error");
+    if (erroring.length) {
+      wrap.appendChild(h("h2", null, "watch errors -- may need a backend fix"));
+      wrap.appendChild(
+        h(
+          "ul",
+          { class: "up-flagged" },
+          erroring.map((u) =>
+            h(
+              "li",
+              null,
+              h("span", { class: "id-recipe" }, u.name),
+              h("span", { class: "fg-mute" }, ` ${u.backend}`),
+              u.detail ? h("span", { class: "s-failed" }, ` -- ${u.detail}`) : null,
+              ...curateBtns(u.name, "watched"),
             ),
           ),
         ),
