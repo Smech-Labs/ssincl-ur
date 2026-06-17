@@ -7,16 +7,22 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Query, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use serde::Deserialize;
+
+use autobuilder_api::Role;
+use dispatch_token::verify::{AuthorizationDecision, authorize};
 
 use crate::assets;
 use crate::catalog::{LocalCatalog, load_view as load_catalog_view};
 use crate::config::Config;
 use crate::diskfree::{LocalDiskFree, load_diskfree};
-use crate::upstreams::{LocalUpstreams, load_upstreams, now_unix as upstreams_now};
+use crate::upstreams::{
+    AssignBody, DisableBody, LocalUpstreams, assign_upstream, disable_upstream, load_upstreams,
+    now_unix as upstreams_now,
+};
 use crate::designer::{
     LocalDesigner, load_run_index as load_designer_run_index,
     load_target_detail as load_designer_target_detail, load_view as load_designer_view,
@@ -400,6 +406,8 @@ fn router(
         .with_state(local_diskfree);
     let local_ups = Router::new()
         .route("/local/upstreams", get(serve_local_upstreams))
+        .route("/local/upstreams/{name}/disable", post(serve_upstream_disable))
+        .route("/local/upstreams/{name}/assign", post(serve_upstream_assign))
         .with_state(local_upstreams);
     let designer_api = designer_target.map(|t| {
         Router::new()
@@ -485,10 +493,86 @@ async fn serve_local_upstreams(State(up): State<LocalUpstreams>) -> Response {
         Ok(Some(v)) => json_ok(&v),
         Ok(None) => json_error_static(
             StatusCode::NOT_FOUND,
-            "no upstream-watch config",
-            "no config/upstream-watch.toml under the data tree -- run `upstream-watcher gen-config`",
+            "no watch DB",
+            "no state/upstream-watcher/upstreams.db under the data tree -- run `upstream-watcher reconcile`",
         ),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "upstreams", &reason),
+    }
+}
+
+/// Authenticate + authorize a Curator for an upstream curation write,
+/// returning the watch DB path. Fails closed: no verifier configured ->
+/// 503; bad/absent token -> 401/403.
+fn curate_guard(up: &LocalUpstreams, headers: &HeaderMap) -> Result<PathBuf, Response> {
+    let Some(verifier) = up.verifier.as_deref() else {
+        return Err(json_error_static(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "curation disabled",
+            "dispatch-web was launched without --auth-verify-key-file; upstream curation writes are disabled",
+        ));
+    };
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|b| !b.is_empty());
+    let Some(bearer) = bearer else {
+        return Err(json_error_static(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "missing Authorization header",
+        ));
+    };
+    let claims = match verifier.verify(bearer) {
+        Ok(c) => c,
+        Err(e) => return Err(json_error(StatusCode::UNAUTHORIZED, "unauthorized", &e.to_string())),
+    };
+    match authorize(&claims, Role::Curator, None, None) {
+        AuthorizationDecision::Granted => {}
+        AuthorizationDecision::Denied { reason } => {
+            return Err(json_error(StatusCode::FORBIDDEN, "forbidden", &reason));
+        }
+    }
+    up.db_path().ok_or_else(|| {
+        json_error_static(
+            StatusCode::NOT_FOUND,
+            "no data-dir",
+            "dispatch-web was launched without a data-dir",
+        )
+    })
+}
+
+async fn serve_upstream_disable(
+    State(up): State<LocalUpstreams>,
+    headers: HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    axum::Json(body): axum::Json<DisableBody>,
+) -> Response {
+    let db_path = match curate_guard(&up, &headers) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match disable_upstream(&db_path, &name, body.reason.as_deref().unwrap_or("")) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => json_error(StatusCode::NOT_FOUND, "not found", &format!("no upstream named {name:?}")),
+        Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "disable", &e),
+    }
+}
+
+async fn serve_upstream_assign(
+    State(up): State<LocalUpstreams>,
+    headers: HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    axum::Json(body): axum::Json<AssignBody>,
+) -> Response {
+    let db_path = match curate_guard(&up, &headers) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match assign_upstream(&db_path, &name, &body) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => json_error(StatusCode::NOT_FOUND, "not found", &format!("no upstream named {name:?}")),
+        Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "assign", &e),
     }
 }
 
@@ -1317,7 +1401,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_upstreams_without_data_dir_is_404() {
-        let r = serve_local_upstreams(State(LocalUpstreams { data_dir: None })).await;
+        let r = serve_local_upstreams(State(LocalUpstreams { data_dir: None, verifier: None })).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
     }
 

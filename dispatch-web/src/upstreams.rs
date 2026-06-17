@@ -15,15 +15,103 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OpenFlags};
-use serde::Serialize;
+use dispatch_token::verify::PasetoVerifier;
+use rusqlite::{Connection, OpenFlags, params};
+use serde::{Deserialize, Serialize};
 
-/// Axum state: the data-dir holding `state/upstream-watcher/upstreams.db`.
+/// Axum state: the data-dir holding `state/upstream-watcher/upstreams.db`,
+/// plus the token verifier that gates curation writes. `verifier` is
+/// `None` when dispatch-web was launched without an auth key -- then the
+/// write endpoints fail closed (503), reads are unaffected.
 #[derive(Clone, Default)]
 pub struct LocalUpstreams {
     pub data_dir: Option<Arc<PathBuf>>,
+    pub verifier: Option<Arc<PasetoVerifier>>,
+}
+
+impl LocalUpstreams {
+    /// The watch DB path under the data-dir, if a data-dir is set.
+    pub fn db_path(&self) -> Option<PathBuf> {
+        self.data_dir
+            .as_deref()
+            .map(|d| d.join("state/upstream-watcher/upstreams.db"))
+    }
+}
+
+/// Body of `POST /local/upstreams/{name}/disable`.
+#[derive(Debug, Deserialize)]
+pub struct DisableBody {
+    pub reason: Option<String>,
+}
+
+/// Body of `POST /local/upstreams/{name}/assign`. Exactly one of
+/// github/anitya/index selects the backend.
+#[derive(Debug, Deserialize)]
+pub struct AssignBody {
+    pub github: Option<String>,
+    pub anitya: Option<String>,
+    pub index: Option<String>,
+    pub distro: Option<String>,
+    pub pattern: Option<String>,
+    pub track: Option<String>,
+}
+
+/// Curator opt-out: mark `name` disabled with a reason. `Ok(false)`
+/// when no such row (-> 404). Opens RW with a busy timeout so it does
+/// not collide with the watcher service's status writes (WAL).
+pub fn disable_upstream(db_path: &Path, name: &str, reason: &str) -> Result<bool, String> {
+    let conn = open_rw(db_path)?;
+    let n = conn
+        .execute(
+            "UPDATE upstreams SET state = 'disabled', disable_reason = ?2 WHERE name = ?1",
+            params![name, reason],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(n > 0)
+}
+
+/// Curator assignment: give `name` a backend and start watching it
+/// (marks the row `manual`). Validates the body to exactly one backend;
+/// an index needs a pattern. `Ok(false)` when no such row (-> 404).
+pub fn assign_upstream(db_path: &Path, name: &str, body: &AssignBody) -> Result<bool, String> {
+    let (backend, param, extra) = match (&body.github, &body.anitya, &body.index) {
+        (Some(repo), None, None) => ("github", repo.clone(), None),
+        (None, Some(pkg), None) => (
+            "anitya",
+            pkg.clone(),
+            Some(body.distro.clone().unwrap_or_else(|| "Fedora".into())),
+        ),
+        (None, None, Some(url)) => {
+            let pattern = body
+                .pattern
+                .clone()
+                .ok_or_else(|| "index backend requires a pattern".to_string())?;
+            ("index", url.clone(), Some(pattern))
+        }
+        _ => return Err("exactly one of github / anitya / index is required".into()),
+    };
+    let conn = open_rw(db_path)?;
+    let n = conn
+        .execute(
+            "UPDATE upstreams SET backend = ?2, backend_param = ?3, backend_extra = ?4, \
+             track = ?5, state = 'watched', source = 'manual', disable_reason = NULL \
+             WHERE name = ?1",
+            params![name, backend, param, extra, body.track],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(n > 0)
+}
+
+fn open_rw(db_path: &Path) -> Result<Connection, String> {
+    if !db_path.exists() {
+        return Err("no watch DB under the data tree".into());
+    }
+    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
+    Ok(conn)
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -368,6 +456,46 @@ mod tests {
         assert_eq!(r.outcome, "never polled");
         assert_eq!(r.age, "-");
         assert_eq!(r.backend, "anitya gnupg2 (Fedora)");
+    }
+
+    #[test]
+    fn disable_then_assign_mutate_the_row() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let conn = db(root);
+        insert(&conn, "filesystem", "unwatchable", "none", None, None, None, None, None, None, None, None);
+        drop(conn);
+        let db_path = root.join("state/upstream-watcher/upstreams.db");
+
+        assert!(disable_upstream(&db_path, "filesystem", "synthetic").unwrap());
+        assert!(!disable_upstream(&db_path, "absent", "x").unwrap(), "unknown name -> false (404)");
+        let v = load_upstreams(root, 1000).unwrap().unwrap();
+        assert_eq!(v.counts.disabled, 1);
+        assert_eq!(v.needs_decision[0].reason.as_deref(), Some("synthetic"));
+
+        let assign = AssignBody {
+            github: None,
+            anitya: Some("filesystem".into()),
+            index: None,
+            distro: None,
+            pattern: None,
+            track: None,
+        };
+        assert!(assign_upstream(&db_path, "filesystem", &assign).unwrap());
+        let v = load_upstreams(root, 1000).unwrap().unwrap();
+        let row = v.upstreams.iter().find(|u| u.name == "filesystem").unwrap();
+        assert_eq!(row.backend, "anitya filesystem (Fedora)");
+
+        // index without a pattern is rejected.
+        let bad = AssignBody {
+            github: None,
+            anitya: None,
+            index: Some("https://x/".into()),
+            distro: None,
+            pattern: None,
+            track: None,
+        };
+        assert!(assign_upstream(&db_path, "filesystem", &bad).unwrap_err().contains("pattern"));
     }
 
     #[test]

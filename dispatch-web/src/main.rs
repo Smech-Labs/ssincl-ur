@@ -26,6 +26,8 @@ use dispatch_web::{
 };
 use std::sync::Arc;
 
+use dispatch_token::verify::PasetoVerifier;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let exe = args
@@ -135,9 +137,15 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
     let mut designer_dir_override: Option<PathBuf> = None;
     let mut stage_repo_override: Option<PathBuf> = None;
     let mut scratch_root_override: Option<PathBuf> = None;
+    let mut auth_verify_key_override: Option<PathBuf> = None;
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "--auth-verify-key-file" => {
+                auth_verify_key_override = Some(PathBuf::from(it.next().ok_or_else(|| {
+                    UsageError::Missing("--auth-verify-key-file requires a value".into())
+                })?));
+            }
             "--listen" => {
                 listen_override = Some(
                     it.next()
@@ -162,7 +170,7 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
             }
             other => {
                 return Err(UsageError::Unknown(format!(
-                    "unknown serve flag '{other}' (data-dir mode accepts --listen, --designer-dir, --stage-repo, --scratch-root)"
+                    "unknown serve flag '{other}' (data-dir mode accepts --listen, --designer-dir, --stage-repo, --scratch-root, --auth-verify-key-file)"
                 )));
             }
         }
@@ -319,6 +327,14 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         repo_root: repo_root_arc,
     };
 
+    let curation_verifier = load_curation_verifier(data_dir, auth_verify_key_override.as_deref());
+    match &curation_verifier {
+        Some(_) => eprintln!("dispatch-web: upstream curation writes ENABLED (Curator-gated)"),
+        None => {
+            eprintln!("dispatch-web: upstream curation writes disabled (no auth verify key)")
+        }
+    }
+
     let server = Server::with_token(config, resolved.viewer_token)
         .with_designer_api(Some(resolved.designer_api_socket.clone()))
         .with_license_api(Some(resolved.license_api_socket.clone()))
@@ -335,9 +351,33 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         })
         .with_local_upstreams(LocalUpstreams {
             data_dir: Some(Arc::new(data_dir.to_path_buf())),
+            verifier: curation_verifier.map(Arc::new),
         });
     server.run()?;
     Ok(())
+}
+
+/// Build the token verifier that gates upstream curation writes, from
+/// `--auth-verify-key-file` or the conventional `<data>/keys/auth.pub.hex`
+/// (then `auth-dev.pub.hex`). `None` -> curation writes stay disabled.
+fn load_curation_verifier(data_dir: &Path, override_file: Option<&Path>) -> Option<PasetoVerifier> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(f) = override_file {
+        candidates.push(f.to_path_buf());
+    }
+    let keys = data_dir.join("keys");
+    candidates.push(keys.join("auth.pub.hex"));
+    candidates.push(keys.join("auth-dev.pub.hex"));
+    let hex = candidates
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()))?;
+    match PasetoVerifier::from_hex_key(&hex) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            eprintln!("dispatch-web: curation auth key invalid: {e}");
+            None
+        }
+    }
 }
 
 fn serve_explicit(args: &[String]) -> Result<(), UsageError> {
