@@ -7,11 +7,14 @@
 //! as NeedsReview and a human Waives them) but not false negatives.
 //!
 //! The comparator splits each string into `.`/`-`/`_`-separated
-//! components, normalizes away an RPM-style epoch prefix (`N:`), pads the
-//! shorter side with numeric zero, and compares component-wise: numeric
-//! vs numeric numerically, text vs text lexically, and numeric outranks
-//! text (so a release `1.0.0` outranks a pre-release `1.0.0-alpha`, and
-//! `1.0.1 > 1.0`). This is intentionally simple and documented as such.
+//! components AND at every digit<->letter boundary within a component
+//! (so a glued suffix like openssh's `10.3p1` decomposes to `10 . 3 . p
+//! . 1`, the same as a separated `10.3_p1`), normalizes away an RPM-style
+//! epoch prefix (`N:`), pads the shorter side with numeric zero, and
+//! compares component-wise: numeric vs numeric numerically, text vs text
+//! lexically, and numeric outranks text (so a release `1.0.0` outranks a
+//! pre-release `1.0.0-alpha`, and `1.0.1 > 1.0`). This is intentionally
+//! simple -- no per-package disassembly patterns -- and documented as such.
 
 use std::cmp::Ordering;
 
@@ -28,13 +31,38 @@ fn split_components(v: &str) -> Vec<Comp> {
         Some((epoch, rest)) if epoch.chars().all(|c| c.is_ascii_digit()) => rest,
         _ => v,
     };
-    body.split(['.', '-', '_'])
-        .filter(|s| !s.is_empty())
-        .map(|part| match part.parse::<u64>() {
-            Ok(n) => Comp::Num(n),
-            Err(_) => Comp::Text(part.to_string()),
-        })
-        .collect()
+    let mut out = Vec::new();
+    for part in body.split(['.', '-', '_']).filter(|s| !s.is_empty()) {
+        // A component may glue a numeric and an alphabetic run with no
+        // separator -- openssh's portable suffix makes "10.3p1" carry "3p1"
+        // as one token. Split each part at every digit<->letter boundary so
+        // "3p1" decomposes to 3 . p . 1, exactly as the separator-delimited
+        // form "3_p_1" would, and a numeric run never sinks below an opaque
+        // text token (10.3p1 vs a fixed 10.0_p1 must compare numerically).
+        let mut run = String::new();
+        let mut run_is_digit = false;
+        for c in part.chars() {
+            let is_digit = c.is_ascii_digit();
+            if !run.is_empty() && is_digit != run_is_digit {
+                out.push(make_comp(&run, run_is_digit));
+                run.clear();
+            }
+            run.push(c);
+            run_is_digit = is_digit;
+        }
+        if !run.is_empty() {
+            out.push(make_comp(&run, run_is_digit));
+        }
+    }
+    out
+}
+
+fn make_comp(token: &str, is_digit: bool) -> Comp {
+    match (is_digit, token.parse::<u64>()) {
+        (true, Ok(n)) => Comp::Num(n),
+        // A digit run too long for u64 (absurd in practice) falls back to text.
+        _ => Comp::Text(token.to_string()),
+    }
 }
 
 fn cmp_comp(a: &Comp, b: &Comp) -> Ordering {
@@ -103,6 +131,20 @@ mod tests {
         assert_eq!(compare("1.0", "1.0.1"), Less);
         assert_eq!(compare("1.0.1", "1.0"), Greater);
         assert_eq!(compare("1.0", "1.0.0"), Equal);
+    }
+
+    #[test]
+    fn glued_alpha_suffix_compares_numerically() {
+        // openssh: the portable suffix is glued to the minor ("10.3p1").
+        // It must not sink below a fixed "10.0_p1".
+        assert_eq!(compare("10.3p1", "10.0_p1"), Greater);
+        assert_eq!(compare("10.3p1", "10.3_p1"), Equal); // separator irrelevant
+        assert_eq!(compare("9.6p1", "10.0p1"), Less);
+        assert_eq!(compare("10.3p2", "10.3p1"), Greater);
+        // The reported false positive: 10.3p1 is NOT in [0, 10.0_p1).
+        assert!(!in_range("10.3p1", Some("0"), Some("10.0_p1")));
+        // A genuinely older portable release still matches.
+        assert!(in_range("9.9p1", Some("0"), Some("10.0_p1")));
     }
 
     #[test]
