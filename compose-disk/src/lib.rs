@@ -23,8 +23,13 @@ use compose_core::{
 };
 
 mod error;
+mod writable_root;
 
 pub use error::Error;
+pub use writable_root::{
+    build_ext4, open_writable_root, PayloadStore, RepoIndex, WritableRootComposer,
+    DEFAULT_SIZE_BYTES,
+};
 
 /// Disk image total size. `Smallest` lets the backend pick the
 /// smallest viable size for the given closure; `Bytes(n)` pins it.

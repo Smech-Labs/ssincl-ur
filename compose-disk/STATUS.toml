@@ -1,9 +1,26 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-disk.md"
-progress_pct = 10
-last_updated = "2026-06-14"
+progress_pct = 20
+last_updated = "2026-06-17"
 notes = """
+2026-06-17 (Milestone A): writable-root ext4 path implemented
+(src/writable_root.rs) -- the PATH-TO-BOOTABLE-VM.md A2 spike, NOT the spec
+disk layout. WritableRootComposer mirrors compose-slice's
+extract -> drops -> prebake pipeline but finalizes with `mke2fs -d` to a single
+writable ext4 root for qemu direct-kernel-boot (root=/dev/vda). apply_drops
+writes a serial-getty@ttyS0 autologin override so the spike can log in;
+run_triggers prebakes ldconfig et al. into the staged tree. The
+open_writable_root(staging, size, repo, store) seam mirrors compose-slice's
+repo+store divergence. 8 unit tests added; the scaffold smoke tests still pass.
+Caveat: mke2fs -d has no --all-root, so run under fakeroot/root for a
+root-owned image (a uid-nonzero /usr still boots to the autologin shell, which
+is enough for the "does it boot" check).
+The spec disk layout (DiskImageComposer: GPT + ESP + erofs /usr + writable
+/etc,/var) is STILL scaffold (every method returns Unimplemented) -- that is
+Milestone B. Boot verification (A3) needs test-vm direct-kernel-boot support
+(-kernel/-append are absent; -serial is hardcoded to null).
+
 2026-06-14 (mutation pass): cargo-mutants 7 mutants, 4 caught / 0 missed / 3 unviable = 100% kill
 rate; no new tests needed.
 
@@ -34,6 +51,16 @@ Smoke tests (tests/smoke.rs, 3 tests):
 
 Design questions blocking the move to `implementing` (need
 maintainer answers):
+
+RESOLVED 2026-06-17 (see PATH-TO-BOOTABLE-VM.md Stage 0):
+  Q1 open() seam -> adopt compose-slice's (staging, repo, store).
+  Q2 /usr source -> UsrSource::Prebuilt | Compose (option c).
+  Q3 bootloader -> systemd-boot only for MVP; GRUB post-MVP.
+  Q4 initramfs -> systemd UKI (re-enable ukify/stub/bootloader in
+     systemd); assembler lives in compose-disk. Milestone B.
+  Q5 dm-verity -> not in MVP.
+  Q6 reproducibility -> hash-derived UUIDv5.
+  Q7 coverage -> >=85%.
 
   1. open() signature. compose-slice's `open` threads
      (staging_dir, mode, repo, &dyn PayloadStore). compose-disk

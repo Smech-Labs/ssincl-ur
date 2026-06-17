@@ -12,6 +12,11 @@ description = "Bootable disk-image composer for urlinux: GPT + ESP + signed erof
 [dependencies]
 compose-core = { path = "../compose-core" }
 compose-slice = { path = "../compose-slice" }
+pkg-install = { path = "../pkg-install" }
+pkg-payload = { path = "../pkg-payload" }
+pkg-resolve = { path = "../pkg-resolve" }
+triggers-core = { path = "../triggers-core" }
+triggers-runner = { path = "../triggers-runner" }
 thiserror = { workspace = true }
 
 [dev-dependencies]
