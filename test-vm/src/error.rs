@@ -23,6 +23,12 @@ pub enum Error {
     #[error("guest sshd did not become reachable within {elapsed_ms} ms")]
     SshNotReady { elapsed_ms: u128 },
 
+    #[error("kernel image not found: {0}")]
+    KernelMissing(PathBuf),
+
+    #[error("console marker {marker:?} not seen within {elapsed_ms} ms")]
+    ConsoleNotReady { marker: String, elapsed_ms: u128 },
+
     #[error("test-vm setup failed ({stage}): {source}")]
     Setup {
         stage: &'static str,

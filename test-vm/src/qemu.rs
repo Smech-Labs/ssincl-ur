@@ -33,18 +33,59 @@ pub(crate) enum Accel {
 /// (`snapshot-save` / `snapshot-load`) live in the overlay for the
 /// lifetime of the qemu process.
 ///
+/// On-disk format of the base image's `-drive`. The Fedora fixture is
+/// qcow2; a raw ext4/disk image (e.g. compose-disk's Milestone A output)
+/// is `Raw`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiskFormat {
+    Qcow2,
+    Raw,
+}
+
+impl DiskFormat {
+    fn as_str(self) -> &'static str {
+        match self {
+            DiskFormat::Qcow2 => "qcow2",
+            DiskFormat::Raw => "raw",
+        }
+    }
+}
+
+/// Where the guest's first serial port goes. `Null` discards it (the
+/// SSH-driven path); `File` captures it so a console-driven boot can
+/// watch for a login prompt / marker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Serial {
+    Null,
+    File(PathBuf),
+}
+
+/// Optional direct-kernel boot: hand qemu a host kernel (and optional
+/// initrd) plus a cmdline via `-kernel`/`-initrd`/`-append`, bypassing a
+/// bootloader. Used by the Milestone A spike (no bootloader yet); the
+/// SSH path leaves this `None` and boots the disk's own bootloader.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct DirectKernel {
+    pub(crate) kernel: PathBuf,
+    pub(crate) initrd: Option<PathBuf>,
+    pub(crate) append: Option<String>,
+}
+
 /// Aarch64 needs UEFI firmware (`firmware`); x86_64 boots with the
 /// built-in SeaBIOS and leaves it `None`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QemuLaunch {
     pub(crate) arch: Arch,
     pub(crate) base_image: PathBuf,
+    pub(crate) disk_format: DiskFormat,
     pub(crate) memory_mib: u32,
     pub(crate) smp: u32,
     pub(crate) qmp_socket: PathBuf,
     pub(crate) ssh_port: u16,
     pub(crate) accel: Accel,
     pub(crate) firmware: Option<PathBuf>,
+    pub(crate) serial: Serial,
+    pub(crate) direct_kernel: Option<DirectKernel>,
 }
 
 impl QemuLaunch {
@@ -70,8 +111,24 @@ impl QemuLaunch {
         a.push("-drive".into());
         let mut drive = OsString::from("file=");
         drive.push(self.base_image.as_os_str());
-        drive.push(",if=virtio,format=qcow2,snapshot=on");
+        drive.push(format!(
+            ",if=virtio,format={},snapshot=on",
+            self.disk_format.as_str()
+        ));
         a.push(drive);
+
+        if let Some(dk) = &self.direct_kernel {
+            a.push("-kernel".into());
+            a.push(dk.kernel.as_os_str().into());
+            if let Some(append) = &dk.append {
+                a.push("-append".into());
+                a.push(append.into());
+            }
+            if let Some(initrd) = &dk.initrd {
+                a.push("-initrd".into());
+                a.push(initrd.as_os_str().into());
+            }
+        }
 
         a.push("-device".into());
         a.push("virtio-net-pci,netdev=n0".into());
@@ -86,7 +143,14 @@ impl QemuLaunch {
 
         a.push("-nographic".into());
         a.push("-serial".into());
-        a.push("null".into());
+        match &self.serial {
+            Serial::Null => a.push("null".into()),
+            Serial::File(path) => {
+                let mut sink = OsString::from("file:");
+                sink.push(path.as_os_str());
+                a.push(sink);
+            }
+        }
         a.push("-monitor".into());
         a.push("none".into());
 
@@ -129,12 +193,15 @@ mod tests {
         QemuLaunch {
             arch: Arch::X86_64,
             base_image: PathBuf::from("/img/fedora.qcow2"),
+            disk_format: DiskFormat::Qcow2,
             memory_mib: 1024,
             smp: 2,
             qmp_socket: PathBuf::from("/tmp/qmp.sock"),
             ssh_port: 2222,
             accel: Accel::KvmOrTcg,
             firmware: None,
+            serial: Serial::Null,
+            direct_kernel: None,
         }
     }
 
@@ -142,12 +209,15 @@ mod tests {
         QemuLaunch {
             arch: Arch::Aarch64,
             base_image: PathBuf::from("/img/alpine.qcow2"),
+            disk_format: DiskFormat::Qcow2,
             memory_mib: 2048,
             smp: 4,
             qmp_socket: PathBuf::from("/run/qmp"),
             ssh_port: 6789,
             accel: Accel::Tcg,
             firmware: Some(PathBuf::from("/usr/share/edk2/aarch64/QEMU_EFI.fd")),
+            serial: Serial::Null,
+            direct_kernel: None,
         }
     }
 
@@ -266,5 +336,53 @@ mod tests {
     fn firmware_omitted_emits_no_bios_flag() {
         let args = argv_strs(&x86());
         assert!(!args.iter().any(|a| a == "-bios"));
+    }
+
+    #[test]
+    fn raw_disk_format_lands_in_drive() {
+        let mut l = x86();
+        l.disk_format = DiskFormat::Raw;
+        assert!(flag_value(&l, "-drive").contains("format=raw"));
+    }
+
+    #[test]
+    fn serial_null_by_default_file_when_set() {
+        assert_eq!(flag_value(&x86(), "-serial"), "null");
+        let mut l = x86();
+        l.serial = Serial::File(PathBuf::from("/run/serial.log"));
+        assert_eq!(flag_value(&l, "-serial"), "file:/run/serial.log");
+    }
+
+    #[test]
+    fn direct_kernel_emits_kernel_append_initrd_when_present() {
+        let mut l = x86();
+        l.direct_kernel = Some(DirectKernel {
+            kernel: PathBuf::from("/boot/vmlinuz"),
+            initrd: Some(PathBuf::from("/boot/initrd.img")),
+            append: Some("root=/dev/vda rw console=ttyS0".to_string()),
+        });
+        assert_eq!(flag_value(&l, "-kernel"), "/boot/vmlinuz");
+        assert_eq!(flag_value(&l, "-append"), "root=/dev/vda rw console=ttyS0");
+        assert_eq!(flag_value(&l, "-initrd"), "/boot/initrd.img");
+    }
+
+    #[test]
+    fn direct_kernel_omits_optional_append_and_initrd() {
+        let mut l = x86();
+        l.direct_kernel = Some(DirectKernel {
+            kernel: PathBuf::from("/boot/vmlinuz"),
+            initrd: None,
+            append: None,
+        });
+        let args = argv_strs(&l);
+        assert!(args.iter().any(|a| a == "-kernel"));
+        assert!(!args.iter().any(|a| a == "-append"));
+        assert!(!args.iter().any(|a| a == "-initrd"));
+    }
+
+    #[test]
+    fn no_kernel_flag_without_direct_kernel() {
+        let args = argv_strs(&x86());
+        assert!(!args.iter().any(|a| a == "-kernel"));
     }
 }

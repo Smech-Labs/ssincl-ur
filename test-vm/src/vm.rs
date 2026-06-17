@@ -9,13 +9,14 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use crate::error::Error;
-use crate::qemu::{Accel, Arch, QemuLaunch};
+use crate::qemu::{Accel, Arch, DirectKernel, DiskFormat, QemuLaunch, Serial};
 use crate::qemu_proc::{ConnectPolicy, QemuProcess};
 use crate::qmp_conn::QmpConn;
 use crate::ssh::{SCP_BIN, SSH_BIN, SshTarget};
 
 const SSH_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const SSH_READY_SLEEP: Duration = Duration::from_millis(500);
+const CONSOLE_POLL_SLEEP: Duration = Duration::from_millis(250);
 
 /// Handle to a running qemu VM. `base_image` and `snapshot_name`
 /// are public per the spec; the private `inner` holds the qemu
@@ -75,12 +76,15 @@ pub fn boot(base_image: &Path) -> Result<Vm, Error> {
     let launch = QemuLaunch {
         arch,
         base_image: abs.clone(),
+        disk_format: DiskFormat::Qcow2,
         memory_mib: 1024,
         smp: 2,
         qmp_socket,
         ssh_port,
         accel: Accel::KvmOrTcg,
         firmware,
+        serial: Serial::Null,
+        direct_kernel: None,
     };
 
     let mut proc = QemuProcess::spawn(&launch)?;
@@ -115,6 +119,150 @@ pub fn boot(base_image: &Path) -> Result<Vm, Error> {
             _runtime: runtime,
         },
     })
+}
+
+/// Specification for a direct-kernel console boot (no bootloader, no
+/// SSH). Used by the Milestone A bring-up: qemu boots `kernel` against
+/// the raw `disk_image` with `cmdline`, and the guest serial console is
+/// captured so the caller can wait for a login prompt / marker.
+pub struct DirectBoot<'a> {
+    pub disk_image: &'a Path,
+    pub kernel: &'a Path,
+    pub initrd: Option<&'a Path>,
+    pub cmdline: &'a str,
+}
+
+/// Handle to a VM booted via [`boot_console`]. Unlike [`Vm`], guest
+/// interaction is read-only over the captured serial console -- the
+/// spike image has no sshd.
+pub struct ConsoleVm {
+    proc: QemuProcess,
+    qmp: QmpConn<BufReader<UnixStream>, UnixStream>,
+    serial_log: PathBuf,
+    _runtime: tempfile::TempDir,
+}
+
+/// Boot a raw disk image via direct-kernel boot, capturing the guest
+/// serial console to a log file. Returns once QMP is reachable; use
+/// [`ConsoleVm::wait_for_console`] to block on a console marker. Arch
+/// and (for aarch64) firmware come from the same env knobs as [`boot`].
+pub fn boot_console(spec: DirectBoot) -> Result<ConsoleVm, Error> {
+    if !spec.disk_image.exists() {
+        return Err(Error::BaseImageMissing(spec.disk_image.to_path_buf()));
+    }
+    if !spec.kernel.exists() {
+        return Err(Error::KernelMissing(spec.kernel.to_path_buf()));
+    }
+
+    let arch = resolve_arch()?;
+    let firmware = resolve_firmware(arch)?;
+
+    let runtime = tempfile::tempdir().map_err(|source| Error::Setup {
+        stage: "scratch dir",
+        source,
+    })?;
+    let qmp_socket = runtime.path().join("qmp.sock");
+    let serial_log = runtime.path().join("serial.log");
+    let ssh_port = pick_free_port().map_err(|source| Error::Setup {
+        stage: "ssh port",
+        source,
+    })?;
+
+    let launch = QemuLaunch {
+        arch,
+        base_image: spec.disk_image.to_path_buf(),
+        disk_format: DiskFormat::Raw,
+        memory_mib: 1024,
+        smp: 2,
+        qmp_socket,
+        ssh_port,
+        accel: Accel::KvmOrTcg,
+        firmware,
+        serial: Serial::File(serial_log.clone()),
+        direct_kernel: Some(DirectKernel {
+            kernel: spec.kernel.to_path_buf(),
+            initrd: spec.initrd.map(Path::to_path_buf),
+            append: Some(spec.cmdline.to_string()),
+        }),
+    };
+
+    let mut proc = QemuProcess::spawn(&launch)?;
+    let writer = proc.wait_for_qmp(ConnectPolicy::default())?;
+    let reader = BufReader::new(writer.try_clone().map_err(|source| Error::Setup {
+        stage: "clone QMP stream",
+        source,
+    })?);
+    let mut qmp = QmpConn::new(reader, writer);
+    qmp.handshake()?;
+
+    Ok(ConsoleVm {
+        proc,
+        qmp,
+        serial_log,
+        _runtime: runtime,
+    })
+}
+
+impl ConsoleVm {
+    /// Current captured console text (lossy UTF-8); empty until the
+    /// guest writes to the serial port.
+    pub fn console_text(&self) -> String {
+        std::fs::read(&self.serial_log)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default()
+    }
+
+    /// Block until `marker` (a plain substring, e.g. a login banner)
+    /// appears in the captured console or `timeout` elapses.
+    pub fn wait_for_console(&mut self, marker: &str, timeout: Duration) -> Result<(), Error> {
+        let serial_log = self.serial_log.clone();
+        wait_for_console_marker(
+            || file_contains(&serial_log, marker),
+            marker,
+            Instant::now() + timeout,
+            CONSOLE_POLL_SLEEP,
+        )
+    }
+
+    /// Send QMP `quit` and reap qemu. The `QemuProcess` Drop kills +
+    /// reaps as a backstop if `quit` never lands.
+    pub fn shutdown(mut self) -> Result<(), Error> {
+        let quit = self.qmp.execute("quit", None);
+        let _ = self.proc.wait();
+        quit.map(|_| ()).map_err(Error::from)
+    }
+}
+
+fn file_contains(path: &Path, needle: &str) -> bool {
+    std::fs::read(path)
+        .map(|b| String::from_utf8_lossy(&b).contains(needle))
+        .unwrap_or(false)
+}
+
+/// Loop a probe until it succeeds or the deadline passes. Mirrors
+/// `wait_for_ssh_ready` so the policy is testable without a guest.
+fn wait_for_console_marker<F>(
+    mut probe: F,
+    marker: &str,
+    deadline: Instant,
+    sleep: Duration,
+) -> Result<(), Error>
+where
+    F: FnMut() -> bool,
+{
+    let started = Instant::now();
+    loop {
+        if probe() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::ConsoleNotReady {
+                marker: marker.to_string(),
+                elapsed_ms: started.elapsed().as_millis(),
+            });
+        }
+        std::thread::sleep(sleep);
+    }
 }
 
 impl Vm {
@@ -524,6 +672,49 @@ mod tests {
         );
         assert!(r.is_ok());
         assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn file_contains_matches_substring_and_handles_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("serial.log");
+        assert!(!file_contains(&log, "login:"), "missing file is not a match");
+        std::fs::write(&log, b"urlinux login: ").unwrap();
+        assert!(file_contains(&log, "login:"));
+        assert!(!file_contains(&log, "kernel panic"));
+    }
+
+    #[test]
+    fn wait_for_console_marker_returns_on_first_success() {
+        let mut calls = 0;
+        let r = wait_for_console_marker(
+            || {
+                calls += 1;
+                true
+            },
+            "login:",
+            Instant::now() + Duration::from_secs(1),
+            Duration::from_millis(1),
+        );
+        assert!(r.is_ok());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn wait_for_console_marker_times_out_with_marker_and_elapsed() {
+        let r = wait_for_console_marker(
+            || false,
+            "login:",
+            Instant::now() + Duration::from_millis(40),
+            Duration::from_millis(5),
+        );
+        match r {
+            Err(Error::ConsoleNotReady { marker, elapsed_ms }) => {
+                assert_eq!(marker, "login:");
+                assert!(elapsed_ms >= 40, "elapsed_ms = {elapsed_ms}");
+            }
+            other => panic!("expected ConsoleNotReady, got {other:?}"),
+        }
     }
 
     #[test]

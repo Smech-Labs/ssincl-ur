@@ -22,4 +22,4 @@ mod ssh;
 mod vm;
 
 pub use error::Error;
-pub use vm::{ExecResult, Vm, boot};
+pub use vm::{ConsoleVm, DirectBoot, ExecResult, Vm, boot, boot_console};

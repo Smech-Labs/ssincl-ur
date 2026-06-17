@@ -2,8 +2,20 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/test-vm.md"
 progress_pct = 98
-last_updated = "2026-06-15"
+last_updated = "2026-06-17"
 notes = """
+2026-06-17 (A3 enabler, PATH-TO-BOOTABLE-VM.md): added a direct-kernel
+console-boot path for the Milestone A bring-up (no bootloader, no sshd in the
+guest). qemu.rs QemuLaunch gained disk_format (Qcow2|Raw), serial (Null|File),
+and direct_kernel (-kernel/-append/-initrd); argv() emits them. vm.rs gained
+boot_console(DirectBoot) -> ConsoleVm with wait_for_console (polls the captured
+serial log for a substring marker) + console_text + shutdown. The SSH-driven
+boot() path is unchanged (defaults: Qcow2 + Serial::Null + no direct kernel).
+9 new unit tests (88 unit total); existing tests + the gated e2e still green.
+Remaining for A3 (separate step): extract a host vmlinuz from linux-kernel-stable
+and boot_console() the /var/tmp/urlinux-bootspike/rootfs.ext4 image to a login
+prompt under qemu (x86_64 SeaBIOS direct-kernel boot, no UEFI/OVMF needed).
+
 2026-06-15 (mutation pass): cargo-mutants 91 mutants, 56 caught / 15
 missed / 20 unviable after fixes (was 51 caught / 20 missed). Added 5
 inline tests killing the non-VM-dependent survivors: is_not_ready
