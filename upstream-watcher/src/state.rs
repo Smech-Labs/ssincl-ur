@@ -22,6 +22,42 @@ pub struct TreeState {
     pub last_seen: String,
 }
 
+/// Pluggable last-seen storage. The idempotency-critical read/write the
+/// poll pipeline does, behind an interface: [`FileStore`] for the
+/// one-shot CLI (a `<state_root>/<name>.toml` per upstream), the
+/// DB-backed store the watch service uses (`db::DbStore`).
+pub trait LastSeenStore {
+    fn last_seen(&self, name: &str) -> Result<Option<String>, Error>;
+    fn set_last_seen(&self, name: &str, last_seen: &str) -> Result<(), Error>;
+}
+
+/// The file-backed [`LastSeenStore`] over a watcher state root.
+pub struct FileStore<'a> {
+    state_root: &'a Path,
+}
+
+impl<'a> FileStore<'a> {
+    pub fn new(state_root: &'a Path) -> Self {
+        Self { state_root }
+    }
+}
+
+impl LastSeenStore for FileStore<'_> {
+    fn last_seen(&self, name: &str) -> Result<Option<String>, Error> {
+        Ok(load(self.state_root, name)?.map(|s| s.last_seen))
+    }
+
+    fn set_last_seen(&self, name: &str, last_seen: &str) -> Result<(), Error> {
+        store(
+            self.state_root,
+            name,
+            &TreeState {
+                last_seen: last_seen.to_string(),
+            },
+        )
+    }
+}
+
 /// Path the state file for the upstream `name` lives at, inside
 /// `state_root`.
 pub fn state_path(state_root: &Path, name: &str) -> PathBuf {

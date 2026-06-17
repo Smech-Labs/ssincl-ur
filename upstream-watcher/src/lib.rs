@@ -43,14 +43,15 @@ pub use config::{SourceKind, WatchConfig};
 pub use error::Error;
 pub use fetcher::{Fetcher, HttpResponse, UreqFetcher, github_token_from_env};
 pub use state::{
-    TreeState, default_state_root, load as load_state, state_path, store as store_state,
+    FileStore, LastSeenStore, TreeState, default_state_root, load as load_state, state_path,
+    store as store_state,
 };
 pub use track::Track;
 pub use version::NewVersion;
 pub use branch::BranchEvidence;
 pub use watch::{
     Outcome, Report, Scheduler, assess_bump, bump_to_version, bump_to_version_with, poll_once,
-    poll_once_with, submit_once, submit_once_with, watch,
+    poll_once_store, poll_once_with, submit_once, submit_once_store, submit_once_with, watch,
 };
 pub use status::StatusRecord;
 pub use reconcile::{

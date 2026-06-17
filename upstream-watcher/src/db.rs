@@ -339,6 +339,27 @@ impl Db {
     }
 }
 
+/// The DB-backed [`LastSeenStore`] the watch service polls through.
+pub struct DbStore<'a> {
+    db: &'a Db,
+}
+
+impl<'a> DbStore<'a> {
+    pub fn new(db: &'a Db) -> Self {
+        Self { db }
+    }
+}
+
+impl crate::state::LastSeenStore for DbStore<'_> {
+    fn last_seen(&self, name: &str) -> Result<Option<String>, Error> {
+        Ok(self.db.get(name)?.and_then(|r| r.last_seen))
+    }
+
+    fn set_last_seen(&self, name: &str, last_seen: &str) -> Result<(), Error> {
+        self.db.set_last_seen(name, last_seen)
+    }
+}
+
 fn row_from(r: &rusqlite::Row) -> rusqlite::Result<UpstreamRow> {
     let poll_interval: Option<i64> = r.get(7)?;
     let last_poll: Option<i64> = r.get(14)?;

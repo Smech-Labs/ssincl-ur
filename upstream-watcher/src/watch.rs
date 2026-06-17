@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::fetcher::{Fetcher, UreqFetcher};
 use crate::github;
 use crate::handoff::{self, CandidateSubmission, DesignerHandoff, SubmitReceipt};
-use crate::state::{TreeState, load, store};
+use crate::state::{FileStore, LastSeenStore, load};
 use crate::status;
 use crate::version::NewVersion;
 use crate::watchfile::WatchEntry;
@@ -78,11 +78,31 @@ pub fn submit_once_with(
     handoff_to: &dyn DesignerHandoff,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Outcome, Error> {
-    let config = &entry.config;
-    let Some(observed) = poll_once_with(config, fetcher)? else {
+    submit_once_store(
+        entry,
+        &FileStore::new(&entry.config.state_root),
+        fetcher,
+        bytes,
+        handoff_to,
+        progress,
+    )
+}
+
+/// [`submit_once_with`] against an explicit last-seen store -- the seam
+/// the DB-backed watch service polls through (`db::DbStore`), while the
+/// one-shot CLI keeps the file-backed default above.
+pub fn submit_once_store(
+    entry: &WatchEntry,
+    store: &dyn LastSeenStore,
+    fetcher: &dyn Fetcher,
+    bytes: &dyn ByteSource,
+    handoff_to: &dyn DesignerHandoff,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Outcome, Error> {
+    let Some(observed) = poll_once_store(&entry.config, fetcher, store)? else {
         return Ok(Outcome::Unchanged);
     };
-    submit_observed_with(entry, observed, fetcher, bytes, handoff_to, progress)
+    submit_observed_store(entry, observed, store, fetcher, bytes, handoff_to, progress)
 }
 
 /// Bump `entry`'s recipe to an explicit `version` rather than polling
@@ -130,16 +150,25 @@ pub fn bump_to_version_with(
         raw: version.to_string(),
         artifact_url: String::new(),
     };
-    submit_observed_with(entry, observed, fetcher, bytes, handoff_to, progress)
+    submit_observed_store(
+        entry,
+        observed,
+        &FileStore::new(&entry.config.state_root),
+        fetcher,
+        bytes,
+        handoff_to,
+        progress,
+    )
 }
 
 /// The bump pipeline for an already-decided `observed` version: track
 /// check -> plan -> fetch + hash -> stage -> designer handoff ->
 /// advance last_seen. Shared by the poll-driven [`submit_once_with`]
 /// and the forced-version [`bump_to_version_with`].
-fn submit_observed_with(
+fn submit_observed_store(
     entry: &WatchEntry,
     observed: NewVersion,
+    store: &dyn LastSeenStore,
     fetcher: &dyn Fetcher,
     bytes: &dyn ByteSource,
     handoff_to: &dyn DesignerHandoff,
@@ -173,13 +202,7 @@ fn submit_observed_with(
         source,
     })?;
     let Some(plan) = bump::plan(&text, &recipe, &observed.raw)? else {
-        store(
-            &config.state_root,
-            name,
-            &TreeState {
-                last_seen: observed.raw.clone(),
-            },
-        )?;
+        store.set_last_seen(name, &observed.raw)?;
         return Ok(Outcome::AlreadyCurrent {
             observed: observed.raw,
         });
@@ -227,13 +250,7 @@ fn submit_observed_with(
         upstream,
         origin: entry.origin.clone(),
     })?;
-    store(
-        &config.state_root,
-        name,
-        &TreeState {
-            last_seen: observed.raw.clone(),
-        },
-    )?;
+    store.set_last_seen(name, &observed.raw)?;
     Ok(Outcome::Submitted {
         observed: observed.raw,
         receipt,
@@ -587,10 +604,19 @@ pub fn poll_once_with(
     config: &WatchConfig,
     fetcher: &dyn Fetcher,
 ) -> Result<Option<NewVersion>, Error> {
+    poll_once_store(config, fetcher, &FileStore::new(&config.state_root))
+}
+
+/// [`poll_once_with`] reading last-seen from an explicit store.
+pub fn poll_once_store(
+    config: &WatchConfig,
+    fetcher: &dyn Fetcher,
+    store: &dyn LastSeenStore,
+) -> Result<Option<NewVersion>, Error> {
     let name = upstream_name(config)?;
-    let prior = load(&config.state_root, name)?;
+    let prior = store.last_seen(name)?;
     let observed = poll_source(&config.source_kind, &config.upstream_url, fetcher)?;
-    Ok(filter_new(prior.as_ref(), observed))
+    Ok(filter_new(prior.as_deref(), observed))
 }
 
 /// The state-file key for this watch: the recipe dir's terminal
@@ -622,10 +648,10 @@ fn poll_source(
     }
 }
 
-fn filter_new(prior: Option<&TreeState>, observed: Option<NewVersion>) -> Option<NewVersion> {
+fn filter_new(prior: Option<&str>, observed: Option<NewVersion>) -> Option<NewVersion> {
     let observed = observed?;
     match prior {
-        Some(p) if p.last_seen == observed.raw => None,
+        Some(p) if p == observed.raw => None,
         _ => Some(observed),
     }
 }
@@ -790,27 +816,21 @@ mod tests {
 
     #[test]
     fn filter_new_drops_observed_matching_last_seen() {
-        let prior = TreeState {
-            last_seen: "1.2.3".into(),
-        };
         let observed = NewVersion {
             raw: "1.2.3".into(),
             artifact_url: "u".into(),
         };
-        assert_eq!(filter_new(Some(&prior), Some(observed)), None);
+        assert_eq!(filter_new(Some("1.2.3"), Some(observed)), None);
     }
 
     #[test]
     fn filter_new_keeps_observed_differing_from_last_seen() {
-        let prior = TreeState {
-            last_seen: "1.2.3".into(),
-        };
         let observed = NewVersion {
             raw: "1.2.4".into(),
             artifact_url: "u".into(),
         };
         assert_eq!(
-            filter_new(Some(&prior), Some(observed.clone())),
+            filter_new(Some("1.2.3"), Some(observed.clone())),
             Some(observed)
         );
     }
@@ -826,10 +846,7 @@ mod tests {
 
     #[test]
     fn filter_new_returns_none_when_backend_observed_nothing() {
-        let prior = TreeState {
-            last_seen: "1.0".into(),
-        };
-        assert_eq!(filter_new(Some(&prior), None), None);
+        assert_eq!(filter_new(Some("1.0"), None), None);
         assert_eq!(filter_new(None, None), None);
     }
 
@@ -1117,6 +1134,37 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             panic!("expected Submitted");
         };
         assert!(flag.is_none());
+    }
+
+    #[test]
+    fn submit_once_store_advances_last_seen_in_the_db() {
+        // The DB-backed store path: a submit advances the row's
+        // last_seen, the same idempotency guarantee the file path gives.
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let db = crate::db::Db::open_in_memory().unwrap();
+        db.insert_if_absent(&crate::db::UpstreamRow::discovered(
+            "repo",
+            e.config.recipe_dir.display().to_string(),
+            crate::db::WatchState::Watched,
+            "github",
+            Some("owner/repo".into()),
+            None,
+            "now",
+        ))
+        .unwrap();
+        let store = crate::db::DbStore::new(&db);
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3")), (200, "[]")]);
+        let h = MockHandoff::new();
+        let outcome =
+            submit_once_store(&e, &store, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap();
+        assert!(matches!(outcome, Outcome::Submitted { .. }));
+        assert_eq!(db.get("repo").unwrap().unwrap().last_seen.as_deref(), Some("v1.2.3"));
+        // A repeat poll now short-circuits (last_seen matches upstream).
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3"))]);
+        let again =
+            submit_once_store(&e, &store, &fetcher, &StaticBytes(b""), &h, &mut |_| {}).unwrap();
+        assert!(matches!(again, Outcome::Unchanged));
     }
 
     #[test]
