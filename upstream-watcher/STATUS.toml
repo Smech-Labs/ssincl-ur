@@ -4,7 +4,7 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-06-17"
 notes = """
-2026-06-17 (coverage redesign, phases 1-3b/4 landed): watch-by-default migration
+2026-06-17 (coverage redesign, phases 1-3c partial/4 landed): watch-by-default migration
 underway (doc a0216bea retired the opt-in/drift model). Phase 1 lands the
 SQLite storage layer additively -- src/db.rs + migrations/0001_initial.sql
 define the `upstreams` table (one row per registry recipe: state
@@ -28,13 +28,20 @@ it; watch_db() reconciles on startup + every --reconcile-interval and
 adds newly promoted recipes as Scheduler slots without losing backoff
 state. `watch` now takes --recipe-root/--closure/--designer-mcp/
 --state-root flags (NOT --config); smoke-tested (reconcile + once).
-Remaining: phase 3c (retire watchfile/gen-config/status-cmd + curated
-export via make export + move the one-shot `bump` to the DB so cve-watcher
-stays consistent + update the systemd unit's ExecStart) and phase 4
-(dispatch-web reads the DB + unwatchable/disable UI). NOTE for deploy: the
-systemd unit still passes --config; it must move to the new flags AND a
-one-time `import` must run before the DB service starts (else already-
-handed-off bumps re-submit until designer dedup absorbs them).
+Phase 3c (partial): the `gen-config` + `status` subcommands are removed
+(obsolete -- `list` + dispatch-web replace them); the one-shot `bump`
+(cve-watcher) now opens the DB, insert_if_absent's the row, and advances
+last_seen via DbStore (bump_to_version_store/submit_once_store) so it and
+the service agree; the systemd unit ExecStart moved to the new flags with
+a first-deploy reconcile+import note. STILL DEFERRED in 3c: delete the now-
+dead watchfile parser / generate render+overrides library code (pub, so no
+warning -- pure housekeeping) and curated `make export` of the manual/
+disabled rows (touches the shared Makefile -- needs maintainer sign-off).
+Then phase 4 (dispatch-web reads the DB + unwatchable/disable UI; the SPA
+still reads the retired TOML+status files, so it shows stale data until
+then). DEPLOY: run a one-time `reconcile` + `import` before starting the
+DB service (else already-handed-off bumps re-submit until designer dedup
+absorbs them).
 
 2026-06-17: status records gained behind-tracking. Each poll the
 Scheduler compares the canonical recipe's current version against the

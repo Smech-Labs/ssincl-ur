@@ -24,19 +24,17 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use upstream_watcher::db::{Db, DbStore, WatchState};
+use upstream_watcher::db::{Db, DbStore, UpstreamRow, WatchState};
 use upstream_watcher::handoff::McpHandoff;
 use upstream_watcher::{
-    Outcome, Scheduler, ServiceDefaults, SourceKind, Track, WatchConfig, WatchEntry, assess_bump,
-    bump, bump_to_version, default_state_root, import_file_state, load_state, poll_once, reconcile,
-    submit_once, watch_db, watch_entry, watchfile,
+    Outcome, Scheduler, ServiceDefaults, SourceKind, Track, UreqFetcher, WatchConfig, WatchEntry,
+    assess_bump, bump, bump_to_version_store, default_state_root, import_file_state, load_state,
+    poll_once, reconcile, submit_once, submit_once_store, watch_db, watch_entry,
 };
 
 const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
        upstream-watcher submit (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR --closure NAME --designer-mcp 'CMD [ARGS...]' [--state-root DIR] [--api-base URL]
        upstream-watcher watch  --recipe-root DIR --closure NAME --designer-mcp 'CMD' [--state-root DIR] [--poll-interval SECS] [--reconcile-interval SECS] [--once]
-       upstream-watcher status --config FILE
-       upstream-watcher gen-config --recipe-root DIR --closure NAME --designer-mcp 'CMD' [--overrides FILE] [--state-root DIR] [--poll-interval SECS] [--out FILE]
        upstream-watcher bump   --recipe-root DIR --recipe NAME --closure NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--track TEMPLATE | --allow-major] [--to-version V] [--state-root DIR]
        upstream-watcher reconcile --recipe-root DIR [--state-root DIR]
        upstream-watcher import [--state-root DIR]
@@ -102,14 +100,6 @@ fn run(args: &[String]) -> Result<(), Failure> {
         "watch" => {
             let opts = WatchOpts::parse(rest)?;
             watch_cmd(&opts)
-        }
-        "status" => {
-            let config = config_flag(rest)?;
-            status_cmd(&config)
-        }
-        "gen-config" => {
-            let opts = GenOpts::parse(rest)?;
-            gen_cmd(&opts)
         }
         "bump" => {
             let opts = BumpOpts::parse(rest)?;
@@ -580,6 +570,13 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
         Some(n) => format!("{}\n{n}", source_kind.provenance()),
         None => source_kind.provenance(),
     };
+    let (backend, backend_param, backend_extra) = match &source_kind {
+        SourceKind::GithubReleases { repo } => ("github", repo.clone(), None),
+        SourceKind::ReleaseMonitoringOrg { distro, package } => {
+            ("anitya", package.clone(), Some(distro.clone()))
+        }
+        _ => unreachable!("bump only infers github / anitya"),
+    };
     let config = WatchConfig {
         upstream_url: source_kind.default_api_base().to_string(),
         source_kind,
@@ -587,6 +584,19 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
         state_root: opts.state_root.clone(),
         poll_interval: Duration::from_secs(0),
     };
+    // Advance the same DB state the service reads (the row may not exist
+    // yet if cve-watcher bumps a recipe the backfill has not seen).
+    let db = open_db(&opts.state_root)?;
+    db.insert_if_absent(&UpstreamRow::discovered(
+        opts.recipe.clone(),
+        config.recipe_dir.display().to_string(),
+        WatchState::Watched,
+        backend,
+        Some(backend_param),
+        backend_extra,
+        db.now_iso().map_err(runtime)?,
+    ))
+    .map_err(runtime)?;
     // A bump must not silently cross a major series: openssl 3.x -> 4.x
     // is a soname break that cascades a world rebuild, and a CVE fix
     // (3.5.6 -> 3.6.2) lives within the current major. So unless the
@@ -630,209 +640,22 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
         origin: opts.origin.clone(),
     };
     let mcp = McpHandoff::new(opts.designer_mcp.clone()).map_err(runtime)?;
+    let store = DbStore::new(&db);
+    let fetcher = UreqFetcher::new();
+    let bytes = upstream_watcher::artifact::UreqByteSource::new();
     let outcome = match &opts.to_version {
         Some(v) => {
             println!("target:   {v} (explicit --to-version)");
-            bump_to_version(&entry, v, &mcp, &mut |line| println!("{line}"))
+            bump_to_version_store(&entry, v, &store, &fetcher, &bytes, &mcp, &mut |line| {
+                println!("{line}")
+            })
         }
-        None => submit_once(&entry, &mcp, &mut |line| println!("{line}")),
+        None => submit_once_store(&entry, &store, &fetcher, &bytes, &mcp, &mut |line| {
+            println!("{line}")
+        }),
     }
     .map_err(runtime)?;
     report_outcome(outcome);
-    Ok(())
-}
-
-/// Shared `--config FILE` parse for subcommands that take only that.
-fn config_flag(args: &[String]) -> Result<PathBuf, Failure> {
-    let mut config = None;
-    let mut it = args.iter();
-    while let Some(flag) = it.next() {
-        match flag.as_str() {
-            "--config" => {
-                config = Some(PathBuf::from(it.next().cloned().ok_or_else(|| {
-                    Failure::Usage("--config needs a value".into())
-                })?));
-            }
-            other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
-        }
-    }
-    config.ok_or_else(|| Failure::Usage("status requires --config FILE".into()))
-}
-
-fn status_cmd(config: &std::path::Path) -> Result<(), Failure> {
-    let set = watchfile::load(config).map_err(runtime)?;
-    let records = upstream_watcher::status::load_all(&set.state_root).map_err(runtime)?;
-    let by_name: std::collections::HashMap<&str, &upstream_watcher::StatusRecord> =
-        records.iter().map(|r| (r.name.as_str(), r)).collect();
-    let now = upstream_watcher::status::now_unix();
-
-    println!("upstreams: {} configured", set.entries.len());
-    let mut flagged = Vec::new();
-    let mut erroring = Vec::new();
-    for e in &set.entries {
-        match by_name.get(e.name.as_str()) {
-            Some(r) => {
-                println!(
-                    "  {:<24} {:<16} {:>8}  {}",
-                    e.name,
-                    r.outcome,
-                    age(now, r.last_poll),
-                    if r.flagged { "[FLAGGED]" } else { "" }
-                );
-                if r.flagged {
-                    flagged.push((e.name.as_str(), r.detail.as_str()));
-                }
-                if r.outcome == "error" {
-                    erroring.push((e.name.as_str(), r.consecutive_failures, r.detail.as_str()));
-                }
-            }
-            None => println!("  {:<24} {:<16} {:>8}", e.name, "(never polled)", "-"),
-        }
-    }
-
-    if !flagged.is_empty() {
-        println!("\nflagged (branch decision needed): {}", flagged.len());
-        for (name, detail) in &flagged {
-            println!("  {name}: {detail}");
-        }
-    }
-    if !erroring.is_empty() {
-        println!("\nerroring: {}", erroring.len());
-        for (name, fails, detail) in &erroring {
-            println!("  {name} (x{fails}): {detail}");
-        }
-    }
-
-    match watchfile::coverage(&set).map_err(runtime)? {
-        Some(cov) => {
-            println!(
-                "\ncoverage: {} watched, {} drift (unwatched but watchable), {} excluded, {} unwatchable",
-                cov.watched.len(),
-                cov.drift.len(),
-                cov.excluded.len(),
-                cov.unwatchable.len()
-            );
-            if !cov.drift.is_empty() {
-                println!("  DRIFT -- registry recipes with no watch entry:");
-                println!("    {}", cov.drift.join(" "));
-            }
-        }
-        None => println!("\ncoverage: n/a (no recipe_root in config)"),
-    }
-    Ok(())
-}
-
-/// Humanize an age in seconds: 12s / 5m / 3h / 4d.
-fn age(now: u64, then: u64) -> String {
-    let s = now.saturating_sub(then);
-    if s < 60 {
-        format!("{s}s")
-    } else if s < 3600 {
-        format!("{}m", s / 60)
-    } else if s < 86400 {
-        format!("{}h", s / 3600)
-    } else {
-        format!("{}d", s / 86400)
-    }
-}
-
-struct GenOpts {
-    recipe_root: PathBuf,
-    closure: String,
-    designer_mcp: String,
-    state_root: Option<String>,
-    poll_interval: Option<u64>,
-    overrides: Option<PathBuf>,
-    out: Option<PathBuf>,
-}
-
-impl GenOpts {
-    fn parse(args: &[String]) -> Result<Self, Failure> {
-        let (mut recipe_root, mut closure, mut designer_mcp) = (None, None, None);
-        let (mut state_root, mut poll_interval, mut overrides, mut out) = (None, None, None, None);
-        let mut it = args.iter();
-        while let Some(flag) = it.next() {
-            let mut value = |what: &str| {
-                it.next()
-                    .cloned()
-                    .ok_or_else(|| Failure::Usage(format!("{what} needs a value")))
-            };
-            match flag.as_str() {
-                "--recipe-root" => recipe_root = Some(PathBuf::from(value("--recipe-root")?)),
-                "--closure" => closure = Some(value("--closure")?),
-                "--designer-mcp" => designer_mcp = Some(value("--designer-mcp")?),
-                "--state-root" => state_root = Some(value("--state-root")?),
-                "--poll-interval" => {
-                    poll_interval = Some(value("--poll-interval")?.parse().map_err(|_| {
-                        Failure::Usage("--poll-interval wants an integer (seconds)".into())
-                    })?)
-                }
-                "--overrides" => overrides = Some(PathBuf::from(value("--overrides")?)),
-                "--out" => out = Some(PathBuf::from(value("--out")?)),
-                other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
-            }
-        }
-        Ok(Self {
-            recipe_root: recipe_root
-                .ok_or_else(|| Failure::Usage("gen-config requires --recipe-root DIR".into()))?,
-            closure: closure
-                .ok_or_else(|| Failure::Usage("gen-config requires --closure NAME".into()))?,
-            designer_mcp: designer_mcp.ok_or_else(|| {
-                Failure::Usage("gen-config requires --designer-mcp 'CMD [ARGS...]'".into())
-            })?,
-            state_root,
-            poll_interval,
-            overrides,
-            out,
-        })
-    }
-}
-
-fn gen_cmd(o: &GenOpts) -> Result<(), Failure> {
-    use upstream_watcher::generate::{self, GenKind};
-    let overrides = match &o.overrides {
-        Some(p) => generate::load_overrides(p).map_err(runtime)?,
-        None => generate::Overrides::new(),
-    };
-    let entries = generate::generate(&o.recipe_root, &overrides).map_err(runtime)?;
-    let header = generate::Header {
-        state_root: o.state_root.clone(),
-        recipe_root: o.recipe_root.display().to_string(),
-        closure: o.closure.clone(),
-        designer_mcp: o.designer_mcp.clone(),
-        poll_interval: o.poll_interval,
-    };
-    let toml = generate::render(&header, &entries);
-
-    let (mut gh, mut an, mut ix, mut excl, mut skip) = (0, 0, 0, 0, 0);
-    for e in &entries {
-        match e.kind {
-            GenKind::Github(_) => gh += 1,
-            GenKind::Anitya { .. } => an += 1,
-            GenKind::Index { .. } => ix += 1,
-            GenKind::Excluded => excl += 1,
-            GenKind::Skipped(_) => skip += 1,
-        }
-    }
-    let watched = gh + an + ix;
-    if watched == 0 {
-        return Err(Failure::Runtime(format!(
-            "no watchable recipes under {}",
-            o.recipe_root.display()
-        )));
-    }
-    eprintln!(
-        "gen-config: {watched} watched ({gh} github, {an} anitya, {ix} index), {excl} excluded, {skip} unwatchable"
-    );
-
-    match &o.out {
-        Some(path) => {
-            std::fs::write(path, &toml)
-                .map_err(|e| Failure::Runtime(format!("write {}: {e}", path.display())))?;
-            eprintln!("gen-config: wrote {}", path.display());
-        }
-        None => print!("{toml}"),
-    }
     Ok(())
 }
 

@@ -138,6 +138,29 @@ pub fn bump_to_version_with(
     handoff_to: &dyn DesignerHandoff,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Outcome, Error> {
+    bump_to_version_store(
+        entry,
+        version,
+        &FileStore::new(&entry.config.state_root),
+        fetcher,
+        bytes,
+        handoff_to,
+        progress,
+    )
+}
+
+/// [`bump_to_version_with`] against an explicit last-seen store -- so the
+/// on-demand `bump` (cve-watcher) advances the same DB state the service
+/// reads, keeping the two consistent.
+pub fn bump_to_version_store(
+    entry: &WatchEntry,
+    version: &str,
+    store: &dyn LastSeenStore,
+    fetcher: &dyn Fetcher,
+    bytes: &dyn ByteSource,
+    handoff_to: &dyn DesignerHandoff,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Outcome, Error> {
     let config = &entry.config;
     let current = bump::current_version(&config.recipe_dir)?;
     if crate::version::is_downgrade_or_same(version, &current) {
@@ -152,15 +175,7 @@ pub fn bump_to_version_with(
         raw: version.to_string(),
         artifact_url: String::new(),
     };
-    submit_observed_store(
-        entry,
-        observed,
-        &FileStore::new(&entry.config.state_root),
-        fetcher,
-        bytes,
-        handoff_to,
-        progress,
-    )
+    submit_observed_store(entry, observed, store, fetcher, bytes, handoff_to, progress)
 }
 
 /// The bump pipeline for an already-decided `observed` version: track

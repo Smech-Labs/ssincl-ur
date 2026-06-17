@@ -8,20 +8,29 @@ WorkingDirectory=%h/git/urlinux
 Environment=RUST_BACKTRACE=1
 Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
-# The watch-config (which upstreams, which backend, which closure;
-# the Anitya name-mapping and version-track templates) is operator
-# content -- copy upstream-watcher/examples/watch.toml to
-# ${URLINUX_DATA_ROOT}/config/upstream-watch.toml (next to
-# probes.toml) and edit the absolute paths. Like the sibling units
-# the path derives from URLINUX_DATA_ROOT, so deploy.env's DATA_ROOT
-# moves it in lockstep with the rest of the tree.
+# Watch-by-default: the service reconciles every recipe under
+# --recipe-root into the watch DB (${state-root}/upstreams.db) and
+# polls them, so there is no per-upstream config file to curate.
+# Curation (Anitya remaps, version tracks, disabling an unwatchable
+# recipe) is operator action via `upstream-watcher assign/disable` or
+# the dispatch-web Upstreams view; it lives in the DB.
+#
+# FIRST DEPLOY of the DB service: run a one-time
+#   upstream-watcher reconcile --recipe-root ... --state-root ...
+#   upstream-watcher import --state-root ...
+# so the pre-DB last_seen carries over (else already-handed-off bumps
+# re-submit until the designer's same-NVR dedup absorbs them).
 #
 # deploy.env also carries an optional GITHUB_TOKEN (or GH_TOKEN): set
 # it there to authenticate GitHub polling and lift the 60 req/hr
 # unauthenticated ceiling to 5000. The watcher attaches it only to
 # api.github.com; without it, polling is unauthenticated.
 EnvironmentFile=-%h/.config/urlinux/deploy.env
-ExecStart=%h/.cargo/bin/cargo run -p upstream-watcher -- watch --config ${URLINUX_DATA_ROOT}/config/upstream-watch.toml
+ExecStart=%h/.cargo/bin/cargo run -p upstream-watcher -- watch \
+    --recipe-root ${URLINUX_DATA_ROOT}/recipes/dev/recipes \
+    --closure upstream-bumps \
+    --designer-mcp 'cargo run -p designer --bin designer-mcp -- serve ${URLINUX_DATA_ROOT}/designer' \
+    --state-root ${URLINUX_DATA_ROOT}/state/upstream-watcher
 Restart=on-failure
 RestartSec=30
 KillSignal=SIGTERM
@@ -29,8 +38,8 @@ TimeoutStopSec=10
 
 # Opt-in: this unit is installed by `make install-units` but is NOT
 # in the default `make enable` set (UNIT_NAMES). It files candidates
-# into the designer continuously, so a curated watch-config has to
-# exist first. Start it explicitly:
+# into the designer continuously for every watched recipe, so enable
+# it deliberately (after the first-deploy reconcile + import above):
 #   systemctl --user enable --now upstream-watcher
 [Install]
 WantedBy=default.target
