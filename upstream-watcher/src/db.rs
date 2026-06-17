@@ -1,0 +1,516 @@
+//! The watch registry + monitoring state, in SQLite.
+//!
+//! One file (`data/upstream-watcher/upstreams.db`) is the single
+//! source of truth, replacing the hand-maintained watch-config TOML
+//! and the per-upstream `<name>.toml` / `status/<name>.toml` sprawl.
+//! Watch-by-default: a row exists for every registry recipe (the
+//! backfill reconcile keeps it so), and coverage is opt-out
+//! (`state = disabled | unwatchable`), never opt-in. See
+//! `docs/components/upstream-watcher.md`.
+//!
+//! Mirrors the designer's migration idiom: an embedded
+//! `migrations/NNNN_*.sql` array tracked by a `schema_version` table,
+//! a single owned [`Connection`], WAL + foreign_keys pragmas.
+
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::error::Error;
+
+/// Highest migration this build knows.
+pub const SCHEMA_VERSION: i64 = 1;
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_initial.sql"))];
+
+/// Whether a row is polled, or one of the two opt-out states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchState {
+    /// Polled on its interval.
+    Watched,
+    /// No upstream the watcher can infer (source-less synthetic
+    /// package); surfaced for a curator to assign a backend or disable.
+    Unwatchable,
+    /// A curator turned watching off, with a reason; never polls.
+    Disabled,
+}
+
+impl WatchState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WatchState::Watched => "watched",
+            WatchState::Unwatchable => "unwatchable",
+            WatchState::Disabled => "disabled",
+        }
+    }
+
+    fn parse(s: &str) -> WatchState {
+        match s {
+            "unwatchable" => WatchState::Unwatchable,
+            "disabled" => WatchState::Disabled,
+            _ => WatchState::Watched,
+        }
+    }
+}
+
+/// How a row's backend was decided -- the axis `make export` filters on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowSource {
+    /// Inferred by the backfill reconcile; rebuilt per machine, not
+    /// exported.
+    Auto,
+    /// Operator-assigned (a backend override, an Anitya remap); carried
+    /// by `make export`.
+    Manual,
+}
+
+impl RowSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RowSource::Auto => "auto",
+            RowSource::Manual => "manual",
+        }
+    }
+
+    fn parse(s: &str) -> RowSource {
+        match s {
+            "manual" => RowSource::Manual,
+            _ => RowSource::Auto,
+        }
+    }
+}
+
+/// One registry recipe's complete watch + monitoring state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpstreamRow {
+    pub name: String,
+    pub state: WatchState,
+    /// `github` | `anitya` | `index` | `none`.
+    pub backend: String,
+    pub backend_param: Option<String>,
+    pub backend_extra: Option<String>,
+    pub track: Option<String>,
+    pub closure: Option<String>,
+    pub poll_interval: Option<u64>,
+    pub api_base: Option<String>,
+    pub source: RowSource,
+    pub disable_reason: Option<String>,
+    pub recipe_dir: String,
+    pub added_at: String,
+    pub last_seen: Option<String>,
+    pub last_poll: Option<u64>,
+    pub outcome: Option<String>,
+    pub detail: Option<String>,
+    pub flagged: bool,
+    pub consecutive_failures: u32,
+    pub available: Option<String>,
+    pub behind_since: Option<u64>,
+    pub target: Option<String>,
+}
+
+impl UpstreamRow {
+    /// A freshly discovered row: identity + backend + state, everything
+    /// else at its empty default. The backfill inserts these; an
+    /// existing row is never overwritten by one (see
+    /// [`Db::insert_if_absent`]).
+    pub fn discovered(
+        name: impl Into<String>,
+        recipe_dir: impl Into<String>,
+        state: WatchState,
+        backend: impl Into<String>,
+        backend_param: Option<String>,
+        backend_extra: Option<String>,
+        added_at: impl Into<String>,
+    ) -> UpstreamRow {
+        UpstreamRow {
+            name: name.into(),
+            state,
+            backend: backend.into(),
+            backend_param,
+            backend_extra,
+            track: None,
+            closure: None,
+            poll_interval: None,
+            api_base: None,
+            source: RowSource::Auto,
+            disable_reason: None,
+            recipe_dir: recipe_dir.into(),
+            added_at: added_at.into(),
+            last_seen: None,
+            last_poll: None,
+            outcome: None,
+            detail: None,
+            flagged: false,
+            consecutive_failures: 0,
+            available: None,
+            behind_since: None,
+            target: None,
+        }
+    }
+}
+
+/// The per-poll monitoring write: the last poll's result plus the
+/// recipe-behind-upstream signal. Written after every poll, never
+/// touching the idempotency-critical `last_seen`.
+#[derive(Debug, Clone)]
+pub struct StatusUpdate<'a> {
+    pub last_poll: u64,
+    pub outcome: &'a str,
+    pub detail: &'a str,
+    pub flagged: bool,
+    pub consecutive_failures: u32,
+    pub available: Option<&'a str>,
+    pub behind_since: Option<u64>,
+    pub target: Option<&'a str>,
+}
+
+/// The watch registry database (one owned connection).
+pub struct Db {
+    conn: Connection,
+}
+
+const COLS: &str = "name, state, backend, backend_param, backend_extra, track, closure, \
+     poll_interval, api_base, source, disable_reason, recipe_dir, added_at, last_seen, \
+     last_poll, outcome, detail, flagged, consecutive_failures, available, behind_since, target";
+
+impl Db {
+    /// Open (creating + migrating if absent) the DB at `path`.
+    pub fn open_or_init(path: &Path) -> Result<Self, Error> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|source| Error::Write {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
+            }
+        }
+        let conn = Connection::open(path)?;
+        apply_migrations(&conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Open an in-memory DB. Tests only.
+    pub fn open_in_memory() -> Result<Self, Error> {
+        let conn = Connection::open_in_memory()?;
+        apply_migrations(&conn)?;
+        Ok(Self { conn })
+    }
+
+    /// One row by name, or `None`.
+    pub fn get(&self, name: &str) -> Result<Option<UpstreamRow>, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {COLS} FROM upstreams WHERE name = ?1"),
+                params![name],
+                row_from,
+            )
+            .optional()?)
+    }
+
+    /// Every row, sorted by name.
+    pub fn list(&self) -> Result<Vec<UpstreamRow>, Error> {
+        self.select("SELECT {COLS} FROM upstreams ORDER BY name")
+    }
+
+    /// The watched (pollable) rows, sorted by name.
+    pub fn list_watched(&self) -> Result<Vec<UpstreamRow>, Error> {
+        self.select("SELECT {COLS} FROM upstreams WHERE state = 'watched' ORDER BY name")
+    }
+
+    fn select(&self, sql_with_cols: &str) -> Result<Vec<UpstreamRow>, Error> {
+        let sql = sql_with_cols.replace("{COLS}", COLS);
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], row_from)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Insert a discovered row only if its name is not already present.
+    /// Returns `true` when a row was created. An existing row -- with
+    /// its last_seen, monitoring trail, manual overrides, and disable
+    /// decision -- is left entirely untouched. This is the backfill's
+    /// only write to identity columns, so reconcile is non-destructive.
+    pub fn insert_if_absent(&self, row: &UpstreamRow) -> Result<bool, Error> {
+        let n = self.conn.execute(
+            &format!(
+                "INSERT OR IGNORE INTO upstreams ({COLS}) VALUES \
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)"
+            ),
+            params![
+                row.name,
+                row.state.as_str(),
+                row.backend,
+                row.backend_param,
+                row.backend_extra,
+                row.track,
+                row.closure,
+                row.poll_interval.map(|v| v as i64),
+                row.api_base,
+                row.source.as_str(),
+                row.disable_reason,
+                row.recipe_dir,
+                row.added_at,
+                row.last_seen,
+                row.last_poll.map(|v| v as i64),
+                row.outcome,
+                row.detail,
+                row.flagged as i64,
+                row.consecutive_failures as i64,
+                row.available,
+                row.behind_since.map(|v| v as i64),
+                row.target,
+            ],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Advance the idempotency-critical last-seen version. Caller
+    /// guarantees the row exists (it was discovered by backfill first).
+    pub fn set_last_seen(&self, name: &str, last_seen: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE upstreams SET last_seen = ?2 WHERE name = ?1",
+            params![name, last_seen],
+        )?;
+        Ok(())
+    }
+
+    /// Record one poll's monitoring result + behind-tracking. Leaves
+    /// last_seen and the identity/backend columns alone.
+    pub fn record_status(&self, name: &str, s: &StatusUpdate) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE upstreams SET last_poll = ?2, outcome = ?3, detail = ?4, flagged = ?5, \
+             consecutive_failures = ?6, available = ?7, behind_since = ?8, target = ?9 \
+             WHERE name = ?1",
+            params![
+                name,
+                s.last_poll as i64,
+                s.outcome,
+                s.detail,
+                s.flagged as i64,
+                s.consecutive_failures as i64,
+                s.available,
+                s.behind_since.map(|v| v as i64),
+                s.target,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Curator opt-out: stop watching `name`, recording why. The row
+    /// stays (so backfill will not re-add it as fresh) but never polls.
+    pub fn disable(&self, name: &str, reason: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE upstreams SET state = 'disabled', disable_reason = ?2 WHERE name = ?1",
+            params![name, reason],
+        )?;
+        Ok(())
+    }
+
+    /// Curator assignment: give a row (typically an `unwatchable` one) a
+    /// backend and start watching it. Marks the row `manual` so
+    /// `make export` carries the decision.
+    pub fn set_backend(
+        &self,
+        name: &str,
+        backend: &str,
+        backend_param: Option<&str>,
+        backend_extra: Option<&str>,
+        track: Option<&str>,
+    ) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE upstreams SET backend = ?2, backend_param = ?3, backend_extra = ?4, \
+             track = ?5, state = 'watched', source = 'manual', disable_reason = NULL \
+             WHERE name = ?1",
+            params![name, backend, backend_param, backend_extra, track],
+        )?;
+        Ok(())
+    }
+}
+
+fn row_from(r: &rusqlite::Row) -> rusqlite::Result<UpstreamRow> {
+    let poll_interval: Option<i64> = r.get(7)?;
+    let last_poll: Option<i64> = r.get(14)?;
+    let behind_since: Option<i64> = r.get(20)?;
+    Ok(UpstreamRow {
+        name: r.get(0)?,
+        state: WatchState::parse(&r.get::<_, String>(1)?),
+        backend: r.get(2)?,
+        backend_param: r.get(3)?,
+        backend_extra: r.get(4)?,
+        track: r.get(5)?,
+        closure: r.get(6)?,
+        poll_interval: poll_interval.map(|v| v as u64),
+        api_base: r.get(8)?,
+        source: RowSource::parse(&r.get::<_, String>(9)?),
+        disable_reason: r.get(10)?,
+        recipe_dir: r.get(11)?,
+        added_at: r.get(12)?,
+        last_seen: r.get(13)?,
+        last_poll: last_poll.map(|v| v as u64),
+        outcome: r.get(15)?,
+        detail: r.get(16)?,
+        flagged: r.get::<_, i64>(17)? != 0,
+        consecutive_failures: r.get::<_, i64>(18)? as u32,
+        available: r.get(19)?,
+        behind_since: behind_since.map(|v| v as u64),
+        target: r.get(21)?,
+    })
+}
+
+fn apply_migrations(conn: &Connection) -> Result<(), Error> {
+    conn.execute_batch(MIGRATIONS[0].1)?;
+    let current: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+        [],
+        |row| row.get(0),
+    )?;
+    for (version, sql) in MIGRATIONS.iter().skip(1) {
+        if *version <= current {
+            continue;
+        }
+        conn.execute_batch(sql)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_version (version, applied_at) \
+             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            params![version],
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn discovered(name: &str) -> UpstreamRow {
+        UpstreamRow::discovered(
+            name,
+            format!("/r/{name}"),
+            WatchState::Watched,
+            "github",
+            Some(format!("owner/{name}")),
+            None,
+            "2026-06-17T00:00:00.000Z",
+        )
+    }
+
+    #[test]
+    fn open_in_memory_is_migrated_to_head() {
+        let db = Db::open_in_memory().unwrap();
+        let v: i64 = db
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn open_or_init_creates_the_file_and_parent_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/upstreams.db");
+        let _ = Db::open_or_init(&path).unwrap();
+        assert!(path.exists());
+        // Reopening an existing file migrates cleanly (idempotent).
+        let _ = Db::open_or_init(&path).unwrap();
+    }
+
+    #[test]
+    fn insert_if_absent_is_a_one_time_create() {
+        let db = Db::open_in_memory().unwrap();
+        assert!(db.insert_if_absent(&discovered("zlib")).unwrap());
+        // Second discovery of the same name is a no-op.
+        assert!(!db.insert_if_absent(&discovered("zlib")).unwrap());
+        assert_eq!(db.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn discovered_row_round_trips() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_if_absent(&discovered("zlib")).unwrap();
+        let got = db.get("zlib").unwrap().unwrap();
+        assert_eq!(got, discovered("zlib"));
+        assert!(db.get("absent").unwrap().is_none());
+    }
+
+    #[test]
+    fn backfill_never_clobbers_last_seen_or_status() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_if_absent(&discovered("zlib")).unwrap();
+        db.set_last_seen("zlib", "1.3.1").unwrap();
+        db.record_status(
+            "zlib",
+            &StatusUpdate {
+                last_poll: 1000,
+                outcome: "submitted",
+                detail: "1.3.0 -> 1.3.1",
+                flagged: false,
+                consecutive_failures: 0,
+                available: Some("1.3.1"),
+                behind_since: Some(900),
+                target: Some("01TGT"),
+            },
+        )
+        .unwrap();
+        // A later backfill rediscovers the same name -> no-op, state kept.
+        assert!(!db.insert_if_absent(&discovered("zlib")).unwrap());
+        let r = db.get("zlib").unwrap().unwrap();
+        assert_eq!(r.last_seen.as_deref(), Some("1.3.1"));
+        assert_eq!(r.outcome.as_deref(), Some("submitted"));
+        assert_eq!(r.available.as_deref(), Some("1.3.1"));
+        assert_eq!(r.behind_since, Some(900));
+        assert_eq!(r.target.as_deref(), Some("01TGT"));
+        assert_eq!(r.last_poll, Some(1000));
+    }
+
+    #[test]
+    fn list_watched_excludes_disabled_and_unwatchable() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_if_absent(&discovered("zlib")).unwrap();
+        db.insert_if_absent(&discovered("bash")).unwrap();
+        db.insert_if_absent(&UpstreamRow::discovered(
+            "filesystem",
+            "/r/filesystem",
+            WatchState::Unwatchable,
+            "none",
+            None,
+            None,
+            "2026-06-17T00:00:00.000Z",
+        ))
+        .unwrap();
+        db.disable("bash", "tracking a fork by hand").unwrap();
+        let watched: Vec<String> = db.list_watched().unwrap().into_iter().map(|r| r.name).collect();
+        assert_eq!(watched, vec!["zlib"]);
+        // disable recorded its reason and flipped state.
+        let bash = db.get("bash").unwrap().unwrap();
+        assert_eq!(bash.state, WatchState::Disabled);
+        assert_eq!(bash.disable_reason.as_deref(), Some("tracking a fork by hand"));
+    }
+
+    #[test]
+    fn set_backend_makes_an_unwatchable_row_watched_and_manual() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_if_absent(&UpstreamRow::discovered(
+            "openssl",
+            "/r/openssl",
+            WatchState::Unwatchable,
+            "none",
+            None,
+            None,
+            "2026-06-17T00:00:00.000Z",
+        ))
+        .unwrap();
+        db.set_backend("openssl", "anitya", Some("openssl"), Some("Fedora"), Some("{int}.{int}"))
+            .unwrap();
+        let r = db.get("openssl").unwrap().unwrap();
+        assert_eq!(r.state, WatchState::Watched);
+        assert_eq!(r.source, RowSource::Manual);
+        assert_eq!(r.backend, "anitya");
+        assert_eq!(r.backend_param.as_deref(), Some("openssl"));
+        assert_eq!(r.backend_extra.as_deref(), Some("Fedora"));
+        assert_eq!(r.track.as_deref(), Some("{int}.{int}"));
+    }
+}

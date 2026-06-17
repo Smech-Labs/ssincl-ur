@@ -24,6 +24,7 @@ pub mod artifact;
 pub mod branch;
 pub mod bump;
 mod config;
+pub mod db;
 mod error;
 mod fetcher;
 pub mod generate;

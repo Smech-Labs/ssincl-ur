@@ -96,4 +96,18 @@ pub enum Error {
     /// rather than a forever-idle loop.
     #[error("no upstreams to watch")]
     NoWatches,
+
+    /// The watch registry SQLite DB could not be opened, migrated, or
+    /// queried.
+    #[error("watch db: {source}")]
+    Db {
+        #[source]
+        source: rusqlite::Error,
+    },
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(source: rusqlite::Error) -> Self {
+        Error::Db { source }
+    }
 }

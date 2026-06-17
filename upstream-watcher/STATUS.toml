@@ -4,6 +4,19 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-06-17"
 notes = """
+2026-06-17 (coverage redesign, phase 1/4): watch-by-default migration
+underway (doc a0216bea retired the opt-in/drift model). Phase 1 lands the
+SQLite storage layer additively -- src/db.rs + migrations/0001_initial.sql
+define the `upstreams` table (one row per registry recipe: state
+watched|unwatchable|disabled, backend+params, track/closure/poll_interval
+overrides, source auto|manual, plus the consolidated last_seen and
+per-poll monitoring/behind fields). Db: open_or_init/open_in_memory,
+insert_if_absent (backfill's non-destructive create), set_last_seen,
+record_status, disable, set_backend. Mirrors the designer migration idiom
+(rusqlite workspace dep, schema_version table, WAL). NOT yet wired: the
+Scheduler still loads the watch-config TOML; backfill reconcile + state
+import + watchfile retirement + dispatch-web are phases 2-4.
+
 2026-06-17: status records gained behind-tracking. Each poll the
 Scheduler compares the canonical recipe's current version against the
 watcher's last_seen (which advances the instant a bump is submitted);
