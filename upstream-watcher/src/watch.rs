@@ -384,7 +384,12 @@ impl Scheduler {
                 Ok(outcome) => {
                     slot.failures = 0;
                     slot.due = now + slot.entry.config.poll_interval;
-                    emit(&format!("{name}: {}", describe(outcome)));
+                    // Unchanged is the steady-state common case for every
+                    // upstream every tick; emitting it floods the journal.
+                    // The poll is still recorded in status/<name>.toml.
+                    if !matches!(outcome, Outcome::Unchanged) {
+                        emit(&format!("{name}: {}", describe(outcome)));
+                    }
                 }
                 Err(e) => {
                     slot.failures += 1;
