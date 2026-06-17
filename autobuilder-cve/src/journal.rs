@@ -596,19 +596,35 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
     };
     let mut out = Vec::new();
     for osv_id in &group.osv_ids {
-        let row: Option<(Option<String>, Option<String>, Option<f64>, Option<String>,
-            Option<String>, Option<String>, String)> = conn
-            .query_row(
-                "SELECT cve_aliases, severity, cvss_score, fixed, summary, \"references\", ecosystem
-                 FROM osv_vuln WHERE osv_id = ?1 LIMIT 1",
-                params![osv_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
-            )
-            .optional()?;
-        let (aliases, severity, cvss, fixed, summary, refs_json, source) = match row {
-            Some(v) => v,
-            None => continue,
+        // A record often carries several ranges for this package (one per
+        // distro release / upstream branch), each with its own fixed
+        // version. Show the fix RELEVANT to our version -- the range our
+        // version actually falls in, the same in_range predicate `scan`
+        // matched on -- not an arbitrary earlier-branch fix. (OpenSSL
+        // backports a CVE to 3.0.x, 3.5.x and 3.6.x; on 3.6.2 the
+        // actionable fix is 3.6.3, not 3.0.20.)
+        let mut stmt = conn.prepare(
+            "SELECT cve_aliases, severity, cvss_score, introduced, fixed, summary, \"references\", ecosystem
+             FROM osv_vuln WHERE osv_id = ?1 AND pkg_name = ?2",
+        )?;
+        type DetailRow = (
+            Option<String>, Option<String>, Option<f64>, Option<String>,
+            Option<String>, Option<String>, Option<String>, String,
+        );
+        let rows: Vec<DetailRow> = stmt
+            .query_map(params![osv_id, group.source_name], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let chosen = rows
+            .iter()
+            .find(|row| in_range(&group.version, row.3.as_deref(), row.4.as_deref()))
+            .or_else(|| rows.first());
+        let Some((aliases, severity, cvss, _introduced, fixed, summary, refs_json, source)) = chosen
+        else {
+            continue;
         };
+        let (cvss, fixed, summary, source) = (*cvss, fixed.clone(), summary.clone(), source.clone());
         let cve_aliases = aliases.as_deref().map(parse_csv).unwrap_or_default();
         let (epss_score, epss_percentile) = epss_for(conn, &cve_aliases)?;
         let kev = any_kev(conn, &cve_aliases)?;
@@ -616,7 +632,7 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
             osv_id: osv_id.clone(),
             source,
             cve_aliases,
-            cvss_vector: severity,
+            cvss_vector: severity.clone(),
             cvss_score: cvss.map(|c| c as f32),
             epss_score,
             epss_percentile,

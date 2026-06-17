@@ -346,6 +346,24 @@ fn group_cve_details_enriches_from_index() {
 }
 
 #[test]
+fn group_cve_details_shows_the_version_relevant_fix_and_source() {
+    // A CVE backported to several branches: one range fixes it in the old
+    // 3.0.x line, another in the 3.6.x line. For openssl 3.6.2 the detail
+    // must show the fix we'd actually upgrade to (3.6.3), not an arbitrary
+    // earlier branch (3.0.20), and must carry the source feed.
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-2", "CVE-2026-9", "openssl", Some("0"), Some("3.0.20"), 9.1, "cms");
+    osv(&conn, "OSV-2", "CVE-2026-9", "openssl", Some("3.6.0"), Some("3.6.3"), 9.1, "cms");
+
+    let res = scan(&conn, "openssl", "3.6.2", &purl("openssl", "3.6.2")).unwrap();
+    let details = group_cve_details(&conn, &res.scan_id).unwrap();
+    assert_eq!(details.len(), 1);
+    let d = &details[0];
+    assert_eq!(d.fixed_version.as_deref(), Some("3.6.3"), "the in-branch fix, not 3.0.20");
+    assert_eq!(d.source, "Debian");
+}
+
+#[test]
 fn list_exposures_reads_watcher_rows() {
     let conn = open_in_memory().unwrap();
     // No exposures yet.
