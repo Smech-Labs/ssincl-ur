@@ -7796,6 +7796,7 @@
     stages: 180000,
     packages: 180000,
     repos: 180000,
+    topology: 180000,
   };
 
   // Re-render the current view in place on its cadence. Skips the tick
@@ -9806,6 +9807,8 @@
         view = await viewStages();
       } else if (parts[0] === "trust") {
         view = await viewTrust();
+      } else if (parts[0] === "topology") {
+        view = await viewTopology(query);
       } else if (parts[0] === "upstreams") {
         view = await viewUpstreams();
       } else {
@@ -9954,42 +9957,70 @@
     return wrap;
   }
 
+  // A top-level anchor that reveals a hover menu of related siblings.
+  // The anchor itself navigates (to the group's hot member); the menu
+  // holds the warm/cold siblings one hop away. convergence is omitted
+  // on purpose -- the header converge badge already deep-links to it.
+  function navGroup(anchorHref, anchorLabel, items) {
+    return h(
+      "span",
+      { class: "navgroup" },
+      h("a", { class: "navtop", href: anchorHref }, anchorLabel),
+      h(
+        "span",
+        { class: "navmenu" },
+        items.map(([href, label]) => h("a", { href }, label)),
+      ),
+    );
+  }
+
   function buildNav() {
     return h(
       "nav",
       null,
-      h("a", { href: "#/" }, "activity"),
-      " | ",
-      h("a", { href: "#/builds" }, "builds"),
-      " | ",
+      navGroup("#/", "activity", [["#/audit", "audit"]]),
+      navGroup("#/builds", "builds", [["#/runs", "runs"]]),
+      navGroup("#/designer", "designer", [["#/closures", "closures"]]),
       h("a", { href: "#/registries" }, "registries"),
-      " | ",
       h("a", { href: "#/packages" }, "packages"),
-      " | ",
-      h("a", { href: "#/repos" }, "repos"),
-      " | ",
-      h("a", { href: "#/runs" }, "runs"),
-      " | ",
-      h("a", { href: "#/trust" }, "trust"),
-      " | ",
-      h("a", { href: "#/catalog" }, "catalog"),
-      " | ",
-      h("a", { href: "#/designer" }, "designer"),
-      " | ",
-      h("a", { href: "#/closures" }, "closures"),
-      " | ",
-      h("a", { href: "#/license" }, "license"),
-      " | ",
-      h("a", { href: "#/cve" }, "cve"),
-      " | ",
-      h("a", { href: "#/stages" }, "stages"),
-      " | ",
-      h("a", { href: "#/convergence" }, "convergence"),
-      " | ",
-      h("a", { href: "#/audit" }, "audit"),
-      " | ",
-      h("a", { href: "#/upstreams" }, "upstreams"),
+      navGroup("#/upstreams", "supply-chain", [
+        ["#/upstreams", "upstreams"],
+        ["#/license", "license"],
+        ["#/cve", "cve"],
+      ]),
+      h("a", { href: "#/topology" }, "topology"),
     );
+  }
+
+  // Consolidated home for the cold structural/reference views. Each tab
+  // is the existing standalone view, unchanged; the per-view routes
+  // (#/repos, #/catalog, ...) still resolve for deep links and detail
+  // pages. The tab's own h1 doubles as the active-section heading.
+  async function viewTopology(query) {
+    const tabs = [
+      ["repos", "repos", viewRepos],
+      ["catalog", "catalog", viewCatalog],
+      ["stages", "stages", viewStages],
+      ["trust", "trust", viewTrust],
+    ];
+    const want = (query && query.get("tab")) || "repos";
+    const active = tabs.find((t) => t[0] === want) || tabs[0];
+    const bar = h(
+      "div",
+      { class: "subnav" },
+      tabs.map(([key, label]) =>
+        h(
+          "a",
+          {
+            href: `#/topology?tab=${key}`,
+            class: key === active[0] ? "subnav-active" : null,
+          },
+          label,
+        ),
+      ),
+    );
+    const body = await active[2]();
+    return h("section", { class: "topology" }, bar, body);
   }
 
   // -- Header disk-free indicator ------------------------------------
