@@ -2570,10 +2570,9 @@
   // -- View: registries ----------------------------------------------
 
   // Land directly on recipe content with a registry selector, mirroring
-  // #/packages. A single registry auto-selects (its recipes show at once,
-  // no registry column); multiple default to the merged "all" view with a
-  // registry column. ?reg=<name> narrows to one. The per-registry
-  // metadata (stage repo, git sha) shows as a caption when one is picked.
+  // #/packages. Defaults to the merged "all" view (recipes from every
+  // registry, with a registry column); ?reg=<name> narrows to one and
+  // surfaces that registry's metadata (stage repo, git sha) as a caption.
   async function viewRegistries(query) {
     const root = h("section");
     root.appendChild(h("h1", null, "Registries"));
@@ -2584,11 +2583,7 @@
       const regs = await api("/api/v1/registries");
       const names = (regs || []).map((r) => r.name);
       const want = (query && query.get("reg")) || "";
-      const active = names.includes(want)
-        ? want
-        : names.length === 1
-          ? names[0]
-          : "";
+      const active = names.includes(want) ? want : "";
       const targets = active ? [active] : names;
       const lists = await Promise.all(
         targets.map((n) =>
