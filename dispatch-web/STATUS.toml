@@ -12,10 +12,18 @@ files -- otherwise the SPA showed stale data after the watcher moved onto
 the DB. /local/upstreams now returns watched rows (still behind-first), a
 `needs_decision` list (unwatchable + disabled rows, surfaced at the TOP
 for a curator), and state counts (watched/unwatchable/disabled); `drift`
-is gone (watch-by-default has no drift). DB missing -> 404. Curator
-disable/assign is still CLI-only (`upstream-watcher disable/assign`); a
-write endpoint + buttons are a deferred follow-up. Test pulls the schema
-via include_str! of the watcher migration.
+is gone (watch-by-default has no drift). DB missing -> 404. Test pulls
+the schema via include_str! of the watcher migration. CURATOR WRITES
+LANDED (approach A, deployed pc-dad): POST /local/upstreams/{name}/disable
++ /assign, gated locally via dispatch-token PasetoVerifier + authorize
+(Role::Curator); curate_guard fails closed (no auth key -> 503, bad/absent
+token -> 401/403); writes the watch DB RW (busy_timeout, WAL). serve auto-
+finds <data>/keys/auth-dev.pub.hex (override --auth-verify-key-file); axum
+gained the json feature. SPA: assign/disable buttons in the needs-decision
++ a new watch-errors section (the mis-mapped erroring rows), via window.
+prompt + apiPost with the pasted designer token. Verified live: ENABLED
+log + 401 on a tokenless POST. A real Curator-token round-trip is the
+operator's to run from the SPA.
 
 2026-06-17: Upstreams SPA bubbles actionable upstreams to the top. The
 view used to render in watch-config order, headlined by "last poll" age
