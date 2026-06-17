@@ -89,8 +89,11 @@ phases = ["configure", "build", "install"]
 inject_repro = true
 inject_floor = true
 
+# Regenerate configure when a tree ships only configure.ac (github
+# archive snapshots, unlike release tarballs). autoreconf -i pulls in
+# libtoolize itself; needs autoconf/automake/libtool in build_deps.
 [probe.autotools.configure]
-wrapper = "mkdir -p $build_dir && cd $build_dir && exec {command} {args}"
+wrapper = "{ test -e $src/configure || { cd $src && autoreconf -fiv; }; } && mkdir -p $build_dir && cd $build_dir && exec {command} {args}"
 command = "$src/configure"
 args = [
     "--prefix=$prefix",

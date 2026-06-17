@@ -1259,6 +1259,38 @@ command = "/usr/bin/make"
     }
 
     #[test]
+    fn autotools_configure_autoreconfs_when_configure_absent() {
+        use crate::probe::BuildEnv;
+        use std::path::PathBuf;
+        let env = BuildEnv {
+            extra_env: vec![],
+            source_date_epoch: 0,
+            arch: "x86_64".into(),
+            staging: PathBuf::from("/staging"),
+            sysroot: None,
+            probe_args: vec![],
+            libdir: "lib64".into(),
+            serial: false,
+            hardening: true,
+        };
+        let plan = ProbePolicy::builtin().build_plan_for("autotools", &PathBuf::from("/src"), &env);
+        let script = plan
+            .phases
+            .iter()
+            .find_map(|p| match p {
+                Phase::Configure(c) => Some(c.args.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(script[0], "-c");
+        let sh = &script[1];
+        assert!(sh.contains("autoreconf -fiv"), "missing autoreconf: {sh}");
+        // Guarded on configure being absent, scoped to the source tree.
+        assert!(sh.contains("test -e '/src'/configure"), "missing guard: {sh}");
+        assert!(sh.contains("cd '/src' && autoreconf -fiv"), "wrong cwd: {sh}");
+    }
+
+    #[test]
     fn user_compiler_flags_are_folded_into_the_composed_values() {
         use crate::probe::BuildEnv;
         use std::path::PathBuf;

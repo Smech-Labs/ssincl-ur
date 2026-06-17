@@ -2,8 +2,23 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-13"
+last_updated = "2026-06-17"
 notes = """
+2026-06-17: autotools probe configure phase regenerates configure when
+a source tree ships only configure.ac (no configure). The configure
+wrapper now runs `autoreconf -fiv` in $src first, gated on configure
+being absent (`test -e $src/configure || (cd $src && autoreconf -fiv)`),
+then the usual out-of-tree configure. autoreconf -i pulls in libtoolize
+itself, so no separate step. Recipes relying on this must carry
+autoconf/automake/libtool in build_deps; a missing autoreconf fails
+loud. Motivated by github archive-snapshot sources (e.g. libcap-ng --
+people.redhat.com host decommissioned, github releases ship no tarball
+assets, only git snapshots lacking the release-tarball configure).
+default_probes.toml-only change; DISK SYNC REQUIRED -- copy the built-in
+into data/config/probes.toml + restart dispatcher before it takes
+effect (see probes.toml disk-sync invariant). Suite green (35 probe
+tests).
+
 2026-06-13: mutation-testing coverage pass (cargo-mutants). Killed 53
 of 79 surviving core mutants with targeted unit tests across recipe,
 sources, unpack, fetch, manifest_lint, license_install, probe_policy,
