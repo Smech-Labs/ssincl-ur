@@ -3,8 +3,19 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 97
 last_invocation_works = true
-last_updated = "2026-06-15"
+last_updated = "2026-06-17"
 notes = """
+2026-06-17: Upstreams SPA bubbles actionable upstreams to the top. The
+view used to render in watch-config order, headlined by "last poll" age
+-- so a recipe lagging a release for weeks read as reassuringly green
+("unchanged, just polled"). Now the rows arrive sorted behind-first
+(longest-waiting first), then erroring, then off-track, then healthy by
+name, and a "new releases waiting" section at the top of the view says
+"acl has had 2.3.2 for 3w already" before anything else. New `available`
+column shows the waiting version + how long. Reads the upstream-watcher
+status fields available/behind_since (added same day); age() gained a
+week bucket. Pure view -- the behind-detection lives in the watcher.
+
 2026-06-15: builds list shows a live per-phase strip for single-job
 builds in flight. Previously the progress column rendered a useless
 0/1 -> 1/1 jobs-done toggle for the scratch / closure-member redos you

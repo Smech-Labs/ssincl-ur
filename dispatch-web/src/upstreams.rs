@@ -47,6 +47,17 @@ pub struct UpstreamRow {
     pub age: String,
     pub failures: u32,
     pub flagged: bool,
+    /// A newer upstream version the canonical recipe has not adopted
+    /// yet (a submitted-but-unpromoted bump), or `None` when caught up.
+    /// The actionable headline -- what release is waiting.
+    pub available: Option<String>,
+    /// Humanized age of `available` (`3w`, `5d`): how long the recipe
+    /// has lagged that release. `None` when caught up.
+    pub behind_age: Option<String>,
+    /// Sort key only (not serialized): unix seconds the lag began, or
+    /// `u64::MAX` when not behind, so caught-up rows fall after.
+    #[serde(skip)]
+    behind_since: u64,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -88,6 +99,10 @@ struct StatusRecord {
     flagged: bool,
     #[serde(default)]
     consecutive_failures: u32,
+    #[serde(default)]
+    available: Option<String>,
+    #[serde(default)]
+    behind_since: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -120,11 +135,13 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
         .unwrap_or_default();
 
     let watched: BTreeSet<&str> = cfg.upstream.iter().map(|u| u.name.as_str()).collect();
-    let upstreams = cfg
+    let mut upstreams: Vec<UpstreamRow> = cfg
         .upstream
         .iter()
         .map(|u| {
             let st = status.iter().find(|s| s.name == u.name);
+            let available = st.and_then(|s| s.available.clone());
+            let behind_since_unix = st.and_then(|s| s.behind_since);
             UpstreamRow {
                 name: u.name.clone(),
                 backend: backend_label(u),
@@ -133,9 +150,22 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
                 age: st.map(|s| age(now, s.last_poll)).unwrap_or_else(|| "-".into()),
                 failures: st.map(|s| s.consecutive_failures).unwrap_or(0),
                 flagged: st.map(|s| s.flagged).unwrap_or(false),
+                behind_age: behind_since_unix.map(|t| age(now, t)),
+                available,
+                behind_since: behind_since_unix.unwrap_or(u64::MAX),
             }
         })
         .collect();
+    // Bubble the actionable up: recipes lagging a release first
+    // (longest-waiting first), then erroring, then off-track, then the
+    // healthy remainder by name. A fresh "last polled" must not bury a
+    // release that has been waiting weeks.
+    upstreams.sort_by(|a, b| {
+        row_rank(a)
+            .cmp(&row_rank(b))
+            .then(a.behind_since.cmp(&b.behind_since))
+            .then(a.name.cmp(&b.name))
+    });
 
     let coverage = cfg
         .recipe_root
@@ -147,6 +177,24 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
         upstreams,
         coverage,
     }))
+}
+
+/// Actionability rank for the upstreams table -- lower sorts higher.
+/// A waiting release outranks a poll error outranks an off-track
+/// observation outranks a flagged-but-handled bump outranks the
+/// healthy steady state.
+fn row_rank(r: &UpstreamRow) -> u8 {
+    if r.available.is_some() {
+        0
+    } else if r.outcome == "error" {
+        1
+    } else if r.outcome == "off-track" {
+        2
+    } else if r.flagged {
+        3
+    } else {
+        4
+    }
 }
 
 fn backend_label(u: &RawUpstream) -> String {
@@ -261,8 +309,10 @@ fn age(now: u64, then: u64) -> String {
         format!("{}m", s / 60)
     } else if s < 86400 {
         format!("{}h", s / 3600)
-    } else {
+    } else if s < 604_800 {
         format!("{}d", s / 86400)
+    } else {
+        format!("{}w", s / 604_800)
     }
 }
 
@@ -322,6 +372,44 @@ mod tests {
     }
 
     #[test]
+    fn behind_upstreams_bubble_to_the_top_with_age() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        // Three watched upstreams; only `acl` lags a release.
+        write(
+            &root.join("config/upstream-watch.toml"),
+            &format!(
+                "state_root = \"{0}/state\"\n\n[[upstream]]\nname = \"zlib\"\ngithub = \"madler/zlib\"\n\n[[upstream]]\nname = \"acl\"\nanitya = \"acl\"\n\n[[upstream]]\nname = \"bash\"\nanitya = \"bash\"\n",
+                root.display()
+            ),
+        );
+        // zlib + bash healthy; acl behind 3 weeks (now 2_000_000 -
+        // behind_since 2_000_000 - 3*604800).
+        write(
+            &root.join("state/status/zlib.toml"),
+            "name = \"zlib\"\nlast_poll = 1999900\noutcome = \"unchanged\"\n",
+        );
+        write(
+            &root.join("state/status/bash.toml"),
+            "name = \"bash\"\nlast_poll = 1999000\noutcome = \"unchanged\"\n",
+        );
+        write(
+            &root.join("state/status/acl.toml"),
+            "name = \"acl\"\nlast_poll = 1999950\noutcome = \"submitted\"\ndetail = \"2.3.1 -> 2.3.2\"\navailable = \"2.3.2\"\nbehind_since = 185600\n",
+        );
+        let v = load_upstreams(root, 2_000_000).unwrap().unwrap();
+        // acl sorts first despite a stale-looking submit; zlib/bash by name.
+        assert_eq!(
+            v.upstreams.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(),
+            vec!["acl", "bash", "zlib"]
+        );
+        let acl = &v.upstreams[0];
+        assert_eq!(acl.available.as_deref(), Some("2.3.2"));
+        assert_eq!(acl.behind_age.as_deref(), Some("3w"));
+        assert!(v.upstreams[1].available.is_none());
+    }
+
+    #[test]
     fn never_polled_upstream_has_placeholder_row() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
@@ -354,6 +442,9 @@ mod tests {
         assert_eq!(age(100 + 3600, 100), "1h");
         assert_eq!(age(100 + 86_399, 100), "23h");
         assert_eq!(age(100 + 86_400, 100), "1d");
+        assert_eq!(age(100 + 604_799, 100), "6d");
+        assert_eq!(age(100 + 604_800, 100), "1w");
+        assert_eq!(age(100 + 3 * 604_800, 100), "3w");
     }
 
     #[test]
