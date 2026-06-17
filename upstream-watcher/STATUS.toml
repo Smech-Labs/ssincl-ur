@@ -13,9 +13,12 @@ the age reflects how long the release has waited, not since the last
 poll). This surfaces submitted-but-unpromoted bumps that otherwise read
 as a reassuring "unchanged, just polled". version::is_behind is the
 conservative comparator (unorderable rc/date tag -> not behind);
-status::load reads one record to carry behind_since forward. dispatch-web
-reads these fields to bubble actionable upstreams to the top of the
-Upstreams SPA. No change to the idempotent poll core.
+status::load reads one record to carry behind_since forward. The record
+also carries `target` -- the designer target id captured from the submit
+receipt and carried across polls -- so the SPA can link straight to the
+waiting bump (the id is otherwise lost once detail flips to "unchanged").
+dispatch-web reads these fields to bubble actionable upstreams to the top
+of the Upstreams SPA. No change to the idempotent poll core.
 
 2026-06-16: `bump` subcommand gained a major-series guardrail. It no
 longer hardcodes track=None ("go to latest"); it now defaults to pinning

@@ -400,15 +400,8 @@ impl Scheduler {
             }
             let now = status::now_unix();
             let prior = status::load(&slot.entry.config.state_root, &name);
-            let (available, behind_since) = behind_state(&slot.entry, prior.as_ref(), now);
-            let record = status_record(
-                &name,
-                &result,
-                slot.failures,
-                now,
-                available,
-                behind_since,
-            );
+            let behind = behind_state(&slot.entry, &result, prior.as_ref(), now);
+            let record = status_record(&name, &result, slot.failures, now, behind);
             if let Err(e) = status::write(&slot.entry.config.state_root, &record) {
                 emit(&format!("{name}: status write failed: {e}"));
             }
@@ -426,8 +419,7 @@ fn status_record(
     result: &Result<Outcome, Error>,
     failures: u32,
     now: u64,
-    available: Option<String>,
-    behind_since: Option<u64>,
+    behind: Behind,
 ) -> status::StatusRecord {
     let (outcome, detail, flagged) = match result {
         Ok(o) => {
@@ -449,9 +441,19 @@ fn status_record(
         detail,
         flagged,
         consecutive_failures: failures,
-        available,
-        behind_since,
+        available: behind.available,
+        behind_since: behind.since,
+        target: behind.target,
     }
+}
+
+/// The recipe-lags-upstream signal for one poll: the waiting version,
+/// when the lag began, and the designer target to act on it.
+#[derive(Default)]
+struct Behind {
+    available: Option<String>,
+    since: Option<u64>,
+    target: Option<String>,
 }
 
 /// Whether the canonical recipe still lags the version the watcher
@@ -459,33 +461,48 @@ fn status_record(
 /// and since when. `last_seen` jumps to the observed version the
 /// instant a bump is handed off, so a recipe that has not caught up
 /// reads as behind every poll thereafter -- the actionable backlog a
-/// fresh `last_poll` stamp would otherwise hide. `behind_since` is
-/// carried from `prior` while the lagging version is unchanged, so it
-/// measures how long the release has waited, not since the last poll.
+/// fresh `last_poll` stamp would otherwise hide. `since` and `target`
+/// are carried from `prior` while the lagging version is unchanged, so
+/// the age measures how long the release has waited and the target
+/// link survives past the one poll that submitted it.
 fn behind_state(
     entry: &WatchEntry,
+    result: &Result<Outcome, Error>,
     prior: Option<&status::StatusRecord>,
     now: u64,
-) -> (Option<String>, Option<u64>) {
+) -> Behind {
     let Ok(name) = upstream_name(&entry.config) else {
-        return (None, None);
+        return Behind::default();
     };
     let Ok(current) = bump::current_version(&entry.config.recipe_dir) else {
-        return (None, None);
+        return Behind::default();
     };
     let Ok(Some(state)) = load(&entry.config.state_root, name) else {
-        return (None, None);
+        return Behind::default();
     };
     if !crate::version::is_behind(&current, &state.last_seen) {
-        return (None, None);
+        return Behind::default();
     }
-    let since = match prior {
-        Some(p) if p.available.as_deref() == Some(state.last_seen.as_str()) => {
-            p.behind_since.unwrap_or(now)
-        }
-        _ => now,
+    let same_lag = prior
+        .map(|p| p.available.as_deref() == Some(state.last_seen.as_str()))
+        .unwrap_or(false);
+    let since = if same_lag {
+        prior.and_then(|p| p.behind_since).unwrap_or(now)
+    } else {
+        now
     };
-    (Some(state.last_seen), Some(since))
+    // Capture the target the moment a bump is submitted; otherwise keep
+    // the one carried in the prior record for this same lagging version.
+    let target = match result {
+        Ok(Outcome::Submitted { receipt, .. }) => Some(receipt.target_id.clone()),
+        _ if same_lag => prior.and_then(|p| p.target.clone()),
+        _ => None,
+    };
+    Behind {
+        available: Some(state.last_seen),
+        since: Some(since),
+        target,
+    }
 }
 
 fn describe(outcome: &Outcome) -> String {
@@ -1182,7 +1199,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         assert_eq!(recs[0].consecutive_failures, 0);
     }
 
-    fn behind_prior(available: &str, since: u64) -> status::StatusRecord {
+    fn behind_prior(available: &str, since: u64, target: Option<&str>) -> status::StatusRecord {
         status::StatusRecord {
             name: "repo".into(),
             last_poll: since,
@@ -1192,11 +1209,25 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             consecutive_failures: 0,
             available: Some(available.into()),
             behind_since: Some(since),
+            target: target.map(Into::into),
         }
     }
 
+    fn submitted_result(target: &str) -> Result<Outcome, Error> {
+        Ok(Outcome::Submitted {
+            observed: "v1.2.3".into(),
+            receipt: SubmitReceipt {
+                target_id: target.into(),
+                candidate_dir: "/c".into(),
+                deduped: false,
+                reopened: false,
+            },
+            flag: None,
+        })
+    }
+
     #[test]
-    fn behind_state_flags_recipe_lagging_last_seen_and_carries_since() {
+    fn behind_state_flags_lag_carries_since_and_captures_target() {
         let dir = tempdir().unwrap();
         let e = entry(dir.path()); // recipe version 1.2.2
         // last_seen advanced past the recipe (a bump was submitted).
@@ -1208,20 +1239,22 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             },
         )
         .unwrap();
-        // First observation of the lag: no prior -> since = now.
-        let (avail, since) = behind_state(&e, None, 1000);
-        assert_eq!(avail.as_deref(), Some("v1.2.3"));
-        assert_eq!(since, Some(1000));
-        // A later poll with the same lag carries the original since,
-        // so the age accrues rather than resetting each poll.
-        let prior = behind_prior("v1.2.3", 1000);
-        let (avail, since) = behind_state(&e, Some(&prior), 9999);
-        assert_eq!(avail.as_deref(), Some("v1.2.3"));
-        assert_eq!(since, Some(1000));
+        // The submitting poll: no prior, target captured from the receipt.
+        let b = behind_state(&e, &submitted_result("01TGT"), None, 1000);
+        assert_eq!(b.available.as_deref(), Some("v1.2.3"));
+        assert_eq!(b.since, Some(1000));
+        assert_eq!(b.target.as_deref(), Some("01TGT"));
+        // A later unchanged poll on the same lag carries since + target,
+        // so the age accrues and the link survives past the submit poll.
+        let prior = behind_prior("v1.2.3", 1000, Some("01TGT"));
+        let b = behind_state(&e, &Ok(Outcome::Unchanged), Some(&prior), 9999);
+        assert_eq!(b.available.as_deref(), Some("v1.2.3"));
+        assert_eq!(b.since, Some(1000));
+        assert_eq!(b.target.as_deref(), Some("01TGT"));
     }
 
     #[test]
-    fn behind_state_resets_since_when_a_newer_release_lands() {
+    fn behind_state_resets_when_a_newer_release_lands() {
         let dir = tempdir().unwrap();
         let e = entry(dir.path());
         store(
@@ -1232,19 +1265,23 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             },
         )
         .unwrap();
-        // The lagging version moved on (v1.2.3 -> v1.3.0): start fresh.
-        let prior = behind_prior("v1.2.3", 1000);
-        let (avail, since) = behind_state(&e, Some(&prior), 9999);
-        assert_eq!(avail.as_deref(), Some("v1.3.0"));
-        assert_eq!(since, Some(9999));
+        // The lagging version moved on (v1.2.3 -> v1.3.0): since resets
+        // and the stale target is dropped (no submit this poll).
+        let prior = behind_prior("v1.2.3", 1000, Some("01OLD"));
+        let b = behind_state(&e, &Ok(Outcome::Unchanged), Some(&prior), 9999);
+        assert_eq!(b.available.as_deref(), Some("v1.3.0"));
+        assert_eq!(b.since, Some(9999));
+        assert_eq!(b.target, None);
     }
 
     #[test]
     fn behind_state_is_none_when_caught_up_or_missing() {
         let dir = tempdir().unwrap();
         let e = entry(dir.path()); // recipe 1.2.2
+        let none = Ok(Outcome::Unchanged);
         // No state yet -> nothing to be behind on.
-        assert_eq!(behind_state(&e, None, 1000), (None, None));
+        let b = behind_state(&e, &none, None, 1000);
+        assert!(b.available.is_none() && b.since.is_none() && b.target.is_none());
         // Recipe matches last_seen -> caught up.
         store(
             &e.config.state_root,
@@ -1254,7 +1291,8 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             },
         )
         .unwrap();
-        assert_eq!(behind_state(&e, None, 1000), (None, None));
+        let b = behind_state(&e, &none, None, 1000);
+        assert!(b.available.is_none() && b.since.is_none() && b.target.is_none());
     }
 
     #[test]
@@ -1274,6 +1312,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         assert_eq!(rec.outcome, "submitted");
         assert_eq!(rec.available.as_deref(), Some("v1.2.3"));
         assert!(rec.behind_since.is_some());
+        assert_eq!(rec.target.as_deref(), Some("01TGT"));
     }
 
     #[test]

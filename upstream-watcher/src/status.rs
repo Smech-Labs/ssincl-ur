@@ -47,6 +47,12 @@ pub struct StatusRecord {
     /// measures how long the release has waited, not since the last poll.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behind_since: Option<u64>,
+    /// The designer target the `available` bump was submitted to,
+    /// captured at submit time and carried across polls -- the link a
+    /// reviewer follows to act on the waiting release. `None` when
+    /// caught up, or when the submit predates this status file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 /// Seconds since the unix epoch, now. Saturates to 0 before 1970
@@ -132,6 +138,7 @@ mod tests {
             consecutive_failures: 0,
             available: None,
             behind_since: None,
+            target: None,
         }
     }
 
