@@ -9885,7 +9885,7 @@
     const res = await fetchUpstreams();
     clear(slot);
     if (!res.ok && res.status === 404) {
-      slot.appendChild(h("p", { class: "empty" }, `no upstream-watch config: ${res.reason}`));
+      slot.appendChild(h("p", { class: "empty" }, `no upstream-watcher data yet: ${res.reason}`));
       return root;
     }
     if (!res.ok) {
@@ -9907,22 +9907,37 @@
 
   function renderUpstreams(d) {
     const wrap = h("div");
-    const c = d.coverage;
-    if (c) {
+
+    // Actionable first: recipes with no watchable upstream (or operator-
+    // disabled) want a curator decision -- assign a backend or leave off.
+    const decide = d.needs_decision || [];
+    if (decide.length) {
+      wrap.appendChild(h("h2", null, "needs a decision"));
       wrap.appendChild(
         h(
-          "p",
-          { class: c.drift.length ? "s-failed" : "fg-mute" },
-          `coverage: ${c.watched} watched, ${c.drift.length} drift, ` +
-            `${c.excluded.length} excluded, ${c.unwatchable.length} unwatchable`,
+          "ul",
+          { class: "up-flagged" },
+          decide.map((r) =>
+            h(
+              "li",
+              null,
+              h("span", { class: "id-recipe" }, r.name),
+              h("span", { class: r.state === "disabled" ? "fg-mute" : "up-behind" }, ` ${r.state}`),
+              r.reason ? ` -- ${r.reason}` : ` (${r.backend})`,
+            ),
+          ),
         ),
       );
-      if (c.drift.length) {
-        wrap.appendChild(
-          h("p", { class: "fg-mute" }, "drift (unwatched but watchable): ", ...joinIds(c.drift, "id-recipe", " ")),
-        );
-      }
     }
+
+    const c = d.counts;
+    wrap.appendChild(
+      h(
+        "p",
+        { class: c.unwatchable ? "s-failed" : "fg-mute" },
+        `${c.watched} watched, ${c.unwatchable} unwatchable, ${c.disabled} disabled`,
+      ),
+    );
 
     const flagged = d.upstreams.filter((u) => u.flagged);
     if (flagged.length) {
@@ -9939,7 +9954,7 @@
     }
 
     if (!d.upstreams.length) {
-      wrap.appendChild(h("p", { class: "empty" }, "no upstreams configured"));
+      wrap.appendChild(h("p", { class: "empty" }, "no watched upstreams"));
       return wrap;
     }
 

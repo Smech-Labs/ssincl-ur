@@ -213,9 +213,10 @@ impl Server {
         self
     }
 
-    /// Attach a data-dir for the upstream-watcher view. When `Some`
-    /// and `config/upstream-watch.toml` exists, `GET /local/upstreams`
-    /// reports per-upstream status + registry coverage; otherwise 404.
+    /// Attach a data-dir for the upstream-watcher view. When `Some` and
+    /// the watch DB (`state/upstream-watcher/upstreams.db`) exists, `GET
+    /// /local/upstreams` reports the watched rows + the rows needing a
+    /// curator decision + state counts; otherwise 404.
     pub fn with_local_upstreams(mut self, up: LocalUpstreams) -> Self {
         self.local_upstreams = up;
         self

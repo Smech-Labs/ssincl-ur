@@ -5,6 +5,18 @@ progress_pct = 97
 last_invocation_works = true
 last_updated = "2026-06-17"
 notes = """
+2026-06-17 (watch-by-default phase 4): the Upstreams view reads the
+upstream-watcher SQLite registry (state/upstream-watcher/upstreams.db,
+read-only rusqlite) instead of the now-retired watch-config TOML + status
+files -- otherwise the SPA showed stale data after the watcher moved onto
+the DB. /local/upstreams now returns watched rows (still behind-first), a
+`needs_decision` list (unwatchable + disabled rows, surfaced at the TOP
+for a curator), and state counts (watched/unwatchable/disabled); `drift`
+is gone (watch-by-default has no drift). DB missing -> 404. Curator
+disable/assign is still CLI-only (`upstream-watcher disable/assign`); a
+write endpoint + buttons are a deferred follow-up. Test pulls the schema
+via include_str! of the watcher migration.
+
 2026-06-17: Upstreams SPA bubbles actionable upstreams to the top. The
 view used to render in watch-config order, headlined by "last poll" age
 -- so a recipe lagging a release for weeks read as reassuringly green

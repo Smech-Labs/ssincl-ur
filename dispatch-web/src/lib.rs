@@ -39,4 +39,4 @@ pub use scratch::{LocalScratch, ScratchView};
 pub use server::Server;
 pub use stages::{LocalStages, StageChainView};
 pub use trust::{LocalTrust, TrustView};
-pub use upstreams::{CoverageView, LocalUpstreams, UpstreamRow, UpstreamsView};
+pub use upstreams::{Counts, DecisionRow, LocalUpstreams, UpstreamRow, UpstreamsView};
