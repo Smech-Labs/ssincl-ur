@@ -565,6 +565,7 @@ pre.log {
 .id-registry      { color: var(--c-registry); }
 .id-closure       { color: var(--c-closure); }
 a.id-subpkg.active { font-weight: bold; }
+.registry-meta { color: var(--fg-mute); font-family: var(--mono); margin: 0.2em 0 0.8em; }
 .packages-detail tr.active td { background: var(--row-hover, rgba(255,255,255,0.04)); }
 
 /* Audit view */

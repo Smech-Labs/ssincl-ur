@@ -2569,7 +2569,12 @@
 
   // -- View: registries ----------------------------------------------
 
-  async function viewRegistries() {
+  // Land directly on recipe content with a registry selector, mirroring
+  // #/packages. A single registry auto-selects (its recipes show at once,
+  // no registry column); multiple default to the merged "all" view with a
+  // registry column. ?reg=<name> narrows to one. The per-registry
+  // metadata (stage repo, git sha) shows as a caption when one is picked.
+  async function viewRegistries(query) {
     const root = h("section");
     root.appendChild(h("h1", null, "Registries"));
     const slot = h("div");
@@ -2577,8 +2582,33 @@
     slot.appendChild(renderLoading());
     try {
       const regs = await api("/api/v1/registries");
+      const names = (regs || []).map((r) => r.name);
+      const want = (query && query.get("reg")) || "";
+      const active = names.includes(want)
+        ? want
+        : names.length === 1
+          ? names[0]
+          : "";
+      const targets = active ? [active] : names;
+      const lists = await Promise.all(
+        targets.map((n) =>
+          api(`/api/v1/registries/${encodeURIComponent(n)}/recipes`)
+            .then((rs) => (rs || []).map((r) => ({ ...r, _registry: n })))
+            .catch(() => []),
+        ),
+      );
+      const recipes = lists.flat();
       clear(slot);
-      slot.appendChild(renderRegistries(regs));
+      if (!regs || regs.length === 0) {
+        slot.appendChild(h("p", { class: "empty" }, "no registries configured"));
+        return root;
+      }
+      slot.appendChild(renderRegistrySelect(regs, active));
+      const meta = active && regs.find((r) => r.name === active);
+      if (meta) slot.appendChild(renderRegistryMeta(meta));
+      slot.appendChild(
+        renderRecipesTable(active, recipes, { showRegistry: !active }),
+      );
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -2586,50 +2616,42 @@
     return root;
   }
 
-  function renderRegistries(regs) {
-    if (!regs || regs.length === 0) {
-      return h("p", { class: "empty" }, "no registries configured");
-    }
-    return h(
-      "table",
-      { class: "registries" },
-      h(
-        "thead",
-        null,
+  function renderRegistrySelect(regs, active) {
+    const select = h(
+      "select",
+      {
+        onchange: (ev) => {
+          const v = ev.target.value;
+          window.location.hash = v
+            ? `#/registries?reg=${encodeURIComponent(v)}`
+            : "#/registries";
+        },
+      },
+      h("option", { value: "" }, `all registries (${regs.length})`),
+      ...regs.map((r) =>
         h(
-          "tr",
-          null,
-          h("th", null, "name"),
-          h("th", null, "stage repo"),
-          h("th", null, "recipes"),
-          h("th", null, "git sha"),
+          "option",
+          { value: r.name, selected: r.name === active ? "selected" : null },
+          r.name,
         ),
       ),
-      h(
-        "tbody",
-        null,
-        regs.map((r) =>
-          h(
-            "tr",
-            null,
-            h(
-              "td",
-              null,
-              h(
-                "a",
-                {
-                  class: "id-registry",
-                  href: `#/registries/${encodeURIComponent(r.name)}/recipes`,
-                },
-                r.name,
-              ),
-            ),
-            h("td", null, h("span", { class: "id-repo" }, r.stage_repo)),
-            h("td", null, String(r.recipes_total)),
-            h("td", { class: "sha" }, (r.git_sha || "--").slice(0, 12)),
-          ),
-        ),
-      ),
+    );
+    return h(
+      "p",
+      { class: "filter" },
+      "registry: ",
+      select,
+      active ? " (filtered)" : null,
+    );
+  }
+
+  function renderRegistryMeta(r) {
+    return h(
+      "p",
+      { class: "registry-meta" },
+      h("span", { class: "id-repo" }, r.stage_repo),
+      `  ${r.recipes_total} recipes  `,
+      h("span", { class: "sha" }, "sha " + (r.git_sha || "--").slice(0, 12)),
     );
   }
 
@@ -2663,7 +2685,8 @@
     return root;
   }
 
-  function renderRecipesTable(registryName, recipes) {
+  function renderRecipesTable(registryName, recipes, opts) {
+    const showRegistry = !!(opts && opts.showRegistry);
     if (!recipes || recipes.length === 0) {
       return h("p", { class: "empty" }, "no recipes in this registry");
     }
@@ -2676,6 +2699,7 @@
         h(
           "tr",
           null,
+          showRegistry ? h("th", null, "registry") : null,
           h("th", null, "name"),
           h("th", null, "version"),
           h("th", null, "release"),
@@ -2688,10 +2712,14 @@
       h(
         "tbody",
         null,
-        recipes.map((r) =>
-          h(
+        recipes.map((r) => {
+          const reg = r._registry || registryName;
+          return h(
             "tr",
             null,
+            showRegistry
+              ? h("td", null, h("span", { class: "id-registry" }, reg))
+              : null,
             h(
               "td",
               null,
@@ -2699,7 +2727,7 @@
                 "a",
                 {
                   class: "id-recipe",
-                  href: `#/registries/${encodeURIComponent(registryName)}/recipes/${encodeURIComponent(r.name)}`,
+                  href: `#/registries/${encodeURIComponent(reg)}/recipes/${encodeURIComponent(r.name)}`,
                 },
                 r.name,
               ),
@@ -2710,8 +2738,8 @@
             h("td", null, r.license_hint || ""),
             h("td", null, String(r.build_deps_count || 0)),
             h("td", null, r.has_patches ? "yes" : ""),
-          ),
-        ),
+          );
+        }),
       ),
     );
   }
@@ -9719,7 +9747,7 @@
         view = await viewJobDetail(parts[1]);
       } else if (parts[0] === "registries") {
         if (parts.length === 1) {
-          view = await viewRegistries();
+          view = await viewRegistries(query);
         } else if (parts.length === 3 && parts[2] === "recipes") {
           view = await viewRecipesList(parts[1]);
         } else if (parts.length === 4 && parts[2] === "recipes") {
