@@ -54,6 +54,10 @@ pub struct UpstreamRow {
     /// Humanized age of `available` (`3w`, `5d`): how long the recipe
     /// has lagged that release. `None` when caught up.
     pub behind_age: Option<String>,
+    /// The designer target the waiting bump lives on, for a direct link
+    /// from the row. `None` when caught up (or the submit predates the
+    /// status file).
+    pub target: Option<String>,
     /// Sort key only (not serialized): unix seconds the lag began, or
     /// `u64::MAX` when not behind, so caught-up rows fall after.
     #[serde(skip)]
@@ -103,6 +107,8 @@ struct StatusRecord {
     available: Option<String>,
     #[serde(default)]
     behind_since: Option<u64>,
+    #[serde(default)]
+    target: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +157,7 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
                 failures: st.map(|s| s.consecutive_failures).unwrap_or(0),
                 flagged: st.map(|s| s.flagged).unwrap_or(false),
                 behind_age: behind_since_unix.map(|t| age(now, t)),
+                target: st.and_then(|s| s.target.clone()),
                 available,
                 behind_since: behind_since_unix.unwrap_or(u64::MAX),
             }
@@ -395,7 +402,7 @@ mod tests {
         );
         write(
             &root.join("state/status/acl.toml"),
-            "name = \"acl\"\nlast_poll = 1999950\noutcome = \"submitted\"\ndetail = \"2.3.1 -> 2.3.2\"\navailable = \"2.3.2\"\nbehind_since = 185600\n",
+            "name = \"acl\"\nlast_poll = 1999950\noutcome = \"submitted\"\ndetail = \"2.3.1 -> 2.3.2\"\navailable = \"2.3.2\"\nbehind_since = 185600\ntarget = \"01TGTACL\"\n",
         );
         let v = load_upstreams(root, 2_000_000).unwrap().unwrap();
         // acl sorts first despite a stale-looking submit; zlib/bash by name.
@@ -406,7 +413,9 @@ mod tests {
         let acl = &v.upstreams[0];
         assert_eq!(acl.available.as_deref(), Some("2.3.2"));
         assert_eq!(acl.behind_age.as_deref(), Some("3w"));
+        assert_eq!(acl.target.as_deref(), Some("01TGTACL"));
         assert!(v.upstreams[1].available.is_none());
+        assert!(v.upstreams[1].target.is_none());
     }
 
     #[test]

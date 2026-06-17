@@ -492,7 +492,6 @@ table.upstreams td.backend { color: var(--fg-mute); }
 .up-flag { color: var(--warn); }
 ul.up-flagged { margin: 0.3em 0; }
 .up-behind { color: var(--warn); font-weight: bold; }
-ul.up-behind-list { margin: 0.3em 0; }
 
 /* State colouring */
 .s-succeeded { color: var(--ok); }

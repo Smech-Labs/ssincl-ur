@@ -9907,30 +9907,6 @@
 
   function renderUpstreams(d) {
     const wrap = h("div");
-
-    // Actionable first: recipes lagging a released version, longest
-    // wait at the top (rows arrive sorted behind-first from the API).
-    const behind = d.upstreams.filter((u) => u.available);
-    if (behind.length) {
-      wrap.appendChild(h("h2", null, "new releases waiting"));
-      wrap.appendChild(
-        h(
-          "ul",
-          { class: "up-behind-list" },
-          behind.map((u) =>
-            h(
-              "li",
-              null,
-              h("span", { class: "id-recipe" }, u.name),
-              " has had ",
-              h("span", { class: "up-behind" }, u.available),
-              ` for ${u.behind_age} already`,
-            ),
-          ),
-        ),
-      );
-    }
-
     const c = d.coverage;
     if (c) {
       wrap.appendChild(
@@ -9979,6 +9955,8 @@
             null,
             h("th", null, "upstream"),
             h("th", null, "available"),
+            h("th", null, "behind"),
+            h("th", null, "target"),
             h("th", null, "backend"),
             h("th", null, "last poll"),
             h("th", null, "age"),
@@ -9993,8 +9971,10 @@
               "tr",
               null,
               h("td", null, h("span", { class: "id-recipe" }, u.name), u.flagged ? h("span", { class: "up-flag", title: u.detail }, " !") : null),
-              u.available
-                ? h("td", { class: "up-behind" }, `${u.available} (${u.behind_age})`)
+              h("td", { class: u.available ? "up-behind" : "fg-mute" }, u.available || "-"),
+              h("td", { class: u.available ? "up-behind" : "fg-mute" }, u.behind_age || "-"),
+              u.target
+                ? h("td", null, h("a", { class: "id-target", href: targetHref(u.target) }, u.target))
                 : h("td", { class: "fg-mute" }, "-"),
               h("td", { class: "fg-mute backend" }, u.backend),
               h("td", { class: upstreamOutcomeClass(u), title: u.detail }, u.outcome),
