@@ -1288,6 +1288,15 @@ command = "/usr/bin/make"
         // Guarded on configure being absent, scoped to the source tree.
         assert!(sh.contains("test -e '/src'/configure"), "missing guard: {sh}");
         assert!(sh.contains("cd '/src' && autoreconf -fiv"), "wrong cwd: {sh}");
+        // autoreconf runs automake in foreign strictness -- snapshots lack
+        // the GNU release-tarball files (NEWS/README/...) we never author.
+        assert!(
+            plan.env
+                .iter()
+                .any(|(k, v)| k == "AUTOMAKE" && v == "automake --foreign"),
+            "missing AUTOMAKE=automake --foreign in {:?}",
+            plan.env
+        );
     }
 
     #[test]

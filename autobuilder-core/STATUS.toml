@@ -19,6 +19,14 @@ into data/config/probes.toml + restart dispatcher before it takes
 effect (see probes.toml disk-sync invariant). Suite green (35 probe
 tests).
 
+2026-06-17 (followup): autotools probe now sets AUTOMAKE="automake
+--foreign" by default. autoreconf honors $AUTOMAKE; foreign drops the
+GNU strictness file checks (NEWS/README/AUTHORS/ChangeLog) that only
+ship in release tarballs and are never actionable for an autobuilder
+regenerating configure from a git snapshot. Validated end-to-end on
+libcap-ng 0.8.5 (github archive). Replaces the per-recipe override.
+DISK SYNC REQUIRED.
+
 2026-06-13: mutation-testing coverage pass (cargo-mutants). Killed 53
 of 79 surviving core mutants with targeted unit tests across recipe,
 sources, unpack, fetch, manifest_lint, license_install, probe_policy,

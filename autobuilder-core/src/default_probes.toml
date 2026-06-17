@@ -89,6 +89,15 @@ phases = ["configure", "build", "install"]
 inject_repro = true
 inject_floor = true
 
+# autoreconf (below) honors $AUTOMAKE. A distro autobuilder regenerating
+# configure from a git snapshot is not the upstream maintainer, so GNU
+# strictness file checks (NEWS/README/AUTHORS/ChangeLog -- shipped in
+# release tarballs, absent from snapshots) are never actionable noise.
+# foreign drops them. Unused when configure already exists (no autoreconf).
+[[probe.autotools.env]]
+key = "AUTOMAKE"
+value = "automake --foreign"
+
 # Regenerate configure when a tree ships only configure.ac (github
 # archive snapshots, unlike release tarballs). autoreconf -i pulls in
 # libtoolize itself; needs autoconf/automake/libtool in build_deps.
