@@ -4,7 +4,7 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-06-17"
 notes = """
-2026-06-17 (coverage redesign, phases 1-2/4 landed): watch-by-default migration
+2026-06-17 (coverage redesign, phases 1-3a/4 landed): watch-by-default migration
 underway (doc a0216bea retired the opt-in/drift model). Phase 1 lands the
 SQLite storage layer additively -- src/db.rs + migrations/0001_initial.sql
 define the `upstreams` table (one row per registry recipe: state
@@ -17,11 +17,15 @@ record_status, disable, set_backend. Mirrors the designer migration idiom
 registry and insert_if_absent()s a watch row per recipe (watch-by-
 default; generate::infer picks the backend; source-less -> unwatchable),
 non-destructive over existing rows; watch_entry() rebuilds a runtime
-WatchEntry from a row (the watch-config parser's replacement). NOT yet
-wired: the Scheduler still loads the watch-config TOML. Remaining: phase 3
-(service switch -- reconcile on startup+timer, last_seen+status to the DB,
-one-time state import, retire watchfile/gen-config, curated export) and
-phase 4 (dispatch-web reads the DB + unwatchable/disable UI).
+WatchEntry from a row (the watch-config parser's replacement). Phase 3a
+adds the operator CLI (additive): import_file_state() folds the pre-DB
+last_seen + status TOMLs into rows; subcommands reconcile / import / list
+/ disable / assign drive the DB at <state_root>/upstreams.db, smoke-tested
+end-to-end. NOT yet wired: the Scheduler still loads the watch-config
+TOML. Remaining: phase 3b (switch the `watch` service onto the DB +
+reconcile on a timer + last_seen/status to the DB; retire watchfile/gen-
+config; curated export) and phase 4 (dispatch-web reads the DB +
+unwatchable/disable UI).
 
 2026-06-17: status records gained behind-tracking. Each poll the
 Scheduler compares the canonical recipe's current version against the

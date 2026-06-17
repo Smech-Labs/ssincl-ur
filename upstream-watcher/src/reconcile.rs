@@ -75,6 +75,54 @@ pub fn reconcile(db: &Db, recipe_root: &Path, now: &str) -> Result<ReconcileRepo
     Ok(report)
 }
 
+/// One-time migration: fold the pre-DB per-upstream TOML state into the
+/// DB. `last_seen` comes from `<state_root>/<name>.toml`, the monitoring
+/// trail from `<state_root>/status/<name>.toml`. Run after a
+/// [`reconcile`] (rows must already exist); a file with no matching row
+/// is skipped. Returns how many rows were touched. Idempotent -- re-
+/// running just re-applies the same values.
+pub fn import_file_state(db: &Db, state_root: &Path) -> Result<usize, Error> {
+    let mut touched = std::collections::BTreeSet::new();
+    if let Ok(rd) = std::fs::read_dir(state_root) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if db.get(name)?.is_none() {
+                continue;
+            }
+            if let Ok(Some(ts)) = crate::state::load(state_root, name) {
+                db.set_last_seen(name, &ts.last_seen)?;
+                touched.insert(name.to_string());
+            }
+        }
+    }
+    for rec in crate::status::load_all(state_root)? {
+        if db.get(&rec.name)?.is_none() {
+            continue;
+        }
+        db.record_status(
+            &rec.name,
+            &crate::db::StatusUpdate {
+                last_poll: rec.last_poll,
+                outcome: &rec.outcome,
+                detail: &rec.detail,
+                flagged: rec.flagged,
+                consecutive_failures: rec.consecutive_failures,
+                available: rec.available.as_deref(),
+                behind_since: rec.behind_since,
+                target: rec.target.as_deref(),
+            },
+        )?;
+        touched.insert(rec.name.clone());
+    }
+    Ok(touched.len())
+}
+
 /// Service-wide defaults a per-row [`WatchEntry`] inherits when it sets
 /// no override of its own.
 #[derive(Debug, Clone)]
@@ -270,6 +318,57 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn import_file_state_folds_last_seen_and_status_into_rows() {
+        let reg = registry();
+        let db = Db::open_in_memory().unwrap();
+        reconcile(&db, reg.path(), "now").unwrap();
+
+        let state_root = tempdir().unwrap();
+        crate::state::store(
+            state_root.path(),
+            "rhash",
+            &crate::state::TreeState {
+                last_seen: "v1.4.6".into(),
+            },
+        )
+        .unwrap();
+        crate::status::write(
+            state_root.path(),
+            &crate::status::StatusRecord {
+                name: "rhash".into(),
+                last_poll: 1234,
+                outcome: "submitted".into(),
+                detail: "1.4.5 -> 1.4.6".into(),
+                flagged: false,
+                consecutive_failures: 0,
+                available: Some("v1.4.6".into()),
+                behind_since: Some(1000),
+                target: Some("01TGT".into()),
+            },
+        )
+        .unwrap();
+        // A stale file for a name no longer in the registry is skipped.
+        crate::state::store(
+            state_root.path(),
+            "ghost",
+            &crate::state::TreeState {
+                last_seen: "9".into(),
+            },
+        )
+        .unwrap();
+
+        let n = import_file_state(&db, state_root.path()).unwrap();
+        assert_eq!(n, 1);
+        let rhash = db.get("rhash").unwrap().unwrap();
+        assert_eq!(rhash.last_seen.as_deref(), Some("v1.4.6"));
+        assert_eq!(rhash.outcome.as_deref(), Some("submitted"));
+        assert_eq!(rhash.available.as_deref(), Some("v1.4.6"));
+        assert_eq!(rhash.behind_since, Some(1000));
+        assert_eq!(rhash.target.as_deref(), Some("01TGT"));
+        assert!(db.get("ghost").unwrap().is_none());
     }
 
     #[test]

@@ -196,6 +196,14 @@ impl Db {
         Ok(Self { conn })
     }
 
+    /// An ISO-8601 `now` stamp from SQLite's own clock (for `added_at`),
+    /// so the crate needs no date dependency.
+    pub fn now_iso(&self) -> Result<String, Error> {
+        Ok(self
+            .conn
+            .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| r.get(0))?)
+    }
+
     /// One row by name, or `None`.
     pub fn get(&self, name: &str) -> Result<Option<UpstreamRow>, Error> {
         Ok(self

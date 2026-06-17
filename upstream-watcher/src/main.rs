@@ -23,10 +23,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use upstream_watcher::db::{Db, WatchState};
 use upstream_watcher::handoff::McpHandoff;
 use upstream_watcher::{
     Outcome, Scheduler, SourceKind, Track, WatchConfig, WatchEntry, assess_bump, bump,
-    bump_to_version, default_state_root, load_state, poll_once, submit_once, watch, watchfile,
+    bump_to_version, default_state_root, import_file_state, load_state, poll_once, reconcile,
+    submit_once, watch, watchfile,
 };
 
 const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
@@ -35,6 +37,11 @@ const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --ani
        upstream-watcher status --config FILE
        upstream-watcher gen-config --recipe-root DIR --closure NAME --designer-mcp 'CMD' [--overrides FILE] [--state-root DIR] [--poll-interval SECS] [--out FILE]
        upstream-watcher bump   --recipe-root DIR --recipe NAME --closure NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--track TEMPLATE | --allow-major] [--to-version V] [--state-root DIR]
+       upstream-watcher reconcile --recipe-root DIR [--state-root DIR]
+       upstream-watcher import [--state-root DIR]
+       upstream-watcher list   [--state watched|unwatchable|disabled] [--state-root DIR]
+       upstream-watcher disable --recipe NAME --reason STR [--state-root DIR]
+       upstream-watcher assign  --recipe NAME (--github OWNER/REPO | --anitya PKG [--distro NAME] | --index URL [--pattern RE]) [--track TEMPLATE] [--state-root DIR]
 
 poll runs one read-only poll of an upstream and reports what it
 observed, printing the recipe.toml bump a new version would produce
@@ -106,6 +113,11 @@ fn run(args: &[String]) -> Result<(), Failure> {
             let opts = BumpOpts::parse(rest)?;
             bump_cmd(&opts)
         }
+        "reconcile" => reconcile_cmd(rest),
+        "import" => import_cmd(rest),
+        "list" => list_cmd(rest),
+        "disable" => disable_cmd(rest),
+        "assign" => assign_cmd(rest),
         other => Err(Failure::Usage(format!("unknown subcommand {other:?}"))),
     }
 }
@@ -802,6 +814,163 @@ fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
     } else {
         watch(set.entries, &mcp, &mut emit).map_err(runtime)
     }
+}
+
+/// The watch registry DB lives beside the watcher's state.
+fn open_db(state_root: &std::path::Path) -> Result<Db, Failure> {
+    Db::open_or_init(&state_root.join("upstreams.db")).map_err(runtime)
+}
+
+/// Resolve `--state-root DIR` (or the XDG default) plus any other flags
+/// the caller pulls from `extra`. Returns the leftover flags untouched.
+fn state_root_flag(args: &[String]) -> Result<(PathBuf, Vec<String>), Failure> {
+    let mut state_root = None;
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--state-root" => {
+                state_root = Some(PathBuf::from(it.next().cloned().ok_or_else(|| {
+                    Failure::Usage("--state-root needs a value".into())
+                })?));
+            }
+            _ => {
+                rest.push(flag.clone());
+                if let Some(v) = it.next() {
+                    rest.push(v.clone());
+                }
+            }
+        }
+    }
+    let state_root = state_root.or_else(default_state_root).ok_or_else(|| {
+        Failure::Usage("--state-root DIR is required (no XDG_STATE_HOME or HOME set)".into())
+    })?;
+    Ok((state_root, rest))
+}
+
+fn one_flag(rest: &[String], name: &str) -> Result<Option<String>, Failure> {
+    let mut it = rest.iter();
+    let mut found = None;
+    while let Some(f) = it.next() {
+        if f == name {
+            found = Some(
+                it.next()
+                    .cloned()
+                    .ok_or_else(|| Failure::Usage(format!("{name} needs a value")))?,
+            );
+        }
+    }
+    Ok(found)
+}
+
+fn reconcile_cmd(args: &[String]) -> Result<(), Failure> {
+    let (state_root, rest) = state_root_flag(args)?;
+    let recipe_root = one_flag(&rest, "--recipe-root")?
+        .ok_or_else(|| Failure::Usage("reconcile requires --recipe-root DIR".into()))?;
+    let db = open_db(&state_root)?;
+    let now = db.now_iso().map_err(runtime)?;
+    let report = reconcile(&db, std::path::Path::new(&recipe_root), &now).map_err(runtime)?;
+    println!(
+        "reconcile: {} scanned, {} newly watched",
+        report.scanned,
+        report.inserted.len()
+    );
+    for name in &report.inserted {
+        println!("  + {name}");
+    }
+    Ok(())
+}
+
+fn import_cmd(args: &[String]) -> Result<(), Failure> {
+    let (state_root, _rest) = state_root_flag(args)?;
+    let db = open_db(&state_root)?;
+    let n = import_file_state(&db, &state_root).map_err(runtime)?;
+    println!("import: folded TOML state into {n} rows");
+    Ok(())
+}
+
+fn list_cmd(args: &[String]) -> Result<(), Failure> {
+    let (state_root, rest) = state_root_flag(args)?;
+    let only = one_flag(&rest, "--state")?;
+    let db = open_db(&state_root)?;
+    let rows = db.list().map_err(runtime)?;
+    let mut shown = 0;
+    // Unwatchable and disabled first -- the rows wanting a decision.
+    let order = |s: WatchState| match s {
+        WatchState::Unwatchable => 0,
+        WatchState::Disabled => 1,
+        WatchState::Watched => 2,
+    };
+    let mut rows = rows;
+    rows.sort_by_key(|r| (order(r.state), r.name.clone()));
+    for r in &rows {
+        if let Some(want) = &only {
+            if r.state.as_str() != want {
+                continue;
+            }
+        }
+        let backend = match (&r.backend_param, &r.backend_extra) {
+            (Some(p), Some(e)) => format!("{} {p} ({e})", r.backend),
+            (Some(p), None) => format!("{} {p}", r.backend),
+            _ => r.backend.clone(),
+        };
+        let extra = match (&r.available, &r.disable_reason) {
+            (Some(a), _) => format!("  behind: {a}"),
+            (_, Some(reason)) => format!("  ({reason})"),
+            _ => String::new(),
+        };
+        println!("{:<24} {:<12} {backend}{extra}", r.name, r.state.as_str());
+        shown += 1;
+    }
+    if shown == 0 {
+        return Err(Failure::Runtime("no matching upstreams".into()));
+    }
+    Ok(())
+}
+
+fn disable_cmd(args: &[String]) -> Result<(), Failure> {
+    let (state_root, rest) = state_root_flag(args)?;
+    let name = one_flag(&rest, "--recipe")?
+        .ok_or_else(|| Failure::Usage("disable requires --recipe NAME".into()))?;
+    let reason = one_flag(&rest, "--reason")?
+        .ok_or_else(|| Failure::Usage("disable requires --reason STR".into()))?;
+    let db = open_db(&state_root)?;
+    if db.get(&name).map_err(runtime)?.is_none() {
+        return Err(Failure::Runtime(format!("no upstream named {name:?}")));
+    }
+    db.disable(&name, &reason).map_err(runtime)?;
+    println!("disabled {name}: {reason}");
+    Ok(())
+}
+
+fn assign_cmd(args: &[String]) -> Result<(), Failure> {
+    let (state_root, rest) = state_root_flag(args)?;
+    let name = one_flag(&rest, "--recipe")?
+        .ok_or_else(|| Failure::Usage("assign requires --recipe NAME".into()))?;
+    let track = one_flag(&rest, "--track")?;
+    let github = one_flag(&rest, "--github")?;
+    let anitya = one_flag(&rest, "--anitya")?;
+    let index = one_flag(&rest, "--index")?;
+    let distro = one_flag(&rest, "--distro")?;
+    let pattern = one_flag(&rest, "--pattern")?;
+    let (backend, param, extra) = match (github, anitya, index) {
+        (Some(repo), None, None) => ("github", repo, None),
+        (None, Some(pkg), None) => ("anitya", pkg, Some(distro.unwrap_or_else(|| "Fedora".into()))),
+        (None, None, Some(url)) => ("index", url, pattern),
+        _ => {
+            return Err(Failure::Usage(
+                "assign requires exactly one of --github / --anitya / --index".into(),
+            ));
+        }
+    };
+    let db = open_db(&state_root)?;
+    if db.get(&name).map_err(runtime)?.is_none() {
+        return Err(Failure::Runtime(format!("no upstream named {name:?}")));
+    }
+    db.set_backend(&name, backend, Some(&param), extra.as_deref(), track.as_deref())
+        .map_err(runtime)?;
+    println!("assigned {name}: {backend} {param}");
+    Ok(())
 }
 
 #[cfg(test)]
