@@ -24,6 +24,7 @@ pub mod artifact;
 pub mod branch;
 pub mod bump;
 mod config;
+pub mod curation;
 pub mod db;
 mod error;
 mod fetcher;
@@ -55,6 +56,7 @@ pub use watch::{
     submit_once_with, watch, watch_db,
 };
 pub use status::StatusRecord;
+pub use curation::{ImportReport, export_curation, import_curation};
 pub use reconcile::{
     ReconcileReport, ServiceDefaults, import_file_state, reconcile, watch_entry,
 };

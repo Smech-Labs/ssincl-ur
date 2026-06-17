@@ -308,6 +308,16 @@ impl Db {
         Ok(())
     }
 
+    /// Set just the version-track template (keeping the inferred
+    /// backend), marking the row `manual` so `make export` carries it.
+    pub fn set_track(&self, name: &str, track: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE upstreams SET track = ?2, source = 'manual' WHERE name = ?1",
+            params![name, track],
+        )?;
+        Ok(())
+    }
+
     /// Curator opt-out: stop watching `name`, recording why. The row
     /// stays (so backfill will not re-add it as fresh) but never polls.
     pub fn disable(&self, name: &str, reason: &str) -> Result<(), Error> {

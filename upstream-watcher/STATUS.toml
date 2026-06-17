@@ -33,10 +33,18 @@ Phase 3c (partial): the `gen-config` + `status` subcommands are removed
 (cve-watcher) now opens the DB, insert_if_absent's the row, and advances
 last_seen via DbStore (bump_to_version_store/submit_once_store) so it and
 the service agree; the systemd unit ExecStart moved to the new flags with
-a first-deploy reconcile+import note. STILL DEFERRED in 3c: delete the now-
-dead watchfile parser / generate render+overrides library code (pub, so no
-warning -- pure housekeeping) and curated `make export` of the manual/
-disabled rows (touches the shared Makefile -- needs maintainer sign-off).
+a first-deploy reconcile+import note. CURATED EXPORT/IMPORT LANDED: src/
+curation.rs export_curation (dumps manual+disabled rows to the overrides-
+catalog TOML format) + import_curation (re-applies after a fresh reconcile,
+skipping recipes not in the registry); CLI export-curation/import-curation;
+`make export` now refreshes upstream-watch-overrides.toml from the DB
+(replaced the static copy). This closes the curation-loss gap that bit the
+deploy (reconcile drops the overrides remaps -> gnupg downgrade); restore
+is `tar x` then `reconcile` + `import-curation <overrides.toml>`. DEPLOYED
+on pc-dad 2026-06-17 (see [[project_upstream_watcher_db_redesign]]); export-
+curation verified to reproduce the live 8 overrides exactly. STILL DEFERRED:
+delete the now-dead watchfile parser / generate render code (pub, harmless);
+dispatch-web disable/assign write endpoint + buttons (CLI-only today).
 Then phase 4 (dispatch-web reads the DB + unwatchable/disable UI; the SPA
 still reads the retired TOML+status files, so it shows stale data until
 then). DEPLOY: run a one-time `reconcile` + `import` before starting the

@@ -28,8 +28,9 @@ use upstream_watcher::db::{Db, DbStore, UpstreamRow, WatchState};
 use upstream_watcher::handoff::McpHandoff;
 use upstream_watcher::{
     Outcome, Scheduler, ServiceDefaults, SourceKind, Track, UreqFetcher, WatchConfig, WatchEntry,
-    assess_bump, bump, bump_to_version_store, default_state_root, import_file_state, load_state,
-    poll_once, reconcile, submit_once, submit_once_store, watch_db, watch_entry,
+    assess_bump, bump, bump_to_version_store, default_state_root, export_curation,
+    import_curation, import_file_state, load_state, poll_once, reconcile, submit_once,
+    submit_once_store, watch_db, watch_entry,
 };
 
 const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
@@ -38,6 +39,8 @@ const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --ani
        upstream-watcher bump   --recipe-root DIR --recipe NAME --closure NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--track TEMPLATE | --allow-major] [--to-version V] [--state-root DIR]
        upstream-watcher reconcile --recipe-root DIR [--state-root DIR]
        upstream-watcher import [--state-root DIR]
+       upstream-watcher export-curation [-o FILE] [--state-root DIR]
+       upstream-watcher import-curation FILE [--state-root DIR]
        upstream-watcher list   [--state watched|unwatchable|disabled] [--state-root DIR]
        upstream-watcher disable --recipe NAME --reason STR [--state-root DIR]
        upstream-watcher assign  --recipe NAME (--github OWNER/REPO | --anitya PKG [--distro NAME] | --index URL [--pattern RE]) [--track TEMPLATE] [--state-root DIR]
@@ -107,6 +110,8 @@ fn run(args: &[String]) -> Result<(), Failure> {
         }
         "reconcile" => reconcile_cmd(rest),
         "import" => import_cmd(rest),
+        "export-curation" => export_curation_cmd(rest),
+        "import-curation" => import_curation_cmd(rest),
         "list" => list_cmd(rest),
         "disable" => disable_cmd(rest),
         "assign" => assign_cmd(rest),
@@ -785,6 +790,59 @@ fn import_cmd(args: &[String]) -> Result<(), Failure> {
     let db = open_db(&state_root)?;
     let n = import_file_state(&db, &state_root).map_err(runtime)?;
     println!("import: folded TOML state into {n} rows");
+    Ok(())
+}
+
+fn export_curation_cmd(args: &[String]) -> Result<(), Failure> {
+    let (state_root, rest) = state_root_flag(args)?;
+    let out = one_flag(&rest, "-o")?.or(one_flag(&rest, "--out")?);
+    let db = open_db(&state_root)?;
+    let text = export_curation(&db).map_err(runtime)?;
+    match out {
+        Some(path) => {
+            std::fs::write(&path, &text)
+                .map_err(|e| Failure::Runtime(format!("write {path}: {e}")))?;
+            eprintln!("export-curation: wrote {path}");
+        }
+        None => print!("{text}"),
+    }
+    Ok(())
+}
+
+fn import_curation_cmd(args: &[String]) -> Result<(), Failure> {
+    let mut state_root = None;
+    let mut path = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--state-root" => {
+                state_root = Some(PathBuf::from(it.next().cloned().ok_or_else(|| {
+                    Failure::Usage("--state-root needs a value".into())
+                })?));
+            }
+            _ if a.starts_with('-') => {
+                return Err(Failure::Usage(format!("unknown flag {a:?}")));
+            }
+            _ => path = Some(a.clone()),
+        }
+    }
+    let path =
+        path.ok_or_else(|| Failure::Usage("import-curation requires a catalog FILE".into()))?;
+    let state_root = state_root.or_else(default_state_root).ok_or_else(|| {
+        Failure::Usage("--state-root DIR is required (no XDG_STATE_HOME or HOME set)".into())
+    })?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| Failure::Runtime(format!("read {path}: {e}")))?;
+    let db = open_db(&state_root)?;
+    let report = import_curation(&db, &text, std::path::Path::new(&path)).map_err(runtime)?;
+    println!(
+        "import-curation: {} applied, {} skipped (not in registry)",
+        report.applied.len(),
+        report.skipped.len()
+    );
+    for name in &report.skipped {
+        println!("  skipped {name}");
+    }
     Ok(())
 }
 

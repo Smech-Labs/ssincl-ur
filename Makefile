@@ -1048,10 +1048,18 @@ export:
 	    cp "$(CONFIG)/probes.toml" "$$staging/config/"
 	    captured+=("config: probes.toml (probe policy; dispatch.toml excluded -- embeds keys)")
 	fi
+	if [ -f "$(DATA_ROOT)/state/upstream-watcher/upstreams.db" ]; then
+	    cargo build --quiet -p upstream-watcher --bin upstream-watcher
+	    if "$(REPO)/target/debug/upstream-watcher" export-curation --state-root "$(DATA_ROOT)/state/upstream-watcher" -o "$(CONFIG)/upstream-watch-overrides.toml" >/dev/null 2>&1; then
+	        echo "  refreshed $(CONFIG)/upstream-watch-overrides.toml from the watch DB"
+	    else
+	        echo "  export-curation skipped (no curation in the watch DB)"
+	    fi
+	fi
 	if [ -f "$(CONFIG)/upstream-watch-overrides.toml" ]; then
 	    mkdir -p "$$staging/config"
 	    cp "$(CONFIG)/upstream-watch-overrides.toml" "$$staging/config/"
-	    captured+=("config: upstream-watch-overrides.toml (watch curation; the generated upstream-watch.toml is regenerated, not carried)")
+	    captured+=("config: upstream-watch-overrides.toml (watch curation, exported from the watch DB; reconcile + import-curation reapplies it)")
 	fi
 	if [ -f "$(DESIGNER)/journal.sqlite" ]; then
 	    cargo build --quiet -p designer --bin designer
