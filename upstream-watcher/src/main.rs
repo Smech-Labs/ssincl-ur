@@ -13,27 +13,28 @@
 //! hand the candidate to the designer via designer-mcp, and advance
 //! last_seen on success.
 //!
-//! `upstream-watcher watch --config FILE` is the long-running
-//! service: the submit pipeline for every `[[upstream]]` entry in
-//! the watch-config file, each on its own poll interval, with
-//! failure backoff and per-upstream error isolation. `--once` runs
-//! a single pass over all entries and exits (loud on any failure).
+//! `upstream-watcher watch --recipe-root DIR ...` is the long-running
+//! service: it reconciles the registry into the watch DB (watch-by-
+//! default) and runs the submit pipeline for every watched row, each
+//! on its own poll interval, with failure backoff and per-upstream
+//! error isolation, re-reconciling periodically so newly promoted
+//! recipes come under watch. `--once` runs a single pass and exits.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use upstream_watcher::db::{Db, WatchState};
+use upstream_watcher::db::{Db, DbStore, WatchState};
 use upstream_watcher::handoff::McpHandoff;
 use upstream_watcher::{
-    Outcome, Scheduler, SourceKind, Track, WatchConfig, WatchEntry, assess_bump, bump,
-    bump_to_version, default_state_root, import_file_state, load_state, poll_once, reconcile,
-    submit_once, watch, watchfile,
+    Outcome, Scheduler, ServiceDefaults, SourceKind, Track, WatchConfig, WatchEntry, assess_bump,
+    bump, bump_to_version, default_state_root, import_file_state, load_state, poll_once, reconcile,
+    submit_once, watch_db, watch_entry, watchfile,
 };
 
 const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
        upstream-watcher submit (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR --closure NAME --designer-mcp 'CMD [ARGS...]' [--state-root DIR] [--api-base URL]
-       upstream-watcher watch  --config FILE [--once]
+       upstream-watcher watch  --recipe-root DIR --closure NAME --designer-mcp 'CMD' [--state-root DIR] [--poll-interval SECS] [--reconcile-interval SECS] [--once]
        upstream-watcher status --config FILE
        upstream-watcher gen-config --recipe-root DIR --closure NAME --designer-mcp 'CMD' [--overrides FILE] [--state-root DIR] [--poll-interval SECS] [--out FILE]
        upstream-watcher bump   --recipe-root DIR --recipe NAME --closure NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--track TEMPLATE | --allow-major] [--to-version V] [--state-root DIR]
@@ -51,10 +52,11 @@ submit it to the designer via designer-mcp (e.g. --designer-mcp
 'designer-mcp serve /data/designer'), and advance last_seen. State
 lives in --state-root (default: $XDG_STATE_HOME/upstream-watcher or
 ~/.local/state/upstream-watcher), keyed by the --tree directory's
-name; never inside the tree. watch runs submit for every
-[[upstream]] entry in a watch-config file, forever (each on its own
-poll interval, failures backed off and isolated) -- or exactly once
-over all entries with --once. bump performs a one-shot bump of a
+name; never inside the tree. watch is the service: it reconciles the
+registry under --recipe-root into the watch DB (watch-by-default) and
+polls every watched row, forever (each on its own interval, failures
+backed off and isolated, re-reconciling every --reconcile-interval) --
+or exactly once over every watched row with --once. bump performs a one-shot bump of a
 single recipe (backend inferred from its source url); it defaults to
 pinning the recipe's current major series so it never crosses a major
 silently (an off-major latest is reported OffTrack, not submitted).
@@ -134,30 +136,81 @@ struct PollOpts {
 }
 
 struct WatchOpts {
-    config: PathBuf,
+    recipe_root: PathBuf,
+    closure: String,
+    designer_mcp: Vec<String>,
+    state_root: PathBuf,
+    poll_interval: Duration,
+    reconcile_interval: Duration,
     once: bool,
 }
 
 impl WatchOpts {
     fn parse(args: &[String]) -> Result<Self, Failure> {
-        let mut config = None;
+        let mut recipe_root = None;
+        let mut closure = None;
+        let mut designer_mcp = None;
+        let mut state_root = None;
+        let mut poll_interval = Duration::from_secs(21_600);
+        let mut reconcile_interval = Duration::from_secs(3_600);
         let mut once = false;
         let mut it = args.iter();
         while let Some(flag) = it.next() {
+            let mut value = |what: &str| {
+                it.next()
+                    .cloned()
+                    .ok_or_else(|| Failure::Usage(format!("{what} needs a value")))
+            };
             match flag.as_str() {
-                "--config" => {
-                    config = Some(PathBuf::from(it.next().cloned().ok_or_else(|| {
-                        Failure::Usage("--config needs a value".into())
-                    })?));
+                "--recipe-root" => recipe_root = Some(PathBuf::from(value("--recipe-root")?)),
+                "--closure" => closure = Some(value("--closure")?),
+                "--designer-mcp" => {
+                    designer_mcp = Some(
+                        value("--designer-mcp")?
+                            .split_whitespace()
+                            .map(str::to_string)
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                "--state-root" => state_root = Some(PathBuf::from(value("--state-root")?)),
+                "--poll-interval" => poll_interval = secs(&value("--poll-interval")?)?,
+                "--reconcile-interval" => {
+                    reconcile_interval = secs(&value("--reconcile-interval")?)?
                 }
                 "--once" => once = true,
                 other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
             }
         }
-        let config =
-            config.ok_or_else(|| Failure::Usage("watch requires --config FILE".into()))?;
-        Ok(Self { config, once })
+        let recipe_root =
+            recipe_root.ok_or_else(|| Failure::Usage("watch requires --recipe-root DIR".into()))?;
+        let closure =
+            closure.ok_or_else(|| Failure::Usage("watch requires --closure NAME".into()))?;
+        let designer_mcp = designer_mcp
+            .filter(|d| !d.is_empty())
+            .ok_or_else(|| Failure::Usage("watch requires --designer-mcp 'CMD'".into()))?;
+        let state_root = state_root.or_else(default_state_root).ok_or_else(|| {
+            Failure::Usage("--state-root DIR is required (no XDG_STATE_HOME or HOME set)".into())
+        })?;
+        Ok(Self {
+            recipe_root,
+            closure,
+            designer_mcp,
+            state_root,
+            poll_interval,
+            reconcile_interval,
+            once,
+        })
     }
+}
+
+fn secs(s: &str) -> Result<Duration, Failure> {
+    let n: u64 = s
+        .parse()
+        .map_err(|_| Failure::Usage(format!("expected seconds, got {s:?}")))?;
+    if n == 0 {
+        return Err(Failure::Usage("interval must be > 0 seconds".into()));
+    }
+    Ok(Duration::from_secs(n))
 }
 
 enum Source {
@@ -784,18 +837,33 @@ fn gen_cmd(o: &GenOpts) -> Result<(), Failure> {
 }
 
 fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
-    let set = watchfile::load(&opts.config).map_err(runtime)?;
-    let mcp = McpHandoff::new(set.designer_mcp.clone()).map_err(runtime)?;
-    println!(
-        "watching {} upstream(s) from {}",
-        set.entries.len(),
-        opts.config.display()
-    );
+    let db = open_db(&opts.state_root)?;
+    let mcp = McpHandoff::new(opts.designer_mcp.clone()).map_err(runtime)?;
+    let defaults = ServiceDefaults {
+        closure: opts.closure.clone(),
+        poll_interval: opts.poll_interval,
+        work_root: opts.state_root.clone(),
+    };
     let mut emit = |line: &str| println!("{line}");
     if opts.once {
+        // One reconcile + one pass over every watched row, then exit.
+        let now_iso = db.now_iso().map_err(runtime)?;
+        let rep = reconcile(&db, &opts.recipe_root, &now_iso).map_err(runtime)?;
+        println!(
+            "reconcile: {} scanned, {} newly tracked",
+            rep.scanned,
+            rep.inserted.len()
+        );
+        let entries: Vec<WatchEntry> = db
+            .list_watched()
+            .map_err(runtime)?
+            .iter()
+            .filter_map(|row| watch_entry(row, &defaults).ok())
+            .collect();
+        let store = DbStore::new(&db);
         let now = Instant::now();
-        let mut scheduler = Scheduler::new(set.entries, now).map_err(runtime)?;
-        let reports = scheduler.run_due(now, &mcp, &mut emit);
+        let mut scheduler = Scheduler::new(entries, now).map_err(runtime)?;
+        let reports = scheduler.run_due(now, &store, &mcp, &mut emit);
         let submitted = reports
             .iter()
             .filter(|r| matches!(r.result, Ok(Outcome::Submitted { .. })))
@@ -812,7 +880,15 @@ fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
         }
         Ok(())
     } else {
-        watch(set.entries, &mcp, &mut emit).map_err(runtime)
+        watch_db(
+            &db,
+            &opts.recipe_root,
+            &defaults,
+            opts.reconcile_interval,
+            &mcp,
+            &mut emit,
+        )
+        .map_err(runtime)
     }
 }
 
@@ -871,7 +947,7 @@ fn reconcile_cmd(args: &[String]) -> Result<(), Failure> {
     let now = db.now_iso().map_err(runtime)?;
     let report = reconcile(&db, std::path::Path::new(&recipe_root), &now).map_err(runtime)?;
     println!(
-        "reconcile: {} scanned, {} newly watched",
+        "reconcile: {} scanned, {} newly tracked",
         report.scanned,
         report.inserted.len()
     );

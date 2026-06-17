@@ -358,6 +358,33 @@ impl crate::state::LastSeenStore for DbStore<'_> {
     fn set_last_seen(&self, name: &str, last_seen: &str) -> Result<(), Error> {
         self.db.set_last_seen(name, last_seen)
     }
+
+    fn prior_status(&self, name: &str) -> crate::state::PriorStatus {
+        match self.db.get(name) {
+            Ok(Some(r)) => crate::state::PriorStatus {
+                available: r.available,
+                behind_since: r.behind_since,
+                target: r.target,
+            },
+            _ => crate::state::PriorStatus::default(),
+        }
+    }
+
+    fn write_status(&self, name: &str, w: &crate::state::StatusWrite) -> Result<(), Error> {
+        self.db.record_status(
+            name,
+            &StatusUpdate {
+                last_poll: w.last_poll,
+                outcome: w.outcome,
+                detail: w.detail,
+                flagged: w.flagged,
+                consecutive_failures: w.consecutive_failures,
+                available: w.available,
+                behind_since: w.behind_since,
+                target: w.target,
+            },
+        )
+    }
 }
 
 fn row_from(r: &rusqlite::Row) -> rusqlite::Result<UpstreamRow> {

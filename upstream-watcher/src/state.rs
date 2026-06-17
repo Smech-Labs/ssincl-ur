@@ -22,13 +22,40 @@ pub struct TreeState {
     pub last_seen: String,
 }
 
-/// Pluggable last-seen storage. The idempotency-critical read/write the
-/// poll pipeline does, behind an interface: [`FileStore`] for the
-/// one-shot CLI (a `<state_root>/<name>.toml` per upstream), the
-/// DB-backed store the watch service uses (`db::DbStore`).
+/// The prior poll's recipe-behind-upstream signal, carried forward so
+/// `behind_since` accrues and the designer `target` link survives past
+/// the poll that submitted it.
+#[derive(Debug, Clone, Default)]
+pub struct PriorStatus {
+    pub available: Option<String>,
+    pub behind_since: Option<u64>,
+    pub target: Option<String>,
+}
+
+/// One poll's monitoring result to persist (the non-idempotency trail).
+#[derive(Debug, Clone)]
+pub struct StatusWrite<'a> {
+    pub last_poll: u64,
+    pub outcome: &'a str,
+    pub detail: &'a str,
+    pub flagged: bool,
+    pub consecutive_failures: u32,
+    pub available: Option<&'a str>,
+    pub behind_since: Option<u64>,
+    pub target: Option<&'a str>,
+}
+
+/// Pluggable watcher state: the idempotency-critical last-seen plus the
+/// per-poll monitoring trail, behind one interface. [`FileStore`] backs
+/// it with `<state_root>/<name>.toml` + `status/<name>.toml` (the one-
+/// shot CLI); `db::DbStore` backs it with the watch DB (the service).
 pub trait LastSeenStore {
     fn last_seen(&self, name: &str) -> Result<Option<String>, Error>;
     fn set_last_seen(&self, name: &str, last_seen: &str) -> Result<(), Error>;
+    /// The prior poll's behind signal (empty when never polled).
+    fn prior_status(&self, name: &str) -> PriorStatus;
+    /// Persist this poll's monitoring result.
+    fn write_status(&self, name: &str, w: &StatusWrite) -> Result<(), Error>;
 }
 
 /// The file-backed [`LastSeenStore`] over a watcher state root.
@@ -53,6 +80,34 @@ impl LastSeenStore for FileStore<'_> {
             name,
             &TreeState {
                 last_seen: last_seen.to_string(),
+            },
+        )
+    }
+
+    fn prior_status(&self, name: &str) -> PriorStatus {
+        match crate::status::load(self.state_root, name) {
+            Some(r) => PriorStatus {
+                available: r.available,
+                behind_since: r.behind_since,
+                target: r.target,
+            },
+            None => PriorStatus::default(),
+        }
+    }
+
+    fn write_status(&self, name: &str, w: &StatusWrite) -> Result<(), Error> {
+        crate::status::write(
+            self.state_root,
+            &crate::status::StatusRecord {
+                name: name.to_string(),
+                last_poll: w.last_poll,
+                outcome: w.outcome.to_string(),
+                detail: w.detail.to_string(),
+                flagged: w.flagged,
+                consecutive_failures: w.consecutive_failures,
+                available: w.available.map(str::to_string),
+                behind_since: w.behind_since,
+                target: w.target.map(str::to_string),
             },
         )
     }

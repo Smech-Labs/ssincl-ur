@@ -5,12 +5,14 @@ use crate::artifact::{self, ByteSource, UreqByteSource};
 use crate::branch::{self, BranchEvidence};
 use crate::bump;
 use crate::config::{SourceKind, WatchConfig};
+use crate::db::{Db, DbStore};
 use crate::index;
 use crate::error::Error;
 use crate::fetcher::{Fetcher, UreqFetcher};
 use crate::github;
 use crate::handoff::{self, CandidateSubmission, DesignerHandoff, SubmitReceipt};
-use crate::state::{FileStore, LastSeenStore, load};
+use crate::reconcile::{ServiceDefaults, reconcile, watch_entry};
+use crate::state::{FileStore, LastSeenStore};
 use crate::status;
 use crate::version::NewVersion;
 use crate::watchfile::WatchEntry;
@@ -359,6 +361,21 @@ impl Scheduler {
         })
     }
 
+    /// Whether an upstream named `name` is already scheduled.
+    pub fn has(&self, name: &str) -> bool {
+        self.slots.iter().any(|s| s.entry.name == name)
+    }
+
+    /// Append a newly discovered upstream as a slot due at `due`,
+    /// preserving every existing slot's backoff and next-due state.
+    pub fn add_entry(&mut self, entry: WatchEntry, due: Instant) {
+        self.slots.push(Slot {
+            entry,
+            due,
+            failures: 0,
+        });
+    }
+
     /// The earliest instant any upstream wants polling again.
     pub fn next_due(&self) -> Instant {
         self.slots
@@ -372,16 +389,25 @@ impl Scheduler {
     pub fn run_due(
         &mut self,
         now: Instant,
+        store: &dyn LastSeenStore,
         handoff: &dyn DesignerHandoff,
         emit: &mut dyn FnMut(&str),
     ) -> Vec<Report> {
-        self.run_due_with(now, &UreqFetcher::new(), &UreqByteSource::new(), handoff, emit)
+        self.run_due_with(
+            now,
+            store,
+            &UreqFetcher::new(),
+            &UreqByteSource::new(),
+            handoff,
+            emit,
+        )
     }
 
     /// [`Scheduler::run_due`] with injected transport seams (tests).
     pub fn run_due_with(
         &mut self,
         now: Instant,
+        store: &dyn LastSeenStore,
         fetcher: &dyn Fetcher,
         bytes: &dyn ByteSource,
         handoff: &dyn DesignerHandoff,
@@ -395,7 +421,7 @@ impl Scheduler {
             let name = slot.entry.name.clone();
             let result = {
                 let mut progress = |line: &str| emit(&format!("{name}: {line}"));
-                submit_once_with(&slot.entry, fetcher, bytes, handoff, &mut progress)
+                submit_once_store(&slot.entry, store, fetcher, bytes, handoff, &mut progress)
             };
             match &result {
                 Ok(outcome) => {
@@ -403,7 +429,7 @@ impl Scheduler {
                     slot.due = now + slot.entry.config.poll_interval;
                     // Unchanged is the steady-state common case for every
                     // upstream every tick; emitting it floods the journal.
-                    // The poll is still recorded in status/<name>.toml.
+                    // The poll is still recorded against the watch store.
                     if !matches!(outcome, Outcome::Unchanged) {
                         emit(&format!("{name}: {}", describe(outcome)));
                     }
@@ -415,11 +441,22 @@ impl Scheduler {
                     emit(&format!("{name}: error: {e}; backing off {}s", wait.as_secs()));
                 }
             }
-            let now = status::now_unix();
-            let prior = status::load(&slot.entry.config.state_root, &name);
-            let behind = behind_state(&slot.entry, &result, prior.as_ref(), now);
-            let record = status_record(&name, &result, slot.failures, now, behind);
-            if let Err(e) = status::write(&slot.entry.config.state_root, &record) {
+            let stamp = status::now_unix();
+            let last_seen = store.last_seen(&name).ok().flatten();
+            let prior = store.prior_status(&name);
+            let behind = behind_state(&slot.entry, &result, last_seen.as_deref(), &prior, stamp);
+            let (outcome, detail, flagged) = outcome_fields(&result);
+            let w = crate::state::StatusWrite {
+                last_poll: stamp,
+                outcome: &outcome,
+                detail: &detail,
+                flagged,
+                consecutive_failures: slot.failures,
+                available: behind.available.as_deref(),
+                behind_since: behind.since,
+                target: behind.target.as_deref(),
+            };
+            if let Err(e) = store.write_status(&name, &w) {
                 emit(&format!("{name}: status write failed: {e}"));
             }
             reports.push(Report { name, result });
@@ -428,17 +465,9 @@ impl Scheduler {
     }
 }
 
-/// Build the observability record for a just-finished poll. `now`,
-/// `available` and `behind_since` come from the caller so the
-/// last-poll stamp and the behind-age share one clock.
-fn status_record(
-    name: &str,
-    result: &Result<Outcome, Error>,
-    failures: u32,
-    now: u64,
-    behind: Behind,
-) -> status::StatusRecord {
-    let (outcome, detail, flagged) = match result {
+/// The (outcome, detail, flagged) projection of a just-finished poll.
+fn outcome_fields(result: &Result<Outcome, Error>) -> (String, String, bool) {
+    match result {
         Ok(o) => {
             let kind = match o {
                 Outcome::Unchanged => "unchanged",
@@ -450,17 +479,6 @@ fn status_record(
             (kind.to_string(), describe(o), flagged)
         }
         Err(e) => ("error".to_string(), e.to_string(), false),
-    };
-    status::StatusRecord {
-        name: name.to_string(),
-        last_poll: now,
-        outcome,
-        detail,
-        flagged,
-        consecutive_failures: failures,
-        available: behind.available,
-        behind_since: behind.since,
-        target: behind.target,
     }
 }
 
@@ -485,26 +503,22 @@ struct Behind {
 fn behind_state(
     entry: &WatchEntry,
     result: &Result<Outcome, Error>,
-    prior: Option<&status::StatusRecord>,
+    last_seen: Option<&str>,
+    prior: &crate::state::PriorStatus,
     now: u64,
 ) -> Behind {
-    let Ok(name) = upstream_name(&entry.config) else {
-        return Behind::default();
-    };
     let Ok(current) = bump::current_version(&entry.config.recipe_dir) else {
         return Behind::default();
     };
-    let Ok(Some(state)) = load(&entry.config.state_root, name) else {
+    let Some(last_seen) = last_seen else {
         return Behind::default();
     };
-    if !crate::version::is_behind(&current, &state.last_seen) {
+    if !crate::version::is_behind(&current, last_seen) {
         return Behind::default();
     }
-    let same_lag = prior
-        .map(|p| p.available.as_deref() == Some(state.last_seen.as_str()))
-        .unwrap_or(false);
+    let same_lag = prior.available.as_deref() == Some(last_seen);
     let since = if same_lag {
-        prior.and_then(|p| p.behind_since).unwrap_or(now)
+        prior.behind_since.unwrap_or(now)
     } else {
         now
     };
@@ -512,11 +526,11 @@ fn behind_state(
     // the one carried in the prior record for this same lagging version.
     let target = match result {
         Ok(Outcome::Submitted { receipt, .. }) => Some(receipt.target_id.clone()),
-        _ if same_lag => prior.and_then(|p| p.target.clone()),
+        _ if same_lag => prior.target.clone(),
         _ => None,
     };
     Behind {
-        available: Some(state.last_seen),
+        available: Some(last_seen.to_string()),
         since: Some(since),
         target,
     }
@@ -563,15 +577,87 @@ pub fn watch(
     handoff: &dyn DesignerHandoff,
     emit: &mut dyn FnMut(&str),
 ) -> Result<(), Error> {
+    let state_root = entries.first().map(|e| e.config.state_root.clone());
     let mut scheduler = Scheduler::new(entries, Instant::now())?;
+    let state_root = state_root.expect("non-empty by Scheduler::new");
+    let store = FileStore::new(&state_root);
     loop {
-        scheduler.run_due(Instant::now(), handoff, emit);
+        scheduler.run_due(Instant::now(), &store, handoff, emit);
         let now = Instant::now();
         let due = scheduler.next_due();
         if due > now {
             std::thread::sleep(due - now);
         }
     }
+}
+
+/// The watch-by-default service loop: reconcile the canonical registry
+/// into the watch DB, poll every watched row through [`DbStore`], and
+/// re-reconcile every `reconcile_every` so newly promoted recipes come
+/// under watch without restarting. Per-upstream failures are isolated
+/// and backed off; only an empty initial registry errors (`NoWatches`).
+pub fn watch_db(
+    db: &Db,
+    recipe_root: &std::path::Path,
+    defaults: &ServiceDefaults,
+    reconcile_every: Duration,
+    handoff: &dyn DesignerHandoff,
+    emit: &mut dyn FnMut(&str),
+) -> Result<(), Error> {
+    let store = DbStore::new(db);
+    let rep = reconcile(db, recipe_root, &db.now_iso()?)?;
+    emit(&format!(
+        "reconcile: {} scanned, {} newly tracked",
+        rep.scanned,
+        rep.inserted.len()
+    ));
+    let mut scheduler = Scheduler::new(watched_entries(db, defaults)?, Instant::now())?;
+    let mut next_reconcile = Instant::now() + reconcile_every;
+    loop {
+        scheduler.run_due(Instant::now(), &store, handoff, emit);
+        if Instant::now() >= next_reconcile {
+            match reconcile(db, recipe_root, &db.now_iso()?) {
+                Ok(rep) => {
+                    for name in &rep.inserted {
+                        if scheduler.has(name) {
+                            continue;
+                        }
+                        match db.get(name) {
+                            Ok(Some(row)) if matches!(row.state, crate::db::WatchState::Watched) => {
+                                match watch_entry(&row, defaults) {
+                                    Ok(e) => {
+                                        scheduler.add_entry(e, Instant::now());
+                                        emit(&format!("now watching {name}"));
+                                    }
+                                    Err(e) => emit(&format!("{name}: {e}; not watched")),
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Err(e) => emit(&format!("reconcile failed: {e}")),
+            }
+            next_reconcile = Instant::now() + reconcile_every;
+        }
+        let now = Instant::now();
+        let due = scheduler.next_due().min(next_reconcile);
+        if due > now {
+            std::thread::sleep(due - now);
+        }
+    }
+}
+
+/// Build runtime entries for every watched row, skipping any whose
+/// backend columns are malformed (surfaced separately via `list`).
+fn watched_entries(db: &Db, defaults: &ServiceDefaults) -> Result<Vec<WatchEntry>, Error> {
+    let mut entries = Vec::new();
+    for row in db.list_watched()? {
+        if let Ok(e) = watch_entry(&row, defaults) {
+            entries.push(e);
+        }
+    }
+    Ok(entries)
 }
 
 /// Poll the configured upstream exactly once.
@@ -665,7 +751,7 @@ mod tests {
     use tempfile::tempdir;
 
     use crate::fetcher::HttpResponse;
-    use crate::state::{TreeState, store};
+    use crate::state::{FileStore, PriorStatus, TreeState, load, store};
 
     struct MockFetcher {
         response: Mutex<Option<HttpResponse>>,
@@ -1239,7 +1325,8 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let mut s = Scheduler::new(vec![e], t0).unwrap();
         let fetcher = SeqFetcher::new(&[(200, &release("v1.2.2"))]);
         let h = MockHandoff::new();
-        s.run_due_with(t0, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
+        let store = FileStore::new(&state_root);
+        s.run_due_with(t0, &store, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
         let recs = crate::status::load_all(&state_root).unwrap();
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].name, "repo");
@@ -1247,14 +1334,8 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         assert_eq!(recs[0].consecutive_failures, 0);
     }
 
-    fn behind_prior(available: &str, since: u64, target: Option<&str>) -> status::StatusRecord {
-        status::StatusRecord {
-            name: "repo".into(),
-            last_poll: since,
-            outcome: "submitted".into(),
-            detail: "d".into(),
-            flagged: false,
-            consecutive_failures: 0,
+    fn behind_prior(available: &str, since: u64, target: Option<&str>) -> PriorStatus {
+        PriorStatus {
             available: Some(available.into()),
             behind_since: Some(since),
             target: target.map(Into::into),
@@ -1277,25 +1358,17 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     #[test]
     fn behind_state_flags_lag_carries_since_and_captures_target() {
         let dir = tempdir().unwrap();
-        let e = entry(dir.path()); // recipe version 1.2.2
-        // last_seen advanced past the recipe (a bump was submitted).
-        store(
-            &e.config.state_root,
-            "repo",
-            &TreeState {
-                last_seen: "v1.2.3".into(),
-            },
-        )
-        .unwrap();
+        let e = entry(dir.path()); // recipe version 1.2.2; last_seen v1.2.3
         // The submitting poll: no prior, target captured from the receipt.
-        let b = behind_state(&e, &submitted_result("01TGT"), None, 1000);
+        let none = PriorStatus::default();
+        let b = behind_state(&e, &submitted_result("01TGT"), Some("v1.2.3"), &none, 1000);
         assert_eq!(b.available.as_deref(), Some("v1.2.3"));
         assert_eq!(b.since, Some(1000));
         assert_eq!(b.target.as_deref(), Some("01TGT"));
         // A later unchanged poll on the same lag carries since + target,
         // so the age accrues and the link survives past the submit poll.
         let prior = behind_prior("v1.2.3", 1000, Some("01TGT"));
-        let b = behind_state(&e, &Ok(Outcome::Unchanged), Some(&prior), 9999);
+        let b = behind_state(&e, &Ok(Outcome::Unchanged), Some("v1.2.3"), &prior, 9999);
         assert_eq!(b.available.as_deref(), Some("v1.2.3"));
         assert_eq!(b.since, Some(1000));
         assert_eq!(b.target.as_deref(), Some("01TGT"));
@@ -1305,18 +1378,10 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     fn behind_state_resets_when_a_newer_release_lands() {
         let dir = tempdir().unwrap();
         let e = entry(dir.path());
-        store(
-            &e.config.state_root,
-            "repo",
-            &TreeState {
-                last_seen: "v1.3.0".into(),
-            },
-        )
-        .unwrap();
         // The lagging version moved on (v1.2.3 -> v1.3.0): since resets
         // and the stale target is dropped (no submit this poll).
         let prior = behind_prior("v1.2.3", 1000, Some("01OLD"));
-        let b = behind_state(&e, &Ok(Outcome::Unchanged), Some(&prior), 9999);
+        let b = behind_state(&e, &Ok(Outcome::Unchanged), Some("v1.3.0"), &prior, 9999);
         assert_eq!(b.available.as_deref(), Some("v1.3.0"));
         assert_eq!(b.since, Some(9999));
         assert_eq!(b.target, None);
@@ -1327,19 +1392,12 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let dir = tempdir().unwrap();
         let e = entry(dir.path()); // recipe 1.2.2
         let none = Ok(Outcome::Unchanged);
-        // No state yet -> nothing to be behind on.
-        let b = behind_state(&e, &none, None, 1000);
+        let empty = PriorStatus::default();
+        // No last_seen -> nothing to be behind on.
+        let b = behind_state(&e, &none, None, &empty, 1000);
         assert!(b.available.is_none() && b.since.is_none() && b.target.is_none());
         // Recipe matches last_seen -> caught up.
-        store(
-            &e.config.state_root,
-            "repo",
-            &TreeState {
-                last_seen: "1.2.2".into(),
-            },
-        )
-        .unwrap();
-        let b = behind_state(&e, &none, None, 1000);
+        let b = behind_state(&e, &none, Some("1.2.2"), &empty, 1000);
         assert!(b.available.is_none() && b.since.is_none() && b.target.is_none());
     }
 
@@ -1355,7 +1413,8 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         // tags history (branch check).
         let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3")), (200, "[]")]);
         let h = MockHandoff::new();
-        s.run_due_with(t0, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {});
+        let store = FileStore::new(&state_root);
+        s.run_due_with(t0, &store, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {});
         let rec = crate::status::load(&state_root, "repo").unwrap();
         assert_eq!(rec.outcome, "submitted");
         assert_eq!(rec.available.as_deref(), Some("v1.2.3"));
@@ -1376,7 +1435,8 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let mut s = Scheduler::new(vec![e], t0).unwrap();
         let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3"))]);
         let h = MockHandoff::new();
-        s.run_due_with(t0, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
+        let store = FileStore::new(&state_root);
+        s.run_due_with(t0, &store, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
         let recs = crate::status::load_all(&state_root).unwrap();
         assert_eq!(recs[0].outcome, "error");
         assert_eq!(recs[0].consecutive_failures, 1);
@@ -1399,18 +1459,20 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
         let fetcher = SeqFetcher::new(&[(200, &release("v1.2.2")), (200, &release("v1.2.2"))]);
         let h = MockHandoff::new();
-        let r = s.run_due_with(t0, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
+        let sr = dir.path().join("state");
+        let store = FileStore::new(&sr);
+        let r = s.run_due_with(t0, &store, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
         assert_eq!(r.len(), 1);
         assert!(matches!(r[0].result, Ok(Outcome::AlreadyCurrent { .. })));
         assert_eq!(s.next_due(), t0 + interval);
 
         // Same instant again: nothing due, fetcher not consumed.
-        let r = s.run_due_with(t0, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
+        let r = s.run_due_with(t0, &store, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
         assert!(r.is_empty());
 
         // One interval later it polls again (now Unchanged: state
         // was advanced by the AlreadyCurrent pass).
-        let r = s.run_due_with(t0 + interval, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
+        let r = s.run_due_with(t0 + interval, &store, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
         assert_eq!(r.len(), 1);
         assert!(matches!(r[0].result, Ok(Outcome::Unchanged)));
     }
@@ -1432,19 +1494,21 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             (200, &release("v1.2.2")),
         ]);
         let h = MockHandoff::new();
+        let sr = dir.path().join("state");
+        let store = FileStore::new(&sr);
         let mut emit_lines = Vec::new();
         let mut emit = |l: &str| emit_lines.push(l.to_string());
 
         let mut t = t0;
         for expected_wait in [20u64, 40, 80, 80] {
-            let r = s.run_due_with(t, &fetcher, &StaticBytes(b""), &h, &mut emit);
+            let r = s.run_due_with(t, &store, &fetcher, &StaticBytes(b""), &h, &mut emit);
             assert_eq!(r.len(), 1);
             assert!(r[0].result.is_err());
             assert_eq!(s.next_due(), t + Duration::from_secs(expected_wait));
             t += Duration::from_secs(expected_wait);
         }
         // Success resets the backoff to the plain interval.
-        let r = s.run_due_with(t, &fetcher, &StaticBytes(b""), &h, &mut emit);
+        let r = s.run_due_with(t, &store, &fetcher, &StaticBytes(b""), &h, &mut emit);
         assert!(r[0].result.is_ok());
         assert_eq!(s.next_due(), t + Duration::from_secs(10));
 
@@ -1473,8 +1537,10 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             (200, &release("v1.2.2")),
         ]);
         let h = MockHandoff::new();
+        let sr = dir.path().join("state");
+        let store = FileStore::new(&sr);
         let mut lines = Vec::new();
-        let r = s.run_due_with(t0, &fetcher, &StaticBytes(b""), &h, &mut |l| {
+        let r = s.run_due_with(t0, &store, &fetcher, &StaticBytes(b""), &h, &mut |l| {
             lines.push(l.to_string())
         });
         assert_eq!(r.len(), 2);
