@@ -21,3 +21,6 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+pkg-format = { path = "../pkg-format" }
+pkg-sign = { path = "../pkg-sign" }
+repo-layout = { path = "../repo-layout" }
