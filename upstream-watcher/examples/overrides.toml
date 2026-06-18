@@ -24,11 +24,12 @@
 
 # --- Anitya name remaps (recipe name != release-monitoring.org package) ---
 
-# Fedora "gnupg" is the legacy 1.4 branch; the modern recipe is gnupg2.
-# It also has a stable/dev split (stable on even minors), so pin it.
+# Fedora "gnupg" is the legacy 1.4 branch; the modern recipe maps to the
+# gnupg2 package (which reports the current 2.5.x stable). No track pin --
+# gnupg moved 2.5.x onto the stable line, so the old even-minor pin is
+# wrong (it would strand the recipe on 2.4.x).
 [gnupg]
 anitya = "gnupg2"
-track = "{int}.{even}"
 
 [mpc]
 anitya = "libmpc"
