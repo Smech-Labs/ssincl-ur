@@ -10026,8 +10026,7 @@
             null,
             h("th", null, "upstream"),
             h("th", null, "status"),
-            h("th", null, "current"),
-            h("th", null, "available"),
+            h("th", null, "version"),
             h("th", null, "behind"),
             h("th", null, "backend"),
             h("th", null, "target"),
@@ -10044,10 +10043,13 @@
               null,
               h("td", null, h("span", { class: "id-recipe" }, u.name), u.flagged ? h("span", { class: "up-flag", title: u.detail }, " !") : null),
               upstreamStatusCell(u),
-              h("td", { class: "fg-mute" }, u.current),
-              h("td", { class: u.available ? "up-behind" : "fg-mute" }, u.available || "-"),
+              h(
+                "td",
+                { class: u.available ? "up-behind" : "fg-mute" },
+                u.available ? `${u.current} -> ${u.available}` : u.current,
+              ),
               h("td", { class: u.available ? "up-behind" : "fg-mute" }, u.behind_age || "-"),
-              h("td", { class: "fg-mute backend" }, u.backend),
+              h("td", { class: "fg-mute backend", title: u.backend }, u.backend),
               u.target
                 ? h("td", null, h("a", { class: "id-target", href: targetHref(u.target), title: u.target }, shortHash(u.target)))
                 : h("td", { class: "fg-mute" }, "-"),
