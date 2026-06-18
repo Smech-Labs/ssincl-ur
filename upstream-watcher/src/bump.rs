@@ -167,6 +167,13 @@ pub fn plan(recipe_text: &str, path: &Path, observed_raw: &str) -> Result<Option
     // readline-8.2.13.13.tar.gz in the Anitya back-test).
     let old_tag =
         TagTemplate::parse(observed_raw).map(|(template, _)| template.render(&doc.recipe.version));
+    // An underscore-separated embedding of the version, for urls that
+    // spell it with `_` rather than `.` -- e.g. NSS's release directory
+    // `NSS_3_119_RTM` alongside the dotted `nss-3.119.tar.gz` filename.
+    // substitute_all matches exact bytes, so the dotted pair alone leaves
+    // the `_` form untouched (a 404 on the bumped url).
+    let old_us = doc.recipe.version.replace('.', "_");
+    let new_us = new_version.replace('.', "_");
     let mut pairs: Vec<(&str, &str)> = Vec::new();
     if let Some(tag) = old_tag.as_deref() {
         if tag != doc.recipe.version {
@@ -174,6 +181,9 @@ pub fn plan(recipe_text: &str, path: &Path, observed_raw: &str) -> Result<Option
         }
     }
     pairs.push((&doc.recipe.version, &new_version));
+    if old_us != doc.recipe.version {
+        pairs.push((&old_us, &new_us));
+    }
     let new_url = derive_url(&old_url, &pairs, &doc.recipe.version, &new_version);
     if new_url == old_url {
         return Err(bump_err(
@@ -559,6 +569,19 @@ needed = [
     }
 
     #[test]
+    fn plan_rewrites_underscore_version_in_release_dir() {
+        // NSS embeds the version twice: '_' in the dir (NSS_3_119_RTM),
+        // '.' in the filename (nss-3.119.tar.gz). Both must update.
+        let recipe = "[recipe]\nname = \"ca-certs\"\nversion = \"3.119\"\nrelease = 2\n\n[[source]]\nname = \"nss\"\nurl = \"https://ftp.mozilla.org/pub/security/nss/releases/NSS_3_119_RTM/src/nss-3.119.tar.gz\"\nsha256 = \"00\"\n";
+        let p = plan(recipe, Path::new("r.toml"), "3.125").unwrap().unwrap();
+        assert_eq!(p.new_version, "3.125");
+        assert_eq!(
+            p.new_url,
+            "https://ftp.mozilla.org/pub/security/nss/releases/NSS_3_125_RTM/src/nss-3.125.tar.gz"
+        );
+    }
+
+    #[test]
     fn plan_is_idempotent_at_current_version() {
         assert_eq!(plan(RHASH, Path::new("r"), "v1.4.6").unwrap(), None);
         assert_eq!(plan(RHASH, Path::new("r"), "1.4.6").unwrap(), None);
@@ -850,7 +873,11 @@ needed = [
 
     #[test]
     fn plan_rejects_version_absent_from_url() {
-        let text = "[recipe]\nname = \"x\"\nversion = \"1.0\"\nrelease = 1\n\n[[source]]\nurl = \"https://x/foo-1_0.tar.gz\"\nsha256 = \"abc\"\n";
+        // The version is in neither dotted nor underscore form here -- a
+        // genuinely version-less url, which cannot be bumped. (An
+        // underscore embedding like foo-1_0 *is* rewritten now; see
+        // plan_rewrites_underscore_version_in_release_dir.)
+        let text = "[recipe]\nname = \"x\"\nversion = \"1.0\"\nrelease = 1\n\n[[source]]\nurl = \"https://x/foo-latest.tar.gz\"\nsha256 = \"abc\"\n";
         let err = plan(text, Path::new("r"), "2.0").unwrap_err();
         match err {
             Error::Bump { message, .. } => {
