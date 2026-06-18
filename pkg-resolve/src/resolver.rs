@@ -697,8 +697,20 @@ fn provides(m: &Manifest, cap: &Capability, constraint: &VersionConstraint) -> b
     if cap.namespace.as_str() == "interp" {
         return provides_interp(m, &cap.name);
     }
-    if !m.deps.provides.contains_key(cap) {
+    let Some(attrs) = m.deps.provides.get(cap) else {
         return false;
+    };
+    // A `soname` require's constraint is the libtool interface floor, compared
+    // against the provider's advertised abi token (the realname suffix), not
+    // the package version -- the soname major stays stable across additive
+    // interface bumps. A provide with no abi (realname == soname, or a
+    // pre-abi manifest) satisfies only an unconstrained (`Any`) require, so an
+    // older library can never satisfy a real floor.
+    if cap.namespace.as_str() == "soname" {
+        return match &attrs.abi {
+            Some(abi) => constraint.matches(abi),
+            None => matches!(constraint, VersionConstraint::Any),
+        };
     }
     constraint.matches(&m.package.version)
 }
@@ -819,5 +831,59 @@ mod tests {
         // only the tiebreaker, never an override of the version order.
         assert_eq!(nvr_cmp(&m("4.6.0", 1), &m("4.5.2", 99)), Ordering::Greater);
         assert_eq!(nvr_cmp(&m("4.5.2", 99), &m("4.6.0", 1)), Ordering::Less);
+    }
+
+    fn soname_provider(soname: &str, abi: Option<&str>) -> Manifest {
+        let mut man = m("1.61", 1);
+        man.deps.provides.insert(
+            pkg_format::Capability::soname(soname),
+            pkg_format::ProvideAttrs {
+                abi: abi.map(str::to_string),
+            },
+        );
+        man
+    }
+
+    fn floor_satisfied(provider: &Manifest, soname: &str, constraint: &str) -> bool {
+        super::provides(
+            provider,
+            &pkg_format::Capability::soname(soname),
+            &super::VersionConstraint::parse(constraint).unwrap(),
+        )
+    }
+
+    #[test]
+    fn soname_abi_floor_matches_provider_abi_not_package_version() {
+        let prov = soname_provider("libgpg-error.so.0", Some("42.1"));
+        // Floor compares against the abi token (42.1), never the package
+        // version (1.61) -- a package-version compare would wrongly reject.
+        assert!(floor_satisfied(&prov, "libgpg-error.so.0", ">=42.1"));
+        assert!(floor_satisfied(&prov, "libgpg-error.so.0", ">=40"));
+        assert!(!floor_satisfied(&prov, "libgpg-error.so.0", ">=43"));
+        assert!(!floor_satisfied(&prov, "libgpg-error.so.0", ">=42.2"));
+    }
+
+    #[test]
+    fn soname_provide_without_abi_satisfies_only_unconstrained() {
+        // The gnupg near-miss: an old libgpg-error (no abi token) must NOT
+        // satisfy a real floor, but still satisfies a bare soname require.
+        let old = soname_provider("libgpg-error.so.0", None);
+        assert!(floor_satisfied(&old, "libgpg-error.so.0", ""));
+        assert!(floor_satisfied(&old, "libgpg-error.so.0", "*"));
+        assert!(!floor_satisfied(&old, "libgpg-error.so.0", ">=42.1"));
+    }
+
+    #[test]
+    fn soname_abi_provide_still_satisfies_unfloored_require() {
+        // A new (abi-carrying) provider satisfies a legacy empty-constraint
+        // require -- no regression for un-versioned soname edges.
+        let prov = soname_provider("libgpg-error.so.0", Some("42.1"));
+        assert!(floor_satisfied(&prov, "libgpg-error.so.0", ""));
+    }
+
+    #[test]
+    fn soname_require_unmatched_when_provider_lacks_the_soname() {
+        let prov = soname_provider("libgpg-error.so.0", Some("42.1"));
+        assert!(!floor_satisfied(&prov, "libother.so.0", ">=1"));
     }
 }

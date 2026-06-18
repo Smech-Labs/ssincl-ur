@@ -2,8 +2,22 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
-last_updated = "2026-06-13"
+last_updated = "2026-06-18"
 notes = """
+2026-06-18: soname requires are now abi-floor aware. provides() (resolver.rs)
+no longer treats a soname require's constraint as a package-version compare;
+for namespace==soname it matches the constraint against the provider's
+ProvideAttrs.abi token (the libtool realname suffix, e.g. 42.1), via the
+existing VersionConstraint/vercmp. A provide with no abi (realname == soname,
+or a pre-abi manifest) satisfies only an unconstrained (Any) require, so an
+older library can never satisfy a real >=<abi> floor -- this is the
+gnupg-needs-newer-libgpg-error refusal. Non-soname namespaces are unchanged
+(still match m.package.version). +4 in-module tests (resolver::tests):
+floor-vs-provider-abi-not-package-version, no-abi-satisfies-only-
+unconstrained, abi-provide-still-satisfies-empty-require, soname-absent.
+Part of the version-aware soname ABI floor work; pairs with pkg-format
+ProvideAttrs.abi and the autobuilder-core emission + designer promotion gate.
+
 2026-06-13 (mutation): cargo-mutants swept the crate (220 mutants). All
 non-equivalent missed mutants killed (was 27 missed + 13 timeout). Added in-file
 version.rs unit tests pinning Atom::parse exact (op, version) per prefix shape
@@ -83,10 +97,6 @@ Regression tests (tests/goals.rs):
 
 Test totals: 11 in goals.rs (was 9); workspace tests for pkg-resolve
 total 121 cases (was 119, two new).
-
-Downstream impact: only consumer is pkg-install's
-`#[from] pkg_resolve::ResolutionError`, which transparently wraps;
-no exhaustive-match call sites needed updating.
 
 2026-05-20 (latest): satisfy_pkg_id and satisfy_virtual now pick the
 highest matching state version, matching pick_candidate's repo-side
