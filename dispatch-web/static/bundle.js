@@ -9971,13 +9971,103 @@
     await apiPost(`/local/upstreams/${encodeURIComponent(name)}/assign`, body);
   }
 
-  function curateBtns(name, state) {
-    return [
-      decideBtn("assign", "", () => assignUpstreamRun(name), null, "Assign a backend and watch (Curator token)"),
-      state === "disabled"
-        ? null
-        : decideBtn("disable", "no", () => disableUpstreamRun(name), null, "Stop watching this recipe (Curator token)"),
+  function upstreamEventClass(o) {
+    if (o === "error") return "s-failed";
+    if (o === "off-track") return "up-behind";
+    if (o === "submitted" || o === "unchanged" || o === "already-current") return "s-succeeded";
+    return "fg-mute";
+  }
+
+  // Per-recipe detail modal: the full row, the assign/disable controls,
+  // and the poll-history timeline (fetched). Opened from the table name.
+  async function openUpstreamDetail(u) {
+    const shell = dialogShell(`upstream: ${u.name}`, () => {});
+    const meta = [
+      ["state", u.state],
+      ["backend", u.backend],
+      ["version", u.available ? `${u.current} -> ${u.available}` : u.current],
+      ["behind", u.behind_age || "-"],
+      ["last poll", u.outcome],
+      ["detail", u.detail || "-"],
+      ["fails", String(u.failures)],
     ];
+    if (u.target) {
+      meta.push(["target", h("a", { class: "id-target", href: targetHref(u.target) }, u.target)]);
+    }
+    if (u.disable_reason) meta.push(["disabled reason", u.disable_reason]);
+    shell.body.appendChild(
+      h(
+        "table",
+        { class: "meta" },
+        h(
+          "tbody",
+          null,
+          meta.map(([k, v]) => h("tr", null, h("td", { class: "fg-mute" }, k), h("td", null, v))),
+        ),
+      ),
+    );
+
+    // Curator controls -- on success, close the modal and re-render.
+    const act = (run) => async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        const did = await run();
+        if (did === false) {
+          btn.disabled = false;
+          return;
+        }
+        shell.finish();
+        await route({ keepScroll: true });
+      } catch (e) {
+        await modalInfo("action failed", String((e && e.message) || e));
+        btn.disabled = false;
+      }
+    };
+    shell.body.appendChild(
+      h(
+        "div",
+        { class: "modal-action" },
+        h("button", { class: "act", onclick: act(() => assignUpstreamRun(u.name)) }, "assign"),
+        u.state === "disabled"
+          ? null
+          : h("button", { class: "act no", onclick: act(() => disableUpstreamRun(u.name)) }, "disable"),
+      ),
+    );
+
+    // Poll-history timeline (best-effort fetch).
+    const evWrap = h("div", { class: "up-events" }, h("p", { class: "fg-mute" }, "loading history..."));
+    shell.body.appendChild(evWrap);
+    let events = [];
+    try {
+      const r = await fetch(`/local/upstreams/${encodeURIComponent(u.name)}/events`, {
+        headers: { Accept: "application/json" },
+      });
+      if (r.ok) events = (await r.json()).events || [];
+    } catch (_e) {
+      /* leave empty */
+    }
+    clear(evWrap);
+    evWrap.appendChild(h("h3", null, "history"));
+    if (events.length) {
+      evWrap.appendChild(
+        h(
+          "ul",
+          { class: "up-events-list" },
+          events.map((e) =>
+            h(
+              "li",
+              null,
+              h("span", { class: "fg-mute" }, fmtAgo(new Date(e.at * 1000).toISOString()) + "  "),
+              h("span", { class: upstreamEventClass(e.outcome) }, e.outcome),
+              e.detail ? `: ${e.detail}` : "",
+            ),
+          ),
+        ),
+      );
+    } else {
+      evWrap.appendChild(h("p", { class: "fg-mute" }, "no recorded history yet"));
+    }
   }
 
   function renderUpstreams(d) {
@@ -10028,10 +10118,7 @@
             h("th", null, "status"),
             h("th", null, "version"),
             h("th", null, "behind"),
-            h("th", null, "backend"),
             h("th", null, "target"),
-            h("th", null, "fails"),
-            h("th", null, "actions"),
           ),
         ),
         h(
@@ -10041,7 +10128,16 @@
             h(
               "tr",
               null,
-              h("td", null, h("span", { class: "id-recipe" }, u.name), u.flagged ? h("span", { class: "up-flag", title: u.detail }, " !") : null),
+              h(
+                "td",
+                null,
+                h(
+                  "span",
+                  { class: "id-recipe up-name", title: "details", onclick: () => openUpstreamDetail(u) },
+                  u.name,
+                ),
+                u.flagged ? h("span", { class: "up-flag", title: u.detail }, " !") : null,
+              ),
               upstreamStatusCell(u),
               h(
                 "td",
@@ -10049,12 +10145,9 @@
                 u.available ? `${u.current} -> ${u.available}` : u.current,
               ),
               h("td", { class: u.available ? "up-behind" : "fg-mute" }, u.behind_age || "-"),
-              h("td", { class: "fg-mute backend", title: u.backend }, u.backend),
               u.target
                 ? h("td", null, h("a", { class: "id-target", href: targetHref(u.target), title: u.target }, shortHash(u.target)))
                 : h("td", { class: "fg-mute" }, "-"),
-              h("td", { class: u.failures ? "s-failed" : "fg-mute" }, String(u.failures)),
-              h("td", null, ...curateBtns(u.name, u.state)),
             ),
           ),
         ),

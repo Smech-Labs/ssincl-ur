@@ -491,19 +491,17 @@ table.layer-jobs td.sha { width: 100%; color: var(--fg-mute); }
    available, behind, target, backend, last poll, age, fails -- stays
    within the page width and long cells ellipsize instead of overflowing. */
 table.upstreams td.backend { color: var(--fg-mute); }
-/* Fixed em widths for the known-size columns; upstream (1) + backend (5)
-   have no width and split the remainder, each ellipsising with a title
-   tooltip. Cols: 1 upstream 2 status 3 version 4 behind 5 backend
-   6 target 7 fails 8 actions. */
+/* The lean overview table; the per-recipe detail modal (opened from the
+   name) carries backend, fails, and the assign/disable controls. Cols:
+   1 upstream 2 status 3 version 4 behind 5 target -- upstream (1) takes
+   the remainder. */
 table.upstreams th:nth-child(2), table.upstreams td:nth-child(2) { width: 9em; }
 table.upstreams th:nth-child(3), table.upstreams td:nth-child(3) { width: 12em; }
 table.upstreams th:nth-child(4), table.upstreams td:nth-child(4) { width: 4em; }
-table.upstreams th:nth-child(6), table.upstreams td:nth-child(6) { width: 8em; }
-table.upstreams th:nth-child(7), table.upstreams td:nth-child(7) { width: 4em; }
-/* Actions: wide enough for both buttons on one line, no wrap/clip. */
-table.upstreams th:nth-child(8), table.upstreams td:nth-child(8) {
-  width: 12em; white-space: nowrap; overflow: visible;
-}
+table.upstreams th:nth-child(5), table.upstreams td:nth-child(5) { width: 8em; }
+.up-name { cursor: pointer; text-decoration: underline dotted; }
+ul.up-events-list { margin: 0.3em 0; }
+.up-events h3 { margin: 0.6em 0 0.2em; }
 .up-flag { color: var(--warn); }
 ul.up-flagged { margin: 0.3em 0; }
 .up-behind { color: var(--warn); font-weight: bold; }

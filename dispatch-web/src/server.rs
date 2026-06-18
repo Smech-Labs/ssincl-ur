@@ -20,8 +20,8 @@ use crate::catalog::{LocalCatalog, load_view as load_catalog_view};
 use crate::config::Config;
 use crate::diskfree::{LocalDiskFree, load_diskfree};
 use crate::upstreams::{
-    AssignBody, DisableBody, LocalUpstreams, assign_upstream, disable_upstream, load_upstreams,
-    now_unix as upstreams_now,
+    AssignBody, DisableBody, LocalUpstreams, assign_upstream, disable_upstream,
+    load_upstream_events, load_upstreams, now_unix as upstreams_now,
 };
 use crate::designer::{
     LocalDesigner, load_run_index as load_designer_run_index,
@@ -406,6 +406,7 @@ fn router(
         .with_state(local_diskfree);
     let local_ups = Router::new()
         .route("/local/upstreams", get(serve_local_upstreams))
+        .route("/local/upstreams/{name}/events", get(serve_upstream_events))
         .route("/local/upstreams/{name}/disable", post(serve_upstream_disable))
         .route("/local/upstreams/{name}/assign", post(serve_upstream_assign))
         .with_state(local_upstreams);
@@ -497,6 +498,28 @@ async fn serve_local_upstreams(State(up): State<LocalUpstreams>) -> Response {
             "no state/upstream-watcher/upstreams.db under the data tree -- run `upstream-watcher reconcile`",
         ),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "upstreams", &reason),
+    }
+}
+
+async fn serve_upstream_events(
+    State(up): State<LocalUpstreams>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Response {
+    let Some(dir) = up.data_dir.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "upstreams not configured",
+            "dispatch-web was launched without a data-dir",
+        );
+    };
+    match load_upstream_events(dir, &name) {
+        Ok(Some(v)) => json_ok(&v),
+        Ok(None) => json_error_static(
+            StatusCode::NOT_FOUND,
+            "no watch DB",
+            "no state/upstream-watcher/upstreams.db under the data tree",
+        ),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "upstream-events", &reason),
     }
 }
 

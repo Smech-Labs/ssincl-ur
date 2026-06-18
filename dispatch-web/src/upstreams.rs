@@ -241,6 +241,58 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
     }))
 }
 
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct EventsView {
+    pub name: String,
+    pub events: Vec<EventRow>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct EventRow {
+    /// Unix seconds the event was recorded.
+    pub at: u64,
+    pub outcome: String,
+    pub detail: String,
+}
+
+/// The poll-history timeline for one recipe (newest first), for the
+/// per-recipe detail view. `None` (-> 404) when the watch DB is absent.
+/// A DB without the events table (pre-migration-0002) reads as empty.
+pub fn load_upstream_events(data_dir: &Path, name: &str) -> Result<Option<EventsView>, String> {
+    let db_path = data_dir.join("state/upstream-watcher/upstreams.db");
+    if !db_path.exists() {
+        return Ok(None);
+    }
+    let conn = Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|e| format!("open {}: {e}", db_path.display()))?;
+    let events = read_events(&conn, name).unwrap_or_default();
+    Ok(Some(EventsView {
+        name: name.to_string(),
+        events,
+    }))
+}
+
+fn read_events(conn: &Connection, name: &str) -> rusqlite::Result<Vec<EventRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT at, outcome, detail FROM upstream_events WHERE name = ?1 ORDER BY id DESC LIMIT 100",
+    )?;
+    let rows = stmt.query_map([name], |r| {
+        Ok(EventRow {
+            at: r.get::<_, i64>(0)? as u64,
+            outcome: r.get(1)?,
+            detail: r.get(2)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
 fn read_rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
     let mut stmt = conn.prepare(
         "SELECT name, state, backend, backend_param, backend_extra, disable_reason, \
@@ -498,6 +550,25 @@ mod tests {
             track: None,
         };
         assert!(assign_upstream(&db_path, "filesystem", &bad).unwrap_err().contains("pattern"));
+    }
+
+    #[test]
+    fn events_newest_first_and_missing_table_is_empty() {
+        const SCHEMA2: &str = include_str!("../../upstream-watcher/migrations/0002_events.sql");
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let conn = db(root); // 0001 only -- no events table yet
+        // A pre-0002 DB reads as empty history, not an error.
+        assert!(load_upstream_events(root, "acl").unwrap().unwrap().events.is_empty());
+        conn.execute_batch(SCHEMA2).unwrap();
+        conn.execute("INSERT INTO upstream_events (name,at,outcome,detail) VALUES ('acl',100,'unchanged','')", []).unwrap();
+        conn.execute("INSERT INTO upstream_events (name,at,outcome,detail) VALUES ('acl',200,'submitted','2.3.1 -> 2.3.2')", []).unwrap();
+        drop(conn);
+        let v = load_upstream_events(root, "acl").unwrap().unwrap();
+        assert_eq!(v.events.len(), 2);
+        assert_eq!(v.events[0].at, 200); // newest first
+        assert_eq!(v.events[0].outcome, "submitted");
+        assert!(load_upstream_events(root, "zlib").unwrap().unwrap().events.is_empty());
     }
 
     #[test]
