@@ -8499,10 +8499,15 @@
       ),
     );
     const body = h("div", { class: "scan-detail-body" }, renderLoading());
+    // Booked terms for the resolve prefill come from THIS array, read
+    // live at click time -- never re-fetched. Booking mutates these
+    // objects in place, so a kernel-class scan (thousands of unknowns,
+    // multi-MB) is read from memory instead of re-downloaded.
+    let detailUnknowns = null;
     const actions =
       s.status === "needs_review"
         ? h("div", { class: "modal-actions" }, [
-            decideBtn("resolve", "ok", () => licenseScanResolve(s), () => {
+            decideBtn("resolve", "ok", () => licenseScanResolve(s, detailUnknowns), () => {
               close();
               route({ keepScroll: true });
             }),
@@ -8552,6 +8557,7 @@
           }
         }
         const unknowns = d.unknowns || [];
+        detailUnknowns = unknowns;
         body.appendChild(h(
           "p",
           { class: "corpus-stats" },
@@ -9127,30 +9133,33 @@
   // Curator decision on an ambiguous scan: the final SPDX aggregate.
   // The computed value is offered as a canned chip when the scan
   // produced one (low-confidence case); NOASSERTION never is.
-  async function licenseScanResolve(s) {
+  async function licenseScanResolve(s, bookedUnknowns) {
     // Pre-fill = computed aggregate + everything the curator BOOKED
     // from this scan's evidence (each booked unknown points at its
     // pattern's SPDX) -- the review session's conclusions, assembled.
+    // The booked terms are read from the live unknowns array the
+    // evidence modal already holds (passed in); we never re-fetch the
+    // scan detail here -- a kernel-class scan's unknowns blob is
+    // multi-MB and would stall the tab. Entry points without a review
+    // session (target page, #/license list) pass nothing and prefill
+    // from the computed aggregate alone.
     let prefill = s.aggregate !== "NOASSERTION" ? s.aggregate : "";
-    let bookedTerms = [];
-    try {
-      const d = await apiGet(`/license/v1/scans/${encodeURIComponent(s.scan_id)}`);
-      bookedTerms = [...new Set(
-        (d.unknowns || [])
-          .map((u) => u.resolved_spdx)
-          .filter(Boolean)
-          // Skip ids the computed aggregate already carries.
-          .filter((spdx) => !(s.aggregate || "").includes(spdx))
-          // Compound expressions need parens inside an AND chain.
-          .map((spdx) => (/\sOR\s/.test(spdx) ? `(${spdx})` : spdx)),
-      )];
-      if (bookedTerms.length) {
-        prefill = prefill
-          ? `${prefill} AND ${bookedTerms.join(" AND ")}`
-          : bookedTerms.join(" AND ");
-      }
-    } catch (_e) {
-      /* detail unavailable -- fall back to the computed value */
+    const bookedTerms = [...new Set(
+      (bookedUnknowns || [])
+        .map((u) => u.resolved_spdx)
+        .filter(Boolean)
+        // The exclude-as-"no license" path stamps a non-SPDX sentinel
+        // on the unknown; it is not an aggregate term.
+        .filter((spdx) => spdx !== "(no license)")
+        // Skip ids the computed aggregate already carries.
+        .filter((spdx) => !(s.aggregate || "").includes(spdx))
+        // Compound expressions need parens inside an AND chain.
+        .map((spdx) => (/\sOR\s/.test(spdx) ? `(${spdx})` : spdx)),
+    )];
+    if (bookedTerms.length) {
+      prefill = prefill
+        ? `${prefill} AND ${bookedTerms.join(" AND ")}`
+        : bookedTerms.join(" AND ");
     }
     // The composition, booked contributions highlighted: the
     // reviewer sees which parts of the prefill are their own
@@ -9184,6 +9193,11 @@
           hint,
           required: true,
           value: prefill,
+          // Kernel-class aggregates run to thousands of chars; a
+          // single-line input is unusable. Wrap + scroll.
+          kind: "textarea",
+          mono: true,
+          rows: 6,
           canned,
         },
         { key: "note", label: "note", required: false },
