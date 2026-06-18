@@ -39,14 +39,17 @@ const SELECTION: &[(&str, &str)] = &[
     // tzdata/data ships /usr/share/zoneinfo so timezone/date work and
     // systemd-firstboot has a DB to point /etc/localtime at.
     ("tzdata", "data"),
-    // dbus + dbus-broker for the system bus (systemd-logind needs it).
-    // NB: logind also Wants=dbus.socket, which the dbus recipe currently
-    // does NOT ship (it omits the systemd units) -- so logind stays down
-    // until that recipe gap is fixed; these just put the bus binaries in.
+    // System bus = dbus-broker (not the reference dbus-daemon). systemd-logind
+    // needs the bus. Two dbus-lane recipe gaps must close before logind comes
+    // up (both being handled in the dbus recipe lane):
+    //   1. dbus.socket: logind Wants= it and dbus-broker.service Requires= it,
+    //      but no package ships it (the dbus recipe omits its systemd units).
+    //   2. config dep: dbus-broker-launch reads /usr/share/dbus-1/system.conf,
+    //      which only dbus/data ships, yet dbus-broker/bin deps only
+    //      dbus-broker/data -- so a broker-only image has no bus config until
+    //      dbus-broker declares that dependency (or ships its own config).
     ("dbus-broker", "bin"),
     ("dbus-broker", "data"),
-    ("dbus", "bin"),
-    ("dbus", "data"),
 ];
 
 struct FsStore {
