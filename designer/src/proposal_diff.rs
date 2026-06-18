@@ -985,8 +985,24 @@ fn read_text(p: &Path) -> Option<String> {
     std::fs::read_to_string(p).ok()
 }
 
+// Myers diff is O(N*D); a pkg-meta whose text embeds a huge file
+// manifest (the kernel's is ~400k lines) spins a core for minutes.
+// build_proposal_diff holds the journal mutex across this, so one
+// oversized subpkg stalls the whole API. Cap the inputs and bound
+// the algorithm with a deadline.
+const MAX_DIFF_LINES: usize = 20_000;
+
 fn unified(old: &str, new: &str, label: &str) -> String {
-    let diff = TextDiff::from_lines(old, new);
+    let old_lines = old.lines().count();
+    let new_lines = new.lines().count();
+    if old_lines > MAX_DIFF_LINES || new_lines > MAX_DIFF_LINES {
+        return format!(
+            "--- a/{label}\n+++ b/{label}\n@@ pkg-meta too large for inline diff: {old_lines} -> {new_lines} lines @@\n"
+        );
+    }
+    let diff = TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(500))
+        .diff_lines(old, new);
     format!(
         "{}",
         diff.unified_diff()
@@ -1632,5 +1648,21 @@ mod tests {
             "{:?}",
             d.deps
         );
+    }
+
+    #[test]
+    fn unified_caps_oversized_input_without_running_myers() {
+        let small = "a\nb\nc\n";
+        let huge = "x\n".repeat(MAX_DIFF_LINES + 1);
+        let out = unified(small, &huge, "pkg-meta");
+        assert!(out.contains("too large for inline diff"), "{out}");
+        assert!(out.contains(&format!("{} lines", MAX_DIFF_LINES + 1)), "{out}");
+    }
+
+    #[test]
+    fn unified_diffs_normal_input() {
+        let out = unified("a\nb\n", "a\nc\n", "pkg-meta");
+        assert!(out.contains("-b"), "{out}");
+        assert!(out.contains("+c"), "{out}");
     }
 }
