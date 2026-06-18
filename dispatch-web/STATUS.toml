@@ -23,7 +23,14 @@ gained the json feature. SPA: assign/disable buttons in the needs-decision
 + a new watch-errors section (the mis-mapped erroring rows), via window.
 prompt + apiPost with the pasted designer token. Verified live: ENABLED
 log + 401 on a tokenless POST. A real Curator-token round-trip is the
-operator's to run from the SPA.
+operator's to run from the SPA. One-table redesign (2026-06-17): the
+standalone needs-decision + watch-errors sections folded into the single
+Upstreams table -- every row in one actionable-sorted list (unwatchable
+top, then behind/error/off-track/flagged, healthy, disabled bottom), with
+status + current (recipe [recipe] version read from recipe_dir, no watcher
+change) columns beside available, and an inline assign/disable actions
+column. Verified live: behind rows at top, the 3 synthetic packages
+disabled via the buttons.
 
 2026-06-17: Upstreams SPA bubbles actionable upstreams to the top. The
 view used to render in watch-config order, headlined by "last poll" age
