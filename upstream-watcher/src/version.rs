@@ -205,9 +205,35 @@ impl TagTemplate {
 /// only normalization between an observed raw version and what lands
 /// in recipe.toml.
 pub(crate) fn normalize(raw: &str) -> String {
+    if let Some(p) = portable_suffix_start(raw) {
+        let (head, tail) = raw.split_at(p);
+        return format!("{}{}", normalize(head), tail);
+    }
     match TagTemplate::parse(raw) {
         Some((_, dotted)) => dotted,
         None => raw.to_string(),
+    }
+}
+
+/// OpenSSH-style portable suffix: a `p<digits>` tail glued onto a
+/// dotted version (`10.3p1`). It is part of the version, not a tag
+/// separator, so `normalize` keeps it verbatim and only normalizes
+/// the dotted head; without this, `TagTemplate::parse` would treat
+/// `p` as a non-separator and keep only the trailing `1`. Returns the
+/// byte index where the `p` begins, or `None` when absent.
+fn portable_suffix_start(raw: &str) -> Option<usize> {
+    let b = raw.as_bytes();
+    if !b.last()?.is_ascii_digit() {
+        return None;
+    }
+    let mut i = b.len();
+    while i > 0 && b[i - 1].is_ascii_digit() {
+        i -= 1;
+    }
+    if i >= 2 && b[i - 1] == b'p' && b[i - 2].is_ascii_digit() {
+        Some(i - 1)
+    } else {
+        None
     }
 }
 
@@ -341,6 +367,19 @@ mod tests {
         assert_eq!(normalize("R_2_8_1"), "2.8.1");
         assert_eq!(normalize("libnl3_12_0"), "3.12.0");
         assert_eq!(normalize("20260529"), "20260529");
+    }
+
+    #[test]
+    fn normalize_preserves_openssh_portable_suffix() {
+        // OpenSSH's `pN` portable patch is part of the version; without
+        // it the bumper rewrote the url to openssh-1.tar.gz (404).
+        assert_eq!(normalize("10.3p1"), "10.3p1");
+        assert_eq!(normalize("9.9p2"), "9.9p2");
+        assert_eq!(normalize("v10.3p1"), "10.3p1");
+        assert_eq!(normalize("openssh-10.3p1"), "10.3p1");
+        // A trailing `p<n>` not glued to a dotted version is not a
+        // portable suffix and stays on the generic path.
+        assert_eq!(normalize("nodigits"), "nodigits");
     }
 
     #[test]
