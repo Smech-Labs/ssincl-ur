@@ -19,9 +19,20 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::error::Error;
 
 /// Highest migration this build knows.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_initial.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_initial.sql")),
+    (2, include_str!("../migrations/0002_events.sql")),
+];
+
+/// One entry in an upstream's poll-history timeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub at: u64,
+    pub outcome: String,
+    pub detail: String,
+}
 
 /// Whether a row is polled, or one of the two opt-out states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,6 +319,51 @@ impl Db {
         Ok(())
     }
 
+    /// Append a poll-history event for `name`, unless it repeats the last
+    /// recorded (outcome, detail) -- so a recipe sitting `unchanged` for
+    /// months is one event, not thousands.
+    pub fn append_event(&self, name: &str, at: u64, outcome: &str, detail: &str) -> Result<(), Error> {
+        let last: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT outcome, detail FROM upstream_events WHERE name = ?1 ORDER BY id DESC LIMIT 1",
+                params![name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if last
+            .as_ref()
+            .map(|(o, d)| o == outcome && d == detail)
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO upstream_events (name, at, outcome, detail) VALUES (?1, ?2, ?3, ?4)",
+            params![name, at as i64, outcome, detail],
+        )?;
+        Ok(())
+    }
+
+    /// The most recent `limit` events for `name`, newest first.
+    pub fn events(&self, name: &str, limit: usize) -> Result<Vec<Event>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT at, outcome, detail FROM upstream_events WHERE name = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![name, limit as i64], |r| {
+            Ok(Event {
+                at: r.get::<_, i64>(0)? as u64,
+                outcome: r.get(1)?,
+                detail: r.get(2)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     /// Set just the version-track template (keeping the inferred
     /// backend), marking the row `manual` so `make export` carries it.
     pub fn set_track(&self, name: &str, track: &str) -> Result<(), Error> {
@@ -393,7 +449,11 @@ impl crate::state::LastSeenStore for DbStore<'_> {
                 behind_since: w.behind_since,
                 target: w.target,
             },
-        )
+        )?;
+        // Best-effort timeline append: a failure here must not fail the
+        // poll (the latest status is already recorded).
+        let _ = self.db.append_event(name, w.last_poll, w.outcome, w.detail);
+        Ok(())
     }
 }
 
@@ -530,6 +590,23 @@ mod tests {
         assert_eq!(r.behind_since, Some(900));
         assert_eq!(r.target.as_deref(), Some("01TGT"));
         assert_eq!(r.last_poll, Some(1000));
+    }
+
+    #[test]
+    fn append_event_dedups_and_lists_newest_first() {
+        let db = Db::open_in_memory().unwrap();
+        db.append_event("acl", 100, "unchanged", "unchanged").unwrap();
+        db.append_event("acl", 200, "unchanged", "unchanged").unwrap(); // dedup
+        db.append_event("acl", 300, "submitted", "2.3.1 -> 2.3.2").unwrap();
+        db.append_event("acl", 400, "unchanged", "unchanged").unwrap(); // back to unchanged
+        db.append_event("bash", 100, "error", "boom").unwrap(); // separate name
+        let acl = db.events("acl", 10).unwrap();
+        assert_eq!(acl.len(), 3, "two consecutive unchanged collapse to one");
+        assert_eq!(acl[0].at, 400); // newest first
+        assert_eq!(acl[1].outcome, "submitted");
+        assert_eq!(acl[2].at, 100);
+        assert_eq!(db.events("bash", 10).unwrap().len(), 1);
+        assert!(db.events("zlib", 10).unwrap().is_empty());
     }
 
     #[test]
