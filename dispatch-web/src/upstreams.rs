@@ -138,6 +138,10 @@ pub struct UpstreamRow {
     pub state: String,
     /// e.g. `github rhash/RHash`, `anitya gnupg2`, `index <url>`, `none`.
     pub backend: String,
+    /// Version-track template (e.g. `{int}.{even}`), or `None`.
+    pub track: Option<String>,
+    /// The index backend's filename regex, or `None` for non-index rows.
+    pub regex: Option<String>,
     /// The recipe's current `[recipe] version` (read from recipe.toml),
     /// or `-` when unreadable.
     pub current: String,
@@ -166,6 +170,7 @@ struct Row {
     backend: String,
     backend_param: Option<String>,
     backend_extra: Option<String>,
+    track: Option<String>,
     disable_reason: Option<String>,
     recipe_dir: String,
     outcome: Option<String>,
@@ -207,10 +212,18 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
             }
             let backend = backend_label(&r);
             let current = current_version(&r.recipe_dir);
+            let regex = if r.backend == "index" {
+                r.backend_extra.clone()
+            } else {
+                None
+            };
+            let track = r.track.clone();
             UpstreamRow {
                 name: r.name,
                 state: r.state,
                 backend,
+                track,
+                regex,
                 current,
                 outcome: r.outcome.unwrap_or_else(|| "never polled".into()),
                 detail: r.detail.unwrap_or_default(),
@@ -295,27 +308,28 @@ fn read_events(conn: &Connection, name: &str) -> rusqlite::Result<Vec<EventRow>>
 
 fn read_rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
     let mut stmt = conn.prepare(
-        "SELECT name, state, backend, backend_param, backend_extra, disable_reason, \
+        "SELECT name, state, backend, backend_param, backend_extra, track, disable_reason, \
          recipe_dir, outcome, detail, flagged, consecutive_failures, \
          available, behind_since, target FROM upstreams",
     )?;
     let rows = stmt.query_map([], |r| {
-        let behind_since: Option<i64> = r.get(12)?;
+        let behind_since: Option<i64> = r.get(13)?;
         Ok(Row {
             name: r.get(0)?,
             state: r.get(1)?,
             backend: r.get(2)?,
             backend_param: r.get(3)?,
             backend_extra: r.get(4)?,
-            disable_reason: r.get(5)?,
-            recipe_dir: r.get(6)?,
-            outcome: r.get(7)?,
-            detail: r.get(8)?,
-            flagged: r.get::<_, i64>(9)? != 0,
-            consecutive_failures: r.get::<_, i64>(10)? as u32,
-            available: r.get(11)?,
+            track: r.get(5)?,
+            disable_reason: r.get(6)?,
+            recipe_dir: r.get(7)?,
+            outcome: r.get(8)?,
+            detail: r.get(9)?,
+            flagged: r.get::<_, i64>(10)? != 0,
+            consecutive_failures: r.get::<_, i64>(11)? as u32,
+            available: r.get(12)?,
             behind_since: behind_since.map(|v| v as u64),
-            target: r.get(13)?,
+            target: r.get(14)?,
         })
     })?;
     let mut out = Vec::new();
@@ -326,9 +340,11 @@ fn read_rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
 }
 
 fn backend_label(r: &Row) -> String {
-    match (&r.backend_param, &r.backend_extra) {
-        (Some(p), Some(e)) => format!("{} {p} ({e})", r.backend),
-        (Some(p), None) => format!("{} {p}", r.backend),
+    match (r.backend.as_str(), &r.backend_param, &r.backend_extra) {
+        // index: just the url; its regex is surfaced as a separate field.
+        ("index", Some(url), _) => format!("index {url}"),
+        (_, Some(p), Some(e)) => format!("{} {p} ({e})", r.backend),
+        (_, Some(p), None) => format!("{} {p}", r.backend),
         _ => r.backend.clone(),
     }
 }
@@ -487,6 +503,25 @@ mod tests {
         let bash = v.upstreams.iter().find(|u| u.name == "bash").unwrap();
         assert_eq!(bash.state, "disabled");
         assert_eq!(bash.disable_reason.as_deref(), Some("tracking a fork"));
+    }
+
+    #[test]
+    fn exposes_track_and_index_regex_separately() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let conn = db(root);
+        insert(&conn, "isl", "watched", "index", Some("https://libisl.sourceforge.io/"), Some("isl-(.+)\\.tar"), None, Some("unchanged"), None, None, None, None);
+        conn.execute("UPDATE upstreams SET track = '{int}.{even}' WHERE name = 'isl'", []).unwrap();
+        insert(&conn, "zlib", "watched", "github", Some("madler/zlib"), None, None, Some("unchanged"), None, None, None, None);
+        drop(conn);
+        let v = load_upstreams(root, 1000).unwrap().unwrap();
+        let isl = v.upstreams.iter().find(|u| u.name == "isl").unwrap();
+        assert_eq!(isl.backend, "index https://libisl.sourceforge.io/"); // url only
+        assert_eq!(isl.regex.as_deref(), Some("isl-(.+)\\.tar"));
+        assert_eq!(isl.track.as_deref(), Some("{int}.{even}"));
+        let zlib = v.upstreams.iter().find(|u| u.name == "zlib").unwrap();
+        assert!(zlib.regex.is_none(), "non-index row has no regex");
+        assert!(zlib.track.is_none());
     }
 
     #[test]

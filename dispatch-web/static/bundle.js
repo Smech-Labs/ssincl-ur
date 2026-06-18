@@ -9982,15 +9982,14 @@
   // and the poll-history timeline (fetched). Opened from the table name.
   async function openUpstreamDetail(u) {
     const shell = dialogShell(u.name, () => {});
-    const meta = [
-      ["state", u.state],
-      ["backend", u.backend],
-      ["version", u.available ? `${u.current} -> ${u.available}` : u.current],
-      ["behind", u.behind_age || "-"],
-      ["last poll", u.outcome],
-      ["detail", u.detail || "-"],
-      ["fails", String(u.failures)],
-    ];
+    const meta = [["state", u.state], ["backend", u.backend]];
+    if (u.regex) meta.push(["regex", u.regex]);
+    meta.push(["track", u.track || "(none)"]);
+    meta.push(["version", u.available ? `${u.current} -> ${u.available}` : u.current]);
+    meta.push(["behind", u.behind_age || "-"]);
+    meta.push(["last poll", u.outcome]);
+    if (u.detail) meta.push(["detail", u.detail]);
+    meta.push(["fails", String(u.failures)]);
     if (u.target) {
       meta.push(["target", h("a", { class: "id-target", href: targetHref(u.target) }, u.target)]);
     }
