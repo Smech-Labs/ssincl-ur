@@ -103,7 +103,7 @@ fn mani(name: &str, subpkg: &str, requires: &[&str], provides: &[&str]) -> Manif
     }
     let mut prov: BTreeMap<Capability, ProvideAttrs> = BTreeMap::new();
     for s in provides {
-        prov.insert(Capability::soname(*s), ProvideAttrs {});
+        prov.insert(Capability::soname(*s), ProvideAttrs::default());
     }
     Manifest {
         package: PackageHeader {

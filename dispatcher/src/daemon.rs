@@ -1039,7 +1039,7 @@ mod tests {
             },
             deps: Deps {
                 requires: std::collections::BTreeMap::new(),
-                provides: std::iter::once((Capability::soname("libbar.so.1"), ProvideAttrs {}))
+                provides: std::iter::once((Capability::soname("libbar.so.1"), ProvideAttrs::default()))
                     .collect(),
                 conflicts: std::collections::BTreeMap::new(),
             },

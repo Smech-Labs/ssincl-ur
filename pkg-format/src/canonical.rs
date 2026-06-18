@@ -47,8 +47,13 @@ fn write_deps(out: &mut String, d: &Deps) {
         out.push_str(" = ");
         write_string(out, v);
     });
-    write_grouped(out, "deps.provides", &d.provides, |out, _v| {
-        out.push_str(" = {}");
+    write_grouped(out, "deps.provides", &d.provides, |out, v| match &v.abi {
+        Some(abi) => {
+            out.push_str(" = { abi = ");
+            write_string(out, abi);
+            out.push_str(" }");
+        }
+        None => out.push_str(" = {}"),
     });
     write_grouped(out, "deps.conflicts", &d.conflicts, |out, v| {
         out.push_str(" = ");

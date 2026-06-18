@@ -2,8 +2,28 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-06-14"
+last_updated = "2026-06-18"
 notes = """
+2026-06-18: ProvideAttrs gains optional abi (libtool soname interface token).
+
+ProvideAttrs { abi: Option<String> } -- the realname suffix beyond the
+soname ("42.1" for libgpg-error.so.0.42.1 providing libgpg-error.so.0).
+Lets a versioned-soname provide advertise its interface and a soname
+require carry a >=<abi> floor, matched against the provider abi
+(pkg-resolve) and gated at designer promotion -- closes the
+stable-soname/bumped-interface blind spot (the gnupg-needs-newer-
+libgpg-error near-miss). Drops Copy from ProvideAttrs (String is not
+Copy); the ~7 `ProvideAttrs {}` literal sites across pkg-sign / dispatcher
+/ tests moved to ::default(). Canonical: abi=None emits the identical
+"= {}", so existing manifests and the pinned canonical_sha256 vectors stay
+byte-identical; only a real token emits `= { abi = "..." }`. parse.rs
+RawProvide gains #[serde(default)] abi (deny_unknown_fields keeps unknown
+attrs hard-erroring). docs/design/format.md "Dependency capabilities"
+updated. +4 tests/units.rs (abi round-trip, byte-identity of the None
+path, unknown-attr rejection). Part of the version-aware soname ABI floor
+plan (full structural: pkg-format + pkg-resolve + autobuilder-core
+emission + designer promotion gate; hard refuse, no override).
+
 2026-06-14 (mutation pass): re-ran cargo mutants -p pkg-format. 255
 mutants: 235 caught, 0 missed, 20 unviable -- 100% kill rate. Closed the
 five contents.rs survivors left below (137/148/237/405). They were

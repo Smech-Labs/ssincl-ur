@@ -64,7 +64,10 @@ struct RawDeps {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawProvide {}
+struct RawProvide {
+    #[serde(default)]
+    abi: Option<String>,
+}
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -277,9 +280,12 @@ fn flatten_provides(
     let mut out = BTreeMap::new();
     for (ns, inner) in raw {
         let namespace = Namespace::new(ns.clone())?;
-        for (name, _attrs) in inner {
+        for (name, attrs) in inner {
             validate::check_capability_name("deps.provides", &ns, &name)?;
-            out.insert(Capability::new(namespace.clone(), name), ProvideAttrs {});
+            out.insert(
+                Capability::new(namespace.clone(), name),
+                ProvideAttrs { abi: attrs.abi },
+            );
         }
     }
     Ok(out)

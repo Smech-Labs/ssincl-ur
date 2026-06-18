@@ -57,7 +57,7 @@ pub fn variant(idx: usize) -> Manifest {
                 .insert(pkg_format::Capability::package("libzstd/lib"), ">=1.5".into());
             m.deps
                 .provides
-                .insert(pkg_format::Capability::soname("libgcc_s.so.1"), ProvideAttrs {});
+                .insert(pkg_format::Capability::soname("libgcc_s.so.1"), ProvideAttrs::default());
         }
         4 => {
             m.multi_installable.enabled = true;

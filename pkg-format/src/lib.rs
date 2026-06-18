@@ -167,9 +167,15 @@ pub struct Deps {
     pub conflicts: BTreeMap<Capability, String>,
 }
 
-/// Per-provide attribute bag. Empty today; reserved so adding flags later is non-breaking on the wire.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ProvideAttrs {}
+/// Per-provide attribute bag. `abi` carries the libtool interface token of a
+/// versioned soname -- the realname suffix beyond the soname (e.g. `42.1` for
+/// `libgpg-error.so.0.42.1` providing `libgpg-error.so.0`), absent when the
+/// realname equals the soname. Lets a consumer floor a soname require against
+/// the interface it linked while the soname major stays stable.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProvideAttrs {
+    pub abi: Option<String>,
+}
 
 /// Opt-in flag for kernel-style side-by-side installs of multiple versions; default `false`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

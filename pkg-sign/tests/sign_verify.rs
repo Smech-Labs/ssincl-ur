@@ -452,7 +452,7 @@ fn neg_tamper_deps_provides_added() {
     let (pk, sig) = signed(&mut m);
     m.deps
         .provides
-        .insert(pkg_format::Capability::soname("evil.so.1"), pkg_format::ProvideAttrs {});
+        .insert(pkg_format::Capability::soname("evil.so.1"), pkg_format::ProvideAttrs::default());
     assert!(matches!(verify(&pk, &m, &sig), Err(Error::VerificationFailed)));
 }
 

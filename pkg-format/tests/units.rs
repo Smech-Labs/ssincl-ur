@@ -11,8 +11,8 @@ fn sample_manifest() -> Manifest {
     requires.insert(Capability::package("libzstd/lib"), ">=1.5".into());
 
     let mut provides = BTreeMap::new();
-    provides.insert(Capability::soname("libgcc_s.so.1"), ProvideAttrs {});
-    provides.insert(Capability::soname("libstdc++.so.6"), ProvideAttrs {});
+    provides.insert(Capability::soname("libgcc_s.so.1"), ProvideAttrs::default());
+    provides.insert(Capability::soname("libstdc++.so.6"), ProvideAttrs::default());
 
     Manifest {
         meta: Default::default(),
@@ -135,6 +135,63 @@ fn provides_emitted_as_empty_inline_tables() {
     let s = String::from_utf8(pkg_format::write(&m)).unwrap();
     assert!(s.contains("\"libgcc_s.so.1\" = {}\n"));
     assert!(s.contains("\"libstdc++.so.6\" = {}\n"));
+}
+
+#[test]
+fn provide_abi_token_round_trips_and_emits_inline() {
+    let mut m = sample_manifest();
+    m.deps.provides.insert(
+        Capability::soname("libgpg-error.so.0"),
+        ProvideAttrs {
+            abi: Some("42.1".into()),
+        },
+    );
+    let bytes = pkg_format::write(&m);
+    let s = std::str::from_utf8(&bytes).unwrap();
+    assert!(
+        s.contains("\"libgpg-error.so.0\" = { abi = \"42.1\" }\n"),
+        "got: {s}"
+    );
+    let parsed = pkg_format::parse(&bytes).expect("re-parses");
+    assert_eq!(m, parsed);
+    // abi-less provides in the same manifest still emit the bare table.
+    assert!(s.contains("\"libgcc_s.so.1\" = {}\n"));
+}
+
+#[test]
+fn abi_absent_is_byte_identical_to_pre_abi_form() {
+    // A provide with no abi serializes exactly as before (`= {}`), so existing
+    // manifests and golden vectors stay byte-identical.
+    let mut provides = BTreeMap::new();
+    provides.insert(Capability::soname("libc.so.6"), ProvideAttrs::default());
+    let with_default = pkg_format::write(&{
+        let mut m = sample_manifest();
+        m.deps.provides = provides.clone();
+        m
+    });
+    let with_explicit_none = pkg_format::write(&{
+        let mut m = sample_manifest();
+        let mut p = BTreeMap::new();
+        p.insert(
+            Capability::soname("libc.so.6"),
+            ProvideAttrs { abi: None },
+        );
+        m.deps.provides = p;
+        m
+    });
+    assert_eq!(with_default, with_explicit_none);
+    let s = String::from_utf8(with_default).unwrap();
+    assert!(s.contains("\"libc.so.6\" = {}\n"), "got: {s}");
+}
+
+#[test]
+fn provide_rejects_unknown_attr() {
+    let m = sample_manifest();
+    let bytes = pkg_format::write(&m);
+    let s = String::from_utf8(bytes).unwrap();
+    let tampered = s.replace("\"libgcc_s.so.1\" = {}", "\"libgcc_s.so.1\" = { junk = 1 }");
+    let err = pkg_format::parse(tampered.as_bytes()).expect_err("unknown attr must fail");
+    assert!(err.to_string().to_lowercase().contains("junk"), "got: {err}");
 }
 
 #[test]

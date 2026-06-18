@@ -28,11 +28,12 @@ algorithm   = "tar.zst"
 "glibc/lib"     = ">=2.38"
 
 [deps.requires.soname]
-"libzstd.so.1"  = ""
+"libzstd.so.1"      = ""
+"libgpg-error.so.0" = ">=42.1"   # interface floor; matched vs provider abi
 
 [deps.provides.soname]
 "libgcc_s.so.1"   = {}
-"libstdc++.so.6"  = {}
+"libstdc++.so.6"  = { abi = "6.0.33" }
 
 [deps.conflicts]
 # rare
@@ -95,8 +96,16 @@ value       = "..."   # over canonical-form bytes of the rest of the document
   for virtual/legacy names.
 - **`soname`** -- an ELF soname. A shared object's `DT_SONAME` becomes a
   `soname` provide; a consumer's `DT_NEEDED` becomes a `soname` require.
-  The ABI version is the soname suffix, so the constraint value is
-  empty.
+  The soname suffix carries the ABI *major* (`current - age`), but a
+  libtool library keeps that major stable across backward-compatible
+  interface additions -- the finer generation lives in the on-disk
+  realname suffix (`libgpg-error.so.0.42.1` provides soname
+  `libgpg-error.so.0` at interface `42.1`). So a provide may carry an
+  `abi` attribute (the realname suffix beyond the soname) and a require
+  may carry a `>=<abi>` floor: the interface the consumer linked. The
+  floor is matched against the provider's `abi`, not the package
+  version. Libraries whose realname equals the soname carry no token and
+  fall back to exact-soname matching (empty constraint).
 - Reserved future namespaces: `python`, `lua`, `perl`, `pkgconfig`, ...
   The set is **open** -- a namespace is a validated lowercase identifier
   `[a-z][a-z0-9_]*`; an unknown-but-well-formed namespace parses, a
@@ -104,9 +113,13 @@ value       = "..."   # over canonical-form bytes of the rest of the document
   without a format change.
 
 Values: `requires`/`conflicts` are version-constraint strings (empty
-allowed); `provides` are empty inline tables (the attribute bag is
-reserved for a future `elf_class`/`abi` qualifier, kept out of the key
-so multilib never re-encodes sonames in the key string).
+allowed; a `soname` require's constraint is the optional `>=<abi>`
+floor described above). `provides` are inline tables: `{}` when no
+attribute applies, `{ abi = "42.1" }` for a versioned soname. The
+attribute bag stays out of the key (so multilib never re-encodes
+sonames in the key string) and is reserved for further qualifiers
+(`elf_class`, ...); an abi-less provide emits the bare `{}`, keeping
+existing manifests byte-identical.
 
 Resolution matches capability to capability -- a `soname` require
 binds to whichever package provides that `soname`, regardless of its
