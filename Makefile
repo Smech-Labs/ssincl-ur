@@ -884,7 +884,8 @@ designer-token: build
 #
 # Every unit defaults URLINUX_DATA_ROOT to the in-repo data/ and reads
 # $(DEPLOY_ENV) as an override (EnvironmentFile beats Environment=).
-# install-units (re)writes that file from DATA_ROOT, so
+# install-units refreshes only the URLINUX_DATA_ROOT line in that file
+# and preserves any other keys (operator secrets like GITHUB_TOKEN), so
 # `make init install-units enable DATA_ROOT=/srv/foo` deploys against
 # a custom tree end to end -- units, configs, and helper targets all
 # agree on one root. ($(DEPLOY_ENV) is defined at the top of this
@@ -892,9 +893,10 @@ designer-token: build
 
 install-units:
 	mkdir -p "$(UNIT_DST)" "$(dir $(DEPLOY_ENV))"
-	printf 'URLINUX_DATA_ROOT=%s\n' "$(DATA_ROOT)" > "$(DEPLOY_ENV).tmp"
+	{ grep -v '^URLINUX_DATA_ROOT=' "$(DEPLOY_ENV)" 2>/dev/null; \
+	  printf 'URLINUX_DATA_ROOT=%s\n' "$(DATA_ROOT)"; } > "$(DEPLOY_ENV).tmp"
 	mv "$(DEPLOY_ENV).tmp" "$(DEPLOY_ENV)"
-	echo "  wrote $(DEPLOY_ENV) (URLINUX_DATA_ROOT=$(DATA_ROOT))"
+	echo "  wrote $(DEPLOY_ENV) (URLINUX_DATA_ROOT=$(DATA_ROOT), other keys preserved)"
 	for u in $(UNITS); do
 	    install -m 0644 "$(UNIT_SRC)/$$u" "$(UNIT_DST)/$$u"
 	    echo "  installed $(UNIT_DST)/$$u"
