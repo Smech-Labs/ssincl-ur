@@ -9973,11 +9973,10 @@
 
   function curateBtns(name, state) {
     return [
-      " ",
       decideBtn("assign", "", () => assignUpstreamRun(name), null, "Assign a backend and watch (Curator token)"),
       state === "disabled"
         ? null
-        : decideBtn("disable", "danger", () => disableUpstreamRun(name), null, "Stop watching this recipe (Curator token)"),
+        : decideBtn("disable", "no", () => disableUpstreamRun(name), null, "Stop watching this recipe (Curator token)"),
     ];
   }
 
