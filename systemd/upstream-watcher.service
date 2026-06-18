@@ -30,7 +30,8 @@ ExecStart=%h/.cargo/bin/cargo run -p upstream-watcher -- watch \
     --recipe-root ${URLINUX_DATA_ROOT}/recipes/dev/recipes \
     --closure upstream-bumps \
     --designer-mcp '%h/git/urlinux/target/debug/designer-mcp serve ${URLINUX_DATA_ROOT}/designer' \
-    --state-root ${URLINUX_DATA_ROOT}/state/upstream-watcher
+    --state-root ${URLINUX_DATA_ROOT}/state/upstream-watcher \
+    --reconcile-interval 120
 Restart=on-failure
 RestartSec=30
 KillSignal=SIGTERM

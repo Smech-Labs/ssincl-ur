@@ -48,6 +48,29 @@ pub struct Report {
     pub result: Result<Outcome, Error>,
 }
 
+/// What one [`Scheduler::sync`] changed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SyncReport {
+    pub added: usize,
+    pub updated: usize,
+    pub removed: usize,
+}
+
+/// A change-detection signature for a [`WatchEntry`]: its source kind
+/// (backend + addressing), api base, track, closure, and interval. Two
+/// entries with the same signature poll identically, so `sync` leaves an
+/// unchanged slot's backoff and next-due alone.
+fn entry_sig(e: &WatchEntry) -> String {
+    format!(
+        "{:?}|{}|{}|{}|{}",
+        e.config.source_kind,
+        e.config.upstream_url,
+        e.track.as_ref().map(|t| t.to_string()).unwrap_or_default(),
+        e.closure,
+        e.config.poll_interval.as_secs(),
+    )
+}
+
 /// Run one full submit iteration for `entry`: poll -> plan ->
 /// fetch and hash -> stage working copy -> bump -> designer
 /// handoff -> advance last_seen. Real network and a real
@@ -391,6 +414,42 @@ impl Scheduler {
         });
     }
 
+    /// Reconcile the live slots against the desired entry set (rebuilt
+    /// from the DB each reconcile tick): drop slots no longer watched
+    /// (disabled / unwatchable / now-malformed), add newly watched ones,
+    /// and replace a slot whose curation changed -- re-polling it soon
+    /// (due = now, backoff reset) so a curator `assign`/`disable` takes
+    /// effect without a restart. Unchanged slots keep next-due + backoff.
+    pub fn sync(&mut self, desired: Vec<WatchEntry>, now: Instant) -> SyncReport {
+        let mut report = SyncReport::default();
+        let want: std::collections::BTreeSet<&str> =
+            desired.iter().map(|e| e.name.as_str()).collect();
+        let before = self.slots.len();
+        self.slots.retain(|s| want.contains(s.entry.name.as_str()));
+        report.removed = before - self.slots.len();
+        for e in desired {
+            match self.slots.iter().position(|s| s.entry.name == e.name) {
+                Some(i) => {
+                    if entry_sig(&self.slots[i].entry) != entry_sig(&e) {
+                        self.slots[i].entry = e;
+                        self.slots[i].due = now;
+                        self.slots[i].failures = 0;
+                        report.updated += 1;
+                    }
+                }
+                None => {
+                    self.slots.push(Slot {
+                        entry: e,
+                        due: now,
+                        failures: 0,
+                    });
+                    report.added += 1;
+                }
+            }
+        }
+        report
+    }
+
     /// The earliest instant any upstream wants polling again.
     pub fn next_due(&self) -> Instant {
         self.slots
@@ -631,26 +690,23 @@ pub fn watch_db(
     loop {
         scheduler.run_due(Instant::now(), &store, handoff, emit);
         if Instant::now() >= next_reconcile {
+            // Reconcile the registry, then sync the scheduler against the
+            // full watched set -- so a newly promoted recipe AND a curator
+            // assign/disable both take effect within a reconcile tick,
+            // without a restart.
             match reconcile(db, recipe_root, &db.now_iso()?) {
-                Ok(rep) => {
-                    for name in &rep.inserted {
-                        if scheduler.has(name) {
-                            continue;
-                        }
-                        match db.get(name) {
-                            Ok(Some(row)) if matches!(row.state, crate::db::WatchState::Watched) => {
-                                match watch_entry(&row, defaults) {
-                                    Ok(e) => {
-                                        scheduler.add_entry(e, Instant::now());
-                                        emit(&format!("now watching {name}"));
-                                    }
-                                    Err(e) => emit(&format!("{name}: {e}; not watched")),
-                                }
-                            }
-                            _ => {}
+                Ok(rep) => match watched_entries(db, defaults) {
+                    Ok(desired) => {
+                        let sync = scheduler.sync(desired, Instant::now());
+                        if sync.added + sync.updated + sync.removed > 0 {
+                            emit(&format!(
+                                "reconcile: {} scanned, {} new rows; scheduler +{} ~{} -{}",
+                                rep.scanned, rep.inserted.len(), sync.added, sync.updated, sync.removed
+                            ));
                         }
                     }
-                }
+                    Err(e) => emit(&format!("reconcile: rebuild entries failed: {e}")),
+                },
                 Err(e) => emit(&format!("reconcile failed: {e}")),
             }
             next_reconcile = Instant::now() + reconcile_every;
@@ -1455,6 +1511,48 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let recs = crate::status::load_all(&state_root).unwrap();
         assert_eq!(recs[0].outcome, "error");
         assert_eq!(recs[0].consecutive_failures, 1);
+    }
+
+    #[test]
+    fn sync_adds_updates_removes_and_repolls_changed_slots() {
+        let dir = tempdir().unwrap();
+        let t0 = Instant::now();
+        let mut s = Scheduler::new(vec![entry(dir.path())], t0).unwrap(); // "repo", github
+        let t1 = t0 + Duration::from_secs(100);
+
+        // repo's backend changed (github -> anitya), plus a new "bash".
+        let mut repo_changed = entry(dir.path());
+        repo_changed.config.source_kind = SourceKind::ReleaseMonitoringOrg {
+            distro: "Fedora".into(),
+            package: "repo".into(),
+        };
+        repo_changed.upstream_note = repo_changed.config.source_kind.provenance();
+        let mut bash = entry(dir.path());
+        bash.name = "bash".into();
+        let rep = s.sync(vec![repo_changed, bash], t1);
+        assert_eq!(rep, SyncReport { added: 1, updated: 1, removed: 0 });
+        assert!(s.has("repo") && s.has("bash"));
+        // The changed slot is due now (t1) so it re-polls with the new backend.
+        assert_eq!(s.next_due(), t1);
+
+        // Re-syncing the identical set changes nothing (no spurious re-poll).
+        let mut repo_same = entry(dir.path());
+        repo_same.config.source_kind = SourceKind::ReleaseMonitoringOrg {
+            distro: "Fedora".into(),
+            package: "repo".into(),
+        };
+        repo_same.upstream_note = repo_same.config.source_kind.provenance();
+        let mut bash2 = entry(dir.path());
+        bash2.name = "bash".into();
+        let rep = s.sync(vec![repo_same, bash2], t1 + Duration::from_secs(50));
+        assert_eq!(rep, SyncReport::default());
+
+        // Dropping "repo" from the desired set removes its slot (disabled).
+        let mut only_bash = entry(dir.path());
+        only_bash.name = "bash".into();
+        let rep = s.sync(vec![only_bash], t1);
+        assert_eq!(rep.removed, 1);
+        assert!(!s.has("repo") && s.has("bash"));
     }
 
     #[test]
