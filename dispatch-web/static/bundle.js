@@ -10027,7 +10027,7 @@
     shell.body.appendChild(
       h(
         "div",
-        { class: "modal-action" },
+        { class: "modal-foot" },
         h("button", { class: "act", onclick: act(() => assignUpstreamRun(u.name)) }, "assign"),
         u.state === "disabled"
           ? null

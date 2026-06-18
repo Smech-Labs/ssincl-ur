@@ -504,6 +504,11 @@ table.upstreams th:nth-child(5), table.upstreams td:nth-child(5) { width: 16%; }
 .up-name { cursor: pointer; text-decoration: underline dotted; }
 ul.up-events-list { margin: 0.3em 0; }
 .up-events h3 { margin: 0.6em 0 0.2em; }
+/* Per-recipe detail modal: the .modal-action dialog is 1.15em (fine for
+   short confirms); bring the data-dense detail back to the page font, and
+   let long backend URLs / target ULIDs wrap instead of forcing a scroll. */
+.modal-action table.meta, .modal-action .up-events { font-size: 0.85em; }
+.modal-action table.meta td { overflow-wrap: anywhere; }
 .up-flag { color: var(--warn); }
 ul.up-flagged { margin: 0.3em 0; }
 .up-behind { color: var(--warn); font-weight: bold; }
