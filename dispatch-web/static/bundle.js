@@ -10174,15 +10174,32 @@
   // holds the warm/cold siblings one hop away. convergence is omitted
   // on purpose -- the header converge badge already deep-links to it.
   function navGroup(anchorHref, anchorLabel, items) {
-    return h(
+    const group = h(
       "span",
       { class: "navgroup" },
       h("a", { class: "navtop", href: anchorHref }, anchorLabel),
       h(
         "span",
         { class: "navmenu" },
-        items.map(([href, label]) => h("a", { href }, label)),
+        items.map(([href, label]) =>
+          h("a", { href, onclick: (ev) => closeNavGroup(group, ev.currentTarget) }, label),
+        ),
       ),
+    );
+    return group;
+  }
+
+  // Hover/focus-within keep a CSS menu open; after picking an item the
+  // SPA only swaps the hash, so without help the menu stays under the
+  // still-focused (and possibly still-hovered) anchor. Drop focus and
+  // force it shut, re-arming hover once the pointer leaves the group.
+  function closeNavGroup(group, anchor) {
+    anchor.blur();
+    group.classList.add("navclosed");
+    group.addEventListener(
+      "mouseleave",
+      () => group.classList.remove("navclosed"),
+      { once: true },
     );
   }
 

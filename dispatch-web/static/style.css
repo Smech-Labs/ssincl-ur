@@ -176,6 +176,7 @@ nav a:hover { text-decoration: underline; }
 }
 .navgroup:hover > .navmenu,
 .navgroup:focus-within > .navmenu { display: flex; }
+.navgroup.navclosed > .navmenu { display: none; }
 .navmenu a { padding: 0.25em 0.9em; white-space: nowrap; }
 .navmenu a:hover {
   background: rgba(127, 127, 127, 0.15);
