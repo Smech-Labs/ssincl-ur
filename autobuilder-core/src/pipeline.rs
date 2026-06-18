@@ -519,6 +519,8 @@ pub fn run(
         &skeleton,
         license_hint,
         &meta,
+        &config.closure_manifests,
+        config.sysroot.as_deref(),
     )?;
     eprintln!("autobuilder-core: emitted {} manifest(s):", manifests.len());
     for m in &manifests {
@@ -739,6 +741,89 @@ fn scan_sonames(
         }
     }
     (provided, needed)
+}
+
+/// The on-disk realname basename for a provided soname, found within this
+/// subpackage's own files. Primary: the regular ELF object whose `DT_SONAME`
+/// is `soname` but whose basename differs -- the versioned realname (e.g.
+/// `libgpg-error.so.0.42.1` for soname `libgpg-error.so.0`). Fallback: a
+/// symlink named exactly `soname` whose target extends it. `None` when the
+/// realname equals the soname (no libtool interface suffix).
+fn realname_for_soname(soname: &str, files: &[FileEntry], merged_root: &Path) -> Option<String> {
+    let basename = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    for entry in files {
+        if let FileEntry::Regular(r) = entry {
+            let base = basename(&r.path);
+            if base == soname {
+                continue;
+            }
+            let on_disk = merged_root.join(r.path.trim_start_matches('/'));
+            if crate::elf::read_elf_deps(&on_disk)
+                .and_then(|d| d.soname)
+                .as_deref()
+                == Some(soname)
+            {
+                return Some(base);
+            }
+        }
+    }
+    for entry in files {
+        if let FileEntry::Symlink(s) = entry {
+            if basename(&s.path) != soname {
+                continue;
+            }
+            let tgt = basename(&s.target);
+            if tgt.starts_with(&format!("{soname}.")) {
+                return Some(tgt);
+            }
+        }
+    }
+    None
+}
+
+/// The libtool interface token of a provided soname: the realname suffix
+/// beyond `"<soname>."`. `libgpg-error.so.0.42.1` providing
+/// `libgpg-error.so.0` yields `42.1`; `None` when the realname equals the
+/// soname (no token). Pure in the file list + on-disk ELF bytes.
+fn abi_token(soname: &str, files: &[FileEntry], merged_root: &Path) -> Option<String> {
+    let realname = realname_for_soname(soname, files, merged_root)?;
+    realname
+        .strip_prefix(&format!("{soname}."))
+        .map(str::to_string)
+}
+
+/// The interface floor a consumer must record for a needed soname: the abi
+/// token of the library that satisfied it. Primary source is the build
+/// closure's own provides (`ProvideAttrs.abi`, the provider's declared
+/// token, so floor and advertise can never disagree by derivation); the
+/// sysroot readlink is a fallback for closure members built before abi
+/// tokens existed. `None` (today's exact-soname behaviour) when no token is
+/// found.
+fn abi_floor_for(
+    soname: &str,
+    closure_manifests: &[Manifest],
+    sysroot: Option<&Path>,
+) -> Option<String> {
+    let cap = Capability::soname(soname);
+    for m in closure_manifests {
+        if let Some(attrs) = m.deps.provides.get(&cap) {
+            if let Some(abi) = &attrs.abi {
+                return Some(abi.clone());
+            }
+        }
+    }
+    let sysroot = sysroot?;
+    for dir in ["usr/lib64", "usr/lib"] {
+        let link = format!("/{dir}/{soname}");
+        if let Some(real) = resolve_symlink(&link, sysroot) {
+            if let Some(name) = real.file_name().and_then(|n| n.to_str()) {
+                if let Some(rest) = name.strip_prefix(&format!("{soname}.")) {
+                    return Some(rest.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Re-point merged-tree symlinks whose manifest entry
@@ -1132,6 +1217,7 @@ impl<W: std::io::Write> std::io::Write for HashingWriter<W> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_manifests(
     identity: &PackageIdentity,
     subpackages: &BTreeMap<String, Vec<FileEntry>>,
@@ -1142,6 +1228,8 @@ fn emit_manifests(
     skeleton: &BTreeSet<String>,
     license_hint: &str,
     meta: &Meta,
+    closure_manifests: &[Manifest],
+    sysroot: Option<&Path>,
 ) -> Result<(Vec<Manifest>, Vec<(std::path::PathBuf, std::path::PathBuf)>), Error> {
     let mut manifests = Vec::with_capacity(subpackages.len());
     let mut payloads = Vec::with_capacity(subpackages.len());
@@ -1184,6 +1272,12 @@ fn emit_manifests(
         // `soname` require, minus the sonames this subpackage provides
         // itself. Non-ELF files contribute nothing.
         let (provided_sonames, needed_sonames) = scan_sonames(files, merged_root);
+        // libtool interface token per provided soname (the realname suffix),
+        // derived from the original file list before the skeleton prune.
+        let provided_abi: BTreeMap<String, Option<String>> = provided_sonames
+            .iter()
+            .map(|s| (s.clone(), abi_token(s, files, merged_root)))
+            .collect();
         // Shebang autodep: each shipped executable script requires its
         // interpreter (`interp` namespace, requires-only). Scanned off the
         // original list, before the skeleton prune touches `files`.
@@ -1291,9 +1385,17 @@ fn emit_manifests(
                         if provided_sonames.contains(soname) {
                             continue;
                         }
+                        // Floor the require at the interface the consumer
+                        // linked, so a future `dev` carrying an older library
+                        // (same soname, lower interface) fails resolution.
+                        // No token -> empty constraint (exact-soname, as before).
                         requires
                             .entry(Capability::soname(soname.clone()))
-                            .or_default();
+                            .or_insert_with(|| {
+                                abi_floor_for(soname, closure_manifests, sysroot)
+                                    .map(|a| format!(">={a}"))
+                                    .unwrap_or_default()
+                            });
                     }
                     // Shebang interpreter requires. No self-provide
                     // elision: a package shebanging an interpreter it ships
@@ -1320,7 +1422,10 @@ fn emit_manifests(
                 },
                 provides: provided_sonames
                     .iter()
-                    .map(|s| (Capability::soname(s.clone()), ProvideAttrs::default()))
+                    .map(|s| {
+                        let abi = provided_abi.get(s).cloned().flatten();
+                        (Capability::soname(s.clone()), ProvideAttrs { abi })
+                    })
                     .collect(),
                 conflicts: overrides
                     .extra_conflicts
@@ -2392,6 +2497,45 @@ mod soname_autodep_tests {
         crate::test_elf::build_elf64(Some(soname), needed)
     }
 
+    /// A provides-only manifest carrying one soname provide with `abi`.
+    fn provider_with_abi(name: &str, soname: &str, abi: Option<&str>) -> Manifest {
+        let mut provides = BTreeMap::new();
+        provides.insert(
+            Capability::soname(soname),
+            ProvideAttrs {
+                abi: abi.map(str::to_string),
+            },
+        );
+        Manifest {
+            meta: Meta::default(),
+            package: PackageHeader {
+                name: name.to_string(),
+                subpkg: "lib".to_string(),
+                version: "1.61".to_string(),
+                release: 1,
+                arch: "x86_64".to_string(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".to_string(),
+                sha256: "0".repeat(64),
+                size: 0,
+            },
+            deps: Deps {
+                requires: BTreeMap::new(),
+                provides,
+                conflicts: BTreeMap::new(),
+            },
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license: License {
+                spdx: "MIT".to_string(),
+                files: vec![],
+            },
+            files: vec![],
+            signature: placeholder_signature(),
+        }
+    }
+
     #[test]
     fn dev_so_symlink_requires_target_soname() {
         // The core edge: a dev-only file list (just the unversioned `.so`)
@@ -2524,6 +2668,88 @@ mod soname_autodep_tests {
         let requires: Vec<&String> = needed.iter().filter(|s| !provided.contains(*s)).collect();
         assert!(provided.contains("libfoo.so.1"));
         assert_eq!(requires, vec![&"libc.so.6".to_string()]);
+    }
+
+    #[test]
+    fn abi_token_from_versioned_realname() {
+        // lib ships the real object libgpg-error.so.0.42.1 (DT_SONAME
+        // libgpg-error.so.0); the token is the suffix beyond the soname.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(
+            root,
+            "usr/lib64/libgpg-error.so.0.42.1",
+            &lib("libgpg-error.so.0", &["libc.so.6"]),
+        );
+        let files = vec![reg("/usr/lib64/libgpg-error.so.0.42.1")];
+        assert_eq!(
+            realname_for_soname("libgpg-error.so.0", &files, root).as_deref(),
+            Some("libgpg-error.so.0.42.1")
+        );
+        assert_eq!(
+            abi_token("libgpg-error.so.0", &files, root).as_deref(),
+            Some("42.1")
+        );
+    }
+
+    #[test]
+    fn abi_token_none_when_realname_equals_soname() {
+        // A library installed at its bare soname carries no interface suffix.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/lib64/libfoo.so.1", &lib("libfoo.so.1", &[]));
+        let files = vec![reg("/usr/lib64/libfoo.so.1")];
+        assert_eq!(abi_token("libfoo.so.1", &files, root), None);
+    }
+
+    #[test]
+    fn abi_token_from_symlink_fallback() {
+        // No realname-bearing regular file in this list, but a soname symlink
+        // points at the versioned realname (sibling-subpackage object on disk).
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/lib64/libfoo.so.1.2.3", &lib("libfoo.so.1", &[]));
+        let files = vec![symlink(root, "usr/lib64/libfoo.so.1", "libfoo.so.1.2.3")];
+        // Token is the suffix beyond `<soname>.` -- here age.revision.
+        assert_eq!(
+            abi_token("libfoo.so.1", &files, root).as_deref(),
+            Some("2.3")
+        );
+    }
+
+    #[test]
+    fn abi_floor_prefers_closure_manifest_token() {
+        // The provider manifest in the closure declares abi 42.1 -> floor 42.1,
+        // independent of any on-disk sysroot.
+        let provider = provider_with_abi("libgpg-error", "libgpg-error.so.0", Some("42.1"));
+        assert_eq!(
+            abi_floor_for("libgpg-error.so.0", std::slice::from_ref(&provider), None).as_deref(),
+            Some("42.1")
+        );
+    }
+
+    #[test]
+    fn abi_floor_sysroot_readlink_fallback() {
+        // No closure manifest carries the token; recover it by following the
+        // soname symlink in the assembled sysroot to the versioned realname.
+        let dir = tempfile::tempdir().unwrap();
+        let sysroot = dir.path();
+        place(
+            sysroot,
+            "usr/lib64/libgpg-error.so.0.42.1",
+            &lib("libgpg-error.so.0", &[]),
+        );
+        place_symlink(sysroot, "usr/lib64/libgpg-error.so.0", "libgpg-error.so.0.42.1");
+        assert_eq!(
+            abi_floor_for("libgpg-error.so.0", &[], Some(sysroot)).as_deref(),
+            Some("42.1")
+        );
+    }
+
+    #[test]
+    fn abi_floor_none_when_unknown() {
+        // No closure token and no sysroot -> no floor (exact-soname behaviour).
+        assert_eq!(abi_floor_for("libgpg-error.so.0", &[], None), None);
     }
 }
 
@@ -2881,6 +3107,8 @@ mod skeleton_prune_tests {
             &skeleton,
             "BSD-3-Clause",
             &Meta::default(),
+            &[],
+            None,
         )
         .unwrap();
 
@@ -2892,6 +3120,117 @@ mod skeleton_prune_tests {
         assert!(paths.contains(&"/usr/lib64/libbsd.so.0"));
         // Payload is built from the pruned list -- it must round-trip.
         assert_eq!(payloads.len(), 1);
+    }
+
+    #[test]
+    fn emit_threads_abi_provide_and_require_floor() {
+        // lib ships the versioned realname libgpg-error.so.0.42.1 -> provides
+        // soname libgpg-error.so.0 at abi 42.1. bin links that soname; the
+        // floor is recovered from the assembled sysroot's symlink chain.
+        let merged = tempfile::tempdir().unwrap();
+        let root = merged.path();
+        // Write ELF bytes to disk and return a manifest entry with the
+        // matching size+sha256 (the emit payload streamer validates both).
+        let place_obj = |rel: &str, bytes: &[u8]| -> FileEntry {
+            let on_disk = root.join(rel);
+            std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+            std::fs::write(&on_disk, bytes).unwrap();
+            FileEntry::Regular(RegularFile {
+                path: format!("/{rel}"),
+                mode: 0o755,
+                sha256: format!("{:x}", Sha256::digest(bytes)),
+                size: bytes.len() as u64,
+                uid: 0,
+                gid: 0,
+                build_id: None,
+            })
+        };
+        let lib_entry = place_obj(
+            "usr/lib64/libgpg-error.so.0.42.1",
+            &crate::test_elf::build_elf64(Some("libgpg-error.so.0"), &["libc.so.6"]),
+        );
+        let bin_entry = place_obj(
+            "usr/bin/gpg",
+            &crate::test_elf::build_elf64(None, &["libgpg-error.so.0", "libc.so.6"]),
+        );
+
+        let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subpackages.insert("lib".into(), vec![lib_entry]);
+        subpackages.insert("bin".into(), vec![bin_entry]);
+
+        // Assembled sysroot the floor falls back to: soname -> realname.
+        let sysroot = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(sysroot.path().join("usr/lib64")).unwrap();
+        std::fs::write(
+            sysroot.path().join("usr/lib64/libgpg-error.so.0.42.1"),
+            crate::test_elf::build_elf64(Some("libgpg-error.so.0"), &[]),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            "libgpg-error.so.0.42.1",
+            sysroot.path().join("usr/lib64/libgpg-error.so.0"),
+        )
+        .unwrap();
+
+        let identity = PackageIdentity {
+            name: "gnupg".into(),
+            version: "2.5.20".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        };
+        let src = tempfile::tempdir().unwrap();
+        let snap = snapshot_source_files(src.path()).unwrap();
+        let licenses = discover_licenses(&src.path().to_path_buf(), None, &snap).unwrap();
+        let remap = std::collections::HashMap::new();
+        let overrides = crate::overrides::OverridesToml::default();
+        let skeleton: BTreeSet<String> = BTreeSet::new();
+
+        let (manifests, _payloads) = emit_manifests(
+            &identity,
+            &subpackages,
+            &licenses,
+            &remap,
+            root,
+            &overrides,
+            &skeleton,
+            "GPL-3.0-or-later",
+            &Meta::default(),
+            &[],
+            Some(sysroot.path()),
+        )
+        .unwrap();
+
+        let by_sub = |sub: &str| manifests.iter().find(|m| m.package.subpkg == sub).unwrap();
+        // Provider side: lib advertises the interface token.
+        let lib_m = by_sub("lib");
+        assert_eq!(
+            lib_m
+                .deps
+                .provides
+                .get(&Capability::soname("libgpg-error.so.0"))
+                .and_then(|a| a.abi.clone())
+                .as_deref(),
+            Some("42.1")
+        );
+        // Consumer side: bin floors its require at the linked interface.
+        let bin_m = by_sub("bin");
+        assert_eq!(
+            bin_m
+                .deps
+                .requires
+                .get(&Capability::soname("libgpg-error.so.0"))
+                .map(String::as_str),
+            Some(">=42.1")
+        );
+        // libc has no provider/token here -> stays an unfloored require.
+        assert_eq!(
+            bin_m
+                .deps
+                .requires
+                .get(&Capability::soname("libc.so.6"))
+                .map(String::as_str),
+            Some("")
+        );
     }
 
     #[test]
@@ -2939,6 +3278,8 @@ mod skeleton_prune_tests {
             &skeleton,
             "GPL-3.0-or-later",
             &Meta::default(),
+            &[],
+            None,
         )
         .unwrap();
 
@@ -3003,6 +3344,8 @@ mod skeleton_prune_tests {
             &BTreeSet::new(),
             hint,
             &Meta::default(),
+            &[],
+            None,
         )
         .unwrap();
         assert_eq!(manifests[0].license.spdx, hint);
@@ -3053,6 +3396,8 @@ mod skeleton_prune_tests {
             &skeleton,
             "BSD-3-Clause",
             &Meta::default(),
+            &[],
+            None,
         )
         .unwrap();
 
@@ -3108,6 +3453,8 @@ mod skeleton_prune_tests {
             &BTreeSet::new(),
             "BSD-3-Clause",
             &meta,
+            &[],
+            None,
         )
         .unwrap();
 
@@ -3169,6 +3516,8 @@ mod skeleton_prune_tests {
             &BTreeSet::new(),
             "MIT",
             &Meta::default(),
+            &[],
+            None,
         )
         .unwrap();
 
@@ -3348,6 +3697,8 @@ mod mutant_coverage_tests {
             &BTreeSet::new(),
             "MIT",
             &Meta::default(),
+            &[],
+            None,
         )
         .unwrap();
 

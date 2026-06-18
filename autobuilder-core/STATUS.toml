@@ -2,8 +2,26 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-17"
+last_updated = "2026-06-18"
 notes = """
+2026-06-18: soname autodep now emits libtool interface tokens. The provides
+for a versioned soname carry ProvideAttrs.abi -- the realname suffix beyond
+the soname (libgpg-error.so.0.42.1 providing libgpg-error.so.0 -> "42.1"),
+derived from the subpackage's own file list (realname_for_soname/abi_token).
+A soname require carries a >=<token> floor: the interface the consumer linked,
+sourced primarily from the build closure's provides (RunConfig.closure_manifests,
+no longer "not consumed") and falling back to a readlink in RunConfig.sysroot;
+absent token -> empty constraint (exact-soname, unchanged). emit_manifests took
+two new params (closure_manifests, sysroot). This closes the stable-soname/
+bumped-interface blind spot (the gnupg-needs-newer-libgpg-error near-miss) at
+the metadata layer; pkg-resolve matches the floor vs provider abi and designer
+gates promotion on it. Reproducibility preserved: both derivations are pure in
+the file list + on-disk ELF + closure/sysroot (shared across repro runs); the
+{ abi = ... } bytes appear only when a real token exists. +7 unit tests (token
+derivation, sysroot fallback) + 1 emit-level test (provide abi + require floor
+threaded through emit_manifests). Part of the version-aware soname ABI floor
+work; pairs with pkg-format ProvideAttrs.abi and pkg-resolve.
+
 2026-06-17: autotools probe configure phase regenerates configure when
 a source tree ships only configure.ac (no configure). The configure
 wrapper now runs `autoreconf -fiv` in $src first, gated on configure
