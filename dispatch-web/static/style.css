@@ -492,13 +492,15 @@ table.layer-jobs td.sha { width: 100%; color: var(--fg-mute); }
    within the page width and long cells ellipsize instead of overflowing. */
 table.upstreams td.backend { color: var(--fg-mute); }
 /* The lean overview table; the per-recipe detail modal (opened from the
-   name) carries backend, fails, and the assign/disable controls. Cols:
-   1 upstream 2 status 3 version 4 behind 5 target -- upstream (1) takes
-   the remainder. */
-table.upstreams th:nth-child(2), table.upstreams td:nth-child(2) { width: 9em; }
-table.upstreams th:nth-child(3), table.upstreams td:nth-child(3) { width: 12em; }
-table.upstreams th:nth-child(4), table.upstreams td:nth-child(4) { width: 4em; }
-table.upstreams th:nth-child(5), table.upstreams td:nth-child(5) { width: 8em; }
+   name) carries backend, fails, and the assign/disable controls. Explicit
+   percentages summing to 100 so fixed layout fills evenly -- no column
+   hogs the slack, none wrap. Cols: 1 upstream 2 status 3 version 4 behind
+   5 target. */
+table.upstreams th:nth-child(1), table.upstreams td:nth-child(1) { width: 36%; }
+table.upstreams th:nth-child(2), table.upstreams td:nth-child(2) { width: 15%; }
+table.upstreams th:nth-child(3), table.upstreams td:nth-child(3) { width: 25%; }
+table.upstreams th:nth-child(4), table.upstreams td:nth-child(4) { width: 8%; }
+table.upstreams th:nth-child(5), table.upstreams td:nth-child(5) { width: 16%; }
 .up-name { cursor: pointer; text-decoration: underline dotted; }
 ul.up-events-list { margin: 0.3em 0; }
 .up-events h3 { margin: 0.6em 0 0.2em; }

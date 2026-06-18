@@ -351,16 +351,19 @@ fn current_version(recipe_dir: &str) -> String {
         .unwrap_or_else(|| "-".into())
 }
 
-/// Actionability rank -- lower sorts higher. Unwatchable rows (need a
-/// backend decision) top; disabled rows sink to the bottom.
+/// Actionability rank -- lower sorts higher. Top of the list is what
+/// needs a curator decision now: rows with no backend (unwatchable) and
+/// rows whose poll is failing (a wrong backend to fix). Then the waiting
+/// releases (a bump is already filed), then off-track / flagged / healthy,
+/// and disabled rows sink to the bottom.
 fn row_rank(r: &UpstreamRow) -> u8 {
     match r.state.as_str() {
         "unwatchable" => 0,
-        "disabled" => 7,
+        "disabled" => 6,
         _ => {
-            if r.available.is_some() {
+            if r.outcome == "error" {
                 1
-            } else if r.outcome == "error" {
+            } else if r.available.is_some() {
                 2
             } else if r.outcome == "off-track" {
                 3
