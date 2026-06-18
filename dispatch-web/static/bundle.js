@@ -10177,7 +10177,15 @@
     const group = h(
       "span",
       { class: "navgroup" },
-      h("a", { class: "navtop", href: anchorHref }, anchorLabel),
+      h(
+        "a",
+        {
+          class: "navtop",
+          href: anchorHref,
+          onclick: (ev) => closeNavGroup(group, ev.currentTarget),
+        },
+        anchorLabel,
+      ),
       h(
         "span",
         { class: "navmenu" },
