@@ -868,6 +868,9 @@ table.packages td.subs {
   margin: 0;
   font-family: var(--mono);
   font-size: 1.0em;
+  /* Titles are short labels; never break a hyphenated recipe name
+     (linux-kernel-stable) across lines in the header. */
+  white-space: nowrap;
 }
 a.modal-close {
   text-decoration: none;

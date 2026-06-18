@@ -9981,7 +9981,7 @@
   // Per-recipe detail modal: the full row, the assign/disable controls,
   // and the poll-history timeline (fetched). Opened from the table name.
   async function openUpstreamDetail(u) {
-    const shell = dialogShell(`upstream: ${u.name}`, () => {});
+    const shell = dialogShell(u.name, () => {});
     const meta = [
       ["state", u.state],
       ["backend", u.backend],
