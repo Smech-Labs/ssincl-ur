@@ -32,6 +32,13 @@ const SELECTION: &[(&str, &str)] = &[
     ("bash", "bin"),
     ("coreutils", "bin"),
     ("kmod", "bin"),
+    // glibc/bin carries ldconfig (+ getent/locale/ldd). The soname dep on
+    // libc.so.6 only pulls glibc/lib, so without this ldconfig.service fails
+    // 203/EXEC and the prebake emits no /etc/ld.so.cache.
+    ("glibc", "bin"),
+    // tzdata/data ships /usr/share/zoneinfo so timezone/date work and
+    // systemd-firstboot has a DB to point /etc/localtime at.
+    ("tzdata", "data"),
 ];
 
 struct FsStore {
