@@ -9917,29 +9917,44 @@
     return h("td", { class: upstreamOutcomeClass(u), title: u.detail }, u.outcome);
   }
 
-  // Curator write: stop watching a recipe, with a reason. Prompts, then
-  // POSTs with the pasted token; dispatch-web verifies Curator + writes
-  // the watch DB. apiPost throws on 401/403/503, surfaced by decideBtn.
+  // Curator write: stop watching a recipe, with a reason. A modal form
+  // (the SPA convention), then a POST with the pasted token; dispatch-web
+  // verifies Curator + writes the watch DB. apiPost throws on 401/403/503,
+  // surfaced by decideBtn's error modal.
   async function disableUpstreamRun(name) {
-    const reason = window.prompt(`Disable watching ${name} -- reason?`, "");
-    if (reason === null) return false;
-    await apiPost(`/local/upstreams/${encodeURIComponent(name)}/disable`, { reason });
+    const v = await modalForm({
+      title: `disable watching ${name}`,
+      fields: [
+        {
+          key: "reason",
+          label: "Reason",
+          placeholder: "why stop watching this recipe?",
+          required: true,
+          canned: ["synthetic, no upstream", "tracked by hand", "no longer needed"],
+        },
+      ],
+    });
+    if (v === null) return false;
+    await apiPost(`/local/upstreams/${encodeURIComponent(name)}/disable`, { reason: v.reason });
   }
 
-  // Curator write: assign a backend and (re-)watch. One prompt picks the
-  // backend kind + value; index also asks for a filename regex; an
-  // optional version track applies to all.
+  // Curator write: assign a backend and (re-)watch. One form picks the
+  // backend kind + value; the regex applies to index, the track to all.
   async function assignUpstreamRun(name) {
-    const spec = window.prompt(
-      `Assign backend for ${name}:\n  anitya <package>\n  github <owner/repo>\n  index <url>`,
-      `anitya ${name}`,
-    );
-    if (spec === null) return false;
-    const parts = spec.trim().split(/\s+/);
-    const kind = (parts[0] || "").toLowerCase();
-    const value = parts.slice(1).join(" ");
+    const v = await modalForm({
+      title: `assign backend for ${name}`,
+      fields: [
+        { key: "backend", label: "Backend", value: "anitya", required: true, canned: ["anitya", "github", "index"] },
+        { key: "value", label: "Package / owner/repo / index URL", value: name, required: true },
+        { key: "pattern", label: "Filename regex (index only)", placeholder: `${name}-([0-9.]+)\\.tar\\.xz`, mono: true },
+        { key: "track", label: "Version track (optional)", placeholder: "{int}.{even}", mono: true },
+      ],
+    });
+    if (v === null) return false;
+    const kind = (v.backend || "").trim().toLowerCase();
+    const value = (v.value || "").trim();
     if (!value) {
-      await modalInfo("assign", "need a value, e.g. 'anitya gnupg2'");
+      await modalInfo("assign", "need a value");
       return false;
     }
     const body = {};
@@ -9947,15 +9962,12 @@
     else if (kind === "github") body.github = value;
     else if (kind === "index") {
       body.index = value;
-      const pat = window.prompt(`Filename regex for ${name} (one capture group):`, `${name}-([0-9.]+)\\.tar\\.xz`);
-      if (pat === null) return false;
-      if (pat) body.pattern = pat;
+      if (v.pattern && v.pattern.trim()) body.pattern = v.pattern.trim();
     } else {
       await modalInfo("assign", `unknown backend "${kind}" -- use anitya, github, or index`);
       return false;
     }
-    const track = window.prompt(`Optional version track for ${name} (e.g. {int}.{even}); blank for none:`, "");
-    if (track && track.trim()) body.track = track.trim();
+    if (v.track && v.track.trim()) body.track = v.track.trim();
     await apiPost(`/local/upstreams/${encodeURIComponent(name)}/assign`, body);
   }
 
