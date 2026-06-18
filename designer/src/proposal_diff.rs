@@ -563,24 +563,35 @@ fn build_subpkg_diffs(
     for (subpkg, arch) in keys {
         let nm = new_metas.iter().find(|m| m.subpkg == subpkg && m.arch == arch);
         let bm = base_metas.iter().find(|m| m.subpkg == subpkg && m.arch == arch);
-        let (unidiff, contents_delta, note) = match (bm, nm) {
-            (Some(b), Some(n)) if is_update => {
-                let ud = if same_nvr {
-                    None
-                } else {
-                    Some(unified(&b.text, &n.text, "pkg-meta"))
-                };
-                let note = if same_nvr {
-                    Some("same NVR -- binary diff best-effort (bump release to compare)".into())
-                } else {
-                    None
-                };
-                (ud, Some(contents_delta(&b.manifest, &n.manifest, &subpkg)), note)
+        let oversized =
+            nm.is_some_and(|m| m.manifest.is_none()) || bm.is_some_and(|m| m.manifest.is_none());
+        let (unidiff, contents_delta, note) = if oversized {
+            let mb = nm.or(bm).map_or(0, |m| m.bytes) / (1024 * 1024);
+            (None, None, Some(format!("pkg-meta too large to diff ({mb}+ MB)")))
+        } else {
+            match (bm, nm) {
+                (Some(b), Some(n)) if is_update => {
+                    let ud = if same_nvr {
+                        None
+                    } else {
+                        Some(unified(&b.text, &n.text, "pkg-meta"))
+                    };
+                    let note = if same_nvr {
+                        Some("same NVR -- binary diff best-effort (bump release to compare)".into())
+                    } else {
+                        None
+                    };
+                    let cd = match (&b.manifest, &n.manifest) {
+                        (Some(bm_), Some(nm_)) => Some(contents_delta(bm_, nm_, &subpkg)),
+                        _ => None,
+                    };
+                    (ud, cd, note)
+                }
+                _ => (None, None, None),
             }
-            _ => (None, None, None),
         };
-        let (new_pkgmeta_text, new_contents) = match nm {
-            Some(n) => (Some(n.text.clone()), Some(render_contents(&n.manifest))),
+        let (new_pkgmeta_text, new_contents) = match nm.and_then(|n| n.manifest.as_ref().map(|m| (n, m))) {
+            Some((n, man)) => (Some(n.text.clone()), Some(render_contents(man))),
             None => (None, None),
         };
         out.push(SubpkgDiff {
@@ -602,7 +613,35 @@ struct PkgMeta {
     subpkg: String,
     arch: String,
     text: String,
-    manifest: pkg_format::Manifest,
+    // None when the pkg-meta was too large to parse (the kernel's
+    // source subpkg manifest is ~20 MB / ~5 s of TOML, re-parsed up to
+    // 4x per request). Identity then comes from the on-disk path and
+    // the subpkg is surfaced with an oversized note instead of a diff.
+    manifest: Option<pkg_format::Manifest>,
+    bytes: u64,
+}
+
+// A pkg-meta larger than this is not parsed for the review diff. The
+// kernel's source/dev/mod subpkgs run 20 MB / 7 MB / 2 MB; parsing
+// them (across the new/base * contents/subpkg builders) is the whole
+// of the ~20 s request. Real packages are far under this -- ~1 MiB is
+// already several thousand file entries, past eyeball-review size.
+const MAX_PKG_META_BYTES: u64 = 1024 * 1024;
+
+/// Identity for an oversized pkg-meta from its on-disk path,
+/// `<root>/<subpkg>/<version>/<release>/<arch>/pkg-meta`. Returns
+/// `(subpkg, arch)` only when the path's version/release match the
+/// requested NVR (the same gate the parsed path applies).
+fn oversized_identity(root: &Path, p: &Path, version: &str, release: u32) -> Option<(String, String)> {
+    let rel = p.strip_prefix(root).ok()?;
+    let parts: Vec<&str> = rel.components().filter_map(|c| c.as_os_str().to_str()).collect();
+    if parts.len() != 5 || parts[4] != "pkg-meta" {
+        return None;
+    }
+    if parts[1] != version || parts[2].parse::<u32>().ok()? != release {
+        return None;
+    }
+    Some((parts[0].to_string(), parts[3].to_string()))
 }
 
 /// Resolve the *new* build's pkg-meta. A not-yet-promoted build lives
@@ -649,6 +688,16 @@ fn collect_pkg_metas(stage_root: &Path, name: &str, version: &str, release: u32)
     collect_pkg_meta_paths(&root, &mut paths);
     let mut out = Vec::new();
     for p in paths {
+        let Ok(md) = std::fs::metadata(&p) else {
+            continue;
+        };
+        let bytes = md.len();
+        if bytes > MAX_PKG_META_BYTES {
+            if let Some((subpkg, arch)) = oversized_identity(&root, &p, version, release) {
+                out.push(PkgMeta { subpkg, arch, text: String::new(), manifest: None, bytes });
+            }
+            continue;
+        }
         let Ok(text) = std::fs::read_to_string(&p) else {
             continue;
         };
@@ -662,7 +711,8 @@ fn collect_pkg_metas(stage_root: &Path, name: &str, version: &str, release: u32)
             subpkg: manifest.package.subpkg.clone(),
             arch: manifest.package.arch.clone(),
             text,
-            manifest,
+            manifest: Some(manifest),
+            bytes,
         });
     }
     out
@@ -801,7 +851,8 @@ fn build_dep_rows(new_metas: &[PkgMeta], base_metas: &[PkgMeta]) -> Vec<DepRow> 
 fn index_deps(metas: &[PkgMeta], relation: &str) -> BTreeMap<(String, String), String> {
     let mut out = BTreeMap::new();
     for m in metas {
-        let d = &m.manifest.deps;
+        let Some(man) = &m.manifest else { continue };
+        let d = &man.deps;
         let entries: Vec<(String, String)> = match relation {
             "requires" => d.requires.iter().map(|(c, v)| (c.to_string(), v.clone())).collect(),
             "provides" => d.provides.keys().map(|c| (c.to_string(), String::new())).collect(),
@@ -837,7 +888,8 @@ fn dep_row(
 fn index_files<'a>(metas: &'a [PkgMeta]) -> BTreeMap<&'a str, (&'a str, &'a pkg_format::FileEntry)> {
     let mut out = BTreeMap::new();
     for m in metas {
-        for e in &m.manifest.files {
+        let Some(man) = &m.manifest else { continue };
+        for e in &man.files {
             out.insert(e.path(), (m.subpkg.as_str(), e));
         }
     }
@@ -1664,5 +1716,55 @@ mod tests {
         let out = unified("a\nb\n", "a\nc\n", "pkg-meta");
         assert!(out.contains("-b"), "{out}");
         assert!(out.contains("+c"), "{out}");
+    }
+
+    fn write_oversized_meta(stage: &Path, name: &str, sub: &str, ver: &str, rel: u32) {
+        let dir = stage
+            .join("pkgs")
+            .join(name)
+            .join(sub)
+            .join(ver)
+            .join(rel.to_string())
+            .join("x86_64");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Deliberately junk (would fail TOML parse) and over the cap: the
+        // size guard must skip the parse entirely.
+        std::fs::write(dir.join("pkg-meta"), "x".repeat(MAX_PKG_META_BYTES as usize + 16)).unwrap();
+    }
+
+    #[test]
+    fn collect_pkg_metas_caps_oversized_without_parsing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stage = tmp.path();
+        write_oversized_meta(stage, "kern", "source", "7.0", 3);
+
+        let metas = collect_pkg_metas(stage, "kern", "7.0", 3);
+        assert_eq!(metas.len(), 1);
+        assert_eq!(metas[0].subpkg, "source");
+        assert_eq!(metas[0].arch, "x86_64");
+        assert!(metas[0].manifest.is_none(), "oversized must not be parsed");
+        assert!(metas[0].bytes > MAX_PKG_META_BYTES);
+
+        // Path NVR mismatch filters out, same gate the parsed path applies.
+        assert!(collect_pkg_metas(stage, "kern", "7.0", 9).is_empty());
+    }
+
+    #[test]
+    fn subpkg_diff_notes_oversized_instead_of_diffing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"kern\"\nversion=\"7.0\"\nrelease=2\n");
+        let canon = tmp.path().join("canon").join("recipes").join("kern");
+        write_recipe(&canon, "[recipe]\nname=\"kern\"\nversion=\"7.0\"\nrelease=1\n");
+        let stage = tmp.path().join("stage");
+        write_oversized_meta(&stage, "kern", "source", "7.0", 1);
+        write_oversized_meta(&stage, "kern", "source", "7.0", 2);
+
+        let diffs = build_subpkg_diffs(Some(&stage), None, None, None, "kern", &cand, Some(&canon), true);
+        let src = diffs.iter().find(|d| d.subpkg == "source").expect("source subpkg present");
+        assert!(src.note.as_deref().unwrap_or("").contains("too large"), "{:?}", src.note);
+        assert!(src.unidiff.is_none());
+        assert!(src.contents_delta.is_none());
+        assert!(src.new_contents.is_none());
     }
 }
