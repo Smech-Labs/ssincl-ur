@@ -4,6 +4,12 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-06-17"
 notes = """
+2026-06-18: poll-history timeline. Migration 0002 adds upstream_events
+(append-only); Db::append_event dedups consecutive identical outcome/detail,
+written best-effort each poll via DbStore::write_status; Db::events lists
+newest-first. Feeds the dispatch-web per-recipe detail modal. Deployed pc-dad
+(restart re-applies 0002 + starts recording).
+
 2026-06-17 (coverage redesign, phases 1-3c partial/4 landed): watch-by-default migration
 underway (doc a0216bea retired the opt-in/drift model). Phase 1 lands the
 SQLite storage layer additively -- src/db.rs + migrations/0001_initial.sql

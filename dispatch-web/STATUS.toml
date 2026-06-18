@@ -5,6 +5,13 @@ progress_pct = 97
 last_invocation_works = true
 last_updated = "2026-06-17"
 notes = """
+2026-06-18: per-recipe detail modal + slim table. The Upstreams table is
+now overview-only (upstream | status | version | behind | target; version =
+merged "old -> new"/"old"); the recipe name opens a modal with the full row,
+assign/disable controls, and a poll-history timeline from GET /local/
+upstreams/{name}/events (read-only, pre-0002 DBs empty). backend/fails/actions
+moved into the modal. Deployed pc-dad.
+
 2026-06-17 (watch-by-default phase 4): the Upstreams view reads the
 upstream-watcher SQLite registry (state/upstream-watcher/upstreams.db,
 read-only rusqlite) instead of the now-retired watch-config TOML + status
