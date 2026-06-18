@@ -6,14 +6,16 @@
 //! COMPOSE_DISK_BOOT_KERNEL (a host vmlinuz). Inert otherwise, so CI and
 //! other clones never try to launch qemu.
 //!
-//! What this asserts: the full A3 chain works -- compose-disk's ext4 +
-//! an extracted kernel + test-vm's boot_console + serial capture get the
-//! guest kernel running and talking on ttyS0. It does NOT assert reaching
-//! a login prompt: the current linux-kernel-stable build is an
-//! allmodconfig debug kernel (KASAN + CONFIG_KGDB_TESTS + lockdep) that
-//! wedges/panics during device init before userspace. Booting to login
-//! waits on a production kernel config (Milestone B2, linux-kernel-stable
-//! recipe). The test reports the userspace outcome for visibility.
+//! What this asserts (Milestone A COMPLETE, 2026-06-18): the full chain
+//! works -- compose-disk's ext4 + an extracted kernel + test-vm's
+//! boot_console + serial capture boot the guest, systemd comes up, and
+//! the baked serial autologin drop lands a root shell on ttyS0. The
+//! cmdline carries `systemd.firstboot=off` so the interactive first-boot
+//! setup (which blocks asking for timezone/locale because /etc/localtime
+//! and tzdata are not shipped) is skipped.
+//!
+//! Requires the production linux-kernel-stable build (release >= 8); the
+//! earlier allmodconfig debug kernel wedged before userspace.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -21,7 +23,7 @@ use std::time::Duration;
 use test_vm::{boot_console, DirectBoot};
 
 #[test]
-fn direct_kernel_boot_brings_up_the_guest_kernel() {
+fn boots_writable_root_to_autologin_shell() {
     let image = match std::env::var_os("COMPOSE_DISK_BOOT_IMAGE") {
         Some(v) => PathBuf::from(v),
         None => {
@@ -32,7 +34,7 @@ fn direct_kernel_boot_brings_up_the_guest_kernel() {
     let kernel = match std::env::var_os("COMPOSE_DISK_BOOT_KERNEL") {
         Some(v) => PathBuf::from(v),
         None => {
-            eprintln!("skip: set COMPOSE_DISK_BOOT_KERNEL=/var/tmp/urlinux-bootspike/boot/vmlinuz-7.0.11");
+            eprintln!("skip: set COMPOSE_DISK_BOOT_KERNEL=/var/tmp/urlinux-bootspike/boot-r8/boot/vmlinuz-7.0.11");
             return;
         }
     };
@@ -41,29 +43,24 @@ fn direct_kernel_boot_brings_up_the_guest_kernel() {
         disk_image: &image,
         kernel: &kernel,
         initrd: None,
-        cmdline: "root=/dev/vda rw console=ttyS0",
+        cmdline: "root=/dev/vda rw console=ttyS0 systemd.firstboot=off systemd.unit=multi-user.target",
     })
     .expect("boot_console");
 
-    // The kernel banner proves the direct-kernel boot + serial capture
-    // chain works end to end.
+    // The kernel banner proves direct-kernel boot + serial capture; the
+    // login banner proves systemd reached multi-user.target and started
+    // serial-getty@ttyS0 with our autologin drop.
     let kernel_up = vm.wait_for_console("Linux version", Duration::from_secs(30));
-
-    // Best-effort: did userspace come up? Logged, not asserted -- blocked
-    // on the debug-kernel config (see the module comment).
-    let reached_login = vm
-        .wait_for_console("login", Duration::from_secs(20))
-        .is_ok();
+    let reached_login = vm.wait_for_console("login:", Duration::from_secs(60));
     let console = vm.console_text();
     let _ = vm.shutdown();
 
-    let panicked = console.contains("Kernel panic");
     eprintln!(
         "guest console: {} bytes; kernel_up={}; reached_login={}; panicked={}",
         console.len(),
         kernel_up.is_ok(),
-        reached_login,
-        panicked
+        reached_login.is_ok(),
+        console.contains("Kernel panic"),
     );
     eprintln!(
         "==== console tail ====\n{}\n==== end ====",
@@ -71,11 +68,5 @@ fn direct_kernel_boot_brings_up_the_guest_kernel() {
     );
 
     kernel_up.expect("guest kernel did not emit its banner on ttyS0");
-    if !reached_login {
-        eprintln!(
-            "NOTE: userspace not reached -- expected on the current allmodconfig \
-             debug kernel (KASAN/KGDB_TESTS). Boot-to-login awaits a production \
-             linux-kernel-stable config (Milestone B2)."
-        );
-    }
+    reached_login.expect("guest did not reach the serial login/autologin shell");
 }
