@@ -39,6 +39,14 @@ const SELECTION: &[(&str, &str)] = &[
     // tzdata/data ships /usr/share/zoneinfo so timezone/date work and
     // systemd-firstboot has a DB to point /etc/localtime at.
     ("tzdata", "data"),
+    // dbus + dbus-broker for the system bus (systemd-logind needs it).
+    // NB: logind also Wants=dbus.socket, which the dbus recipe currently
+    // does NOT ship (it omits the systemd units) -- so logind stays down
+    // until that recipe gap is fixed; these just put the bus binaries in.
+    ("dbus-broker", "bin"),
+    ("dbus-broker", "data"),
+    ("dbus", "bin"),
+    ("dbus", "data"),
 ];
 
 struct FsStore {
