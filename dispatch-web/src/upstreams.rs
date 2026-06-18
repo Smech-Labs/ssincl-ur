@@ -118,10 +118,9 @@ fn open_rw(db_path: &Path) -> Result<Connection, String> {
 pub struct UpstreamsView {
     pub db_path: String,
     pub counts: Counts,
-    /// Unwatchable + disabled rows -- the ones needing a human, shown
-    /// at the top of the view.
-    pub needs_decision: Vec<DecisionRow>,
-    /// Watched rows, actionable-first (behind longest first).
+    /// Every row in one list, actionable-first: rows needing a backend
+    /// decision (unwatchable) at the top, then waiting releases, poll
+    /// errors, off-track, healthy, and disabled rows at the bottom.
     pub upstreams: Vec<UpstreamRow>,
 }
 
@@ -133,25 +132,18 @@ pub struct Counts {
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct DecisionRow {
-    pub name: String,
-    /// `unwatchable` | `disabled`.
-    pub state: String,
-    pub backend: String,
-    /// Curator note on a disabled row (why it is not watched).
-    pub reason: Option<String>,
-}
-
-#[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct UpstreamRow {
     pub name: String,
-    /// e.g. `github rhash/RHash`, `anitya gnupg2`, `index <url>`.
+    /// `watched` | `unwatchable` | `disabled`.
+    pub state: String,
+    /// e.g. `github rhash/RHash`, `anitya gnupg2`, `index <url>`, `none`.
     pub backend: String,
+    /// The recipe's current `[recipe] version` (read from recipe.toml),
+    /// or `-` when unreadable.
+    pub current: String,
     /// Last poll outcome, or `never polled`.
     pub outcome: String,
     pub detail: String,
-    /// Humanized age of the last poll (`3h`, `5m`), or `-`.
-    pub age: String,
     pub failures: u32,
     pub flagged: bool,
     /// A newer upstream version the recipe has not adopted, or `None`.
@@ -160,6 +152,8 @@ pub struct UpstreamRow {
     pub behind_age: Option<String>,
     /// The designer target the waiting bump lives on, for a direct link.
     pub target: Option<String>,
+    /// Curator note on a disabled row.
+    pub disable_reason: Option<String>,
     /// Sort key (not serialized): unix secs the lag began, else MAX.
     #[serde(skip)]
     behind_since: u64,
@@ -173,7 +167,7 @@ struct Row {
     backend_param: Option<String>,
     backend_extra: Option<String>,
     disable_reason: Option<String>,
-    last_poll: Option<u64>,
+    recipe_dir: String,
     outcome: Option<String>,
     detail: Option<String>,
     flagged: bool,
@@ -203,56 +197,36 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
         unwatchable: 0,
         disabled: 0,
     };
-    let mut needs_decision = Vec::new();
-    let mut upstreams = Vec::new();
-    for r in rows {
-        let backend = backend_label(&r);
-        match r.state.as_str() {
-            "disabled" => {
-                counts.disabled += 1;
-                needs_decision.push(DecisionRow {
-                    name: r.name,
-                    state: r.state,
-                    backend,
-                    reason: r.disable_reason,
-                });
+    let mut upstreams: Vec<UpstreamRow> = rows
+        .into_iter()
+        .map(|r| {
+            match r.state.as_str() {
+                "disabled" => counts.disabled += 1,
+                "unwatchable" => counts.unwatchable += 1,
+                _ => counts.watched += 1,
             }
-            "unwatchable" => {
-                counts.unwatchable += 1;
-                needs_decision.push(DecisionRow {
-                    name: r.name,
-                    state: r.state,
-                    backend,
-                    reason: r.disable_reason,
-                });
+            let backend = backend_label(&r);
+            let current = current_version(&r.recipe_dir);
+            UpstreamRow {
+                name: r.name,
+                state: r.state,
+                backend,
+                current,
+                outcome: r.outcome.unwrap_or_else(|| "never polled".into()),
+                detail: r.detail.unwrap_or_default(),
+                failures: r.consecutive_failures,
+                flagged: r.flagged,
+                behind_age: r.behind_since.map(|t| age(now, t)),
+                available: r.available,
+                target: r.target,
+                disable_reason: r.disable_reason,
+                behind_since: r.behind_since.unwrap_or(u64::MAX),
             }
-            _ => {
-                counts.watched += 1;
-                upstreams.push(UpstreamRow {
-                    name: r.name,
-                    backend,
-                    outcome: r.outcome.unwrap_or_else(|| "never polled".into()),
-                    detail: r.detail.unwrap_or_default(),
-                    age: r.last_poll.map(|t| age(now, t)).unwrap_or_else(|| "-".into()),
-                    failures: r.consecutive_failures,
-                    flagged: r.flagged,
-                    behind_age: r.behind_since.map(|t| age(now, t)),
-                    available: r.available,
-                    target: r.target,
-                    behind_since: r.behind_since.unwrap_or(u64::MAX),
-                });
-            }
-        }
-    }
-    // Unwatchable before disabled, then by name: the rows wanting a
-    // backend assignment sit above the ones already decided.
-    needs_decision.sort_by(|a, b| {
-        decision_rank(&a.state)
-            .cmp(&decision_rank(&b.state))
-            .then(a.name.cmp(&b.name))
-    });
-    // Watched: behind recipes first (longest wait first), then erroring,
-    // then off-track, then healthy by name.
+        })
+        .collect();
+    // One list, actionable-first: needs-a-decision (unwatchable) at the
+    // top, waiting releases (longest first), errors, off-track, flagged,
+    // healthy, and disabled rows bubbling to the bottom.
     upstreams.sort_by(|a, b| {
         row_rank(a)
             .cmp(&row_rank(b))
@@ -263,7 +237,6 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
     Ok(Some(UpstreamsView {
         db_path: db_path.display().to_string(),
         counts,
-        needs_decision,
         upstreams,
     }))
 }
@@ -271,11 +244,10 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
 fn read_rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
     let mut stmt = conn.prepare(
         "SELECT name, state, backend, backend_param, backend_extra, disable_reason, \
-         last_poll, outcome, detail, flagged, consecutive_failures, \
+         recipe_dir, outcome, detail, flagged, consecutive_failures, \
          available, behind_since, target FROM upstreams",
     )?;
     let rows = stmt.query_map([], |r| {
-        let last_poll: Option<i64> = r.get(6)?;
         let behind_since: Option<i64> = r.get(12)?;
         Ok(Row {
             name: r.get(0)?,
@@ -284,7 +256,7 @@ fn read_rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
             backend_param: r.get(3)?,
             backend_extra: r.get(4)?,
             disable_reason: r.get(5)?,
-            last_poll: last_poll.map(|v| v as u64),
+            recipe_dir: r.get(6)?,
             outcome: r.get(7)?,
             detail: r.get(8)?,
             flagged: r.get::<_, i64>(9)? != 0,
@@ -309,25 +281,43 @@ fn backend_label(r: &Row) -> String {
     }
 }
 
-fn decision_rank(state: &str) -> u8 {
-    match state {
-        "unwatchable" => 0,
-        _ => 1, // disabled
+/// The recipe's current `[recipe] version`, read from
+/// `<recipe_dir>/recipe.toml`. `-` when the recipe is unreadable.
+fn current_version(recipe_dir: &str) -> String {
+    #[derive(Deserialize)]
+    struct RecipeFile {
+        recipe: RecipeMeta,
     }
+    #[derive(Deserialize)]
+    struct RecipeMeta {
+        version: String,
+    }
+    std::fs::read_to_string(Path::new(recipe_dir).join("recipe.toml"))
+        .ok()
+        .and_then(|t| toml::from_str::<RecipeFile>(&t).ok())
+        .map(|d| d.recipe.version)
+        .unwrap_or_else(|| "-".into())
 }
 
-/// Actionability rank for the watched table -- lower sorts higher.
+/// Actionability rank -- lower sorts higher. Unwatchable rows (need a
+/// backend decision) top; disabled rows sink to the bottom.
 fn row_rank(r: &UpstreamRow) -> u8 {
-    if r.available.is_some() {
-        0
-    } else if r.outcome == "error" {
-        1
-    } else if r.outcome == "off-track" {
-        2
-    } else if r.flagged {
-        3
-    } else {
-        4
+    match r.state.as_str() {
+        "unwatchable" => 0,
+        "disabled" => 7,
+        _ => {
+            if r.available.is_some() {
+                1
+            } else if r.outcome == "error" {
+                2
+            } else if r.outcome == "off-track" {
+                3
+            } else if r.flagged {
+                4
+            } else {
+                5
+            }
+        }
     }
 }
 
@@ -413,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn projects_watched_behind_first_and_splits_out_decisions() {
+    fn projects_one_list_actionable_first() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
         let conn = db(root);
@@ -426,22 +416,32 @@ mod tests {
 
         let v = load_upstreams(root, 2_000_000).unwrap().unwrap();
         assert_eq!(v.counts, Counts { watched: 2, unwatchable: 1, disabled: 1 });
-        // Watched table: acl (behind) before zlib (healthy).
+        // One list: unwatchable (needs decision) -> behind -> healthy ->
+        // disabled (bottom).
         assert_eq!(
             v.upstreams.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(),
-            vec!["acl", "zlib"]
+            vec!["filesystem", "acl", "zlib", "bash"]
         );
-        let acl = &v.upstreams[0];
+        let acl = &v.upstreams[1];
+        assert_eq!(acl.state, "watched");
         assert_eq!(acl.available.as_deref(), Some("2.3.2"));
         assert_eq!(acl.behind_age.as_deref(), Some("3w"));
         assert_eq!(acl.target.as_deref(), Some("01TGTACL"));
-        // Needs-decision: unwatchable before disabled.
-        assert_eq!(
-            v.needs_decision.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
-            vec!["filesystem", "bash"]
-        );
-        assert_eq!(v.needs_decision[1].reason.as_deref(), Some("tracking a fork"));
-        assert_eq!(v.needs_decision[0].backend, "none");
+        // current is "-" -- the inserted recipe_dir (/r/acl) does not exist.
+        assert_eq!(acl.current, "-");
+        let bash = v.upstreams.iter().find(|u| u.name == "bash").unwrap();
+        assert_eq!(bash.state, "disabled");
+        assert_eq!(bash.disable_reason.as_deref(), Some("tracking a fork"));
+    }
+
+    #[test]
+    fn current_version_reads_recipe_toml() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("acl");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("recipe.toml"), "[recipe]\nname=\"acl\"\nversion=\"2.3.1\"\nrelease=1\n").unwrap();
+        assert_eq!(current_version(&dir.display().to_string()), "2.3.1");
+        assert_eq!(current_version("/nonexistent/x"), "-");
     }
 
     #[test]
@@ -454,7 +454,7 @@ mod tests {
         let v = load_upstreams(root, 1000).unwrap().unwrap();
         let r = &v.upstreams[0];
         assert_eq!(r.outcome, "never polled");
-        assert_eq!(r.age, "-");
+        assert_eq!(r.current, "-");
         assert_eq!(r.backend, "anitya gnupg2 (Fedora)");
     }
 
@@ -471,7 +471,9 @@ mod tests {
         assert!(!disable_upstream(&db_path, "absent", "x").unwrap(), "unknown name -> false (404)");
         let v = load_upstreams(root, 1000).unwrap().unwrap();
         assert_eq!(v.counts.disabled, 1);
-        assert_eq!(v.needs_decision[0].reason.as_deref(), Some("synthetic"));
+        let fs = v.upstreams.iter().find(|u| u.name == "filesystem").unwrap();
+        assert_eq!(fs.state, "disabled");
+        assert_eq!(fs.disable_reason.as_deref(), Some("synthetic"));
 
         let assign = AssignBody {
             github: None,

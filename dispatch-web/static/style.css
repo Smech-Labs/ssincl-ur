@@ -492,14 +492,17 @@ table.layer-jobs td.sha { width: 100%; color: var(--fg-mute); }
    within the page width and long cells ellipsize instead of overflowing. */
 table.upstreams td.backend { color: var(--fg-mute); }
 /* Narrow the short columns so name + backend keep room (the rest split
-   the remainder under fixed layout). Cols: 1 name 2 available 3 behind
-   4 target 5 backend 6 last-poll 7 age 8 fails. */
-table.upstreams th:nth-child(2), table.upstreams td:nth-child(2) { width: 9%; }
-table.upstreams th:nth-child(3), table.upstreams td:nth-child(3) { width: 6%; }
-table.upstreams th:nth-child(4), table.upstreams td:nth-child(4) { width: 10%; }
-table.upstreams th:nth-child(6), table.upstreams td:nth-child(6) { width: 9%; }
-table.upstreams th:nth-child(7), table.upstreams td:nth-child(7) { width: 6%; }
-table.upstreams th:nth-child(8), table.upstreams td:nth-child(8) { width: 6%; }
+   the remainder under fixed layout). Cols: 1 upstream 2 status 3 current
+   4 available 5 behind 6 backend 7 target 8 fails 9 actions. */
+table.upstreams th:nth-child(2), table.upstreams td:nth-child(2) { width: 10%; }
+table.upstreams th:nth-child(3), table.upstreams td:nth-child(3) { width: 8%; }
+table.upstreams th:nth-child(4), table.upstreams td:nth-child(4) { width: 8%; }
+table.upstreams th:nth-child(5), table.upstreams td:nth-child(5) { width: 6%; }
+table.upstreams th:nth-child(7), table.upstreams td:nth-child(7) { width: 10%; }
+table.upstreams th:nth-child(8), table.upstreams td:nth-child(8) { width: 5%; }
+table.upstreams th:nth-child(9), table.upstreams td:nth-child(9) { width: 13%; }
+/* Action buttons sit on one line; let the cell overflow-wrap if needed. */
+table.upstreams td:nth-child(9) { white-space: normal; }
 .up-flag { color: var(--warn); }
 ul.up-flagged { margin: 0.3em 0; }
 .up-behind { color: var(--warn); font-weight: bold; }

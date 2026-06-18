@@ -9905,6 +9905,18 @@
     return "fg-mute";
   }
 
+  // The status cell: unwatchable (needs a backend) and disabled show the
+  // state; watched rows show the last poll outcome.
+  function upstreamStatusCell(u) {
+    if (u.state === "unwatchable") {
+      return h("td", { class: "up-behind", title: "no upstream inferred -- assign a backend" }, "unwatchable");
+    }
+    if (u.state === "disabled") {
+      return h("td", { class: "fg-mute", title: u.disable_reason || "" }, "disabled");
+    }
+    return h("td", { class: upstreamOutcomeClass(u), title: u.detail }, u.outcome);
+  }
+
   // Curator write: stop watching a recipe, with a reason. Prompts, then
   // POSTs with the pasted token; dispatch-web verifies Curator + writes
   // the watch DB. apiPost throws on 401/403/503, surfaced by decideBtn.
@@ -9960,53 +9972,9 @@
   function renderUpstreams(d) {
     const wrap = h("div");
 
-    // Actionable first: recipes with no watchable upstream (or operator-
-    // disabled) want a curator decision -- assign a backend or leave off.
-    const decide = d.needs_decision || [];
-    if (decide.length) {
-      wrap.appendChild(h("h2", null, "needs a decision"));
-      wrap.appendChild(
-        h(
-          "ul",
-          { class: "up-flagged" },
-          decide.map((r) =>
-            h(
-              "li",
-              null,
-              h("span", { class: "id-recipe" }, r.name),
-              h("span", { class: r.state === "disabled" ? "fg-mute" : "up-behind" }, ` ${r.state}`),
-              r.reason ? ` -- ${r.reason}` : ` (${r.backend})`,
-              ...curateBtns(r.name, r.state),
-            ),
-          ),
-        ),
-      );
-    }
-
-    // Watched rows erroring on their poll -- usually a wrong inferred
-    // backend (mis-mapped Anitya name, a release-asset url). Curatable
-    // here too: assign the right backend, or disable.
-    const erroring = d.upstreams.filter((u) => u.outcome === "error");
-    if (erroring.length) {
-      wrap.appendChild(h("h2", null, "watch errors -- may need a backend fix"));
-      wrap.appendChild(
-        h(
-          "ul",
-          { class: "up-flagged" },
-          erroring.map((u) =>
-            h(
-              "li",
-              null,
-              h("span", { class: "id-recipe" }, u.name),
-              h("span", { class: "fg-mute" }, ` ${u.backend}`),
-              u.detail ? h("span", { class: "s-failed" }, ` -- ${u.detail}`) : null,
-              ...curateBtns(u.name, "watched"),
-            ),
-          ),
-        ),
-      );
-    }
-
+    // Everything lives in the one sorted table below: rows needing a
+    // backend decision (unwatchable) and poll errors bubble to the top,
+    // disabled rows sink to the bottom, with inline assign/disable.
     const c = d.counts;
     wrap.appendChild(
       h(
@@ -10046,13 +10014,14 @@
             "tr",
             null,
             h("th", null, "upstream"),
+            h("th", null, "status"),
+            h("th", null, "current"),
             h("th", null, "available"),
             h("th", null, "behind"),
-            h("th", null, "target"),
             h("th", null, "backend"),
-            h("th", null, "last poll"),
-            h("th", null, "age"),
+            h("th", null, "target"),
             h("th", null, "fails"),
+            h("th", null, "actions"),
           ),
         ),
         h(
@@ -10063,15 +10032,16 @@
               "tr",
               null,
               h("td", null, h("span", { class: "id-recipe" }, u.name), u.flagged ? h("span", { class: "up-flag", title: u.detail }, " !") : null),
+              upstreamStatusCell(u),
+              h("td", { class: "fg-mute" }, u.current),
               h("td", { class: u.available ? "up-behind" : "fg-mute" }, u.available || "-"),
               h("td", { class: u.available ? "up-behind" : "fg-mute" }, u.behind_age || "-"),
+              h("td", { class: "fg-mute backend" }, u.backend),
               u.target
                 ? h("td", null, h("a", { class: "id-target", href: targetHref(u.target), title: u.target }, shortHash(u.target)))
                 : h("td", { class: "fg-mute" }, "-"),
-              h("td", { class: "fg-mute backend" }, u.backend),
-              h("td", { class: upstreamOutcomeClass(u), title: u.detail }, u.outcome),
-              h("td", { class: "fg-mute" }, u.age),
               h("td", { class: u.failures ? "s-failed" : "fg-mute" }, String(u.failures)),
+              h("td", null, ...curateBtns(u.name, u.state)),
             ),
           ),
         ),
