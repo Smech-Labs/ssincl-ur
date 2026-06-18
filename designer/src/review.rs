@@ -856,6 +856,7 @@ pub fn apply_action(
                             journal,
                             state.canonical_recipes_root.as_deref(),
                             state.dirs.as_ref(),
+                            state.scratch_stage_repo_root.as_deref(),
                             state.rebuild_dispatcher.as_ref(),
                             &pv.proposal.id,
                             &label,
@@ -983,10 +984,12 @@ pub fn apply_action(
 /// stuck at Proposed + nothing on disk), see the
 /// `target_advance_state` invariant in [`crate::reconcile`]. The
 /// only safe approve is the all-or-nothing one.
+#[allow(clippy::too_many_arguments)]
 fn approve_proposal(
     journal: &Journal,
     canonical_root: Option<&std::path::Path>,
     dirs: Option<&DataDirs>,
+    stage_root: Option<&std::path::Path>,
     rebuild_dispatcher: Option<&RebuildDispatcher>,
     proposal_id: &crate::id::ProposalId,
     label: &str,
@@ -996,7 +999,11 @@ fn approve_proposal(
         return "approve failed: canonical_recipes_root not configured in \
              data/designer/config.toml (configure it and reopen the TUI)".to_string();
     };
-    match promote_proposal(journal, root, proposal_id, DECIDED_BY, note) {
+    let gate = crate::promote::AbiGate {
+        data_dirs: dirs,
+        stage_root,
+    };
+    match promote_proposal(journal, root, proposal_id, DECIDED_BY, note, gate) {
         Ok(outcome) if outcome.staged => {
             if let Some(d) = dirs {
                 let _ = wake::wake_designer(&d.pid_path);

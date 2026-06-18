@@ -42,8 +42,20 @@ use std::path::{Path, PathBuf};
 use crate::error::Error;
 use crate::id::{ProposalId, TargetId};
 use crate::journal::Journal;
+use crate::layout::DataDirs;
 use crate::Target;
 use crate::model::{ProposalState, TargetState};
+
+/// Filesystem context the soname-abi promotion gate needs: the closure
+/// store (where the candidate's built pkg-meta carries its interface
+/// floors) and the canonical `dev` stage repo (what dev currently
+/// provides). Both `None` -> the gate is skipped, matching how the ABI
+/// cascade seeding no-ops when the stage repo is unconfigured.
+#[derive(Clone, Copy, Default)]
+pub struct AbiGate<'a> {
+    pub data_dirs: Option<&'a DataDirs>,
+    pub stage_root: Option<&'a Path>,
+}
 
 /// What `promote_proposal` actually did. The TUI uses this to
 /// compose its flash line so the operator sees each side effect.
@@ -122,8 +134,9 @@ pub fn promote_proposal(
     proposal_id: &ProposalId,
     decided_by: &str,
     note: Option<&str>,
+    gate: AbiGate,
 ) -> Result<PromoteOutcome, Error> {
-    accept_or_flush(journal, canonical_root, proposal_id, decided_by, note, None)
+    accept_or_flush(journal, canonical_root, proposal_id, decided_by, note, None, gate)
 }
 
 /// Acceptance with an optional ABI-cascade override. `abi_override`
@@ -139,6 +152,7 @@ pub fn accept_or_flush(
     decided_by: &str,
     note: Option<&str>,
     abi_override: Option<&str>,
+    gate: AbiGate,
 ) -> Result<PromoteOutcome, Error> {
     let proposal = journal
         .get_proposal(proposal_id)?
@@ -198,6 +212,15 @@ pub fn accept_or_flush(
     // scanned at a different version -- a version bump goes stale
     // automatically. See docs/components/designer.md.
     refuse_without_license_scan(journal, &target.name, &candidate_dir)?;
+    // Soname-abi floor gate: the candidate's built pkg-meta may carry
+    // `>=<interface>` floors on stable-major soname requires (a consumer
+    // linked a newer libtool interface). Refuse if `dev` does not yet
+    // provide an interface meeting the floor -- the operator must promote
+    // the provider first. Hard refuse, no override: unlike the soname-DROP
+    // cascade (a different soname key, handled below), a same-major
+    // interface gap is invisible to the capability graph until dev catches
+    // up. See docs/design/abi-rebuild.md.
+    refuse_on_unsatisfied_soname_abi(journal, &target, gate)?;
 
     // ABI-cascade gate: a soname-bumping dependency cannot be accepted
     // while any of its in-closure dependents is still unaccepted. Each
@@ -683,6 +706,62 @@ fn refuse_without_license_scan(
     })
 }
 
+/// Refuse promotion when the candidate's built pkg-meta carries a
+/// `>=<interface>` floor on a (stable-major) soname require that `dev`
+/// does not yet satisfy. The floor is the libtool interface the consumer
+/// linked; `dev`'s provider must advertise an interface >= it. This closes
+/// the stable-soname/bumped-interface blind spot the soname capability key
+/// alone cannot see. Skipped when the gate's filesystem context is
+/// unconfigured (no data dirs / stage repo), matching the cascade no-op.
+fn refuse_on_unsatisfied_soname_abi(
+    journal: &Journal,
+    target: &Target,
+    gate: AbiGate,
+) -> Result<(), Error> {
+    let (Some(dirs), Some(stage_root)) = (gate.data_dirs, gate.stage_root) else {
+        return Ok(());
+    };
+    let Some(closure) = journal.get_closure(&target.closure_id)? else {
+        return Ok(());
+    };
+    let store = dirs.closure_store(&closure.name);
+    let floors = crate::abi_index::latest_soname_floors(&store, &target.name);
+    if floors.is_empty() {
+        return Ok(());
+    }
+    let dev = crate::abi_index::dev_soname_abi(stage_root);
+    let mut unmet: Vec<String> = Vec::new();
+    for (soname, floor) in &floors {
+        let satisfied = matches!(
+            dev.get(soname),
+            Some(Some(dev_abi)) if crate::abi_index::abi_ge(dev_abi, floor)
+        );
+        if !satisfied {
+            let have = match dev.get(soname) {
+                Some(Some(a)) => format!("interface {a}"),
+                Some(None) => "an un-versioned interface".to_string(),
+                None => "no provider".to_string(),
+            };
+            unmet.push(format!("{soname} >= {floor} (dev offers {have})"));
+        }
+    }
+    if unmet.is_empty() {
+        return Ok(());
+    }
+    Err(Error::ConfigInvalid {
+        field: "soname-abi",
+        reason: format!(
+            "accept refused: '{}' links a newer library interface than dev provides: {}. \
+             The soname major is unchanged, so this gap is invisible to the dependency \
+             graph -- promote the provider package(s) first so dev offers the required \
+             interface, then re-accept '{}'.",
+            target.name,
+            unmet.join("; "),
+            target.name,
+        ),
+    })
+}
+
 /// Count regular files under `dir`, recursively. Used for the
 /// no-op (source-is-destination) promotion path where there is
 /// nothing to copy but the outcome still reports a file count.
@@ -1132,7 +1211,7 @@ mod tests {
         let (dep_pid, dep_tid) = seed_member(&j, &cid, "libxcrypt", &dep, "u");
         seed_member(&j, &cid, "perl", &con, "abi-rebuild-of: libxcrypt@4.5.2");
 
-        let err = promote_proposal(&j, &canon, &dep_pid, "tui", None).unwrap_err();
+        let err = promote_proposal(&j, &canon, &dep_pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
             Error::ConfigInvalid { field, reason } => {
                 assert_eq!(field, "abi-cascade");
@@ -1166,7 +1245,7 @@ mod tests {
         let (con_pid, con_tid) = seed_member(&j, &cid, "perl", &con, "abi-rebuild-of: libxcrypt@4.5.2");
 
         // Accept the consumer first -> staged, not in canonical.
-        let staged = promote_proposal(&j, &canon, &con_pid, "tui", None).unwrap();
+        let staged = promote_proposal(&j, &canon, &con_pid, "tui", None, AbiGate::default()).unwrap();
         assert!(staged.staged, "consumer accept should stage, not promote");
         assert!(!staged.target_promoted);
         assert!(!canon.join("recipes/perl").exists());
@@ -1176,7 +1255,7 @@ mod tests {
         );
 
         // Now accept the dependency -> gate passes, whole set flushes.
-        let flushed = promote_proposal(&j, &canon, &dep_pid, "tui", None).unwrap();
+        let flushed = promote_proposal(&j, &canon, &dep_pid, "tui", None, AbiGate::default()).unwrap();
         assert!(!flushed.staged);
         assert!(flushed.target_promoted);
         assert_eq!(flushed.promoted_name, "libxcrypt");
@@ -1211,7 +1290,7 @@ mod tests {
         let (_con_pid, con_tid) = seed_member(&j, &cid, "perl", &con, "abi-rebuild-of: libxcrypt@4.5.2");
 
         let out =
-            accept_or_flush(&j, &canon, &dep_pid, "tui", None, Some("perl is being removed")).unwrap();
+            accept_or_flush(&j, &canon, &dep_pid, "tui", None, Some("perl is being removed"), AbiGate::default()).unwrap();
         assert!(out.target_promoted);
         assert!(out.also_flushed.is_empty(), "unaccepted consumer must not flush");
         assert!(canon.join("recipes/libxcrypt/recipe.toml").is_file());
@@ -1244,7 +1323,7 @@ mod tests {
             .unwrap();
         let (con_pid, con_tid) = seed_member(&j, &cid, "perl", &con, "abi-rebuild-of: libxcrypt@4.5.2");
 
-        let out = promote_proposal(&j, &canon, &con_pid, "tui", None).unwrap();
+        let out = promote_proposal(&j, &canon, &con_pid, "tui", None, AbiGate::default()).unwrap();
         assert!(!out.staged, "no in-closure dependency -> flush immediately");
         assert!(out.target_promoted);
         assert!(canon.join("recipes/perl/recipe.toml").is_file());
@@ -1273,7 +1352,7 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (pid, tid, _aid, _cid) = seed_journal(&j, "m4", &candidate);
 
-        let outcome = promote_proposal(&j, &canon, &pid, "tui", Some("LGTM")).unwrap();
+        let outcome = promote_proposal(&j, &canon, &pid, "tui", Some("LGTM"), AbiGate::default()).unwrap();
 
         // Outcome reports work done.
         assert_eq!(outcome.dest_dir, canon.join("recipes/m4"));
@@ -1321,7 +1400,7 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (pid, _tid, _aid, _cid) = seed_journal(&j, "zlib", &cand);
 
-        promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
 
         let out = fs::read_to_string(canon.join("recipes/zlib/recipe.toml")).unwrap();
         assert!(
@@ -1356,7 +1435,7 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (pid, _tid, _aid, _cid) = seed_journal(&j, "broken", &cand);
 
-        let err = promote_proposal(&j, &canon, &pid, "tui", None).unwrap_err();
+        let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
             Error::ConfigInvalid { field, reason } => {
                 assert_eq!(field, "recipe.toml");
@@ -1384,7 +1463,7 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (pid, _tid, _aid, _cid) = seed_journal_unscanned(&j, "m4", &candidate);
 
-        let err = promote_proposal(&j, &canon, &pid, "tui", None).unwrap_err();
+        let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
             Error::ConfigInvalid { field, reason } => {
                 assert_eq!(field, "license_scans");
@@ -1432,7 +1511,7 @@ mod tests {
         })
         .unwrap();
 
-        let err = promote_proposal(&j, &canon, &pid, "tui", None).unwrap_err();
+        let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
             Error::ConfigInvalid { field, reason } => {
                 assert_eq!(field, "license_scans");
@@ -1476,7 +1555,7 @@ mod tests {
         })
         .unwrap();
 
-        let err = promote_proposal(&j, &canon, &pid, "tui", None).unwrap_err();
+        let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
             Error::ConfigInvalid { field, reason } => {
                 assert_eq!(field, "license_scans");
@@ -1518,7 +1597,7 @@ mod tests {
         })
         .unwrap();
 
-        promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
         assert_eq!(
             j.get_target(&tid).unwrap().unwrap().state,
             TargetState::Promoted
@@ -1606,7 +1685,7 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (pid, _tid, _aid, _cid) = seed_journal(&j, "hello", &candidate);
 
-        promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
 
         // Stale file is gone; new recipe.toml is from the candidate.
         assert!(!prior.join("STALE_LEFTOVER").exists());
@@ -1638,7 +1717,7 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (pid, tid, _aid, _cid) = seed_journal(&j, "filesystem", &in_place);
 
-        let outcome = promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        let outcome = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
 
         // Files survived and were counted; nothing was deleted.
         assert_eq!(outcome.files_copied, 2);
@@ -1672,7 +1751,7 @@ mod tests {
         let j = Journal::open_in_memory().unwrap();
         let (pid, _tid, _aid, _cid) = seed_journal(&j, "m4", &candidate);
 
-        let outcome = promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        let outcome = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
         assert!(!outcome.registry_updated, "should not have rewritten registry");
 
         let reg = fs::read_to_string(canon.join("registry.toml")).unwrap();
@@ -1691,7 +1770,7 @@ mod tests {
         // Decide it out-of-band so promote sees a non-pending row.
         j.decide_proposal(&pid, ProposalState::Withdrawn, "test", None).unwrap();
 
-        let err = promote_proposal(&j, &canon, &pid, "tui", None).unwrap_err();
+        let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
             Error::ConfigInvalid { reason, .. } => {
                 assert!(reason.contains("already withdrawn"), "got: {reason}");
@@ -1708,7 +1787,7 @@ mod tests {
         let (pid, tid, _aid, _cid) = seed_journal(&j, "m4", &candidate);
 
         let bogus = tmp.path().join("does-not-exist");
-        let err = promote_proposal(&j, &bogus, &pid, "tui", None).unwrap_err();
+        let err = promote_proposal(&j, &bogus, &pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
             Error::ConfigInvalid { reason, .. } => {
                 assert!(reason.contains("does not exist"), "got: {reason}");
@@ -1736,7 +1815,7 @@ mod tests {
 
         let j = Journal::open_in_memory().unwrap();
         let (pid, _tid, _aid, _cid) = seed_journal(&j, "empty", &empty);
-        let err = promote_proposal(&j, &canon, &pid, "tui", None).unwrap_err();
+        let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
         match err {
             Error::ConfigInvalid { reason, .. } => {
                 assert!(reason.contains("no recipe.toml"), "got: {reason}");
@@ -1817,7 +1896,7 @@ mod tests {
         let (suggester_tid, _aid2, _sid) =
             insert_suggester(&j, &cid, "bash", Some(&suggester_recipe), "readline");
 
-        let outcome = promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        let outcome = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
 
         assert_eq!(outcome.rebuild_requests.len(), 1);
         let rr = &outcome.rebuild_requests[0];
@@ -1875,7 +1954,7 @@ mod tests {
             })
             .unwrap();
 
-        let outcome = promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        let outcome = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
         assert!(
             outcome.rebuild_requests.is_empty(),
             "pending suggestions must not trigger rebuilds; got {:?}",
@@ -1895,7 +1974,7 @@ mod tests {
         // that never got a recipe. Nothing dispatchable.
         let (_t, _a, _s) = insert_suggester(&j, &cid, "no-recipe-yet", None, "readline");
 
-        let outcome = promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        let outcome = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
         assert!(outcome.rebuild_requests.is_empty());
     }
 
@@ -1939,7 +2018,7 @@ mod tests {
             .unwrap();
         j.accept_suggestion(&s2, "tui", None).unwrap();
 
-        let outcome = promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        let outcome = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
         assert_eq!(
             outcome.rebuild_requests.len(),
             1,
@@ -1974,8 +2053,156 @@ mod tests {
             .unwrap();
         j.accept_suggestion(&sid, "tui", None).unwrap();
 
-        let outcome = promote_proposal(&j, &canon, &pid, "tui", None).unwrap();
+        let outcome = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
         assert!(outcome.rebuild_requests.is_empty());
         let _ = tid;
+    }
+
+    // ---- soname-abi floor gate ----
+
+    /// Write a repo-shaped pkg-meta carrying floored soname requires and/or
+    /// abi-bearing provides, for the closure store or the dev stage repo.
+    fn write_repo_meta(
+        root: &Path,
+        recipe: &str,
+        version: &str,
+        requires: &[(&str, &str)],
+        provides: &[(&str, Option<&str>)],
+    ) {
+        use pkg_format::{
+            Capability, Deps, Drops, License, Manifest, MultiInstallable, PackageHeader,
+            PayloadRef, ProvideAttrs, Signature,
+        };
+        let mut req = std::collections::BTreeMap::new();
+        for (s, c) in requires {
+            req.insert(Capability::soname(*s), (*c).to_string());
+        }
+        let mut prov = std::collections::BTreeMap::new();
+        for (s, abi) in provides {
+            prov.insert(
+                Capability::soname(*s),
+                ProvideAttrs { abi: abi.map(str::to_string) },
+            );
+        }
+        let m = Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: recipe.into(),
+                subpkg: "lib".into(),
+                version: version.into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "0".repeat(64),
+                size: 0,
+            },
+            deps: Deps { requires: req, provides: prov, conflicts: Default::default() },
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: vec![],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "0".repeat(64),
+                value: "0".repeat(128),
+            },
+        };
+        let dir = root
+            .join("pkgs")
+            .join(recipe)
+            .join("lib")
+            .join(version)
+            .join("1")
+            .join("x86_64");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+    }
+
+    /// Seed a gnupg candidate that floors libgpg-error.so.0 >= 42.1, plus a
+    /// dev stage repo providing that soname at `dev_abi`. Returns the pieces
+    /// the gate needs.
+    fn seed_abi_floor_case(
+        tmp: &Path,
+        j: &Journal,
+        dev_abi: Option<&str>,
+    ) -> (PathBuf, PathBuf, DataDirs, ProposalId, TargetId) {
+        let canon = setup_canonical_root(tmp);
+        let cand = write_candidate(tmp, "gnupg");
+        let (pid, tid, _a, _c) = seed_journal(j, "gnupg", &cand);
+        let dirs = DataDirs::at(tmp.join("data"));
+        // seed_journal files into closure "stage1"; its store holds the build.
+        write_repo_meta(
+            &dirs.closure_store("stage1"),
+            "gnupg",
+            "2.5.20",
+            &[("libgpg-error.so.0", ">=42.1")],
+            &[],
+        );
+        let stage = tmp.join("stage");
+        write_repo_meta(&stage, "libgpg-error", "1.61", &[], &[("libgpg-error.so.0", dev_abi)]);
+        (canon, stage, dirs, pid, tid)
+    }
+
+    #[test]
+    fn accept_refused_when_dev_interface_below_floor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, stage, dirs, pid, tid) = seed_abi_floor_case(tmp.path(), &j, Some("38.0"));
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_root: Some(&stage) };
+        let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
+        match err {
+            Error::ConfigInvalid { field, reason } => {
+                assert_eq!(field, "soname-abi");
+                assert!(reason.contains("libgpg-error.so.0"), "{reason}");
+                assert!(reason.contains("42.1"), "{reason}");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        // Nothing promoted; target unchanged (refused before any advance).
+        assert!(!canon.join("recipes/gnupg").exists());
+        assert_eq!(
+            j.get_target(&tid).unwrap().unwrap().state,
+            TargetState::Pending
+        );
+    }
+
+    #[test]
+    fn accept_allowed_when_dev_interface_meets_floor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, stage, dirs, pid, tid) = seed_abi_floor_case(tmp.path(), &j, Some("42.1"));
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_root: Some(&stage) };
+        let out = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap();
+        assert!(out.target_promoted, "dev meets the floor -> gnupg promotes");
+        assert!(canon.join("recipes/gnupg").exists());
+        assert_eq!(
+            j.get_target(&tid).unwrap().unwrap().state,
+            TargetState::Promoted
+        );
+    }
+
+    #[test]
+    fn accept_refused_when_dev_lacks_a_token() {
+        // dev provides the soname but from a pre-abi build (no token) -- it
+        // cannot vouch for the interface, so a real floor is refused.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, stage, dirs, pid, _tid) = seed_abi_floor_case(tmp.path(), &j, None);
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_root: Some(&stage) };
+        let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { field, .. } if field == "soname-abi"));
+    }
+
+    #[test]
+    fn gate_skipped_without_filesystem_context() {
+        // No data_dirs / stage_root -> gate no-ops (the unconfigured path),
+        // so promotion proceeds on the earlier gates alone.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, _stage, _dirs, pid, _tid) = seed_abi_floor_case(tmp.path(), &j, Some("38.0"));
+        let out = accept_or_flush(&j, &canon, &pid, "tui", None, None, AbiGate::default()).unwrap();
+        assert!(out.target_promoted, "unconfigured gate must not block");
     }
 }

@@ -76,6 +76,7 @@ impl ApiState {
             pid_path: self.pid_path.clone(),
             data_dirs: self.data_dirs.as_ref(),
             canonical_recipes_root: self.canonical_recipes_root.clone(),
+            scratch_stage_repo_root: self.scratch_stage_repo_root.clone(),
         }
     }
 }

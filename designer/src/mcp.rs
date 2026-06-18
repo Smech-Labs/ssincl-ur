@@ -143,6 +143,9 @@ impl<'a> Context<'a> {
             pid_path: self.pid_path.clone(),
             data_dirs: self.data_dirs.as_ref(),
             canonical_recipes_root: self.canonical_recipes_root.clone(),
+            // MCP rejects Approve (promotion is human-only over HTTP), so the
+            // soname-abi gate never runs here; no stage repo needed.
+            scratch_stage_repo_root: None,
         }
     }
 }

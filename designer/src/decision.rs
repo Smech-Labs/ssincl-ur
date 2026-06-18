@@ -38,6 +38,9 @@ pub struct DecisionCtx<'a> {
     pub pid_path: Option<PathBuf>,
     pub data_dirs: Option<&'a DataDirs>,
     pub canonical_recipes_root: Option<PathBuf>,
+    /// Canonical `dev` stage repo root (`Config::scratch_stage_repo_root`),
+    /// for the soname-abi promotion gate to read what dev provides.
+    pub scratch_stage_repo_root: Option<PathBuf>,
 }
 
 impl DecisionCtx<'_> {
@@ -148,7 +151,11 @@ pub fn decide_proposal(
                         .to_string(),
                 )
             })?;
-            let promote = crate::promote::promote_proposal(ctx.journal, root, id, actor, note)
+            let gate = crate::promote::AbiGate {
+                data_dirs: ctx.data_dirs,
+                stage_root: ctx.scratch_stage_repo_root.as_deref(),
+            };
+            let promote = crate::promote::promote_proposal(ctx.journal, root, id, actor, note, gate)
                 .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
             let designer_woken = ctx.wake();
             let proposal = ctx
@@ -514,6 +521,7 @@ mod tests {
             pid_path: None,
             data_dirs: None,
             canonical_recipes_root: None,
+            scratch_stage_repo_root: None,
         }
     }
 

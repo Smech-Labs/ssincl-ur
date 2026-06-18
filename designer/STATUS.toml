@@ -2,8 +2,26 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-06-13"
+last_updated = "2026-06-18"
 notes = """
+2026-06-18: soname-abi interface-floor promotion gate. accept_or_flush gains
+a hard refuse (no override) after the license gate: if the candidate's built
+pkg-meta (read from the closure store) floors a stable-major soname require
+above what dev currently provides, promotion is refused naming the unmet
+soname + interface. Closes the stable-soname/bumped-interface blind spot the
+soname-removal cascade can't see (gnupg needing a newer libgpg-error while the
+major stays .so.0). New abi_index helpers: latest_soname_floors (candidate
+floors from a repo-shaped tree), dev_soname_abi (every soname dev provides ->
+highest abi token), abi_ge (numeric-dotted token compare). Plumbing: AbiGate
+{ data_dirs, stage_root } threaded through promote_proposal/accept_or_flush;
+DecisionCtx gains scratch_stage_repo_root (HTTP path); TUI approve threads
+AppState.scratch_stage_repo_root; MCP sets None (Approve is HTTP-only). Gate
+no-ops when unconfigured (no dirs/stage repo), matching the cascade. +7 tests
+(abi_index helpers; gate refuse-below-floor / allow-at-floor / refuse-no-token
+/ skip-unconfigured). docs/design/abi-rebuild.md "Stable-soname interface
+floors". Pairs with pkg-format ProvideAttrs.abi, pkg-resolve abi-aware match,
+and autobuilder-core token emission.
+
 2026-06-13: new `designer import-registry <data-dir> <closure> <tree-dir>
 [--note TEXT] [--paused]` subcommand (closure::import_registry_tree).
 Imports an exported registry tree (a dir holding registry.toml +

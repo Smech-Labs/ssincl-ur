@@ -102,6 +102,89 @@ pub fn latest_provides_manifest(stage_root: &Path, recipe: &str) -> Option<Manif
     Some(provides_only_manifest(recipe, &version, &provides))
 }
 
+/// Soname requires carrying a `>=<token>` interface floor, from the
+/// latest-NVR build of `recipe` under `<root>/pkgs`. Maps soname -> the
+/// token after `>=`. Empty when the recipe has no floored soname require
+/// (the common case: only libtool-versioned-library consumers carry one).
+pub fn latest_soname_floors(root: &Path, recipe: &str) -> BTreeMap<String, String> {
+    let recipe_dir = root.join("pkgs").join(recipe);
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for m in latest_nvr_manifests(&recipe_dir) {
+        for (cap, constraint) in &m.deps.requires {
+            if cap.namespace.as_str() != "soname" {
+                continue;
+            }
+            let Some(tok) = constraint.strip_prefix(">=") else {
+                continue;
+            };
+            if tok.is_empty() {
+                continue;
+            }
+            out.entry(cap.name.clone())
+                .and_modify(|cur| {
+                    if abi_gt(tok, cur) {
+                        *cur = tok.to_string();
+                    }
+                })
+                .or_insert_with(|| tok.to_string());
+        }
+    }
+    out
+}
+
+/// Every soname provided by a recipe at its latest NVR under `<root>/pkgs`,
+/// mapped to the interface token it advertises (`ProvideAttrs.abi`, `None`
+/// for an un-versioned or pre-abi provide). On collision the highest token
+/// wins. This is what `dev` currently offers a promotion candidate.
+pub fn dev_soname_abi(root: &Path) -> BTreeMap<String, Option<String>> {
+    let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let pkgs = root.join("pkgs");
+    let Ok(entries) = std::fs::read_dir(&pkgs) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        for m in latest_nvr_manifests(&entry.path()) {
+            for (cap, attrs) in &m.deps.provides {
+                if cap.namespace.as_str() != "soname" {
+                    continue;
+                }
+                let slot = out.entry(cap.name.clone()).or_insert(None);
+                match (slot.as_deref(), attrs.abi.as_deref()) {
+                    (None, Some(_)) => *slot = attrs.abi.clone(),
+                    (Some(cur), Some(new)) if abi_gt(new, cur) => *slot = attrs.abi.clone(),
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Numeric-dotted interface-token components, reusing the N-V-R ordering
+/// shape (numeric parts sort before non-numeric, value-then-raw). A libtool
+/// token like `42.1` is purely numeric, so this is a plain numeric compare.
+fn abi_components(token: &str) -> Vec<(u64, u64, String)> {
+    token
+        .split('.')
+        .map(|c| match c.parse::<u64>() {
+            Ok(n) => (0u64, n, String::new()),
+            Err(_) => (1u64, 0u64, c.to_string()),
+        })
+        .collect()
+}
+
+/// `provided >= floor` on interface tokens (libtool age.revision).
+pub fn abi_ge(provided: &str, floor: &str) -> bool {
+    abi_components(provided) >= abi_components(floor)
+}
+
+fn abi_gt(a: &str, b: &str) -> bool {
+    abi_components(a) > abi_components(b)
+}
+
 /// Parse every `pkg-meta` under `recipe_dir`, then keep only those at the
 /// highest (version, release) seen. Unreadable / unparsable files are
 /// skipped.
@@ -362,6 +445,118 @@ mod tests {
         assert!(nvr_key("1.10", 1) > nvr_key("1.9", 1));
         assert!(nvr_key("4.5.2", 11) > nvr_key("4.5.2", 9));
         assert!(nvr_key("2.0", 1) > nvr_key("1.99", 9));
+    }
+
+    /// Write a manifest carrying abi-bearing provides and floored requires.
+    fn write_meta_abi(
+        root: &Path,
+        recipe: &str,
+        version: &str,
+        release: u32,
+        requires: &[(&str, &str)],
+        provides: &[(&str, Option<&str>)],
+    ) {
+        use pkg_format::{
+            Capability, Deps, Drops, License, MultiInstallable, PackageHeader, PayloadRef,
+            ProvideAttrs, Signature,
+        };
+        let mut req: BTreeMap<Capability, String> = BTreeMap::new();
+        for (s, c) in requires {
+            req.insert(Capability::soname(*s), (*c).to_string());
+        }
+        let mut prov: BTreeMap<Capability, ProvideAttrs> = BTreeMap::new();
+        for (s, abi) in provides {
+            prov.insert(
+                Capability::soname(*s),
+                ProvideAttrs {
+                    abi: abi.map(str::to_string),
+                },
+            );
+        }
+        let m = Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: recipe.to_string(),
+                subpkg: "lib".to_string(),
+                version: version.to_string(),
+                release,
+                arch: "x86_64".to_string(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".to_string(),
+                sha256: "0".repeat(64),
+                size: 0,
+            },
+            deps: Deps {
+                requires: req,
+                provides: prov,
+                conflicts: BTreeMap::new(),
+            },
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license: License {
+                spdx: "MIT".to_string(),
+                files: Vec::new(),
+            },
+            files: Vec::new(),
+            signature: Signature {
+                algorithm: "ed25519".to_string(),
+                public_key: "0".repeat(64),
+                value: "0".repeat(128),
+            },
+        };
+        let dir = root
+            .join("pkgs")
+            .join(recipe)
+            .join("lib")
+            .join(version)
+            .join(release.to_string())
+            .join("x86_64");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+    }
+
+    #[test]
+    fn abi_ge_is_numeric_dotted() {
+        assert!(abi_ge("42.1", "42.1"));
+        assert!(abi_ge("42.1", "38.0"));
+        assert!(abi_ge("42.2", "42.1"));
+        assert!(abi_ge("42.10", "42.9")); // numeric, not lexical
+        assert!(!abi_ge("38.0", "42.1"));
+        assert!(!abi_ge("42.0", "42.1"));
+    }
+
+    #[test]
+    fn dev_soname_abi_reports_highest_provider_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write_meta_abi(r, "libgpg-error", "1.51", 4, &[], &[("libgpg-error.so.0", Some("38.0"))]);
+        write_meta_abi(r, "libgpg-error", "1.61", 1, &[], &[("libgpg-error.so.0", Some("42.1"))]);
+        // A tokenless provider (pre-abi build) of a different soname.
+        write_meta_abi(r, "libc", "2.42", 1, &[], &[("libc.so.6", None)]);
+        let dev = dev_soname_abi(r);
+        // Latest NVR (1.61) wins -> 42.1.
+        assert_eq!(dev.get("libgpg-error.so.0"), Some(&Some("42.1".to_string())));
+        assert_eq!(dev.get("libc.so.6"), Some(&None));
+        assert_eq!(dev.get("libnope.so.0"), None);
+    }
+
+    #[test]
+    fn latest_soname_floors_collects_ge_constraints_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write_meta_abi(
+            r,
+            "gnupg",
+            "2.5.20",
+            1,
+            &[("libgpg-error.so.0", ">=42.1"), ("libc.so.6", "")],
+            &[],
+        );
+        let floors = latest_soname_floors(r, "gnupg");
+        assert_eq!(floors.get("libgpg-error.so.0"), Some(&"42.1".to_string()));
+        // An empty (un-floored) soname require is not a floor.
+        assert!(!floors.contains_key("libc.so.6"));
     }
 
     #[test]

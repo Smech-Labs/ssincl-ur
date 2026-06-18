@@ -6642,6 +6642,7 @@ ar cru libbz2.a blocksort.o huffman.o
             pid_path: None,
             data_dirs: None,
             canonical_recipes_root: None,
+            scratch_stage_repo_root: None,
         };
         crate::decision::resolve_block(
             &ctx,

@@ -123,6 +123,48 @@ gets rebuilt. That's the correct behaviour for these breaks. The
 cost of false positives is wasted CPU; the cost of false negatives is
 shipped breakage.
 
+## Stable-soname interface floors (additive bumps)
+
+The cascade above fires on a soname *change* (so.1 -> so.2). But a
+libtool library that only *adds* interfaces keeps its soname major
+stable forever (`current - age` constant) while its realname climbs:
+`libgpg-error.so.0.38.0` -> `libgpg-error.so.0.42.1`, both providing
+soname `libgpg-error.so.0`. A consumer built against the newer build
+may bind an interface (39..42) that the older build lacks. The soname
+capability key is identical across the two, so this gap is invisible
+to the Requires/Provides graph and to the soname-removal cascade -- a
+consumer would install clean against the old library and fail at
+runtime on an unresolved symbol.
+
+To close this, the soname capability carries a finer token below the
+major (see [`format.md`](format.md) "Dependency capabilities"):
+
+- A versioned-soname **provide** advertises its interface token -- the
+  realname suffix beyond the soname (`abi = "42.1"`), derived by
+  autobuilder-core from the library's on-disk realname.
+- A soname **require** carries a `>=<token>` floor: the interface the
+  consumer actually linked, sourced from the build closure's provides
+  (sysroot readlink fallback). No token -> empty constraint, i.e. the
+  pre-existing exact-soname behaviour.
+- `pkg-resolve` matches the floor against the provider's advertised
+  token (not the package version); an older provide (no token, or a
+  lower one) does not satisfy a real floor.
+
+**Promotion gate (designer).** Because the gap is graph-invisible, the
+finer token alone is not enough -- `dev` must actually carry a
+provider that meets the floor before a consumer lands. So designer's
+`accept_or_flush` refuses to promote a candidate whose built pkg-meta
+floors a soname require above what `dev` currently provides, naming
+the unmet soname and interface. This is a **hard refuse with no
+override** (unlike the soname-removal cascade's `--abi-override`): a
+same-major interface gap has no safe "strand it deliberately" story --
+the consumer simply cannot run. The operator promotes the provider
+package first (which lands the newer interface in `dev`), then the
+consumer promotes clean. Independent upstream bumps of a library and
+its consumer are the common trigger (e.g. gnupg needing a newer
+libgpg-error); the gate turns a would-be silent runtime break into an
+explicit, ordered promotion.
+
 ## Cascading
 
 A propagated rebuild may itself ship an ABI break (rare but real --
