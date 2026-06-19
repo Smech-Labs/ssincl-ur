@@ -117,8 +117,13 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         )));
     }
 
-    let socket_path = data_dir.join("state").join("api.sock");
-    let keys_dir = data_dir.join("keys");
+    // Every deployment path the web layer touches comes from the shared
+    // deploy-env Layout, so the sockets it proxies to track the same
+    // single source of truth the api binaries default from.
+    let layout = deploy_env::Layout::new(data_dir);
+
+    let socket_path = layout.socket("api");
+    let keys_dir = layout.keys();
     let token_file = keys_dir.join("viewer.token");
     let prod_seed = keys_dir.join("auth.seed.hex");
     let dev_seed = keys_dir.join("auth-dev.seed.hex");
@@ -154,7 +159,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         ..Config::default()
     };
 
-    let catalog_root_candidate = data_dir.join("catalog");
+    let catalog_root_candidate = layout.catalog();
     let catalog_root = if catalog_root_candidate.join("catalog.toml").is_file() {
         Some(catalog_root_candidate)
     } else {
@@ -164,38 +169,38 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
     let dev_owner_key = keys_dir.join("owner-dev.pub.hex");
     let owner_key_path = first_existing(&[prod_owner_key, dev_owner_key]);
 
-    let designer_journal = data_dir.join("designer").join("journal.sqlite");
+    let designer_journal = layout.component("designer").join("journal.sqlite");
     let designer_journal_path = if designer_journal.is_file() {
         Some(designer_journal)
     } else {
         None
     };
-    let designer_api_socket = data_dir.join("state").join("designer-api.sock");
-    let license_api_socket = data_dir.join("state").join("license-api.sock");
-    let cve_api_socket = data_dir.join("state").join("cve-api.sock");
+    let designer_api_socket = layout.socket("designer-api");
+    let license_api_socket = layout.socket("license-api");
+    let cve_api_socket = layout.socket("cve-api");
 
-    let stage_metadata = data_dir.join("repo").join("stage-dev").join("metadata");
+    let stage_metadata = layout.repo().join("stage-dev").join("metadata");
     let stage_repo_metadata_dir = if stage_metadata.join("targets.json").is_file() {
         Some(stage_metadata)
     } else {
         None
     };
 
-    let scratch_candidate = data_dir.join("repo").join("scratch");
+    let scratch_candidate = layout.repo().join("scratch");
     let scratch_root = if scratch_candidate.is_dir() {
         Some(scratch_candidate)
     } else {
         None
     };
 
-    let repo_root_candidate = data_dir.join("repo");
+    let repo_root_candidate = layout.repo();
     let repo_root = if repo_root_candidate.is_dir() {
         Some(repo_root_candidate)
     } else {
         None
     };
 
-    let closures_candidate = data_dir.join("designer").join("closures");
+    let closures_candidate = layout.component("designer").join("closures");
     let closures_root = if closures_candidate.is_dir() {
         Some(closures_candidate)
     } else {

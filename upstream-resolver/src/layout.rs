@@ -26,17 +26,23 @@ pub struct DataDirs {
 impl DataDirs {
     pub fn at(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
+        let layout = deploy_env::Layout::new(&root);
         Self {
+            // Resolver-specific files, not part of the shared deployment
+            // layout -- they sit at the root by this crate's own choice.
             keys_cache: root.join("upstream-keys-cache"),
             bootstrap_list: root.join("upstream-keys-bootstrap.list"),
-            state: root.join("state"),
+            // Shared deployment dirs come from deploy-env, so the socket
+            // location stays in lockstep with every other api binary.
+            state: layout.state(),
             root,
         }
     }
 
-    /// Default Unix socket path for the HTTP API.
+    /// Default Unix socket path for the HTTP API
+    /// (`<root>/state/upstream-resolver-api.sock`, via deploy-env Layout).
     pub fn default_socket(&self) -> PathBuf {
-        self.state.join("upstream-resolver-api.sock")
+        deploy_env::Layout::new(&self.root).socket("upstream-resolver-api")
     }
 }
 
