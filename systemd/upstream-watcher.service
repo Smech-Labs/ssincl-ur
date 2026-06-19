@@ -34,7 +34,7 @@ EnvironmentFile=-%h/.config/urlinux/deploy.env
 ExecStart=%h/.cargo/bin/cargo run -p upstream-watcher -- watch \
     --recipe-root ${URLINUX_DATA_ROOT}/recipes/dev/recipes \
     --closure upstream-bumps \
-    --designer-mcp '%h/git/urlinux/target/debug/designer-mcp serve ${URLINUX_DATA_ROOT}/designer' \
+    --designer-mcp '%h/git/urlinux/target/debug/designer-mcp serve ${URLINUX_DATA_ROOT}' \
     --reconcile-interval 120
 Restart=on-failure
 RestartSec=30

@@ -16,7 +16,8 @@ EnvironmentFile=-%h/.config/urlinux/deploy.env
 # under <root>/license/. The license corpus is global (not registry-
 # scoped); license-api checks the token role only.
 # --socket omitted: defaults to <root>/state/license-api.sock (deploy-env Layout).
-ExecStart=%h/.cargo/bin/cargo run --release -p license-mcp --bin license-api -- serve ${URLINUX_DATA_ROOT}/license --auth-verify-key-file ${URLINUX_DATA_ROOT}/keys/auth-dev.pub.hex
+# The argument is the data ROOT; license-api works under <root>/license.
+ExecStart=%h/.cargo/bin/cargo run --release -p license-mcp --bin license-api -- serve ${URLINUX_DATA_ROOT} --auth-verify-key-file ${URLINUX_DATA_ROOT}/keys/auth-dev.pub.hex
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM

@@ -17,7 +17,8 @@ EnvironmentFile=-%h/.config/urlinux/deploy.env
 # proxy looks for it -- and the verify key lives in the dispatcher
 # tree at <root>/keys/, not under <root>/designer/.
 # --socket omitted: defaults to <root>/state/designer-api.sock (deploy-env Layout).
-ExecStart=%h/.cargo/bin/cargo run -p designer --bin designer-api -- serve ${URLINUX_DATA_ROOT}/designer --auth-verify-key-file ${URLINUX_DATA_ROOT}/keys/auth-dev.pub.hex
+# The argument is the data ROOT; designer-api works under <root>/designer.
+ExecStart=%h/.cargo/bin/cargo run -p designer --bin designer-api -- serve ${URLINUX_DATA_ROOT} --auth-verify-key-file ${URLINUX_DATA_ROOT}/keys/auth-dev.pub.hex
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM
