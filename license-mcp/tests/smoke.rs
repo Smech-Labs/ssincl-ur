@@ -85,7 +85,7 @@ fn binary_serve_without_data_dir_and_no_resolution_exits_two() {
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(2), "stderr = {stderr}");
     assert!(
-        stderr.contains("data-dir") && stderr.contains("URLINUX_DATA_ROOT"),
+        stderr.contains("data-root") && stderr.contains("URLINUX_DATA_ROOT"),
         "stderr should name the positional and the fallbacks: {stderr}"
     );
 }
@@ -133,9 +133,10 @@ fn binary_serve_with_empty_stdin_exits_zero_after_journal_init() {
         output.status.code(),
         String::from_utf8_lossy(&output.stderr)
     );
+    // The argument is the data root; the journal lands under <root>/license.
     assert!(
-        data_dir.join("journal.sqlite").is_file(),
-        "serve must create journal.sqlite under the supplied data-dir"
+        data_dir.join("license").join("journal.sqlite").is_file(),
+        "serve must create journal.sqlite under <root>/license"
     );
 }
 

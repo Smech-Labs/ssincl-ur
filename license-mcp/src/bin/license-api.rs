@@ -51,22 +51,24 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             other => data_dir = Some(other.to_string()),
         }
     }
-    let data_dir = match data_dir.filter(|d| !d.is_empty()) {
-        Some(d) => d,
-        None => match deploy_env::resolve_data_dir(None, "license") {
-            Ok(r) => {
-                eprintln!(
-                    "license-api serve: data dir {} (from {})",
-                    r.path.display(),
-                    r.source
-                );
-                r.path.display().to_string()
-            }
-            Err(e) => {
-                eprintln!("license-api serve: {e}\n\n{USAGE}");
-                return ExitCode::from(2);
-            }
-        },
+    // The argument is the data ROOT; /license is appended (the
+    // already-suffixed /data/license form is a hard error).
+    let data_dir = match deploy_env::resolve_component(
+        data_dir.filter(|d| !d.is_empty()).map(PathBuf::from),
+        "license",
+    ) {
+        Ok(r) => {
+            eprintln!(
+                "license-api serve: data dir {} (from {})",
+                r.path.display(),
+                r.source
+            );
+            r.path.display().to_string()
+        }
+        Err(e) => {
+            eprintln!("license-api serve: {e}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
     };
 
     // Verification key: explicit hex, else an explicit key file, else
@@ -161,15 +163,15 @@ const USAGE: &str = "\
 license-api -- HTTP review surface over the license corpus
 
 usage:
-    license-api serve [<data-dir>] [--socket PATH]
-                                   [--auth-verify-key-hex HEX | --auth-verify-key-file PATH]
+    license-api serve [<data-root>] [--socket PATH]
+                                    [--auth-verify-key-hex HEX | --auth-verify-key-file PATH]
         Serve /license/v1/* on a Unix socket (default
         <root>/state/license-api.sock from the resolved data root;
-        <data-dir>/license-api.sock only when no data root is set). The
-        journal is read from
-        <data-dir>/journal.sqlite. An omitted <data-dir> resolves from
-        $URLINUX_DATA_ROOT or ~/.config/urlinux/deploy.env, suffixed
-        /license. The verification key is resolved as:
+        <root>/license/license-api.sock only when no data root is set). The
+        <data-root> is the data ROOT; the journal is read from
+        <root>/license/journal.sqlite. Omit it to resolve from
+        $URLINUX_DATA_ROOT or ~/.config/urlinux/deploy.env (passing the
+        /license subdir itself is a hard error). The verification key is resolved as:
         --auth-verify-key-hex, else --auth-verify-key-file, else
         <data-dir>/keys/auth.pub.hex, else auth-dev.pub.hex. The auth
         keys usually live in the dispatcher tree -- pass
