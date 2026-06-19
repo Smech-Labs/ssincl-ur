@@ -119,11 +119,19 @@ pub fn state_path(state_root: &Path, name: &str) -> PathBuf {
     state_root.join(format!("{name}.toml"))
 }
 
-/// The conventional state root when none is configured:
-/// `$XDG_STATE_HOME/upstream-watcher`, falling back to
-/// `~/.local/state/upstream-watcher`. `None` when neither
-/// `XDG_STATE_HOME` nor `HOME` is set.
+/// The conventional state root when `--state-root` is omitted.
+///
+/// Prefers the urlinux data root (`URLINUX_DATA_ROOT` or
+/// `~/.config/urlinux/deploy.env`, via deploy-env) -> its canonical
+/// `state/upstream-watcher`, so a hand-run `reconcile`/`watch` lands
+/// exactly where dispatch-web reads and the systemd unit writes. Falls
+/// back to `$XDG_STATE_HOME/upstream-watcher` then
+/// `~/.local/state/upstream-watcher` for trees with no data root
+/// configured. `None` when nothing resolves.
 pub fn default_state_root() -> Option<PathBuf> {
+    if let Ok(Some(root)) = deploy_env::data_root() {
+        return Some(root.layout().state().join("upstream-watcher"));
+    }
     if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
         if !xdg.is_empty() {
             return Some(PathBuf::from(xdg).join("upstream-watcher"));

@@ -184,7 +184,10 @@ impl WatchOpts {
             .filter(|d| !d.is_empty())
             .ok_or_else(|| Failure::Usage("watch requires --designer-mcp 'CMD'".into()))?;
         let state_root = state_root.or_else(default_state_root).ok_or_else(|| {
-            Failure::Usage("--state-root DIR is required (no XDG_STATE_HOME or HOME set)".into())
+            Failure::Usage(
+                "--state-root DIR is required (no URLINUX_DATA_ROOT, deploy.env, XDG_STATE_HOME, or HOME)"
+                    .into(),
+            )
         })?;
         Ok(Self {
             recipe_root,
@@ -260,7 +263,10 @@ impl PollOpts {
         };
         let tree = tree.ok_or_else(|| Failure::Usage("--tree DIR is required".into()))?;
         let state_root = state_root.or_else(default_state_root).ok_or_else(|| {
-            Failure::Usage("--state-root DIR is required (no XDG_STATE_HOME or HOME set)".into())
+            Failure::Usage(
+                "--state-root DIR is required (no URLINUX_DATA_ROOT, deploy.env, XDG_STATE_HOME, or HOME)"
+                    .into(),
+            )
         })?;
         let designer_mcp = match designer_mcp {
             Some(cmd) => {
@@ -535,7 +541,10 @@ impl BumpOpts {
             return Err(Failure::Usage("--designer-mcp command is empty".into()));
         }
         let state_root = state_root.or_else(default_state_root).ok_or_else(|| {
-            Failure::Usage("--state-root DIR is required (no XDG_STATE_HOME or HOME set)".into())
+            Failure::Usage(
+                "--state-root DIR is required (no URLINUX_DATA_ROOT, deploy.env, XDG_STATE_HOME, or HOME)"
+                    .into(),
+            )
         })?;
         Ok(Self {
             recipe_root,
@@ -747,7 +756,10 @@ fn state_root_flag(args: &[String]) -> Result<(PathBuf, Vec<String>), Failure> {
         }
     }
     let state_root = state_root.or_else(default_state_root).ok_or_else(|| {
-        Failure::Usage("--state-root DIR is required (no XDG_STATE_HOME or HOME set)".into())
+        Failure::Usage(
+            "--state-root DIR is required (no URLINUX_DATA_ROOT, deploy.env, XDG_STATE_HOME, or HOME)"
+                .into(),
+        )
     })?;
     Ok((state_root, rest))
 }

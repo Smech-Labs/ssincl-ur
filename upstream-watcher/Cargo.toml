@@ -10,6 +10,7 @@ description = "Polls upstream release feeds (release-monitoring.org, GitHub/GitL
 [lib]
 
 [dependencies]
+deploy-env = { path = "../deploy-env" }
 hex = { workspace = true }
 mcp-stdio = { path = "../mcp-stdio" }
 # Directory-index backend matches release filenames on a listing

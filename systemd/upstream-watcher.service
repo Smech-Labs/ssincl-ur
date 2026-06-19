@@ -16,21 +16,25 @@ Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
 # the dispatch-web Upstreams view; it lives in the DB.
 #
 # FIRST DEPLOY of the DB service: run a one-time
-#   upstream-watcher reconcile --recipe-root ... --state-root ...
-#   upstream-watcher import --state-root ...
+#   upstream-watcher reconcile --recipe-root ...
+#   upstream-watcher import
 # so the pre-DB last_seen carries over (else already-handed-off bumps
-# re-submit until the designer's same-NVR dedup absorbs them).
+# re-submit until the designer's same-NVR dedup absorbs them). These
+# need no --state-root: with URLINUX_DATA_ROOT (or ~/.config/urlinux/
+# deploy.env) set, the state root defaults to <root>/state/
+# upstream-watcher -- exactly where this unit and dispatch-web look.
 #
 # deploy.env also carries an optional GITHUB_TOKEN (or GH_TOKEN): set
 # it there to authenticate GitHub polling and lift the 60 req/hr
 # unauthenticated ceiling to 5000. The watcher attaches it only to
 # api.github.com; without it, polling is unauthenticated.
 EnvironmentFile=-%h/.config/urlinux/deploy.env
+# --state-root is omitted: it defaults to <root>/state/upstream-watcher
+# from URLINUX_DATA_ROOT (deploy-env). Pass it only to override.
 ExecStart=%h/.cargo/bin/cargo run -p upstream-watcher -- watch \
     --recipe-root ${URLINUX_DATA_ROOT}/recipes/dev/recipes \
     --closure upstream-bumps \
     --designer-mcp '%h/git/urlinux/target/debug/designer-mcp serve ${URLINUX_DATA_ROOT}/designer' \
-    --state-root ${URLINUX_DATA_ROOT}/state/upstream-watcher \
     --reconcile-interval 120
 Restart=on-failure
 RestartSec=30
