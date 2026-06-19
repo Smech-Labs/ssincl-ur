@@ -146,9 +146,24 @@ major (see [`format.md`](format.md) "Dependency capabilities"):
   consumer actually linked, sourced from the build closure's provides
   (sysroot readlink fallback). No token -> empty constraint, i.e. the
   pre-existing exact-soname behaviour.
-- `pkg-resolve` matches the floor against the provider's advertised
-  token (not the package version); an older provide (no token, or a
-  lower one) does not satisfy a real floor.
+- `pkg-resolve` and the gate match the floor against the provider's
+  token, read from its `abi` attribute or recovered from its realname
+  in the file manifest (`pkg_format::provided_abi_token`). A
+  token-bearing provider must genuinely meet the floor.
+- A **bare**-soname provider (realname == soname: OpenSSL's
+  `libssl.so.3`, anything that manages ABI by the soname major plus
+  symbol versioning rather than a libtool minor) has no token and
+  **satisfies any floor** -- the soname is its whole ABI contract. This
+  is the safety valve for two failure modes the realname token cannot
+  handle: (a) libraries that never carried a libtool minor, and (b)
+  floors derived from a *foreign lineage's* realname -- a binary seed
+  that encodes its package version into the realname
+  (`libssl.so.3.5.4` -> a spurious `>=5.4` floor) that our bare
+  from-source build can never reproduce. Without this, such a require
+  is permanently unsatisfiable and wedges the distro. The token floor
+  therefore only ever bites where it is trustworthy: a libtool library
+  built in a consistent lineage, where both consumer and provider carry
+  comparable tokens.
 
 **Promotion gate (designer).** Because the gap is graph-invisible, the
 finer token alone is not enough -- `dev` must actually carry a

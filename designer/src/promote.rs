@@ -732,15 +732,22 @@ fn refuse_on_unsatisfied_soname_abi(
     let dev = crate::abi_index::dev_soname_abi(stage_root);
     let mut unmet: Vec<String> = Vec::new();
     for (soname, floor) in &floors {
-        let satisfied = matches!(
-            dev.get(soname),
-            Some(Some(dev_abi)) if crate::abi_index::abi_ge(dev_abi, floor)
-        );
+        // A bare-soname provider (Some(None): realname == soname, e.g.
+        // OpenSSL's libssl.so.3) carries no finer interface, so the soname is
+        // the whole ABI contract and it satisfies the floor -- this also
+        // keeps a floor derived from a foreign lineage's versioned realname
+        // (a Fedora seed) from wedging promotion of our bare from-source
+        // build. A token-bearing provider must genuinely meet the floor; a
+        // missing provider fails.
+        let satisfied = match dev.get(soname) {
+            Some(Some(dev_abi)) => crate::abi_index::abi_ge(dev_abi, floor),
+            Some(None) => true,
+            None => false,
+        };
         if !satisfied {
             let have = match dev.get(soname) {
                 Some(Some(a)) => format!("interface {a}"),
-                Some(None) => "an un-versioned interface".to_string(),
-                None => "no provider".to_string(),
+                _ => "no provider".to_string(),
             };
             unmet.push(format!("{soname} >= {floor} (dev offers {have})"));
         }
@@ -2120,6 +2127,59 @@ mod tests {
         fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
     }
 
+    /// Write a provider pkg-meta whose soname provide carries no abi
+    /// attribute but ships the versioned realname as a regular file, so the
+    /// interface token is recoverable only via the realname fallback.
+    fn write_repo_meta_realname(root: &Path, recipe: &str, version: &str, realname: &str) {
+        use pkg_format::{
+            Capability, Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader,
+            PayloadRef, ProvideAttrs, RegularFile, Signature,
+        };
+        // soname is the realname minus its last two dotted components
+        // (age.revision): libgpg-error.so.0.38.0 -> libgpg-error.so.0.
+        let parts: Vec<&str> = realname.split('.').collect();
+        let soname = parts[..parts.len() - 2].join(".");
+        let mut prov = std::collections::BTreeMap::new();
+        prov.insert(Capability::soname(&soname), ProvideAttrs::default());
+        let m = Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: recipe.into(),
+                subpkg: "lib".into(),
+                version: version.into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "0".repeat(64),
+                size: 0,
+            },
+            deps: Deps { requires: Default::default(), provides: prov, conflicts: Default::default() },
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: vec![FileEntry::Regular(RegularFile {
+                path: format!("/usr/lib64/{realname}"),
+                ..Default::default()
+            })],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "0".repeat(64),
+                value: "0".repeat(128),
+            },
+        };
+        let dir = root
+            .join("pkgs")
+            .join(recipe)
+            .join("lib")
+            .join(version)
+            .join("1")
+            .join("x86_64");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+    }
+
     /// Seed a gnupg candidate that floors libgpg-error.so.0 >= 42.1, plus a
     /// dev stage repo providing that soname at `dev_abi`. Returns the pieces
     /// the gate needs.
@@ -2184,15 +2244,45 @@ mod tests {
     }
 
     #[test]
-    fn accept_refused_when_dev_lacks_a_token() {
-        // dev provides the soname but from a pre-abi build (no token) -- it
-        // cannot vouch for the interface, so a real floor is refused.
+    fn accept_allowed_when_dev_provider_is_bare() {
+        // dev provides the soname from a bare build (realname == soname, no
+        // token) -- the soname is the whole ABI contract, so the floor is
+        // satisfied. This is the OpenSSL/dbus-broker case: a floor derived
+        // from a foreign lineage's versioned realname must not wedge our bare
+        // from-source build.
         let tmp = tempfile::tempdir().unwrap();
         let j = Journal::open_in_memory().unwrap();
         let (canon, stage, dirs, pid, _tid) = seed_abi_floor_case(tmp.path(), &j, None);
         let gate = AbiGate { data_dirs: Some(&dirs), stage_root: Some(&stage) };
+        let out = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap();
+        assert!(out.target_promoted, "bare provider satisfies the soname contract");
+    }
+
+    #[test]
+    fn accept_refused_when_dev_realname_token_below_floor() {
+        // dev's libgpg-error has no abi *attribute* (a pre-attr build) but its
+        // realname (libgpg-error.so.0.38.0) still exposes interface 38.0 via
+        // the file manifest -- below gnupg's >=42.1 floor, so promotion is
+        // refused. Proves the realname fallback keeps real protection.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let cand = write_candidate(tmp.path(), "gnupg");
+        let (pid, tid, _a, _c) = seed_journal(&j, "gnupg", &cand);
+        let dirs = DataDirs::at(tmp.path().join("data"));
+        write_repo_meta(
+            &dirs.closure_store("stage1"),
+            "gnupg",
+            "2.5.20",
+            &[("libgpg-error.so.0", ">=42.1")],
+            &[],
+        );
+        let stage = tmp.path().join("stage");
+        write_repo_meta_realname(&stage, "libgpg-error", "1.51", "libgpg-error.so.0.38.0");
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_root: Some(&stage) };
         let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { field, .. } if field == "soname-abi"));
+        assert_eq!(j.get_target(&tid).unwrap().unwrap().state, TargetState::Pending);
     }
 
     #[test]

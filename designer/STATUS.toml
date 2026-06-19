@@ -2,8 +2,21 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-06-18"
+last_updated = "2026-06-19"
 notes = """
+2026-06-19: promotion gate is provider-decides (fixes a deadlock). dev_soname_abi
+now reads each provider's token via pkg_format::provided_abi_token (abi attr,
+else realname fallback), and refuse_on_unsatisfied_soname_abi treats a bare
+provider (Some(None): realname == soname) as SATISFYING the floor, a
+token-bearing provider must meet it, and only a missing provider (None) fails.
+This unwedges the OpenSSL/dbus-broker case: a bare from-source libssl.so.3 could
+never satisfy a >=5.4 floor a binary seed had derived from libssl.so.3.5.4
+(package version, not an ABI interface). The realname fallback preserves real
+protection for libtool libs whose pkg-meta predates the abi attr (so.0.38.0
+still fails gnupg's >=42.1). Tests: accept_allowed_when_dev_provider_is_bare
+(replaces the old refuse-on-no-token), accept_refused_when_dev_realname_token_
+below_floor.
+
 2026-06-18: soname-abi interface-floor promotion gate. accept_or_flush gains
 a hard refuse (no override) after the license gate: if the candidate's built
 pkg-meta (read from the closure store) floors a stable-major soname require

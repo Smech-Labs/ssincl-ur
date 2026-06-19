@@ -147,14 +147,19 @@ pub fn dev_soname_abi(root: &Path) -> BTreeMap<String, Option<String>> {
             continue;
         }
         for m in latest_nvr_manifests(&entry.path()) {
-            for (cap, attrs) in &m.deps.provides {
+            for cap in m.deps.provides.keys() {
                 if cap.namespace.as_str() != "soname" {
                     continue;
                 }
+                // Token from the `abi` attr, else recovered from the realname
+                // in the file manifest -- so a library built before the attr
+                // existed still reports its interface. A bare soname (no
+                // realname suffix) yields None: the soname is its whole ABI.
+                let token = pkg_format::provided_abi_token(&m, &cap.name);
                 let slot = out.entry(cap.name.clone()).or_insert(None);
-                match (slot.as_deref(), attrs.abi.as_deref()) {
-                    (None, Some(_)) => *slot = attrs.abi.clone(),
-                    (Some(cur), Some(new)) if abi_gt(new, cur) => *slot = attrs.abi.clone(),
+                match (slot.as_deref(), token.as_deref()) {
+                    (None, Some(_)) => *slot = token,
+                    (Some(cur), Some(new)) if abi_gt(new, cur) => *slot = token,
                     _ => {}
                 }
             }
