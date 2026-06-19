@@ -259,8 +259,11 @@ fn render_meta_block(m: &Manifest) -> String {
     } else {
         m.deps
             .provides
-            .keys()
-            .map(|c| c.to_string())
+            .iter()
+            .map(|(cap, attrs)| match &attrs.abi {
+                Some(abi) => format!("{cap} (abi {abi})"),
+                None => cap.to_string(),
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -850,6 +853,23 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         assert!(body.contains("requires:  soname:libc.so.6"), "{body}");
         assert!(body.contains("provides:  package:hello/bin"), "{body}");
         assert!(body.contains("conflicts: (none)"), "{body}");
+    }
+
+    #[test]
+    fn subpkg_view_renders_provides_abi_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body_toml = minimal_meta("lib", "1.0.0").replace(
+            "[deps.provides]",
+            "[deps.provides.soname]\n\"libcap-ng.so.0\" = { abi = \"0.0\" }",
+        );
+        let p = tmp.path().join("pkgs/hello/lib/1.0.0/1/x86_64");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("pkg-meta"), body_toml).unwrap();
+        let body = build_subpkg_contents_view(tmp.path(), "hello", "lib", "1.0.0", 1);
+        assert!(
+            body.contains("provides:  soname:libcap-ng.so.0 (abi 0.0)"),
+            "{body}"
+        );
     }
 
     #[test]
