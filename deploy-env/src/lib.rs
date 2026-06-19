@@ -186,6 +186,7 @@ pub enum Error {
     Io { path: PathBuf, err: io::Error },
     Parse { path: PathBuf, line: usize, text: String },
     Unresolved,
+    ComponentRootConfusion { given: PathBuf, component: String },
 }
 
 impl fmt::Display for Error {
@@ -199,9 +200,22 @@ impl fmt::Display for Error {
             ),
             Error::Unresolved => write!(
                 f,
-                "no data dir: pass <data-dir>, set {DATA_ROOT_VAR}, \
+                "no data dir: pass <data-root>, set {DATA_ROOT_VAR}, \
                  or install ~/{DEPLOY_ENV_SUBPATH} (make install-units writes it)"
             ),
+            Error::ComponentRootConfusion { given, component } => {
+                let parent = given.parent().filter(|p| !p.as_os_str().is_empty());
+                write!(
+                    f,
+                    "data dir {} looks like the '{component}' subdir, not the data root; \
+                     pass the data root",
+                    given.display()
+                )?;
+                if let Some(p) = parent {
+                    write!(f, " ({})", p.display())?;
+                }
+                write!(f, " -- {component} places itself under <root>/{component}")
+            }
         }
     }
 }
@@ -311,6 +325,45 @@ pub fn resolve_data_dir(explicit: Option<PathBuf>, suffix: &str) -> Result<Resol
 pub fn resolve_layout(explicit_root: Option<PathBuf>) -> Result<(Layout, Source), Error> {
     let resolved = resolve_data_dir(explicit_root, "")?;
     Ok((resolved.layout(), resolved.source))
+}
+
+/// Resolve a component's data dir, treating the argument as the data
+/// *root* and appending the component's own subtree.
+///
+/// This is the call binaries should use for their `<data-root>`
+/// positional. Unlike [`resolve_data_dir`], the explicit argument is
+/// the root (not the already-suffixed component dir), so explicit and
+/// implied resolution agree: `resolve_component(Some("/data"),
+/// "designer")` and `resolve_component(None, "designer")` (with
+/// `URLINUX_DATA_ROOT=/data`) both yield `/data/designer`. The
+/// component owns its suffix; the operator never types it.
+///
+/// `component` is the subtree name (`"designer"`, `"license"`,
+/// `"cve"`); `""` for a component that lives at the root itself.
+/// An explicit root whose final segment already equals `component`
+/// is the pre-root-convention mistake (passing `/data/designer`
+/// where `/data` was meant) and is a hard [`Error::ComponentRootConfusion`]
+/// rather than a silent `<root>/designer/designer`.
+pub fn resolve_component(
+    explicit_root: Option<PathBuf>,
+    component: &str,
+) -> Result<Resolved, Error> {
+    if let Some(root) = explicit_root.as_ref() {
+        if !component.is_empty() && root.file_name().is_some_and(|n| n == component) {
+            return Err(Error::ComponentRootConfusion {
+                given: root.clone(),
+                component: component.to_string(),
+            });
+        }
+    }
+    let root = match explicit_root {
+        Some(path) => Resolved {
+            path,
+            source: Source::Explicit,
+        },
+        None => data_root()?.ok_or(Error::Unresolved)?,
+    };
+    Ok(root.suffixed(component))
 }
 
 #[cfg(test)]
@@ -484,6 +537,46 @@ mod tests {
         assert_eq!(layout.root(), Path::new("/explicit"));
         assert_eq!(layout.socket("designer-api"), Path::new("/explicit/state/designer-api.sock"));
         assert_eq!(source, Source::Explicit);
+    }
+
+    #[test]
+    fn resolve_component_treats_explicit_arg_as_root() {
+        let r = resolve_component(Some(PathBuf::from("/data")), "designer").unwrap();
+        assert_eq!(r.path, Path::new("/data/designer"));
+        assert_eq!(r.source, Source::Explicit);
+    }
+
+    #[test]
+    fn resolve_component_empty_suffix_is_root_itself() {
+        let r = resolve_component(Some(PathBuf::from("/data")), "").unwrap();
+        assert_eq!(r.path, Path::new("/data"));
+    }
+
+    #[test]
+    fn resolve_component_rejects_the_already_suffixed_form() {
+        // Passing the component dir where the root was meant is a hard
+        // error, not a silent /data/designer/designer.
+        let e = resolve_component(Some(PathBuf::from("/data/designer")), "designer").unwrap_err();
+        assert!(matches!(e, Error::ComponentRootConfusion { .. }), "{e}");
+        let msg = format!("{e}");
+        assert!(msg.contains("/data/designer"), "{msg}");
+        assert!(msg.contains("data root"), "{msg}");
+        assert!(msg.contains("/data)"), "names the intended root: {msg}");
+        assert!(msg.contains("<root>/designer"), "{msg}");
+    }
+
+    #[test]
+    fn resolve_component_root_named_like_component_still_guards() {
+        // file_name == component fires even with no parent path to suggest.
+        let e = resolve_component(Some(PathBuf::from("designer")), "designer").unwrap_err();
+        assert!(matches!(e, Error::ComponentRootConfusion { .. }), "{e}");
+    }
+
+    #[test]
+    fn resolve_component_empty_suffix_never_guards() {
+        // upstream-resolver lives at the root; any explicit root is fine.
+        let r = resolve_component(Some(PathBuf::from("/data/anything")), "").unwrap();
+        assert_eq!(r.path, Path::new("/data/anything"));
     }
 
     #[test]

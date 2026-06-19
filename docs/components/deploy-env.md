@@ -24,7 +24,7 @@ do.
 
 Precedence, first hit wins:
 
-1. **Explicit argument.** A `<data-dir>` positional (or
+1. **Explicit argument.** A `<data-root>` positional (or
    `--config` for dispatcher) always wins. Scratch and test trees
    keep working unchanged.
 2. **`URLINUX_DATA_ROOT` process environment variable.** An empty
@@ -36,8 +36,12 @@ Precedence, first hit wins:
 Nothing resolves -> hard error naming all three options. Never a
 silent default.
 
-Each consumer appends its own subtree suffix to the resolved
-root, mirroring what the units pass on `ExecStart`:
+The argument is the data **root**, not a component subdir. Each
+consumer appends its *own* subtree suffix to whatever resolved --
+explicit, env, or deploy.env alike -- so the operator passes one
+thing (`/data`, or nothing) and never has to remember a per-binary
+`/designer`, `/license`, `/cve`. Explicit and implied agree by
+construction:
 
 | Binary | Resolved data dir |
 |---|---|
@@ -48,6 +52,14 @@ root, mirroring what the units pass on `ExecStart`:
 | `upstream-watcher` (state) | `<root>/state/upstream-watcher` |
 | `dispatch-web` | `<root>` |
 | `dispatch` (`--config` default) | `<root>/config/dispatch.toml` |
+
+`resolve_component(explicit_root, suffix)` is the call that
+enforces this. Because the argument is the root, passing the
+already-suffixed component dir (`designer ... /data/designer`
+where `/data` was meant) is a hard error -- it would otherwise
+nest as `/data/designer/designer`. The guard fires when the
+argument's final segment equals the component name and names the
+intended root in the message.
 
 ## Canonical deployment layout
 
@@ -111,8 +123,16 @@ pub fn read_env_file(path: &Path)
 pub fn deploy_env_path() -> Option<PathBuf>;
 pub fn data_root() -> Result<Option<Resolved>, Error>;
 
-/// The one call sites use. `suffix` is the per-binary subtree
-/// ("" for the root itself).
+/// The call sites use. The argument is the data ROOT; `suffix` is
+/// the per-binary subtree ("" for the root itself), applied to the
+/// explicit arg and the resolved root alike. Hard-errors
+/// (ComponentRootConfusion) on an already-suffixed argument.
+pub fn resolve_component(explicit_root: Option<PathBuf>, suffix: &str)
+    -> Result<Resolved, Error>;
+
+/// Lower-level: applies `suffix` only when resolving from env/
+/// deploy.env; an explicit argument is taken verbatim. Prefer
+/// resolve_component for a <data-root> positional.
 pub fn resolve_data_dir(explicit: Option<PathBuf>, suffix: &str)
     -> Result<Resolved, Error>;
 

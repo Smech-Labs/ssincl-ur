@@ -24,6 +24,10 @@ Surface:
     (suffix = per-binary subtree: "designer", "license", "")
   - Resolved carries provenance (Source) for startup logging
   - Resolved::layout() / resolve_layout(explicit_root) -> Layout
+  - resolve_component(explicit_root, suffix): argument is the data
+    ROOT, suffix applied to explicit + resolved alike (explicit and
+    implied agree); hard-errors (ComponentRootConfusion) on an
+    already-suffixed arg like /data/designer
   - Layout: canonical deployment layout under the root --
     component(name), config()/config_file(), state(),
     socket(name) = state/<name>.sock, keys()/key_file(), repo(),
