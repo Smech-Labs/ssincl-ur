@@ -893,7 +893,7 @@ designer-token: build
 
 install-units:
 	mkdir -p "$(UNIT_DST)" "$(dir $(DEPLOY_ENV))"
-	{ grep -v '^URLINUX_DATA_ROOT=' "$(DEPLOY_ENV)" 2>/dev/null; \
+	{ grep -v '^URLINUX_DATA_ROOT=' "$(DEPLOY_ENV)" 2>/dev/null || true; \
 	  printf 'URLINUX_DATA_ROOT=%s\n' "$(DATA_ROOT)"; } > "$(DEPLOY_ENV).tmp"
 	mv "$(DEPLOY_ENV).tmp" "$(DEPLOY_ENV)"
 	echo "  wrote $(DEPLOY_ENV) (URLINUX_DATA_ROOT=$(DATA_ROOT), other keys preserved)"
