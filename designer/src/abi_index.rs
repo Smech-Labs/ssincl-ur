@@ -132,10 +132,32 @@ pub fn latest_soname_floors(root: &Path, recipe: &str) -> BTreeMap<String, Strin
     out
 }
 
-/// Every soname provided by a recipe at its latest NVR under `<root>/pkgs`,
-/// mapped to the interface token it advertises (`ProvideAttrs.abi`, `None`
-/// for an un-versioned or pre-abi provide). On collision the highest token
-/// wins. This is what `dev` currently offers a promotion candidate.
+/// Fold each manifest's soname provides into `out` as soname -> interface
+/// token. The token comes from the `abi` attr, else is recovered from the
+/// realname in the file manifest -- so a library built before the attr
+/// existed still reports its interface. A bare soname (no realname suffix)
+/// yields `None`: the soname is its whole ABI contract. On collision the
+/// highest token wins (a bare `None` never displaces a real token).
+fn merge_soname_provides(out: &mut BTreeMap<String, Option<String>>, manifests: &[Manifest]) {
+    for m in manifests {
+        for cap in m.deps.provides.keys() {
+            if cap.namespace.as_str() != "soname" {
+                continue;
+            }
+            let token = pkg_format::provided_abi_token(m, &cap.name);
+            let slot = out.entry(cap.name.clone()).or_insert(None);
+            match (slot.as_deref(), token.as_deref()) {
+                (None, Some(_)) => *slot = token,
+                (Some(cur), Some(new)) if abi_gt(new, cur) => *slot = token,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Every soname provided across all recipes at their latest NVR under
+/// `<root>/pkgs`, mapped to the interface token each advertises. This is
+/// what `dev` currently offers a promotion candidate.
 pub fn dev_soname_abi(root: &Path) -> BTreeMap<String, Option<String>> {
     let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
     let pkgs = root.join("pkgs");
@@ -146,25 +168,19 @@ pub fn dev_soname_abi(root: &Path) -> BTreeMap<String, Option<String>> {
         if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
             continue;
         }
-        for m in latest_nvr_manifests(&entry.path()) {
-            for cap in m.deps.provides.keys() {
-                if cap.namespace.as_str() != "soname" {
-                    continue;
-                }
-                // Token from the `abi` attr, else recovered from the realname
-                // in the file manifest -- so a library built before the attr
-                // existed still reports its interface. A bare soname (no
-                // realname suffix) yields None: the soname is its whole ABI.
-                let token = pkg_format::provided_abi_token(&m, &cap.name);
-                let slot = out.entry(cap.name.clone()).or_insert(None);
-                match (slot.as_deref(), token.as_deref()) {
-                    (None, Some(_)) => *slot = token,
-                    (Some(cur), Some(new)) if abi_gt(new, cur) => *slot = token,
-                    _ => {}
-                }
-            }
-        }
+        merge_soname_provides(&mut out, &latest_nvr_manifests(&entry.path()));
     }
+    out
+}
+
+/// The soname interface tokens a single recipe provides at its latest NVR
+/// under `<root>/pkgs` (unioned across its subpackages). Used to let a
+/// promotion candidate satisfy the floors on sonames it ships itself -- a
+/// version-bumped library whose own tools link it must not be refused
+/// against dev's older copy of the same library.
+pub fn latest_soname_provides(root: &Path, recipe: &str) -> BTreeMap<String, Option<String>> {
+    let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
+    merge_soname_provides(&mut out, &latest_nvr_manifests(&root.join("pkgs").join(recipe)));
     out
 }
 
@@ -544,6 +560,18 @@ mod tests {
         assert_eq!(dev.get("libgpg-error.so.0"), Some(&Some("42.1".to_string())));
         assert_eq!(dev.get("libc.so.6"), Some(&None));
         assert_eq!(dev.get("libnope.so.0"), None);
+    }
+
+    #[test]
+    fn latest_soname_provides_unions_recipe_tokens() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write_meta_abi(r, "pcre2", "10.45", 1, &[], &[("libpcre2-8.so.0", Some("15.0"))]);
+        // Older NVR is ignored.
+        write_meta_abi(r, "pcre2", "10.44", 1, &[], &[("libpcre2-8.so.0", Some("14.0"))]);
+        let prov = latest_soname_provides(r, "pcre2");
+        assert_eq!(prov.get("libpcre2-8.so.0"), Some(&Some("15.0".to_string())));
+        assert!(latest_soname_provides(r, "ghost").is_empty());
     }
 
     #[test]

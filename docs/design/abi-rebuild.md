@@ -166,8 +166,10 @@ major (see [`format.md`](format.md) "Dependency capabilities"):
   comparable tokens.
 
 **Promotion gate (designer).** Because the gap is graph-invisible, the
-finer token alone is not enough -- `dev` must actually carry a
-provider that meets the floor before a consumer lands. So designer's
+finer token alone is not enough -- a floor must be met by a provider that
+meets it before the consumer lands. That provider may be the **candidate's
+own build** (a version-bumped library whose own tools link it satisfies the
+floor on the soname it ships itself) or `dev`'s current provider. So designer's
 `accept_or_flush` refuses to promote a candidate whose built pkg-meta
 floors a soname require above what `dev` currently provides, naming
 the unmet soname and interface. This is a **hard refuse with no

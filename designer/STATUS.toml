@@ -4,6 +4,18 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-19"
 notes = """
+2026-06-19: soname-abi gate now unions the candidate's own provides. A
+version-bumped library whose own tools link it (pcre2 bin -> the new
+libpcre2-8.so.0 @15.0) was falsely refused because the gate compared the
+floor only against dev's previous copy (@14.0), ignoring the new lib promoted
+in the same unit. refuse_on_unsatisfied_soname_abi now satisfies a floor if
+EITHER the candidate's own provides (new abi_index::latest_soname_provides,
+read from the closure store) OR dev's provides meet it. dev_soname_abi and the
+new per-recipe reader share merge_soname_provides. +2 tests (accept_allowed_
+when_candidate_provides_its_own_floor; latest_soname_provides unit). Found via
+a scan of the live floored requires: only pcre2 and libtasn1 were genuinely
+ahead of dev, and both are self-provide cases this fixes.
+
 2026-06-19: promotion gate is provider-decides (fixes a deadlock). dev_soname_abi
 now reads each provider's token via pkg_format::provided_abi_token (abi attr,
 else realname fallback), and refuse_on_unsatisfied_soname_abi treats a bare

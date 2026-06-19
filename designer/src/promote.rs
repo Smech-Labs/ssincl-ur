@@ -730,27 +730,33 @@ fn refuse_on_unsatisfied_soname_abi(
         return Ok(());
     }
     let dev = crate::abi_index::dev_soname_abi(stage_root);
+    // The candidate's own provides: a package always satisfies the sonames it
+    // ships itself, even when dev still has an older copy. A version-bumped
+    // library whose own tools link it (pcre2's bin -> its new libpcre2) would
+    // otherwise be refused against dev's previous build of the same library.
+    let own = crate::abi_index::latest_soname_provides(&store, &target.name);
     let mut unmet: Vec<String> = Vec::new();
     for (soname, floor) in &floors {
-        // A bare-soname provider (Some(None): realname == soname, e.g.
-        // OpenSSL's libssl.so.3) carries no finer interface, so the soname is
-        // the whole ABI contract and it satisfies the floor -- this also
-        // keeps a floor derived from a foreign lineage's versioned realname
-        // (a Fedora seed) from wedging promotion of our bare from-source
-        // build. A token-bearing provider must genuinely meet the floor; a
-        // missing provider fails.
-        let satisfied = match dev.get(soname) {
-            Some(Some(dev_abi)) => crate::abi_index::abi_ge(dev_abi, floor),
+        // A bare provider (Some(None): realname == soname, e.g. OpenSSL's
+        // libssl.so.3) carries no finer interface -- the soname is its whole
+        // ABI contract, so it satisfies any floor (this also keeps a floor
+        // derived from a foreign lineage's versioned realname, a Fedora seed,
+        // from wedging our bare from-source build). A token-bearing provider
+        // must meet the floor; a missing provider fails.
+        let sat = |entry: Option<&Option<String>>| match entry {
+            Some(Some(abi)) => crate::abi_index::abi_ge(abi, floor),
             Some(None) => true,
             None => false,
         };
-        if !satisfied {
-            let have = match dev.get(soname) {
-                Some(Some(a)) => format!("interface {a}"),
-                _ => "no provider".to_string(),
-            };
-            unmet.push(format!("{soname} >= {floor} (dev offers {have})"));
+        // Satisfied by the candidate's own build, or by what dev provides.
+        if sat(own.get(soname)) || sat(dev.get(soname)) {
+            continue;
         }
+        let have = match dev.get(soname) {
+            Some(Some(a)) => format!("interface {a}"),
+            _ => "no provider".to_string(),
+        };
+        unmet.push(format!("{soname} >= {floor} (dev offers {have})"));
     }
     if unmet.is_empty() {
         return Ok(());
@@ -2283,6 +2289,35 @@ mod tests {
         let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { field, .. } if field == "soname-abi"));
         assert_eq!(j.get_target(&tid).unwrap().unwrap().state, TargetState::Pending);
+    }
+
+    #[test]
+    fn accept_allowed_when_candidate_provides_its_own_floor() {
+        // A version-bumped library (pcre2) whose own tools floor its NEW
+        // interface (15.0) must promote even though dev still has the previous
+        // build (14.0): the candidate's own lib provides 15.0, and a package
+        // satisfies the sonames it ships itself. Without the self-provides
+        // union this would be falsely refused against dev's older copy.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let cand = write_candidate(tmp.path(), "pcre2");
+        let (pid, tid, _a, _c) = seed_journal(&j, "pcre2", &cand);
+        let dirs = DataDirs::at(tmp.path().join("data"));
+        write_repo_meta(
+            &dirs.closure_store("stage1"),
+            "pcre2",
+            "10.45",
+            &[("libpcre2-8.so.0", ">=15.0")],
+            &[("libpcre2-8.so.0", Some("15.0"))],
+        );
+        // dev still ships the previous pcre2, providing only interface 14.0.
+        let stage = tmp.path().join("stage");
+        write_repo_meta(&stage, "pcre2", "10.44", &[], &[("libpcre2-8.so.0", Some("14.0"))]);
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_root: Some(&stage) };
+        let out = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap();
+        assert!(out.target_promoted, "candidate satisfies the floor on a soname it provides");
+        assert_eq!(j.get_target(&tid).unwrap().unwrap().state, TargetState::Promoted);
     }
 
     #[test]
