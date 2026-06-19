@@ -84,6 +84,101 @@ impl Resolved {
             }
         }
     }
+
+    /// View this resolved path as a deployment [`Layout`]. Meaningful only
+    /// on a *root* `Resolved` (`data_root` / `resolve_layout`), not on one
+    /// already suffixed with a component subtree.
+    pub fn layout(&self) -> Layout {
+        Layout::new(&self.path)
+    }
+}
+
+/// The canonical deployment layout under a resolved data root.
+///
+/// deploy-env resolves *where the root is*; `Layout` answers *what lives
+/// under it* for deployment concerns -- component subtrees, daemon sockets,
+/// the keys dir, config files. Every binary and every systemd unit derives
+/// these from one place, so they agree by construction instead of each
+/// hand-joining a string. (The canonical *repo* layout -- the sha-sharded
+/// `data/` blobs and `pkgs/` tree -- belongs to `repo-layout`, not here.)
+///
+/// Pure path arithmetic: no I/O, no validation, std-only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    root: PathBuf,
+}
+
+impl Layout {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Layout { root: root.into() }
+    }
+
+    /// The data root itself.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// A component's own subtree: `<root>/<name>` (e.g. `designer`,
+    /// `license`, `cve`). The positional `<data-dir>` a component binary
+    /// takes is exactly this path.
+    pub fn component(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+
+    /// Deployment-wide config dir: `<root>/config`.
+    pub fn config(&self) -> PathBuf {
+        self.root.join("config")
+    }
+
+    /// A config file under the config dir: `<root>/config/<file>`
+    /// (e.g. `dispatch.toml`, `cve-watcher.toml`).
+    pub fn config_file(&self, file: &str) -> PathBuf {
+        self.config().join(file)
+    }
+
+    /// Runtime state dir: `<root>/state` (daemon sockets, watcher state).
+    pub fn state(&self) -> PathBuf {
+        self.root.join("state")
+    }
+
+    /// A daemon's Unix socket: `<root>/state/<name>.sock` (e.g.
+    /// `cve-api`, `designer-api`). One home for every socket so clients
+    /// and servers never disagree.
+    pub fn socket(&self, name: &str) -> PathBuf {
+        self.state().join(format!("{name}.sock"))
+    }
+
+    /// Keys dir: `<root>/keys` (RBAC verify keys, signing keys).
+    pub fn keys(&self) -> PathBuf {
+        self.root.join("keys")
+    }
+
+    /// A file under the keys dir: `<root>/keys/<file>`
+    /// (e.g. `auth-dev.pub.hex`).
+    pub fn key_file(&self, file: &str) -> PathBuf {
+        self.keys().join(file)
+    }
+
+    /// Canonical repo root: `<root>/repo` (stage and release trees;
+    /// the layout *within* it is repo-layout's concern).
+    pub fn repo(&self) -> PathBuf {
+        self.root.join("repo")
+    }
+
+    /// Recipe registries root: `<root>/recipes`.
+    pub fn recipes(&self) -> PathBuf {
+        self.root.join("recipes")
+    }
+
+    /// Catalog dir: `<root>/catalog`.
+    pub fn catalog(&self) -> PathBuf {
+        self.root.join("catalog")
+    }
+
+    /// Logs dir: `<root>/logs`.
+    pub fn logs(&self) -> PathBuf {
+        self.root.join("logs")
+    }
 }
 
 #[derive(Debug)]
@@ -208,6 +303,16 @@ pub fn resolve_data_dir(explicit: Option<PathBuf>, suffix: &str) -> Result<Resol
     }
 }
 
+/// Resolve the data *root* (explicit argument, else `URLINUX_DATA_ROOT`,
+/// else deploy.env) and return its [`Layout`]. Unlike [`resolve_data_dir`]
+/// this never appends a component suffix: the caller derives subtrees,
+/// sockets, and key paths from the `Layout`. `Unresolved` when nothing
+/// answers.
+pub fn resolve_layout(explicit_root: Option<PathBuf>) -> Result<(Layout, Source), Error> {
+    let resolved = resolve_data_dir(explicit_root, "")?;
+    Ok((resolved.layout(), resolved.source))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,6 +435,55 @@ mod tests {
             Path::new("/data/designer")
         );
         assert_eq!(root.suffixed("").path, Path::new("/data"));
+    }
+
+    #[test]
+    fn layout_paths_are_root_anchored() {
+        let l = Layout::new("/data");
+        assert_eq!(l.root(), Path::new("/data"));
+        assert_eq!(l.component("designer"), Path::new("/data/designer"));
+        assert_eq!(l.config(), Path::new("/data/config"));
+        assert_eq!(l.config_file("dispatch.toml"), Path::new("/data/config/dispatch.toml"));
+        assert_eq!(l.state(), Path::new("/data/state"));
+        assert_eq!(l.socket("cve-api"), Path::new("/data/state/cve-api.sock"));
+        assert_eq!(l.keys(), Path::new("/data/keys"));
+        assert_eq!(l.key_file("auth-dev.pub.hex"), Path::new("/data/keys/auth-dev.pub.hex"));
+        assert_eq!(l.repo(), Path::new("/data/repo"));
+        assert_eq!(l.recipes(), Path::new("/data/recipes"));
+        assert_eq!(l.catalog(), Path::new("/data/catalog"));
+        assert_eq!(l.logs(), Path::new("/data/logs"));
+    }
+
+    #[test]
+    fn layout_socket_matches_what_units_pass_explicitly() {
+        // The systemd units pass `--socket ${URLINUX_DATA_ROOT}/state/<bin>.sock`;
+        // the accessor must produce a byte-identical path so the units can
+        // shed the flag without moving the socket.
+        let l = Layout::new("/srv/urlinux/data");
+        for bin in ["cve-api", "license-api", "upstream-resolver-api", "designer-api"] {
+            assert_eq!(
+                l.socket(bin),
+                Path::new("/srv/urlinux/data/state").join(format!("{bin}.sock"))
+            );
+        }
+    }
+
+    #[test]
+    fn resolved_layout_views_the_root() {
+        let r = Resolved {
+            path: PathBuf::from("/data"),
+            source: Source::EnvVar,
+        };
+        assert_eq!(r.layout(), Layout::new("/data"));
+        assert_eq!(r.layout().component("license"), Path::new("/data/license"));
+    }
+
+    #[test]
+    fn resolve_layout_honors_explicit_root_without_suffix() {
+        let (layout, source) = resolve_layout(Some(PathBuf::from("/explicit"))).unwrap();
+        assert_eq!(layout.root(), Path::new("/explicit"));
+        assert_eq!(layout.socket("designer-api"), Path::new("/explicit/state/designer-api.sock"));
+        assert_eq!(source, Source::Explicit);
     }
 
     #[test]

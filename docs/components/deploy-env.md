@@ -43,9 +43,50 @@ root, mirroring what the units pass on `ExecStart`:
 |---|---|
 | `designer`, `designer-mcp`, `designer-api` | `<root>/designer` |
 | `license-mcp`, `license-api` | `<root>/license` |
+| `cve-mcp`, `cve-api`, `cve-watcher` | `<root>/cve` |
 | `upstream-resolver-mcp`, `upstream-resolver-api` | `<root>` |
+| `upstream-watcher` (state) | `<root>/state/upstream-watcher` |
 | `dispatch-web` | `<root>` |
 | `dispatch` (`--config` default) | `<root>/config/dispatch.toml` |
+
+## Canonical deployment layout
+
+Resolving the root is half the answer; the other half is agreeing
+on what lives under it. Before, every binary hand-joined its own
+`state/<bin>.sock`, `keys/`, component subtree -- and they drifted
+(sockets landed in three different places, DB filenames diverged).
+The `Layout` type makes the deployment layout one source of truth:
+a binary and the systemd unit that launches it derive the same
+paths by construction.
+
+| Accessor | Path | Used for |
+|---|---|---|
+| `root()` | `<root>` | the resolved data root |
+| `component(name)` | `<root>/<name>` | a component subtree (`designer`, `license`, `cve`) |
+| `config()` | `<root>/config` | deployment-wide config dir |
+| `config_file(f)` | `<root>/config/<f>` | `dispatch.toml`, `cve-watcher.toml`, ... |
+| `state()` | `<root>/state` | runtime state (sockets, watcher state) |
+| `socket(name)` | `<root>/state/<name>.sock` | a daemon's Unix socket |
+| `keys()` | `<root>/keys` | RBAC verify / signing keys |
+| `key_file(f)` | `<root>/keys/<f>` | `auth-dev.pub.hex`, ... |
+| `repo()` | `<root>/repo` | canonical repo root (layout within = repo-layout) |
+| `recipes()` | `<root>/recipes` | recipe registries |
+| `catalog()` | `<root>/catalog` | catalog dir |
+| `logs()` | `<root>/logs` | logs dir |
+
+The socket convention is the lever that slims the units: a unit
+that used to pass `--socket ${URLINUX_DATA_ROOT}/state/<bin>.sock`
+now passes nothing, because `socket("<bin>")` computes exactly that
+path. The flag survives only as an override for scratch and test
+trees.
+
+deploy-env owns the *deployment* layout (component subtrees,
+sockets, keys, config). The canonical *repo* layout -- the
+sha-sharded `data/<sha[:2]>/<sha[2:4]>/<sha>` blobs and the
+`pkgs/.../pkg-meta` tree under `repo()` -- stays with `repo-layout`.
+Two crates, two questions: deploy-env answers "where is the root
+and what deployment dirs hang off it"; repo-layout answers "how is
+the repo content addressed inside `repo()`".
 
 ## File format
 
@@ -74,6 +115,30 @@ pub fn data_root() -> Result<Option<Resolved>, Error>;
 /// ("" for the root itself).
 pub fn resolve_data_dir(explicit: Option<PathBuf>, suffix: &str)
     -> Result<Resolved, Error>;
+
+/// The canonical deployment layout under a resolved root.
+pub struct Layout { /* root: PathBuf */ }
+impl Layout {
+    pub fn new(root: impl Into<PathBuf>) -> Self;
+    pub fn root(&self) -> &Path;
+    pub fn component(&self, name: &str) -> PathBuf;  // <root>/<name>
+    pub fn config(&self) -> PathBuf;                 // <root>/config
+    pub fn config_file(&self, file: &str) -> PathBuf;
+    pub fn state(&self) -> PathBuf;                  // <root>/state
+    pub fn socket(&self, name: &str) -> PathBuf;     // <root>/state/<name>.sock
+    pub fn keys(&self) -> PathBuf;                   // <root>/keys
+    pub fn key_file(&self, file: &str) -> PathBuf;
+    pub fn repo(&self) -> PathBuf;                   // <root>/repo
+    pub fn recipes(&self) -> PathBuf;                // <root>/recipes
+    pub fn catalog(&self) -> PathBuf;                // <root>/catalog
+    pub fn logs(&self) -> PathBuf;                   // <root>/logs
+}
+
+impl Resolved { pub fn layout(&self) -> Layout; }   // view a root as a Layout
+
+/// Resolve the root (no suffix) and return its Layout + provenance.
+pub fn resolve_layout(explicit_root: Option<PathBuf>)
+    -> Result<(Layout, Source), Error>;
 ```
 
 `Resolved` carries provenance so binaries can log where an
@@ -86,12 +151,14 @@ Tier 0 utility per
 [`../design/foundations.md`](../design/foundations.md): zero
 external dependencies (std only; `tempfile` dev-only), no
 internal dependencies, one concern. It knows how to *find* the
-root; what lives under it belongs to repo-layout and the
-consumers.
+root and name the deployment dirs that hang off it; how the repo
+*content* is addressed inside `repo()` belongs to repo-layout.
 
 ## Out of scope
 
-- Layout knowledge under the root (repo-layout's job).
+- The canonical *repo* content layout under `repo()` -- sha-sharded
+  blobs and the `pkgs/.../pkg-meta` tree (repo-layout's job).
+  `Layout` names `repo()` itself; repo-layout addresses inside it.
 - Writing deploy.env (the Makefile's `install-units` target owns
   that, atomically).
 - Generic config loading. The file carries deployment-wide
