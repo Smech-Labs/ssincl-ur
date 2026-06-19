@@ -51,16 +51,21 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             other => data_dir = Some(other.to_string()),
         }
     }
-    let data_dir = match data_dir.filter(|d| !d.is_empty()) {
-        Some(d) => d,
-        None => match deploy_env::resolve_data_dir(None, "license") {
-            Ok(r) => {
+    // An explicit positional names the component dir (scratch/test trees);
+    // an omitted one resolves the data root, whose Layout also gives the
+    // canonical socket. Keep the resolved layout only in the env case so an
+    // explicit scratch dir keeps a socket alongside it.
+    let (data_dir, layout) = match data_dir.filter(|d| !d.is_empty()) {
+        Some(d) => (d, None),
+        None => match deploy_env::resolve_layout(None) {
+            Ok((layout, source)) => {
+                let dir = layout.component("license");
                 eprintln!(
                     "license-api serve: data dir {} (from {})",
-                    r.path.display(),
-                    r.source
+                    dir.display(),
+                    source
                 );
-                r.path.display().to_string()
+                (dir.display().to_string(), Some(layout))
             }
             Err(e) => {
                 eprintln!("license-api serve: {e}\n\n{USAGE}");
@@ -122,6 +127,7 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
 
     let socket = socket_override
         .map(PathBuf::from)
+        .or_else(|| layout.as_ref().map(|l| l.socket("license-api")))
         .unwrap_or_else(|| Path::new(&data_dir).join("license-api.sock"));
     if let Some(parent) = socket.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -157,7 +163,9 @@ usage:
     license-api serve [<data-dir>] [--socket PATH]
                                    [--auth-verify-key-hex HEX | --auth-verify-key-file PATH]
         Serve /license/v1/* on a Unix socket (default
-        <data-dir>/license-api.sock). The journal is read from
+        <root>/state/license-api.sock from the resolved data root;
+        <data-dir>/license-api.sock for an explicit scratch dir). The
+        journal is read from
         <data-dir>/journal.sqlite. An omitted <data-dir> resolves from
         $URLINUX_DATA_ROOT or ~/.config/urlinux/deploy.env, suffixed
         /license. The verification key is resolved as:

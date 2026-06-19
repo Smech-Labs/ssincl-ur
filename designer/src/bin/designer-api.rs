@@ -49,12 +49,18 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             other => data_dir = Some(other.to_string()),
         }
     }
-    let data_dir = match data_dir {
-        Some(d) => d,
+    // An explicit positional names the designer component dir
+    // (<root>/designer); an omitted one resolves it from the data root,
+    // whose Layout also gives the canonical root-level socket. Keep the
+    // layout only in the env case so an explicit scratch dir keeps its
+    // socket alongside it.
+    let (data_dir, layout) = match data_dir {
+        Some(d) => (d, None),
         None => match designer::cli::implied_data_dir() {
             Ok((dir, source)) => {
                 eprintln!("designer-api serve: data dir {dir} (from {source})");
-                dir
+                let layout = deploy_env::data_root().ok().flatten().map(|r| r.layout());
+                (dir, layout)
             }
             Err(e) => {
                 eprintln!("designer-api serve: {e}");
@@ -147,6 +153,7 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
 
     let socket = socket_override
         .map(PathBuf::from)
+        .or_else(|| layout.as_ref().map(|l| l.socket("designer-api")))
         .unwrap_or_else(|| dirs.root.join("state/designer-api.sock"));
     if let Some(parent) = socket.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -183,7 +190,9 @@ usage:
     designer-api serve <data-dir> [--socket PATH]
                                   [--auth-verify-key-hex HEX | --auth-verify-key-file PATH]
         Serve /designer/v1/* on a Unix socket (default
-        <data-dir>/state/designer-api.sock). The verification key is
+        <root>/state/designer-api.sock from the resolved data root;
+        <data-dir>/state/designer-api.sock for an explicit scratch dir).
+        The verification key is
         resolved as: --auth-verify-key-hex, else --auth-verify-key-file,
         else <data-dir>/keys/auth.pub.hex, else auth-dev.pub.hex. Note
         the journal + config come from <data-dir>, but the socket and
