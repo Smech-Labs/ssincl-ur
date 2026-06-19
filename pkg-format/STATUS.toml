@@ -2,8 +2,19 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-06-18"
+last_updated = "2026-06-19"
 notes = """
+2026-06-19: new pub fn provided_abi_token(manifest, soname) -> Option<String>.
+The shared reader for a soname's libtool interface token: prefers the `abi`
+provide attribute, else recovers the realname suffix from the manifest's
+[[files]] (a <soname>.<suffix> regular file or <soname> -> <soname>.<suffix>
+symlink), so a manifest emitted before the attr existed still resolves. None
+for a bare soname (realname == soname). Centralizes the derivation pkg-resolve
+and designer's promotion gate both need; consumers treat None as "bare = soname
+is the whole ABI contract = satisfies any floor". +2 tests/units.rs (attr ->
+realname -> none precedence; symlink-target recovery). Additive pub fn,
+api_stable unaffected.
+
 2026-06-18: ProvideAttrs gains optional abi (libtool soname interface token).
 
 ProvideAttrs { abi: Option<String> } -- the realname suffix beyond the

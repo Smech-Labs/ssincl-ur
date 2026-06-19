@@ -185,6 +185,64 @@ fn abi_absent_is_byte_identical_to_pre_abi_form() {
 }
 
 #[test]
+fn provided_abi_token_prefers_attr_then_realname_then_none() {
+    use pkg_format::provided_abi_token;
+    let mut m = sample_manifest();
+    // Explicit attr wins.
+    m.deps.provides.insert(
+        Capability::soname("libgpg-error.so.0"),
+        ProvideAttrs { abi: Some("42.1".into()) },
+    );
+    assert_eq!(
+        provided_abi_token(&m, "libgpg-error.so.0").as_deref(),
+        Some("42.1")
+    );
+    // Attr absent -> recover from the realname regular file.
+    m.deps.provides.insert(
+        Capability::soname("libexpat.so.1"),
+        ProvideAttrs::default(),
+    );
+    m.files.push(FileEntry::Regular(RegularFile {
+        path: "/usr/lib64/libexpat.so.1.12.1".into(),
+        ..Default::default()
+    }));
+    assert_eq!(
+        provided_abi_token(&m, "libexpat.so.1").as_deref(),
+        Some("12.1")
+    );
+    // Bare soname (realname == soname) -> no token.
+    m.deps.provides.insert(
+        Capability::soname("libssl.so.3"),
+        ProvideAttrs::default(),
+    );
+    m.files.push(FileEntry::Regular(RegularFile {
+        path: "/usr/lib64/libssl.so.3".into(),
+        ..Default::default()
+    }));
+    assert_eq!(provided_abi_token(&m, "libssl.so.3"), None);
+}
+
+#[test]
+fn provided_abi_token_recovers_from_symlink_target() {
+    use pkg_format::provided_abi_token;
+    let mut m = sample_manifest();
+    m.deps.provides.insert(
+        Capability::soname("libfoo.so.1"),
+        ProvideAttrs::default(),
+    );
+    m.files.push(FileEntry::Symlink(SymlinkEntry {
+        path: "/usr/lib64/libfoo.so.1".into(),
+        target: "libfoo.so.1.2.3".into(),
+        uid: 0,
+        gid: 0,
+    }));
+    assert_eq!(
+        provided_abi_token(&m, "libfoo.so.1").as_deref(),
+        Some("2.3")
+    );
+}
+
+#[test]
 fn provide_rejects_unknown_attr() {
     let m = sample_manifest();
     let bytes = pkg_format::write(&m);

@@ -103,9 +103,18 @@ value       = "..."   # over canonical-form bytes of the rest of the document
   `libgpg-error.so.0` at interface `42.1`). So a provide may carry an
   `abi` attribute (the realname suffix beyond the soname) and a require
   may carry a `>=<abi>` floor: the interface the consumer linked. The
-  floor is matched against the provider's `abi`, not the package
-  version. Libraries whose realname equals the soname carry no token and
-  fall back to exact-soname matching (empty constraint).
+  floor is matched against the provider's token, not the package version.
+  The provider's token is read from its `abi` attribute, falling back to
+  the realname in its own file manifest (so a manifest emitted before the
+  attribute existed still resolves). A **bare**-soname provider whose
+  realname equals the soname (e.g. OpenSSL's `libssl.so.3`, ABI managed
+  by the soname major plus symbol versioning, not a libtool minor) has no
+  token: the soname is its whole ABI contract, so it **satisfies any
+  floor**. This degradation is deliberate -- it keeps a floor derived
+  from a foreign lineage's realname (a binary seed that encodes the
+  package version into the realname, `libssl.so.3.5.4`) from making a
+  require permanently unsatisfiable against a bare from-source build.
+  `pkg_format::provided_abi_token` is the shared reader.
 - Reserved future namespaces: `python`, `lua`, `perl`, `pkgconfig`, ...
   The set is **open** -- a namespace is a validated lowercase identifier
   `[a-z][a-z0-9_]*`; an unknown-but-well-formed namespace parses, a

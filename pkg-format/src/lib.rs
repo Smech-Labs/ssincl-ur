@@ -285,6 +285,49 @@ pub struct Signature {
     pub value: String,
 }
 
+/// The libtool interface token a manifest advertises for soname `soname`:
+/// the realname suffix beyond `"<soname>."` (`libgpg-error.so.0.42.1`
+/// providing `libgpg-error.so.0` yields `42.1`). Prefers the explicit
+/// `abi` provide attribute (denormalized by the builder), falling back to
+/// the realname found in the file manifest -- a `<soname>.<suffix>` regular
+/// file or a `<soname> -> <soname>.<suffix>` symlink -- so a manifest
+/// emitted before the `abi` attribute existed still yields its token.
+///
+/// `None` for a *bare* soname whose realname equals the soname (e.g.
+/// OpenSSL's `libssl.so.3`): such a library carries no finer interface
+/// generation, so the soname itself is the whole ABI contract. A consumer's
+/// `>=` floor is therefore matched against a `Some` token but treated as
+/// satisfied by a `None` (bare) provider -- see `pkg-resolve`.
+pub fn provided_abi_token(manifest: &Manifest, soname: &str) -> Option<String> {
+    if let Some(attrs) = manifest.deps.provides.get(&Capability::soname(soname)) {
+        if let Some(abi) = &attrs.abi {
+            return Some(abi.clone());
+        }
+    }
+    fn basename(p: &str) -> &str {
+        p.rsplit('/').next().unwrap_or(p)
+    }
+    let prefix = format!("{soname}.");
+    for entry in &manifest.files {
+        match entry {
+            FileEntry::Regular(r) => {
+                if let Some(rest) = basename(&r.path).strip_prefix(&prefix) {
+                    return Some(rest.to_string());
+                }
+            }
+            FileEntry::Symlink(s) => {
+                if basename(&s.path) == soname {
+                    if let Some(rest) = basename(&s.target).strip_prefix(&prefix) {
+                        return Some(rest.to_string());
+                    }
+                }
+            }
+            FileEntry::Directory(_) => {}
+        }
+    }
+    None
+}
+
 /// Strict TOML parse with full schema validation; rejects unknown keys and bad shapes with line+column.
 pub fn parse(bytes: &[u8]) -> Result<Manifest, Error> {
     parse::parse(bytes)
