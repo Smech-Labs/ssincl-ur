@@ -49,18 +49,16 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             other => data_dir = Some(other.to_string()),
         }
     }
-    let data_dir = match data_dir {
-        Some(d) => d,
-        None => match designer::cli::implied_data_dir() {
-            Ok((dir, source)) => {
-                eprintln!("designer-api serve: data dir {dir} (from {source})");
-                dir
-            }
-            Err(e) => {
-                eprintln!("designer-api serve: {e}");
-                return ExitCode::from(2);
-            }
-        },
+    // The positional is the data ROOT; /designer is appended.
+    let data_dir = match designer::cli::resolve_data_dir(data_dir) {
+        Ok((dir, source)) => {
+            eprintln!("designer-api serve: data dir {dir} (from {source})");
+            dir
+        }
+        Err(e) => {
+            eprintln!("designer-api serve: {e}");
+            return ExitCode::from(2);
+        }
     };
     let dirs = DataDirs::at(&data_dir);
 
@@ -187,7 +185,7 @@ const USAGE: &str = "\
 designer-api -- HTTP approval surface over the design journal
 
 usage:
-    designer-api serve <data-dir> [--socket PATH]
+    designer-api serve [<data-root>] [--socket PATH]
                                   [--auth-verify-key-hex HEX | --auth-verify-key-file PATH]
         Serve /designer/v1/* on a Unix socket (default
         <root>/state/designer-api.sock from the resolved data root;

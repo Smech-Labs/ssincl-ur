@@ -60,16 +60,18 @@ fn main() -> ExitCode {
 const USAGE: &str = "\
 designer -- autonomous recipe-crafting agent for urlinux
 
-<data-dir> may be omitted everywhere: it then resolves from
+The <data-root> argument is the data ROOT (e.g. /data); designer
+places itself under <root>/designer -- you never type /designer.
+It may be omitted everywhere: it then resolves from
 $URLINUX_DATA_ROOT or ~/.config/urlinux/deploy.env (the file the
-systemd units read), suffixed /designer. An explicit <data-dir>
-always wins.
+systemd units read). An explicit <data-root> always wins. Passing
+the /designer subdir itself is a hard error (pass its parent).
 
 usage:
-    designer init         <data-dir>                  lay out <data-dir>/, create journal + config.toml
-    designer status       <data-dir>                  report schema version + row counts
-    designer load-closure <data-dir> <closure.toml>   load a closure spec into the journal
-    designer import-registry <data-dir> <closure> <tree-dir> [--note TEXT] [--paused]
+    designer init         <data-root>                  lay out <data-root>/, create journal + config.toml
+    designer status       <data-root>                  report schema version + row counts
+    designer load-closure <data-root> <closure.toml>   load a closure spec into the journal
+    designer import-registry <data-root> <closure> <tree-dir> [--note TEXT] [--paused]
                                                       import an exported registry tree (a dir
                                                       holding registry.toml + recipes/<pkg>/,
                                                       e.g. an untarred `make export` slice) as
@@ -89,7 +91,7 @@ usage:
                                                       instead. A synthesized closure.toml is
                                                       written under data/designer/closures/<closure>/.
                                                       Refuses if the closure name already exists.
-    designer add-seed     <data-dir> <closure> <name>
+    designer add-seed     <data-root> <closure> <name>
                           [--upstream URL] [--recipe-path PATH]
                           [--from-url URL --license SPDX
                                           [--sha256 HEX] [--verify auto|none]
@@ -106,7 +108,7 @@ usage:
                                                       only -- provenance, GPG/sha verification
                                                       notes, and dep-rationale go in [[source]]
                                                       comments or the commit message, not here.
-    designer redo         <data-dir> <closure> <name> --recipe-path PATH [--no-release-bump]
+    designer redo         <data-root> <closure> <name> --recipe-path PATH [--no-release-bump]
                           [--description TEXT] [--homepage URL]
                           [--summary-file PATH]
                                                       re-run designer over an existing
@@ -129,7 +131,7 @@ usage:
                                                       only (what does this package do),
                                                       never provenance or verification
                                                       notes.
-    designer reap         <data-dir> <closure> [--dry-run]
+    designer reap         <data-root> <closure> [--dry-run]
                                                       reclaim a terminal (abandoned/completed)
                                                       closure's on-disk iteration artifacts
                                                       (per-attempt candidate dirs + build logs)
@@ -139,7 +141,7 @@ usage:
                                                       closures and ones with a building target.
                                                       Idempotent. --dry-run reports the
                                                       reclaimable byte total without deleting.
-    designer suggest      <data-dir> <name> --closure <closure> [--detail TEXT] [--source operator|...]
+    designer suggest      <data-root> <name> --closure <closure> [--detail TEXT] [--source operator|...]
                                                       record a seed suggestion for review;
                                                       --closure binds it to an existing
                                                       closure so `designer-mcp
@@ -147,19 +149,19 @@ usage:
                                                       target there (without it the accept
                                                       has nowhere to land)
     designer notify-version
-                          <data-dir> <name> <version> [--detail TEXT]
+                          <data-root> <name> <version> [--detail TEXT]
                                                       record an UpstreamBump seed suggestion
                                                       (upstream-watcher's contribution channel)
-    designer retire-rules <data-dir>                  run the auto-retire policy once;
+    designer retire-rules <data-root>                  run the auto-retire policy once;
                                                       retire curated rules whose failure
                                                       counter has outpaced their success
                                                       counter beyond the configured ratio
     designer seed-classification-corpus
-                          <data-dir> [<corpus.toml>]   load the bundled (or alternative)
+                          <data-root> [<corpus.toml>]   load the bundled (or alternative)
                                                       classification-rule corpus into the
                                                       journal as candidate rules.
                                                       Idempotent over rule slug.
-    designer rule-export  <data-dir> [--out PATH]
+    designer rule-export  <data-root> [--out PATH]
                           [--knowledge-only | --curation-only] [--include-retired]
                                                       write a portable TOML rule bundle. Default
                                                       destination is the shared exchange folder
@@ -169,7 +171,7 @@ usage:
                                                       curation rules; drops ids, scores,
                                                       lifecycle state, timestamps. Deterministic
                                                       (sorted by slug) modulo the meta timestamp.
-    designer rule-import  <data-dir> [bundle.toml | dir]
+    designer rule-import  <data-root> [bundle.toml | dir]
                           [--knowledge-only | --curation-only]
                                                       load rule bundle(s) into the journal. With
                                                       no path, ingests every *.toml in the shared
@@ -179,7 +181,7 @@ usage:
                                                       candidates with zeroed scores (trust is
                                                       re-earned locally); curation rules land
                                                       active. Idempotent over slug.
-    designer license-export <data-dir> [--out PATH] [--include-needs-review]
+    designer license-export <data-root> [--out PATH] [--include-needs-review]
                                                       write the journal's license-scan verdicts
                                                       as a portable TOML bundle. Default
                                                       destination is the shared exchange folder
@@ -194,7 +196,7 @@ usage:
                                                       (they regenerate on first dispatch).
                                                       Deterministic (sorted by recipe + sha-set)
                                                       modulo the meta timestamp.
-    designer license-import <data-dir> [bundle.toml | dir]
+    designer license-import <data-root> [bundle.toml | dir]
                                                       load license-scan verdict bundle(s) into the
                                                       journal. With no path, ingests every *.toml in
                                                       the shared exchange folder data/knowledge/
@@ -206,7 +208,7 @@ usage:
                                                       still open locally as needs_review adopts the
                                                       remote decision in place. A local settled row
                                                       is never overwritten. Idempotent.
-    designer license-gaps <data-dir> [--registry PATH] [--scan | --rescan-needs-review]
+    designer license-gaps <data-root> [--registry PATH] [--scan | --rescan-needs-review]
                                                       walk the canonical registry and report
                                                       every recipe whose current source
                                                       sha-set has no completed license scan
@@ -236,13 +238,13 @@ usage:
                                                       review queue; auto rows and human
                                                       (resolved) decisions are never
                                                       touched.
-    designer dashboard    <data-dir>                  print a one-screen progress snapshot
+    designer dashboard    <data-root>                  print a one-screen progress snapshot
                                                       (per-closure target counts, pending
                                                       proposals, open blocks, pending
                                                       suggestions). journal-only, no
                                                       dispatcher token needed. Compose with
                                                       `watch -n 5 designer dashboard data`.
-    designer review       <data-dir>                  interactive TUI over pending seed
+    designer review       <data-root>                  interactive TUI over pending seed
                                                       suggestions. j/k navigate, a accept,
                                                       r reject, d derive a deny-rule from
                                                       the current row, q quit. ratatui +
@@ -267,7 +269,7 @@ usage:
                                                       trip a semantic lint check, and exit non-zero
                                                       (on drift or any lint error), without
                                                       modifying anything.
-    designer run          <data-dir> [--once | --watch [--poll SECONDS]]
+    designer run          <data-root> [--once | --watch [--poll SECONDS]]
                                                       run the design loop until idle (default),
                                                       one step (--once), or stay resident and
                                                       iterate on every SIGUSR1 wake or every
@@ -278,8 +280,13 @@ usage:
 See docs/components/designer.md for the full architecture.
 ";
 
-fn implied_data_dir(ctx: &str) -> Result<String, ExitCode> {
-    match designer::cli::implied_data_dir() {
+/// Resolve a `<data-root>` argument (explicit `Some`, or implied
+/// `None`) to the designer data dir, logging provenance. The argument
+/// is the data ROOT; `/designer` is appended via
+/// `designer::cli::resolve_data_dir` (the already-suffixed
+/// `/data/designer` form hard-errors).
+fn resolve_data_dir(explicit_root: Option<String>, ctx: &str) -> Result<String, ExitCode> {
+    match designer::cli::resolve_data_dir(explicit_root) {
         Ok((dir, source)) => {
             eprintln!("designer {ctx}: data dir {dir} (from {source})");
             Ok(dir)
@@ -293,7 +300,7 @@ fn implied_data_dir(ctx: &str) -> Result<String, ExitCode> {
 
 /// Leading non-flag tokens, capped at `max` -- the positionals that
 /// precede the first `--flag`. One short of a subcommand's full
-/// arity means the `<data-dir>` positional was omitted.
+/// arity means the `<data-root>` positional was omitted.
 fn leading_count(args: &[String], max: usize) -> usize {
     args.iter()
         .take(max)
@@ -303,13 +310,13 @@ fn leading_count(args: &[String], max: usize) -> usize {
 
 /// Guard for implied-data-dir forms: closure/seed names never
 /// contain `/` and never name an existing directory, so either
-/// almost always means the caller intended `<data-dir>` and forgot
+/// almost always means the caller intended `<data-root>` and forgot
 /// a later positional.
 fn reject_pathlike(ctx: &str, what: &str, value: &str) -> Result<(), ExitCode> {
     if value.contains('/') || Path::new(value).is_dir() {
         eprintln!(
             "designer {ctx}: {what} {value:?} looks like a path; with an implied \
-             data dir the positionals shift left -- pass <data-dir> explicitly \
+             data dir the positionals shift left -- pass <data-root> explicitly \
              if that was one"
         );
         return Err(ExitCode::from(2));
@@ -318,12 +325,9 @@ fn reject_pathlike(ctx: &str, what: &str, value: &str) -> Result<(), ExitCode> {
 }
 
 fn init<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
-    let data_dir = match args.next() {
-        Some(d) => d,
-        None => match implied_data_dir("init") {
-            Ok(d) => d,
-            Err(code) => return code,
-        },
+    let data_dir = match resolve_data_dir(args.next(), "init") {
+        Ok(d) => d,
+        Err(code) => return code,
     };
     let dirs = DataDirs::at(&data_dir);
     if let Err(e) = init_data_dir(&dirs) {
@@ -361,12 +365,9 @@ fn init<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
 }
 
 fn status<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
-    let data_dir = match args.next() {
-        Some(d) => d,
-        None => match implied_data_dir("status") {
-            Ok(d) => d,
-            Err(code) => return code,
-        },
+    let data_dir = match resolve_data_dir(args.next(), "status") {
+        Ok(d) => d,
+        Err(code) => return code,
     };
     let dirs = DataDirs::at(&data_dir);
     let j = match Journal::open_or_init(&dirs.journal_path) {
@@ -400,12 +401,15 @@ fn reap<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let args: Vec<String> = args.collect();
     let lead = leading_count(&args, 2);
     let (data_dir, closure) = match lead {
-        2 => (args[0].clone(), args[1].clone()),
+        2 => match resolve_data_dir(Some(args[0].clone()), "reap") {
+            Ok(d) => (d, args[1].clone()),
+            Err(code) => return code,
+        },
         1 => {
             if let Err(code) = reject_pathlike("reap", "<closure>", &args[0]) {
                 return code;
             }
-            match implied_data_dir("reap") {
+            match resolve_data_dir(None, "reap") {
                 Ok(d) => (d, args[0].clone()),
                 Err(code) => return code,
             }
@@ -645,8 +649,11 @@ fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
 
 fn load_closure<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     let (data_dir, spec_arg) = match (args.next(), args.next()) {
-        (Some(d), Some(s)) => (d, s),
-        (Some(s), None) => match implied_data_dir("load-closure") {
+        (Some(root), Some(s)) => match resolve_data_dir(Some(root), "load-closure") {
+            Ok(d) => (d, s),
+            Err(code) => return code,
+        },
+        (Some(s), None) => match resolve_data_dir(None, "load-closure") {
             Ok(d) => (d, s),
             Err(code) => return code,
         },
@@ -690,19 +697,26 @@ fn load_closure<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
 
 fn import_registry<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let mut args: Vec<String> = args.collect();
-    // Forms: <data-dir> <closure> <tree-dir> [flags], or with an
-    // implied data dir: <closure> <tree-dir> [flags].
-    if leading_count(&args, 3) == 2 {
-        if let Err(code) = reject_pathlike("import-registry", "<closure>", &args[0]) {
-            return code;
-        }
-        match implied_data_dir("import-registry") {
+    // Forms: <data-root> <closure> <tree-dir> [flags], or with an
+    // implied data root: <closure> <tree-dir> [flags].
+    match leading_count(&args, 3) {
+        3 => match resolve_data_dir(Some(args.remove(0)), "import-registry") {
             Ok(d) => args.insert(0, d),
             Err(code) => return code,
+        },
+        2 => {
+            if let Err(code) = reject_pathlike("import-registry", "<closure>", &args[0]) {
+                return code;
+            }
+            match resolve_data_dir(None, "import-registry") {
+                Ok(d) => args.insert(0, d),
+                Err(code) => return code,
+            }
         }
+        _ => {}
     }
     if args.len() < 3 {
-        eprintln!("designer import-registry: needs [<data-dir>] <closure> <tree-dir>");
+        eprintln!("designer import-registry: needs [<data-root>] <closure> <tree-dir>");
         return ExitCode::from(2);
     }
     let data_dir = args[0].clone();
@@ -800,19 +814,26 @@ fn import_registry<I: Iterator<Item = String>>(args: I) -> ExitCode {
 
 fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let mut args: Vec<String> = args.collect();
-    if leading_count(&args, 3) == 2 {
-        for (what, v) in [("<closure>", &args[0]), ("<name>", &args[1])] {
-            if let Err(code) = reject_pathlike("add-seed", what, v) {
-                return code;
-            }
-        }
-        match implied_data_dir("add-seed") {
+    match leading_count(&args, 3) {
+        3 => match resolve_data_dir(Some(args.remove(0)), "add-seed") {
             Ok(d) => args.insert(0, d),
             Err(code) => return code,
+        },
+        2 => {
+            for (what, v) in [("<closure>", &args[0]), ("<name>", &args[1])] {
+                if let Err(code) = reject_pathlike("add-seed", what, v) {
+                    return code;
+                }
+            }
+            match resolve_data_dir(None, "add-seed") {
+                Ok(d) => args.insert(0, d),
+                Err(code) => return code,
+            }
         }
+        _ => {}
     }
     if args.len() < 3 {
-        eprintln!("designer add-seed: needs [<data-dir>] <closure> <name>");
+        eprintln!("designer add-seed: needs [<data-root>] <closure> <name>");
         return ExitCode::from(2);
     }
     let data_dir = &args[0];
@@ -976,7 +997,7 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
     }
 }
 
-/// `designer redo <data-dir> <closure> <name> --recipe-path PATH`
+/// `designer redo <data-root> <closure> <name> --recipe-path PATH`
 /// subcommand body.
 ///
 /// Re-run designer over an existing curated recipe. Clones the
@@ -986,20 +1007,27 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
 /// target -- `designer run`, review proposals, promote.
 fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let mut args: Vec<String> = args.collect();
-    if leading_count(&args, 3) == 2 {
-        for (what, v) in [("<closure>", &args[0]), ("<name>", &args[1])] {
-            if let Err(code) = reject_pathlike("redo", what, v) {
-                return code;
-            }
-        }
-        match implied_data_dir("redo") {
+    match leading_count(&args, 3) {
+        3 => match resolve_data_dir(Some(args.remove(0)), "redo") {
             Ok(d) => args.insert(0, d),
             Err(code) => return code,
+        },
+        2 => {
+            for (what, v) in [("<closure>", &args[0]), ("<name>", &args[1])] {
+                if let Err(code) = reject_pathlike("redo", what, v) {
+                    return code;
+                }
+            }
+            match resolve_data_dir(None, "redo") {
+                Ok(d) => args.insert(0, d),
+                Err(code) => return code,
+            }
         }
+        _ => {}
     }
     if args.len() < 3 {
         eprintln!(
-            "designer redo: needs [<data-dir>] <closure> <name> --recipe-path PATH"
+            "designer redo: needs [<data-root>] <closure> <name> --recipe-path PATH"
         );
         return ExitCode::from(2);
     }
@@ -1187,17 +1215,24 @@ fn fetch_and_write_stub(
 
 fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let mut args: Vec<String> = args.collect();
-    if leading_count(&args, 2) == 1 {
-        if let Err(code) = reject_pathlike("suggest", "<name>", &args[0]) {
-            return code;
-        }
-        match implied_data_dir("suggest") {
+    match leading_count(&args, 2) {
+        2 => match resolve_data_dir(Some(args.remove(0)), "suggest") {
             Ok(d) => args.insert(0, d),
             Err(code) => return code,
+        },
+        1 => {
+            if let Err(code) = reject_pathlike("suggest", "<name>", &args[0]) {
+                return code;
+            }
+            match resolve_data_dir(None, "suggest") {
+                Ok(d) => args.insert(0, d),
+                Err(code) => return code,
+            }
         }
+        _ => {}
     }
     if args.len() < 2 {
-        eprintln!("designer suggest: needs [<data-dir>] <name>");
+        eprintln!("designer suggest: needs [<data-root>] <name>");
         return ExitCode::from(2);
     }
     let data_dir = &args[0];
@@ -1269,7 +1304,7 @@ fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
         Ok(None) => {
             eprintln!(
                 "designer suggest: closure {closure_name:?} does not exist; \
-                 create it first with `designer add-seed <data-dir> {closure_name} <seed>`"
+                 create it first with `designer add-seed <data-root> {closure_name} <seed>`"
             );
             return ExitCode::from(2);
         }
@@ -1306,17 +1341,24 @@ fn suggest<I: Iterator<Item = String>>(args: I) -> ExitCode {
 
 fn notify_version<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let mut args: Vec<String> = args.collect();
-    if leading_count(&args, 3) == 2 {
-        if let Err(code) = reject_pathlike("notify-version", "<name>", &args[0]) {
-            return code;
-        }
-        match implied_data_dir("notify-version") {
+    match leading_count(&args, 3) {
+        3 => match resolve_data_dir(Some(args.remove(0)), "notify-version") {
             Ok(d) => args.insert(0, d),
             Err(code) => return code,
+        },
+        2 => {
+            if let Err(code) = reject_pathlike("notify-version", "<name>", &args[0]) {
+                return code;
+            }
+            match resolve_data_dir(None, "notify-version") {
+                Ok(d) => args.insert(0, d),
+                Err(code) => return code,
+            }
         }
+        _ => {}
     }
     if args.len() < 3 {
-        eprintln!("designer notify-version: needs [<data-dir>] <name> <version>");
+        eprintln!("designer notify-version: needs [<data-root>] <name> <version>");
         return ExitCode::from(2);
     }
     let data_dir = &args[0];
@@ -1374,12 +1416,9 @@ fn notify_version<I: Iterator<Item = String>>(args: I) -> ExitCode {
 }
 
 fn retire_rules<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
-    let data_dir = match args.next() {
-        Some(d) => d,
-        None => match implied_data_dir("retire-rules") {
-            Ok(d) => d,
-            Err(code) => return code,
-        },
+    let data_dir = match resolve_data_dir(args.next(), "retire-rules") {
+        Ok(d) => d,
+        Err(code) => return code,
     };
     // Journal-only: bypass Runner::open so an operator can run
     // retire-rules against an idle data dir without a live
@@ -1425,22 +1464,28 @@ fn seed_classification_corpus<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // is implied; anything else is the data dir (the pre-deploy-env
     // form).
     let (data_dir, alt_path) = match args.len() {
-        0 => match implied_data_dir("seed-classification-corpus") {
+        0 => match resolve_data_dir(None, "seed-classification-corpus") {
             Ok(d) => (d, None),
             Err(code) => return code,
         },
         1 if args[0].ends_with(".toml") || Path::new(&args[0]).is_file() => {
-            match implied_data_dir("seed-classification-corpus") {
+            match resolve_data_dir(None, "seed-classification-corpus") {
                 Ok(d) => (d, Some(args[0].clone())),
                 Err(code) => return code,
             }
         }
-        1 => (args[0].clone(), None),
-        2 => (args[0].clone(), Some(args[1].clone())),
+        1 => match resolve_data_dir(Some(args[0].clone()), "seed-classification-corpus") {
+            Ok(d) => (d, None),
+            Err(code) => return code,
+        },
+        2 => match resolve_data_dir(Some(args[0].clone()), "seed-classification-corpus") {
+            Ok(d) => (d, Some(args[1].clone())),
+            Err(code) => return code,
+        },
         _ => {
             eprintln!(
                 "designer seed-classification-corpus: too many arguments \
-                 (takes [<data-dir>] [<corpus.toml>])"
+                 (takes [<data-root>] [<corpus.toml>])"
             );
             return ExitCode::from(2);
         }
@@ -1487,11 +1532,14 @@ fn seed_classification_corpus<I: Iterator<Item = String>>(args: I) -> ExitCode {
 
 fn rule_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let mut args: Vec<String> = args.collect();
-    if leading_count(&args, 1) == 0 {
-        match implied_data_dir("rule-export") {
-            Ok(d) => args.insert(0, d),
-            Err(code) => return code,
-        }
+    let explicit_root = if leading_count(&args, 1) == 1 {
+        Some(args.remove(0))
+    } else {
+        None
+    };
+    match resolve_data_dir(explicit_root, "rule-export") {
+        Ok(d) => args.insert(0, d),
+        Err(code) => return code,
     }
     let data_dir = &args[0];
     let mut out_path: Option<String> = None;
@@ -1599,11 +1647,14 @@ fn rule_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
 
 fn license_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let mut args: Vec<String> = args.collect();
-    if leading_count(&args, 1) == 0 {
-        match implied_data_dir("license-export") {
-            Ok(d) => args.insert(0, d),
-            Err(code) => return code,
-        }
+    let explicit_root = if leading_count(&args, 1) == 1 {
+        Some(args.remove(0))
+    } else {
+        None
+    };
+    match resolve_data_dir(explicit_root, "license-export") {
+        Ok(d) => args.insert(0, d),
+        Err(code) => return code,
     }
     let data_dir = &args[0];
     let mut out_path: Option<String> = None;
@@ -1715,30 +1766,30 @@ fn rule_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // a bundle; a dir holding journal.sqlite is the data dir; beyond
     // that, a resolvable data root makes it a bundle dir, no root
     // makes it the data dir.
-    let implied = |args: &[String], rest_from: usize| match implied_data_dir("rule-import") {
-        Ok(d) => Ok((d, args[rest_from..].to_vec())),
-        Err(code) => Err(code),
-    };
-    let split = match args.first() {
-        None => implied(&args, 0),
-        Some(a) if a.starts_with("--") => implied(&args, 0),
+    // Decide whether the leading positional is the data ROOT or a
+    // bundle path, then resolve the root (explicit or implied) once.
+    // `<root>/designer/journal.sqlite` marks a real data root.
+    let (explicit_root, rest): (Option<String>, Vec<String>) = match args.first() {
+        None => (None, args.clone()),
+        Some(a) if a.starts_with("--") => (None, args.clone()),
         Some(a) => {
             let p = Path::new(a);
             if a.ends_with(".toml") || p.is_file() {
-                implied(&args, 0)
-            } else if p.join("journal.sqlite").exists() {
-                Ok((a.clone(), args[1..].to_vec()))
+                (None, args.clone())
+            } else if p.join("designer").join("journal.sqlite").exists() {
+                (Some(a.clone()), args[1..].to_vec())
             } else if matches!(deploy_env::data_root(), Ok(Some(_))) {
-                implied(&args, 0)
+                (None, args.clone())
             } else {
-                Ok((a.clone(), args[1..].to_vec()))
+                (Some(a.clone()), args[1..].to_vec())
             }
         }
     };
-    let (data_dir, args) = match split {
-        Ok(s) => s,
+    let data_dir = match resolve_data_dir(explicit_root, "rule-import") {
+        Ok(d) => d,
         Err(code) => return code,
     };
+    let args = rest;
     let data_dir = &data_dir;
     let mut explicit: Option<String> = None;
     let mut knowledge = true;
@@ -1832,30 +1883,30 @@ fn license_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // existing file is a bundle; a dir holding journal.sqlite is the
     // data dir; beyond that a resolvable data root makes it a bundle
     // path, no root makes it the data dir.
-    let implied = |args: &[String], rest_from: usize| match implied_data_dir("license-import") {
-        Ok(d) => Ok((d, args[rest_from..].to_vec())),
-        Err(code) => Err(code),
-    };
-    let split = match args.first() {
-        None => implied(&args, 0),
-        Some(a) if a.starts_with("--") => implied(&args, 0),
+    // Same leading-positional tiebreak as rule-import, against the
+    // arg-is-the-root convention: `<root>/designer/journal.sqlite`
+    // marks a data root; otherwise the leading arg is a bundle path.
+    let (explicit_root, rest): (Option<String>, Vec<String>) = match args.first() {
+        None => (None, args.clone()),
+        Some(a) if a.starts_with("--") => (None, args.clone()),
         Some(a) => {
             let p = Path::new(a);
             if a.ends_with(".toml") || p.is_file() {
-                implied(&args, 0)
-            } else if p.join("journal.sqlite").exists() {
-                Ok((a.clone(), args[1..].to_vec()))
+                (None, args.clone())
+            } else if p.join("designer").join("journal.sqlite").exists() {
+                (Some(a.clone()), args[1..].to_vec())
             } else if matches!(deploy_env::data_root(), Ok(Some(_))) {
-                implied(&args, 0)
+                (None, args.clone())
             } else {
-                Ok((a.clone(), args[1..].to_vec()))
+                (Some(a.clone()), args[1..].to_vec())
             }
         }
     };
-    let (data_dir, args) = match split {
-        Ok(s) => s,
+    let data_dir = match resolve_data_dir(explicit_root, "license-import") {
+        Ok(d) => d,
         Err(code) => return code,
     };
+    let args = rest;
     let mut explicit: Option<String> = None;
     for a in &args {
         if a.starts_with("--") {
@@ -1925,13 +1976,10 @@ fn license_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
 fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let args: Vec<String> = args.collect();
     let lead = leading_count(&args, 1);
-    let data_dir = if lead == 1 {
-        args[0].clone()
-    } else {
-        match implied_data_dir("license-gaps") {
-            Ok(d) => d,
-            Err(code) => return code,
-        }
+    let explicit_root = if lead == 1 { Some(args[0].clone()) } else { None };
+    let data_dir = match resolve_data_dir(explicit_root, "license-gaps") {
+        Ok(d) => d,
+        Err(code) => return code,
     };
     let mut registry_arg: Option<String> = None;
     let mut do_scan = false;
@@ -1966,7 +2014,7 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
     if !dirs.journal_path.is_file() {
         eprintln!(
             "designer license-gaps: no journal at {}; run `designer init` first \
-             or pass the right <data-dir>",
+             or pass the right <data-root>",
             dirs.journal_path.display()
         );
         return ExitCode::from(2);
@@ -2227,12 +2275,9 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
 }
 
 fn dashboard<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
-    let data_dir = match args.next() {
-        Some(d) => d,
-        None => match implied_data_dir("dashboard") {
-            Ok(d) => d,
-            Err(code) => return code,
-        },
+    let data_dir = match resolve_data_dir(args.next(), "dashboard") {
+        Ok(d) => d,
+        Err(code) => return code,
     };
     let dirs = DataDirs::at(&data_dir);
     let journal = match Journal::open_or_init(&dirs.journal_path) {
@@ -2349,18 +2394,15 @@ fn dashboard<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         }
     }
     println!();
-    println!("  decide via: designer-mcp serve <data-dir> (then proposal_decide / block_resolve / suggestion_accept)");
-    println!("  or query : designer status <data-dir>");
+    println!("  decide via: designer-mcp serve <data-root> (then proposal_decide / block_resolve / suggestion_accept)");
+    println!("  or query : designer status <data-root>");
     ExitCode::SUCCESS
 }
 
 fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
-    let data_dir = match args.next() {
-        Some(d) => d,
-        None => match implied_data_dir("review") {
-            Ok(d) => d,
-            Err(code) => return code,
-        },
+    let data_dir = match resolve_data_dir(args.next(), "review") {
+        Ok(d) => d,
+        Err(code) => return code,
     };
     let dirs = DataDirs::at(&data_dir);
     let journal = match Journal::open_or_init(&dirs.journal_path) {
@@ -2432,13 +2474,14 @@ fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
 
 fn run<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let mut collected: Vec<String> = args.collect();
-    let data_dir = if leading_count(&collected, 1) == 1 {
-        collected.remove(0)
+    let explicit_root = if leading_count(&collected, 1) == 1 {
+        Some(collected.remove(0))
     } else {
-        match implied_data_dir("run") {
-            Ok(d) => d,
-            Err(code) => return code,
-        }
+        None
+    };
+    let data_dir = match resolve_data_dir(explicit_root, "run") {
+        Ok(d) => d,
+        Err(code) => return code,
     };
     let mut once = false;
     let mut watch = false;

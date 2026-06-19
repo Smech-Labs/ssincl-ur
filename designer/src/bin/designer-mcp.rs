@@ -30,18 +30,16 @@ fn main() -> ExitCode {
 }
 
 fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
-    let data_dir = match args.next() {
-        Some(d) => d,
-        None => match designer::cli::implied_data_dir() {
-            Ok((dir, source)) => {
-                eprintln!("designer-mcp serve: data dir {dir} (from {source})");
-                dir
-            }
-            Err(e) => {
-                eprintln!("designer-mcp serve: {e}");
-                return ExitCode::from(2);
-            }
-        },
+    // The argument is the data ROOT; /designer is appended.
+    let data_dir = match designer::cli::resolve_data_dir(args.next()) {
+        Ok((dir, source)) => {
+            eprintln!("designer-mcp serve: data dir {dir} (from {source})");
+            dir
+        }
+        Err(e) => {
+            eprintln!("designer-mcp serve: {e}");
+            return ExitCode::from(2);
+        }
     };
     let dirs = DataDirs::at(&data_dir);
     let journal = match Journal::open_or_init(&dirs.journal_path) {
@@ -131,7 +129,10 @@ const USAGE: &str = "\
 designer-mcp -- read-mostly MCP server over the design journal
 
 usage:
-    designer-mcp serve <data-dir>   start the JSON-RPC 2.0 MCP server on stdio
+    designer-mcp serve [<data-root>]   start the JSON-RPC 2.0 MCP server on stdio
+                                    (<data-root> is the data root; designer uses
+                                    <root>/designer. Omit to resolve from
+                                    $URLINUX_DATA_ROOT / deploy.env.)
     designer-mcp version
 
 Tools advertised today:
