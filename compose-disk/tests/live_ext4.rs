@@ -136,6 +136,9 @@ fn materializes_live_closure_into_ext4() {
         None => TempOr::Temp(tempfile::tempdir().unwrap()),
     };
     let staging_dir = out_dir.path().join("rootfs");
+    // Start clean: extraction layers onto the tree, so a stale dir from a
+    // previous run (e.g. an old package set) would leave orphan files behind.
+    let _ = std::fs::remove_dir_all(&staging_dir);
     std::fs::create_dir_all(&staging_dir).unwrap();
 
     let composer = compose_disk::open_writable_root(
