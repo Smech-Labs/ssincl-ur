@@ -51,21 +51,16 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             other => data_dir = Some(other.to_string()),
         }
     }
-    // An explicit positional names the component dir (scratch/test trees);
-    // an omitted one resolves the data root, whose Layout also gives the
-    // canonical socket. Keep the resolved layout only in the env case so an
-    // explicit scratch dir keeps a socket alongside it.
-    let (data_dir, layout) = match data_dir.filter(|d| !d.is_empty()) {
-        Some(d) => (d, None),
-        None => match deploy_env::resolve_layout(None) {
-            Ok((layout, source)) => {
-                let dir = layout.component("license");
+    let data_dir = match data_dir.filter(|d| !d.is_empty()) {
+        Some(d) => d,
+        None => match deploy_env::resolve_data_dir(None, "license") {
+            Ok(r) => {
                 eprintln!(
                     "license-api serve: data dir {} (from {})",
-                    dir.display(),
-                    source
+                    r.path.display(),
+                    r.source
                 );
-                (dir.display().to_string(), Some(layout))
+                r.path.display().to_string()
             }
             Err(e) => {
                 eprintln!("license-api serve: {e}\n\n{USAGE}");
@@ -125,9 +120,15 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         }
     };
 
+    // Socket: explicit override, else the canonical
+    // <root>/state/license-api.sock from the resolved data root
+    // (URLINUX_DATA_ROOT / deploy.env), so it lands where dispatch-web
+    // connects regardless of whether <data-dir> was passed as an explicit
+    // component path. Only with no data root at all does it fall back beside
+    // the data dir.
     let socket = socket_override
         .map(PathBuf::from)
-        .or_else(|| layout.as_ref().map(|l| l.socket("license-api")))
+        .or_else(|| deploy_env::data_root().ok().flatten().map(|r| r.layout().socket("license-api")))
         .unwrap_or_else(|| Path::new(&data_dir).join("license-api.sock"));
     if let Some(parent) = socket.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -164,7 +165,7 @@ usage:
                                    [--auth-verify-key-hex HEX | --auth-verify-key-file PATH]
         Serve /license/v1/* on a Unix socket (default
         <root>/state/license-api.sock from the resolved data root;
-        <data-dir>/license-api.sock for an explicit scratch dir). The
+        <data-dir>/license-api.sock only when no data root is set). The
         journal is read from
         <data-dir>/journal.sqlite. An omitted <data-dir> resolves from
         $URLINUX_DATA_ROOT or ~/.config/urlinux/deploy.env, suffixed

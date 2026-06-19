@@ -49,18 +49,12 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             other => data_dir = Some(other.to_string()),
         }
     }
-    // An explicit positional names the designer component dir
-    // (<root>/designer); an omitted one resolves it from the data root,
-    // whose Layout also gives the canonical root-level socket. Keep the
-    // layout only in the env case so an explicit scratch dir keeps its
-    // socket alongside it.
-    let (data_dir, layout) = match data_dir {
-        Some(d) => (d, None),
+    let data_dir = match data_dir {
+        Some(d) => d,
         None => match designer::cli::implied_data_dir() {
             Ok((dir, source)) => {
                 eprintln!("designer-api serve: data dir {dir} (from {source})");
-                let layout = deploy_env::data_root().ok().flatten().map(|r| r.layout());
-                (dir, layout)
+                dir
             }
             Err(e) => {
                 eprintln!("designer-api serve: {e}");
@@ -151,9 +145,15 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         .and_then(|p| p.parent())
         .map(|p| p.join("scratch"));
 
+    // Socket: explicit override, else the canonical
+    // <root>/state/designer-api.sock from the resolved data root
+    // (URLINUX_DATA_ROOT / deploy.env), so it lands where dispatch-web
+    // connects regardless of whether <data-dir> was passed as the explicit
+    // designer subtree. Only with no data root at all does it fall back under
+    // the designer dir.
     let socket = socket_override
         .map(PathBuf::from)
-        .or_else(|| layout.as_ref().map(|l| l.socket("designer-api")))
+        .or_else(|| deploy_env::data_root().ok().flatten().map(|r| r.layout().socket("designer-api")))
         .unwrap_or_else(|| dirs.root.join("state/designer-api.sock"));
     if let Some(parent) = socket.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -191,7 +191,7 @@ usage:
                                   [--auth-verify-key-hex HEX | --auth-verify-key-file PATH]
         Serve /designer/v1/* on a Unix socket (default
         <root>/state/designer-api.sock from the resolved data root;
-        <data-dir>/state/designer-api.sock for an explicit scratch dir).
+        <data-dir>/state/designer-api.sock only when no data root is set).
         The verification key is
         resolved as: --auth-verify-key-hex, else --auth-verify-key-file,
         else <data-dir>/keys/auth.pub.hex, else auth-dev.pub.hex. Note
