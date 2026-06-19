@@ -697,19 +697,25 @@ fn provides(m: &Manifest, cap: &Capability, constraint: &VersionConstraint) -> b
     if cap.namespace.as_str() == "interp" {
         return provides_interp(m, &cap.name);
     }
-    let Some(attrs) = m.deps.provides.get(cap) else {
+    if !m.deps.provides.contains_key(cap) {
         return false;
-    };
+    }
     // A `soname` require's constraint is the libtool interface floor, compared
-    // against the provider's advertised abi token (the realname suffix), not
-    // the package version -- the soname major stays stable across additive
-    // interface bumps. A provide with no abi (realname == soname, or a
-    // pre-abi manifest) satisfies only an unconstrained (`Any`) require, so an
-    // older library can never satisfy a real floor.
+    // against the provider's interface token (the realname suffix beyond the
+    // soname), not the package version -- the soname major stays stable across
+    // additive interface bumps. The token is read from the provider's `abi`
+    // attribute, falling back to its realname in the file manifest.
+    //
+    // A *bare*-soname provider (no token: realname == soname, e.g. OpenSSL's
+    // `libssl.so.3`) carries no finer generation, so the soname is the whole
+    // ABI contract and it satisfies the require unconditionally. This is also
+    // what keeps a floor that was derived from a foreign lineage's realname
+    // (a Fedora seed encoding the package version into the realname) from
+    // wedging resolution against our bare from-source build.
     if cap.namespace.as_str() == "soname" {
-        return match &attrs.abi {
-            Some(abi) => constraint.matches(abi),
-            None => matches!(constraint, VersionConstraint::Any),
+        return match pkg_format::provided_abi_token(m, &cap.name) {
+            Some(abi) => constraint.matches(&abi),
+            None => true,
         };
     }
     constraint.matches(&m.package.version)
@@ -844,6 +850,21 @@ mod tests {
         man
     }
 
+    /// A provider whose token is carried only by its on-disk realname
+    /// (no `abi` attribute) -- a manifest emitted before the attr existed.
+    fn soname_provider_via_realname(soname: &str, realname: &str) -> Manifest {
+        use pkg_format::{FileEntry, RegularFile};
+        let mut man = m("1.61", 1);
+        man.deps
+            .provides
+            .insert(pkg_format::Capability::soname(soname), Default::default());
+        man.files.push(FileEntry::Regular(RegularFile {
+            path: format!("/usr/lib64/{realname}"),
+            ..Default::default()
+        }));
+        man
+    }
+
     fn floor_satisfied(provider: &Manifest, soname: &str, constraint: &str) -> bool {
         super::provides(
             provider,
@@ -864,12 +885,26 @@ mod tests {
     }
 
     #[test]
-    fn soname_provide_without_abi_satisfies_only_unconstrained() {
-        // The gnupg near-miss: an old libgpg-error (no abi token) must NOT
-        // satisfy a real floor, but still satisfies a bare soname require.
-        let old = soname_provider("libgpg-error.so.0", None);
+    fn bare_soname_provider_satisfies_any_floor() {
+        // OpenSSL ships a bare `libssl.so.3` (realname == soname, no token).
+        // The soname is the whole ABI contract, so it satisfies any floor --
+        // including one derived from a foreign lineage's versioned realname
+        // (the Fedora-seed `libssl.so.3.5.4` -> `>=5.4` artifact). Without
+        // this, a bare from-source build could never satisfy that floor.
+        let bare = soname_provider("libssl.so.3", None);
+        assert!(floor_satisfied(&bare, "libssl.so.3", ""));
+        assert!(floor_satisfied(&bare, "libssl.so.3", "*"));
+        assert!(floor_satisfied(&bare, "libssl.so.3", ">=5.4"));
+    }
+
+    #[test]
+    fn realname_token_is_recovered_when_abi_attr_absent() {
+        // A libtool lib built before the abi attr existed still exposes its
+        // interface via the realname, so a real floor is enforced: an old
+        // libgpg-error (so.0.38.0) does NOT satisfy gnupg's >=42.1.
+        let old = soname_provider_via_realname("libgpg-error.so.0", "libgpg-error.so.0.38.0");
+        assert!(floor_satisfied(&old, "libgpg-error.so.0", ">=38.0"));
         assert!(floor_satisfied(&old, "libgpg-error.so.0", ""));
-        assert!(floor_satisfied(&old, "libgpg-error.so.0", "*"));
         assert!(!floor_satisfied(&old, "libgpg-error.so.0", ">=42.1"));
     }
 

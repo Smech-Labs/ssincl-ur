@@ -2,8 +2,21 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
-last_updated = "2026-06-18"
+last_updated = "2026-06-19"
 notes = """
+2026-06-19: soname floor matching is now provider-decides. provides() reads the
+provider's interface token via pkg_format::provided_abi_token (abi attr, else
+realname fallback) and: token present -> compare floor; token absent (bare
+soname, realname == soname) -> satisfy unconditionally. Replaces the prior
+"no token => only Any" rule, which deadlocked a bare from-source provider
+(OpenSSL libssl.so.3) against a floor a binary seed had derived from a
+version-encoding realname (libssl.so.3.5.4 -> >=5.4). The soname is a bare
+lib's whole ABI contract, so it fulfils the require; a real libtool lib still
+enforces via its realname token. Tests updated: bare_soname_provider_satisfies_
+any_floor, realname_token_is_recovered_when_abi_attr_absent (so.0.38.0 still
+fails >=42.1).
+
+2026-06-18: soname requires are now abi-floor aware. provides() (resolver.rs)
 2026-06-18: soname requires are now abi-floor aware. provides() (resolver.rs)
 no longer treats a soname require's constraint as a package-version compare;
 for namespace==soname it matches the constraint against the provider's
