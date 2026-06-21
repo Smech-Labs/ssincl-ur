@@ -85,6 +85,18 @@ pub struct Config {
     /// [`RegistryConfig::default_stage_repo`] must resolve here.
     #[serde(default)]
     pub stage_repos: Vec<StageRepoConfig>,
+    /// Hex-encoded 32-byte Ed25519 seed for the bootstrap fixed-point
+    /// attestation key (`SigningKeyRole::Attestation`). Distinct from
+    /// any per-stage hot key. Consumed only by `POST /api/v1/round` to
+    /// sign a passing round's attestation; a round still reports
+    /// progress / divergence without it, only the attestation write
+    /// fails. **v0 dev-mode only**, same caveat as
+    /// [`StageRepoConfig::signing_key_seed_hex`]: production loads the
+    /// attestation key from an offline/HSM-backed signer, never the
+    /// config file. Attestation key custody is an open question in
+    /// `docs/design/bootstrap-rebuild.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation_key_seed_hex: Option<String>,
     /// Where scratch (designer / `_scratch`) builds publish their
     /// pkg-meta + payload artefacts. Each scratch job writes under
     /// `<scratch_repo_root>/<job-id>/...`. No TUF metadata is rolled
@@ -417,6 +429,7 @@ mod tests {
             worker_run_pipeline: false,
             registries: vec![],
             stage_repos: vec![],
+            attestation_key_seed_hex: None,
             scratch_repo_root: scratch,
             license_reference_dir: None,
             gc: GcConfig::default(),

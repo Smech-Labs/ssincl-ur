@@ -159,6 +159,7 @@ fn build_fixture() -> Fixture {
         stage_repos: Arc::new(Vec::new()),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
         state_dir: state_dir.clone(),
     };
     let router = routes(app_state);
@@ -398,6 +399,36 @@ async fn converge_unknown_registry_returns_404() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+fn round_request(role: Role, registry: &str) -> Request<Body> {
+    let (name, value) = auth_header(role);
+    let body = serde_json::json!({
+        "registry": registry,
+        "stage1": "bootstrap-stage1",
+        "stage2": "bootstrap-stage2",
+    });
+    Request::builder()
+        .method("POST")
+        .uri("/api/v1/round")
+        .header(name, value)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn round_with_viewer_returns_403() {
+    let fx = build_fixture();
+    let (status, _) = send(fx.router, round_request(Role::Viewer, "test")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn round_unknown_registry_returns_404() {
+    let fx = build_fixture();
+    let (status, _) = send(fx.router, round_request(Role::Operator, "ghost")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
     // Custom fixture: the "test" registry (m4 leaf, make->m4) with a
@@ -448,6 +479,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         }]),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
         state_dir,
     };
     let router = routes(app_state);
@@ -512,6 +544,7 @@ async fn converge_status_reports_built_buildable_blocked() {
         }]),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
         state_dir,
     };
     let router = routes(app_state);
@@ -893,6 +926,7 @@ unpack_to = "."
         stage_repos: Arc::new(Vec::new()),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
         state_dir,
     };
     let router = routes(app_state);

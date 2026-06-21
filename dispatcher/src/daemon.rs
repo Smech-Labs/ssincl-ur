@@ -122,6 +122,7 @@ impl Daemon {
             source_diff: Arc::new(crate::source_diff::SourceDiffCache::new(
                 &config.state_dir,
             )),
+            attestation_key_seed_hex: config.attestation_key_seed_hex.clone(),
         };
 
         Ok(Daemon { config, app_state })
@@ -510,6 +511,114 @@ pub(crate) async fn converge_once(
         }
     }
     report
+}
+
+/// `POST /api/v1/round` backend: evaluate one bootstrap rebuild round.
+/// Loads the registry, resolves the stage repos, and runs the round
+/// driver off the tokio threads (registry load + manifest reads are
+/// blocking IO). Returns the outcome; the only side effect is the
+/// attestation write on a passing round.
+pub(crate) async fn round_once(
+    app: &AppState,
+    registry_name: &str,
+    stage1: &str,
+    stage2: &str,
+) -> Result<crate::round::RoundOutcome, Error> {
+    let registries = app.registries.clone();
+    let stage_repos = app.stage_repos.clone();
+    let arch = app.converge.arch.clone();
+    let att_seed = app.attestation_key_seed_hex.clone();
+    let registry_name = registry_name.to_string();
+    let stage1 = stage1.to_string();
+    let stage2 = stage2.to_string();
+    tokio::task::spawn_blocking(move || {
+        round_blocking(
+            &registries,
+            &stage_repos,
+            &arch,
+            att_seed.as_deref(),
+            &registry_name,
+            &stage1,
+            &stage2,
+        )
+    })
+    .await
+    .map_err(|e| Error::State {
+        message: format!("round task join error: {e}"),
+    })?
+}
+
+fn round_blocking(
+    registries: &[RegistryConfig],
+    stage_repos: &[StageRepoConfig],
+    arch: &str,
+    att_seed_hex: Option<&str>,
+    registry_name: &str,
+    stage1: &str,
+    stage2: &str,
+) -> Result<crate::round::RoundOutcome, Error> {
+    let reg_cfg = registries
+        .iter()
+        .find(|r| r.name == registry_name)
+        .ok_or_else(|| Error::RegistryUnknown(registry_name.to_string()))?;
+    let registry = autobuilder_deps::load(&reg_cfg.local_path)?;
+    let registry_sha = git_head_sha(&reg_cfg.local_path).unwrap_or_default();
+    let signer = attestation_signer(att_seed_hex)?;
+    let attestation_pubkey = signer
+        .public_key(crate::signing::SigningKeyRole::Attestation)
+        .unwrap_or([0u8; 32]);
+    let env = crate::round::DispatcherRoundEnv {
+        registry: &registry,
+        registry_name,
+        registry_sha: &registry_sha,
+        stage_repos,
+        stage1_repo: stage1,
+        stage2_repo: stage2,
+        arch,
+        signer: &signer,
+        attestation_pubkey,
+    };
+    crate::round::run_round(&env)
+}
+
+/// Build the attestation signer from the configured seed. With no seed
+/// the service holds no Attestation key: progress / divergence rounds
+/// run fine, only the attestation write on a passing round errors with
+/// a clear "no key configured" message.
+fn attestation_signer(
+    seed_hex: Option<&str>,
+) -> Result<crate::signing_hot::HotSigningService, Error> {
+    let svc = crate::signing_hot::HotSigningService::new();
+    match seed_hex {
+        None => Ok(svc),
+        Some(hex) => {
+            let bytes = hex::decode(hex).map_err(|e| Error::ConfigInvalid {
+                message: format!("attestation_key_seed_hex: {e}"),
+            })?;
+            let seed: [u8; 32] = bytes.try_into().map_err(|_| Error::ConfigInvalid {
+                message: "attestation_key_seed_hex must be 32 bytes (64 hex chars)".to_string(),
+            })?;
+            Ok(svc.with_attestation_seed(seed))
+        }
+    }
+}
+
+/// Best-effort `git rev-parse HEAD` for the registry's recipe checkout,
+/// recorded in the attestation as provenance. Empty on any failure (not
+/// a git repo, git absent) -- the attestation's trust is its signature,
+/// not this field.
+fn git_head_sha(repo: &std::path::Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() { None } else { Some(s) }
 }
 
 /// Build the convergence guard for one registry from only the backoff

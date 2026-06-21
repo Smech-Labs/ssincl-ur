@@ -27,12 +27,13 @@
 use std::path::{Path, PathBuf};
 
 use pkg_format::Manifest;
+use serde::Serialize;
 
 use crate::Error;
 use crate::fixed_point::{FixedPoint, compare};
 
 /// How far a stage's registry has converged against its output repo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct StageProgress {
     pub built: usize,
     /// Recipes not yet built at current N-V-R (buildable now + blocked).
@@ -46,7 +47,7 @@ impl StageProgress {
 }
 
 /// The terminal (or pending) state of one round evaluation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum RoundOutcome {
     /// Stage1 has not finished building. Nothing to verify yet.
     Stage1Incomplete(StageProgress),

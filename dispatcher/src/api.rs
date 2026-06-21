@@ -76,6 +76,10 @@ pub struct AppState {
     /// Materializer for the `/source-diff/*` endpoints: unpacks cached
     /// tarball pairs into an LRU-bounded scratch root and diffs them.
     pub source_diff: Arc<crate::source_diff::SourceDiffCache>,
+    /// Hex attestation-key seed for `POST /api/v1/round` (dev-mode).
+    /// `None` -> a passing round cannot be attested; progress and
+    /// divergence outcomes still return. See [`crate::config::Config`].
+    pub attestation_key_seed_hex: Option<String>,
 }
 
 /// Build the API router with all v1 endpoints attached.
@@ -84,6 +88,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/jobs", get(list_jobs).post(submit_job))
         .route("/api/v1/converge", post(converge))
         .route("/api/v1/converge/status", get(converge_status))
+        .route("/api/v1/round", post(round))
         .route("/api/v1/slots", get(slots_status))
         .route("/api/v1/jobs/{id}", get(get_job).delete(cancel_job))
         .route("/api/v1/jobs/{id}/events", get(job_events_stream))
@@ -576,6 +581,44 @@ async fn converge(
     audit_action(&app, &claims, "converge", &audit_target);
     let report = crate::daemon::converge_once(&app, req.registry.as_deref()).await;
     Ok(Json(report))
+}
+
+#[derive(Debug, Deserialize)]
+struct RoundRequest {
+    /// The bootstrap registry whose recipes both legs build.
+    registry: String,
+    /// Earlier stage's output repo (e.g. `bootstrap-stage1`).
+    stage1: String,
+    /// Witness stage's output repo (e.g. `bootstrap-stage2`).
+    stage2: String,
+}
+
+/// POST /api/v1/round -- evaluate one bootstrap rebuild round on
+/// demand. Gates stage2 on stage1 being complete and closed, then
+/// fixed-point-checks stage1 == stage2 and, on a pass, emits a signed
+/// attestation. The building itself is convergence's job; this verifies
+/// and attests. Operator role, scoped to the registry. Idempotent:
+/// until both legs converge it just reports progress, so an operator
+/// can poll it. See `docs/design/bootstrap-rebuild.md`.
+async fn round(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<RoundRequest>,
+) -> Result<Json<crate::round::RoundOutcome>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Operator)?;
+    require_scope(&app, &claims, Some(&req.registry), None)?;
+    if !app.registries.iter().any(|r| r.name == req.registry) {
+        return Err(ApiErr::new(
+            StatusCode::NOT_FOUND,
+            ERR_NOT_FOUND,
+            format!("registry {}", req.registry),
+        ));
+    }
+    audit_action(&app, &claims, "round", &format!("round/{}", req.registry));
+    let outcome = crate::daemon::round_once(&app, &req.registry, &req.stage1, &req.stage2)
+        .await
+        .map_err(ApiErr::from)?;
+    Ok(Json(outcome))
 }
 
 /// GET /api/v1/converge/status -- read-only convergence status for

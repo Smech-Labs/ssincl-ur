@@ -69,6 +69,7 @@ fn main() -> ExitCode {
         "rebuild" => rebuild(&args),
         "rebuild-world" => rebuild_world(&args),
         "converge" => converge(&args),
+        "round" => round(&args),
         "cancel" => cancel(&args),
         "runs" => runs(&args),
         "jobs" => jobs(&args),
@@ -121,7 +122,7 @@ fn reset_sigpipe() {
 
 fn usage(exe: &str) -> String {
     format!(
-        "usage: {exe} <submit|rebuild|rebuild-world|converge|cancel|runs|jobs|job|log|events|registries|version> [args]\n\
+        "usage: {exe} <submit|rebuild|rebuild-world|converge|round|cancel|runs|jobs|job|log|events|registries|version> [args]\n\
          see `{exe} <cmd> --help` (planned) for per-command options"
     )
 }
@@ -273,6 +274,53 @@ fn converge(args: &[String]) -> Result<(), Error> {
     );
     println!("{}", serde_json::to_string_pretty(&v)?);
     Ok(())
+}
+
+/// Evaluate one bootstrap rebuild round on demand: gate stage2 on
+/// stage1 being complete + closed, fixed-point-check stage1 == stage2,
+/// and on a pass emit a signed attestation. The building itself is the
+/// convergence loop's job; this verifies and attests. Idempotent --
+/// until both legs converge it just reports progress, so it is safe to
+/// poll. `--registry`, `--stage1`, `--stage2` default to the canonical
+/// bootstrap names. Prints a one-line summary plus the full JSON.
+fn round(args: &[String]) -> Result<(), Error> {
+    let registry = parse_flag(args, "--registry").unwrap_or_else(|| "bootstrap".into());
+    let stage1 = parse_flag(args, "--stage1").unwrap_or_else(|| "bootstrap-stage1".into());
+    let stage2 = parse_flag(args, "--stage2").unwrap_or_else(|| "bootstrap-stage2".into());
+    let body = serde_json::to_vec(&serde_json::json!({
+        "registry": registry,
+        "stage1": stage1,
+        "stage2": stage2,
+    }))?;
+    let (status, resp) = call("POST", "/api/v1/round", Some(&body), true)?;
+    check_status(status, &resp)?;
+    let v: serde_json::Value = serde_json::from_slice(&resp)?;
+    println!("round: {}", round_summary(&v));
+    println!("{}", serde_json::to_string_pretty(&v)?);
+    Ok(())
+}
+
+/// Render a one-line operator summary from the externally-tagged
+/// `RoundOutcome` JSON (mirrors `RoundOutcome::summary` server-side; the
+/// CLI stays loosely typed against the wire, like `converge`).
+fn round_summary(v: &serde_json::Value) -> String {
+    let obj = match v.as_object().and_then(|o| o.iter().next()) {
+        Some((tag, body)) => (tag.as_str(), body),
+        None => return "unrecognized outcome".to_string(),
+    };
+    let n = |k: &str| obj.1.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+    match obj.0 {
+        "Stage1Incomplete" => {
+            format!("stage1 building: {} built, {} remaining", n("built"), n("remaining"))
+        }
+        "NotClosed" => "stage1 closure escapes the registry (not self-hosting)".to_string(),
+        "Stage2Incomplete" => {
+            format!("stage2 building: {} built, {} remaining", n("built"), n("remaining"))
+        }
+        "Diverged" => format!("fixed-point FAILED: {} target(s) diverged", n("fail_count")),
+        "FixedPoint" => format!("fixed-point PASSED over {} targets", n("total")),
+        other => format!("unrecognized outcome '{other}'"),
+    }
 }
 
 fn parse_mode(args: &[String]) -> Result<BuildMode, Error> {
@@ -661,6 +709,20 @@ mod tests {
         let mut v = vec!["dispatch-cli".to_string(), "submit".to_string()];
         v.extend(rest.iter().map(|s| s.to_string()));
         v
+    }
+
+    #[test]
+    fn round_summary_maps_each_outcome_tag() {
+        let s = |j: serde_json::Value| round_summary(&j);
+        assert!(s(serde_json::json!({"Stage1Incomplete": {"built": 3, "remaining": 2}}))
+            .contains("stage1 building: 3 built, 2 remaining"));
+        assert!(s(serde_json::json!({"NotClosed": "foo -> libbar"})).contains("not self-hosting"));
+        assert!(s(serde_json::json!({"Stage2Incomplete": {"built": 1, "remaining": 4}}))
+            .contains("stage2 building: 1 built, 4 remaining"));
+        assert!(s(serde_json::json!({"Diverged": {"fail_count": 7, "report": "..."}}))
+            .contains("FAILED: 7 target"));
+        assert!(s(serde_json::json!({"FixedPoint": {"total": 198, "attestation": "/x.toml"}}))
+            .contains("PASSED over 198 targets"));
     }
 
     #[test]
