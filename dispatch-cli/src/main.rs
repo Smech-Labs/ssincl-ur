@@ -70,6 +70,7 @@ fn main() -> ExitCode {
         "rebuild-world" => rebuild_world(&args),
         "converge" => converge(&args),
         "round" => round(&args),
+        "closed-check" => closed_check(&args),
         "cancel" => cancel(&args),
         "runs" => runs(&args),
         "jobs" => jobs(&args),
@@ -122,7 +123,7 @@ fn reset_sigpipe() {
 
 fn usage(exe: &str) -> String {
     format!(
-        "usage: {exe} <submit|rebuild|rebuild-world|converge|round|cancel|runs|jobs|job|log|events|registries|version> [args]\n\
+        "usage: {exe} <submit|rebuild|rebuild-world|converge|round|closed-check|cancel|runs|jobs|job|log|events|registries|version> [args]\n\
          see `{exe} <cmd> --help` (planned) for per-command options"
     )
 }
@@ -296,6 +297,33 @@ fn round(args: &[String]) -> Result<(), Error> {
     check_status(status, &resp)?;
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
     println!("round: {}", round_summary(&v));
+    println!("{}", serde_json::to_string_pretty(&v)?);
+    Ok(())
+}
+
+/// Resolve a registry's build closure against one stage repo's native
+/// outputs and report whether it is closed (self-hosting) or which
+/// capabilities escape. Read-only; safe to run against any registry.
+/// `--registry` is required; `--repo` defaults server-side to the
+/// registry's `default_stage_repo`. Prints a one-line verdict plus the
+/// full JSON (the escape list when not closed).
+fn closed_check(args: &[String]) -> Result<(), Error> {
+    let registry = parse_flag(args, "--registry")
+        .ok_or_else(|| Error::Usage("closed-check requires --registry <name>".into()))?;
+    let mut path = format!("/api/v1/closed-check?registry={registry}");
+    if let Some(repo) = parse_flag(args, "--repo") {
+        path.push_str(&format!("&repo={repo}"));
+    }
+    let (status, resp) = call("GET", &path, None, true)?;
+    check_status(status, &resp)?;
+    let v: serde_json::Value = serde_json::from_slice(&resp)?;
+    let repo = v.get("repo").and_then(|x| x.as_str()).unwrap_or("?");
+    if v.get("closed").and_then(|x| x.as_bool()).unwrap_or(false) {
+        println!("closed-check: {registry} is CLOSED against {repo} (self-hosting)");
+    } else {
+        let n = v.get("escape_count").and_then(|x| x.as_u64()).unwrap_or(0);
+        println!("closed-check: {registry} NOT closed against {repo}: {n} escape(s)");
+    }
     println!("{}", serde_json::to_string_pretty(&v)?);
     Ok(())
 }
@@ -927,6 +955,10 @@ mod tests {
                     r#"{"dispatched":[],"built":0,"buildable":0,"blocked":0}"#.into(),
                 ),
                 ("GET", "/api/v1/registries") => (200, r#"{"registries":[]}"#.into()),
+                ("GET", "/api/v1/closed-check") => (
+                    200,
+                    r#"{"repo":"stage-dev","closed":true,"escape_count":0,"escapes":[]}"#.into(),
+                ),
                 (_, p) if p.starts_with("/api/v1/jobs/") => {
                     (200, r#"{"id":"job-1","state":"succeeded"}"#.into())
                 }
@@ -1011,6 +1043,36 @@ mod tests {
             job(&argv(&["job-42"])).unwrap();
         });
         assert!(saw(&seen, "GET /api/v1/jobs/job-42"), "{seen:?}");
+    }
+
+    #[test]
+    fn closed_check_requires_registry_flag() {
+        assert!(matches!(closed_check(&argv(&[])), Err(Error::Usage(_))));
+    }
+
+    #[test]
+    fn closed_check_builds_registry_and_repo_query() {
+        let seen = with_daemon(ok_responder(), || {
+            closed_check(&argv(&["--registry", "dev", "--repo", "stage-dev"])).unwrap();
+        });
+        assert!(
+            seen.iter().any(|r| r.contains("GET /api/v1/closed-check?")
+                && r.contains("registry=dev")
+                && r.contains("repo=stage-dev")),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn closed_check_omits_repo_when_absent() {
+        let seen = with_daemon(ok_responder(), || {
+            closed_check(&argv(&["--registry", "dev"])).unwrap();
+        });
+        assert!(
+            seen.iter()
+                .any(|r| r.contains("/api/v1/closed-check?registry=dev") && !r.contains("repo=")),
+            "{seen:?}"
+        );
     }
 
     #[test]
