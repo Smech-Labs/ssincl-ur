@@ -53,7 +53,7 @@ use sha2::{Digest, Sha256};
 
 use crate::Error;
 use crate::clock::now_rfc3339;
-use crate::config::{StageRepoConfig, load_config};
+use crate::config::{RegistryConfig, StageRepoConfig, load_config};
 use crate::publisher::{PublishItem, StageRepoPublisher};
 use crate::publisher_fs::FilesystemPublisher;
 use crate::state::StateStore;
@@ -161,6 +161,19 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     // products. Parallel scratch proposals of the same n-v-r cannot
     // collide because each lives under its own job-id namespace.
     let scratch = run.recipe_path.is_some();
+
+    // The buildroot repo for this build's sysroot floor. Registry
+    // builds take the registry's `buildroot_repo` (a bootstrap round's
+    // stage1 leg names `stage0`, its stage2 leg names `bootstrap-stage1`);
+    // unset means the historical default. Scratch/closure designer
+    // attempts always floor on the seed.
+    let registry_cfg_for_buildroot = if scratch {
+        None
+    } else {
+        cfg.registries.iter().find(|r| r.name == run.registry.as_str())
+    };
+    let buildroot_repo_name = resolve_buildroot(scratch, registry_cfg_for_buildroot);
+
     // A per-closure store (designer building one closure member against
     // earlier members not yet in stage-dev). When set, the build both
     // resolves its cross-recipe deps from this store -- ahead of
@@ -191,6 +204,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             recipe_ref,
             stage_cfg,
             &cfg.stage_repos,
+            &buildroot_repo_name,
             &publisher,
             &publish_target,
             &job.run_id,
@@ -518,6 +532,7 @@ fn run_real_pipeline(
     recipe: &autobuilder_deps::RecipeRef,
     stage_cfg: &StageRepoConfig,
     stage_repos: &[StageRepoConfig],
+    buildroot_name: &str,
     publisher: &FilesystemPublisher,
     publish_target: &autobuilder_api::StageRepoName,
     run_id: &autobuilder_api::RunId,
@@ -575,7 +590,7 @@ fn run_real_pipeline(
 
     phase_start("sysroot");
     let sysroot_started = Instant::now();
-    let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, recipe, stage_repos, closure_store, WORKER_STRIP_POLICY)? {
+    let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY)? {
         Some((dir, manifests)) => (Some(dir), manifests),
         None => (None, Vec::new()),
     };
@@ -791,6 +806,25 @@ fn publish_outcome_to_count(
 const WORKER_STRIP_POLICY: autobuilder_core::StripPolicy =
     autobuilder_core::StripPolicy::Separate;
 
+/// Default sysroot buildroot repo: the stage0 seed. Used when a
+/// registry declares no `buildroot_repo` and for all scratch/closure
+/// designer attempts.
+const DEFAULT_BUILDROOT: &str = "stage0";
+
+/// Resolve the buildroot stage repo name for a build. Scratch/closure
+/// designer attempts always floor on the seed; a registry build takes
+/// its registry's `buildroot_repo`, falling back to the seed when
+/// unset. The stage2 leg of a bootstrap round is exactly a registry
+/// whose `buildroot_repo` is `bootstrap-stage1`.
+fn resolve_buildroot(scratch: bool, registry_cfg: Option<&RegistryConfig>) -> String {
+    if scratch {
+        return DEFAULT_BUILDROOT.to_string();
+    }
+    registry_cfg
+        .and_then(|r| r.buildroot_repo.clone())
+        .unwrap_or_else(|| DEFAULT_BUILDROOT.to_string())
+}
+
 /// Package that provides the strip toolchain (`/usr/bin/eu-strip`).
 /// Injected into the build closure at the run level when stripping is
 /// on, so no recipe has to declare it. See `docs/design/debuginfo.md`.
@@ -840,48 +874,58 @@ fn effective_strip(
 
 /// Decide whether this build needs a pre-assembled sysroot and, if
 /// so, populate one under `<job_work>/sysroot` from the configured
-/// parent stage repo.
+/// parent stage repos.
 ///
-/// v0 policy: if the recipe declares `build_deps.needed` and a stage
-/// repo named `"stage0"` is configured, assemble the requested
-/// packages from `stage0` into `<job_work>/sysroot` and hand the path
-/// to `autobuilder-core` as `RunConfig.sysroot`. Otherwise return
-/// `None` and the build runs against the host's toolchain (the only
-/// route available pre-stage0, and the route stage0 recipes
-/// themselves take).
+/// `buildroot_name` is the stage repo installed wholesale as the build
+/// floor (pass 1); `overlay_name` is the stage repo whose native
+/// rebuilds shadow the buildroot for this recipe's declared
+/// cross-recipe deps (pass 2). For the live `dev` registry these are
+/// `stage0` (the Fedora-derived seed) and `stage-dev` (its own
+/// outputs) -- the historical hardwiring. A bootstrap round drives the
+/// same machinery with `stage0`/`bootstrap-stage1` for the stage1 leg
+/// and `bootstrap-stage1`/`bootstrap-stage2` for the stage2 leg, so
+/// stage2 builds against stage1's complete output as its floor.
+///
+/// If `buildroot_name` is not among `stage_repos`, return `None` and
+/// the build runs against the host's toolchain (the only route
+/// available pre-stage0, and the route stage0 seed recipes take).
 ///
 /// Both reproducibility runs share the same sysroot directory --
 /// content extracted from a stage repo's signed manifests is itself
 /// reproducible, and re-extracting per-run would only add noise.
-///
-/// More principled stage-aware selection (look up the recipe's
-/// `stage_min`, pick the stage repo for the previous stage,
-/// etc.) lands when stage2+ does.
 fn assemble_sysroot_if_needed(
     job_work: &Path,
     recipe: &autobuilder_deps::RecipeRef,
     stage_repos: &[StageRepoConfig],
+    buildroot_name: &str,
+    overlay_name: &str,
     closure_store: Option<&Path>,
     strip: autobuilder_core::StripPolicy,
 ) -> Result<Option<(PathBuf, Vec<pkg_format::Manifest>)>, Error> {
-    // stage0 is the buildroot: every stage1 build's sysroot starts
-    // as the full seed (all bootstrap-assets contents). This matches
-    // Fedora mock's @buildsys-build idiom and eliminates the
-    // recipe-side need to spell out transitive bootstrap-tooling
-    // (glibc, libgcc, libselinux, ...). Recipe.toml's
+    // The buildroot is installed wholesale: every build's sysroot
+    // starts as the full prior-stage set (all of stage0's
+    // bootstrap-assets for stage1, all of bootstrap-stage1 for
+    // stage2). This matches Fedora mock's @buildsys-build idiom and
+    // eliminates the recipe-side need to spell out transitive
+    // bootstrap-tooling (glibc, libgcc, libselinux, ...). Recipe.toml's
     // `[build_deps].needed` only enumerates cross-recipe deps from
-    // the dev registry (e.g., `filesystem`), which get layered on
-    // top of the seed and shadow stage0 entries of the same name.
+    // the registry (e.g., `filesystem`), which get layered on top of
+    // the buildroot and shadow buildroot entries of the same name.
     //
-    // Skip the assembly only when no stage0 is configured.
-    let Some(stage0) = stage_repos.iter().find(|s| s.name == "stage0") else {
+    // `stage0`/`stage_dev` keep their names for diff stability: by
+    // default they hold exactly stage0 and stage-dev, but they bind to
+    // whatever `buildroot_name`/`overlay_name` resolve to.
+    //
+    // Skip the assembly only when the buildroot repo is not configured.
+    let Some(stage0) = stage_repos.iter().find(|s| s.name == buildroot_name) else {
         return Ok(None);
     };
-    let stage_dev = stage_repos.iter().find(|s| s.name == "stage-dev");
+    let stage_dev = stage_repos.iter().find(|s| s.name == overlay_name);
 
     let started = Instant::now();
     eprintln!(
-        "worker: assembling sysroot from stage0 ({})",
+        "worker: assembling sysroot from {} ({})",
+        stage0.name,
         stage0.root.display()
     );
 
@@ -1514,6 +1558,45 @@ mod tests {
                 "perl".to_string()
             ]
         );
+    }
+
+    fn test_registry(buildroot_line: &str) -> RegistryConfig {
+        // Built via TOML so the test does not name the private BuildMode
+        // enum; default_mode and buildroot_repo both serde-default.
+        let toml = format!(
+            "name = \"bootstrap\"\n\
+             git_url = \"\"\n\
+             local_path = \"/tmp/stub\"\n\
+             default_stage_repo = \"bootstrap-stage1\"\n\
+             {buildroot_line}\n"
+        );
+        toml::from_str(&toml).unwrap()
+    }
+
+    #[test]
+    fn scratch_build_always_floors_on_the_seed() {
+        // Even handed a registry with an explicit buildroot, a scratch
+        // attempt floors on stage0.
+        let reg = test_registry("buildroot_repo = \"bootstrap-stage1\"");
+        assert_eq!(resolve_buildroot(true, Some(&reg)), DEFAULT_BUILDROOT);
+        assert_eq!(resolve_buildroot(true, None), DEFAULT_BUILDROOT);
+    }
+
+    #[test]
+    fn registry_buildroot_repo_is_honored() {
+        let reg = test_registry("buildroot_repo = \"bootstrap-stage1\"");
+        assert_eq!(resolve_buildroot(false, Some(&reg)), "bootstrap-stage1");
+    }
+
+    #[test]
+    fn registry_without_buildroot_repo_defaults_to_seed() {
+        let reg = test_registry("");
+        assert_eq!(resolve_buildroot(false, Some(&reg)), DEFAULT_BUILDROOT);
+    }
+
+    #[test]
+    fn unknown_registry_defaults_to_seed() {
+        assert_eq!(resolve_buildroot(false, None), DEFAULT_BUILDROOT);
     }
 
     fn test_stage_cfg(seed: &str) -> StageRepoConfig {
