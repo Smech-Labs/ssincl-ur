@@ -10406,6 +10406,68 @@
     }
   }
 
+  // Header self-hosting badge: the glanceable peer of the convergence
+  // badge. Convergence proves a stage is *built*; the fixed point proves
+  // the distro is *self-hosting* (stage1 == stage2). Reads the same
+  // /local/stages projection the stages tab renders, so the badge and
+  // the banner never disagree. Hidden when stages aren't configured
+  // (404); shown grey ("--") when configured but no round has attested
+  // yet. Click jumps to the stages tab.
+  async function updateFixedPointBadge() {
+    const el = document.getElementById("fpbox");
+    if (!el) return;
+    try {
+      const r = await fetch("/local/stages", {
+        headers: { Accept: "application/json" },
+      });
+      if (!r.ok) {
+        el.hidden = true;
+        return;
+      }
+      const data = await r.json();
+      const fp = data && data.fixed_point;
+      clear(el);
+      let cls, dot, text, title;
+      if (!fp) {
+        cls = "fp-unknown";
+        dot = "○";
+        text = "fixed-point --";
+        title = "no bootstrap round has produced a fixed-point attestation yet";
+      } else if (fp.status === "pass") {
+        cls = "fp-pass";
+        dot = "●";
+        text = `fixed-point ${fp.recipes_pass}/${fp.recipes_total}`;
+        title =
+          `self-hosting: stage1 == stage2 over ${fp.recipes_total} targets` +
+          (fp.round_id ? ` -- round ${fp.round_id}` : "") +
+          (fp.finished_at ? ` (${fp.finished_at})` : "");
+      } else if (fp.status === "fail") {
+        cls = "fp-fail";
+        dot = "●";
+        text = `fixed-point ${fp.recipes_pass}/${fp.recipes_total}`;
+        title =
+          `NOT self-hosting: ${fp.recipes_fail} target(s) diverged` +
+          (fp.finished_at ? ` (${fp.finished_at})` : "");
+      } else {
+        cls = "fp-unknown";
+        dot = "○";
+        text = "fixed-point ?";
+        title = "fixed-point status unknown";
+      }
+      const chip = h(
+        "a",
+        { class: `fp-chip ${cls}`, href: "#/topology?tab=stages", title },
+        h("span", { class: "fp-dot" }, dot),
+        h("span", { class: "fp-text" }, text),
+      );
+      chip.setAttribute("aria-label", title);
+      el.appendChild(chip);
+      el.hidden = false;
+    } catch (_e) {
+      el.hidden = true;
+    }
+  }
+
   function init() {
     const main = document.getElementById("main");
     if (main && main.parentNode) {
@@ -10418,6 +10480,8 @@
     setInterval(updateSlots, 5000);
     updateConvergeBadge();
     setInterval(updateConvergeBadge, 30000);
+    updateFixedPointBadge();
+    setInterval(updateFixedPointBadge, 30000);
     window.addEventListener("hashchange", route);
     route();
   }
