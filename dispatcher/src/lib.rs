@@ -36,6 +36,7 @@ mod daemon;
 mod error;
 mod event_bus;
 mod executor;
+mod fixed_point;
 mod gc;
 mod publisher;
 mod publisher_fs;
@@ -55,6 +56,7 @@ pub use api::{ApiErr, AppState, routes};
 pub use auth::{AuthorizationDecision, TokenVerifier};
 pub use auth_paseto::PasetoTokenVerifier;
 pub use closed_check::{check_native_closed, check_round_closed};
+pub use fixed_point::{Coord, Divergence, FixedPoint, compare};
 pub use config::{Config, GcConfig, RegistryConfig, StageRepoConfig, WorkerMode, load_config};
 pub use gc::{
     GcPlan, GcReport, JobMeta, apply_plan, build_sweep_plan, estimate_bytes, plan_sweep,
