@@ -9,6 +9,10 @@ description = "Static-files writer for the canonical repo layout in docs/design/
 
 [lib]
 
+[[bin]]
+name = "repo-backfill-custom"
+path = "src/bin/repo-backfill-custom.rs"
+
 [dependencies]
 thiserror = { workspace = true }
 sha2 = { workspace = true }
@@ -18,8 +22,8 @@ rustix = { version = "1", features = ["fs"] }
 repo-layout = { path = "../repo-layout" }
 pkg-format = { path = "../pkg-format" }
 pkg-tuf = { path = "../pkg-tuf" }
+pkg-sign = { path = "../pkg-sign" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
 filetime = "0.2"
-pkg-sign = { path = "../pkg-sign" }

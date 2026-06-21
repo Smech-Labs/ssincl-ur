@@ -485,6 +485,123 @@ impl Repo {
         }
         Ok(stats)
     }
+
+    /// One-time backfill of the denormalized payload-size `custom`
+    /// (see [`repo_layout::TARGET_CUSTOM_PAYLOAD_SIZE`]) onto every
+    /// `targets.json` entry published before the denormalization landed.
+    ///
+    /// A target key *is* its pkg-meta's repo-relative path, so each
+    /// missing entry's manifest is read from `root.join(key)` and run
+    /// through the same `target_payload_custom` the publisher uses. When
+    /// anything was filled the targets role is re-signed and the
+    /// snapshot/timestamp chain re-rolled, all under the publish lock.
+    ///
+    /// Idempotent: entries already carrying `payload_size` are skipped,
+    /// so a second run fills nothing and performs no roll. `dry_run`
+    /// computes the counts without touching metadata. Refuses to write
+    /// unless `signer` is the key enrolled for the targets role in
+    /// `1.root.json` -- a wrong key would strand the metadata unverifiable.
+    pub fn backfill_payload_custom(
+        &self,
+        signer: &pkg_tuf::Signer,
+        dry_run: bool,
+    ) -> Result<BackfillOutcome, Error> {
+        let root = self.root.as_path();
+        let _lock = lock_repo(root)?;
+        let meta_dir = root.join("metadata");
+        let targets_path = meta_dir.join("targets.json");
+
+        let mut out = BackfillOutcome::default();
+        if !targets_path.exists() {
+            return Ok(out);
+        }
+        let mut targets = read_signed_or_init::<Targets>(&targets_path, |v| {
+            Targets::new(v, far_future_expires())
+        })?;
+
+        for (key, tf) in targets.targets.iter_mut() {
+            if custom_has_payload_size(tf.custom.as_ref()) {
+                out.already += 1;
+                continue;
+            }
+            let meta_path = root.join(key);
+            let bytes = match std::fs::read(&meta_path) {
+                Ok(b) => b,
+                Err(_) => {
+                    out.missing_meta += 1;
+                    continue;
+                }
+            };
+            match target_payload_custom(&bytes) {
+                Some(custom) => {
+                    tf.custom = Some(custom);
+                    out.filled += 1;
+                }
+                None => out.unparseable += 1,
+            }
+        }
+
+        if dry_run || out.filled == 0 {
+            return Ok(out);
+        }
+
+        ensure_signer_enrolled(&meta_dir, signer)?;
+        targets.version = next_version(&targets_path)?;
+        let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
+        let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
+        repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
+            path: targets_path.clone(),
+            source,
+        })?;
+        roll_snapshot_and_timestamp(
+            &meta_dir,
+            signer,
+            signed_targets.signed.version,
+            &targets_bytes,
+        )?;
+        out.rolled = true;
+        Ok(out)
+    }
+}
+
+/// Outcome of [`Repo::backfill_payload_custom`]. The counts always
+/// reflect the full target sweep; `rolled` says whether the metadata
+/// chain was actually re-signed (false for a dry run or a no-op pass).
+#[derive(Debug, Default, Clone)]
+pub struct BackfillOutcome {
+    pub filled: u64,
+    pub already: u64,
+    pub missing_meta: u64,
+    pub unparseable: u64,
+    pub rolled: bool,
+}
+
+fn custom_has_payload_size(custom: Option<&serde_json::Value>) -> bool {
+    custom
+        .and_then(|c| c.as_object())
+        .is_some_and(|o| o.contains_key(repo_layout::TARGET_CUSTOM_PAYLOAD_SIZE))
+}
+
+fn ensure_signer_enrolled(meta_dir: &Path, signer: &pkg_tuf::Signer) -> Result<(), Error> {
+    let root_path = meta_dir.join("1.root.json");
+    let bytes = std::fs::read(&root_path).map_err(|source| Error::Io {
+        path: root_path.clone(),
+        source,
+    })?;
+    let root: Signed<Root> = Signed::parse(&bytes).map_err(Error::tuf)?;
+    let enrolled = root
+        .signed
+        .role(RoleName::Targets)
+        .map_err(Error::tuf)?
+        .keyids
+        .iter()
+        .any(|k| k == signer.keyid());
+    if !enrolled {
+        return Err(Error::SignerNotEnrolled {
+            keyid: signer.keyid().to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Walk `<root>/pkgs/**/pkg-meta`, parse each, return (path,
