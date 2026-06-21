@@ -314,7 +314,8 @@ fn closed_check(args: &[String]) -> Result<(), Error> {
     if let Some(repo) = parse_flag(args, "--repo") {
         path.push_str(&format!("&repo={repo}"));
     }
-    let (status, resp) = call("GET", &path, None, true)?;
+    let (status, resp) =
+        call_timeout("GET", &path, true, std::time::Duration::from_secs(300))?;
     check_status(status, &resp)?;
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
     let repo = v.get("repo").and_then(|x| x.as_str()).unwrap_or("?");
@@ -605,6 +606,32 @@ fn call(
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     let resp = uds_http::Client::new(&socket).request(method, path, &header_refs, body)?;
+    Ok((resp.status, resp.body))
+}
+
+/// `call` with a custom read timeout, for endpoints whose work can
+/// outlast the default (the closed-set check re-reads a whole stage
+/// repo and resolves every recipe's closure -- tens of seconds on the
+/// full dev registry).
+fn call_timeout(
+    method: &str,
+    path: &str,
+    need_auth: bool,
+    timeout: std::time::Duration,
+) -> Result<(u16, Vec<u8>), Error> {
+    let socket = resolve_socket()?;
+    let mut headers: Vec<(String, String)> = Vec::new();
+    if need_auth {
+        let tok = resolve_token()?;
+        headers.push(("authorization".into(), format!("Bearer {tok}")));
+    }
+    let header_refs: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let resp = uds_http::Client::new(&socket)
+        .timeout(timeout)
+        .request(method, path, &header_refs, None)?;
     Ok((resp.status, resp.body))
 }
 
