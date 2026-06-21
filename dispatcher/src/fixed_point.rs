@@ -225,6 +225,24 @@ fn target_delta(first: &Manifest, witness: &Manifest) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// A stable digest over a target's per-file content map -- the
+/// `files_root` recorded per target in a bootstrap attestation
+/// (`bootstrap-rebuild.md`). Computed as SHA-256 over the sorted
+/// `path\0token\n` lines of [`file_map`], so two builds share a
+/// `files_root` exactly when [`compare`] finds their file maps equal.
+/// Single-sources the content-token definition with the comparator.
+pub fn files_root(m: &Manifest) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for (path, token) in file_map(m) {
+        hasher.update(path.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(token.as_bytes());
+        hasher.update([b'\n']);
+    }
+    hex::encode(hasher.finalize())
+}
+
 /// The per-file content map: path -> a token identifying the file's
 /// installed content. Regular files key on their payload sha256;
 /// symlinks on their target; directories carry no content. Mode and

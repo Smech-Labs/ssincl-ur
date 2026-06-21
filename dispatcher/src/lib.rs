@@ -26,6 +26,7 @@
 //! Orchestration design: `docs/design/autobuilder-pipeline.md`.
 
 mod api;
+mod attestation;
 mod auth;
 mod auth_paseto;
 mod clock;
@@ -55,8 +56,9 @@ mod worker_subprocess;
 pub use api::{ApiErr, AppState, routes};
 pub use auth::{AuthorizationDecision, TokenVerifier};
 pub use auth_paseto::PasetoTokenVerifier;
+pub use attestation::{AttestationInput, emit as emit_attestation};
 pub use closed_check::{check_native_closed, check_round_closed};
-pub use fixed_point::{Coord, Divergence, FixedPoint, compare};
+pub use fixed_point::{Coord, Divergence, FixedPoint, compare, files_root};
 pub use config::{Config, GcConfig, RegistryConfig, StageRepoConfig, WorkerMode, load_config};
 pub use gc::{
     GcPlan, GcReport, JobMeta, apply_plan, build_sweep_plan, estimate_bytes, plan_sweep,

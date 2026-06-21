@@ -79,6 +79,9 @@ pub enum Error {
     #[error("closed-set check: {message}")]
     ClosedCheck { message: String },
 
+    #[error("attestation: {message}")]
+    Attestation { message: String },
+
     #[error("deps: {0}")]
     Deps(#[from] autobuilder_deps::Error),
 
