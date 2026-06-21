@@ -1,0 +1,428 @@
+//! Bootstrap rebuild round driver.
+//!
+//! `bootstrap-rebuild.md` defines a round as: build the bootstrap
+//! subset against stage0 (stage1), then build it again against stage1's
+//! outputs (stage2), then fixed-point-check stage1 == stage2 and, on a
+//! pass, emit a signed attestation. The building itself is the
+//! dispatcher's existing convergence loop -- a bootstrap round is two
+//! registries (the stage1 leg, output `bootstrap-stage1`, buildroot
+//! `stage0`; the stage2 leg, output `bootstrap-stage2`, buildroot
+//! `bootstrap-stage1`) that convergence drives to completion.
+//!
+//! This module is the orchestration *around* that build loop: it gates
+//! stage2 on stage1 being complete and closed, then verifies the fixed
+//! point and attests. [`run_round`] is pure over the [`RoundEnv`] seam,
+//! so the sequencing -- which check fails the round, in what order --
+//! is unit-tested with fakes. [`DispatcherRoundEnv`] is the live
+//! implementation over a loaded registry, the configured stage repos,
+//! and the Attestation-role signer.
+//!
+//! The driver is idempotent and safe to call repeatedly: until both
+//! stages are converged it reports progress and does nothing else, so a
+//! poller (an operator, a future scheduled trigger) can call it on a
+//! cadence. It is deliberately NOT wired into the daemon's convergence
+//! tick -- starting a round is an operator decision, like enabling a
+//! service.
+
+use std::path::{Path, PathBuf};
+
+use pkg_format::Manifest;
+
+use crate::Error;
+use crate::fixed_point::{FixedPoint, compare};
+
+/// How far a stage's registry has converged against its output repo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StageProgress {
+    pub built: usize,
+    /// Recipes not yet built at current N-V-R (buildable now + blocked).
+    pub remaining: usize,
+}
+
+impl StageProgress {
+    pub fn complete(&self) -> bool {
+        self.remaining == 0
+    }
+}
+
+/// The terminal (or pending) state of one round evaluation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoundOutcome {
+    /// Stage1 has not finished building. Nothing to verify yet.
+    Stage1Incomplete(StageProgress),
+    /// Stage1 built but its closure escapes the registry (P2 closed-set
+    /// gate). The round cannot proceed to stage2; the registry is not
+    /// self-hosting against its own outputs.
+    NotClosed(String),
+    /// Stage1 is closed; stage2 has not finished building.
+    Stage2Incomplete(StageProgress),
+    /// Both stages built but they diverge: not a fixed point.
+    Diverged { fail_count: usize, report: String },
+    /// stage1 == stage2. An attestation was written at this path.
+    FixedPoint { total: usize, attestation: PathBuf },
+}
+
+impl RoundOutcome {
+    /// One-line operator summary for a log or an API field.
+    pub fn summary(&self) -> String {
+        match self {
+            RoundOutcome::Stage1Incomplete(p) => {
+                format!("stage1 building: {} built, {} remaining", p.built, p.remaining)
+            }
+            RoundOutcome::NotClosed(_) => {
+                "stage1 closure escapes the registry (not self-hosting)".to_string()
+            }
+            RoundOutcome::Stage2Incomplete(p) => {
+                format!("stage2 building: {} built, {} remaining", p.built, p.remaining)
+            }
+            RoundOutcome::Diverged { fail_count, .. } => {
+                format!("fixed-point FAILED: {fail_count} target(s) diverged")
+            }
+            RoundOutcome::FixedPoint { total, .. } => {
+                format!("fixed-point PASSED over {total} targets")
+            }
+        }
+    }
+}
+
+/// The seam the round driver runs over. Splitting this out keeps the
+/// sequencing (which gate fails the round, and in what order) testable
+/// with fakes, away from filesystem state and signing keys.
+pub trait RoundEnv {
+    fn stage1_progress(&self) -> Result<StageProgress, Error>;
+    fn stage2_progress(&self) -> Result<StageProgress, Error>;
+    /// P2 closed-set gate against the stage1 outputs.
+    fn check_stage1_closed(&self) -> Result<(), Error>;
+    fn stage1_manifests(&self) -> Result<Vec<Manifest>, Error>;
+    fn stage2_manifests(&self) -> Result<Vec<Manifest>, Error>;
+    /// Write the signed attestation for a passing round; returns its
+    /// path. `witness` is the stage2 manifest set.
+    fn emit_attestation(
+        &self,
+        fixed_point: &FixedPoint,
+        witness: &[Manifest],
+    ) -> Result<PathBuf, Error>;
+}
+
+/// Evaluate one round. Gates in the order the doc specifies: stage1
+/// must finish and be closed before stage2 is even consulted, and the
+/// fixed point is checked only once both stages are complete. Returns
+/// the outcome; the only side effect is the attestation write on a
+/// passing round (delegated to the env).
+pub fn run_round(env: &dyn RoundEnv) -> Result<RoundOutcome, Error> {
+    let s1 = env.stage1_progress()?;
+    if !s1.complete() {
+        return Ok(RoundOutcome::Stage1Incomplete(s1));
+    }
+
+    // P2 gate: a registry whose closure escapes its own outputs is not
+    // self-hosting; fail before spending a stage2 build.
+    if let Err(e) = env.check_stage1_closed() {
+        return Ok(RoundOutcome::NotClosed(e.to_string()));
+    }
+
+    let s2 = env.stage2_progress()?;
+    if !s2.complete() {
+        return Ok(RoundOutcome::Stage2Incomplete(s2));
+    }
+
+    let m1 = env.stage1_manifests()?;
+    let m2 = env.stage2_manifests()?;
+    let fp = compare(&m1, &m2);
+    if !fp.passed() {
+        return Ok(RoundOutcome::Diverged {
+            fail_count: fp.fail_count(),
+            report: fp.report(),
+        });
+    }
+
+    let attestation = env.emit_attestation(&fp, &m2)?;
+    Ok(RoundOutcome::FixedPoint {
+        total: fp.total,
+        attestation,
+    })
+}
+
+/// Live [`RoundEnv`] over the dispatcher's loaded registry, configured
+/// stage repos, and signer. The bootstrap subset's recipes are shared
+/// across the two legs (same `registry`); only the buildroot and output
+/// repos differ, which is config, not recipe state -- so one loaded
+/// registry checks against both stage outputs.
+pub struct DispatcherRoundEnv<'a> {
+    pub registry: &'a autobuilder_deps::Registry,
+    pub registry_name: &'a str,
+    pub registry_sha: &'a str,
+    pub stage_repos: &'a [crate::config::StageRepoConfig],
+    pub stage1_repo: &'a str,
+    pub stage2_repo: &'a str,
+    pub arch: &'a str,
+    pub signer: &'a dyn crate::signing::SigningService,
+    pub attestation_pubkey: [u8; 32],
+}
+
+impl<'a> DispatcherRoundEnv<'a> {
+    fn repo_root(&self, name: &str) -> Result<&Path, Error> {
+        self.stage_repos
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| s.root.as_path())
+            .ok_or_else(|| Error::StageRepoUnknown(name.to_string()))
+    }
+
+    fn progress(&self, repo: &str) -> Result<StageProgress, Error> {
+        let root = self.repo_root(repo)?;
+        let plan = crate::convergence::plan_registry(self.registry, root, self.arch);
+        Ok(StageProgress {
+            built: plan.built.len(),
+            remaining: plan.buildable.len() + plan.blocked.len(),
+        })
+    }
+}
+
+impl RoundEnv for DispatcherRoundEnv<'_> {
+    fn stage1_progress(&self) -> Result<StageProgress, Error> {
+        self.progress(self.stage1_repo)
+    }
+
+    fn stage2_progress(&self) -> Result<StageProgress, Error> {
+        self.progress(self.stage2_repo)
+    }
+
+    fn check_stage1_closed(&self) -> Result<(), Error> {
+        crate::closed_check::check_round_closed(self.registry, self.stage_repos, self.stage1_repo)
+    }
+
+    fn stage1_manifests(&self) -> Result<Vec<Manifest>, Error> {
+        crate::closed_check::read_repo_manifests(self.repo_root(self.stage1_repo)?)
+    }
+
+    fn stage2_manifests(&self) -> Result<Vec<Manifest>, Error> {
+        crate::closed_check::read_repo_manifests(self.repo_root(self.stage2_repo)?)
+    }
+
+    fn emit_attestation(
+        &self,
+        fixed_point: &FixedPoint,
+        witness: &[Manifest],
+    ) -> Result<PathBuf, Error> {
+        let witness_root = self.repo_root(self.stage2_repo)?;
+        let round_id = ulid::Ulid::new().to_string();
+        let finished_at = crate::clock::now_rfc3339();
+        let input = crate::attestation::AttestationInput {
+            round_id: &round_id,
+            finished_at: &finished_at,
+            registry: self.registry_name,
+            registry_sha: self.registry_sha,
+            stage1_repo: self.stage1_repo,
+            stage2_repo: self.stage2_repo,
+            stage1_root: &tuf_root_hash(self.repo_root(self.stage1_repo)?),
+            stage2_root: &tuf_root_hash(witness_root),
+            witness_manifests: witness,
+            fixed_point,
+            attestation_pubkey: self.attestation_pubkey,
+        };
+        crate::attestation::emit(&input, self.signer, witness_root)
+    }
+}
+
+/// SHA-256 of a stage repo's TUF `metadata/1.root.json`, or `""` when
+/// the repo carries no TUF metadata (dev-mode repos may not). Best
+/// effort: a read error is recorded as the empty hash, never a round
+/// failure -- the attestation's trust value is the signature over its
+/// own body, not this provenance field.
+fn tuf_root_hash(repo_root: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let path = repo_root.join("metadata").join("1.root.json");
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let mut h = Sha256::new();
+            h.update(&bytes);
+            hex::encode(h.finalize())
+        }
+        Err(_) => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pkg_format::{
+        Deps, Drops, FileEntry, License, Meta, MultiInstallable, PackageHeader, PayloadRef,
+        RegularFile, Signature,
+    };
+    use std::cell::Cell;
+
+    fn manifest(name: &str, payload: &str) -> Manifest {
+        Manifest {
+            meta: Meta::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: "".into(),
+                version: "1.0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "sha256".into(),
+                sha256: payload.into(),
+                size: 1,
+            },
+            deps: Deps::default(),
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: vec![FileEntry::Regular(RegularFile {
+                path: format!("/usr/bin/{name}"),
+                mode: 0o755,
+                sha256: "ff".into(),
+                size: 1,
+                uid: 0,
+                gid: 0,
+                build_id: None,
+            })],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "ab".into(),
+                value: "cd".into(),
+            },
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeEnv {
+        s1: StageProgress,
+        s2: StageProgress,
+        closed: bool,
+        m1: Vec<Manifest>,
+        m2: Vec<Manifest>,
+        attested: Cell<bool>,
+    }
+
+    impl Default for StageProgress {
+        fn default() -> Self {
+            StageProgress { built: 0, remaining: 0 }
+        }
+    }
+
+    impl RoundEnv for FakeEnv {
+        fn stage1_progress(&self) -> Result<StageProgress, Error> {
+            Ok(self.s1)
+        }
+        fn stage2_progress(&self) -> Result<StageProgress, Error> {
+            Ok(self.s2)
+        }
+        fn check_stage1_closed(&self) -> Result<(), Error> {
+            if self.closed {
+                Ok(())
+            } else {
+                Err(Error::ClosedCheck { message: "escape: foo -> libbar".into() })
+            }
+        }
+        fn stage1_manifests(&self) -> Result<Vec<Manifest>, Error> {
+            Ok(self.m1.clone())
+        }
+        fn stage2_manifests(&self) -> Result<Vec<Manifest>, Error> {
+            Ok(self.m2.clone())
+        }
+        fn emit_attestation(
+            &self,
+            _fp: &FixedPoint,
+            _witness: &[Manifest],
+        ) -> Result<PathBuf, Error> {
+            self.attested.set(true);
+            Ok(PathBuf::from("/repo/bootstrap-stage2/attestations/01J.toml"))
+        }
+    }
+
+    #[test]
+    fn stage1_incomplete_short_circuits_before_closed_check() {
+        let env = FakeEnv {
+            s1: StageProgress { built: 3, remaining: 2 },
+            closed: false, // would fail if reached
+            ..Default::default()
+        };
+        let out = run_round(&env).unwrap();
+        assert!(matches!(out, RoundOutcome::Stage1Incomplete(p) if p.remaining == 2));
+        assert!(!env.attested.get());
+    }
+
+    #[test]
+    fn closed_check_gates_before_stage2() {
+        let env = FakeEnv {
+            s1: StageProgress { built: 5, remaining: 0 },
+            s2: StageProgress { built: 0, remaining: 5 }, // not consulted
+            closed: false,
+            ..Default::default()
+        };
+        let out = run_round(&env).unwrap();
+        assert!(matches!(out, RoundOutcome::NotClosed(_)));
+    }
+
+    #[test]
+    fn stage2_incomplete_after_stage1_closed() {
+        let env = FakeEnv {
+            s1: StageProgress { built: 5, remaining: 0 },
+            s2: StageProgress { built: 2, remaining: 3 },
+            closed: true,
+            ..Default::default()
+        };
+        let out = run_round(&env).unwrap();
+        assert!(matches!(out, RoundOutcome::Stage2Incomplete(p) if p.remaining == 3));
+        assert!(!env.attested.get());
+    }
+
+    #[test]
+    fn divergence_fails_the_round_and_does_not_attest() {
+        let env = FakeEnv {
+            s1: StageProgress { built: 1, remaining: 0 },
+            s2: StageProgress { built: 1, remaining: 0 },
+            closed: true,
+            m1: vec![manifest("gcc", "p1")],
+            m2: vec![manifest("gcc", "p2")], // payload drift
+            ..Default::default()
+        };
+        let out = run_round(&env).unwrap();
+        match out {
+            RoundOutcome::Diverged { fail_count, report } => {
+                assert_eq!(fail_count, 1);
+                assert!(report.contains("payload sha256: p1 -> p2"), "{report}");
+            }
+            other => panic!("expected divergence, got {other:?}"),
+        }
+        assert!(!env.attested.get());
+    }
+
+    #[test]
+    fn fixed_point_attests() {
+        let env = FakeEnv {
+            s1: StageProgress { built: 2, remaining: 0 },
+            s2: StageProgress { built: 2, remaining: 0 },
+            closed: true,
+            m1: vec![manifest("gcc", "p1"), manifest("bash", "p2")],
+            m2: vec![manifest("gcc", "p1"), manifest("bash", "p2")],
+            ..Default::default()
+        };
+        let out = run_round(&env).unwrap();
+        assert!(matches!(out, RoundOutcome::FixedPoint { total: 2, .. }));
+        assert!(env.attested.get());
+        assert!(out.summary().contains("PASSED"));
+    }
+
+    #[test]
+    fn empty_subset_is_a_vacuous_fixed_point() {
+        let env = FakeEnv {
+            s1: StageProgress { built: 0, remaining: 0 },
+            s2: StageProgress { built: 0, remaining: 0 },
+            closed: true,
+            ..Default::default()
+        };
+        let out = run_round(&env).unwrap();
+        assert!(matches!(out, RoundOutcome::FixedPoint { total: 0, .. }));
+    }
+
+    #[test]
+    fn tuf_root_hash_is_empty_when_absent() {
+        let dir = std::env::temp_dir().join(format!("round-{}", ulid::Ulid::new()));
+        assert_eq!(tuf_root_hash(&dir), "");
+    }
+}

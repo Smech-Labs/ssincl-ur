@@ -42,6 +42,7 @@ mod gc;
 mod publisher;
 mod publisher_fs;
 mod repro_delta;
+mod round;
 mod scheduler;
 mod scheduler_local;
 mod signing;
@@ -59,6 +60,7 @@ pub use auth_paseto::PasetoTokenVerifier;
 pub use attestation::{AttestationInput, emit as emit_attestation};
 pub use closed_check::{check_native_closed, check_round_closed};
 pub use fixed_point::{Coord, Divergence, FixedPoint, compare, files_root};
+pub use round::{DispatcherRoundEnv, RoundEnv, RoundOutcome, StageProgress, run_round};
 pub use config::{Config, GcConfig, RegistryConfig, StageRepoConfig, WorkerMode, load_config};
 pub use gc::{
     GcPlan, GcReport, JobMeta, apply_plan, build_sweep_plan, estimate_bytes, plan_sweep,

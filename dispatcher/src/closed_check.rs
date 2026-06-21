@@ -136,7 +136,7 @@ fn unsatisfiable_capability(e: &ResolutionError) -> Option<String> {
 /// not blind the whole index), but a missing `pkgs/` dir is an error:
 /// the caller pointed the gate at something that is not a populated
 /// stage repo.
-fn read_repo_manifests(root: &Path) -> Result<Vec<Manifest>, Error> {
+pub(crate) fn read_repo_manifests(root: &Path) -> Result<Vec<Manifest>, Error> {
     let pkgs = root.join("pkgs");
     if !pkgs.is_dir() {
         return Err(Error::ClosedCheck {
