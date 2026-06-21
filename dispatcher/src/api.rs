@@ -89,6 +89,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/converge", post(converge))
         .route("/api/v1/converge/status", get(converge_status))
         .route("/api/v1/round", post(round))
+        .route("/api/v1/closed-check", get(closed_check))
         .route("/api/v1/slots", get(slots_status))
         .route("/api/v1/jobs/{id}", get(get_job).delete(cancel_job))
         .route("/api/v1/jobs/{id}/events", get(job_events_stream))
@@ -619,6 +620,51 @@ async fn round(
         .await
         .map_err(ApiErr::from)?;
     Ok(Json(outcome))
+}
+
+#[derive(Debug, Deserialize)]
+struct ClosedCheckQuery {
+    /// Recipe registry whose build closure to resolve.
+    registry: String,
+    /// Stage repo to resolve against (its native outputs). Defaults to
+    /// the registry's `default_stage_repo`.
+    repo: Option<String>,
+}
+
+/// GET /api/v1/closed-check?registry=&repo= -- resolve a registry's
+/// build-time closure against one stage repo's native outputs and report
+/// whether it is closed (self-hosting) or which capabilities escape.
+/// Read-only diagnostic; Viewer role. This is the same keystone the P1
+/// pre-flight and P2 round gate sit on, run on demand against any
+/// registry/repo pair rather than only a bootstrap leg.
+async fn closed_check(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ClosedCheckQuery>,
+) -> Result<Json<crate::ClosedReport>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    let reg = app
+        .registries
+        .iter()
+        .find(|r| r.name == q.registry)
+        .ok_or_else(|| {
+            ApiErr::new(
+                StatusCode::NOT_FOUND,
+                ERR_NOT_FOUND,
+                format!("registry {}", q.registry),
+            )
+        })?;
+    let repo = q.repo.clone().unwrap_or_else(|| reg.default_stage_repo.clone());
+    let local_path = reg.local_path.clone();
+    let stage_repos = app.stage_repos.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        let registry = autobuilder_deps::load(&local_path)?;
+        crate::report_round_closed(&registry, &stage_repos, &repo)
+    })
+    .await
+    .map_err(|e| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, e.to_string()))?
+    .map_err(ApiErr::from)?;
+    Ok(Json(report))
 }
 
 /// GET /api/v1/converge/status -- read-only convergence status for

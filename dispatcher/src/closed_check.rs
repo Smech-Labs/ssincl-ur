@@ -217,10 +217,51 @@ pub fn check_round_closed(
     check_native_closed(registry, &repo.root)
 }
 
+/// Structured outcome of a closed-set check, for the read-only
+/// `closed-check` diagnostic surface. `closed` is the verdict;
+/// `escapes` lists every `consuming-recipe -> escaping capability` pair
+/// when not closed (empty when closed).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ClosedReport {
+    pub repo: String,
+    pub closed: bool,
+    pub escape_count: usize,
+    pub escapes: Vec<String>,
+}
+
+/// Run [`check_round_closed`] but render the verdict as a [`ClosedReport`]
+/// instead of `Ok`/`Err`: a non-closed registry is a successful
+/// diagnostic, not an error. Only genuine faults (unknown repo,
+/// unreadable manifests) still surface as `Err`.
+pub fn report_round_closed(
+    registry: &Registry,
+    stage_repos: &[StageRepoConfig],
+    repo_name: &str,
+) -> Result<ClosedReport, Error> {
+    match check_round_closed(registry, stage_repos, repo_name) {
+        Ok(()) => Ok(ClosedReport {
+            repo: repo_name.to_string(),
+            closed: true,
+            escape_count: 0,
+            escapes: Vec::new(),
+        }),
+        Err(Error::Deps(autobuilder_deps::Error::ClosureEscape { count, escapes })) => {
+            Ok(ClosedReport {
+                repo: repo_name.to_string(),
+                closed: false,
+                escape_count: count,
+                escapes: escapes.split("; ").map(str::to_string).collect(),
+            })
+        }
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
 
     use pkg_format::{
         Capability, Deps, Drops, License, Manifest, Meta, MultiInstallable, PackageHeader,
@@ -400,5 +441,65 @@ mod tests {
             unsatisfiable_capability(&ResolutionError::BadVersion("x".into())),
             None
         );
+    }
+
+    fn stage_cfg(name: &str, root: PathBuf) -> StageRepoConfig {
+        StageRepoConfig {
+            name: name.into(),
+            root,
+            trust_root_path: PathBuf::from("/dev/null"),
+            retention_days: 7,
+            signing_key_seed_hex: None,
+        }
+    }
+
+    /// A one-recipe registry whose build-dep `bar` has no provider in
+    /// the resolved repo -- i.e. not closed.
+    fn write_non_closed_registry(root: &Path) {
+        std::fs::write(
+            root.join("registry.toml"),
+            "[registry]\nname = \"x\"\nseed = \"stub\"\n\n[[recipe]]\npath = \"recipes/foo\"\n",
+        )
+        .unwrap();
+        let d = root.join("recipes/foo");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("recipe.toml"),
+            "[recipe]\nname = \"foo\"\nversion = \"1.0\"\nrelease = 1\n\
+             license_hint = \"MIT\"\n\n[[source]]\nname = \"main\"\n\
+             url = \"https://example.invalid/foo.tar.gz\"\n\
+             sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\n\
+             unpack_to = \".\"\n\n[build_deps]\nneeded = [\"bar\"]\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn report_round_closed_renders_escapes_as_a_verdict_not_an_error() {
+        let regdir = tempfile::tempdir().unwrap();
+        write_non_closed_registry(regdir.path());
+        let registry = autobuilder_deps::load(regdir.path()).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        // `bar` exists as a built manifest but no registry recipe
+        // produces it -> foo's build-dep on bar escapes the registry.
+        write_pkg_meta(out.path(), &mani("bar", "lib", &[], &["libbar.so.1"]));
+        let repos = vec![stage_cfg("native", out.path().to_path_buf())];
+        let report = report_round_closed(&registry, &repos, "native").unwrap();
+        assert!(!report.closed);
+        assert_eq!(report.escape_count, report.escapes.len());
+        assert!(report.escapes.iter().any(|e| e.contains("bar")), "{:?}", report.escapes);
+    }
+
+    #[test]
+    fn report_round_closed_errors_on_unknown_repo() {
+        let regdir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            regdir.path().join("registry.toml"),
+            "[registry]\nname = \"e\"\nseed = \"stub\"\n",
+        )
+        .unwrap();
+        let registry = autobuilder_deps::load(regdir.path()).unwrap();
+        let report = report_round_closed(&registry, &[], "missing");
+        assert!(matches!(report, Err(Error::ClosedCheck { .. })));
     }
 }

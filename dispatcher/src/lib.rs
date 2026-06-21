@@ -58,7 +58,7 @@ pub use api::{ApiErr, AppState, routes};
 pub use auth::{AuthorizationDecision, TokenVerifier};
 pub use auth_paseto::PasetoTokenVerifier;
 pub use attestation::{AttestationInput, emit as emit_attestation};
-pub use closed_check::{check_native_closed, check_round_closed};
+pub use closed_check::{ClosedReport, check_native_closed, check_round_closed, report_round_closed};
 pub use fixed_point::{Coord, Divergence, FixedPoint, compare, files_root};
 pub use round::{DispatcherRoundEnv, RoundEnv, RoundOutcome, StageProgress, run_round};
 pub use config::{Config, GcConfig, RegistryConfig, StageRepoConfig, WorkerMode, load_config};
