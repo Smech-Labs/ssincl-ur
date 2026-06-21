@@ -1,6 +1,23 @@
 # bootstrap-assets target configuration. Single source of truth
 # for the Fedora release we convert into stage0 packages.
 #
+# regen-closure.sh has two modes against the seeds below:
+#   redo                  full re-pin: resolve ALL seeds, rewrite
+#                         every recipe to current Fedora, drop
+#                         recipes no longer in the closure. (Bare
+#                         invocation with no args aliases to redo.)
+#   grow <pkg> [<pkg>...] additive: resolve only the named new
+#                         package(s) and write recipes that don't
+#                         already exist; never rewrite/remove an
+#                         existing recipe (no Fedora point-release
+#                         drift). Appends the names to seeds below.
+#
+# The Fedora pin is frozen for the bootstrap window: use grow to add
+# a seed; reserve redo for a deliberate release bump.
+#
+# To add a seed without drift:
+#   ./scripts/regen-closure.sh grow <pkg>
+#
 # To bump to a new Fedora release (e.g. fc43 -> fc44):
 #   1. Fetch the new release key:
 #        curl -sSL https://fedoraproject.org/fedora.gpg \
@@ -8,7 +25,7 @@
 #        gpg --export --armor <NEW-FINGERPRINT> \
 #          > keys/fedora-<N>.asc
 #   2. Edit this file: fedora_release, fedora_fingerprint.
-#   3. Run ./scripts/regen-closure.sh
+#   3. Run ./scripts/regen-closure.sh redo
 #      (regenerates recipes/*.toml from the resolved closure).
 #   4. Run `make seed` from the workspace root
 #      (converts every recipe; pins hashes.toml).

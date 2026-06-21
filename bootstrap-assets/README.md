@@ -71,7 +71,20 @@ seeds = [ "rust", "cargo", "gcc", "gcc-c++", "glibc-devel",
           "binutils", "make", ..., "openssl-devel", "xz-devel" ]
 ```
 
-`scripts/regen-closure.sh` reads `bootstrap.toml`, asks `dnf5` for the transitive `Requires:` closure of the seeds against the configured Fedora release (`--setopt=install_weak_deps=False`, no `Recommends:`), downloads each resolved RPM into `.rpm-cache/`, computes its sha256, and writes one `recipes/<name>.toml` per package. The script is idempotent: re-runs with no upstream drift produce no recipe changes; runs that drop a package from the closure delete the corresponding recipe.
+`scripts/regen-closure.sh` reads `bootstrap.toml`, asks `dnf5` for the transitive `Requires:` closure of a package set against the configured Fedora release (`--setopt=install_weak_deps=False`, no `Recommends:`), downloads each resolved RPM into `.rpm-cache/`, computes its sha256, and writes one `recipes/<name>.toml` per package. It has two modes:
+
+- **`redo`** -- resolve the closure of *all* seeds, rewrite every recipe to the current Fedora state, and remove recipes no longer in the closure. Idempotent: re-runs with no upstream drift produce no recipe changes. This is the "re-pin the whole seed to the current Fedora release" path. Bare `./scripts/regen-closure.sh` (no arguments) is an alias for `redo` and prints a one-line hint that `grow` exists.
+
+- **`grow <pkg> [<pkg>...]`** -- additive only. Resolve the closure of *only* the named new package(s) and write `recipes/<name>.toml` for each resolved package that does not already have a recipe. Existing recipes are left byte-for-byte untouched and nothing is removed, so the frozen Fedora pin does not drift. The named packages are appended to the `seeds` array in `bootstrap.toml` (if not already present) so a later `redo` stays consistent. This is the everyday "add a couple of seeds" path.
+
+Because the Fedora pin is frozen for the bootstrap window, `grow` is the everyday path: it adds exactly the true closure of the named new packages without churning the ~200 unrelated existing recipes to newer Fedora point releases. Reserve `redo` for a deliberate full re-pin (e.g. a Fedora release bump).
+
+Adding a seed without drift:
+
+```
+# Resolve perl-open's closure and add only its new recipes:
+./scripts/regen-closure.sh grow perl-open
+```
 
 Bumping to a new Fedora release is a four-step operation:
 
@@ -82,8 +95,8 @@ gpg --export --armor <NEW-FINGERPRINT> > keys/fedora-<N>.asc
 
 # 2. Edit bootstrap.toml: fedora_release = <N>, fedora_fingerprint = <new>.
 
-# 3. Regenerate recipes:
-./scripts/regen-closure.sh
+# 3. Regenerate all recipes (full re-pin):
+./scripts/regen-closure.sh redo
 
 # 4. Convert + commit.
 ```

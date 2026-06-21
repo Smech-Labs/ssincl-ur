@@ -1,32 +1,77 @@
 #!/bin/bash
-# Regenerate recipes/ from bootstrap.toml.
+# Regenerate or grow recipes/ from bootstrap.toml.
 #
 # Reads bootstrap.toml (Fedora release, fingerprint, seeds, mirror
-# base). Uses dnf5 to resolve the transitive Requires: closure of
-# the seed list against the configured Fedora release with weak
-# deps off. For each resolved x86_64/noarch package, downloads the
-# RPM, computes sha256, rewrites the URL to the canonical
+# base). Uses dnf5 to resolve the transitive Requires: closure of a
+# package set against the configured Fedora release with weak deps
+# off. For each resolved x86_64/noarch package, downloads the RPM,
+# computes sha256, rewrites the URL to the canonical
 # dl.fedoraproject.org mirror, and writes recipes/<name>.toml.
 #
-# Idempotent: re-running with the same bootstrap.toml produces the
-# same recipes/ contents (modulo upstream version drift). Stale
-# recipes that are no longer in the closure are removed; recipes
-# that did not change are not rewritten.
+# Two modes:
+#
+#   redo
+#     Resolve the closure of ALL seeds and rewrite every recipe to
+#     the current Fedora state; remove recipes no longer in the
+#     closure. This is the "re-pin the whole seed to current Fedora"
+#     path (e.g. a Fedora release bump). Idempotent: re-running with
+#     no upstream drift produces no recipe changes.
+#
+#   grow <pkg> [<pkg>...]
+#     Additive only. Resolve the closure of ONLY the named new
+#     package(s) and write recipes/<name>.toml for each resolved
+#     package that does not already have a recipe. Existing recipes
+#     are left byte-for-byte untouched and nothing is removed, so no
+#     Fedora point-release drift is pulled into the committed set.
+#     The named packages are appended to bootstrap.toml's seeds array
+#     (if not already present) so a future redo stays consistent.
+#
+# The Fedora pin is frozen for the bootstrap window: grow is the
+# everyday "add a couple of seeds" path; redo is reserved for a
+# deliberate full re-pin.
 #
 # Usage:
-#   ./scripts/regen-closure.sh
+#   ./scripts/regen-closure.sh redo
+#   ./scripts/regen-closure.sh grow <pkg> [<pkg>...]
+#   ./scripts/regen-closure.sh            (alias for redo)
 #
 # Exit codes:
-#   0   recipes/ is now in sync with the resolved closure
+#   0   recipes/ is now in sync with the resolved closure (redo),
+#       or the named packages' recipes are present (grow)
 #   1   dnf resolution failed, key missing, sha mismatch, etc.
 #   2   bad invocation
 
 set -euo pipefail
 
-if [[ $# -ne 0 ]]; then
-    echo "usage: $0  (no arguments; reads bootstrap.toml)" >&2
-    exit 2
-fi
+mode="redo"
+grow_pkgs=()
+case "${1:-}" in
+    redo)
+        if [[ $# -ne 1 ]]; then
+            echo "usage: $0 redo" >&2
+            exit 2
+        fi
+        mode="redo"
+        ;;
+    grow)
+        shift
+        if [[ $# -eq 0 ]]; then
+            echo "usage: $0 grow <pkg> [<pkg>...]" >&2
+            exit 2
+        fi
+        mode="grow"
+        grow_pkgs=("$@")
+        ;;
+    "")
+        mode="redo"
+        echo "note: no mode given; defaulting to 'redo' (full re-pin)." >&2
+        echo "      to add new seeds without drift, use: $0 grow <pkg> ..." >&2
+        ;;
+    *)
+        echo "usage: $0 {redo | grow <pkg> [<pkg>...]}" >&2
+        exit 2
+        ;;
+esac
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 component_dir="$(dirname "${script_dir}")"
@@ -88,11 +133,41 @@ if [[ ${#seeds[@]} -eq 0 ]]; then
     exit 1
 fi
 
+# Append a package to the seeds = [ ... ] array of bootstrap.toml,
+# just before the closing "]". Used by grow so a later redo stays
+# consistent. No-op if the name is already a seed.
+append_seed() {
+    local pkg="$1"
+    local tmp
+    tmp=$(mktemp)
+    awk -v pkg="${pkg}" '
+        /^seeds[[:space:]]*=[[:space:]]*\[/ { in_seeds = 1 }
+        in_seeds && /^\]/ {
+            printf "    \"%s\",\n", pkg
+            in_seeds = 0
+        }
+        { print }
+    ' "${bootstrap_toml}" > "${tmp}"
+    mv -- "${tmp}" "${bootstrap_toml}"
+}
+
+# The set handed to dnf depends on mode: redo resolves all seeds;
+# grow resolves only the named new packages.
+if [[ "${mode}" == "grow" ]]; then
+    resolve_set=("${grow_pkgs[@]}")
+else
+    resolve_set=("${seeds[@]}")
+fi
+
+echo "==> mode             = ${mode}"
 echo "==> fedora_release   = ${fedora_release}"
 echo "==> fedora_fingerprint = ${fedora_fingerprint}"
 echo "==> mirror_base      = ${mirror_base}"
 echo "==> target_arch      = ${target_arch}"
 echo "==> seeds            = ${#seeds[@]} packages"
+if [[ "${mode}" == "grow" ]]; then
+    echo "==> growing          = ${resolve_set[*]}"
+fi
 
 # The matching armored key MUST exist; this is the trust root
 # and the one piece humans pin per release bump.
@@ -130,7 +205,7 @@ dnf5 download \
     --arch="${target_arch}" --arch=noarch \
     --setopt=install_weak_deps=False \
     --quiet \
-    "${seeds[@]}" > "${url_list}"
+    "${resolve_set[@]}" > "${url_list}"
 
 url_count=$(wc -l < "${url_list}")
 echo "==> resolved ${url_count} packages"
@@ -157,6 +232,17 @@ while IFS= read -r url; do
     name="${nv%-*}"
     version="${nv##*-}"
 
+    recipe_path="${recipes_dir}/${name}.toml"
+
+    # grow is additive only: an existing recipe is left untouched,
+    # so no Fedora point-release drift is pulled in. Record it as
+    # kept (so redo-style bookkeeping is consistent) and move on
+    # without fetching or rewriting.
+    if [[ "${mode}" == "grow" && -f "${recipe_path}" ]]; then
+        echo "${name}.toml" >> "${keep_list}"
+        continue
+    fi
+
     cached="${rpm_cache}/${rpm_base}"
     if [[ ! -f "${cached}" ]]; then
         echo "==> fetching ${name}"
@@ -166,7 +252,6 @@ while IFS= read -r url; do
 
     sha256=$(sha256sum "${cached}" | awk '{print $1}')
 
-    recipe_path="${recipes_dir}/${name}.toml"
     {
         printf '# Auto-generated by scripts/regen-closure.sh from bootstrap.toml.\n'
         printf '# Edit bootstrap.toml + rerun the script; do not hand-edit.\n\n'
@@ -189,20 +274,43 @@ while IFS= read -r url; do
     echo "${name}.toml" >> "${keep_list}"
 done < "${url_list}"
 
+# grow: record the named packages in bootstrap.toml's seeds so a
+# future redo resolves the same set. Only append names not already
+# present.
+if [[ "${mode}" == "grow" ]]; then
+    for pkg in "${grow_pkgs[@]}"; do
+        is_seed=0
+        for seed in "${seeds[@]}"; do
+            if [[ "${seed}" == "${pkg}" ]]; then
+                is_seed=1
+                break
+            fi
+        done
+        if [[ "${is_seed}" -eq 0 ]]; then
+            echo "==> adding seed ${pkg} to bootstrap.toml"
+            append_seed "${pkg}"
+        fi
+    done
+fi
+
 # Delete stale recipes: anything in recipes/ that the new closure
-# did not produce.
+# did not produce. redo only -- grow never removes a recipe (it
+# resolves a partial closure and is additive by design).
 LC_ALL=C sort -u "${keep_list}" -o "${keep_list}"
 stale=0
-while IFS= read -r base; do
-    if ! grep -qxF "${base}" "${keep_list}"; then
-        echo "==> removing stale ${base}"
-        rm -f "${recipes_dir}/${base}"
-        stale=$((stale + 1))
-    fi
-done < <(find "${recipes_dir}" -maxdepth 1 -name '*.toml' -printf '%f\n' | LC_ALL=C sort)
+if [[ "${mode}" == "redo" ]]; then
+    while IFS= read -r base; do
+        if ! grep -qxF "${base}" "${keep_list}"; then
+            echo "==> removing stale ${base}"
+            rm -f "${recipes_dir}/${base}"
+            stale=$((stale + 1))
+        fi
+    done < <(find "${recipes_dir}" -maxdepth 1 -name '*.toml' -printf '%f\n' | LC_ALL=C sort)
+fi
 
 echo
 echo "summary:"
+echo "  mode:     ${mode}"
 echo "  resolved: ${url_count}"
 echo "  removed:  ${stale}"
 echo "  recipes/: $(find "${recipes_dir}" -maxdepth 1 -name '*.toml' | wc -l)"
