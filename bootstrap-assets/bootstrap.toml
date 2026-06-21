@@ -45,6 +45,13 @@ seeds = [
     "bison",
     "flex",
     "perl-interpreter",
+    # perl-open (open.pm) and perl-FindBin (FindBin.pm) are Recommends of
+    # perl, so the weak-deps-off closure drops them; libxcrypt's
+    # build-aux scripts `use open` / `use FindBin`, so the from-scratch
+    # bootstrap-stage1 build needs them in the seed perl.
+    "perl-open",
+    "perl-FindBin",
+    "perl-lib",
     "zlib-devel",
     "openssl-devel",
     "xz-devel",
