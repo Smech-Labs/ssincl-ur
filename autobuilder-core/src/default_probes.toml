@@ -297,6 +297,7 @@ args = [
     "--prefix=$prefix",
     "--root=$staging",
     "--no-deps",
+    "--ignore-installed",
     "--no-build-isolation",
     "--no-index",
     "--no-warn-script-location",
