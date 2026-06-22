@@ -1157,17 +1157,26 @@ fn enumerate_stage_repo_pkgs(stage_repo: &Path) -> Result<Vec<String>, Error> {
 }
 
 /// Whether a subpackage belongs in a *build* sysroot. A compiler or
-/// linker reads none of debug/debugsrc (DWARF under /usr/lib/debug +
-/// /usr/src/debug), man/info/doc (human pages), or lang/<L> (locale
-/// .mo translations) -- they are pure runtime/human payload and only
-/// bloat the floor (a Rust dep's DWARF alone can dwarf its linkable
-/// content; man/doc/lang add hundreds of MB across the full set).
+/// linker reads none of these, so they are pure runtime/human payload
+/// that only bloats the floor:
+///   - debug/debugsrc -- DWARF + its source, /usr/lib/debug + /usr/src/debug
+///   - source         -- a package's own source tree (e.g. the kernel's
+///                        /usr/src/linux, tens of thousands of files);
+///                        the non-debug analog of debugsrc. Dependents
+///                        build against headers (dev), never source.
+///   - mod            -- kernel modules under /usr/lib/modules (runtime)
+///   - man/info/doc   -- human pages
+///   - lang/<L>       -- locale .mo translations
+/// A Rust dep's DWARF alone can dwarf its linkable content, and the
+/// kernel source tree dominates per-build extraction time by file count.
 /// Applied to both the wholesale buildroot enumeration and the
 /// cross-recipe overlay so neither pass installs them. Enumeration
 /// (`subpackages_of`) stays faithful; this is the policy layer.
 fn is_build_relevant_subpkg(subpkg: &str) -> bool {
-    !matches!(subpkg, "debug" | "debugsrc" | "man" | "info" | "doc" | "lang")
-        && !subpkg.starts_with("lang/")
+    !matches!(
+        subpkg,
+        "debug" | "debugsrc" | "source" | "mod" | "man" | "info" | "doc" | "lang"
+    ) && !subpkg.starts_with("lang/")
 }
 
 /// List every subpackage under `<stage_repo>/pkgs/<name>/`, as the
@@ -1753,6 +1762,8 @@ mod tests {
         for drop in [
             "debug",
             "debugsrc",
+            "source",
+            "mod",
             "man",
             "info",
             "doc",
