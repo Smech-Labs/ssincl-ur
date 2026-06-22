@@ -1147,11 +1147,27 @@ fn enumerate_stage_repo_pkgs(stage_repo: &Path) -> Result<Vec<String>, Error> {
         }
         let name = name_entry.file_name().to_string_lossy().into_owned();
         for sub in subpackages_of(stage_repo, &name)? {
-            out.push(format!("{name}/{sub}"));
+            if is_build_relevant_subpkg(&sub) {
+                out.push(format!("{name}/{sub}"));
+            }
         }
     }
     out.sort();
     Ok(out)
+}
+
+/// Whether a subpackage belongs in a *build* sysroot. A compiler or
+/// linker reads none of debug/debugsrc (DWARF under /usr/lib/debug +
+/// /usr/src/debug), man/info/doc (human pages), or lang/<L> (locale
+/// .mo translations) -- they are pure runtime/human payload and only
+/// bloat the floor (a Rust dep's DWARF alone can dwarf its linkable
+/// content; man/doc/lang add hundreds of MB across the full set).
+/// Applied to both the wholesale buildroot enumeration and the
+/// cross-recipe overlay so neither pass installs them. Enumeration
+/// (`subpackages_of`) stays faithful; this is the policy layer.
+fn is_build_relevant_subpkg(subpkg: &str) -> bool {
+    !matches!(subpkg, "debug" | "debugsrc" | "man" | "info" | "doc" | "lang")
+        && !subpkg.starts_with("lang/")
 }
 
 /// List every subpackage under `<stage_repo>/pkgs/<name>/`, as the
@@ -1188,6 +1204,9 @@ fn overlay_install_specs(
     for name in cross_deps {
         for repo in overlay_repos {
             for subpkg in subpackages_of(repo, name)? {
+                if !is_build_relevant_subpkg(&subpkg) {
+                    continue;
+                }
                 let spec = format!("{name}/{subpkg}");
                 if seen.insert(spec.clone()) {
                     out.push(spec);
@@ -1205,13 +1224,6 @@ fn subpackages_of(stage_repo: &Path, name: &str) -> Result<Vec<String>, Error> {
     }
     let mut leaves: Vec<(String, PathBuf)> = Vec::new();
     collect_subpkg_leaves(&base, &base, &mut leaves)?;
-
-    // Debug artifacts (debug -> /usr/lib/debug, debugsrc ->
-    // /usr/src/debug) are never read by a compiler or linker, so they
-    // have no place in a build sysroot. Drop them from every needed
-    // dep before the coherence pass. Matters most for Rust deps, whose
-    // DWARF subpackage dwarfs the linkable content.
-    leaves.retain(|(logical, _)| logical != "debug" && logical != "debugsrc");
 
     // One coherent (version, release) per recipe. Every build
     // publishes its full subpackage set at one (v, r), but older
@@ -1703,7 +1715,8 @@ mod tests {
         // (lang/en\x40boldquot/). subpackages_of must return the
         // *logical* form, since callers feed it back into pkgs_path
         // (which will re-encode) and compare it to manifest subpkg
-        // fields (which carry the logical name).
+        // fields (which carry the logical name). Enumeration is faithful;
+        // the build-sysroot policy filter lives in the install callers.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         for (subpkg, arch) in [
@@ -1729,23 +1742,26 @@ mod tests {
     }
 
     #[test]
-    fn subpackages_of_excludes_debug_subpackages() {
-        // The debug/debugsrc subpackages carry only /usr/lib/debug and
-        // /usr/src/debug, which no build ever links against. They must
-        // never enter a build sysroot -- a Rust dep's DWARF subpackage
-        // alone can dwarf its linkable content.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        for subpkg in ["bin", "lib", "dev", "debug", "debugsrc"] {
-            let meta = repo_layout::pkgs_path(root, "rust-foo", subpkg, "1.0", 1, "x86_64");
-            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-            std::fs::write(&meta, b"x").unwrap();
+    fn build_relevant_subpkg_drops_human_and_debug_payload() {
+        // The build-sysroot policy: link-time classes survive, pure
+        // runtime/human payload does not. Keyed on the logical subpkg
+        // name (post-decode), so encoded locale modifiers are covered
+        // by the `lang/` prefix arm.
+        for keep in ["main", "bin", "lib", "dev", "staticdev", "data"] {
+            assert!(is_build_relevant_subpkg(keep), "{keep} must be kept");
         }
-        assert_eq!(
-            subpackages_of(root, "rust-foo").unwrap(),
-            vec!["bin".to_string(), "dev".to_string(), "lib".to_string()],
-            "debug and debugsrc must be excluded from sysroot assembly"
-        );
+        for drop in [
+            "debug",
+            "debugsrc",
+            "man",
+            "info",
+            "doc",
+            "lang",
+            "lang/fr",
+            "lang/en@boldquot",
+        ] {
+            assert!(!is_build_relevant_subpkg(drop), "{drop} must be dropped");
+        }
     }
 
     #[test]
@@ -2216,7 +2232,9 @@ mod tests {
     fn enumerate_stage_repo_pkgs_lists_pairs_sorted_and_skips_stray_files() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        for (name, sub) in [("m4", "bin"), ("m4", "doc"), ("bzip2", "bin")] {
+        // m4/doc is build-irrelevant and must be filtered from the
+        // wholesale floor; bin/dev survive, sorted across names.
+        for (name, sub) in [("m4", "bin"), ("m4", "dev"), ("m4", "doc"), ("bzip2", "bin")] {
             let meta = repo_layout::pkgs_path(root, name, sub, "1.0", 1, "x86_64");
             std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
             std::fs::write(&meta, b"x").unwrap();
@@ -2229,7 +2247,7 @@ mod tests {
             vec![
                 "bzip2/bin".to_string(),
                 "m4/bin".to_string(),
-                "m4/doc".to_string(),
+                "m4/dev".to_string(),
             ]
         );
     }
