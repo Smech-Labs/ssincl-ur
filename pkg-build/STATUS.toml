@@ -2,8 +2,31 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-06-15"
+last_updated = "2026-06-22"
 notes = """
+2026-06-22: PWD=/build added to canonical_base_env() and the
+reserved-key set. The audit recipe (the only recipe that runs
+autoreconf, via Makefile.custom) failed with
+`autoreconf: error: cannot chdir to : No such file or directory`.
+autoreconf resolves its cwd through perl's Cwd::cwd -> pwd; with PWD
+unset, coreutils pwd takes the physical path, glibc getcwd cannot
+resolve /build through the pivot, and pwd falls back to walking up
+via `..` -- which landlock denies (fs_allow_for_phase grants the
+source tree, not its parent). pwd returns empty and autoreconf
+aborts on chdir(""). The autotools regeneration itself had already
+succeeded (./configure was generated); only the cwd-restore was
+fatal. A plain ./configure survives the same empty pwd (configure
+tolerates it), which is why no prior autotools package hit this.
+With PWD pinned to the pivot root, `pwd -L` short-circuits to it
+(stat PWD == stat ".", both granted) and never opens `..`. PWD is
+reserved in is_reserved_env_key() so a recipe [env] cannot repoint
+it and reintroduce the stat-mismatch. New unit test
+canonical_base_env_pins_pwd_to_build_pivot; plan.rs reserved-key
+rejection test extended. Adding PWD changes env_hash for every
+build (rebuilds key off N-V-R, not content, so no mass rebuild).
+Takes effect only after a dispatcher rebuild + restart (the base
+env is compiled in).
+
 2026-06-15 (mutation pass): cargo-mutants over pkg-build (128
 mutants: 100 caught, 9 unviable). Killed every non-equivalent survivor
 with 7 unit tests -- run.rs TeeSink::write + unwrap_capture, strip.rs

@@ -20,6 +20,18 @@ pub fn canonical_base_env() -> Vec<(String, String)> {
         // composition-layer concern), and outside the install root so
         // dotfiles a tool drops there stay job-local and discarded.
         ("HOME".into(), "/build".into()),
+        // Pin PWD to the post-pivot work root. Without it, a tool that
+        // resolves its cwd via `pwd` (perl's Cwd::cwd, which autoreconf
+        // calls) takes the physical path: glibc getcwd can't resolve
+        // /build through the pivot, so coreutils pwd falls back to
+        // walking up via `..` -- which landlock denies (fs_allow grants
+        // the source tree, not its parent). pwd returns empty, and
+        // autoreconf's cwd-restore does chdir("") and aborts. With PWD
+        // set and valid, `pwd -L` short-circuits to it (stat PWD == stat
+        // ".", both granted) and never touches `..`. Canonical across
+        // hosts (no repro surface) and matches the pivot root, so a
+        // stat-mismatch can't silently disable the short-circuit.
+        ("PWD".into(), "/build".into()),
         // Static-archive determinism. Fedora's binutils ships with
         // --enable-deterministic-archives, so `ar` zeroes member
         // mtime/uid/gid/mode by default -- the `D` modifier is
@@ -47,16 +59,16 @@ pub fn canonical_base_env() -> Vec<(String, String)> {
 }
 
 /// Env keys the runner owns. `plan.env` is rejected at validation time
-/// if it tries to set any of these. LANG / TZ / PATH and RANLIB are the
-/// canonical base env; DESTDIR is injected by `run` for the Install
-/// phase. ARFLAGS / AR_FLAGS are intentionally NOT reserved -- the
+/// if it tries to set any of these. LANG / TZ / PATH / HOME / PWD and
+/// RANLIB are the canonical base env; DESTDIR is injected by `run` for
+/// the Install phase. ARFLAGS / AR_FLAGS are intentionally NOT reserved -- the
 /// runner no longer sets them (see `canonical_base_env`), so a recipe
 /// is free to set them if a package genuinely needs custom archive
 /// flags.
 pub fn is_reserved_env_key(key: &str) -> bool {
     matches!(
         key,
-        "LC_ALL" | "LANG" | "TZ" | "PATH" | "HOME" | "DESTDIR" | "RANLIB"
+        "LC_ALL" | "LANG" | "TZ" | "PATH" | "HOME" | "PWD" | "DESTDIR" | "RANLIB"
     )
 }
 
@@ -148,6 +160,20 @@ mod tests {
             e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(by_key.get("HOME"), Some(&"/build"));
         assert!(is_reserved_env_key("HOME"));
+    }
+
+    #[test]
+    fn canonical_base_env_pins_pwd_to_build_pivot() {
+        // autoreconf resolves its cwd via pwd; without a valid PWD that
+        // falls back to walking `..`, which landlock denies, and
+        // autoreconf aborts on chdir(""). PWD must be the pivot root and
+        // reserved so a recipe cannot repoint it and reintroduce the
+        // stat-mismatch that disables `pwd -L`'s short-circuit.
+        let e = canonical_base_env();
+        let by_key: std::collections::BTreeMap<&str, &str> =
+            e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(by_key.get("PWD"), Some(&"/build"));
+        assert!(is_reserved_env_key("PWD"));
     }
 
     #[test]
