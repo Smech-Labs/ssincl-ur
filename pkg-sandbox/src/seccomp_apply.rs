@@ -338,6 +338,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "landlock_create_ruleset" => libc::SYS_landlock_create_ruleset,
         "landlock_add_rule" => libc::SYS_landlock_add_rule,
         "landlock_restrict_self" => libc::SYS_landlock_restrict_self,
+        "seccomp" => libc::SYS_seccomp,
         "fsetxattr" => libc::SYS_fsetxattr,
         "fgetxattr" => libc::SYS_fgetxattr,
         "flistxattr" => libc::SYS_flistxattr,
@@ -730,6 +731,25 @@ const BUILD_EXTRA: &[&str] = &[
     // it. Pure defense-in-depth; the marginal cost is kernel LSM attack surface
     // (same trade already accepted for io_uring).
     "landlock_create_ruleset", "landlock_add_rule", "landlock_restrict_self",
+
+    // seccomp self-sandboxing. file 5.47 (built --enable-libseccomp, the
+    // configure default=auto, which flips on whenever libseccomp is on the
+    // buildroot floor -- e.g. the bootstrap-stage2 leg building against
+    // stage1's own libseccomp) installs its own seccomp filter at startup;
+    // `file -C -m magic` then dies with SIGSYS ("Bad system call") on the
+    // nested seccomp(2) while compiling the magic database. A growing set of
+    // hardened tools self-restrict the same way. Safe by construction, exactly
+    // like landlock above: the kernel runs every installed filter and applies
+    // the most severe action, so a child's filter can only narrow its own
+    // syscall set, never widen it or escape ours (which is already installed
+    // before exec). Allowing the syscall permits all of its operations --
+    // SET_MODE_FILTER, the GET_ACTION_AVAIL / GET_NOTIF_SIZES introspection
+    // probes libseccomp issues, and SET_MODE_STRICT -- since we do not filter
+    // on arguments. The user-notification listener (NEW_LISTENER) only
+    // supervises the child's own descendants and cannot relax our outer layer.
+    // Marginal cost is kernel LSM/seccomp attack surface (same trade already
+    // accepted for io_uring and landlock).
+    "seccomp",
     #[cfg(target_arch = "x86_64")] "epoll_create",
     #[cfg(target_arch = "x86_64")] "epoll_wait",
     #[cfg(target_arch = "x86_64")] "eventfd",

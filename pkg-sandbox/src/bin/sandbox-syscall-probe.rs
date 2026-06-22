@@ -17,6 +17,22 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
+    // seccomp needs explicit args: the generic all-zero path would be
+    // SECCOMP_SET_MODE_STRICT(NULL), which locks this thread into strict mode
+    // (a side effect that would then SIGKILL the probe on exit_group). Instead
+    // issue SECCOMP_SET_MODE_FILTER with a NULL uargs, which the kernel rejects
+    // with EFAULT -- proving the syscall reached the kernel (not killed by our
+    // filter) without changing thread state. Mirrors the landlock probe intent.
+    if syscall == "seccomp" {
+        println!("probe_start={syscall}");
+        let _ = std::io::stdout().flush();
+        const SECCOMP_SET_MODE_FILTER: libc::c_long = 1;
+        let ret = unsafe { libc::syscall(libc::SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0u64, 0u64) };
+        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        println!("probe_returned ret={ret} errno={errno}");
+        return std::process::ExitCode::SUCCESS;
+    }
+
     let nr: libc::c_long = match syscall.as_str() {
         "kexec_load" => libc::SYS_kexec_load,
         "reboot" => libc::SYS_reboot,

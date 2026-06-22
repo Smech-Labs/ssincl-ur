@@ -333,6 +333,49 @@ fn build_profile_allows_landlock_so_xz_can_self_sandbox() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn build_profile_allows_seccomp_so_file_can_self_sandbox() {
+    // file 5.47 built --enable-libseccomp (configure default=auto, which flips
+    // on whenever libseccomp is on the buildroot floor) installs its own
+    // seccomp filter at startup; `file -C -m magic` then dies with SIGSYS on
+    // the nested seccomp(2) while compiling the magic database. Nested seccomp
+    // is safe -- the kernel runs every installed filter and takes the most
+    // severe action, so a child filter can only narrow its own syscall set,
+    // never widen it or escape ours. The probe issues SECCOMP_SET_MODE_FILTER
+    // with a NULL uargs; the kernel rejects it with EFAULT, which is fine --
+    // the test only checks the syscall reaches the kernel rather than being
+    // killed by seccomp. Pins the carve-out.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = launchable(SyscallProfile::Build);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg("seccomp")).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+
+    assert!(
+        stdout.contains("probe_start=seccomp"),
+        "probe never reached the syscall; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert!(
+        stdout.contains("probe_returned"),
+        "Build must let seccomp through; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert_ne!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "seccomp must not be killed by seccomp under Build; status={:?}",
+        o.status,
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn build_profile_allows_getgroups_so_gawk_can_run() {
     // gawk's startup calls getgroups(2) twice (size=0 to probe the count,
     // then again with the real buffer) before running the user script.
