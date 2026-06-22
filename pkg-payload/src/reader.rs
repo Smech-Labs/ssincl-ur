@@ -534,6 +534,25 @@ fn extract_hardlink<R: Read>(
     Ok(())
 }
 
+/// Two symlink targets are equivalent when they differ only by no-op
+/// `.` (or empty `//`) path components. The `tar` crate collapses these
+/// when it serialises a link name, so a target the manifest records
+/// verbatim from `readlink` -- e.g. the kernel's powerpc selftest
+/// symlinks, `../.././../../../../arch/...` -- round-trips through the
+/// payload tar in canonical form (`../../../../../../arch/...`). `..` is
+/// order-significant through symlinks and is never collapsed; absolute
+/// vs relative is preserved. A genuine target difference (different
+/// `..` count or Normal components) still fails.
+fn symlink_targets_equivalent(a: &str, b: &str) -> bool {
+    fn segs(p: &str) -> (bool, Vec<&str>) {
+        (
+            p.starts_with('/'),
+            p.split('/').filter(|c| !c.is_empty() && *c != ".").collect(),
+        )
+    }
+    segs(a) == segs(b)
+}
+
 fn extract_symlink<R: Read>(
     entry: &mut tar::Entry<'_, R>,
     s: &pkg_format::SymlinkEntry,
@@ -560,7 +579,7 @@ fn extract_symlink<R: Read>(
             expected: s.target.clone(),
             actual: tar_target.display().to_string(),
         })?;
-    if tar_target_str != s.target {
+    if !symlink_targets_equivalent(tar_target_str, &s.target) {
         return Err(Error::SymlinkTargetMismatch {
             path: s.path.clone(),
             expected: s.target.clone(),
@@ -653,4 +672,55 @@ fn decode_sha256(hex_str: &str) -> Result<[u8; 32], Error> {
     let mut out = [0u8; 32];
     out.copy_from_slice(&bytes);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::symlink_targets_equivalent;
+
+    #[test]
+    fn dot_components_are_equivalent() {
+        // The real case: the kernel's powerpc selftest symlink. The
+        // manifest holds the raw readlink with a no-op `./`; the tar
+        // crate collapses it on write. Both have six `..` and the same
+        // tail, so they are equivalent.
+        let manifest = "../.././../../../../arch/powerpc/include/asm/asm-compat.h";
+        let tar = "../../../../../../arch/powerpc/include/asm/asm-compat.h";
+        assert!(symlink_targets_equivalent(manifest, tar));
+        assert!(symlink_targets_equivalent(tar, manifest));
+    }
+
+    #[test]
+    fn trailing_and_double_slash_collapse() {
+        assert!(symlink_targets_equivalent("a/./b", "a/b"));
+        assert!(symlink_targets_equivalent("a//b", "a/b"));
+        assert!(symlink_targets_equivalent("./a/b", "a/b"));
+    }
+
+    #[test]
+    fn identical_targets_match() {
+        assert!(symlink_targets_equivalent("../../lib/libc.so", "../../lib/libc.so"));
+    }
+
+    #[test]
+    fn differing_dotdot_count_still_fails() {
+        // `.` collapses, but `..` is order-significant and must not:
+        // five `..` is a different target than six.
+        assert!(!symlink_targets_equivalent(
+            "../.././../../../arch/x",
+            "../../../../../../arch/x"
+        ));
+    }
+
+    #[test]
+    fn differing_normal_component_fails() {
+        assert!(!symlink_targets_equivalent("../lib/libc.so", "../lib/libm.so"));
+    }
+
+    #[test]
+    fn absolute_vs_relative_differ() {
+        // `/a/b` and `a/b` resolve differently; dropping the empty
+        // leading segment must not equate them.
+        assert!(!symlink_targets_equivalent("/a/b", "a/b"));
+    }
 }
