@@ -13,6 +13,20 @@ use crate::path::{
     build_dest_path, create_dir_all_beneath, manifest_to_relative, normalize_tar_path, tmp_sibling,
 };
 
+/// Whether to `fsync` each extracted regular file. Durability is only
+/// needed when files land on a real system (compose installs). A build
+/// sysroot is ephemeral scratch -- bind-mounted into the sandbox on the
+/// same running kernel and discarded after the build, with the build
+/// re-run on any crash -- so per-file fsync there only buys a journal
+/// flush per file (hundreds of thousands of them on a wholesale floor),
+/// which dominated sysroot-assembly wall time on XFS. `Skip` lets the
+/// page cache serve the sandbox's reads without that cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fsync {
+    Each,
+    Skip,
+}
+
 pub struct PayloadReader<'m, R: Read> {
     reader: Option<R>,
     manifest: &'m Manifest,
@@ -28,7 +42,8 @@ impl<'m, R: Read> PayloadReader<'m, R> {
             Error::Io(std::io::Error::other("PayloadReader already consumed"))
         })?;
         std::fs::create_dir_all(dest)?;
-        let pending = process(reader, self.manifest, Some(dest))?;
+        // Durable: this path lands files on a real system (compose).
+        let pending = process(reader, self.manifest, Some(dest), Fsync::Each)?;
         apply_directory_modes(&pending)
     }
 
@@ -47,19 +62,21 @@ impl<'m, R: Read> PayloadReader<'m, R> {
     pub fn extract_to_deferred_dir_chmod(
         &mut self,
         dest: &Path,
+        fsync: Fsync,
     ) -> Result<Vec<(PathBuf, u32)>, Error> {
         let reader = self.reader.take().ok_or_else(|| {
             Error::Io(std::io::Error::other("PayloadReader already consumed"))
         })?;
         std::fs::create_dir_all(dest)?;
-        process(reader, self.manifest, Some(dest))
+        process(reader, self.manifest, Some(dest), fsync)
     }
 
     pub fn verify_only(&mut self) -> Result<(), Error> {
         let reader = self.reader.take().ok_or_else(|| {
             Error::Io(std::io::Error::other("PayloadReader already consumed"))
         })?;
-        process(reader, self.manifest, None)?;
+        // No dest -> nothing written, so fsync is moot.
+        process(reader, self.manifest, None, Fsync::Skip)?;
         Ok(())
     }
 }
@@ -121,6 +138,7 @@ fn process<R: Read>(
     reader: R,
     manifest: &Manifest,
     dest: Option<&Path>,
+    fsync: Fsync,
 ) -> Result<Vec<(PathBuf, u32)>, Error> {
     // Validate every manifest path upfront before opening the
     // decoder. Pre-fix, a manifest entry with a Component::CurDir
@@ -188,6 +206,7 @@ fn process<R: Read>(
                 dest,
                 &tmp_tag,
                 counter,
+                fsync,
             )?;
         }
         for fe in &manifest.files {
@@ -293,6 +312,7 @@ fn process_entry<R: Read>(
     dest: Option<&Path>,
     tmp_tag: &str,
     counter: u64,
+    fsync: Fsync,
 ) -> Result<(), Error> {
     let raw_path = entry.path()?.into_owned();
     let key = normalize_tar_path(&raw_path)?;
@@ -319,7 +339,9 @@ fn process_entry<R: Read>(
             if tar_type == EntryType::Link {
                 extract_hardlink(entry, r, by_path, regular_tmps, dest, guard, tmp_tag, counter)
             } else {
-                extract_regular(entry, r, regular_tmps, dest, guard, tmp_tag, counter, tar_type)
+                extract_regular(
+                    entry, r, regular_tmps, dest, guard, tmp_tag, counter, tar_type, fsync,
+                )
             }
         }
         FileEntry::Symlink(s) => extract_symlink(entry, s, dest, guard, tmp_tag, counter, tar_type),
@@ -349,6 +371,7 @@ fn extract_regular<R: Read>(
     tmp_tag: &str,
     counter: u64,
     tar_type: EntryType,
+    fsync: Fsync,
 ) -> Result<(), Error> {
     if !matches!(tar_type, EntryType::Regular | EntryType::Continuous) {
         return Err(Error::TypeMismatch {
@@ -427,7 +450,9 @@ fn extract_regular<R: Read>(
     match result {
         Ok(()) => {
             if let Some((tmp, final_path, f)) = tmp_state {
-                f.sync_all()?;
+                if fsync == Fsync::Each {
+                    f.sync_all()?;
+                }
                 drop(f);
                 std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(r.mode))?;
                 regular_tmps.insert(r.path.clone(), tmp.clone());

@@ -52,6 +52,33 @@ fn round_trip_single_regular() {
 }
 
 #[test]
+fn fsync_skip_extracts_identical_content_and_mode() {
+    // The Fsync flag controls durability only, never output: a build
+    // sysroot extracted with Fsync::Skip must yield byte-identical
+    // content and the declared mode, same as the durable path.
+    let content = b"hello world";
+    let (manifest, buf, _staging) = build_payload(
+        vec![regular("/usr/bin/hello", 0o755, content)],
+        &[("/usr/bin/hello", content)],
+    );
+
+    let dest = tempdir().unwrap();
+    let pending = open(&buf[..], &manifest)
+        .extract_to_deferred_dir_chmod(dest.path(), pkg_payload::Fsync::Skip)
+        .unwrap();
+    apply_pending_dir_chmods(&pending).unwrap();
+
+    let extracted = std::fs::read(dest.path().join("usr/bin/hello")).unwrap();
+    assert_eq!(extracted, content);
+    let mode = std::fs::metadata(dest.path().join("usr/bin/hello"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777;
+    assert_eq!(mode, 0o755);
+}
+
+#[test]
 fn round_trip_multi_with_symlink_and_dir() {
     let lib_content: Vec<u8> = (0u8..=255).cycle().take(8000).collect();
     let bin_content = b"main binary";
@@ -353,7 +380,7 @@ fn deferred_dir_chmod_returns_declared_modes_without_applying_them() {
 
     let dest = tempdir().unwrap();
     let pending = open(&buf[..], &manifest)
-        .extract_to_deferred_dir_chmod(dest.path())
+        .extract_to_deferred_dir_chmod(dest.path(), pkg_payload::Fsync::Each)
         .unwrap();
 
     // The returned list carries exactly the two declared dirs at their

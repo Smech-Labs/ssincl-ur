@@ -397,7 +397,10 @@ fn extract(
         source: e,
     })?;
     pkg_payload::open(f, manifest)
-        .extract_to_deferred_dir_chmod(sysroot)
+        // A build sysroot is ephemeral scratch -- skip per-file fsync;
+        // it dominated assembly wall time on the wholesale floor (XFS
+        // journal flush per file across hundreds of thousands of files).
+        .extract_to_deferred_dir_chmod(sysroot, pkg_payload::Fsync::Skip)
         .map_err(|e| Error::Extract {
             name: manifest.package.name.clone(),
             subpkg: manifest.package.subpkg.clone(),
