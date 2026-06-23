@@ -35,7 +35,7 @@ pub use dispatch::{ProbePlan, build_plans, detect_applying, filter_disabled, sel
 pub use error::Error;
 pub use fetch::{cache_path, fetch, fetch_all, verify};
 pub use overrides::OverridesToml;
-pub use pipeline::{BUILD_NS_ROOT, PackageIdentity, PrivateKey, RunConfig, run};
+pub use pipeline::{BUILD_NS_ROOT, PackageIdentity, PrivateKey, RunConfig, detect, run};
 pub use pkg_build::StripPolicy;
 pub use probe::{BuildEnv, PathPattern, Probe, detect_libdir};
 pub use probe_policy::{PolicyError, ProbePolicy};

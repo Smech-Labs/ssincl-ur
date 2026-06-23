@@ -204,18 +204,25 @@ impl PhaseLog {
 /// the dependency direction and create a cycle. The runner
 /// (`dispatcher`) composes the probe set and hands it
 /// in; tests pass small stub sets directly.
-pub fn run(
+/// Fetch + unpack every source, apply pre-probe patches, and resolve the
+/// winning probe(s) under best-probe-wins. The shared prologue of [`run`]
+/// and [`detect`]: keeping it in one place guarantees a probe detected
+/// ahead of the build (e.g. by the dispatcher, to provision the build
+/// system's tool into the sysroot before assembly) can never disagree
+/// with the probe the build then runs. Returns the identity-bearing
+/// stripped prefix and the selected probes (one under best-probe-wins,
+/// more under `[probes].allow_multiple`).
+fn materialize_and_select<'p>(
     tree: &UpstreamTree,
-    probes: &[Box<dyn Probe>],
+    probes: &'p [Box<dyn Probe>],
     config: &RunConfig,
-    signing_key: Option<&PrivateKey>,
-) -> Result<BuildResult, Error> {
+    phases: &mut PhaseLog,
+) -> Result<(Option<String>, Vec<&'p dyn Probe>), Error> {
     fs::create_dir_all(&config.work_root).map_err(|source| Error::Read {
         path: config.work_root.clone(),
         source,
     })?;
 
-    let mut phases = PhaseLog::new();
     eprintln!(
         "autobuilder-core: materializing {} source(s):",
         tree.sources.sources.len()
@@ -312,6 +319,38 @@ pub fn run(
     }
 
     phases.mark("probe-select");
+
+    Ok((stripped_prefix, selected))
+}
+
+/// Fetch, unpack, and run probe selection WITHOUT building -- return the
+/// name(s) of the probe(s) that would run. For callers that must know the
+/// build system before the build itself: the dispatcher detects it to
+/// provision the matching build-system tool (cmake, meson, ...) into the
+/// sysroot up front, so the floor need not carry every build system.
+/// Reuses the exact selection path [`run`] takes, so the answer matches
+/// what the build runs. Materializes into `config.work_root` (the caller
+/// passes a throwaway root and discards it). Empty when no probe applies.
+pub fn detect(
+    tree: &UpstreamTree,
+    probes: &[Box<dyn Probe>],
+    config: &RunConfig,
+) -> Result<Vec<String>, Error> {
+    let mut phases = PhaseLog::new();
+    let (_prefix, selected) = materialize_and_select(tree, probes, config, &mut phases)?;
+    Ok(selected.iter().map(|p| p.name().to_string()).collect())
+}
+
+pub fn run(
+    tree: &UpstreamTree,
+    probes: &[Box<dyn Probe>],
+    config: &RunConfig,
+    signing_key: Option<&PrivateKey>,
+) -> Result<BuildResult, Error> {
+    let mut phases = PhaseLog::new();
+    let (stripped_prefix, selected) =
+        materialize_and_select(tree, probes, config, &mut phases)?;
+    let allow_multiple = tree.overrides.allow_multiple_probes;
 
     log_patch_stage(&tree.patches, PatchStage::Build, "build");
     apply_stage(&tree.patches, PatchStage::Build, &config.work_root)?;

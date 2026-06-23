@@ -21,7 +21,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use autobuilder_core::{Probe, RunConfig, UpstreamTree, cache_path, run};
+use autobuilder_core::{Probe, RunConfig, UpstreamTree, cache_path, detect, run};
 use autobuilder_probe_autotools::probe as autotools_probe;
 use autobuilder_probe_cmake::probe as cmake_probe;
 use sha2::{Digest, Sha256};
@@ -140,6 +140,69 @@ sha256 = "{sha}"
         result,
         _tmp: tmp,
     }
+}
+
+/// Materialize a fixture and run probe detection only -- no build, so no
+/// host toolchain needed. Mirrors `run_fixture`'s tree setup but stops at
+/// the winning probe(s).
+fn detect_fixture(fixture: &Fixture, probes: Vec<Box<dyn Probe>>) -> Vec<String> {
+    let tmp = tempdir().unwrap();
+    let tree_root = tmp.path().join("tree");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+
+    let archive = build_tar_gz(fixture);
+    let sha = plant_cache(&cache_root, &archive);
+    write(
+        &tree_root.join("recipe.toml"),
+        &format!(
+            r#"[recipe]
+name = "{name}"
+version = "{ver}"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://example.invalid/dl/{name}-{ver}.tar.gz"
+sha256 = "{sha}"
+"#,
+            name = fixture.name,
+            ver = fixture.version,
+        ),
+    );
+
+    let tree = UpstreamTree::load(&tree_root).expect("tree loads");
+    let config = RunConfig {
+        work_root: tmp.path().join("work"),
+        cache_root,
+        sysroot: None,
+        identity_hint: None,
+        closure_manifests: Vec::new(),
+        strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
+        cve_journal_path: None,
+    };
+    detect(&tree, &probes, &config).expect("detect succeeds")
+}
+
+#[test]
+fn detect_selects_cmake_winner_without_building() {
+    // Both probes offered; only cmake applies to a CMakeLists-only tree,
+    // so detect() resolves the same winner the build would -- and it does
+    // it without a toolchain (no build runs).
+    let fixture = hello_cmake_fixture();
+    let probes: Vec<Box<dyn Probe>> =
+        vec![Box::new(autotools_probe()), Box::new(cmake_probe())];
+    assert_eq!(detect_fixture(&fixture, probes), vec!["cmake".to_string()]);
+}
+
+#[test]
+fn detect_selects_autotools_for_autotools_source() {
+    let fixture = hello_autotools_fixture();
+    let probes: Vec<Box<dyn Probe>> =
+        vec![Box::new(cmake_probe()), Box::new(autotools_probe())];
+    assert_eq!(detect_fixture(&fixture, probes), vec!["autotools".to_string()]);
 }
 
 /// Returns true if the host has cc, sh, and make on PATH. Skip the
