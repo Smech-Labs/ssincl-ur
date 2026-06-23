@@ -38,6 +38,7 @@ mod error;
 mod event_bus;
 mod executor;
 mod fixed_point;
+mod floor_cache;
 mod gc;
 mod publisher;
 mod publisher_fs;

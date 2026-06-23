@@ -590,7 +590,7 @@ fn run_real_pipeline(
 
     phase_start("sysroot");
     let sysroot_started = Instant::now();
-    let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY)? {
+    let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, &cache_root, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY)? {
         Some((dir, manifests)) => (Some(dir), manifests),
         None => (None, Vec::new()),
     };
@@ -895,6 +895,7 @@ fn effective_strip(
 /// reproducible, and re-extracting per-run would only add noise.
 fn assemble_sysroot_if_needed(
     job_work: &Path,
+    cache_root: &Path,
     recipe: &autobuilder_deps::RecipeRef,
     stage_repos: &[StageRepoConfig],
     buildroot_name: &str,
@@ -975,33 +976,36 @@ fn assemble_sysroot_if_needed(
         repo_labels.push((store, "closure"));
     }
 
+    // Pass 1 is byte-identical for every job built against this
+    // buildroot in a round, so extract it once into a content-keyed
+    // read-only template and reflink-clone it per job instead of
+    // re-extracting 60k files each time. The deferred dir chmods come
+    // back relative to the template; rejoin them onto this job's sysroot
+    // and fold them into the accumulator so pass 2's writes still
+    // precede pass 1's restrictive modes.
     let stage0_install = enumerate_stage_repo_pkgs(&stage0.root)?;
-    let chain_stage0: Vec<&Path> = vec![stage0.root.as_path()];
-    let (summary0, pending0) = pkg_sysroot::assemble_deferred_dir_chmod(
-        &pkg_sysroot::AssembleRequest {
-            stage_repos: &chain_stage0,
-            install: &stage0_install,
-            sysroot: &sysroot_dir,
-        },
-    )
-    .map_err(|e| Error::Publish {
-        message: format!("sysroot assembly (stage0 pass) failed: {e}"),
-    })?;
-    all_pending.extend(pending0);
-    let mut installed_pkgs: Vec<String> = summary0
+    let floor = crate::floor_cache::ensure_floor(cache_root, &stage0.root, &stage0_install)?;
+    crate::floor_cache::clone_tree(&floor.tree, &sysroot_dir)?;
+    all_pending.extend(
+        floor
+            .pending
+            .iter()
+            .map(|(rel, mode)| (sysroot_dir.join(rel), *mode)),
+    );
+    let mut installed_pkgs: Vec<String> = floor
         .installed
         .iter()
         .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels)))
         .collect();
-    let mut total_pkgs = summary0.installed.len();
-    let mut total_bytes = summary0.bytes_extracted;
+    let mut total_pkgs = floor.installed.len();
+    let mut total_bytes = floor.bytes;
 
     // Closure manifests for the directory-ownership map (see
     // docs/design/autobuilder.md). Ownership is by package name, so
     // collecting both passes -- including a stage0 package later
     // shadowed by its dev rebuild of the same name -- is harmless.
     let mut closure_manifests =
-        collect_closure_manifests(&summary0.installed, &[stage0.root.as_path()]);
+        collect_closure_manifests(&floor.installed, &[stage0.root.as_path()]);
 
     // Overlay repos for cross-recipe deps, highest priority first: the
     // per-closure store (an earlier closure member not yet promoted to
