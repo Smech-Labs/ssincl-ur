@@ -29,6 +29,7 @@ mod api;
 mod attestation;
 mod auth;
 mod auth_paseto;
+mod buildroot_config;
 mod clock;
 mod closed_check;
 mod config;

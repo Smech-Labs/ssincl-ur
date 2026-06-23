@@ -1,0 +1,125 @@
+//! Build-floor composition policy, read from `<config>/buildroot.toml`.
+//!
+//! Today this carries the probe -> build-system-tool map: when a recipe's
+//! winning probe is `cmake`/`meson`/`autotools`/..., the named tool
+//! packages are provisioned into the build sysroot on demand. That lets
+//! the floor stop carrying every build system (the wholesale
+//! `@buildsys-build` idiom) and lets recipes lean on stated dependencies
+//! for everything else. The file is the home for the eventual base-floor
+//! allow/block list too; it is deliberately NOT in dispatch.toml (wrong
+//! layer) nor the registry (premature).
+//!
+//! Absent file -> empty policy: no detection, no injection, zero cost.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::Deserialize;
+
+use crate::Error;
+
+#[derive(Debug, Default, Deserialize)]
+pub struct BuildrootConfig {
+    /// Winning-probe name -> build-system tool package names to install
+    /// into the sysroot. Empty/absent for a probe means inject nothing
+    /// (e.g. `make` needs no extra tool).
+    #[serde(default)]
+    pub probe_tools: BTreeMap<String, Vec<String>>,
+}
+
+impl BuildrootConfig {
+    /// Load `<config_dir>/buildroot.toml`. A missing file is not an error
+    /// -- it yields the empty policy, leaving the wholesale floor and
+    /// skipping probe detection entirely.
+    pub fn load(config_dir: &Path) -> Result<Self, Error> {
+        let path = config_dir.join("buildroot.toml");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => toml::from_str(&text).map_err(|e| Error::ConfigInvalid {
+                message: format!("parse {}: {e}", path.display()),
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(Error::ConfigInvalid {
+                message: format!("read {}: {e}", path.display()),
+            }),
+        }
+    }
+
+    /// True when no probe maps to any tool -- the caller skips the
+    /// (potentially expensive) detect pass entirely.
+    pub fn is_empty(&self) -> bool {
+        self.probe_tools.values().all(|v| v.is_empty())
+    }
+
+    /// Tool packages to inject for a set of winning probe names, deduped
+    /// and order-stable.
+    pub fn tools_for(&self, probes: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for probe in probes {
+            if let Some(tools) = self.probe_tools.get(probe) {
+                for t in tools {
+                    if !out.contains(t) {
+                        out.push(t.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_cfg(dir: &Path, body: &str) {
+        std::fs::write(dir.join("buildroot.toml"), body).unwrap();
+    }
+
+    #[test]
+    fn absent_file_is_empty_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = BuildrootConfig::load(tmp.path()).unwrap();
+        assert!(cfg.is_empty());
+        assert!(cfg.tools_for(&["cmake".to_string()]).is_empty());
+    }
+
+    #[test]
+    fn maps_winning_probes_to_deduped_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_cfg(
+            tmp.path(),
+            r#"
+[probe_tools]
+cmake = ["cmake"]
+meson = ["meson", "ninja"]
+autotools = ["autoconf", "automake", "pkg-config"]
+make = []
+"#,
+        );
+        let cfg = BuildrootConfig::load(tmp.path()).unwrap();
+        assert!(!cfg.is_empty());
+        assert_eq!(cfg.tools_for(&["cmake".to_string()]), vec!["cmake"]);
+        assert_eq!(
+            cfg.tools_for(&["meson".to_string()]),
+            vec!["meson", "ninja"]
+        );
+        // make maps to nothing; unknown probe contributes nothing.
+        assert!(cfg.tools_for(&["make".to_string()]).is_empty());
+        assert!(cfg.tools_for(&["mystery".to_string()]).is_empty());
+    }
+
+    #[test]
+    fn all_empty_probe_tools_is_empty_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_cfg(tmp.path(), "[probe_tools]\nmake = []\n");
+        let cfg = BuildrootConfig::load(tmp.path()).unwrap();
+        assert!(cfg.is_empty());
+    }
+
+    #[test]
+    fn malformed_toml_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_cfg(tmp.path(), "this is not = = toml");
+        assert!(BuildrootConfig::load(tmp.path()).is_err());
+    }
+}

@@ -92,6 +92,9 @@ fn resolve_cve_journal(explicit_cve_dir: Option<PathBuf>) -> Option<PathBuf> {
 /// without spawning a subprocess.
 pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     let cfg = load_config(&args.config_path)?;
+    let buildroot_cfg = crate::buildroot_config::BuildrootConfig::load(
+        args.config_path.parent().unwrap_or_else(|| Path::new(".")),
+    )?;
     let store = SqliteStateStore::open(&cfg.state_dir)?;
 
     let job_id = JobId::from(args.job_id.as_str());
@@ -210,6 +213,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             &job.run_id,
             cfg.license_reference_dir.as_deref(),
             closure_store.as_deref(),
+            &buildroot_cfg,
             &store,
         )
         .inspect_err(|e| {
@@ -538,6 +542,7 @@ fn run_real_pipeline(
     run_id: &autobuilder_api::RunId,
     license_reference_dir: Option<&Path>,
     closure_store: Option<&Path>,
+    buildroot_cfg: &crate::buildroot_config::BuildrootConfig,
     store: &dyn StateStore,
 ) -> Result<Vec<ArtifactRef>, Error> {
     // Coarse build-phase progress for the job-detail view. The worker
@@ -588,9 +593,14 @@ fn run_real_pipeline(
 
     let probes = default_probes();
 
+    // Detect the winning probe up front so the buildroot can provision
+    // its build-system tool (cmake, meson, ...) into the sysroot. Inert
+    // (no fetch/unpack) unless buildroot.toml maps probes to tools.
+    let probe_tools = detect_probe_tools(&recipe.tree, &probes, &job_work, &cache_root, buildroot_cfg);
+
     phase_start("sysroot");
     let sysroot_started = Instant::now();
-    let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, &cache_root, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY)? {
+    let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, &cache_root, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY, &probe_tools)? {
         Some((dir, manifests)) => (Some(dir), manifests),
         None => (None, Vec::new()),
     };
@@ -902,6 +912,7 @@ fn assemble_sysroot_if_needed(
     overlay_name: &str,
     closure_store: Option<&Path>,
     strip: autobuilder_core::StripPolicy,
+    probe_tools: &[String],
 ) -> Result<Option<(PathBuf, Vec<pkg_format::Manifest>)>, Error> {
     // The buildroot is installed wholesale: every build's sysroot
     // starts as the full prior-stage set (all of stage0's
@@ -1054,6 +1065,43 @@ fn assemble_sysroot_if_needed(
         }
     }
 
+    // Provision the winning probe's build-system tool(s) (cmake, meson,
+    // autotools, ...) explicitly, resolved overlay-first then from the
+    // buildroot. With today's wholesale floor these are already present
+    // (an idempotent shadow); the point is forward-compatibility -- once
+    // the floor is curated down to build essentials, the tool still lands
+    // here from the buildroot instead of silently vanishing from builds
+    // that need it. `probe_tools` is empty unless buildroot.toml maps the
+    // detected probe to packages, so this is inert by default.
+    if !probe_tools.is_empty() {
+        let mut tool_chain: Vec<&Path> = overlay_repos.clone();
+        tool_chain.push(stage0.root.as_path());
+        let tool_install = overlay_install_specs(probe_tools, &tool_chain)?;
+        if !tool_install.is_empty() {
+            let (summary_tools, pending_tools) = pkg_sysroot::assemble_deferred_dir_chmod(
+                &pkg_sysroot::AssembleRequest {
+                    stage_repos: &tool_chain,
+                    install: &tool_install,
+                    sysroot: &sysroot_dir,
+                },
+            )
+            .map_err(|e| Error::Publish {
+                message: format!("sysroot assembly (probe-tool pass) failed: {e}"),
+            })?;
+            all_pending.extend(pending_tools);
+            installed_pkgs.extend(
+                summary_tools
+                    .installed
+                    .iter()
+                    .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
+            );
+            total_pkgs += summary_tools.installed.len();
+            total_bytes += summary_tools.bytes_extracted;
+            closure_manifests
+                .extend(collect_closure_manifests(&summary_tools.installed, &tool_chain));
+        }
+    }
+
     pkg_sysroot::apply_dir_chmod_pass(&all_pending, &sysroot_dir).map_err(|e| {
         Error::Publish {
             message: format!("sysroot final chmod pass failed: {e}"),
@@ -1128,6 +1176,54 @@ fn run_sysusers(bin: &str, sysroot: &Path) -> Result<(), Error> {
         });
     }
     Ok(())
+}
+
+/// Detect the recipe's winning probe and map it to the build-system
+/// tool packages the buildroot should provision. Returns empty (and does
+/// no work) when buildroot.toml maps no probes -- the default, so this
+/// adds zero cost until floor curation is configured. Detection reuses
+/// autobuilder-core's exact selection path, so the tool injected here
+/// matches the probe the build then runs. Fetch/unpack happen into a
+/// throwaway `<job>/detect` tree, removed afterward; a detection failure
+/// is non-fatal (the wholesale floor still carries the tool today).
+fn detect_probe_tools(
+    tree: &autobuilder_core::UpstreamTree,
+    probes: &[Box<dyn autobuilder_core::Probe>],
+    job_work: &Path,
+    cache_root: &Path,
+    buildroot_cfg: &crate::buildroot_config::BuildrootConfig,
+) -> Vec<String> {
+    if buildroot_cfg.is_empty() {
+        return Vec::new();
+    }
+    let detect_work = job_work.join("detect");
+    let cfg = autobuilder_core::RunConfig {
+        work_root: detect_work.clone(),
+        cache_root: cache_root.to_path_buf(),
+        sysroot: None,
+        identity_hint: None,
+        closure_manifests: Vec::new(),
+        strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
+        cve_journal_path: None,
+    };
+    let tools = match autobuilder_core::detect(tree, probes, &cfg) {
+        Ok(winners) => {
+            let tools = buildroot_cfg.tools_for(&winners);
+            eprintln!(
+                "worker: probe detect -> [{}]; injecting build tool(s) [{}]",
+                winners.join(", "),
+                tools.join(", ")
+            );
+            tools
+        }
+        Err(e) => {
+            eprintln!("worker: probe detection failed ({e}); skipping build-tool injection");
+            Vec::new()
+        }
+    };
+    let _ = std::fs::remove_dir_all(&detect_work);
+    tools
 }
 
 /// Read and parse the pkg-meta of each installed package, searching
