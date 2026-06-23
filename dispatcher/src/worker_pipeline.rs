@@ -600,7 +600,7 @@ fn run_real_pipeline(
 
     phase_start("sysroot");
     let sysroot_started = Instant::now();
-    let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, &cache_root, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY, &probe_tools)? {
+    let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, &cache_root, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY, &probe_tools, &buildroot_cfg.floor.base)? {
         Some((dir, manifests)) => (Some(dir), manifests),
         None => (None, Vec::new()),
     };
@@ -913,6 +913,7 @@ fn assemble_sysroot_if_needed(
     closure_store: Option<&Path>,
     strip: autobuilder_core::StripPolicy,
     probe_tools: &[String],
+    floor_base: &[String],
 ) -> Result<Option<(PathBuf, Vec<pkg_format::Manifest>)>, Error> {
     // The buildroot is installed wholesale: every build's sysroot
     // starts as the full prior-stage set (all of stage0's
@@ -994,7 +995,7 @@ fn assemble_sysroot_if_needed(
     // back relative to the template; rejoin them onto this job's sysroot
     // and fold them into the accumulator so pass 2's writes still
     // precede pass 1's restrictive modes.
-    let stage0_install = enumerate_stage_repo_pkgs(&stage0.root)?;
+    let stage0_install = resolve_floor_install(&stage0.root, floor_base)?;
     let floor = crate::floor_cache::ensure_floor(cache_root, &stage0.root, &stage0_install)?;
     crate::floor_cache::clone_tree(&floor.tree, &sysroot_dir)?;
     all_pending.extend(
@@ -1076,7 +1077,9 @@ fn assemble_sysroot_if_needed(
     if !probe_tools.is_empty() {
         let mut tool_chain: Vec<&Path> = overlay_repos.clone();
         tool_chain.push(stage0.root.as_path());
-        let tool_install = overlay_install_specs(probe_tools, &tool_chain)?;
+        // Host semantics: a build-system tool is run, not linked, so take
+        // its bin/data/lib and never its dev.
+        let tool_install = install_specs_filtered(probe_tools, &tool_chain, host_subpkg)?;
         if !tool_install.is_empty() {
             let (summary_tools, pending_tools) = pkg_sysroot::assemble_deferred_dir_chmod(
                 &pkg_sysroot::AssembleRequest {
@@ -1313,6 +1316,43 @@ fn enumerate_stage_repo_pkgs(stage_repo: &Path) -> Result<Vec<String>, Error> {
     Ok(out)
 }
 
+/// The pass-1 floor install set for a buildroot.
+///
+/// With no curated `floor_base` this is the wholesale buildroot -- every
+/// package, build-relevant subpackages (the historical `@buildsys-build`
+/// floor), unchanged. With a base it is exactly those entries under
+/// needed-host semantics: a bare `name` expands to its host subpackages
+/// (bin/data/lib, never dev), an explicit `name/subpkg` is taken verbatim
+/// (the escape hatch for `glibc/dev` and the other compile-time bits the
+/// toolchain genuinely needs in the floor). An explicit spec the
+/// buildroot doesn't carry is warned and skipped, not fatal.
+fn resolve_floor_install(buildroot: &Path, floor_base: &[String]) -> Result<Vec<String>, Error> {
+    if floor_base.is_empty() {
+        return enumerate_stage_repo_pkgs(buildroot);
+    }
+    let repos = [buildroot];
+    let bare: Vec<String> = floor_base
+        .iter()
+        .filter(|e| !e.contains('/'))
+        .cloned()
+        .collect();
+    let mut out = install_specs_filtered(&bare, &repos, host_subpkg)?;
+    for spec in floor_base.iter().filter(|e| e.contains('/')) {
+        let (name, subpkg) = spec.split_once('/').unwrap();
+        if subpackages_of(buildroot, name)?.iter().any(|s| s == subpkg) {
+            out.push(spec.clone());
+        } else {
+            eprintln!(
+                "worker: floor base '{spec}' absent from buildroot {}; skipping",
+                buildroot.display()
+            );
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
 /// Whether a subpackage belongs in a *build* sysroot. A compiler or
 /// linker reads none of these, so they are pure runtime/human payload
 /// that only bloats the floor:
@@ -1361,16 +1401,34 @@ fn is_build_relevant_subpkg(subpkg: &str) -> bool {
 /// earlier closure member not yet in stage-dev) is still pulled.
 /// `subpackages_of` returns empty for a name a repo doesn't carry, so
 /// probing every overlay for every dep is safe.
-fn overlay_install_specs(
-    cross_deps: &[String],
-    overlay_repos: &[&Path],
+/// Subpackages that belong in a "needed-host" install -- a tool the build
+/// EXECUTES (gcc, cmake, gzip), not one it compiles against. Its runnable
+/// bits only: the binary, its arch-independent data, and the runtime
+/// shared objects its binary loads. Never `dev` (headers and link stubs
+/// are needed-build -- a stated dependency, not the floor), never the
+/// human/debug/locale payload. `main` is the pre-split seed blob, kept
+/// whole because it can't be sliced. The buildroot floor and the
+/// build-system tool injection are both pure needed-host.
+fn host_subpkg(subpkg: &str) -> bool {
+    matches!(subpkg, "bin" | "data" | "lib" | "main")
+}
+
+/// Expand each name into its `name/subpkg` install specs across `repos`,
+/// keeping only the subpackages `keep` admits, deduped. `keep` encodes
+/// the dependency kind: [`is_build_relevant_subpkg`] for needed-build
+/// (compile-against, includes `dev`), [`host_subpkg`] for needed-host
+/// (run-only, excludes `dev`).
+fn install_specs_filtered(
+    names: &[String],
+    repos: &[&Path],
+    keep: impl Fn(&str) -> bool,
 ) -> Result<Vec<String>, Error> {
     let mut out: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for name in cross_deps {
-        for repo in overlay_repos {
+    for name in names {
+        for repo in repos {
             for subpkg in subpackages_of(repo, name)? {
-                if !is_build_relevant_subpkg(&subpkg) {
+                if !keep(&subpkg) {
                     continue;
                 }
                 let spec = format!("{name}/{subpkg}");
@@ -1381,6 +1439,15 @@ fn overlay_install_specs(
         }
     }
     Ok(out)
+}
+
+/// Cross-recipe BUILD dependencies: the recipe compiles against these, so
+/// keep the full build-relevant set including `dev`.
+fn overlay_install_specs(
+    cross_deps: &[String],
+    overlay_repos: &[&Path],
+) -> Result<Vec<String>, Error> {
+    install_specs_filtered(cross_deps, overlay_repos, is_build_relevant_subpkg)
 }
 
 fn subpackages_of(stage_repo: &Path, name: &str) -> Result<Vec<String>, Error> {
@@ -2463,6 +2530,73 @@ mod tests {
                 "bzip2/bin".to_string(),
                 "m4/bin".to_string(),
                 "m4/dev".to_string(),
+            ]
+        );
+    }
+
+    fn seed_meta(root: &Path, name: &str, sub: &str) {
+        let meta = repo_layout::pkgs_path(root, name, sub, "1.0", 1, "x86_64");
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, b"x").unwrap();
+    }
+
+    #[test]
+    fn host_subpkg_admits_run_bits_and_rejects_dev_and_payload() {
+        for keep in ["bin", "data", "lib", "main"] {
+            assert!(host_subpkg(keep), "{keep} is needed-host");
+        }
+        for drop in [
+            "dev", "man", "info", "doc", "debug", "debugsrc", "source", "mod", "lang",
+        ] {
+            assert!(!host_subpkg(drop), "{drop} is not needed-host");
+        }
+    }
+
+    #[test]
+    fn resolve_floor_install_empty_base_is_wholesale_with_dev() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (n, s) in [("gcc", "bin"), ("gcc", "dev"), ("zlib", "lib"), ("zlib", "dev")] {
+            seed_meta(root, n, s);
+        }
+        // No curated base -> wholesale floor keeps dev (needed-build).
+        assert_eq!(
+            resolve_floor_install(root, &[]).unwrap(),
+            vec!["gcc/bin", "gcc/dev", "zlib/dev", "zlib/lib"]
+        );
+    }
+
+    #[test]
+    fn resolve_floor_install_base_is_host_only_with_explicit_dev_optin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (n, s) in [
+            ("glibc", "lib"),
+            ("glibc", "dev"),
+            ("glibc", "data"),
+            ("gcc", "bin"),
+            ("gcc", "dev"),
+            ("gzip", "bin"),
+            ("gzip", "man"),
+        ] {
+            seed_meta(root, n, s);
+        }
+        // Bare names -> host subpkgs only (no dev, no man). Explicit
+        // glibc/dev + gcc/dev opt the compile bits in; a bogus explicit
+        // spec is skipped, not fatal.
+        let base: Vec<String> = ["glibc", "glibc/dev", "gcc", "gcc/dev", "gzip", "gcc/nope"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            resolve_floor_install(root, &base).unwrap(),
+            vec![
+                "gcc/bin",
+                "gcc/dev",
+                "glibc/data",
+                "glibc/dev",
+                "glibc/lib",
+                "gzip/bin",
             ]
         );
     }

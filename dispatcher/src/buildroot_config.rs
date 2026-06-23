@@ -20,11 +20,26 @@ use crate::Error;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct BuildrootConfig {
+    #[serde(default)]
+    pub floor: FloorConfig,
     /// Winning-probe name -> build-system tool package names to install
     /// into the sysroot. Empty/absent for a probe means inject nothing
     /// (e.g. `make` needs no extra tool).
     #[serde(default)]
     pub probe_tools: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct FloorConfig {
+    /// Curated build floor (pure needed-host). Each entry is either a
+    /// bare package name -- expanded to its host subpackages (bin/data/
+    /// lib), never dev -- or an explicit `name/subpkg` taken verbatim,
+    /// the escape hatch for the compile-time bits the toolchain itself
+    /// needs (`glibc/dev`, `gcc/dev`). Empty means the wholesale floor:
+    /// every package in the buildroot, build-relevant subpackages -- the
+    /// historical `@buildsys-build` behavior, unchanged.
+    #[serde(default)]
+    pub base: Vec<String>,
 }
 
 impl BuildrootConfig {
@@ -114,6 +129,27 @@ make = []
         write_cfg(tmp.path(), "[probe_tools]\nmake = []\n");
         let cfg = BuildrootConfig::load(tmp.path()).unwrap();
         assert!(cfg.is_empty());
+    }
+
+    #[test]
+    fn floor_base_parses_and_defaults_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Absent file -> empty base (wholesale floor).
+        assert!(BuildrootConfig::load(tmp.path()).unwrap().floor.base.is_empty());
+
+        write_cfg(
+            tmp.path(),
+            r#"
+[floor]
+base = ["glibc", "glibc/dev", "gcc", "bash"]
+
+[probe_tools]
+cmake = ["cmake"]
+"#,
+        );
+        let cfg = BuildrootConfig::load(tmp.path()).unwrap();
+        assert_eq!(cfg.floor.base, vec!["glibc", "glibc/dev", "gcc", "bash"]);
+        assert_eq!(cfg.tools_for(&["cmake".to_string()]), vec!["cmake"]);
     }
 
     #[test]
