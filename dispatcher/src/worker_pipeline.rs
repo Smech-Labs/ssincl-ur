@@ -1092,21 +1092,32 @@ fn materialize_sysusers(sysroot: &Path) -> Result<(), Error> {
     run_sysusers(&bin, sysroot)
 }
 
+/// A self-hosted floor ships `/etc/{shadow,gshadow}` at mode 0000.
+/// systemd-sysusers must open them to merge new entries, but an
+/// unprivileged owner cannot open a 0000 file -- only CAP_DAC_OVERRIDE
+/// bypasses the permission bits. Run the host tool in a user namespace
+/// that maps the build user to root (`unshare --map-root-user`), so the
+/// open succeeds; sysusers rewrites the tables back at 0000 itself. The
+/// host binary is used deliberately -- the floor need not ship systemd
+/// at all -- so this stays outside the sandbox, reusing the same userns
+/// primitive pkg-sandbox relies on.
 fn run_sysusers(bin: &str, sysroot: &Path) -> Result<(), Error> {
-    let out = std::process::Command::new(bin)
-        .arg(format!("--root={}", sysroot.display()))
+    let root_arg = format!("--root={}", sysroot.display());
+    let out = std::process::Command::new("unshare")
+        .arg("--map-root-user")
+        .arg(bin)
+        .arg(&root_arg)
         .output()
         .map_err(|e| Error::Publish {
             message: format!(
-                "running {bin} --root={}: {e} (build host must provide systemd-sysusers)",
-                sysroot.display()
+                "running unshare --map-root-user {bin} {root_arg}: {e} \
+                 (build host must provide util-linux unshare and systemd-sysusers)"
             ),
         })?;
     if !out.status.success() {
         return Err(Error::Publish {
             message: format!(
-                "{bin} --root={} failed ({}): {}",
-                sysroot.display(),
+                "unshare --map-root-user {bin} {root_arg} failed ({}): {}",
                 out.status,
                 String::from_utf8_lossy(&out.stderr).trim()
             ),
@@ -1595,18 +1606,22 @@ pub fn pkg_meta_path(stage_repo_root: &Path, artifact: &ArtifactRef) -> PathBuf 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn run_sysusers_creates_group_table_from_floor_snippets() {
-        // Gated on the host binary, like the subuid-range tests in
-        // pkg-build: skip cleanly where systemd-sysusers is absent.
-        if std::process::Command::new("systemd-sysusers")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            eprintln!("skipping: systemd-sysusers not on PATH");
-            return;
+        // Gated on the host binaries, like the subuid-range tests in
+        // pkg-build: skip cleanly where systemd-sysusers or the
+        // util-linux unshare wrapper is absent.
+        for bin in ["systemd-sysusers", "unshare"] {
+            if std::process::Command::new(bin)
+                .arg("--version")
+                .output()
+                .is_err()
+            {
+                eprintln!("skipping: {bin} not on PATH");
+                return;
+            }
         }
         let tmp = tempfile::tempdir().unwrap();
         let sysroot = tmp.path();
@@ -1614,6 +1629,11 @@ mod tests {
         std::fs::create_dir_all(&conf_dir).unwrap();
         std::fs::create_dir_all(sysroot.join("etc")).unwrap();
         std::fs::write(conf_dir.join("x.conf"), "g tty 5 - -\n").unwrap();
+        // Pre-seed a mode-0000 gshadow, as a self-hosted floor ships:
+        // an unprivileged run that fails to map to root cannot open it.
+        let gshadow = sysroot.join("etc/gshadow");
+        std::fs::write(&gshadow, "root:::\n").unwrap();
+        std::fs::set_permissions(&gshadow, std::fs::Permissions::from_mode(0o000)).unwrap();
 
         run_sysusers("systemd-sysusers", sysroot).unwrap();
 
