@@ -1056,6 +1056,13 @@ fn assemble_sysroot_if_needed(
         }
     })?;
 
+    // Materialize /etc/{passwd,group,shadow,gshadow} from the floor's
+    // own sysusers.d snippets. Without this the bind-mounted sysroot
+    // /etc has no group table, so name-based install steps (util-linux's
+    // `chgrp tty wall`) fail; the Fedora stage0 seed's /etc/group used
+    // to mask it. Runs on the host, outside the sandbox.
+    materialize_sysusers(&sysroot_dir)?;
+
     eprintln!(
         "worker: assembled sysroot {} packages, {} bytes -> {} ({} ms):",
         total_pkgs,
@@ -1067,6 +1074,45 @@ fn assemble_sysroot_if_needed(
         eprintln!("  {line}");
     }
     Ok(Some((sysroot_dir, closure_manifests)))
+}
+
+/// Run `systemd-sysusers --root=<sysroot>` so the assembled floor gets
+/// `/etc/{passwd,group,shadow,gshadow}` generated from its own
+/// `usr/lib/sysusers.d/*.conf`. The sandbox bind-mounts `<sysroot>/etc`
+/// over `/etc`, so without a group table any name-based install step
+/// (e.g. util-linux `chgrp tty wall`) fails. Runs on the host, outside
+/// the sandbox; `--root` prefixes all of systemd-sysusers' config search
+/// and output paths, so it reads the floor's own snippets and writes the
+/// floor's own tables. Idempotent and additive -- safe to run on a floor
+/// that already carries an `/etc/group`. Override the binary via
+/// `URLINUX_SYSUSERS_BIN`; absence is a hard host-setup error.
+fn materialize_sysusers(sysroot: &Path) -> Result<(), Error> {
+    let bin =
+        std::env::var("URLINUX_SYSUSERS_BIN").unwrap_or_else(|_| "systemd-sysusers".to_string());
+    run_sysusers(&bin, sysroot)
+}
+
+fn run_sysusers(bin: &str, sysroot: &Path) -> Result<(), Error> {
+    let out = std::process::Command::new(bin)
+        .arg(format!("--root={}", sysroot.display()))
+        .output()
+        .map_err(|e| Error::Publish {
+            message: format!(
+                "running {bin} --root={}: {e} (build host must provide systemd-sysusers)",
+                sysroot.display()
+            ),
+        })?;
+    if !out.status.success() {
+        return Err(Error::Publish {
+            message: format!(
+                "{bin} --root={} failed ({}): {}",
+                sysroot.display(),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Read and parse the pkg-meta of each installed package, searching
@@ -1549,6 +1595,44 @@ pub fn pkg_meta_path(stage_repo_root: &Path, artifact: &ArtifactRef) -> PathBuf 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_sysusers_creates_group_table_from_floor_snippets() {
+        // Gated on the host binary, like the subuid-range tests in
+        // pkg-build: skip cleanly where systemd-sysusers is absent.
+        if std::process::Command::new("systemd-sysusers")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipping: systemd-sysusers not on PATH");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let sysroot = tmp.path();
+        let conf_dir = sysroot.join("usr/lib/sysusers.d");
+        std::fs::create_dir_all(&conf_dir).unwrap();
+        std::fs::create_dir_all(sysroot.join("etc")).unwrap();
+        std::fs::write(conf_dir.join("x.conf"), "g tty 5 - -\n").unwrap();
+
+        run_sysusers("systemd-sysusers", sysroot).unwrap();
+
+        let group = std::fs::read_to_string(sysroot.join("etc/group")).unwrap();
+        assert!(
+            group.lines().any(|l| l.starts_with("tty:") && l.contains(":5:")),
+            "expected tty:x:5 in generated /etc/group, got:\n{group}"
+        );
+    }
+
+    #[test]
+    fn run_sysusers_errors_when_binary_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = run_sysusers("/nonexistent/systemd-sysusers-xyz", tmp.path()).unwrap_err();
+        assert!(
+            matches!(&err, Error::Publish { message } if message.contains("systemd-sysusers")),
+            "got {err:?}"
+        );
+    }
 
     #[test]
     fn resolve_cve_journal_only_when_file_exists() {

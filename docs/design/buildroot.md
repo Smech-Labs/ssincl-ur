@@ -47,6 +47,16 @@ Recipe declares build-deps
 
 The buildroot tmpdir lives on the host filesystem in a location chosen by `pkg-build`. It is owned by the unprivileged builder user; the sandbox userns maps that uid to fake-root inside.
 
+## NSS tables: `/etc/passwd` and `/etc/group`
+
+The sandbox binds `<buildroot>/etc` over the child's `/etc`, so name-based lookups during a build (`chgrp tty`, `install -o mail`, `getgrnam`) resolve against the buildroot's own `/etc/group` and `/etc/passwd` -- not the host's. A self-hosted floor ships no such tables (only the Fedora stage0 seed's `setup` package did, which used to mask their absence). Instead they are generated, on the host and outside the sandbox, from the floor's own `usr/lib/sysusers.d/*.conf`:
+
+```
+systemd-sysusers --root=$BUILDROOT
+```
+
+run once after the closure is materialized and before the sandbox launches. `--root` prefixes both systemd-sysusers' config search paths and its output paths, so it reads the floor's snippets (e.g. systemd's `basic.conf`, which declares `g tty 5`) and writes `<buildroot>/etc/{passwd,group,shadow,gshadow}`. The pass is idempotent and additive -- safe on a floor that already carries an `/etc/group` -- and is the build-layer analogue of `compose-core`'s `apply_drops` (see [`composition.md`](composition.md)). Host requirement: the build host must provide `systemd-sysusers` (alongside the `/etc/subuid`/`/etc/subgid` requirement for multi-range userns); the binary path may be overridden with `URLINUX_SYSUSERS_BIN`.
+
 ## Filesystem setup inside the sandbox
 
 `pkg-sandbox` does not pivot into the buildroot directory itself. Instead two independent knobs shape the child's filesystem (full mechanics in [`../components/pkg-sandbox.md`](../components/pkg-sandbox.md)), and the build always runs at a fixed, host-invariant `/build` path:
