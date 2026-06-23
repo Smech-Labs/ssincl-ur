@@ -611,6 +611,19 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
         //    inside it stays inside the namespace.
         do_mount(tmpfs_fs, spec.scratch.as_ptr() as *const _, tmpfs_fs, 0)?;
 
+        // 1b. Force the new-root mode to 0755. A bare tmpfs mount
+        //    derives its root mode from 0777 & ~umask, so an
+        //    inherited restrictive umask can leave `/` non-readable
+        //    to a build that runs as a different uid than the userns
+        //    owner. getcwd's `..`-readdir fallback (coreutils `pwd`,
+        //    autoreconf's Cwd) then fails with EACCES, the tool
+        //    records an empty cwd, and a later chdir("") aborts the
+        //    build. Pin it world-traversable+readable so `..` walks
+        //    succeed regardless of umask.
+        if libc::chmod(spec.scratch.as_ptr() as *const libc::c_char, 0o755) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+
         // 2. mkdir the layout inside the tmpfs.
         for target in [
             &spec.usr_target,

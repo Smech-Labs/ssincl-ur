@@ -546,6 +546,43 @@ fn work_dir_pivot_surfaces_host_dir_at_in_namespace_slash_build() {
 }
 
 #[test]
+fn work_dir_pivot_new_root_is_world_traversable() {
+    // Regression: a bare tmpfs mount takes its root mode from
+    // 0777 & ~umask, so an inherited restrictive umask could leave
+    // the pivot new-root non-readable to a build running as a uid
+    // other than the userns owner. getcwd's `..`-readdir fallback
+    // (coreutils `pwd`, autoreconf's Cwd) then EACCESes, the tool
+    // records an empty cwd, and a later chdir("") aborts the build
+    // (observed as autoreconf "cannot chdir to :"). apply_pivot_root
+    // pins the new root to 0755; verify `/` (== /build/..) is so.
+    skip_unless_userns!();
+
+    let host_work = tempfile::tempdir().unwrap();
+    let mut spec = SandboxSpec::deny_all("/build");
+    spec.uid_map = root_uidmap();
+    spec.timeout = Duration::from_secs(10);
+    spec.fs_allow = vec![
+        FsRule::new("/usr", FsAccess::RX),
+        FsRule::new("/etc/ld.so.cache", FsAccess::RO),
+        FsRule::new("/build", FsAccess::RW),
+    ];
+    spec.work_dir = Some(host_work.path().to_path_buf());
+
+    let cmd = Command::new("/usr/bin/stat").arg("-c").arg("%a").arg("/");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(
+        o.success(),
+        "stat -c %a / failed: stderr={:?}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout).trim(),
+        "755",
+        "pivot new-root must be mode 0755 so getcwd's `..` walk works"
+    );
+}
+
+#[test]
 fn work_dir_pivot_does_not_leak_to_host_namespace() {
     // The pivot happens entirely inside the child's mount
     // namespace. The host's view must be unchanged after the
