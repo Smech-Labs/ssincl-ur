@@ -164,20 +164,35 @@ pub fn ensure_floor(
 /// elsewhere; `-dR --preserve=mode,timestamps,links` keeps the floor's
 /// modes, mtimes, symlinks, and intra-tree hardlinks intact. Override
 /// the binary via `URLINUX_FLOOR_CP`.
+///
+/// The floor carries 0000 files (`/etc/shadow`, `/etc/gshadow` from the
+/// seed's filesystem package); an unprivileged owner cannot open a 0000
+/// file even to read it, and cp must read every source. Run under a user
+/// namespace that maps the build user to root (`unshare
+/// --map-root-user`, CAP_DAC_OVERRIDE) so the reads succeed -- the same
+/// primitive [`run_sysusers`](crate::worker_pipeline) relies on.
+/// `--preserve=mode` keeps the 0000 bits in the clone.
 pub fn clone_tree(tree: &Path, dest: &Path) -> Result<(), Error> {
     mkdir_p(dest)?;
     let cp = std::env::var("URLINUX_FLOOR_CP").unwrap_or_else(|_| "cp".to_string());
-    let out = std::process::Command::new(&cp)
+    let out = std::process::Command::new("unshare")
+        .arg("--map-root-user")
+        .arg(&cp)
         .arg("-dR")
         .arg("--preserve=mode,timestamps,links")
         .arg("--reflink=auto")
         .arg(format!("{}/.", tree.display()))
         .arg(dest)
         .output()
-        .map_err(|e| publish(format!("running {cp}: {e}")))?;
+        .map_err(|e| {
+            publish(format!(
+                "running unshare --map-root-user {cp}: {e} \
+                 (build host must provide util-linux unshare)"
+            ))
+        })?;
     if !out.status.success() {
         return Err(publish(format!(
-            "{cp} floor clone {} -> {} failed ({}): {}",
+            "unshare --map-root-user {cp} floor clone {} -> {} failed ({}): {}",
             tree.display(),
             dest.display(),
             out.status,
@@ -398,6 +413,16 @@ mod tests {
 
     #[test]
     fn clone_tree_preserves_files_modes_symlinks_and_hardlinks() {
+        // Gated on the util-linux unshare wrapper, like run_sysusers:
+        // clone_tree runs cp under `unshare --map-root-user`.
+        if std::process::Command::new("unshare")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipping: unshare not on PATH");
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("tree");
         fs::create_dir_all(src.join("usr/include")).unwrap();
