@@ -10,12 +10,13 @@
 //! index unions them across every subpackage of a recipe's *latest* N-V-R.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use autobuilder_rebuild::{
     PackageName, RecipeName, ReverseDepIndex, Soname, classify_provides, classify_requires,
 };
 use pkg_format::Manifest;
+use serde::Deserialize;
 
 /// Reverse-dependency index built from a stage repo's `pkgs/` tree.
 /// Holds, per recipe, the union of soname requirements at its latest
@@ -155,11 +156,25 @@ fn merge_soname_provides(out: &mut BTreeMap<String, Option<String>>, manifests: 
     }
 }
 
-/// Every soname provided across all recipes at their latest NVR under
-/// `<root>/pkgs`, mapped to the interface token each advertises. This is
-/// what `dev` currently offers a promotion candidate.
-pub fn dev_soname_abi(root: &Path) -> BTreeMap<String, Option<String>> {
+/// The interface token `dev` offers for each of the `wanted` sonames,
+/// taken from the latest-NVR build that provides it under `<root>/pkgs`.
+/// `wanted` is the candidate's floored soname set; only those keys are
+/// ever consulted by the promotion gate, so the rest are never computed.
+///
+/// Two-phase to stay cheap on a large stage repo. Phase one reads a
+/// truncated *head* of every pkg-meta (everything up to the `[[files]]`
+/// table) to learn, without parsing the often-huge file manifest, which
+/// builds provide a wanted soname. The kernel's `source` subpackage alone
+/// is a ~20MB / 700k-line manifest whose file list we must not feed to the
+/// TOML parser. Phase two does a full parse of only the handful of builds
+/// that actually provide a wanted soname -- the full parse is required
+/// because `provided_abi_token` recovers the interface token from the
+/// realname in the file manifest when the provide carries no `abi` attr.
+pub fn dev_soname_abi(root: &Path, wanted: &BTreeSet<String>) -> BTreeMap<String, Option<String>> {
     let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
+    if wanted.is_empty() {
+        return out;
+    }
     let pkgs = root.join("pkgs");
     let Ok(entries) = std::fs::read_dir(&pkgs) else {
         return out;
@@ -168,9 +183,110 @@ pub fn dev_soname_abi(root: &Path) -> BTreeMap<String, Option<String>> {
         if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
             continue;
         }
-        merge_soname_provides(&mut out, &latest_nvr_manifests(&entry.path()));
+        let providers = latest_nvr_wanted_providers(&entry.path(), wanted);
+        if providers.is_empty() {
+            continue;
+        }
+        let manifests: Vec<Manifest> = providers
+            .iter()
+            .filter_map(|p| std::fs::read(p).ok().and_then(|b| pkg_format::parse(&b).ok()))
+            .collect();
+        merge_soname_provides(&mut out, &manifests);
     }
     out
+}
+
+/// Cheap head of a pkg-meta: just the `[package]` N-V-R and the keys of
+/// `[deps.provides.soname]`. Unknown tables (payload, requires, files,
+/// signature, ...) are ignored by serde, so this parses against the head
+/// slice without the file manifest.
+#[derive(Deserialize)]
+struct SonameHead {
+    package: HeadPackage,
+    #[serde(default)]
+    deps: HeadDeps,
+}
+
+#[derive(Deserialize)]
+struct HeadPackage {
+    version: String,
+    release: u32,
+}
+
+#[derive(Deserialize, Default)]
+struct HeadDeps {
+    #[serde(default)]
+    provides: HeadProvides,
+}
+
+#[derive(Deserialize, Default)]
+struct HeadProvides {
+    #[serde(default)]
+    soname: BTreeMap<String, toml::Value>,
+}
+
+/// Read a pkg-meta only up to (excluding) the first `[[files]]` table.
+/// The canonical writer emits `[[files]]` after `[package]`/`[deps]` with
+/// only `[signature]` after it, so the head carries everything
+/// [`SonameHead`] reads and stays valid TOML (complete tables). Stopping
+/// the read here is what keeps the kernel's ~20MB file manifest off both
+/// the I/O and the parser. `None` if unreadable / the head won't parse.
+fn read_soname_head(
+    path: &Path,
+    wanted: &BTreeSet<String>,
+) -> Option<((Vec<(u64, u64, String)>, u32), bool)> {
+    use std::io::BufRead;
+    let reader = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut head = String::new();
+    for line in reader.lines() {
+        let line = line.ok()?;
+        if line.trim_end() == "[[files]]" {
+            break;
+        }
+        head.push_str(&line);
+        head.push('\n');
+    }
+    let head: SonameHead = toml::from_str(&head).ok()?;
+    let provides_wanted = head.deps.provides.soname.keys().any(|k| wanted.contains(k));
+    Some((nvr_key(&head.package.version, head.package.release), provides_wanted))
+}
+
+fn collect_soname_heads(
+    dir: &Path,
+    wanted: &BTreeSet<String>,
+    out: &mut Vec<(PathBuf, (Vec<(u64, u64, String)>, u32), bool)>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            collect_soname_heads(&path, wanted, out);
+        } else if entry.file_name() == "pkg-meta" {
+            if let Some((nvr, provides_wanted)) = read_soname_head(&path, wanted) {
+                out.push((path, nvr, provides_wanted));
+            }
+        }
+    }
+}
+
+/// pkg-meta paths under `recipe_dir` that, at the recipe's latest N-V-R,
+/// provide one of the `wanted` sonames. Empty when the latest build
+/// provides none of them -- the common case that lets the caller skip a
+/// full parse of the whole recipe.
+fn latest_nvr_wanted_providers(recipe_dir: &Path, wanted: &BTreeSet<String>) -> Vec<PathBuf> {
+    let mut heads = Vec::new();
+    collect_soname_heads(recipe_dir, wanted, &mut heads);
+    let Some(best) = heads.iter().map(|(_, nvr, _)| nvr.clone()).max() else {
+        return Vec::new();
+    };
+    heads
+        .into_iter()
+        .filter(|(_, nvr, provides_wanted)| *nvr == best && *provides_wanted)
+        .map(|(path, _, _)| path)
+        .collect()
 }
 
 /// The soname interface tokens a single recipe provides at its latest NVR
@@ -537,6 +653,71 @@ mod tests {
         fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
     }
 
+    /// Like `write_meta_abi` but the provide carries no `abi` attr; the
+    /// interface token is recoverable only from the `realname` regular
+    /// file in the `[[files]]` manifest.
+    fn write_meta_realname(
+        root: &Path,
+        recipe: &str,
+        version: &str,
+        release: u32,
+        soname: &str,
+        realname: &str,
+    ) {
+        use pkg_format::{
+            Capability, Deps, Drops, License, MultiInstallable, PackageHeader, PayloadRef,
+            ProvideAttrs, RegularFile, Signature,
+        };
+        let mut prov: BTreeMap<Capability, ProvideAttrs> = BTreeMap::new();
+        prov.insert(Capability::soname(soname), ProvideAttrs { abi: None });
+        let m = Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: recipe.to_string(),
+                subpkg: "lib".to_string(),
+                version: version.to_string(),
+                release,
+                arch: "x86_64".to_string(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".to_string(),
+                sha256: "0".repeat(64),
+                size: 0,
+            },
+            deps: Deps {
+                requires: BTreeMap::new(),
+                provides: prov,
+                conflicts: BTreeMap::new(),
+            },
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license: License {
+                spdx: "MIT".to_string(),
+                files: Vec::new(),
+            },
+            files: vec![pkg_format::FileEntry::Regular(RegularFile {
+                path: format!("/usr/lib64/{realname}"),
+                mode: 0o755,
+                sha256: "0".repeat(64),
+                ..Default::default()
+            })],
+            signature: Signature {
+                algorithm: "ed25519".to_string(),
+                public_key: "0".repeat(64),
+                value: "0".repeat(128),
+            },
+        };
+        let dir = root
+            .join("pkgs")
+            .join(recipe)
+            .join("lib")
+            .join(version)
+            .join(release.to_string())
+            .join("x86_64");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+    }
+
     #[test]
     fn abi_ge_is_numeric_dotted() {
         assert!(abi_ge("42.1", "42.1"));
@@ -555,11 +736,45 @@ mod tests {
         write_meta_abi(r, "libgpg-error", "1.61", 1, &[], &[("libgpg-error.so.0", Some("42.1"))]);
         // A tokenless provider (pre-abi build) of a different soname.
         write_meta_abi(r, "libc", "2.42", 1, &[], &[("libc.so.6", None)]);
-        let dev = dev_soname_abi(r);
+        let wanted = ["libgpg-error.so.0", "libc.so.6", "libnope.so.0"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let dev = dev_soname_abi(r, &wanted);
         // Latest NVR (1.61) wins -> 42.1.
         assert_eq!(dev.get("libgpg-error.so.0"), Some(&Some("42.1".to_string())));
         assert_eq!(dev.get("libc.so.6"), Some(&None));
         assert_eq!(dev.get("libnope.so.0"), None);
+    }
+
+    #[test]
+    fn dev_soname_abi_skips_recipes_providing_no_wanted_soname() {
+        // A recipe that only *requires* a wanted soname (never provides it)
+        // must not appear in the result, and a soname outside `wanted` is
+        // never reported even when a recipe provides it.
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write_meta_abi(r, "openssl", "3.5", 1, &[], &[("libcrypto.so.3", Some("5.4"))]);
+        write_meta_abi(r, "consumer", "1.0", 1, &[("libcrypto.so.3", ">=5.4")], &[]);
+        write_meta_abi(r, "zlib", "1.3", 1, &[], &[("libz.so.1", Some("1.3"))]);
+        let wanted = std::iter::once("libcrypto.so.3".to_string()).collect();
+        let dev = dev_soname_abi(r, &wanted);
+        assert_eq!(dev.get("libcrypto.so.3"), Some(&Some("5.4".to_string())));
+        // libz.so.1 is provided but not wanted -- not computed.
+        assert_eq!(dev.get("libz.so.1"), None);
+    }
+
+    #[test]
+    fn dev_soname_abi_recovers_token_from_realname_past_truncated_files() {
+        // The token comes from the file-manifest realname (no `abi` attr),
+        // and the manifest carries a `[[files]]` table the head-slice skips
+        // -- the phase-two full parse must still recover `0.42.1`.
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write_meta_realname(r, "libgpg-error", "1.55", 2, "libgpg-error.so.0", "libgpg-error.so.0.42.1");
+        let wanted = std::iter::once("libgpg-error.so.0".to_string()).collect();
+        let dev = dev_soname_abi(r, &wanted);
+        assert_eq!(dev.get("libgpg-error.so.0"), Some(&Some("42.1".to_string())));
     }
 
     #[test]

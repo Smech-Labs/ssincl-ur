@@ -729,7 +729,8 @@ fn refuse_on_unsatisfied_soname_abi(
     if floors.is_empty() {
         return Ok(());
     }
-    let dev = crate::abi_index::dev_soname_abi(stage_root);
+    let wanted: std::collections::BTreeSet<String> = floors.keys().cloned().collect();
+    let dev = crate::abi_index::dev_soname_abi(stage_root, &wanted);
     // The candidate's own provides: a package always satisfies the sonames it
     // ships itself, even when dev still has an older copy. A version-bumped
     // library whose own tools link it (pcre2's bin -> its new libpcre2) would
