@@ -16,41 +16,25 @@ use upstream_resolver::layout::DataDirs;
 use upstream_resolver::probe::UreqFetcher;
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        Some("serve") => serve(args),
-        Some("version") | Some("--version") => {
-            println!("upstream-resolver-api {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        Some("help") | Some("--help") | Some("-h") | None => {
-            eprintln!("{USAGE}");
-            ExitCode::SUCCESS
-        }
-        Some(other) => {
-            eprintln!("upstream-resolver-api: unknown subcommand {other:?}\n\n{USAGE}");
-            ExitCode::from(2)
-        }
-    }
+    uds_http::cli::api_main(
+        "upstream-resolver-api",
+        env!("CARGO_PKG_VERSION"),
+        USAGE,
+        std::env::args().skip(1),
+        serve,
+    )
 }
 
-fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
-    let mut data_dir: Option<String> = None;
-    let mut socket_override: Option<String> = None;
-    let mut verify_key_hex: Option<String> = None;
-    let mut verify_key_file: Option<String> = None;
-    while let Some(a) = args.next() {
-        match a.as_str() {
-            "--socket" => socket_override = args.next(),
-            "--auth-verify-key-hex" => verify_key_hex = args.next(),
-            "--auth-verify-key-file" => verify_key_file = args.next(),
-            other if other.starts_with("--") => {
-                eprintln!("upstream-resolver-api serve: unknown flag {other:?}\n\n{USAGE}");
-                return ExitCode::from(2);
-            }
-            other => data_dir = Some(other.to_string()),
-        }
-    }
+fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let uds_http::cli::ServeFlags {
+        data_dir,
+        socket: socket_override,
+        verify_key_hex,
+        verify_key_file,
+    } = match uds_http::cli::parse_serve_flags("upstream-resolver-api", USAGE, args) {
+        Ok(f) => f,
+        Err(code) => return code,
+    };
     let data_dir = match data_dir {
         Some(d) => d,
         None => match deploy_env::resolve_data_dir(None, "") {

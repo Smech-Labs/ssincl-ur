@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod client;
+pub mod cli;
 mod error;
 mod server;
 pub mod sse;
