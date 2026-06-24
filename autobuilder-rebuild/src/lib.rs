@@ -10,6 +10,40 @@
 //! Specified in `docs/components/autobuilder-rebuild.md` and
 //! `docs/design/abi-rebuild.md`.
 
+/// Declare a transparent `String` newtype with the standard surface:
+/// the full derive set, `#[serde(transparent)]`, `as_str`, and
+/// `From<String>` / `From<&str>`. Defined before the modules below so
+/// they pick it up by textual scoping; no cross-crate dep needed.
+macro_rules! str_newtype {
+    ($( $(#[$meta:meta])* $name:ident ),+ $(,)?) => {$(
+        $(#[$meta])*
+        #[derive(
+            Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash,
+            serde::Serialize, serde::Deserialize,
+        )]
+        #[serde(transparent)]
+        pub struct $name(pub String);
+
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl From<String> for $name {
+            fn from(s: String) -> Self {
+                $name(s)
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(s: &str) -> Self {
+                $name(s.to_string())
+            }
+        }
+    )+};
+}
+
 mod diff;
 mod error;
 mod filter;

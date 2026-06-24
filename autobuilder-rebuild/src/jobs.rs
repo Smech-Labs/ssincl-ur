@@ -3,30 +3,10 @@ use serde::{Deserialize, Serialize};
 use crate::index::AffectedConsumers;
 use crate::types::RecipeName;
 
-/// Opaque job identifier. The dispatcher owns the namespace;
-/// this crate just propagates ids through `RebuildJob::triggered_by`.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(transparent)]
-pub struct JobId(pub String);
-
-impl JobId {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<String> for JobId {
-    fn from(s: String) -> Self {
-        JobId(s)
-    }
-}
-
-impl From<&str> for JobId {
-    fn from(s: &str) -> Self {
-        JobId(s.to_string())
-    }
+str_newtype! {
+    /// Opaque job identifier. The dispatcher owns the namespace; this
+    /// crate just propagates ids through `RebuildJob::triggered_by`.
+    JobId,
 }
 
 /// A rebuild job dispatched in response to an upstream ABI break.

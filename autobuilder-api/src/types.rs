@@ -1,119 +1,47 @@
 use serde::{Deserialize, Serialize};
 
-/// Job identifier (ULID, ASCII).
-#[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct JobId(pub String);
+/// Declare a transparent `String` newtype with the standard wire-id
+/// surface: the full derive set, `#[serde(transparent)]`, `as_str`, and
+/// `From<String>` / `From<&str>`. One invocation defines several.
+macro_rules! str_newtype {
+    ($( $(#[$meta:meta])* $name:ident ),+ $(,)?) => {$(
+        $(#[$meta])*
+        #[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub String);
 
-impl JobId {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl From<String> for $name {
+            fn from(s: String) -> Self {
+                $name(s)
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(s: &str) -> Self {
+                $name(s.to_string())
+            }
+        }
+    )+};
 }
 
-impl From<String> for JobId {
-    fn from(s: String) -> Self {
-        JobId(s)
-    }
-}
-
-impl From<&str> for JobId {
-    fn from(s: &str) -> Self {
-        JobId(s.to_string())
-    }
-}
-
-/// Orchestrator run identifier (ULID, ASCII).
-#[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct RunId(pub String);
-
-impl RunId {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<String> for RunId {
-    fn from(s: String) -> Self {
-        RunId(s)
-    }
-}
-
-impl From<&str> for RunId {
-    fn from(s: &str) -> Self {
-        RunId(s.to_string())
-    }
-}
-
-/// Recipe name (wire newtype; mirrors but does not depend on
-/// `autobuilder_deps::RecipeName`).
-#[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct RecipeName(pub String);
-
-impl RecipeName {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<String> for RecipeName {
-    fn from(s: String) -> Self {
-        RecipeName(s)
-    }
-}
-
-impl From<&str> for RecipeName {
-    fn from(s: &str) -> Self {
-        RecipeName(s.to_string())
-    }
-}
-
-/// Recipe registry name.
-#[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct RegistryName(pub String);
-
-impl RegistryName {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<String> for RegistryName {
-    fn from(s: String) -> Self {
-        RegistryName(s)
-    }
-}
-
-impl From<&str> for RegistryName {
-    fn from(s: &str) -> Self {
-        RegistryName(s.to_string())
-    }
-}
-
-/// Stage repo name.
-#[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct StageRepoName(pub String);
-
-impl StageRepoName {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<String> for StageRepoName {
-    fn from(s: String) -> Self {
-        StageRepoName(s)
-    }
-}
-
-impl From<&str> for StageRepoName {
-    fn from(s: &str) -> Self {
-        StageRepoName(s.to_string())
-    }
+str_newtype! {
+    /// Job identifier (ULID, ASCII).
+    JobId,
+    /// Orchestrator run identifier (ULID, ASCII).
+    RunId,
+    /// Recipe name (wire newtype; mirrors but does not depend on
+    /// `autobuilder_deps::RecipeName`).
+    RecipeName,
+    /// Recipe registry name.
+    RegistryName,
+    /// Stage repo name.
+    StageRepoName,
 }
 
 /// Lifecycle state of a single per-recipe build job.
