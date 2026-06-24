@@ -419,8 +419,8 @@ fn finalise(
                         // cmp_nvr (rpmvercmp version, then numeric release --
                         // release parses to u64 so 11 > 9, not lexical), then
                         // arch and repo ascending.
-                        let ra = a.release.parse::<u64>().unwrap_or(0);
-                        let rb = b.release.parse::<u64>().unwrap_or(0);
+                        let ra = pkg_resolve::parse_release(&a.release);
+                        let rb = pkg_resolve::parse_release(&b.release);
                         pkg_resolve::cmp_nvr(&b.version, rb, &a.version, ra)
                             .then(a.arch.cmp(&b.arch))
                             .then(a.repo.cmp(&b.repo))

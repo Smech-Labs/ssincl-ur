@@ -333,7 +333,7 @@ fn manifest_fields(meta: &Path, pkg_dir: &Path) -> (String, u64, String) {
         .collect();
     // comps == [version, release, arch, "pkg-meta"]
     let version = comps.first().cloned().unwrap_or_default();
-    let release = comps.get(1).and_then(|r| r.parse::<u64>().ok()).unwrap_or(0);
+    let release = comps.get(1).map(|r| pkg_resolve::parse_release(r)).unwrap_or(0);
     let arch = comps.get(2).cloned().unwrap_or_default();
     (version, release, arch)
 }

@@ -197,6 +197,13 @@ pub fn cmp_nvr(va: &str, ra: u64, vb: &str, rb: u64) -> Ordering {
     vercmp(va, vb).then(ra.cmp(&rb))
 }
 
+/// Parse a release string into the integer [`cmp_nvr`] orders on. Releases
+/// are numeric counters; an unparseable one sorts as 0 (oldest) rather than
+/// failing a sort. Co-located with `cmp_nvr` so that default lives once.
+pub fn parse_release(r: &str) -> u64 {
+    r.parse::<u64>().unwrap_or(0)
+}
+
 fn trim_separators(s: &[u8]) -> &[u8] {
     let mut i = 0;
     while i < s.len() && !s[i].is_ascii_alphanumeric() && s[i] != b'~' && s[i] != b'^' {
@@ -361,6 +368,14 @@ mod tests {
         // Version still routes through vercmp: a pre-release sorts below
         // its release even with a higher release number.
         assert_eq!(cmp_nvr("1.0~rc1", 5, "1.0", 1), Ordering::Less);
+    }
+
+    #[test]
+    fn parse_release_defaults_unparseable_to_zero() {
+        assert_eq!(parse_release("11"), 11);
+        assert_eq!(parse_release("0"), 0);
+        assert_eq!(parse_release(""), 0);
+        assert_eq!(parse_release("git"), 0);
     }
 
     #[test]

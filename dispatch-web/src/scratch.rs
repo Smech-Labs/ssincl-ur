@@ -168,8 +168,8 @@ fn finalise(
         .into_iter()
         .map(|(job_id, mut packages)| {
             packages.sort_by(|a, b| {
-                let ra = a.release.parse::<u64>().unwrap_or(0);
-                let rb = b.release.parse::<u64>().unwrap_or(0);
+                let ra = pkg_resolve::parse_release(&a.release);
+                let rb = pkg_resolve::parse_release(&b.release);
                 a.name
                     .cmp(&b.name)
                     .then(a.subpkg.cmp(&b.subpkg))

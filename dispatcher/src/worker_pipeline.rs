@@ -1562,8 +1562,8 @@ fn leaf_builds(leaf: &Path) -> Result<Vec<(String, String)>, Error> {
 /// the same build. Version compares via the canonical rpmvercmp
 /// (tilde/caret-aware, so 1.0~rc1 < 1.0); release parses as `u64`.
 fn build_cmp(a: &(String, String), b: &(String, String)) -> std::cmp::Ordering {
-    let ra = a.1.parse::<u64>().unwrap_or(0);
-    let rb = b.1.parse::<u64>().unwrap_or(0);
+    let ra = pkg_resolve::parse_release(&a.1);
+    let rb = pkg_resolve::parse_release(&b.1);
     pkg_resolve::cmp_nvr(&a.0, ra, &b.0, rb)
 }
 
