@@ -25,12 +25,14 @@ mod error;
 mod extract;
 mod pipeline;
 mod process;
+mod triggers;
 mod verify;
 
 pub use error::Error;
 pub use extract::extract_closure;
 pub use pipeline::compose;
 pub use process::{exit_code, spawn_missing};
+pub use triggers::run_prebake_triggers;
 
 pub use pkg_resolve::{Closure, RepoIndex, Selected};
 pub use triggers_runner::TriggerResult;

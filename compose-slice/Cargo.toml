@@ -16,8 +16,6 @@ pkg-payload = { path = "../pkg-payload" }
 pkg-resolve = { path = "../pkg-resolve" }
 pkg-format = { path = "../pkg-format" }
 pkg-sign = { path = "../pkg-sign" }
-triggers-core = { path = "../triggers-core" }
-triggers-runner = { path = "../triggers-runner" }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }

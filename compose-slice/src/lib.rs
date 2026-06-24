@@ -215,17 +215,7 @@ impl<'r, 's> SliceComposer<'r, 's> {
             .keys()
             .map(|rel| Path::new("/").join(rel))
             .collect();
-
-        let ruleset = triggers_core::default_ruleset();
-        let affected: Vec<&triggers_core::TriggerRule> = ruleset
-            .iter()
-            .filter(|rule| changed.iter().any(|p| rule.matches_path(p)))
-            .collect();
-
-        let mut runner =
-            triggers_runner::open(triggers_runner::RunMode::Prebake, &self.staging_dir);
-        let results = runner.run_with_changes(&affected, &changed);
-        Ok(TriggerResults { results })
+        Ok(compose_core::run_prebake_triggers(&self.staging_dir, &changed))
     }
 }
 
