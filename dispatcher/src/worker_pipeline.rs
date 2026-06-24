@@ -1481,7 +1481,7 @@ fn subpackages_of(stage_repo: &Path, name: &str) -> Result<Vec<String>, Error> {
     let Some(newest) = builds
         .iter()
         .flat_map(|(_, vr)| vr.iter())
-        .max_by(|a, b| build_sort_key(a).cmp(&build_sort_key(b)))
+        .max_by(|a, b| build_cmp(a, b))
         .cloned()
     else {
         return Ok(Vec::new());
@@ -1491,7 +1491,7 @@ fn subpackages_of(stage_repo: &Path, name: &str) -> Result<Vec<String>, Error> {
     for (logical, vr) in builds {
         if vr.contains(&newest) {
             out.push(logical);
-        } else if let Some((v, r)) = vr.iter().max_by(|a, b| build_sort_key(a).cmp(&build_sort_key(b))) {
+        } else if let Some((v, r)) = vr.iter().max_by(|a, b| build_cmp(a, b)) {
             eprintln!(
                 "worker: {name}: skipping stale subpkg {logical} \
                  (newest {v}-{r}, recipe build is {}-{})",
@@ -1534,27 +1534,15 @@ fn leaf_builds(leaf: &Path) -> Result<Vec<(String, String)>, Error> {
     Ok(out)
 }
 
-/// Numeric ordering key for a `(version, release)` build pair, kept
-/// bug-for-bug consistent with pkg-sysroot::assemble::manifest_sort_key
-/// so this selection and pkg-sysroot's payload extraction always agree
-/// on the same build. Release parses as `u64`; version splits into
-/// numeric-aware components.
-fn build_sort_key(vr: &(String, String)) -> (Vec<(u8, u64, String)>, u64) {
-    let release = vr.1.parse::<u64>().unwrap_or(0);
-    (version_components(&vr.0), release)
-}
-
-/// Split a version into comparable components. A numeric component
-/// sorts by value before any non-numeric one; `(0, n, "")` for digits,
-/// `(1, 0, raw)` for anything else. Fewer components sort below a
-/// longer prefix (2.42 < 2.42.1).
-fn version_components(v: &str) -> Vec<(u8, u64, String)> {
-    v.split(['.', '-', '_'])
-        .map(|p| match p.parse::<u64>() {
-            Ok(n) => (0u8, n, String::new()),
-            Err(_) => (1u8, 0u64, p.to_string()),
-        })
-        .collect()
+/// Order two `(version, release)` build pairs, kept consistent with
+/// pkg-sysroot::assemble (both route version through pkg-resolve::vercmp)
+/// so this selection and pkg-sysroot's payload extraction always agree on
+/// the same build. Version compares via the canonical rpmvercmp
+/// (tilde/caret-aware, so 1.0~rc1 < 1.0); release parses as `u64`.
+fn build_cmp(a: &(String, String), b: &(String, String)) -> std::cmp::Ordering {
+    let ra = a.1.parse::<u64>().unwrap_or(0);
+    let rb = b.1.parse::<u64>().unwrap_or(0);
+    pkg_resolve::vercmp(&a.0, &b.0).then(ra.cmp(&rb))
 }
 
 /// Walk `dir`, emitting each subpackage-leaf's logical path relative
@@ -2187,6 +2175,27 @@ mod tests {
             subpackages_of(root, "m4").unwrap(),
             vec!["bin".to_string(), "extra".to_string()],
             "newest build is release 18; extra must survive"
+        );
+    }
+
+    #[test]
+    fn subpackages_of_ranks_prerelease_below_its_release() {
+        // 1.0~rc1 is a pre-release of 1.0; selection must land on 1.0.
+        // `extra` lives only at 1.0, so picking the rc would drop it.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for ver in ["1.0~rc1", "1.0"] {
+            let meta = repo_layout::pkgs_path(root, "m4", "bin", ver, 1, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        }
+        let extra = repo_layout::pkgs_path(root, "m4", "extra", "1.0", 1, "noarch");
+        std::fs::create_dir_all(extra.parent().unwrap()).unwrap();
+        std::fs::write(&extra, b"x").unwrap();
+        assert_eq!(
+            subpackages_of(root, "m4").unwrap(),
+            vec!["bin".to_string(), "extra".to_string()],
+            "final 1.0 is newest; 1.0~rc1 is a pre-release"
         );
     }
 
