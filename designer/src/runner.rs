@@ -1390,9 +1390,11 @@ impl Runner {
     /// member's build published by N-V-R. No-op when the closure is
     /// gone or a manifest is missing on disk (best-effort). Dedups
     /// against existing targets in the same closure, any pending
-    /// suggestion for the same name, and any dep already built in
-    /// stage-dev (the closure links those automatically, so suggesting
-    /// them is noise -- only novel/missing names survive).
+    /// suggestion for the same name, any dep that's a member of the
+    /// canonical "dev" registry the closure builds against, and any
+    /// dep already built in stage-dev (the closure links all of those
+    /// automatically, so suggesting them is noise -- only novel/missing
+    /// names survive).
     fn scan_artifacts_for_deps(
         &self,
         target: &Target,
@@ -1413,6 +1415,17 @@ impl Runner {
             .scratch_stage_repo_root
             .as_deref()
             .map(|r| Path::new(r).join("pkgs"));
+        // Likewise a dep that's a member of the canonical "dev"
+        // registry the closure builds against is auto-linked, so
+        // suggesting it is noise. Read the registry listing once.
+        let canonical_members: std::collections::HashSet<String> = self
+            .config
+            .canonical_recipes_root
+            .as_deref()
+            .map(|root| Path::new(root).join("registry.toml"))
+            .and_then(|reg| crate::reconcile::read_registered_recipe_names(&reg).ok().flatten())
+            .map(|names| names.into_iter().collect())
+            .unwrap_or_default();
         for artifact in artifacts {
             let meta_path = manifest_scan::pkg_meta_path(&root, artifact);
             let bytes = match std::fs::read(&meta_path) {
@@ -1441,6 +1454,9 @@ impl Runner {
                     .active_suggestion_exists_in_closure(&target.closure_id, &name)?
                 {
                     continue;
+                }
+                if canonical_members.contains(&name) {
+                    continue; // already in the dev registry; closure links it automatically
                 }
                 if let Some(pkgs) = &stage_pkgs_dir {
                     if pkgs.join(&name).is_dir() {
@@ -6022,6 +6038,50 @@ value      = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555f
         assert_eq!(pending.len(), 1, "exactly one suggestion expected");
         assert_eq!(pending[0].name, "readline");
         assert_eq!(pending[0].source_kind, SuggestionSource::ClosureExpand);
+    }
+
+    #[test]
+    fn closure_expand_skips_deps_already_in_dev_registry() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single_with_artifact(
+                    "succeeded", "m4", "bin", "1.4.19", 1, "x86_64",
+                )),
+            ],
+        );
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let meta_path = runner
+            .dirs
+            .closure_store("stage1-core")
+            .join("pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta");
+        write_pkg_meta_with_one_dep(&meta_path, "readline");
+        // readline is a member of the canonical "dev" registry the
+        // closure builds against, so the closure links it automatically
+        // and the expander must not suggest re-adding it.
+        let canon = tmp.path().join("canon");
+        std::fs::create_dir_all(&canon).unwrap();
+        std::fs::write(
+            canon.join("registry.toml"),
+            "[registry]\nname = \"dev\"\n\n[[recipe]]\npath = \"recipes/readline\"\n",
+        )
+        .unwrap();
+        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+        let _ = runner.run_once().unwrap();
+        let pending = runner
+            .journal
+            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
+            .unwrap();
+        assert!(
+            pending.is_empty(),
+            "dep already in the dev registry must not be suggested, got {pending:?}"
+        );
     }
 
     #[test]
