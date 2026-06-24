@@ -37,6 +37,9 @@ dispatch-token = { path = "../dispatch-token" }
 # at runtime -- worth the cost for a one-arg local read.
 catalog = { path = "../catalog" }
 pkg-sign = { path = "../pkg-sign" }
+# Canonical rpmvercmp (vercmp) for ordering versions in the packages and
+# scratch views -- newest-first must be numeric (1.10 > 1.9), not lexical.
+pkg-resolve = { path = "../pkg-resolve" }
 # Local-package contents endpoint (`GET /local/packages/{name}/{version}/{release}/contents`):
 # render the file listing for every subpackage shard of one
 # (name, version, release) by walking <stage_root>/pkgs/<name>/...

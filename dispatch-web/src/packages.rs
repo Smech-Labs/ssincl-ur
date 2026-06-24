@@ -415,8 +415,9 @@ fn finalise(
                 .into_iter()
                 .map(|(sub_name, mut versions)| {
                     versions.sort_by(|a, b| {
-                        b.version
-                            .cmp(&a.version)
+                        // Newest first: version via rpmvercmp (so 1.10 > 1.9,
+                        // not the lexical inverse), then release descending.
+                        pkg_resolve::vercmp(&b.version, &a.version)
                             .then(b.release.cmp(&a.release))
                             .then(a.arch.cmp(&b.arch))
                             .then(a.repo.cmp(&b.repo))

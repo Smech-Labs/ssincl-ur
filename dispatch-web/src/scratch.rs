@@ -171,7 +171,7 @@ fn finalise(
                 a.name
                     .cmp(&b.name)
                     .then(a.subpkg.cmp(&b.subpkg))
-                    .then(a.version.cmp(&b.version))
+                    .then(pkg_resolve::vercmp(&a.version, &b.version))
                     .then(a.release.cmp(&b.release))
                     .then(a.arch.cmp(&b.arch))
             });
