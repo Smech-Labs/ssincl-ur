@@ -2,7 +2,30 @@
 
 **Layer:** Ops infrastructure
 **Sizing:** L (~10 weeks; **frontend skill required**)
-**Status:** Not started
+**Status:** RETIRED (2026-06-24) -- superseded by `dispatch-web`.
+
+> **This component will not be built.** The maintainer review-diff it
+> specced was realized inside `dispatch-web` instead, against a different
+> architecture than this doc assumed. `dispatch-web`'s proposal/source-diff
+> surface (driven by designer `proposal_diff`) already delivers the core:
+> per recipe-component file diff, per-subpackage `pkg-meta` + semantic
+> contents diff, `new`-vs-`update` classification, and the upstream
+> source-bump diffstat. Review happens **live against the designer journal**
+> with a **human-gated promote** (`designer review -> approve`), not by
+> loading git-forge PR artifacts and clicking "merge" as this spec assumed.
+>
+> Two surfaces from the table below are **not yet first-class** in
+> `dispatch-web` and are tracked there as enhancements (see
+> [`dispatch-web.md`](dispatch-web.md) "Planned enhancements absorbed from
+> manifest-diff-ui"):
+> - a **dedicated soname / ABI-break panel** (today sonames appear only
+>   inside the raw `pkg-meta` TOML diff; ABI-break *detection* is already
+>   enforced by the designer soname-abi promotion gate + the
+>   autobuilder-rebuild ABI cascade, just not rendered as a UI warning);
+> - a **license-delta panel** (today `dispatch-web` shows `license_scans`
+>   rows, not a baseline-vs-new SPDX delta).
+>
+> The original spec is retained below for history.
 
 ## Purpose
 

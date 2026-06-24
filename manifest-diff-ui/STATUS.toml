@@ -1,9 +1,19 @@
-phase = "design"
+phase = "deprecated"
 api_stable = false
 spec = "docs/components/manifest-diff-ui.md"
 progress_pct = 0
-last_updated = "2026-05-09"
-notes = "Component spec drafted; crate not yet scaffolded."
+last_updated = "2026-06-24"
+notes = """
+2026-06-24: RETIRED -- superseded by dispatch-web. The standalone TS
+frontend will not be built. The manifest/review diff this component
+specced (per-file + per-subpackage manifest diff, new-vs-update
+classification, source-bump diffstat) already ships inside dispatch-web's
+proposal/source-diff surface (designer proposal_diff), and review is now
+live against the journal rather than git-forge PR artifacts. Two residual
+gaps -- a dedicated soname/ABI-break panel and a license-delta panel --
+are tracked as dispatch-web enhancements (see docs/components/dispatch-web.md
+"Planned enhancements"). Original spec kept in the component doc for history.
+"""
 
 [blockers]
 internal = []

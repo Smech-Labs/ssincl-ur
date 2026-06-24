@@ -225,7 +225,8 @@ Every propagated rebuild is visible end-to-end:
 - The dispatcher's audit log records the trigger relationship
   (`triggered_by` -> parent job id), so a future "why did A get
   rebuilt?" query has a definite answer.
-- `manifest-diff-ui` already flags soname changes on the libB diff;
+- `dispatch-web`'s proposal/source diff (and the designer soname-abi
+  promotion gate) already surface soname changes on the libB diff;
   the rebuild propagation is the *action* taken in response, not a
   separate notification surface.
 

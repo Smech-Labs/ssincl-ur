@@ -27,7 +27,7 @@ Can all start on day one, in parallel.
 | `test-corpus` | -- | continuous |
 | `test-mutation` | cargo-mutants | S (2w) |
 | `test-coverage` | tarpaulin / cargo-llvm-cov | S (1w) |
-| `manifest-diff-ui` | TypeScript / Svelte/React/Vue | L (10w; frontend skill) |
+| `manifest-diff-ui` | RETIRED -- superseded by `dispatch-web` | -- |
 | `autobuilder-api` | -- | S (2w) |
 | `mcp-stdio` | serde_json | XS (2d) |
 | `uds-http` | tiny_http | S (1w) |
@@ -181,7 +181,7 @@ Once Tier 0 is stable (~weeks 1-6), these can proceed without blocking each othe
 | **C. Autobuilder shape** | autobuilder-classify / license / patch -> autobuilder-core | Probes come after. |
 | **D. Trust + repo** | pkg-tuf -> repo-server | Independent of install/build. |
 | **E. Triggers** | triggers-runner | Needs only pkg-sandbox + triggers-core. |
-| **F. Frontend** | manifest-diff-ui | Needs only pkg-format spec; no Rust dependency. |
+| **F. Frontend** | -- | (`manifest-diff-ui` retired; its review-diff lives in `dispatch-web`.) |
 | **G. Test infra** | test-vm, test-fuzz, test-corpus, test-mutation, test-coverage | Build alongside components they support. |
 | **H. Probes** | autobuilder-probe-* (11 crates) | After autobuilder-core lands. Each is independent -- ideal for distributing across contributors. |
 
@@ -197,7 +197,7 @@ Compressed from [`design/roadmap.md`](design/roadmap.md), filtered through this 
 | 22-34 | Tier 3 autobuilder: classify, license, patch, autobuilder-core, first 4 probes (autotools, cmake, meson, cargo), autobuilder-deps. |
 | 34-40 | Tier 3-5 composition: compose-core, compose-fhs, compose-slice, triggers-core, triggers-runner. |
 | 40-43 | Bootstrap dash: no new components; uses what exists to build a self-hosting OS image. |
-| Months 11-16 | Repo + ops: repo-server, upstream-watcher, autobuilder-api, dispatcher, manifest-diff-ui, autobuilder-rebuild, signing-farm-controller. |
+| Months 11-16 | Repo + ops: repo-server, upstream-watcher, autobuilder-api, dispatcher, autobuilder-rebuild, signing-farm-controller. |
 | Months 12+ | Remaining composition (oci, disk), remaining 7 probes, submission-ui, removal-workflow, autobuilder-abi-symbols. |
 
 ## Delegation guide
@@ -208,7 +208,6 @@ Small, well-defined interfaces; minimal exposure to design churn -- first-contri
 
 - `pkg-lua` -- fixed C-API surface, fully spec'd, no design churn risk.
 - Individual `autobuilder-probe-*` crates -- the Probe trait is small; each probe independent. Ideal for distributing across many contributors.
-- `manifest-diff-ui` -- frontend skill, minimal Rust touch.
 - `upstream-watcher` -- straightforward Rust service; clear inputs/outputs.
 - `compose-oci` -- well-spec'd output format; develops against fixed input model.
 - `test-fuzz`, `test-corpus`, `test-mutation`, `test-coverage` -- bounded scopes, useful early.

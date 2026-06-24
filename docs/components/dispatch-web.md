@@ -491,6 +491,29 @@ opaque byte streams.
       sources).
 - [ ] Workspace coverage >=90% (per `docs/design/testing.md`).
 
+## Planned enhancements (absorbed from manifest-diff-ui)
+
+`manifest-diff-ui` was retired 2026-06-24; its maintainer review-diff is
+realized here via the proposal/source-diff surface (designer
+`proposal_diff`). Two surfaces from that spec are not yet first-class and
+are tracked as `dispatch-web` enhancements:
+
+- **Soname / ABI-break panel.** Today added/removed/changed sonames are
+  visible only inside the raw per-subpackage `pkg-meta` TOML diff. Promote
+  the soname provides/requires delta to a dedicated panel and highlight an
+  ABI-break warning when a soname is removed or major-version'd. The
+  *detection* already exists upstream of the UI -- the designer soname-abi
+  promotion gate and the autobuilder-rebuild ABI cascade
+  (`abi_index::diff_abi`) -- so this surfaces an existing verdict rather
+  than computing a new one.
+- **License-delta panel.** Today the target detail shows `license_scans`
+  rows. Add a baseline-vs-candidate SPDX delta (per-file changes + the
+  aggregate change) computed from the two scans, mirroring the rest of the
+  new-vs-update review.
+
+Both stay within the existing read-only + human-gated-promote model; neither
+needs a new write path.
+
 ## Out of scope (v0)
 
 - **Privileged actions.** No submit / cancel / registry-refresh
