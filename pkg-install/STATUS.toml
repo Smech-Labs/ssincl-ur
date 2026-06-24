@@ -2,8 +2,16 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-06-04"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: no behavioral change. The workspace subpackage-vocabulary
+sweep (63029ab3) and the [meta]/dep-key pkg-format migrations rippled
+through this crate's test fixtures only (install_apply, plan_enrichment,
+plan_from_closure, crash_recovery, scaffold, proptest, crash_helper) --
+mechanical renames tracking the upstream pkg-format changes, no engine
+logic touched. The path-traversal unlink-walk hardening recorded below
+is the only code change in this window and predates it.
+
 2026-06-04: unlink_files_for now validates each manifest path
 before joining onto rootfs, instead of trusting
 trim_start_matches('/'). New safe_rootfs_join component-walks the

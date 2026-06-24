@@ -3,8 +3,20 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 97
 last_invocation_works = true
-last_updated = "2026-06-17"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: self-hosting fixed-point header badge added; version ordering
+across the packages + scratch views now uses rpmvercmp via
+pkg_resolve::cmp_nvr (release numeric) instead of lexical sort. Upstreams
+view polished: reads the watch DB, one-table actionable sort (errors/
+off-track to the top), per-recipe detail modal (track + index regex,
+non-wrapping layout), merged current+available into one version column,
+curation prompts via modalForm; nav submenu auto-closes on item/group
+click; license-resolve stops re-fetching the unknowns blob. Shared-crate
+plumbing: scratch view walks pkg-meta via repo_layout::pkg_meta_paths,
+socket paths sourced from Layout, workspace thiserror pin -- no behavior
+change.
+
 2026-06-18: per-recipe detail modal + slim table. The Upstreams table is
 now overview-only (upstream | status | version | behind | target; version =
 merged "old -> new"/"old"); the recipe name opens a modal with the full row,

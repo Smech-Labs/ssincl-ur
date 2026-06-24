@@ -2,8 +2,14 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/test-fuzz.md"
 progress_pct = 75
-last_updated = "2026-05-11"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: no substantive change since 05-11. Only mechanical churn --
+the five harness Cargo.toml license fields were swept Apache-2.0 ->
+GPL-3.0-or-later in the project-wide relicense (940d560c). Harness set,
+seeds, and the two MVP gaps (24h AFL run; pkg-tar harness blocked on
+pkg-tar) are unchanged.
+
 2026-05-11: pkg-payload-open harness added. Fifth harness; first one
 that fuzzes a streaming pipeline rather than a single-shot parser.
 

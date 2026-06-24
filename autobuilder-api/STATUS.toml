@@ -2,8 +2,15 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-api.md"
 progress_pct = 95
-last_updated = "2026-06-14"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: str_newtype! macro for the transparent String wire newtypes
+(JobId/RunId/RecipeName/RegistryName/StageRepoName). Each repeated the same
+~20-line block (derive set, #[serde(transparent)], as_str, From<String>,
+From<&str>); collapsed behind a crate-local macro. types.rs drops ~70 lines;
+the newtypes stay distinct per-crate types and no new deps -- the
+'mirrors-but-does-not-depend-on' decoupling is preserved. No wire change.
+
 2026-06-14: cargo-mutants sweep -- 100% kill rate. 57 mutants:
 46 caught, 11 unviable, 0 missed. The proptest serde round-trips,
 the openapi-contract assertions, and the smoke suite already pin

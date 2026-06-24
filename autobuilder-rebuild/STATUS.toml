@@ -2,8 +2,15 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-rebuild.md"
 progress_pct = 100
-last_updated = "2026-06-12"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: str_newtype! macro for the transparent String wire newtypes
+(RecipeName/PackageName/JobId in jobs.rs + types.rs). Same mechanical
+collapse landed jointly with autobuilder-api: each newtype's repeated
+~20-line block (derive set, #[serde(transparent)], as_str, From<String>,
+From<&str>) folds behind a crate-local macro. Newtypes stay distinct
+per-crate types, no new deps, no wire change. No API or coverage change.
+
 2026-06-12: WIRED LIVE. `designer` is the first realized caller of
 propagate(): designer/src/abi_index.rs provides a concrete
 ReverseDepIndex over the stage repo; runner.rs::cascade_abi_rebuilds

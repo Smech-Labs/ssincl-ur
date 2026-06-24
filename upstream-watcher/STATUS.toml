@@ -2,8 +2,20 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-06-17"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: net since 06-18. Service default state root now resolves
+from deploy-env ($URLINUX_DATA_ROOT + ~/.config/urlinux/deploy.env),
+not the ~/.local XDG path, so the DB lands beside the rest of the
+deployed state (2d1bafdd). reconcile now syncs CHANGED watch rows, not
+just inserting absent ones, so a CLI assign/disable takes effect live
+on the next reconcile instead of waiting for a fresh DB (b0ce3b70). The
+obsolete gnupg even-minor track pin was dropped (0cdb6893 -- gnupg 2.5
+is now the stable series). Bump-rewriter tag-shape fixes: normalize
+preserves the OpenSSH pN portable suffix (6fbd29cb) and bump rewrites
+underscore-form versions inside urls (f9dd0a8f). No phase/api change;
+progress already 100.
+
 2026-06-18: poll-history timeline. Migration 0002 adds upstream_events
 (append-only); Db::append_event dedups consecutive identical outcome/detail,
 written best-effort each poll via DbStore::write_status; Db::events lists

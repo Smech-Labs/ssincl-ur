@@ -2,8 +2,20 @@ phase = "implementing"
 api_stable = false
 spec = "../docs/design/buildroot.md"
 progress_pct = 88
-last_updated = "2026-05-26"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: regen-closure.sh gained two modes -- grow (add seeds and
+re-resolve the transitive closure without disturbing already-pinned
+recipes) vs redo (full from-scratch regeneration, the prior behavior).
+Seeded perl-open / perl-FindBin / perl-lib for the bootstrap rebuild
+(autotools/perl-using configure scripts in the rebuild path need them).
+Bumped the stage0 pins to current fc43 point releases and added elfutils
+to the toolchain seeds. Earlier in the window the converted RPM payloads
+were usr-merge-normalized (/bin -> /usr/bin etc.) so the stage0 tree
+matches the workspace's /usr-native libdir layout. Package count and
+hashes.toml shift accordingly; the cross-runner reproducibility CI gate
+remains the only outstanding implementing -> mvp item.
+
 Build-asset component. Produces the stage0 set of urlinux-format
 packages by converting upstream Fedora 43 RPMs (rpm2cpio + repack as
 tar.zst + synthesize manifest from rpm file list). Consumed by

@@ -2,8 +2,17 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-sysroot.md"
 progress_pct = 25
-last_updated = "2026-06-14"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: manifest selection + extraction now route through shared
+primitives. manifest_cmp ("pick the newest install") was a local
+dot-only tuple split; it now defers to pkg_resolve::cmp_nvr (rpmvercmp
+N-V-R ordering), so sysroot version selection matches the resolver's
+policy. assemble also takes pkg-payload's new opt-in to skip per-file
+fsync for build sysroots (a build sysroot is throwaway, so the durability
+fsync is wasted IO) -- the buildroot-assembly-perf lever. Both are
+consumer-side migrations onto owner crates; no pkg-sysroot API change.
+
 2026-06-14 (mutation pass): cargo-mutants 76 mutants, 68 caught /
 0 missed / 8 unviable = 100% kill rate. Added an end-to-end assemble
 test (real tar.zst payload + content-addressed blob + path-encoded

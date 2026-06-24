@@ -2,8 +2,10 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 30
-last_updated = "2026-06-14"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: tests now consume the shared autobuilder_core::fixtures::build_env() probe BuildEnv fixture (off-by-default fixtures feature, aliased to env at the import) instead of a local 13-line copy. No behavior change.
+
 2026-06-14 (mutation pass): cargo-mutants 8 mutants, 5 caught / 0 missed / 3 unviable = 100%
 kill rate; no new tests needed.
 

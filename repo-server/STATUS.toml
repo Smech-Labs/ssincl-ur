@@ -1,9 +1,21 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
-progress_pct = 70
-last_updated = "2026-06-13"
+progress_pct = 72
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: two shared-primitive migrations plus the payload-size
+backfill landed. walk_pkg_metas now routes through the new
+repo_layout::pkg_meta_paths (the canonical pkgs-tree walk now owned by
+repo-layout) instead of a local glob. New repo-backfill-custom bin +
+Repo::backfill_payload_custom retrofit the denormalized payload-size
+custom field onto targets.json entries published before denormalization
+(the dispatch-web /local/packages cold-reparse fix's data half); +
+backfill_custom.rs integration suite, a new error variant, and the
+Cargo.toml deps the bin needs. This is the feature whose in-flight
+mutants the 2026-06-13 sweep deliberately deferred -- now committed and
+covered.
+
 2026-06-13 (mutation): cargo-mutants sweep (215 mutants across repo-layout +
 repo-server, 30 missed). repo-server stable lib.rs is well-covered by its
 integration suites; added tests/walk_and_gc_edges.rs killing the gc age

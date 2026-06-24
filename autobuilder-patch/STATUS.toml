@@ -2,8 +2,13 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-patch.md"
 progress_pct = 100
-last_updated = "2026-05-30"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: no substantive change. Only mechanical churn since 05-30 --
+Cargo.toml now draws its shared external deps from the workspace
+[workspace.dependencies] pin (349aa39d). Status, API, and 100% coverage
+unchanged.
+
 2026-05-30: PatchSeries serde field renamed via `rename = "patch"`
 so the wire-form is `[[patch]]` (singular, matching docs/design/
 recipes.md). parse_series is still available as a standalone

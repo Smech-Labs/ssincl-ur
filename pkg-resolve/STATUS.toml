@@ -2,8 +2,21 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
-last_updated = "2026-06-19"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: now owns/exports the canonical N-V-R ordering. New public
+cmp_nvr (full name-version-release compare over rpmvercmp, the workspace
+ordering of record) and parse_release (the dedup of the release-parse
+idiom, fed by cmp_nvr). Consumers across the tree route their "pick the
+newest build" / "order latest N-V-R" logic through these instead of a
+local dot-only tuple split -- designer (NvrKey, latest soname provides),
+pkg-sysroot (manifest_cmp / newest install), dispatch-web, dispatcher
+this wave. Real API surface added in version.rs; api_stable stays false
+pending consumer feedback. Also: bare-soname provider now satisfies any
+floor (5642887a; identical to the 2026-06-19 provider-decides entry,
+the published fix for the bare from-source OpenSSL vs version-encoding
+realname deadlock).
+
 2026-06-19: soname floor matching is now provider-decides. provides() reads the
 provider's interface token via pkg_format::provided_abi_token (abi attr, else
 realname fallback) and: token present -> compare floor; token absent (bare

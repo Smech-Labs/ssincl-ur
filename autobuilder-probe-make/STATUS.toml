@@ -2,8 +2,10 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 35
-last_updated = "2026-06-14"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: tests now consume the shared autobuilder_core::fixtures::build_env() probe BuildEnv fixture (off-by-default fixtures feature, aliased to env at the import) instead of a local 13-line copy. No behavior change.
+
 2026-06-14: cargo-mutants sweep -- 100% kill rate. 9 mutants:
 6 caught, 3 unviable, 0 missed. The existing unit suite
 (applies/owned_files/build_plan + probe_args threading) already

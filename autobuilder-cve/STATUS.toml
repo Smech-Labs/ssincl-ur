@@ -2,8 +2,22 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-cve.md"
 progress_pct = 80
-last_updated = "2026-06-15"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: review-accuracy fixes to the journal read surface. (1) Version
+comparator now splits each component at every digit<->letter boundary, so a
+glued alphanumeric like openssh "3p1" tokenizes to 3.p.1 instead of an opaque
+text token -- 10.3p1 no longer compared LESS than a fixed 10.0p1 (cleared a
+class of false positives). (2) group_cve_details picks the version-relevant
+range: for a backported CVE carrying several disjoint ranges (OpenSSL fixes
+per 3.0.x/3.5.x/3.6.x) it now selects the range our version actually falls in
+(same in_range predicate scan matched on) instead of an arbitrary LIMIT 1
+row, so the displayed fix is no longer a below-current nonsense version.
+(3) CveDetail gains a `source` field carrying osv_vuln.ecosystem (the
+originating OSV feed) so the review UI can show provenance/corroboration;
+read-only, serde passes it straight through cve-mcp. Also picked up the
+workspace thiserror pin (mechanical). Suite green.
+
 2026-06-15: Initial scaffold + core library landed, building and testing
 in isolation (temporary [workspace] block in Cargo.toml; not yet joined to
 the workspace members array).

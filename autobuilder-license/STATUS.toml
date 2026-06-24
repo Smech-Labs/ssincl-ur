@@ -2,8 +2,11 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-license.md"
 progress_pct = 100
-last_updated = "2026-06-13"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: picked up the workspace thiserror pin (mechanical, part of the
+eight-crate sweep); no behavioral change.
+
 2026-06-13: mutation-testing coverage. Added scan_contained_prepared
 tests for the dedup guard (repeated and distinct licenses) and the
 single-license fallback threshold; cargo-mutants now catches all three

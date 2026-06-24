@@ -2,8 +2,15 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-resolver.md"
 progress_pct = 90
-last_updated = "2026-06-13"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: foundations follow-on (mechanical, no behavior change). The
+two adapters now source their UDS socket path from the shared Layout
+(3cb0a88e), share the *-api subcommand dispatch + serve flags via
+uds-http (d14446ae), and route PASETO verify-key resolution through the
+shared dispatch-token helper (ebbfee15). Routing/auth/tool semantics
+unchanged. No phase/api/progress change.
+
 2026-06-13 (mutation): cargo-mutants sweep (182 mutants, was 16 missed).
 Killed config read_or_default-reads-a-present-file, the freedesktop ecosystem
 candidate, ToolError::message, the SHA256SUMS blank-line skip (lookup_in_sha256sums

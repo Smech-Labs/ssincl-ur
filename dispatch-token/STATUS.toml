@@ -3,8 +3,15 @@ api_stable = false
 spec = "docs/design/autobuilder-pipeline.md#auth-model"
 progress_pct = 70
 last_invocation_works = true
-last_updated = "2026-06-14"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: new keyfile::resolve_verify_key -- the shared PASETO
+verify-key precedence (explicit hex -> explicit file ->
+<data-dir>/keys/{auth,auth-dev,auth-verify}.pub.hex) lifted out of cve-api,
+license-api, designer-api, and upstream-resolver into this crate (all four
+already depend on it for PasetoVerifier); the four call sites repointed and
+upstream-resolver's local copy dropped. Additive surface.
+
 2026-06-14: cargo-mutants sweep -- 41 mutants, 36 caught / 0 missed / 5 unviable (100% kill rate). The mint (lib.rs) and verify/authorize (verify.rs, since added here) paths are fully pinned by the existing unit suite: seed/key decode boundaries, the iat-skew and exp window arithmetic, the role hierarchy and scope-glob authorization, and the mint/verify round-trip. No new tests required.
 
 Initial scaffold. Extracted from two pre-existing inline copies of

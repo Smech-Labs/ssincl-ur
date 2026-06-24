@@ -1,9 +1,41 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-disk.md"
-progress_pct = 20
-last_updated = "2026-06-17"
+progress_pct = 25
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: write_files / mkfs-spawn / prebake now delegate to
+compose-core. The byte-identical extract(), the exit_code() +
+spawn_err() mkfs helpers, and the inline prebake orchestration that
+compose-disk and compose-slice both carried were lifted into
+compose_core::{extract_closure, process, run_prebake_triggers}
+(d3ff3d73 / 9f5fb1d9 / e487b592). compose-disk keeps only its
+one-line spawn_err() wrapper (mapping the shared NotFound to
+Mke2fsMissing) and its own changed-path collection; the direct
+triggers-core / triggers-runner deps are dropped. Net: no behavior
+change, the two materializer backends can no longer drift.
+
+Milestone A bring-up since 2026-06-17 (PATH-TO-BOOTABLE-VM.md, NOT
+the spec disk layout):
+  - Boots to an autologin shell (d9877a39). The A3 gate is met under
+    the gated direct-kernel boot harness (c59f4927) and the gated
+    end-to-end ext4 materialization test (afcc1109).
+  - Base set grew to a bootable minimum: glibc/bin + tzdata
+    (e637bd87), then dbus + dbus-broker (371fc6a2), with dbus-broker
+    adopted as the system bus and the reference dbus-daemon dropped
+    (61041234).
+  - live_ext4 materialization now remove_dir_all's the staging
+    rootfs before re-creating it -- extraction layers onto the tree,
+    so reusing COMPOSE_DISK_OUT across runs left orphans (observed: a
+    stale dbus-daemon after the dbus-broker switch) (685f0ed5).
+
+The spec disk layout (DiskImageComposer: GPT + ESP + erofs /usr +
+writable /etc,/var) is STILL scaffold (every method returns
+Unimplemented) -- that is Milestone B. progress_pct 20 -> 25: the
+A3 "does it boot" gate is now demonstrable end-to-end via the gated
+harness, and the shared-extract delegation removes the backend's
+private materializer code.
+
 2026-06-17 (Milestone A): writable-root ext4 path implemented
 (src/writable_root.rs) -- the PATH-TO-BOOTABLE-VM.md A2 spike, NOT the spec
 disk layout. WritableRootComposer mirrors compose-slice's

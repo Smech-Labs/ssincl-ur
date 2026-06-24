@@ -2,8 +2,16 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/test-mutation.md"
 progress_pct = 95
-last_updated = "2026-05-17"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: net since 05-17. Gate behavior tightened: a missing
+per-crate outcomes.json in verify-all is now a FAIL verdict, not an
+abort (9a68ebef) -- a crate whose mutation run did not produce output
+can no longer slip the gate by being absent. Mechanical churn: a clippy
+lint fix in a CLI test (220625ab) and the gate/Cargo.toml shared-dep
+pin (349aa39d). No phase/progress change; the external CI-driver
+blocker stands.
+
 2026-05-17: workspace-wide mutation-test pass. Ran `cargo mutants
 --config test-mutation/config.toml --package <crate> --gitignore=true`
 against every crate at mvp phase or later, fixed killable missed

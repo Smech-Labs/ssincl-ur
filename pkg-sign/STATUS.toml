@@ -2,8 +2,14 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-sign.md"
 progress_pct = 90
-last_updated = "2026-06-14"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: no net code change since 2026-06-14. The two pkg-sign
+commits in this window (kill the PrivateKey::as_bytes fabricated-array
+mutants + the STATUS record of the 100% kill rate) are the same work
+already described in the 2026-06-14 entry below; date bumped for the
+reconcile pass.
+
 2026-06-14 (mutation pass): re-ran cargo mutants -p pkg-sign. 39
 mutants: 26 caught, 0 missed, 13 unviable -- 100% kill rate. The two
 PrivateKey::as_bytes misses noted on 2026-06-12 are now killed: the

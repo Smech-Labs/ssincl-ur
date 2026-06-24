@@ -2,8 +2,23 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/compose-fhs.md"
 progress_pct = 100
-last_updated = "2026-05-21"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: consumer-side maintenance only -- no src/ behavior
+change. Tracked the pkg-format manifest evolution through the
+buildroot test fixtures (numeric uid/gid on file entries 771fbde6,
+optional build_id on RegularFile 1049b096, the [meta]
+description/homepage/summary block f7d662f6) and the workspace-wide
+subpackage-vocabulary sweep (63029ab3). Picked up the shared
+external-dep pin in [workspace.dependencies] (349aa39d) and a clippy
+lint fix in the buildroot test (f4682330). Phase stays mvp,
+progress_pct 100, api_stable false; nothing here touches the public
+Composer surface or the acceptance criteria. Note compose-core's
+2026-06-24 shared-orchestration wave (extract/mkfs/prebake ownership)
+did NOT touch compose-fhs -- its online path delegates to pkg-install
+(Engine), not the offline materializer helpers the slice/disk
+backends shared.
+
 2026-05-21: finalize() chooses proc_dir based on target_root
 instead of hardcoding /proc.
 

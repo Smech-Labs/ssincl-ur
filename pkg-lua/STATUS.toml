@@ -2,8 +2,16 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/pkg-lua.md"
 progress_pct = 100
-last_updated = "2026-05-11"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: stable, no API change. Since 2026-05-11 only mechanical
+churn landed: a clippy lint fix in the escape test (154f4763) and
+host_api test/source updates tracking workspace pkg-format migrations
+(namespaced capability keys, subpackage-vocabulary sweep, numeric
+uid/gid file entries, optional build_id). The HostApi trait and the
+LuaSandbox / LuaContext / open_safe_stdlib public surface are unchanged;
+phase stays stable, api_stable stays true.
+
 2026-05-11: Phase bumped to \"stable\". The crate has
 
   - all four MVP acceptance gates from docs/components/pkg-lua.md

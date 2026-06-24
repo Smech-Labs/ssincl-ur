@@ -2,8 +2,16 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-gc.md"
 progress_pct = 90
-last_updated = "2026-06-13"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: test ELF synthesizers migrated onto elf-read's shared
+fixtures feature. pkg-gc's tests/common no longer carries ~200 lines of
+hand-rolled ELF32/ELF64 builders -- they moved to elf_read::fixtures
+(behind a fixtures cargo feature, now a dev-dep), the same crate pkg-gc
+already reads ELF through. Test-only dedup; no library behavior change.
+Bundled with the 2026-06-13 cargo-mutants 100% kill rate (66 mutants,
+0 missed) recorded below, which is now committed.
+
 2026-06-13: cargo-mutants sweep -- 66 mutants, 55 caught / 0 missed / 11 unviable (100% kill rate). Added tests for the real-/proc free wrappers (check_removable / needs_restart, driven via a self-mapped library), the module_blocker .ko guard, is_library_path soname collection, and the read_deps non-NotFound (EACCES) open-error path.
 
 2026-06-06: migrated onto the elf-read foundation crate per

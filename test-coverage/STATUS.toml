@@ -2,8 +2,13 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/test-coverage.md"
 progress_pct = 75
-last_updated = "2026-05-12"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: no substantive change since 05-12. Only mechanical churn --
+gate/Cargo.toml now draws shared external deps from the workspace
+[workspace.dependencies] pin (349aa39d). Gate logic, config floors, and
+the CI-substrate external blocker are unchanged.
+
 2026-05-12 (latest): test-coverage/gate joined root workspace.members
 (commit 652b6cb), with the standard three-step dance:
   - e2f32c9  drop scaffold-temp [workspace] block

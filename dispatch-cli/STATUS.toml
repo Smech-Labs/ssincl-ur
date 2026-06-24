@@ -3,8 +3,13 @@ api_stable = false
 spec = "docs/components/dispatch-cli.md"
 progress_pct = 55
 last_invocation_works = true
-last_updated = "2026-06-14"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: new `closed-check` verb over GET /api/v1/closed-check (300s
+read timeout -- a full-registry scan outlasts the 30s default) and an
+operator-triggered `bootstrap-round` verb paired with the dispatcher's
+round driver. STATUS recorded the prior cargo-mutants 100% kill rate.
+
 2026-06-14 (mutation pass): cargo-mutants 56 mutants, 54 caught /
 0 missed / 2 unviable = 100% kill rate (was 18 missed). Added a
 fake-daemon integration harness over uds_http::serve_unix: each

@@ -1,9 +1,47 @@
 phase = "implementing"
 api_stable = true
 spec = "docs/components/compose-core.md"
-progress_pct = 60
-last_updated = "2026-05-15"
+progress_pct = 70
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: compose-core absorbed the shared backend orchestration
+that compose-slice and compose-disk had each carried byte-identical
+copies of. Three new modules, each backend now a one-line call:
+
+  - extract.rs: extract_closure walks the install + upgrade.new set,
+    resolves each Selected to the manifest verify already trusted,
+    opens the payload from the store, and extracts. Repo-miss reuses
+    ManifestMissing; new PayloadStore / PayloadExtract error variants
+    replace the per-backend RepoMiss/Store/Payload variants. Adds
+    pkg-install (PayloadStore trait) + pkg-payload (reader) deps --
+    the seam both backends already re-exported. Direct error-arm
+    tests in tests/extract.rs (d3ff3d73).
+  - process.rs: exit_code() + spawn_missing() classifier, the pure
+    pieces both backends copy-pasted (plus four duplicated unit
+    tests). Each backend keeps a one-line spawn_err() wrapper mapping
+    the shared NotFound to its own MkfsMissing / Mke2fsMissing
+    (9f5fb1d9).
+  - triggers.rs: run_prebake_triggers owns the offline trigger phase
+    (load default ruleset, narrow via affected_rules, open a Prebake
+    runner rooted at staging, run). Backends now collect their own
+    changed paths and hand off; slice/disk drop their direct
+    triggers-core / triggers-runner deps (e487b592).
+
+This is the keystone refactor against the cross-crate
+almost-the-same anti-pattern: the two materializer backends can no
+longer drift on which bytes they extract, how mkfs failures map, or
+how prebake narrows rules. api_stable stays true (additive surface;
+no break to the existing Composer / compose() contract). Also picked
+up the workspace thiserror pin (3a27a39a) and the [meta]
+description/homepage/summary Manifest field (f7d662f6, via
+pkg-format) plus the subpackage-vocabulary sweep (63029ab3).
+progress_pct 60 -> 70: the shared-orchestration ownership moves the
+composition pillar materially closer to the "all four backends
+implement the trait correctly" criterion (now 3/4 wired: fhs,
+slice, disk).
+
+---
+
 2026-05-15: api_stable false -> true. Cross-component review,
 maintainer-directed.
 

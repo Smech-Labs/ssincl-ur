@@ -2,8 +2,25 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-18"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: detect() -- resolve the winning probe without building. run()'s
+fetch + unpack + pre-probe-patch + best-probe-wins prologue is factored into
+a shared materialize_and_select helper; detect(tree, probes, config) ->
+Vec<String> runs exactly that path and returns the winning probe name(s)
+without compiling. The dispatcher uses this to provision the matching
+build-system tool (cmake/meson/...) into the floor on demand instead of
+shoveling every build system into every sysroot; sharing the prologue
+guarantees the detected probe and the built probe never disagree (floor-
+curation work, authorized cross-lane). Also: probe build_plan test BuildEnv
+fixture shared -- the byte-identical 13-line `fn env() -> BuildEnv` in all
+twelve autobuilder-probe-* tests/build_plan.rs collapses to
+autobuilder_core::fixtures::build_env() behind an off-by-default 'fixtures'
+feature (never in production), removing the standing field-add sync hazard.
+pep517 probe gains --ignore-installed so floor-present wheels reinstall into
+DESTDIR instead of dying on the read-only site-packages uninstall
+(markupsafe). Suite green.
+
 2026-06-18: soname autodep now emits libtool interface tokens. The provides
 for a versioned soname carry ProvideAttrs.abi -- the realname suffix beyond
 the soname (libgpg-error.so.0.42.1 providing libgpg-error.so.0 -> "42.1"),

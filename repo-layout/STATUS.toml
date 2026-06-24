@@ -2,8 +2,17 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/repo-layout.md"
 progress_pct = 95
-last_updated = "2026-06-13"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: new owned primitive pkg_meta_paths -- the canonical
+pkgs-tree walk. repo-layout now exports the single helper that walks
+<root>/pkgs/<name>/<subpkg>/<v>/<r>/<arch>/pkg-meta and yields each
+manifest path, so consumers stop hand-rolling the seven-level glob.
+repo-server and designer migrated onto it this wave (designer's
+abi_index/closure-expand reads, repo-server's walk_pkg_metas). Real
+API surface added; api_stable already true, signature stays additive
+so no ripple. The zero-dep invariant holds.
+
 2026-06-13 (mutation): cargo-mutants -- repo-layout clean. Added LayoutError
 Display coverage; the only residual is decode_subpkg_path 282 `| -> ^`, an
 equivalent mutant (hi<<4 and lo occupy disjoint nibbles, so OR == XOR).
@@ -21,6 +30,7 @@ Surface:
   - is_safe_path_component(s)          -> bool (the single
     workspace traversal predicate)
   - pkgs_path / pkgs_target_key / parse_pkgs_target_key
+  - pkg_meta_paths(root)               -> the canonical pkgs-tree walk
   - encode_subpkg_path / decode_subpkg_path
   - tmp_path(path)                     -> PathBuf
   - atomic_write(path, bytes)          -> io::Result<()>

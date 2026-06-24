@@ -2,15 +2,32 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-slice.md"
 progress_pct = 65
-last_updated = "2026-06-14"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: write_files / mkfs-spawn / prebake now delegate to
+compose-core. The byte-identical extract(), and the very
+spawn_err()/exit_code() helpers the 2026-06-14 entry below extracted
+locally, were lifted up a layer into compose_core::{extract_closure,
+process} so compose-slice and compose-disk share one
+implementation (d3ff3d73 / 9f5fb1d9). The inline prebake
+orchestration (ruleset load + affected_rules narrowing + Prebake
+runner) likewise moved to compose_core::run_prebake_triggers;
+compose-slice keeps only its manifest-hashing changed-path
+collection and hands the paths off, dropping its direct
+triggers-core / triggers-runner deps (e487b592). Net: no behavior
+or coverage change here -- the now-shared mkfs error classification
+keeps its kill-rate from compose-core's side; this crate retains its
+one-line spawn_err() wrapper mapping the shared NotFound to
+MkfsMissing. The documented which_mkfs Ok(()) equivalent survivor
+(below) is unaffected.
+
 2026-06-14: cargo-mutants sweep -- 95% kill rate (18 caught, 1
 missed, 9 unviable of 28). Refactor: extracted spawn_err() and
 exit_code() as pure helpers and added a #[cfg(test)] unit suite,
 killing 5 previously-missed mutants in the mkfs error path
 (build_erofs's NotFound classification, the which_mkfs match
 guard true/false/!= variants, and the signal-death exit-code
-default -1).
+default -1). (Those helpers since moved to compose-core, 2026-06-24.)
 
 1 equivalent survivor, documented: which_mkfs -> Ok(()) (lib.rs
 :340). which_mkfs probes `mkfs.erofs --help`; on any box with

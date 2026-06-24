@@ -2,8 +2,31 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-06-19"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: shared-primitive routing + two-phase ABI gate + deploy-env
+socket fixes. (1) N-V-R ordering now defers to pkg-resolve: NvrKey and
+the "order latest N-V-R" logic route through the new pkg_resolve::cmp_nvr
+(rpmvercmp) instead of a local dot-only tuple split that mis-ordered
+version-prefixed releases. (2) The pkgs-tree walk in abi_index/closure
+reads goes through repo_layout::pkg_meta_paths (the canonical walk now
+owned by repo-layout), replacing a local glob. (3) The soname-abi
+promotion gate (from the 2026-06-18 work) is now two-phase: accept no
+longer parses the entire stage repo up front -- it derives the
+candidate's floors first and only reads dev providers for the sonames
+actually floored, so a large stage repo no longer stalls accept. (4)
+closure-expand skips a dep already present in the dev registry, so it
+stops re-proposing ClosureExpand for packages dev already provides. (5)
+abi_index gained a factored test-manifest builder (test-only dedup). (6)
+deploy-env: the <data-root> positional is now treated as the data root
+(not /data/designer), and the *-api bins default their socket from the
+deploy-env Layout tracking the data root rather than the positional,
+slimming the systemd units; designer also picks up the shared uds-http
+*-api subcommand dispatch/serve-flag and dispatch-token PASETO
+verify-key helpers. The two 2026-06-19 ABI-gate entries below
+(provider-decides, candidate-own-provides) landed the same day this
+status was last cut.
+
 2026-06-19: soname-abi gate now unions the candidate's own provides. A
 version-bumped library whose own tools link it (pcre2 bin -> the new
 libpcre2-8.so.0 @15.0) was falsely refused because the gate compared the
