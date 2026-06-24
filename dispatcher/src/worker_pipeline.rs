@@ -1105,6 +1105,28 @@ fn assemble_sysroot_if_needed(
         }
     }
 
+    // Collapse a lib64 seed sysroot to single-libdir (`/usr/lib`, with
+    // `/usr/lib64 -> lib`) so a lib-only toolchain builds against it
+    // without per-library bridging: `detect_libdir` reads it as lib-only
+    // and the seed's lib64 gcc still resolves through the symlink. Done
+    // after both extraction passes -- pkg-sysroot refuses to extract
+    // through the symlink -- but BEFORE the deferred chmods, while the
+    // restrictive dirs are still writable for the rename; the chmod
+    // targets are then remapped onto their merged `/usr/lib` paths. A
+    // no-op once `/usr/lib64` is already a symlink (any lib-only stage),
+    // so a self-hosting chain passes through unchanged.
+    crate::floor_cache::usrmerge_lib64(&sysroot_dir)?;
+    for (p, _) in all_pending.iter_mut() {
+        if let Some(np) = p
+            .strip_prefix(&sysroot_dir)
+            .ok()
+            .and_then(|rel| rel.strip_prefix("usr/lib64").ok())
+            .map(|rest| sysroot_dir.join("usr/lib").join(rest))
+        {
+            *p = np;
+        }
+    }
+
     pkg_sysroot::apply_dir_chmod_pass(&all_pending, &sysroot_dir).map_err(|e| {
         Error::Publish {
             message: format!("sysroot final chmod pass failed: {e}"),

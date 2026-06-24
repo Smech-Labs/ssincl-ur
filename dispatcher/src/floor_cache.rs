@@ -33,7 +33,7 @@ use crate::Error;
 /// changes for reasons not visible in the buildroot's `pkgs/` content
 /// (e.g. a change to which subpackages count as build-relevant). Folded
 /// into the cache key so such a change invalidates every prior template.
-const FORMAT_VERSION: &str = "floor-v1";
+const FORMAT_VERSION: &str = "floor-v3";
 
 /// A materialization-ready floor: a read-only template tree plus the
 /// metadata `assemble_sysroot_if_needed` needs to finish the sysroot.
@@ -362,6 +362,65 @@ fn publish(message: String) -> Error {
     Error::Publish { message }
 }
 
+/// Collapse a lib64 build sysroot into single-libdir. When the assembled
+/// sysroot carries `/usr/lib64` as a real directory (the Fedora-derived
+/// stage0 seed), merge its tree into `/usr/lib` and replace `/usr/lib64`
+/// with a `lib` symlink. `detect_libdir` then reads the sysroot as
+/// lib-only and every probe threads `--libdir=/usr/lib`; the seed's
+/// lib64-configured gcc still resolves its libraries through the
+/// compatibility symlink. Run after BOTH assembly passes (the wholesale
+/// floor and the cross-recipe overlay), so neither extraction has to
+/// write through the symlink -- pkg-sysroot refuses that. Idempotent: a
+/// sysroot whose `/usr/lib64` is already a symlink (any lib-only stage
+/// output) is left untouched, so a self-hosting chain's later stages pass
+/// through unchanged.
+pub fn usrmerge_lib64(tree: &Path) -> Result<(), Error> {
+    let usr = tree.join("usr");
+    let lib = usr.join("lib");
+    let lib64 = usr.join("lib64");
+    let md = match fs::symlink_metadata(&lib64) {
+        Ok(m) => m,
+        Err(_) => return Ok(()),
+    };
+    if md.file_type().is_symlink() || !md.is_dir() {
+        return Ok(());
+    }
+    mkdir_p(&lib)?;
+    merge_dir(&lib64, &lib)?;
+    fs::remove_dir_all(&lib64).map_err(|e| publish(format!("usrmerge rm {}: {e}", lib64.display())))?;
+    std::os::unix::fs::symlink("lib", &lib64)
+        .map_err(|e| publish(format!("usrmerge symlink {}: {e}", lib64.display())))
+}
+
+/// Recursively move every entry of `src` into `dst`, merging directories
+/// present on both sides and moving everything else by rename (same
+/// filesystem, so atomic and cheap). A non-directory collision is a hard
+/// error: the stage0 seed shares only directory names (`games`,
+/// `python3.14/...`); a real file clash would silently lose content.
+fn merge_dir(src: &Path, dst: &Path) -> Result<(), Error> {
+    let entries = fs::read_dir(src).map_err(|e| publish(format!("usrmerge read {}: {e}", src.display())))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| publish(format!("usrmerge entry: {e}")))?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let ft = entry
+            .file_type()
+            .map_err(|e| publish(format!("usrmerge stat {}: {e}", from.display())))?;
+        match fs::symlink_metadata(&to) {
+            Err(_) => fs::rename(&from, &to)
+                .map_err(|e| publish(format!("usrmerge mv {} -> {}: {e}", from.display(), to.display())))?,
+            Ok(dm) if ft.is_dir() && dm.is_dir() && !dm.file_type().is_symlink() => merge_dir(&from, &to)?,
+            Ok(_) => {
+                return Err(publish(format!(
+                    "usrmerge collision at {}: lib and lib64 both provide a non-directory",
+                    to.display()
+                )))
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +433,41 @@ mod tests {
 
     fn seed_pkg_meta(buildroot: &Path, rel: &str, bytes: &[u8]) {
         write(&buildroot.join("pkgs").join(rel).join("pkg-meta"), bytes);
+    }
+
+    #[test]
+    fn usrmerge_collapses_real_lib64_into_lib_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = tmp.path();
+        write(&tree.join("usr/lib/python3/foo.py"), b"x");
+        write(&tree.join("usr/lib/games/keep"), b"g1");
+        write(&tree.join("usr/lib64/libc.so.6"), b"c");
+        write(&tree.join("usr/lib64/games/also"), b"g2");
+        symlink("libc.so.6", tree.join("usr/lib64/libc.so")).unwrap();
+
+        usrmerge_lib64(tree).unwrap();
+
+        let l64 = fs::symlink_metadata(tree.join("usr/lib64")).unwrap();
+        assert!(l64.file_type().is_symlink(), "lib64 is now a symlink");
+        assert_eq!(fs::read_link(tree.join("usr/lib64")).unwrap(), Path::new("lib"));
+        assert!(tree.join("usr/lib/libc.so.6").is_file(), "lib64 file moved into lib");
+        assert!(fs::symlink_metadata(tree.join("usr/lib/libc.so")).unwrap().file_type().is_symlink());
+        assert!(tree.join("usr/lib/python3/foo.py").is_file(), "pre-existing lib kept");
+        assert!(tree.join("usr/lib/games/keep").is_file(), "shared dir merged (lib side)");
+        assert!(tree.join("usr/lib/games/also").is_file(), "shared dir merged (lib64 side)");
+    }
+
+    #[test]
+    fn usrmerge_is_idempotent_on_symlinked_lib64() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = tmp.path();
+        write(&tree.join("usr/lib/libc.so.6"), b"c");
+        symlink("lib", tree.join("usr/lib64")).unwrap();
+        usrmerge_lib64(tree).unwrap();
+        assert!(
+            fs::symlink_metadata(tree.join("usr/lib64")).unwrap().file_type().is_symlink(),
+            "already-symlinked lib64 left untouched"
+        );
     }
 
     #[test]
