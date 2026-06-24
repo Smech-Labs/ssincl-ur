@@ -612,36 +612,20 @@ fn walk_pkg_metas(root: &Path) -> Result<Vec<(PathBuf, Manifest)>, Error> {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    let mut stack = vec![pkgs_root];
-    while let Some(dir) = stack.pop() {
-        for entry in read_dir(&dir)? {
-            let entry = entry.map_err(|source| Error::Io {
-                path: dir.clone(),
-                source,
-            })?;
-            let path = entry.path();
-            let file_type = entry.file_type().map_err(|source| Error::Io {
-                path: path.clone(),
-                source,
-            })?;
-            if file_type.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            if file_type.is_file()
-                && path.file_name().and_then(|s| s.to_str()) == Some("pkg-meta")
-            {
-                let bytes = std::fs::read(&path).map_err(|source| Error::Io {
-                    path: path.clone(),
-                    source,
-                })?;
-                let m = pkg_format::parse(&bytes).map_err(|e| Error::Manifest {
-                    path: path.clone(),
-                    source: Box::new(e),
-                })?;
-                out.push((path, m));
-            }
-        }
+    for path in repo_layout::pkg_meta_paths(&pkgs_root) {
+        let path = path.map_err(|source| Error::Io {
+            path: pkgs_root.clone(),
+            source,
+        })?;
+        let bytes = std::fs::read(&path).map_err(|source| Error::Io {
+            path: path.clone(),
+            source,
+        })?;
+        let m = pkg_format::parse(&bytes).map_err(|e| Error::Manifest {
+            path: path.clone(),
+            source: Box::new(e),
+        })?;
+        out.push((path, m));
     }
     Ok(out)
 }
