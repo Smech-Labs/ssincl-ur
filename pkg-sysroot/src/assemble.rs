@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use pkg_format::Manifest;
+use pkg_resolve::vercmp;
 
 use crate::Error;
 
@@ -297,13 +298,14 @@ fn find_manifest(pkgs_dir: &Path, name: &str, subpkg: &str) -> Result<PathBuf, E
         });
     }
     // pkgs/<n>/<subpkg>/<v>/<r>/<arch>/pkg-meta -- walk three dir levels
-    // deep, then pick the highest (version, release, arch) NUMERICALLY.
-    // A raw path sort would compare release lexically ("9" > "11") and
-    // pick a superseded lower release.
+    // deep, then pick the highest (version, release, arch). Version goes
+    // through the canonical rpmvercmp (pkg-resolve); a raw path sort would
+    // compare release lexically ("9" > "11") and rank a pre-release
+    // ("1.0~rc1") above its own release.
     let candidates: Vec<PathBuf> = walk_pkg_metas(&pkg_dir)?;
     candidates
         .into_iter()
-        .max_by(|a, b| manifest_sort_key(a, &pkg_dir).cmp(&manifest_sort_key(b, &pkg_dir)))
+        .max_by(|a, b| manifest_cmp(a, b, &pkg_dir))
         .ok_or_else(|| Error::PackageDirEmpty {
             name: name.into(),
             subpkg: subpkg.into(),
@@ -311,11 +313,20 @@ fn find_manifest(pkgs_dir: &Path, name: &str, subpkg: &str) -> Result<PathBuf, E
         })
 }
 
-/// Ordering key for a `<version>/<release>/<arch>/pkg-meta` path under a
-/// package dir: version components (numeric-aware), release (numeric),
-/// arch. Release and numeric version components sort by value, not by
-/// string, so 11 > 9 and 2.10 > 2.9.
-fn manifest_sort_key(meta: &Path, pkg_dir: &Path) -> (Vec<(u8, u64, String)>, u64, String) {
+/// Order two `<version>/<release>/<arch>/pkg-meta` paths by N-V-R:
+/// version via the canonical rpmvercmp (pkg-resolve), then release
+/// (numeric), then arch. Routing version through `vercmp` -- not a local
+/// tuple split -- gives correct pre-release ordering (`1.0~rc1` < `1.0`)
+/// and keeps this selection identical to the resolver's.
+fn manifest_cmp(a: &Path, b: &Path, pkg_dir: &Path) -> std::cmp::Ordering {
+    let (va, ra, aa) = manifest_fields(a, pkg_dir);
+    let (vb, rb, ab) = manifest_fields(b, pkg_dir);
+    vercmp(&va, &vb).then(ra.cmp(&rb)).then(aa.cmp(&ab))
+}
+
+/// Extract `(version, release, arch)` from a
+/// `<version>/<release>/<arch>/pkg-meta` path relative to its package dir.
+fn manifest_fields(meta: &Path, pkg_dir: &Path) -> (String, u64, String) {
     let rel = meta.strip_prefix(pkg_dir).unwrap_or(meta);
     let comps: Vec<String> = rel
         .components()
@@ -325,20 +336,7 @@ fn manifest_sort_key(meta: &Path, pkg_dir: &Path) -> (Vec<(u8, u64, String)>, u6
     let version = comps.first().cloned().unwrap_or_default();
     let release = comps.get(1).and_then(|r| r.parse::<u64>().ok()).unwrap_or(0);
     let arch = comps.get(2).cloned().unwrap_or_default();
-    (version_components(&version), release, arch)
-}
-
-/// Split a version into comparable components. A numeric component sorts
-/// by value before any non-numeric one; `(0, n, "")` for digits, `(1, 0,
-/// raw)` for anything else. Fewer components sort below a longer prefix
-/// (2.42 < 2.42.1).
-fn version_components(v: &str) -> Vec<(u8, u64, String)> {
-    v.split(['.', '-', '_'])
-        .map(|p| match p.parse::<u64>() {
-            Ok(n) => (0u8, n, String::new()),
-            Err(_) => (1u8, 0u64, p.to_string()),
-        })
-        .collect()
+    (version, release, arch)
 }
 
 fn walk_pkg_metas(root: &Path) -> Result<Vec<PathBuf>, Error> {
@@ -496,6 +494,26 @@ mod tests {
             got,
             pkgs.join("util-linux/bin/2.42.10/1/x86_64/pkg-meta"),
             "expected 2.42.10 (numeric version max), got {got:?}"
+        );
+    }
+
+    #[test]
+    fn find_manifest_prerelease_sorts_below_its_release() {
+        // 1.0~rc1 is a pre-release of 1.0 and must NOT be picked over it.
+        // A local tuple split ranked the "0~rc1" text token above the
+        // numeric 1.0, selecting the rc; vercmp gets it right.
+        let tmp = tempfile::tempdir().unwrap();
+        let pkgs = tmp.path().join("pkgs");
+        for ver in ["1.0~rc1", "1.0"] {
+            let d = pkgs.join("z/bin").join(ver).join("1").join("x86_64");
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("pkg-meta"), b"x").unwrap();
+        }
+        let got = find_manifest(&pkgs, "z", "bin").unwrap();
+        assert_eq!(
+            got,
+            pkgs.join("z/bin/1.0/1/x86_64/pkg-meta"),
+            "expected final 1.0 over pre-release 1.0~rc1, got {got:?}"
         );
     }
 
