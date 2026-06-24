@@ -1468,17 +1468,22 @@ fn subpackages_of(stage_repo: &Path, name: &str) -> Result<Vec<String>, Error> {
     // (v, r) across all leaves and keep only the subpackages that
     // exist at exactly that build.
     //
-    // Ordering is string-lexicographic on the (v, r) dir-name pair,
-    // deliberately mirroring pkg-sysroot::find_manifest's path sort
-    // so the build chosen here is exactly the one assembly resolves
-    // per leaf. Proper version comparison is a future pkg-sysroot
-    // concern; matching its current order is what keeps the set
-    // coherent.
+    // Ordering is numeric on the (v, r) dir-name pair, mirroring
+    // pkg-sysroot::assemble::manifest_sort_key so the build chosen
+    // here is exactly the one assembly resolves per leaf. Release
+    // parses as u64 and version splits into numeric-aware
+    // components: 18 > 9, and 2.10 > 2.9, where a raw string sort
+    // would pick a superseded lower release.
     let mut builds: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for (logical, leaf_dir) in leaves {
         builds.push((logical, leaf_builds(&leaf_dir)?));
     }
-    let Some(newest) = builds.iter().flat_map(|(_, vr)| vr.iter()).max().cloned() else {
+    let Some(newest) = builds
+        .iter()
+        .flat_map(|(_, vr)| vr.iter())
+        .max_by(|a, b| build_sort_key(a).cmp(&build_sort_key(b)))
+        .cloned()
+    else {
         return Ok(Vec::new());
     };
 
@@ -1486,7 +1491,7 @@ fn subpackages_of(stage_repo: &Path, name: &str) -> Result<Vec<String>, Error> {
     for (logical, vr) in builds {
         if vr.contains(&newest) {
             out.push(logical);
-        } else if let Some((v, r)) = vr.iter().max() {
+        } else if let Some((v, r)) = vr.iter().max_by(|a, b| build_sort_key(a).cmp(&build_sort_key(b))) {
             eprintln!(
                 "worker: {name}: skipping stale subpkg {logical} \
                  (newest {v}-{r}, recipe build is {}-{})",
@@ -1527,6 +1532,29 @@ fn leaf_builds(leaf: &Path) -> Result<Vec<(String, String)>, Error> {
         }
     }
     Ok(out)
+}
+
+/// Numeric ordering key for a `(version, release)` build pair, kept
+/// bug-for-bug consistent with pkg-sysroot::assemble::manifest_sort_key
+/// so this selection and pkg-sysroot's payload extraction always agree
+/// on the same build. Release parses as `u64`; version splits into
+/// numeric-aware components.
+fn build_sort_key(vr: &(String, String)) -> (Vec<(u8, u64, String)>, u64) {
+    let release = vr.1.parse::<u64>().unwrap_or(0);
+    (version_components(&vr.0), release)
+}
+
+/// Split a version into comparable components. A numeric component
+/// sorts by value before any non-numeric one; `(0, n, "")` for digits,
+/// `(1, 0, raw)` for anything else. Fewer components sort below a
+/// longer prefix (2.42 < 2.42.1).
+fn version_components(v: &str) -> Vec<(u8, u64, String)> {
+    v.split(['.', '-', '_'])
+        .map(|p| match p.parse::<u64>() {
+            Ok(n) => (0u8, n, String::new()),
+            Err(_) => (1u8, 0u64, p.to_string()),
+        })
+        .collect()
 }
 
 /// Walk `dir`, emitting each subpackage-leaf's logical path relative
@@ -2137,6 +2165,50 @@ mod tests {
         std::fs::create_dir_all(new.parent().unwrap()).unwrap();
         std::fs::write(&new, b"x").unwrap();
         assert_eq!(subpackages_of(root, "m4").unwrap(), vec!["bin".to_string()]);
+    }
+
+    #[test]
+    fn subpackages_of_picks_newest_release_numerically_not_lexically() {
+        // Regression: release 18 is the newest, but a string sort makes
+        // "9" > "18". The `extra` subpkg exists only at release 18; if
+        // selection picks lexical "9" it drops extra and produces a
+        // subpackage set from a superseded build.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for rel in [5, 6, 7, 9, 10, 11, 14, 15, 16, 18] {
+            let meta = repo_layout::pkgs_path(root, "m4", "bin", "1.4.19", rel, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        }
+        let extra = repo_layout::pkgs_path(root, "m4", "extra", "1.4.19", 18, "noarch");
+        std::fs::create_dir_all(extra.parent().unwrap()).unwrap();
+        std::fs::write(&extra, b"x").unwrap();
+        assert_eq!(
+            subpackages_of(root, "m4").unwrap(),
+            vec!["bin".to_string(), "extra".to_string()],
+            "newest build is release 18; extra must survive"
+        );
+    }
+
+    #[test]
+    fn subpackages_of_picks_newest_version_component_numerically() {
+        // 2.10 > 2.9 numerically; a lexical sort would invert it.
+        // `extra` lives only at 2.10, so picking 2.9 would drop it.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for ver in ["2.9", "2.10"] {
+            let meta = repo_layout::pkgs_path(root, "lib", "bin", ver, 1, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        }
+        let extra = repo_layout::pkgs_path(root, "lib", "extra", "2.10", 1, "noarch");
+        std::fs::create_dir_all(extra.parent().unwrap()).unwrap();
+        std::fs::write(&extra, b"x").unwrap();
+        assert_eq!(
+            subpackages_of(root, "lib").unwrap(),
+            vec!["bin".to_string(), "extra".to_string()],
+            "2.10 outranks 2.9 numerically"
+        );
     }
 
     #[test]
