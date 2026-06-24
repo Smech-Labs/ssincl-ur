@@ -850,8 +850,17 @@ version = "0.0.0"
 dependencies = [
  "compose-core",
  "compose-slice",
+ "pkg-format",
+ "pkg-install",
+ "pkg-payload",
+ "pkg-resolve",
+ "pkg-sign",
+ "repo-layout",
  "tempfile",
+ "test-vm",
  "thiserror 1.0.69",
+ "triggers-core",
+ "triggers-runner",
 ]
 
 [[package]]
@@ -1303,9 +1312,11 @@ dependencies = [
  "pgp",
  "pkg-fetch",
  "pkg-format",
+ "pkg-resolve",
  "rand 0.8.6",
  "ratatui",
  "regex",
+ "repo-layout",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1374,6 +1385,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "pkg-format",
+ "pkg-resolve",
  "pkg-sign",
  "repo-layout",
  "rusqlite",
@@ -2983,6 +2995,7 @@ dependencies = [
  "hex",
  "pkg-format",
  "pkg-payload",
+ "pkg-resolve",
  "repo-layout",
  "sha2",
  "tempfile",
@@ -4420,10 +4433,12 @@ dependencies = [
 name = "upstream-watcher"
 version = "0.0.0"
 dependencies = [
+ "deploy-env",
  "hex",
  "mcp-stdio",
  "regex",
  "repo-layout",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
