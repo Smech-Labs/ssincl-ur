@@ -838,6 +838,8 @@ name = "compose-core"
 version = "0.0.0"
 dependencies = [
  "pkg-format",
+ "pkg-install",
+ "pkg-payload",
  "pkg-resolve",
  "pkg-sign",
  "thiserror 1.0.69",

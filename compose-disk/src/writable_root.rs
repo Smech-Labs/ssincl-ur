@@ -87,33 +87,6 @@ impl<'r, 's> WritableRootComposer<'r, 's> {
         &self.output
     }
 
-    fn extract(&self, closure: &Closure) -> Result<(), Error> {
-        let mut install: Vec<&pkg_resolve::Selected> = closure.install.iter().collect();
-        install.extend(closure.upgrade.iter().map(|(_, new)| new));
-        for sel in install {
-            // Same resolution compose-core's verify step uses, so the
-            // bytes extracted are exactly the bytes whose signature the
-            // pipeline already trusted.
-            let manifest = self
-                .repo
-                .candidates(&sel.id)
-                .iter()
-                .find(|m| m.package.version == sel.version)
-                .ok_or_else(|| Error::RepoMiss(sel.to_string()))?;
-            let reader = self
-                .store
-                .open(&manifest.payload.sha256)
-                .map_err(|source| Error::Store {
-                    sha256: manifest.payload.sha256.clone(),
-                    source,
-                })?;
-            pkg_payload::open(reader, manifest)
-                .extract_to(&self.staging_dir)
-                .map_err(Error::Payload)?;
-        }
-        Ok(())
-    }
-
     fn prebake(&self) -> Result<TriggerResults, Error> {
         let changed = collect_changed(&self.staging_dir)?;
         let ruleset = triggers_core::default_ruleset();
@@ -130,7 +103,7 @@ impl<'r, 's> WritableRootComposer<'r, 's> {
 
 impl<'r, 's> Composer for WritableRootComposer<'r, 's> {
     fn write_files(&mut self, closure: &Closure) -> Result<(), compose_core::Error> {
-        self.extract(closure).map_err(Error::into_compose_core)
+        compose_core::extract_closure(closure, self.repo, self.store, &self.staging_dir)
     }
 
     fn apply_drops(&mut self, _closure: &Closure) -> Result<(), compose_core::Error> {

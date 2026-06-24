@@ -15,28 +15,6 @@ pub enum Error {
     #[error("compose-disk: {0} not implemented yet (scaffold)")]
     Unimplemented(&'static str),
 
-    /// `write_files` needed a manifest for a `Selected` the supplied
-    /// `RepoIndex` does not hold. compose-core verifies signatures
-    /// against the same index first, so in the normal pipeline this
-    /// cannot fire; it guards direct trait use. Mirrors compose-slice.
-    #[error("compose-disk: no manifest in repo for {0}")]
-    RepoMiss(String),
-
-    /// Reading payload bytes from the store, or extracting them into the
-    /// staging tree, failed. Wraps the `pkg-payload` error chain (which
-    /// includes per-file hash mismatches -- the step-2 verification
-    /// signal).
-    #[error("compose-disk: payload extract: {0}")]
-    Payload(#[source] pkg_payload::Error),
-
-    /// The store could not produce a reader for a payload hash.
-    #[error("compose-disk: payload store open for sha256={sha256}: {source}")]
-    Store {
-        sha256: String,
-        #[source]
-        source: std::io::Error,
-    },
-
     /// `mke2fs` was not found on `PATH`. e2fsprogs provides it; surfaced
     /// distinctly so callers can tell "tool missing" from "image build
     /// failed".

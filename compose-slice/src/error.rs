@@ -9,28 +9,6 @@ use thiserror::Error;
 /// into `compose_core::Error::Backend` via [`Error::into_compose_core`].
 #[derive(Debug, Error)]
 pub enum Error {
-    /// `write_files` needed a manifest for a `Selected` the supplied
-    /// `RepoIndex` does not hold. compose-core verifies signatures
-    /// against the same index first, so in the normal pipeline this
-    /// cannot fire; it guards direct trait use.
-    #[error("compose-slice: no manifest in repo for {0}")]
-    RepoMiss(String),
-
-    /// Reading payload bytes from the store, or extracting them into
-    /// the staging tree, failed. Wraps the `pkg-payload` error chain
-    /// (which includes per-file hash mismatches -- the step-2
-    /// verification signal).
-    #[error("compose-slice: payload extract: {0}")]
-    Payload(#[source] pkg_payload::Error),
-
-    /// The store could not produce a reader for a payload hash.
-    #[error("compose-slice: payload store open for sha256={sha256}: {source}")]
-    Store {
-        sha256: String,
-        #[source]
-        source: std::io::Error,
-    },
-
     /// An additive slice owns a path the base slice already owns.
     /// Per the spec invariant "each path owned by exactly one slice";
     /// the overlap is rejected at compose time, before the erofs is

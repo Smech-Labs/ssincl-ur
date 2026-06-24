@@ -22,10 +22,12 @@
 //!   `extract_to(Ok)` is the per-file verification signal.
 
 mod error;
+mod extract;
 mod pipeline;
 mod verify;
 
 pub use error::Error;
+pub use extract::extract_closure;
 pub use pipeline::compose;
 
 pub use pkg_resolve::{Closure, RepoIndex, Selected};

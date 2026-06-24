@@ -327,7 +327,9 @@ fn write_files_errors_when_repo_lacks_a_selected_manifest() {
         ..Closure::default()
     };
     let err = composer.write_files(&closure).expect_err("missing manifest");
-    assert!(err.to_string().contains("backend error"));
+    // compose-core's shared extract maps a repo miss to its first-class
+    // ManifestMissing (no longer boxed into a backend error).
+    assert!(err.to_string().contains("manifest missing"), "got: {err}");
 }
 
 #[test]
@@ -367,8 +369,8 @@ fn output_path_is_a_sibling_of_staging_dir() {
 
 #[test]
 fn write_files_propagates_store_open_failure() {
-    // The store maps every sha to NotFound. We must see that error
-    // wrapped as Error::Store on the way back out through compose-core.
+    // The store maps every sha to NotFound. compose-core's shared
+    // extract surfaces this as its first-class PayloadStore error.
     let (manifest, _payload, _pk) = fixture();
     let empty_store = MapStore::default(); // no inserts
     let sel = Selected::from_manifest(&manifest);
@@ -385,7 +387,7 @@ fn write_files_propagates_store_open_failure() {
         .write_files(&closure)
         .expect_err("store miss must propagate");
     let msg = err.to_string();
-    assert!(msg.contains("backend error"), "got: {msg}");
+    assert!(msg.contains("payload store open"), "got: {msg}");
 }
 
 #[test]

@@ -39,4 +39,21 @@ pub enum Error {
     /// owns partitioning) and the pipeline does not classify them.
     #[error("backend error: {0}")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
+
+    /// A payload store could not produce a reader for a manifest's
+    /// payload hash during the shared closure-extract step
+    /// ([`crate::extract_closure`]).
+    #[error("payload store open for sha256={sha256}: {source}")]
+    PayloadStore {
+        sha256: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// Extracting payload bytes into the staging tree failed during
+    /// [`crate::extract_closure`]. Wraps the `pkg-payload` error chain,
+    /// which includes per-file hash mismatches -- the step-2 payload
+    /// verification signal.
+    #[error("payload extract: {0}")]
+    PayloadExtract(#[source] pkg_payload::Error),
 }

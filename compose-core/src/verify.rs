@@ -77,7 +77,7 @@ fn decode_trusted_key(
     }
 }
 
-fn repo_manifest<'a>(repo: &'a RepoIndex, sel: &Selected) -> Option<&'a Manifest> {
+pub(crate) fn repo_manifest<'a>(repo: &'a RepoIndex, sel: &Selected) -> Option<&'a Manifest> {
     repo.candidates(&sel.id)
         .iter()
         .find(|m| m.package.version == sel.version)
