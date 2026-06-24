@@ -187,6 +187,16 @@ pub fn vercmp(a: &str, b: &str) -> Ordering {
     }
 }
 
+/// Order two N-V-R pairs the "newest build wins" way the whole workspace
+/// selects: upstream version through [`vercmp`], then release numerically.
+/// Callers coerce their release field to `u64`, append their own tie-breakers
+/// (arch, repo) with `.then(...)`, and pick ascending vs descending by
+/// argument order. Centralizes the formula that was independently open-coded
+/// -- and in dispatch-web wrongly compared release lexically ("11" < "9").
+pub fn cmp_nvr(va: &str, ra: u64, vb: &str, rb: u64) -> Ordering {
+    vercmp(va, vb).then(ra.cmp(&rb))
+}
+
 fn trim_separators(s: &[u8]) -> &[u8] {
     let mut i = 0;
     while i < s.len() && !s[i].is_ascii_alphanumeric() && s[i] != b'~' && s[i] != b'^' {
@@ -335,6 +345,22 @@ mod tests {
             assert_eq!(a.op, op, "op for {s:?}");
             assert_eq!(a.version, ver, "version for {s:?}");
         }
+    }
+
+    #[test]
+    fn cmp_nvr_orders_version_then_numeric_release() {
+        // Same version: release breaks the tie, and it must compare
+        // NUMERICALLY -- 9 < 11 -- not lexically (where "9" > "11"). This
+        // case is the bug the shared helper exists to prevent.
+        assert_eq!(cmp_nvr("1.0", 9, "1.0", 11), Ordering::Less);
+        assert_eq!(cmp_nvr("1.0", 11, "1.0", 9), Ordering::Greater);
+        assert_eq!(cmp_nvr("1.0", 3, "1.0", 3), Ordering::Equal);
+        // Version dominates release: a higher version wins no matter how
+        // large the loser's release.
+        assert_eq!(cmp_nvr("1.10", 1, "1.9", 99), Ordering::Greater);
+        // Version still routes through vercmp: a pre-release sorts below
+        // its release even with a higher release number.
+        assert_eq!(cmp_nvr("1.0~rc1", 5, "1.0", 1), Ordering::Less);
     }
 
     #[test]

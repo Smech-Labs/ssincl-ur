@@ -4,7 +4,7 @@ use pkg_format::{Capability, FileEntry, Manifest};
 
 use crate::error::{Conflict, ConflictReason, ResolutionError};
 use crate::index::{PackageId, PackageSpec, RepoIndex, Selected, StateView};
-use crate::version::{VersionConstraint, vercmp};
+use crate::version::{VersionConstraint, cmp_nvr, vercmp};
 
 /// Order two manifests by (version, release) -- the standard "newest
 /// build wins" ordering. `vercmp` compares the upstream version; `release`
@@ -15,8 +15,12 @@ use crate::version::{VersionConstraint, vercmp};
 /// so.2 across a release bump). Deterministic, so the resolver's
 /// reproducibility invariant holds.
 fn nvr_cmp(a: &Manifest, b: &Manifest) -> std::cmp::Ordering {
-    vercmp(&a.package.version, &b.package.version)
-        .then(a.package.release.cmp(&b.package.release))
+    cmp_nvr(
+        &a.package.version,
+        a.package.release.into(),
+        &b.package.version,
+        b.package.release.into(),
+    )
 }
 
 #[derive(Debug, Clone)]

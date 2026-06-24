@@ -8,7 +8,7 @@ mod version;
 pub use error::{Conflict, ConflictReason, ResolutionError};
 pub use index::{PackageId, PackageSpec, RepoIndex, Selected, StateView};
 pub use resolver::{Closure, Goal, Resolver};
-pub use version::{VersionConstraint, vercmp};
+pub use version::{VersionConstraint, cmp_nvr, vercmp};
 
 pub fn from_repo(repo: &RepoIndex) -> Resolver<'_> {
     Resolver::from_repo(repo)
