@@ -220,7 +220,7 @@ pub fn build_ext4(staging_dir: &Path, output: &Path, size_bytes: u64) -> Result<
         .map_err(|e| spawn_err("mke2fs", e))?;
     if !out.status.success() {
         return Err(Error::Mke2fs {
-            code: exit_code(&out.status),
+            code: compose_core::exit_code(&out.status),
             stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
         });
     }
@@ -234,22 +234,16 @@ fn which_mke2fs() -> Result<(), Error> {
     }
 }
 
-/// Classify a process-spawn `io::Error`: a missing binary becomes the
-/// distinct [`Error::Mke2fsMissing`]; anything else is a generic io
-/// error tagged with the tool name. Pure, so the NotFound-vs-other split
-/// is unit-testable without removing e2fsprogs from PATH.
+/// Map a process-spawn `io::Error` to a disk error: a missing binary
+/// becomes the distinct [`Error::Mke2fsMissing`]; anything else is a
+/// generic io error tagged with the tool name. The NotFound decision is
+/// shared via [`compose_core::spawn_missing`].
 fn spawn_err(tool: &str, e: std::io::Error) -> Error {
-    if e.kind() == std::io::ErrorKind::NotFound {
+    if compose_core::spawn_missing(&e) {
         Error::Mke2fsMissing
     } else {
         Error::io(tool, e)
     }
-}
-
-/// Process exit code, normalizing signal death (no numeric code) to
-/// `-1`. Pure, so the signal-death default is unit-testable.
-fn exit_code(status: &std::process::ExitStatus) -> i32 {
-    status.code().unwrap_or(-1)
 }
 
 #[cfg(test)]
@@ -304,22 +298,5 @@ mod tests {
     fn spawn_err_maps_other_kinds_to_generic_io() {
         let e = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         assert!(matches!(spawn_err("mke2fs", e), Error::Io { .. }));
-    }
-
-    #[test]
-    fn exit_code_returns_real_code_on_normal_exit() {
-        let status = Command::new("sh").arg("-c").arg("exit 3").status().unwrap();
-        assert_eq!(exit_code(&status), 3);
-    }
-
-    #[test]
-    fn exit_code_defaults_to_minus_one_on_signal_death() {
-        let status = Command::new("sh")
-            .arg("-c")
-            .arg("kill -TERM $$")
-            .status()
-            .unwrap();
-        assert!(status.code().is_none(), "expected signal death, got {status:?}");
-        assert_eq!(exit_code(&status), -1);
     }
 }
