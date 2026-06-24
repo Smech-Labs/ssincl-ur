@@ -2533,7 +2533,7 @@ mod soname_autodep_tests {
     }
 
     fn lib(soname: &str, needed: &[&str]) -> Vec<u8> {
-        crate::test_elf::build_elf64(Some(soname), needed)
+        elf_read::fixtures::build_elf64(Some(soname), needed)
     }
 
     /// A provides-only manifest carrying one soname provide with `abi`.
@@ -2646,7 +2646,7 @@ mod soname_autodep_tests {
     fn symlink_to_object_without_soname_contributes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        place(root, "usr/bin/tool", &crate::test_elf::build_elf64(None, &["libc.so.6"]));
+        place(root, "usr/bin/tool", &elf_read::fixtures::build_elf64(None, &["libc.so.6"]));
         let files = vec![symlink(root, "usr/bin/tool-link", "tool")];
         let (_provided, needed) = scan_sonames(&files, root);
         assert!(needed.is_empty());
@@ -2678,7 +2678,7 @@ mod soname_autodep_tests {
         place(
             root,
             "usr/lib64/libfoo.so.1",
-            &crate::test_elf::build_elf64(Some("libfoo.so.1"), &["libc.so.6"]),
+            &elf_read::fixtures::build_elf64(Some("libfoo.so.1"), &["libc.so.6"]),
         );
         // non-ELF file contributes nothing
         place(root, "usr/share/doc/README", b"hello\n");
@@ -2698,7 +2698,7 @@ mod soname_autodep_tests {
         place(
             root,
             "usr/lib64/libfoo.so.1",
-            &crate::test_elf::build_elf64(Some("libfoo.so.1"), &["libc.so.6", "libfoo.so.1"]),
+            &elf_read::fixtures::build_elf64(Some("libfoo.so.1"), &["libc.so.6", "libfoo.so.1"]),
         );
         let files = vec![reg("/usr/lib64/libfoo.so.1")];
         let (provided, needed) = scan_sonames(&files, root);
@@ -3186,11 +3186,11 @@ mod skeleton_prune_tests {
         };
         let lib_entry = place_obj(
             "usr/lib64/libgpg-error.so.0.42.1",
-            &crate::test_elf::build_elf64(Some("libgpg-error.so.0"), &["libc.so.6"]),
+            &elf_read::fixtures::build_elf64(Some("libgpg-error.so.0"), &["libc.so.6"]),
         );
         let bin_entry = place_obj(
             "usr/bin/gpg",
-            &crate::test_elf::build_elf64(None, &["libgpg-error.so.0", "libc.so.6"]),
+            &elf_read::fixtures::build_elf64(None, &["libgpg-error.so.0", "libc.so.6"]),
         );
 
         let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
@@ -3202,7 +3202,7 @@ mod skeleton_prune_tests {
         std::fs::create_dir_all(sysroot.path().join("usr/lib64")).unwrap();
         std::fs::write(
             sysroot.path().join("usr/lib64/libgpg-error.so.0.42.1"),
-            crate::test_elf::build_elf64(Some("libgpg-error.so.0"), &[]),
+            elf_read::fixtures::build_elf64(Some("libgpg-error.so.0"), &[]),
         )
         .unwrap();
         std::os::unix::fs::symlink(

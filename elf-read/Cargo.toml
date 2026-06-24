@@ -9,6 +9,11 @@ description = "Shared ELF preamble for urlinux: magic check, EI_CLASS dispatch, 
 
 [lib]
 
+[features]
+# Test-only ELF synthesizers (elf-read::fixtures). Off by default; never
+# compiled into production. Dependents enable it as a dev-dependency feature.
+fixtures = []
+
 [dependencies]
 object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std"] }
 thiserror = "1"

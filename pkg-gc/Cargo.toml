@@ -17,3 +17,5 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# Shared ELF synthesizers for the dynamic-section / liveness tests.
+elf-read = { path = "../elf-read", features = ["fixtures"] }

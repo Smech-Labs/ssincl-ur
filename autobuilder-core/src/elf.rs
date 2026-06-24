@@ -115,7 +115,7 @@ pub fn read_elf_deps(path: &Path) -> Option<ElfDeps> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_elf::build_elf64;
+    use elf_read::fixtures::build_elf64;
 
     fn write_tmp(bytes: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();

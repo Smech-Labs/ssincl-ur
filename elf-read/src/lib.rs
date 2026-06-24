@@ -6,6 +6,9 @@
 //! bytes; full parses take caller-provided buffers so the caller controls IO.
 //! Spec: docs/components/elf-read.md.
 
+#[cfg(feature = "fixtures")]
+pub mod fixtures;
+
 use std::fs::File;
 use std::io::{self, Read};
 
