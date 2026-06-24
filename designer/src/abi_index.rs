@@ -16,7 +16,6 @@ use autobuilder_rebuild::{
     PackageName, RecipeName, ReverseDepIndex, Soname, classify_provides, classify_requires,
 };
 use pkg_format::Manifest;
-use pkg_resolve::vercmp;
 use serde::Deserialize;
 
 /// Reverse-dependency index built from a stage repo's `pkgs/` tree.
@@ -380,7 +379,7 @@ impl NvrKey {
 
 impl Ord for NvrKey {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        vercmp(&self.version, &other.version).then(self.release.cmp(&other.release))
+        pkg_resolve::cmp_nvr(&self.version, self.release.into(), &other.version, other.release.into())
     }
 }
 
