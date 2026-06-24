@@ -71,7 +71,7 @@ Mechanics:
   autotools/cmake/meson + the bootstrap subset.
 
 - **stage1** uses the stage0 closure as the buildroot for every recipe
-  in the bootstrap subset (~200 packages). Each recipe is built by
+  in the bootstrap subset (~120 packages). Each recipe is built by
   `pkg-build` hermetically with stage0 as `BuildPlan.buildroot`. The
   result is the first native urlinux build.
 
@@ -162,7 +162,7 @@ source on a urlinux system. Roughly: `gcc`, `glibc`, `binutils`, `bash`,
 the Rust toolchain (rustc + cargo), `git`, OpenSSL, and the urlinux
 toolchain itself (`pkg-*`, `compose-*`, `autobuilder-*`, etc.).
 
-~200 packages. The exact list lives in a dedicated recipe registry
+~120 packages (the bootstrap subset closed at 119). The exact list lives in a dedicated recipe registry
 (call it `bootstrap`) -- `autobuilder-deps::order(bootstrap, ...)`
 yields the build order.
 

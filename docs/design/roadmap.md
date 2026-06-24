@@ -68,7 +68,7 @@ Deliverable: bootable USB from the catalog; OCI image of a server payload from t
 Goal: minimum viable OS that boots, runs the package manager, rebuilds itself.
 
 - Bootstrap on Fedora host: glibc -> binutils -> gcc -> coreutils -> bash -> util-linux -> kernel -> systemd -> ...
-- ~200 packages for a usable minimal system.
+- ~120 packages for a usable minimal system (the bootstrap subset closed at 119).
 - Milestone 1: disk image boots to shell.
 - Milestone 2: rebuild every catalog package from inside that running system.
 - Milestone 3: rebuild the package manager itself from inside that system.
