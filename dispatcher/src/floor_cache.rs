@@ -235,7 +235,7 @@ fn content_key(buildroot_root: &Path, install: &[String]) -> Result<String, Erro
 
     let pkgs = buildroot_root.join("pkgs");
     let mut metas: Vec<(String, u64, i64, i64)> = Vec::new();
-    collect_pkg_metas(&pkgs, &pkgs, &mut metas)?;
+    collect_pkg_metas(&pkgs, &mut metas)?;
     metas.sort_unstable();
     for (rel, len, mtime, mtime_ns) in &metas {
         hasher.update(rel.as_bytes());
@@ -248,34 +248,20 @@ fn content_key(buildroot_root: &Path, install: &[String]) -> Result<String, Erro
     Ok(hex::encode(&hasher.finalize()[..8]))
 }
 
-fn collect_pkg_metas(
-    base: &Path,
-    dir: &Path,
-    out: &mut Vec<(String, u64, i64, i64)>,
-) -> Result<(), Error> {
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return Ok(()), // absent pkgs/ -> empty key contribution
-    };
-    for entry in entries {
-        let entry = entry.map_err(|e| publish(format!("read {}: {e}", dir.display())))?;
-        let path = entry.path();
-        let ft = entry
-            .file_type()
-            .map_err(|e| publish(format!("stat {}: {e}", path.display())))?;
-        if ft.is_dir() {
-            collect_pkg_metas(base, &path, out)?;
-        } else if entry.file_name() == "pkg-meta" {
-            let md = entry
-                .metadata()
-                .map_err(|e| publish(format!("stat {}: {e}", path.display())))?;
-            let rel = path
-                .strip_prefix(base)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .into_owned();
-            out.push((rel, md.len(), md.mtime(), md.mtime_nsec()));
-        }
+fn collect_pkg_metas(base: &Path, out: &mut Vec<(String, u64, i64, i64)>) -> Result<(), Error> {
+    if !base.exists() {
+        return Ok(()); // absent pkgs/ -> empty key contribution
+    }
+    for path in repo_layout::pkg_meta_paths(base) {
+        let path = path.map_err(|e| publish(format!("read under {}: {e}", base.display())))?;
+        let md =
+            fs::metadata(&path).map_err(|e| publish(format!("stat {}: {e}", path.display())))?;
+        let rel = path
+            .strip_prefix(base)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .into_owned();
+        out.push((rel, md.len(), md.mtime(), md.mtime_nsec()));
     }
     Ok(())
 }
