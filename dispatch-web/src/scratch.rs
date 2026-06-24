@@ -91,7 +91,7 @@ pub fn load_view(scratch_root: &Path) -> Result<ScratchView, String> {
             continue;
         };
         let mut pkgs: Vec<ScratchPkg> = Vec::new();
-        collect_pkg_metas(&job_path, &job_path, &mut pkgs, &mut skipped);
+        collect_pkg_metas(&job_path, &mut pkgs, &mut skipped);
         // Always insert an entry even if pkgs is empty, so the
         // attempt shows up in the UI (a worker that errored before
         // emitting any pkg-meta is still visible as an empty
@@ -120,7 +120,7 @@ pub fn load_view_for_job(scratch_root: &Path, job_id: &str) -> Result<ScratchVie
     let job_path = scratch_root.join(job_id);
     if job_path.is_dir() {
         let mut pkgs: Vec<ScratchPkg> = Vec::new();
-        collect_pkg_metas(&job_path, &job_path, &mut pkgs, &mut skipped);
+        collect_pkg_metas(&job_path, &mut pkgs, &mut skipped);
         attempts.insert(job_id.to_string(), pkgs);
     }
     Ok(finalise(scratch_root, attempts, skipped))
@@ -145,7 +145,7 @@ pub fn load_view_for_closure_nvr(
     };
     let mut pkgs: Vec<ScratchPkg> = Vec::new();
     let mut skipped: u64 = 0;
-    collect_pkg_metas(&store, &store, &mut pkgs, &mut skipped);
+    collect_pkg_metas(&store, &mut pkgs, &mut skipped);
     let release = release.to_string();
     pkgs.retain(|p| pkg_matches_nvr(p, name, version, &release));
     let mut attempts: BTreeMap<String, Vec<ScratchPkg>> = BTreeMap::new();
@@ -198,24 +198,11 @@ fn finalise(
 /// `pkg-meta` whose path matches `pkgs/<name>/<sub.../...>/<ver>/<rel>/<arch>/pkg-meta`
 /// as a scratch publish output. Anything else is counted in
 /// `skipped`.
-fn collect_pkg_metas(
-    job_root: &Path,
-    cur: &Path,
-    out: &mut Vec<ScratchPkg>,
-    skipped: &mut u64,
-) {
-    let Ok(rd) = fs::read_dir(cur) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_pkg_metas(job_root, &p, out, skipped);
-        } else if p.file_name().and_then(|s| s.to_str()) == Some("pkg-meta") {
-            match read_pkg(job_root, &p) {
-                Some(pkg) => out.push(pkg),
-                None => *skipped += 1,
-            }
+fn collect_pkg_metas(job_root: &Path, out: &mut Vec<ScratchPkg>, skipped: &mut u64) {
+    for p in repo_layout::pkg_meta_paths(job_root).filter_map(Result::ok) {
+        match read_pkg(job_root, &p) {
+            Some(pkg) => out.push(pkg),
+            None => *skipped += 1,
         }
     }
 }
