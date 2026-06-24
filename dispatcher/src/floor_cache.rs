@@ -378,27 +378,40 @@ pub fn usrmerge_lib64(tree: &Path) -> Result<(), Error> {
         .map_err(|e| publish(format!("usrmerge symlink {}: {e}", lib64.display())))
 }
 
-/// Recursively move every entry of `src` into `dst`, merging directories
-/// present on both sides and moving everything else by rename (same
-/// filesystem, so atomic and cheap). A non-directory collision is a hard
-/// error: the stage0 seed shares only directory names (`games`,
-/// `python3.14/...`); a real file clash would silently lose content.
+/// Recursively move every entry of `src` (lib64) into `dst` (lib),
+/// merging directories present on both sides and moving everything else
+/// by rename (same filesystem, so atomic and cheap). When lib and lib64
+/// both hold a non-directory at the same path, the lib copy wins and the
+/// lib64 duplicate is dropped: the assembled sysroot layers the pass-2
+/// overlay (in /usr/lib) over the seed floor (in /usr/lib64), so a
+/// collision is an overlaid dep that has gone lib-only ahead of the seed
+/// -- the overlay is the one the recipe asked for. A directory-vs-file
+/// disagreement is a genuine error.
 fn merge_dir(src: &Path, dst: &Path) -> Result<(), Error> {
     let entries = fs::read_dir(src).map_err(|e| publish(format!("usrmerge read {}: {e}", src.display())))?;
     for entry in entries {
         let entry = entry.map_err(|e| publish(format!("usrmerge entry: {e}")))?;
         let from = entry.path();
         let to = dst.join(entry.file_name());
-        let ft = entry
+        let from_is_dir = entry
             .file_type()
-            .map_err(|e| publish(format!("usrmerge stat {}: {e}", from.display())))?;
+            .map_err(|e| publish(format!("usrmerge stat {}: {e}", from.display())))?
+            .is_dir();
         match fs::symlink_metadata(&to) {
             Err(_) => fs::rename(&from, &to)
                 .map_err(|e| publish(format!("usrmerge mv {} -> {}: {e}", from.display(), to.display())))?,
-            Ok(dm) if ft.is_dir() && dm.is_dir() && !dm.file_type().is_symlink() => merge_dir(&from, &to)?,
+            Ok(dm) if from_is_dir && dm.is_dir() => merge_dir(&from, &to)?,
+            Ok(dm) if !from_is_dir && !dm.is_dir() => {
+                eprintln!(
+                    "usrmerge: lib and lib64 both provide {}; keeping lib (overlay), dropping lib64",
+                    to.display()
+                );
+                fs::remove_file(&from)
+                    .map_err(|e| publish(format!("usrmerge drop lib64 dup {}: {e}", from.display())))?;
+            }
             Ok(_) => {
                 return Err(publish(format!(
-                    "usrmerge collision at {}: lib and lib64 both provide a non-directory",
+                    "usrmerge dir/non-dir mismatch at {}: lib and lib64 disagree on type",
                     to.display()
                 )))
             }
@@ -441,6 +454,23 @@ mod tests {
         assert!(tree.join("usr/lib/python3/foo.py").is_file(), "pre-existing lib kept");
         assert!(tree.join("usr/lib/games/keep").is_file(), "shared dir merged (lib side)");
         assert!(tree.join("usr/lib/games/also").is_file(), "shared dir merged (lib64 side)");
+    }
+
+    #[test]
+    fn usrmerge_file_collision_keeps_lib_drops_lib64() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = tmp.path();
+        // same path in both: lib = overlay (wins), lib64 = seed (dropped)
+        write(&tree.join("usr/lib/libLTO.so"), b"overlay-lib-only");
+        write(&tree.join("usr/lib64/libLTO.so"), b"seed-lib64");
+        // a lib64-only file still moves over
+        write(&tree.join("usr/lib64/libc.so.6"), b"c");
+
+        usrmerge_lib64(tree).unwrap();
+
+        assert!(fs::symlink_metadata(tree.join("usr/lib64")).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(tree.join("usr/lib/libLTO.so")).unwrap(), b"overlay-lib-only", "lib copy wins");
+        assert!(tree.join("usr/lib/libc.so.6").is_file(), "lib64-only file still merged");
     }
 
     #[test]
