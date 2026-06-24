@@ -440,30 +440,24 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// Build a real `Manifest` and write its canonical bytes at the
-    /// layout path, so it round-trips through `pkg_format::parse`.
-    fn write_meta(
-        root: &Path,
+    use pkg_format::{
+        Capability, Deps, Drops, License, MultiInstallable, PackageHeader, PayloadRef,
+        ProvideAttrs, RegularFile, Signature,
+    };
+
+    /// Build a `Manifest` with the constant filler the fixtures don't vary
+    /// (payload, license, signature, arch), so each writer supplies only the
+    /// fields under test.
+    fn test_manifest(
         recipe: &str,
         subpkg: &str,
         version: &str,
         release: u32,
-        requires: &[&str],
-        provides: &[&str],
-    ) {
-        use pkg_format::{
-            Capability, Deps, Drops, License, MultiInstallable, PackageHeader, PayloadRef,
-            ProvideAttrs, Signature,
-        };
-        let mut req: BTreeMap<Capability, String> = BTreeMap::new();
-        for r in requires {
-            req.insert(Capability::soname(*r), String::new());
-        }
-        let mut prov: BTreeMap<Capability, ProvideAttrs> = BTreeMap::new();
-        for p in provides {
-            prov.insert(Capability::soname(*p), ProvideAttrs::default());
-        }
-        let m = Manifest {
+        requires: BTreeMap<Capability, String>,
+        provides: BTreeMap<Capability, ProvideAttrs>,
+        files: Vec<pkg_format::FileEntry>,
+    ) -> Manifest {
+        Manifest {
             meta: Default::default(),
             package: PackageHeader {
                 name: recipe.to_string(),
@@ -478,8 +472,8 @@ mod tests {
                 size: 0,
             },
             deps: Deps {
-                requires: req,
-                provides: prov,
+                requires,
+                provides,
                 conflicts: BTreeMap::new(),
             },
             multi_installable: MultiInstallable::default(),
@@ -488,13 +482,25 @@ mod tests {
                 spdx: "MIT".to_string(),
                 files: Vec::new(),
             },
-            files: Vec::new(),
+            files,
             signature: Signature {
                 algorithm: "ed25519".to_string(),
                 public_key: "0".repeat(64),
                 value: "0".repeat(128),
             },
-        };
+        }
+    }
+
+    /// Write `m` at its canonical layout path under `root` so it round-trips
+    /// through `pkg_format::parse`.
+    fn write_meta_at(
+        root: &Path,
+        recipe: &str,
+        subpkg: &str,
+        version: &str,
+        release: u32,
+        m: &Manifest,
+    ) {
         let dir = root
             .join("pkgs")
             .join(recipe)
@@ -503,7 +509,29 @@ mod tests {
             .join(release.to_string())
             .join("x86_64");
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+        fs::write(dir.join("pkg-meta"), pkg_format::write(m)).unwrap();
+    }
+
+    /// Build and write a manifest carrying bare soname requires/provides.
+    fn write_meta(
+        root: &Path,
+        recipe: &str,
+        subpkg: &str,
+        version: &str,
+        release: u32,
+        requires: &[&str],
+        provides: &[&str],
+    ) {
+        let req = requires
+            .iter()
+            .map(|r| (Capability::soname(*r), String::new()))
+            .collect();
+        let prov = provides
+            .iter()
+            .map(|p| (Capability::soname(*p), ProvideAttrs::default()))
+            .collect();
+        let m = test_manifest(recipe, subpkg, version, release, req, prov, Vec::new());
+        write_meta_at(root, recipe, subpkg, version, release, &m);
     }
 
     fn fixture() -> tempfile::TempDir {
@@ -613,64 +641,23 @@ mod tests {
         requires: &[(&str, &str)],
         provides: &[(&str, Option<&str>)],
     ) {
-        use pkg_format::{
-            Capability, Deps, Drops, License, MultiInstallable, PackageHeader, PayloadRef,
-            ProvideAttrs, Signature,
-        };
-        let mut req: BTreeMap<Capability, String> = BTreeMap::new();
-        for (s, c) in requires {
-            req.insert(Capability::soname(*s), (*c).to_string());
-        }
-        let mut prov: BTreeMap<Capability, ProvideAttrs> = BTreeMap::new();
-        for (s, abi) in provides {
-            prov.insert(
-                Capability::soname(*s),
-                ProvideAttrs {
-                    abi: abi.map(str::to_string),
-                },
-            );
-        }
-        let m = Manifest {
-            meta: Default::default(),
-            package: PackageHeader {
-                name: recipe.to_string(),
-                subpkg: "lib".to_string(),
-                version: version.to_string(),
-                release,
-                arch: "x86_64".to_string(),
-            },
-            payload: PayloadRef {
-                algorithm: "tar.zst".to_string(),
-                sha256: "0".repeat(64),
-                size: 0,
-            },
-            deps: Deps {
-                requires: req,
-                provides: prov,
-                conflicts: BTreeMap::new(),
-            },
-            multi_installable: MultiInstallable::default(),
-            drops: Drops::default(),
-            license: License {
-                spdx: "MIT".to_string(),
-                files: Vec::new(),
-            },
-            files: Vec::new(),
-            signature: Signature {
-                algorithm: "ed25519".to_string(),
-                public_key: "0".repeat(64),
-                value: "0".repeat(128),
-            },
-        };
-        let dir = root
-            .join("pkgs")
-            .join(recipe)
-            .join("lib")
-            .join(version)
-            .join(release.to_string())
-            .join("x86_64");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+        let req = requires
+            .iter()
+            .map(|(s, c)| (Capability::soname(*s), (*c).to_string()))
+            .collect();
+        let prov = provides
+            .iter()
+            .map(|(s, abi)| {
+                (
+                    Capability::soname(*s),
+                    ProvideAttrs {
+                        abi: abi.map(str::to_string),
+                    },
+                )
+            })
+            .collect();
+        let m = test_manifest(recipe, "lib", version, release, req, prov, Vec::new());
+        write_meta_at(root, recipe, "lib", version, release, &m);
     }
 
     /// Like `write_meta_abi` but the provide carries no `abi` attr; the
@@ -684,58 +671,16 @@ mod tests {
         soname: &str,
         realname: &str,
     ) {
-        use pkg_format::{
-            Capability, Deps, Drops, License, MultiInstallable, PackageHeader, PayloadRef,
-            ProvideAttrs, RegularFile, Signature,
-        };
-        let mut prov: BTreeMap<Capability, ProvideAttrs> = BTreeMap::new();
-        prov.insert(Capability::soname(soname), ProvideAttrs { abi: None });
-        let m = Manifest {
-            meta: Default::default(),
-            package: PackageHeader {
-                name: recipe.to_string(),
-                subpkg: "lib".to_string(),
-                version: version.to_string(),
-                release,
-                arch: "x86_64".to_string(),
-            },
-            payload: PayloadRef {
-                algorithm: "tar.zst".to_string(),
-                sha256: "0".repeat(64),
-                size: 0,
-            },
-            deps: Deps {
-                requires: BTreeMap::new(),
-                provides: prov,
-                conflicts: BTreeMap::new(),
-            },
-            multi_installable: MultiInstallable::default(),
-            drops: Drops::default(),
-            license: License {
-                spdx: "MIT".to_string(),
-                files: Vec::new(),
-            },
-            files: vec![pkg_format::FileEntry::Regular(RegularFile {
-                path: format!("/usr/lib64/{realname}"),
-                mode: 0o755,
-                sha256: "0".repeat(64),
-                ..Default::default()
-            })],
-            signature: Signature {
-                algorithm: "ed25519".to_string(),
-                public_key: "0".repeat(64),
-                value: "0".repeat(128),
-            },
-        };
-        let dir = root
-            .join("pkgs")
-            .join(recipe)
-            .join("lib")
-            .join(version)
-            .join(release.to_string())
-            .join("x86_64");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+        let prov = std::iter::once((Capability::soname(soname), ProvideAttrs { abi: None }))
+            .collect();
+        let files = vec![pkg_format::FileEntry::Regular(RegularFile {
+            path: format!("/usr/lib64/{realname}"),
+            mode: 0o755,
+            sha256: "0".repeat(64),
+            ..Default::default()
+        })];
+        let m = test_manifest(recipe, "lib", version, release, BTreeMap::new(), prov, files);
+        write_meta_at(root, recipe, "lib", version, release, &m);
     }
 
     #[test]
