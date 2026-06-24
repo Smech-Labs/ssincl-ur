@@ -684,8 +684,7 @@ fn collect_new_metas(
 /// `<root>/pkgs/<name>/` whose NVR matches, keyed by subpkg/arch.
 fn collect_pkg_metas(stage_root: &Path, name: &str, version: &str, release: u32) -> Vec<PkgMeta> {
     let root = stage_root.join("pkgs").join(name);
-    let mut paths = Vec::new();
-    collect_pkg_meta_paths(&root, &mut paths);
+    let paths: Vec<PathBuf> = repo_layout::pkg_meta_paths(&root).filter_map(Result::ok).collect();
     let mut out = Vec::new();
     for p in paths {
         let Ok(md) = std::fs::metadata(&p) else {
@@ -718,19 +717,6 @@ fn collect_pkg_metas(stage_root: &Path, name: &str, version: &str, release: u32)
     out
 }
 
-fn collect_pkg_meta_paths(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_pkg_meta_paths(&p, out);
-        } else if p.file_name().and_then(|n| n.to_str()) == Some("pkg-meta") {
-            out.push(p);
-        }
-    }
-}
 
 /// Build the package-level semantic contents diff (the [`AttemptDiff`]
 /// headline). Same source resolution as [`build_subpkg_diffs`] -- the

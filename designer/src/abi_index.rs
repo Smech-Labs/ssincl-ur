@@ -341,19 +341,10 @@ fn latest_nvr_manifests(recipe_dir: &Path) -> Vec<Manifest> {
 }
 
 fn collect_pkg_metas(dir: &Path, out: &mut Vec<Manifest>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(ft) = entry.file_type() else { continue };
-        if ft.is_dir() {
-            collect_pkg_metas(&path, out);
-        } else if entry.file_name() == "pkg-meta" {
-            if let Ok(bytes) = std::fs::read(&path) {
-                if let Ok(m) = pkg_format::parse(&bytes) {
-                    out.push(m);
-                }
+    for path in repo_layout::pkg_meta_paths(dir).filter_map(Result::ok) {
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Ok(m) = pkg_format::parse(&bytes) {
+                out.push(m);
             }
         }
     }
