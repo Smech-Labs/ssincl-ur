@@ -1,14 +1,17 @@
-//! Verification-key resolution for `upstream-resolver-api`.
+//! PASETO verification-key resolution shared by the `*-api` review
+//! binaries (cve-api, license-api, designer-api, upstream-resolver-api).
 //!
-//! Factored out of the binary so the precedence (explicit hex ->
-//! explicit file -> conventional `<data-dir>/keys/*`) is unit-tested.
+//! Factored out of the binaries so the precedence (explicit hex ->
+//! explicit file -> conventional `<data-dir>/keys/*`) is tested once and
+//! every review surface resolves its key identically.
 
 use std::path::{Path, PathBuf};
 
 /// Resolve the PASETO verification key hex. Precedence: `explicit_hex`,
 /// then `explicit_file`, then `<data-dir>/keys/auth.pub.hex`,
 /// `auth-dev.pub.hex`, `auth-verify.pub.hex` (prod before dev). `Err`
-/// carries an operator-facing message naming where it looked.
+/// carries an operator-facing message naming where it looked; callers
+/// prefix it with their binary name.
 pub fn resolve_verify_key(
     data_dir: &Path,
     explicit_hex: Option<String>,

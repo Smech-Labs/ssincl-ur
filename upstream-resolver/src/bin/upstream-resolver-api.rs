@@ -8,10 +8,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use dispatch_token::keyfile::resolve_verify_key;
 use dispatch_token::verify::PasetoVerifier;
 use upstream_resolver::config::Config;
 use upstream_resolver::http::{ApiState, serve_unix};
-use upstream_resolver::keyfile::resolve_verify_key;
 use upstream_resolver::layout::DataDirs;
 use upstream_resolver::probe::UreqFetcher;
 

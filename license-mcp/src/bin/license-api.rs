@@ -77,32 +77,15 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     // usually live in the dispatcher tree (data/keys), so deployments
     // pass --auth-verify-key-file. No key => no authenticated writes,
     // so refuse to start.
-    let verify_key_hex = match verify_key_hex {
-        Some(k) => k,
-        None => {
-            let mut candidates: Vec<PathBuf> = Vec::new();
-            if let Some(f) = verify_key_file.as_ref() {
-                candidates.push(PathBuf::from(f));
-            }
-            let keys = Path::new(&data_dir).join("keys");
-            candidates.push(keys.join("auth.pub.hex"));
-            candidates.push(keys.join("auth-dev.pub.hex"));
-            candidates.push(keys.join("auth-verify.pub.hex"));
-            match candidates
-                .iter()
-                .find_map(|p| std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()))
-            {
-                Some(k) => k,
-                None => {
-                    eprintln!(
-                        "license-api serve: no verification key: pass \
-                         --auth-verify-key-hex / --auth-verify-key-file, or place one at \
-                         {}/auth.pub.hex (or auth-dev.pub.hex)",
-                        keys.display()
-                    );
-                    return ExitCode::FAILURE;
-                }
-            }
+    let verify_key_hex = match dispatch_token::keyfile::resolve_verify_key(
+        Path::new(&data_dir),
+        verify_key_hex,
+        verify_key_file.as_deref(),
+    ) {
+        Ok(k) => k,
+        Err(msg) => {
+            eprintln!("license-api serve: {msg}");
+            return ExitCode::FAILURE;
         }
     };
     let verifier = match PasetoVerifier::from_hex_key(&verify_key_hex) {

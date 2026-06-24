@@ -21,6 +21,7 @@
 //! `docs/design/autobuilder-pipeline.md#auth-model` and
 //! `docs/design/rbac.md`.
 
+pub mod keyfile;
 pub mod verify;
 
 pub use verify::{AuthorizationDecision, PasetoVerifier, authorize, role_satisfies};

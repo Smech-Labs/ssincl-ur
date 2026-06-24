@@ -20,7 +20,6 @@ pub mod core;
 pub mod error;
 pub mod http;
 pub mod keycache;
-pub mod keyfile;
 pub mod layout;
 pub mod mcp;
 pub mod probe;
