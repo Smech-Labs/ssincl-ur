@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use pkg_format::Manifest;
-use pkg_resolve::vercmp;
 
 use crate::Error;
 
@@ -321,7 +320,7 @@ fn find_manifest(pkgs_dir: &Path, name: &str, subpkg: &str) -> Result<PathBuf, E
 fn manifest_cmp(a: &Path, b: &Path, pkg_dir: &Path) -> std::cmp::Ordering {
     let (va, ra, aa) = manifest_fields(a, pkg_dir);
     let (vb, rb, ab) = manifest_fields(b, pkg_dir);
-    vercmp(&va, &vb).then(ra.cmp(&rb)).then(aa.cmp(&ab))
+    pkg_resolve::cmp_nvr(&va, ra, &vb, rb).then(aa.cmp(&ab))
 }
 
 /// Extract `(version, release, arch)` from a
