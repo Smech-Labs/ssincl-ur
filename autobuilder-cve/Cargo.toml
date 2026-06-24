@@ -19,7 +19,7 @@ ulid = { workspace = true }
 # cve_ids / osv_ids / references are JSON arrays in TEXT columns.
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = "1"
+thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

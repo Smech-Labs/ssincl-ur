@@ -8,7 +8,7 @@ rust-version = "1.85"
 description = "Synchronous HTTP/1.1 over Unix domain sockets, both directions: std-only client (Content-Length + chunked decode, SSE data-field framing, bounded body allocation) and the N-worker tiny_http serve harness with per-request panic isolation. Owns the workspace tiny_http pin."
 
 [dependencies]
-thiserror = "1"
+thiserror = { workspace = true }
 tiny_http = { workspace = true }
 
 [dev-dependencies]

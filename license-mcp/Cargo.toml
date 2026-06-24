@@ -44,7 +44,7 @@ spdx = { version = "0.13", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
-thiserror = "1"
+thiserror = { workspace = true }
 # Journal storage. `bundled` is mandatory: urlinux's
 # reproducibility CI gate would otherwise depend on the host's
 # libsqlite3. Same convention as designer.

@@ -16,7 +16,7 @@ fixtures = []
 
 [dependencies]
 object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std"] }
-thiserror = "1"
+thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
