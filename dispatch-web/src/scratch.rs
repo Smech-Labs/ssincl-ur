@@ -168,11 +168,12 @@ fn finalise(
         .into_iter()
         .map(|(job_id, mut packages)| {
             packages.sort_by(|a, b| {
+                let ra = a.release.parse::<u64>().unwrap_or(0);
+                let rb = b.release.parse::<u64>().unwrap_or(0);
                 a.name
                     .cmp(&b.name)
                     .then(a.subpkg.cmp(&b.subpkg))
-                    .then(pkg_resolve::vercmp(&a.version, &b.version))
-                    .then(a.release.cmp(&b.release))
+                    .then(pkg_resolve::cmp_nvr(&a.version, ra, &b.version, rb))
                     .then(a.arch.cmp(&b.arch))
             });
             ScratchAttempt { job_id, packages }

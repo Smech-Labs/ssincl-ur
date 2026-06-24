@@ -415,10 +415,13 @@ fn finalise(
                 .into_iter()
                 .map(|(sub_name, mut versions)| {
                     versions.sort_by(|a, b| {
-                        // Newest first: version via rpmvercmp (so 1.10 > 1.9,
-                        // not the lexical inverse), then release descending.
-                        pkg_resolve::vercmp(&b.version, &a.version)
-                            .then(b.release.cmp(&a.release))
+                        // Newest first: N-V-R descending via the shared
+                        // cmp_nvr (rpmvercmp version, then numeric release --
+                        // release parses to u64 so 11 > 9, not lexical), then
+                        // arch and repo ascending.
+                        let ra = a.release.parse::<u64>().unwrap_or(0);
+                        let rb = b.release.parse::<u64>().unwrap_or(0);
+                        pkg_resolve::cmp_nvr(&b.version, rb, &a.version, ra)
                             .then(a.arch.cmp(&b.arch))
                             .then(a.repo.cmp(&b.repo))
                     });
