@@ -2,8 +2,17 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-06-13"
+last_updated = "2026-06-24"
 notes = """
+2026-06-24: deployment + shared-crate plumbing, no engine change.
+Both bins (license-mcp, license-api) take the data root as the
+positional and default their socket from the deploy-env Layout
+(units slimmed); the <data-root> arg no longer hardcodes /data/license.
+*-api subcommand dispatch + serve-flag parsing moved onto the shared
+uds-http::cli; PASETO verify-key resolution onto dispatch-token;
+workspace thiserror pin. The cargo-mutants coverage sweep that
+followed is already logged under the 2026-06-13 entry below.
+
 2026-06-13 (mutation): cargo-mutants sweep (576 mutants, was 124 missed).
 Drove the pure-logic modules to equivalent-only: id.rs 8->0 (ULID-newtype
 as_str/Display/From/ToSql/FromSql round-trips + InvalidType on a non-text
