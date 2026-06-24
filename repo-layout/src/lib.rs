@@ -12,9 +12,10 @@
 //! ```
 //!
 //! Pure functions: no I/O on the path helpers, no policy
-//! anywhere. The only function that touches disk is
-//! [`atomic_write`], which is the standard tmp+fsync+rename
-//! pattern every layout writer in the workspace uses.
+//! anywhere. Two functions touch disk: [`atomic_write`] (the
+//! standard tmp+fsync+rename pattern every layout writer uses)
+//! and [`pkg_meta_paths`] (the canonical recursive walk every
+//! reader uses to enumerate `pkg-meta` files in the tree).
 //!
 //! Reverse-deps:
 //!
@@ -31,6 +32,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 /// Validation failure on a layout path input.
@@ -416,6 +418,70 @@ pub fn relative_to_root(root: &Path, full: &Path) -> String {
         .unwrap_or_else(|_| full.display().to_string())
 }
 
+/// Recursively walk `root`, yielding every file named `pkg-meta` as an
+/// absolute path. This is the one place that knows pkg-meta files live
+/// scattered through the `pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/` tree;
+/// callers feed each path through their own extraction (parse the manifest,
+/// stat for a cache key, decode the N-V-R) without re-rolling the walk.
+///
+/// Yields `io::Result` so callers pick their own error policy: a writer that
+/// must not silently drop a package does `.collect::<io::Result<Vec<_>>>()?`;
+/// a read-mostly view does `.filter_map(Result::ok)`. An unreadable
+/// directory surfaces as one `Err` and the walk continues past it.
+/// Ordering is unspecified (filesystem readdir order) -- sort downstream if
+/// determinism is needed.
+pub fn pkg_meta_paths(root: &Path) -> PkgMetaPaths {
+    PkgMetaPaths {
+        dirs: vec![root.to_path_buf()],
+        pending: VecDeque::new(),
+    }
+}
+
+/// Iterator returned by [`pkg_meta_paths`].
+pub struct PkgMetaPaths {
+    dirs: Vec<PathBuf>,
+    pending: VecDeque<std::io::Result<PathBuf>>,
+}
+
+impl Iterator for PkgMetaPaths {
+    type Item = std::io::Result<PathBuf>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(item) = self.pending.pop_front() {
+                return Some(item);
+            }
+            let dir = self.dirs.pop()?;
+            let rd = match std::fs::read_dir(&dir) {
+                Ok(rd) => rd,
+                Err(e) => return Some(Err(e)),
+            };
+            for entry in rd {
+                let entry = match entry {
+                    Ok(e) => e,
+                    Err(e) => {
+                        self.pending.push_back(Err(e));
+                        continue;
+                    }
+                };
+                let path = entry.path();
+                let ft = match entry.file_type() {
+                    Ok(ft) => ft,
+                    Err(e) => {
+                        self.pending.push_back(Err(e));
+                        continue;
+                    }
+                };
+                if ft.is_dir() {
+                    self.dirs.push(path);
+                } else if path.file_name().and_then(|s| s.to_str()) == Some("pkg-meta") {
+                    self.pending.push_back(Ok(path));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -737,6 +803,44 @@ mod tests {
         assert_eq!(err.to_string(), "writer bailed");
         assert!(!target.exists());
         assert!(std::fs::read_dir(tmp.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn pkg_meta_paths_finds_files_at_varying_depth_and_ignores_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        // pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta, plus a shallower
+        // one and some decoys that must NOT be collected.
+        let deep = root.join("pkgs/foo/bin/1.0/1/x86_64");
+        let shallow = root.join("pkgs/bar");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(&shallow).unwrap();
+        std::fs::write(deep.join("pkg-meta"), b"a").unwrap();
+        std::fs::write(shallow.join("pkg-meta"), b"b").unwrap();
+        std::fs::write(deep.join("payload.tar"), b"c").unwrap(); // decoy file
+        std::fs::create_dir_all(root.join("pkgs/foo/bin/1.0/1/pkg-meta")).unwrap(); // decoy dir
+
+        let mut found: Vec<PathBuf> = pkg_meta_paths(root).map(Result::unwrap).collect();
+        found.sort();
+        let mut want = vec![deep.join("pkg-meta"), shallow.join("pkg-meta")];
+        want.sort();
+        assert_eq!(found, want);
+    }
+
+    #[test]
+    fn pkg_meta_paths_empty_tree_yields_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("pkgs/foo")).unwrap();
+        assert_eq!(pkg_meta_paths(tmp.path()).count(), 0);
+    }
+
+    #[test]
+    fn pkg_meta_paths_absent_root_yields_one_err() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("does-not-exist");
+        let results: Vec<_> = pkg_meta_paths(&missing).collect();
+        assert_eq!(results.len(), 1);
+        assert!(results[0].is_err());
     }
 
     #[test]
