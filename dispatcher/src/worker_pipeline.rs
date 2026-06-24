@@ -1564,7 +1564,7 @@ fn leaf_builds(leaf: &Path) -> Result<Vec<(String, String)>, Error> {
 fn build_cmp(a: &(String, String), b: &(String, String)) -> std::cmp::Ordering {
     let ra = a.1.parse::<u64>().unwrap_or(0);
     let rb = b.1.parse::<u64>().unwrap_or(0);
-    pkg_resolve::vercmp(&a.0, &b.0).then(ra.cmp(&rb))
+    pkg_resolve::cmp_nvr(&a.0, ra, &b.0, rb)
 }
 
 /// Walk `dir`, emitting each subpackage-leaf's logical path relative
