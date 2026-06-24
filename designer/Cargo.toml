@@ -41,6 +41,10 @@ mcp-stdio = { path = "../mcp-stdio" }
 uds-http = { path = "../uds-http" }
 pkg-fetch = { path = "../pkg-fetch" }
 pkg-format = { path = "../pkg-format" }
+# Canonical rpmvercmp (vercmp) for N-V-R ordering in abi_index's
+# latest-build selection. Pure metadata lib (deps: pkg-format only),
+# no build-running code -- consistent with the other pure-lib deps.
+pkg-resolve = { path = "../pkg-resolve" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true, features = ["preserve_order"] }

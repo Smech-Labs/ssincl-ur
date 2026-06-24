@@ -16,6 +16,7 @@ use autobuilder_rebuild::{
     PackageName, RecipeName, ReverseDepIndex, Soname, classify_provides, classify_requires,
 };
 use pkg_format::Manifest;
+use pkg_resolve::vercmp;
 use serde::Deserialize;
 
 /// Reverse-dependency index built from a stage repo's `pkgs/` tree.
@@ -234,7 +235,7 @@ struct HeadProvides {
 fn read_soname_head(
     path: &Path,
     wanted: &BTreeSet<String>,
-) -> Option<((Vec<(u64, u64, String)>, u32), bool)> {
+) -> Option<(NvrKey, bool)> {
     use std::io::BufRead;
     let reader = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let mut head = String::new();
@@ -248,13 +249,13 @@ fn read_soname_head(
     }
     let head: SonameHead = toml::from_str(&head).ok()?;
     let provides_wanted = head.deps.provides.soname.keys().any(|k| wanted.contains(k));
-    Some((nvr_key(&head.package.version, head.package.release), provides_wanted))
+    Some((NvrKey::new(&head.package.version, head.package.release), provides_wanted))
 }
 
 fn collect_soname_heads(
     dir: &Path,
     wanted: &BTreeSet<String>,
-    out: &mut Vec<(PathBuf, (Vec<(u64, u64, String)>, u32), bool)>,
+    out: &mut Vec<(PathBuf, NvrKey, bool)>,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -330,13 +331,13 @@ fn latest_nvr_manifests(recipe_dir: &Path) -> Vec<Manifest> {
     collect_pkg_metas(recipe_dir, &mut all);
     let Some(best) = all
         .iter()
-        .map(|m| nvr_key(&m.package.version, m.package.release))
+        .map(|m| NvrKey::new(&m.package.version, m.package.release))
         .max()
     else {
         return Vec::new();
     };
     all.into_iter()
-        .filter(|m| nvr_key(&m.package.version, m.package.release) == best)
+        .filter(|m| NvrKey::new(&m.package.version, m.package.release) == best)
         .collect()
 }
 
@@ -359,19 +360,43 @@ fn collect_pkg_metas(dir: &Path, out: &mut Vec<Manifest>) {
     }
 }
 
-/// Order key for an N-V-R: a numeric-aware version vector plus the
-/// release. Non-numeric version components sort after numeric ones via a
-/// (is_numeric, value, raw) tuple so e.g. `1.10` > `1.9`.
-fn nvr_key(version: &str, release: u32) -> (Vec<(u64, u64, String)>, u32) {
-    let vk = version
-        .split('.')
-        .map(|c| match c.parse::<u64>() {
-            Ok(n) => (0u64, n, String::new()),
-            Err(_) => (1u64, 0u64, c.to_string()),
-        })
-        .collect();
-    (vk, release)
+/// Order key for an N-V-R: version compared via the canonical rpmvercmp
+/// (pkg-resolve), then release. Routing version through `vercmp` -- not a
+/// local `.`-only tuple split -- handles pre-releases (`1.0~rc1` < `1.0`)
+/// and `-`/`_` separators, and keeps this latest-N-V-R selection identical
+/// to the resolver's. `Eq`/`Ord` agree (both via `vercmp`), so the
+/// `== best` filter selects every manifest at the winning N-V-R.
+#[derive(Clone)]
+struct NvrKey {
+    version: String,
+    release: u32,
 }
+
+impl NvrKey {
+    fn new(version: &str, release: u32) -> Self {
+        NvrKey { version: version.to_string(), release }
+    }
+}
+
+impl Ord for NvrKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        vercmp(&self.version, &other.version).then(self.release.cmp(&other.release))
+    }
+}
+
+impl PartialOrd for NvrKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for NvrKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for NvrKey {}
 
 /// A provides-only [`Manifest`] carrying `provides` as soname capabilities.
 /// Shaped only for `diff_abi` (which reads `package.name` + provides-soname
@@ -578,10 +603,15 @@ mod tests {
     }
 
     #[test]
-    fn nvr_key_orders_numeric_components() {
-        assert!(nvr_key("1.10", 1) > nvr_key("1.9", 1));
-        assert!(nvr_key("4.5.2", 11) > nvr_key("4.5.2", 9));
-        assert!(nvr_key("2.0", 1) > nvr_key("1.99", 9));
+    fn nvr_key_orders_via_vercmp() {
+        let k = NvrKey::new;
+        assert!(k("1.10", 1) > k("1.9", 1));
+        assert!(k("4.5.2", 11) > k("4.5.2", 9));
+        assert!(k("2.0", 1) > k("1.99", 9));
+        // vercmp-backed: pre-release sorts below its release, and `-`/`_`
+        // separators are handled (a `.`-only split could not).
+        assert!(k("1.0", 1) > k("1.0~rc1", 1));
+        assert!(k("1.0-2", 1) > k("1.0-1", 1));
     }
 
     /// Write a manifest carrying abi-bearing provides and floored requires.
