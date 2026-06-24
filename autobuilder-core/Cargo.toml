@@ -9,6 +9,11 @@ description = "Autobuilder pipeline orchestrator: fetch -> verify -> unpack -> p
 
 [lib]
 
+[features]
+# Test-only fixtures (autobuilder_core::fixtures). Off by default; never
+# compiled into production. Probe crates enable it as a dev-dependency feature.
+fixtures = []
+
 [dependencies]
 pkg-format = { path = "../pkg-format" }
 pkg-build = { path = "../pkg-build" }

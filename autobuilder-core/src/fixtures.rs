@@ -1,0 +1,24 @@
+//! Test fixtures shared by the `autobuilder-probe-*` crates. Behind the
+//! `fixtures` feature so it never compiles into production; probe crates
+//! enable it as a dev-dependency feature.
+
+use std::path::PathBuf;
+
+use crate::BuildEnv;
+
+/// A default [`BuildEnv`] for probe `build_plan` tests: x86_64, libdir
+/// `lib64`, a fixed `SOURCE_DATE_EPOCH`, hardening on, non-serial, no
+/// sysroot. Callers mutate individual fields for the case under test.
+pub fn build_env() -> BuildEnv {
+    BuildEnv {
+        extra_env: Vec::new(),
+        source_date_epoch: 1_700_000_000,
+        arch: "x86_64".to_string(),
+        staging: PathBuf::from("/staging"),
+        sysroot: None,
+        probe_args: Vec::new(),
+        libdir: "lib64".into(),
+        serial: false,
+        hardening: true,
+    }
+}

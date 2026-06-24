@@ -28,6 +28,9 @@ mod sources;
 mod tree;
 mod unpack;
 
+#[cfg(feature = "fixtures")]
+pub mod fixtures;
+
 pub use dispatch::{ProbePlan, build_plans, detect_applying, filter_disabled, select_winner};
 pub use error::Error;
 pub use fetch::{cache_path, fetch, fetch_all, verify};

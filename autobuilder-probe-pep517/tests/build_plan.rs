@@ -1,23 +1,10 @@
 use std::path::PathBuf;
 
-use autobuilder_core::{BuildEnv, PathPattern, Probe};
+use autobuilder_core::fixtures::build_env as env;
+use autobuilder_core::{PathPattern, Probe};
 use autobuilder_probe_pep517::probe;
 use pkg_build::Phase;
 use pkg_sandbox::NetMode;
-
-fn env() -> BuildEnv {
-    BuildEnv {
-        extra_env: Vec::new(),
-        source_date_epoch: 1_700_000_000,
-        arch: "x86_64".to_string(),
-        staging: PathBuf::from("/staging"),
-        sysroot: None,
-        probe_args: Vec::new(),
-        libdir: "lib64".into(),
-        serial: false,
-        hardening: true,
-    }
-}
 
 #[test]
 fn plan_is_single_install_phase() {
