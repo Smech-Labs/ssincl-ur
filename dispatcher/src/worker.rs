@@ -61,7 +61,6 @@ impl WorkerHarness for NoopWorkerHarness {
     }
 
     fn cancel(&self, _job_id: &JobId) -> Result<bool, Error> {
-        // Nothing to cancel; a noop worker has no process to signal.
         Ok(false)
     }
 }

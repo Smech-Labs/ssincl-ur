@@ -24,8 +24,6 @@ mod tests {
 
     #[test]
     fn no_changed_paths_yields_no_trigger_results() {
-        // Empty changes -> no rule is affected -> the runner fires
-        // nothing and never reads the staging dir, so the path is inert.
         let out = run_prebake_triggers(Path::new("/nonexistent-staging"), &[]);
         assert!(out.results.is_empty());
     }

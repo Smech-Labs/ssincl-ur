@@ -196,8 +196,6 @@ impl<'r, 's> Composer for SliceComposer<'r, 's> {
             build_erofs(&self.staging_dir, &self.output).map_err(Error::into_compose_core)?;
         debug_assert_eq!(manifest.entries, entries);
 
-        // Empty trigger results: the pipeline backfills the prebake
-        // results returned by run_triggers (compose-core/pipeline.rs).
         Ok(CompositionOutput {
             artifact: self.output,
             triggers: TriggerResults::default(),
@@ -306,10 +304,6 @@ fn which_mkfs() -> Result<(), Error> {
     }
 }
 
-/// Map a process-spawn `io::Error` to a slice error: a missing binary
-/// becomes the distinct [`Error::MkfsMissing`]; anything else is a
-/// generic io error tagged with the tool name. The NotFound decision is
-/// shared via [`compose_core::spawn_missing`].
 fn spawn_err(tool: &str, e: std::io::Error) -> Error {
     if compose_core::spawn_missing(&e) {
         Error::MkfsMissing

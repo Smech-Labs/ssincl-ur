@@ -45,9 +45,6 @@ mod error;
 
 pub use error::Error;
 
-// Re-export the trait/type vocabulary callers need to construct an
-// `FhsComposer`. compose-core already re-exports `Closure` /
-// `RepoIndex`; pkg-install owns `PayloadStore`.
 pub use pkg_install::PayloadStore;
 pub use pkg_resolve::RepoIndex;
 

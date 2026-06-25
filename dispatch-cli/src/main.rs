@@ -137,8 +137,6 @@ fn print_version() -> Result<(), Error> {
     Ok(())
 }
 
-// --- subcommand bodies ---------------------------------------------
-
 fn submit(args: &[String]) -> Result<(), Error> {
     let registry = parse_flag(args, "--registry");
     let recipe = parse_flag(args, "--recipe");
@@ -390,8 +388,6 @@ fn cancel(args: &[String]) -> Result<(), Error> {
     let id = first_positional(args).ok_or_else(|| Error::Usage("cancel requires JOB_ID".into()))?;
     let (status, resp) = call("DELETE", &format!("/api/v1/jobs/{id}"), None, true)?;
     check_status(status, &resp)?;
-    // 204 NO_CONTENT carries no body; print a confirmation line so
-    // the user sees something on success.
     println!("cancelled: {id}");
     Ok(())
 }
@@ -581,8 +577,6 @@ fn registries(_args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
-// --- transport / auth ----------------------------------------------
-
 /// Buffered request against the daemon. Read timeouts and unclean
 /// EOF are hard errors -- a partial body is never presented as a
 /// successful response.
@@ -636,7 +630,6 @@ fn call_timeout(
 }
 
 fn resolve_socket() -> Result<PathBuf, Error> {
-    // CLI flag takes precedence over env.
     let args: Vec<String> = std::env::args().collect();
     if let Some(s) = parse_flag(&args, "--socket") {
         return Ok(PathBuf::from(s));
@@ -651,11 +644,6 @@ fn resolve_socket() -> Result<PathBuf, Error> {
 
 fn resolve_token() -> Result<String, Error> {
     let args: Vec<String> = std::env::args().collect();
-    // Prefer channels that do not expose the bearer token in argv.
-    // --token-file reads from a file; $DISPATCH_TOKEN from the env.
-    // --token remains for compatibility but is world-readable via
-    // /proc/<pid>/cmdline and `ps`, and lands in shell history, so it
-    // warns. Flag-over-env precedence is preserved.
     if let Some(p) = parse_flag(&args, "--token-file") {
         let raw = std::fs::read_to_string(&p)
             .map_err(|source| Error::TokenFile { path: PathBuf::from(&p), source })?;
@@ -754,8 +742,6 @@ fn check_status(status: u16, body: &[u8]) -> Result<(), Error> {
     })
 }
 
-// Tiny smoke test in lieu of a richer suite. Just confirm the
-// argument parser pulls flags in the shape the subcommands expect.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -944,15 +930,6 @@ mod tests {
         assert_eq!(SSE_FOLLOW_TIMEOUT.as_secs(), 31_536_000);
     }
 
-    // --- fake-daemon integration harness -------------------------------
-    //
-    // The subcommand bodies and the socket/token resolvers are otherwise
-    // untested -- they reach the network. These drive each one against a
-    // real `uds_http::serve_unix` instance over a temp socket, recording
-    // the requests it receives. A subcommand whose body is replaced by
-    // `Ok(())` makes no request, so "the daemon saw GET/POST <path>" is
-    // the kill assertion.
-
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -970,7 +947,6 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Canned responses for the happy-path endpoints.
     fn ok_responder() -> Responder {
         Arc::new(|method: &str, url: &str| {
             let path = url.split('?').next().unwrap_or("");
@@ -994,9 +970,6 @@ mod tests {
         })
     }
 
-    /// Spin up a fake daemon answering via `responder`, point the CLI at it
-    /// through the env, run `body`, and return the "METHOD URL" lines the
-    /// daemon received.
     fn with_daemon(responder: Responder, body: impl FnOnce()) -> Vec<String> {
         let _g = env_lock();
         let tmp = tempfile::tempdir().unwrap();

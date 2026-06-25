@@ -257,14 +257,10 @@ impl Server {
             socket_path: Arc::new(p),
             viewer_token: None,
         });
-        // Same model as designer-api: the operator's own token is
-        // forwarded unchanged; license-api RBAC-gates the decision.
         let license_target = self.license_api_socket.map(|p| ProxyTarget {
             socket_path: Arc::new(p),
             viewer_token: None,
         });
-        // Same model again: the operator's own token is forwarded
-        // unchanged; cve-api RBAC-gates reads (viewer) and decides (curator).
         let cve_target = self.cve_api_socket.map(|p| ProxyTarget {
             socket_path: Arc::new(p),
             viewer_token: None,

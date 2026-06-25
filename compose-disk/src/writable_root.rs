@@ -127,9 +127,6 @@ impl<'r, 's> Composer for WritableRootComposer<'r, 's> {
     }
 }
 
-/// Derive the image output path (`<parent>/<name>.ext4`) for a staging
-/// dir, or `None` if it lacks a parent or final component. Pure, so the
-/// derivation is unit-testable without a repo/store.
 fn ext4_output_path(staging_dir: &Path) -> Option<PathBuf> {
     let name = staging_dir.file_name()?;
     let parent = staging_dir.parent()?;
@@ -148,8 +145,6 @@ fn autologin_unit_body() -> &'static str {
     "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root --noclear %I 115200,38400,9600 $TERM\n"
 }
 
-/// Drop a systemd override that makes serial-getty@ttyS0 an
-/// unauthenticated root login. Returns the written path.
 fn write_autologin_drop(staging: &Path) -> Result<PathBuf, Error> {
     let dir = autologin_dropin_dir(staging);
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
@@ -158,9 +153,8 @@ fn write_autologin_drop(staging: &Path) -> Result<PathBuf, Error> {
     Ok(path)
 }
 
-/// Walk `root` and return every regular file and symlink as a
-/// `/`-rooted logical path (trigger rules match on FHS paths;
-/// triggers-runner roots execution at the staging dir in Prebake mode).
+// Trigger rules match on FHS paths; triggers-runner roots execution
+// at the staging dir in Prebake mode.
 fn collect_changed(root: &Path) -> Result<Vec<PathBuf>, Error> {
     fn rec(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
         for ent in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
@@ -226,10 +220,6 @@ fn which_mke2fs() -> Result<(), Error> {
     }
 }
 
-/// Map a process-spawn `io::Error` to a disk error: a missing binary
-/// becomes the distinct [`Error::Mke2fsMissing`]; anything else is a
-/// generic io error tagged with the tool name. The NotFound decision is
-/// shared via [`compose_core::spawn_missing`].
 fn spawn_err(tool: &str, e: std::io::Error) -> Error {
     if compose_core::spawn_missing(&e) {
         Error::Mke2fsMissing

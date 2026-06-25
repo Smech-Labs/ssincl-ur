@@ -2,14 +2,11 @@
 //! disk). The classification decisions live here once; each backend maps
 //! [`spawn_missing`] to its own tool-specific "missing" error variant.
 
-/// Process exit code, normalizing signal death (no numeric code) to
-/// `-1`. Pure, so the signal-death default is unit-testable.
 pub fn exit_code(status: &std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(-1)
 }
 
-/// Whether a process-spawn `io::Error` means the binary was absent from
-/// PATH. Backends translate this into their distinct missing-tool error;
+/// Backends translate this into their distinct missing-tool error;
 /// the NotFound-vs-other split is shared and tested once here.
 pub fn spawn_missing(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::NotFound
