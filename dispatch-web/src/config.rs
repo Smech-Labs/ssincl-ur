@@ -1,6 +1,6 @@
 //! TOML config for `dispatch-web`.
 //!
-//! Per-host shape: the listen address (default `127.0.0.1:8080`)
+//! Per-host shape: the listen address (default `127.0.0.1:8081`)
 //! and the dispatcher UDS path to proxy to (default
 //! `/run/dispatch/api.sock`). Everything else is post-MVP.
 
@@ -69,7 +69,7 @@ impl Default for Config {
 }
 
 fn default_listen() -> SocketAddr {
-    "127.0.0.1:8080".parse().expect("default listen parses")
+    "127.0.0.1:8081".parse().expect("default listen parses")
 }
 
 fn default_socket_path() -> PathBuf {
