@@ -64,7 +64,11 @@ fn fsync_skip_extracts_identical_content_and_mode() {
 
     let dest = tempdir().unwrap();
     let pending = open(&buf[..], &manifest)
-        .extract_to_deferred_dir_chmod(dest.path(), pkg_payload::Fsync::Skip)
+        .extract_to_deferred_dir_chmod(
+            dest.path(),
+            pkg_payload::Fsync::Skip,
+            pkg_payload::SymlinkDirConflict::KeepDir,
+        )
         .unwrap();
     apply_pending_dir_chmods(&pending).unwrap();
 
@@ -380,7 +384,11 @@ fn deferred_dir_chmod_returns_declared_modes_without_applying_them() {
 
     let dest = tempdir().unwrap();
     let pending = open(&buf[..], &manifest)
-        .extract_to_deferred_dir_chmod(dest.path(), pkg_payload::Fsync::Each)
+        .extract_to_deferred_dir_chmod(
+            dest.path(),
+            pkg_payload::Fsync::Each,
+            pkg_payload::SymlinkDirConflict::Fail,
+        )
         .unwrap();
 
     // The returned list carries exactly the two declared dirs at their
@@ -427,4 +435,47 @@ fn root_directory_entry_does_not_chmod_the_dest() {
         mode_before, mode_after,
         "dest mode must not be touched by extraction (was {mode_before:o}, now {mode_after:o})"
     );
+}
+
+#[test]
+fn keep_dir_drops_symlink_that_would_clobber_existing_dir() {
+    // usrmerge skew: our `filesystem` declares /usr/lib64 -> lib, but a
+    // build sysroot seeded from a non-merged floor (the Fedora stage0
+    // seed) already has /usr/lib64 as a real directory full of libs.
+    // KeepDir keeps the directory and drops the redundant compat symlink
+    // instead of failing EISDIR.
+    let (manifest, buf, _staging) = build_payload(vec![symlink("/usr/lib64", "lib")], &[]);
+
+    let dest = tempdir().unwrap();
+    std::fs::create_dir_all(dest.path().join("usr/lib64")).unwrap();
+
+    open(&buf[..], &manifest)
+        .extract_to_deferred_dir_chmod(
+            dest.path(),
+            pkg_payload::Fsync::Skip,
+            pkg_payload::SymlinkDirConflict::KeepDir,
+        )
+        .unwrap();
+
+    let md = std::fs::symlink_metadata(dest.path().join("usr/lib64")).unwrap();
+    assert!(md.is_dir(), "the real directory must win over the compat symlink");
+}
+
+#[test]
+fn fail_policy_errors_when_symlink_would_clobber_existing_dir() {
+    // The durable install path (extract_to) must never silently drop a
+    // manifest symlink; the same skew under Fail surfaces as an error.
+    let (manifest, buf, _staging) = build_payload(vec![symlink("/usr/lib64", "lib")], &[]);
+
+    let dest = tempdir().unwrap();
+    std::fs::create_dir_all(dest.path().join("usr/lib64")).unwrap();
+
+    let err = open(&buf[..], &manifest)
+        .extract_to_deferred_dir_chmod(
+            dest.path(),
+            pkg_payload::Fsync::Skip,
+            pkg_payload::SymlinkDirConflict::Fail,
+        )
+        .unwrap_err();
+    assert!(matches!(err, pkg_payload::Error::Io(_)), "got {err:?}");
 }

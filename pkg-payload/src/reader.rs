@@ -27,6 +27,25 @@ pub enum Fsync {
     Skip,
 }
 
+/// What to do when a symlink's destination path is already occupied by
+/// a real directory. The case is usrmerge model skew: a build sysroot
+/// seeded from a non-merged floor (the Fedora stage0 seed ships
+/// `/usr/lib64` as a real directory) meets our `filesystem` package,
+/// which declares `/usr/lib64 -> lib`. Renaming the staged symlink onto
+/// the directory fails with `EISDIR`.
+///
+/// A durable install (`extract_to`) must never silently drop a manifest
+/// symlink -- strict tar/manifest correspondence -- so it uses `Fail`.
+/// A build sysroot is an ephemeral merge of many packages where the
+/// directory already makes the files reachable; the compat symlink is
+/// redundant there, so `KeepDir` keeps the directory and drops the
+/// symlink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymlinkDirConflict {
+    Fail,
+    KeepDir,
+}
+
 pub struct PayloadReader<'m, R: Read> {
     reader: Option<R>,
     manifest: &'m Manifest,
@@ -43,7 +62,14 @@ impl<'m, R: Read> PayloadReader<'m, R> {
         })?;
         std::fs::create_dir_all(dest)?;
         // Durable: this path lands files on a real system (compose).
-        let pending = process(reader, self.manifest, Some(dest), Fsync::Each)?;
+        // Strict: a symlink must never silently lose to an existing dir.
+        let pending = process(
+            reader,
+            self.manifest,
+            Some(dest),
+            Fsync::Each,
+            SymlinkDirConflict::Fail,
+        )?;
         apply_directory_modes(&pending)
     }
 
@@ -63,20 +89,21 @@ impl<'m, R: Read> PayloadReader<'m, R> {
         &mut self,
         dest: &Path,
         fsync: Fsync,
+        conflict: SymlinkDirConflict,
     ) -> Result<Vec<(PathBuf, u32)>, Error> {
         let reader = self.reader.take().ok_or_else(|| {
             Error::Io(std::io::Error::other("PayloadReader already consumed"))
         })?;
         std::fs::create_dir_all(dest)?;
-        process(reader, self.manifest, Some(dest), fsync)
+        process(reader, self.manifest, Some(dest), fsync, conflict)
     }
 
     pub fn verify_only(&mut self) -> Result<(), Error> {
         let reader = self.reader.take().ok_or_else(|| {
             Error::Io(std::io::Error::other("PayloadReader already consumed"))
         })?;
-        // No dest -> nothing written, so fsync is moot.
-        process(reader, self.manifest, None, Fsync::Skip)?;
+        // No dest -> nothing written, so fsync and conflict policy are moot.
+        process(reader, self.manifest, None, Fsync::Skip, SymlinkDirConflict::Fail)?;
         Ok(())
     }
 }
@@ -103,6 +130,7 @@ fn apply_directory_modes(pending: &[(PathBuf, u32)]) -> Result<(), Error> {
 struct StagedRename {
     tmp: PathBuf,
     final_path: PathBuf,
+    on_dir_conflict: SymlinkDirConflict,
 }
 
 #[derive(Default)]
@@ -114,11 +142,27 @@ struct CleanupGuard {
 impl CleanupGuard {
     fn arm() -> Self { Self { staged: Vec::new(), armed: true } }
     fn stage(&mut self, tmp: PathBuf, final_path: PathBuf) {
-        self.staged.push(StagedRename { tmp, final_path });
+        self.stage_with(tmp, final_path, SymlinkDirConflict::Fail);
+    }
+    fn stage_with(&mut self, tmp: PathBuf, final_path: PathBuf, on_dir_conflict: SymlinkDirConflict) {
+        self.staged.push(StagedRename { tmp, final_path, on_dir_conflict });
     }
     fn commit_all(mut self) -> Result<(), Error> {
         for s in self.staged.drain(..) {
-            std::fs::rename(&s.tmp, &s.final_path)?;
+            match std::fs::rename(&s.tmp, &s.final_path) {
+                Ok(()) => {}
+                // A symlink staged with KeepDir whose path is already a
+                // real directory (non-merged floor's /usr/lib64): the
+                // directory already makes the files reachable, so drop
+                // the redundant compat symlink rather than fail EISDIR.
+                Err(e)
+                    if s.on_dir_conflict == SymlinkDirConflict::KeepDir
+                        && e.kind() == std::io::ErrorKind::IsADirectory =>
+                {
+                    let _ = std::fs::remove_file(&s.tmp);
+                }
+                Err(e) => return Err(Error::Io(e)),
+            }
         }
         self.armed = false;
         Ok(())
@@ -139,6 +183,7 @@ fn process<R: Read>(
     manifest: &Manifest,
     dest: Option<&Path>,
     fsync: Fsync,
+    conflict: SymlinkDirConflict,
 ) -> Result<Vec<(PathBuf, u32)>, Error> {
     // Validate every manifest path upfront before opening the
     // decoder. Pre-fix, a manifest entry with a Component::CurDir
@@ -207,6 +252,7 @@ fn process<R: Read>(
                 &tmp_tag,
                 counter,
                 fsync,
+                conflict,
             )?;
         }
         for fe in &manifest.files {
@@ -313,6 +359,7 @@ fn process_entry<R: Read>(
     tmp_tag: &str,
     counter: u64,
     fsync: Fsync,
+    conflict: SymlinkDirConflict,
 ) -> Result<(), Error> {
     let raw_path = entry.path()?.into_owned();
     let key = normalize_tar_path(&raw_path)?;
@@ -344,7 +391,9 @@ fn process_entry<R: Read>(
                 )
             }
         }
-        FileEntry::Symlink(s) => extract_symlink(entry, s, dest, guard, tmp_tag, counter, tar_type),
+        FileEntry::Symlink(s) => {
+            extract_symlink(entry, s, dest, guard, tmp_tag, counter, tar_type, conflict)
+        }
         FileEntry::Directory(d) => extract_directory(d, dest, tar_type),
     }
 }
@@ -586,6 +635,7 @@ fn extract_symlink<R: Read>(
     tmp_tag: &str,
     counter: u64,
     tar_type: EntryType,
+    conflict: SymlinkDirConflict,
 ) -> Result<(), Error> {
     if tar_type != EntryType::Symlink {
         return Err(Error::TypeMismatch {
@@ -620,7 +670,7 @@ fn extract_symlink<R: Read>(
         // No pre-unlink: see the matching comment in extract_hardlink.
         std::os::unix::fs::symlink(&s.target, &tmp)
             .map_err(|e| translate_stale_tmp(&tmp, e))?;
-        guard.stage(tmp, final_path);
+        guard.stage_with(tmp, final_path, conflict);
     }
     Ok(())
 }
