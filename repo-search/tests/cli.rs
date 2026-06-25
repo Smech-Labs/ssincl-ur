@@ -1,0 +1,197 @@
+//! CLI surface: drive the built binary as a subprocess. Exercises arg parsing,
+//! count reporting, fail-loud-on-empty, and the path-resolution conventions.
+
+mod common;
+
+use std::process::{Command, Output};
+
+use common::fixture;
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_repo-search"))
+        .args(args)
+        .output()
+        .expect("spawn repo-search")
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn version_and_help() {
+    let o = run(&["version"]);
+    assert!(o.status.success());
+    assert!(stdout(&o).starts_with("repo-search "));
+
+    assert!(run(&["help"]).status.success());
+    // bare invocation prints usage and succeeds.
+    assert!(run(&[]).status.success());
+}
+
+#[test]
+fn unknown_command_fails() {
+    let o = run(&["frobnicate"]);
+    assert!(!o.status.success());
+}
+
+#[test]
+fn reindex_query_stats_roundtrip_via_data_root() {
+    let (dir, _repo, _recipes) = fixture();
+    let root = dir.path().to_str().unwrap();
+
+    // reindex deriving all paths under <data-root>.
+    let o = run(&["reindex", root]);
+    assert!(
+        o.status.success(),
+        "reindex: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(stdout(&o).contains("published: 2 indexed"));
+    assert!(stdout(&o).contains("recipes:   1 indexed"));
+
+    // query the file index.
+    let o = run(&["query", "/usr/bin/foo", "--kind", "file", root]);
+    assert!(o.status.success());
+    assert!(stdout(&o).contains("libfoo"));
+
+    // who-requires reverse lookup.
+    let o = run(&["query", "libcrypt.so.1", "--kind", "requires", root]);
+    assert!(o.status.success());
+    let out = stdout(&o);
+    assert!(out.contains("libfoo") && out.contains("bar"));
+
+    // stats reports per-kind counts.
+    let o = run(&["stats", root]);
+    assert!(o.status.success());
+    let out = stdout(&o);
+    assert!(out.contains("file") && out.contains("packages   2"));
+
+    // --full, --repo, --limit, and re-reindex (all-skips) paths.
+    let o = run(&["reindex", "--full", root]);
+    assert!(o.status.success());
+    assert!(stdout(&o).contains("2 skipped"));
+
+    let o = run(&[
+        "query",
+        "/usr/bin/foo",
+        "--kind",
+        "file",
+        "--repo",
+        "stage0",
+        "--limit",
+        "5",
+        root,
+    ]);
+    assert!(o.status.success());
+    assert!(stdout(&o).contains("libfoo"));
+
+    // a repo that does not exist filters everything out -> fails loud.
+    let o = run(&["query", "/usr/bin/foo", "--repo", "nonsuch", root]);
+    assert!(!o.status.success());
+}
+
+#[test]
+fn flag_without_value_fails() {
+    assert!(!run(&["stats", "--db"]).status.success());
+    assert!(!run(&["query", "foo", "--repo"]).status.success());
+    assert!(!run(&["query", "--kind"]).status.success());
+}
+
+#[test]
+fn query_no_hits_fails_loud() {
+    let (dir, _repo, _recipes) = fixture();
+    let root = dir.path().to_str().unwrap();
+    run(&["reindex", root]);
+
+    let o = run(&["query", "no-such-token-anywhere", root]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("0 hits"));
+}
+
+#[test]
+fn query_empty_text_fails() {
+    let (dir, _repo, _recipes) = fixture();
+    let root = dir.path().to_str().unwrap();
+    run(&["reindex", root]);
+    // a positional that tokenizes to nothing.
+    let o = run(&["query", "///", root]);
+    assert!(!o.status.success());
+}
+
+#[test]
+fn stats_on_empty_index_fails_loud() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("empty.sqlite");
+    // create an empty but valid index.
+    repo_search::open_or_init(&db).unwrap();
+    let o = run(&["stats", "--db", db.to_str().unwrap()]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("empty index"));
+}
+
+#[test]
+fn explicit_path_flags_override_data_root() {
+    let (dir, repo, recipes) = fixture();
+    let db = dir.path().join("custom.sqlite");
+    let o = run(&[
+        "reindex",
+        "--db",
+        db.to_str().unwrap(),
+        "--repo-root",
+        repo.to_str().unwrap(),
+        "--recipes-root",
+        recipes.to_str().unwrap(),
+    ]);
+    assert!(o.status.success());
+    assert!(db.exists());
+
+    let o = run(&[
+        "query",
+        "libfoo.so.1",
+        "--kind",
+        "provides",
+        "--db",
+        db.to_str().unwrap(),
+    ]);
+    assert!(o.status.success());
+    assert!(stdout(&o).contains("libfoo"));
+}
+
+#[test]
+fn reindex_empty_roots_fails_loud() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("x.sqlite");
+    let o = run(&[
+        "reindex",
+        "--db",
+        db.to_str().unwrap(),
+        "--repo-root",
+        "/nonexistent/repo",
+        "--recipes-root",
+        "/nonexistent/recipes",
+    ]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("no sources"));
+}
+
+#[test]
+fn missing_path_args_fail() {
+    // query with no data-root and no --db.
+    assert!(!run(&["query", "foo"]).status.success());
+    // bad --kind value.
+    let (dir, _r, _rr) = fixture();
+    let root = dir.path().to_str().unwrap();
+    run(&["reindex", root]);
+    assert!(
+        !run(&["query", "foo", "--kind", "bogus", root])
+            .status
+            .success()
+    );
+    // --limit non-number.
+    assert!(
+        !run(&["query", "foo", "--limit", "x", root])
+            .status
+            .success()
+    );
+}

@@ -1,0 +1,269 @@
+//! The writer side: watermark-gated indexing of both substrates. Dispatcher-
+//! hosted in production, but the logic lives here so a standalone indexer can
+//! re-host the writer role without a rewrite.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+
+use crate::error::Error;
+use crate::model::{Document, SweepStats};
+use crate::{pkgmeta, recipe};
+
+/// Re-index a single published target's pkg-meta. Called on publish. A no-op
+/// if the file's content hash is unchanged since the last index.
+pub fn index_target(
+    db: &Connection,
+    repo: &str,
+    target_key: &str,
+    pkg_meta_path: &Path,
+) -> Result<(), Error> {
+    let bytes = read(pkg_meta_path)?;
+    let hash = sha256_hex(&bytes);
+    if watermark(db, target_key)? == Some(hash.clone()) {
+        return Ok(());
+    }
+    let manifest = pkg_format::parse(&bytes).map_err(|source| Error::PkgMeta {
+        path: pkg_meta_path.display().to_string(),
+        source,
+    })?;
+    let docs = pkgmeta::documents_from_manifest(repo, target_key, &manifest);
+    replace_source(db, target_key, &docs, &hash)?;
+    Ok(())
+}
+
+/// Hash-gated sweep of the recipe tree. Called on the converge tick. Indexes
+/// new/changed recipes, skips unchanged, and prunes recipes that vanished.
+pub fn sweep_recipes(db: &Connection, recipes_root: &Path) -> Result<SweepStats, Error> {
+    let mut stats = SweepStats::default();
+    let mut seen = Vec::new();
+
+    for toml_path in find_files(recipes_root, "recipe.toml")? {
+        let source_key = toml_path.to_string_lossy().into_owned();
+        seen.push(source_key.clone());
+        let recipe_dir = toml_path.parent().unwrap_or(recipes_root);
+        let hash = hash_recipe(recipe_dir, &toml_path)?;
+        if watermark(db, &source_key)? == Some(hash.clone()) {
+            stats.skipped += 1;
+            continue;
+        }
+        let docs = recipe::documents_from_recipe(recipe_dir, &source_key)?;
+        replace_source(db, &source_key, &docs, &hash)?;
+        stats.indexed += 1;
+    }
+
+    stats.pruned += prune_missing(db, |k| k.ends_with("recipe.toml"), &seen)?;
+    Ok(stats)
+}
+
+/// Diff the watermark against the published substrate on disk: backfill
+/// missing targets, re-index changed, prune removed. Called on startup. Walks
+/// `repo_root` for pkg-meta files; the target key is the path relative to
+/// `repo_root`, the repo is that path's first component.
+pub fn reconcile(db: &Connection, repo_root: &Path) -> Result<SweepStats, Error> {
+    let mut stats = SweepStats::default();
+    let mut seen = Vec::new();
+
+    for path in find_files(repo_root, "pkg-meta")? {
+        let rel = path.strip_prefix(repo_root).unwrap_or(&path);
+        let target_key = rel.to_string_lossy().into_owned();
+        let repo = rel
+            .components()
+            .next()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .unwrap_or_default();
+        seen.push(target_key.clone());
+
+        let bytes = read(&path)?;
+        let hash = sha256_hex(&bytes);
+        if watermark(db, &target_key)? == Some(hash.clone()) {
+            stats.skipped += 1;
+            continue;
+        }
+        let manifest = pkg_format::parse(&bytes).map_err(|source| Error::PkgMeta {
+            path: path.display().to_string(),
+            source,
+        })?;
+        let docs = pkgmeta::documents_from_manifest(&repo, &target_key, &manifest);
+        replace_source(db, &target_key, &docs, &hash)?;
+        stats.indexed += 1;
+    }
+
+    stats.pruned += prune_missing(db, |k| k.ends_with("pkg-meta"), &seen)?;
+    Ok(stats)
+}
+
+// -- internals --
+
+fn replace_source(
+    db: &Connection,
+    source_key: &str,
+    docs: &[Document],
+    hash: &str,
+) -> Result<(), Error> {
+    db.execute(
+        "DELETE FROM documents WHERE source_key = ?1",
+        params![source_key],
+    )?;
+    {
+        let mut stmt = db.prepare_cached(
+            "INSERT INTO documents \
+             (kind, repo, package, subpkg, version, release, arch, namespace, text, source_key) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )?;
+        for d in docs {
+            stmt.execute(params![
+                d.kind.as_str(),
+                d.repo,
+                d.package,
+                d.subpkg,
+                d.version,
+                d.release,
+                d.arch,
+                d.namespace,
+                d.text,
+                d.source_key,
+            ])?;
+        }
+    }
+    db.execute(
+        "INSERT INTO indexed_sources (source_key, content_hash, indexed_at) \
+         VALUES (?1, ?2, strftime('%s','now')) \
+         ON CONFLICT(source_key) DO UPDATE SET \
+         content_hash = excluded.content_hash, indexed_at = excluded.indexed_at",
+        params![source_key, hash],
+    )?;
+    Ok(())
+}
+
+/// Drop documents + watermarks for sources that match `belongs` but are no
+/// longer present in `seen` (the current on-disk set for that substrate).
+fn prune_missing(
+    db: &Connection,
+    belongs: impl Fn(&str) -> bool,
+    seen: &[String],
+) -> Result<u64, Error> {
+    let known: Vec<String> = {
+        let mut stmt = db.prepare("SELECT source_key FROM indexed_sources")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut pruned = 0;
+    for key in known {
+        if belongs(&key) && !seen.iter().any(|s| s == &key) {
+            db.execute("DELETE FROM documents WHERE source_key = ?1", params![key])?;
+            db.execute(
+                "DELETE FROM indexed_sources WHERE source_key = ?1",
+                params![key],
+            )?;
+            pruned += 1;
+        }
+    }
+    Ok(pruned)
+}
+
+fn watermark(db: &Connection, source_key: &str) -> Result<Option<String>, Error> {
+    let h = db
+        .query_row(
+            "SELECT content_hash FROM indexed_sources WHERE source_key = ?1",
+            params![source_key],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(h)
+}
+
+/// Recipe watermark covers recipe.toml plus the body of each referenced patch,
+/// so a patch edit that leaves recipe.toml untouched is still detected.
+fn hash_recipe(recipe_dir: &Path, toml_path: &Path) -> Result<String, Error> {
+    let mut hasher = Sha256::new();
+    hasher.update(read(toml_path)?);
+    let text = std::fs::read_to_string(toml_path).map_err(|source| Error::Io {
+        path: toml_path.display().to_string(),
+        source,
+    })?;
+    for file in patch_files(&text) {
+        let p = recipe_dir.join(&file);
+        match std::fs::read(&p) {
+            Ok(b) => {
+                hasher.update(b"\0patch\0");
+                hasher.update(file.as_bytes());
+                hasher.update(b);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(Error::Io {
+                    path: p.display().to_string(),
+                    source,
+                });
+            }
+        }
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// Cheap extraction of `[[patch]] file = "..."` names for the watermark,
+/// without re-deriving the full recipe parse. Tolerant: a non-patch toml just
+/// yields no names.
+fn patch_files(toml_text: &str) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Probe {
+        #[serde(default)]
+        patch: Vec<Entry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        file: String,
+    }
+    toml::from_str::<Probe>(toml_text)
+        .map(|p| p.patch.into_iter().map(|e| e.file).collect())
+        .unwrap_or_default()
+}
+
+fn find_files(root: &Path, filename: &str) -> Result<Vec<PathBuf>, Error> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            // A root that does not exist yet yields an empty set, not an error
+            // -- a fresh instance may have no repo or no recipes.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => {
+                return Err(Error::Io {
+                    path: dir.display().to_string(),
+                    source,
+                });
+            }
+        };
+        for entry in entries {
+            let entry = entry.map_err(|source| Error::Io {
+                path: dir.display().to_string(),
+                source,
+            })?;
+            let path = entry.path();
+            let ft = entry.file_type().map_err(|source| Error::Io {
+                path: path.display().to_string(),
+                source,
+            })?;
+            if ft.is_dir() {
+                stack.push(path);
+            } else if entry.file_name() == filename {
+                out.push(path);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, Error> {
+    std::fs::read(path).map_err(|source| Error::Io {
+        path: path.display().to_string(),
+        source,
+    })
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}

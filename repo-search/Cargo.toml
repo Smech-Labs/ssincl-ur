@@ -1,0 +1,49 @@
+# NOTE: temporary [workspace] block so this crate builds in isolation before
+# the workspace-join commit. The join drops this block and adds "repo-search"
+# to the root members array, as a single isolated commit. See CLAUDE.md.
+[workspace]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
+thiserror = "1"
+sha2 = { version = "0.10", default-features = false, features = ["std"] }
+hex = { version = "0.4", default-features = false, features = ["std"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+tempfile = "3"
+
+[package]
+name = "repo-search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "FTS5 search index over a host's packages and recipes: file paths, capabilities (provides/requires), source URLs, and recipe content (flags, patches), as kind-faceted documents. Library crate plus a thin CLI; the dispatcher is the single writer, dispatch-web and the CLI read. A derived cache, regenerable from on-disk artifacts. See docs/components/repo-search.md."
+
+[[bin]]
+name = "repo-search"
+path = "src/main.rs"
+
+[lib]
+
+[dependencies]
+# Parse pkg-meta manifests: [[files]] and [deps.provides]/[deps.requires].
+pkg-format = { path = "../pkg-format" }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+# Watermark hashing of source files.
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

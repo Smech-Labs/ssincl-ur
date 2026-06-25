@@ -1,0 +1,121 @@
+//! The shared vocabulary: document kinds, the query, the hit, and the
+//! intermediate `Document` the feeders emit and the writer inserts.
+
+use std::str::FromStr;
+
+use crate::error::Error;
+
+/// The facet of a document. Stored UNINDEXED in the `kind` column and applied
+/// as an ordinary SQL predicate alongside the FTS MATCH.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// An installed file path, from a published pkg-meta `[[files]]`.
+    File,
+    /// A capability the package provides, from `[deps.provides]`.
+    Provides,
+    /// A capability the package requires, from `[deps.requires]`.
+    Requires,
+    /// A `[[source]]` url from a recipe.
+    SourceUrl,
+    /// A build/configure flag from a recipe's `[probe_args]` / `[build]`.
+    RecipeFlag,
+    /// A recipe patch -- its filename and its body.
+    Patch,
+    /// The package name itself, so name queries land.
+    Package,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::File => "file",
+            Kind::Provides => "provides",
+            Kind::Requires => "requires",
+            Kind::SourceUrl => "source_url",
+            Kind::RecipeFlag => "recipe_flag",
+            Kind::Patch => "patch",
+            Kind::Package => "package",
+        }
+    }
+}
+
+impl FromStr for Kind {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self, Error> {
+        Ok(match s {
+            "file" => Kind::File,
+            "provides" => Kind::Provides,
+            "requires" => Kind::Requires,
+            "source_url" => Kind::SourceUrl,
+            "recipe_flag" => Kind::RecipeFlag,
+            "patch" => Kind::Patch,
+            "package" => Kind::Package,
+            other => return Err(Error::UnknownKind(other.to_string())),
+        })
+    }
+}
+
+/// A read-only query over the index.
+#[derive(Debug, Clone)]
+pub struct Query {
+    pub text: String,
+    /// Empty == all kinds.
+    pub kinds: Vec<Kind>,
+    /// None == all repos.
+    pub repo: Option<String>,
+    pub limit: usize,
+}
+
+impl Query {
+    /// A plain all-kinds query with a default limit.
+    pub fn new(text: impl Into<String>) -> Self {
+        Query {
+            text: text.into(),
+            kinds: Vec::new(),
+            repo: None,
+            limit: 50,
+        }
+    }
+}
+
+/// One search result row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hit {
+    pub kind: Kind,
+    pub repo: String,
+    pub package: String,
+    pub version: String,
+    pub arch: String,
+    /// Set for capability/flag kinds; None for plain file/url/package.
+    pub namespace: Option<String>,
+    /// The matched atom: path / cap-name / url / flag / patch body.
+    pub text: String,
+    /// Back-link for the consumer to the source row + detail page.
+    pub source_key: String,
+    /// FTS5 bm25 score, higher == better.
+    pub score: f32,
+}
+
+/// A row destined for the `documents` table. The feeders emit these; the
+/// writer inserts them under a single `source_key`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Document {
+    pub kind: Kind,
+    pub repo: String,
+    pub package: String,
+    pub subpkg: String,
+    pub version: String,
+    pub release: String,
+    pub arch: String,
+    pub namespace: Option<String>,
+    pub text: String,
+    pub source_key: String,
+}
+
+/// Counters returned by the sweep/reconcile entry points.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SweepStats {
+    pub indexed: u64,
+    pub skipped: u64,
+    pub pruned: u64,
+}

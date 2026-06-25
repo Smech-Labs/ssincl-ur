@@ -1,0 +1,54 @@
+phase = "mvp"
+api_stable = false
+spec = "docs/components/repo-search.md"
+progress_pct = 60
+last_updated = "2026-06-25"
+notes = """
+2026-06-25: Initial standalone scaffold -- library + binary, building and
+testing in isolation (temporary [workspace] block in Cargo.toml; the
+workspace-join lands as a separate isolated commit per CLAUDE.md).
+
+Implemented per docs/components/repo-search.md:
+- schema.rs / migrations/0001_initial.sql: the faceted `documents` fts5
+  table (tokenizer `unicode61 separators './-'`, the contract knob) plus
+  the `indexed_sources` watermark table. open_or_init (WAL), open_read_only,
+  open_in_memory.
+- pkgmeta.rs feeder: a pkg-meta Manifest -> file/provides/requires/package
+  documents, via pkg-format.
+- recipe.rs feeder: a recipe dir -> source_url/recipe_flag/patch documents.
+  Parses only the indexed slices ([[source]].url, [probe_args], [build]
+  scalars/string-arrays, [[patch]].file + patch body). Permissive: unknown
+  recipe keys ignored.
+- index.rs writer: index_target (publish hook, hash-gated), sweep_recipes
+  (converge tick, hash-gated + self-pruning), reconcile (startup, walks the
+  repo tree, backfill/skip/prune). Watermark = sha256; the recipe watermark
+  folds in referenced patch bodies so a patch-only edit is detected.
+- query.rs: fts_match (path/soname-aware MATCH builder, trailing-* prefix),
+  search (kind + repo filters, bm25 score flipped so higher==better), stats.
+- main.rs CLI: query / reindex / stats / version / help; count-reporting,
+  fail-loud on empty, read-only opens for query/stats.
+
+Deliberate refinements over the spec (faithful, noted for review):
+- reconcile owns ONLY the published substrate (walks <repo_root> for
+  pkg-meta, prunes vanished targets keyed on the `*pkg-meta` suffix);
+  sweep_recipes owns the recipe substrate end-to-end including its own
+  prune (keyed on the `recipe.toml` suffix). The spec phrased prune as
+  reconcile-only; splitting prune per-substrate keeps each entry point
+  idempotent over exactly one corpus. CLI `reindex` runs both.
+- target_key is canonically the pkg-meta path relative to repo_root; that
+  is the watermark key reconcile reproduces from a filesystem walk, so
+  publish-hook index_target and startup reconcile agree on keys.
+
+Remaining for MVP-complete:
+- Tests: unit (feeders, watermark, fts_match, kind round-trip) + integration
+  (fixture repo+recipes reconcile/sweep, publish-delta, prune, idempotence)
+  + property (round-trip, convergence). Partially in; coverage pass pending.
+- Coverage >= 90% gate.
+- Dispatcher writer wiring (publish hook + converge tick + startup
+  reconcile) -- dispatcher lane, maintainer-gated, NOT in this crate.
+- dispatch-web /local/search endpoint + UI -- dispatch-web lane.
+"""
+
+[blockers]
+internal = []
+external = []

@@ -1,0 +1,138 @@
+//! Schema open helpers, recipe-feeder edge cases, and writer error paths.
+
+mod common;
+
+use std::fs;
+
+use common::{fixture, write_recipe};
+use repo_search::{
+    Kind, Query, documents_from_recipe, index_target, open_in_memory, open_or_init, open_read_only,
+    reconcile, search, sweep_recipes,
+};
+
+#[test]
+fn open_or_init_creates_then_reopens_idempotently() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state/search.sqlite");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+    {
+        let db = open_or_init(&path).unwrap();
+        let v: i64 = db
+            .query_row("SELECT max(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, repo_search::SCHEMA_VERSION);
+    }
+    // reopen: migrations are a no-op, table still there.
+    let db = open_or_init(&path).unwrap();
+    let n: i64 = db
+        .query_row("SELECT count(*) FROM documents", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[test]
+fn read_only_open_sees_writer_rows() {
+    let dir = fixture();
+    let path = dir.0.path().join("search.sqlite");
+    {
+        let db = open_or_init(&path).unwrap();
+        reconcile(&db, &dir.1).unwrap();
+    }
+    let ro = open_read_only(&path).unwrap();
+    let mut q = Query::new("/usr/bin/foo");
+    q.kinds = vec![Kind::File];
+    assert_eq!(search(&ro, &q).unwrap().len(), 1);
+    // a read-only handle cannot write.
+    assert!(ro.execute("DELETE FROM documents", []).is_err());
+}
+
+#[test]
+fn read_only_open_missing_file_errors() {
+    assert!(open_read_only(std::path::Path::new("/no/such/search.sqlite")).is_err());
+}
+
+#[test]
+fn recipe_build_array_knob_indexes_each_string() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("recipe.toml"),
+        "[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\n\n\
+         [build]\nmake_targets = [\"all\", \"install\"]\njobs = 8\nverbose = true\n",
+    )
+    .unwrap();
+    let docs = documents_from_recipe(dir.path(), "k").unwrap();
+    let flags: Vec<_> = docs
+        .iter()
+        .filter(|d| d.kind == Kind::RecipeFlag)
+        .map(|d| d.text.as_str())
+        .collect();
+    assert!(flags.contains(&"make_targets=all"));
+    assert!(flags.contains(&"make_targets=install"));
+    // non-string knobs (jobs=8, verbose=true) are not searchable text.
+    assert_eq!(flags.len(), 2);
+}
+
+#[test]
+fn recipe_parse_error_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("recipe.toml"),
+        "this is not = = valid toml\n",
+    )
+    .unwrap();
+    let err = documents_from_recipe(dir.path(), "k").unwrap_err();
+    assert!(matches!(err, repo_search::Error::Recipe { .. }));
+}
+
+#[test]
+fn index_target_on_garbage_pkg_meta_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("pkg-meta");
+    fs::write(&p, "not a manifest").unwrap();
+    let db = open_in_memory().unwrap();
+    let err = index_target(&db, "stage0", "k", &p).unwrap_err();
+    assert!(matches!(err, repo_search::Error::PkgMeta { .. }));
+}
+
+#[test]
+fn index_target_missing_file_errors() {
+    let db = open_in_memory().unwrap();
+    let err = index_target(&db, "stage0", "k", std::path::Path::new("/no/pkg-meta")).unwrap_err();
+    assert!(matches!(err, repo_search::Error::Io { .. }));
+}
+
+#[test]
+fn reconcile_on_a_non_directory_root_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("not-a-dir");
+    fs::write(&f, "x").unwrap();
+    let db = open_in_memory().unwrap();
+    assert!(matches!(
+        reconcile(&db, &f).unwrap_err(),
+        repo_search::Error::Io { .. }
+    ));
+}
+
+#[test]
+fn sweep_prunes_removed_recipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let recipes_root = dir.path().join("recipes");
+    write_recipe(
+        &recipes_root,
+        "gone",
+        "[recipe]\nname = \"gone\"\nversion = \"1\"\nrelease = 1\n\n\
+         [[source]]\nurl = \"https://example.com/gone-1.tar.gz\"\n",
+        &[],
+    );
+    let db = open_in_memory().unwrap();
+    assert_eq!(sweep_recipes(&db, &recipes_root).unwrap().indexed, 1);
+
+    fs::remove_dir_all(recipes_root.join("local/recipes/gone")).unwrap();
+    let s = sweep_recipes(&db, &recipes_root).unwrap();
+    assert_eq!(s.pruned, 1);
+
+    let mut q = Query::new("example.com");
+    q.kinds = vec![Kind::SourceUrl];
+    assert!(search(&db, &q).unwrap().is_empty());
+}
