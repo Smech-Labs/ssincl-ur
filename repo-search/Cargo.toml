@@ -1,24 +1,3 @@
-# NOTE: temporary [workspace] block so this crate builds in isolation before
-# the workspace-join commit. The join drops this block and adds "repo-search"
-# to the root members array, as a single isolated commit. See CLAUDE.md.
-[workspace]
-
-[workspace.package]
-version = "0.0.0"
-edition = "2024"
-license = "GPL-3.0-or-later"
-authors = ["Auke Kok <sofar@foo-projects.org>"]
-rust-version = "1.85"
-
-[workspace.dependencies]
-serde = { version = "1", features = ["derive"] }
-toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
-thiserror = "1"
-sha2 = { version = "0.10", default-features = false, features = ["std"] }
-hex = { version = "0.4", default-features = false, features = ["std"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
-tempfile = "3"
-
 [package]
 name = "repo-search"
 version.workspace = true
