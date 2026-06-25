@@ -37,6 +37,7 @@ pub struct RecipeToml {
     pub probes: Probes,
     pub probe_args: BTreeMap<String, Vec<String>>,
     pub build: BuildSection,
+    pub check: CheckSection,
     pub classify: ClassifyOverrides,
     pub env: BTreeMap<String, String>,
     /// `[package].exclude` -- glob list of staged paths to drop from
@@ -149,6 +150,34 @@ impl Default for BuildSection {
     }
 }
 
+/// `[check]` -- per-package control of the post-gate test suite. See
+/// docs/design/package-testing.md. Most recipes omit this table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckSection {
+    /// Run the probe's check command after the reproducibility gate
+    /// (default true). `false` skips the suite -- the escape hatch for a
+    /// hopelessly flaky, hanging, or sandbox-incompatible suite.
+    pub enabled: bool,
+    /// RESERVED. A future opt-in where the suite gates promotion. Off by
+    /// default and during bring-up; recorded but not yet acted on.
+    pub required: bool,
+    /// Override the probe's default check command. When `Some`, replaces
+    /// it wholesale (with `args`); when `None`, the probe default runs.
+    pub command: Option<String>,
+    pub args: Vec<String>,
+}
+
+impl Default for CheckSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            required: false,
+            command: None,
+            args: Vec::new(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawRecipeToml {
@@ -171,6 +200,8 @@ struct RawRecipeToml {
     probe_args: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     build: RawBuild,
+    #[serde(default)]
+    check: RawCheck,
     #[serde(default)]
     classify: RawClassify,
     #[serde(default)]
@@ -310,6 +341,30 @@ impl Default for RawBuild {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCheck {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+}
+
+impl Default for RawCheck {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            required: false,
+            command: None,
+            args: Vec::new(),
+        }
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawClassify {
@@ -422,6 +477,14 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             return Err(Error::BuildMakefileEmpty);
         }
     }
+    if let Some(c) = &raw.check.command {
+        if c.is_empty() {
+            return Err(Error::CheckCommandEmpty);
+        }
+    }
+    if raw.check.required && !raw.check.enabled {
+        return Err(Error::CheckRequiredButDisabled);
+    }
 
     let mut prepend = Vec::with_capacity(raw.classify.prepend.len());
     for r in raw.classify.prepend {
@@ -497,6 +560,12 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             timeout_secs: raw.build.timeout_secs,
             hardening: raw.build.hardening,
             makefile: raw.build.makefile,
+        },
+        check: CheckSection {
+            enabled: raw.check.enabled,
+            required: raw.check.required,
+            command: raw.check.command,
+            args: raw.check.args,
         },
         classify: ClassifyOverrides { prepend },
         env: raw.env,
@@ -1612,6 +1681,115 @@ makefile = ""
             ),
         );
         assert!(matches!(parse_recipe(&root), Err(Error::BuildMakefileEmpty)));
+    }
+
+    #[test]
+    fn check_defaults_when_table_absent() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert!(r.check.enabled);
+        assert!(!r.check.required);
+        assert!(r.check.command.is_none());
+    }
+
+    #[test]
+    fn check_table_parses_overrides() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[check]
+enabled = false
+command = "make"
+args = ["test", "-k"]
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert!(!r.check.enabled);
+        assert_eq!(r.check.command.as_deref(), Some("make"));
+        assert_eq!(r.check.args, vec!["test".to_string(), "-k".to_string()]);
+    }
+
+    #[test]
+    fn check_empty_command_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[check]
+command = ""
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::CheckCommandEmpty)));
+    }
+
+    #[test]
+    fn check_required_but_disabled_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[check]
+enabled = false
+required = true
+"#
+            ),
+        );
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::CheckRequiredButDisabled)
+        ));
     }
 
     #[test]

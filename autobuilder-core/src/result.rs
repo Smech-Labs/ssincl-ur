@@ -17,6 +17,23 @@ pub struct BuildResult {
     pub manifests: Vec<Manifest>,
     pub payloads: Vec<(PathBuf, PathBuf)>,
     pub warnings: Vec<Warning>,
+    /// The package-check command to run after the reproducibility gate,
+    /// pre-rendered but NOT executed by `run` (so a flaky suite never
+    /// perturbs the build or the byte-compare). The caller -- the
+    /// dispatcher worker -- runs it once against the retained build tree
+    /// via [`run_check`](crate::run_check). `None` when the recipe
+    /// disables checks or the winning probe declares no suite. See
+    /// docs/design/package-testing.md.
+    pub check: Option<CheckPlanned>,
+}
+
+/// A rendered-but-not-run package check: the winning probe's name (for
+/// result parsing) plus the sandbox-ready check command and its build
+/// context.
+#[derive(Debug, Clone)]
+pub struct CheckPlanned {
+    pub probe: String,
+    pub plan: pkg_build::CheckPlan,
 }
 
 /// A non-fatal observation surfaced from a run.

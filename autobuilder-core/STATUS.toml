@@ -2,8 +2,34 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-24"
+last_updated = "2026-06-25"
 notes = """
+2026-06-25: package check (Part 1 of docs/design/package-testing.md).
+A package's own test suite runs as a non-fatal post-gate stage, not a
+build phase. New surface:
+- check_parse.rs: CheckResult {passed/failed/skipped/errored/xfailed,
+  status, extra} + per-probe parsers (automake/cargo/ctest/meson),
+  exported as classify_check. Greenfield; 12 unit tests.
+- ProbePolicy::check_phase_for(probe, src, env) -> Option<Command>:
+  renders [probe.<name>.check] ON DEMAND. check is deliberately NOT in
+  any probe's `phases` array, so build_plan_for stays configure/build/
+  install (the fatal loop); the check command rides separately.
+- default_probes.toml: [probe.*.check] for autotools/make/cmake/meson/
+  cargo (serial; cwd=$build_dir where out-of-tree). FINGERPRINT SHIFTS
+  -- a live data/config/probes.toml must be re-synced from the new
+  default or the farm goes probe-policy-stale.
+- recipe [check] table -> CheckSection {enabled(true)/required(false)/
+  command/args}; CheckOverrides projection; validated (empty command,
+  required-but-disabled). New Error::Check{CommandEmpty,RequiredButDisabled}.
+- ProbePlan.check_command (rendered in collect_build_plans, honoring the
+  [check] override); BuildResult.check: Option<CheckPlanned> {probe,
+  pkg_build::CheckPlan} -- rendered by run() but NOT executed.
+- run_check(&CheckPlanned, timeout) -> CheckResult: the worker calls this
+  once after the repro gate, against the retained build tree (pkg_build::
+  run_check + classify). Non-fatal; only Err on sandbox-launch failure.
+Two foreign RecipeToml literals (dispatcher + autobuilder-deps tests)
+gained `check: Default::default()`. 332 lib tests green (+~20).
+
 2026-06-24: detect() -- resolve the winning probe without building. run()'s
 fetch + unpack + pre-probe-patch + best-probe-wins prologue is factored into
 a shared materialize_and_select helper; detect(tree, probes, config) ->

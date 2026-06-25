@@ -45,6 +45,29 @@ impl Default for BuildOverrides {
     }
 }
 
+/// `[check]` shape -- per-package control of the post-gate test suite.
+/// See docs/design/package-testing.md.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckOverrides {
+    pub enabled: bool,
+    pub required: bool,
+    /// Override the probe's default check command (program + args). When
+    /// `command` is `None`, the probe default runs.
+    pub command: Option<String>,
+    pub args: Vec<String>,
+}
+
+impl Default for CheckOverrides {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            required: false,
+            command: None,
+            args: Vec::new(),
+        }
+    }
+}
+
 /// `[build_deps]` shape -- urlinux package names installed in the
 /// sandbox rootfs before this recipe's probes run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -84,6 +107,7 @@ pub struct OverridesToml {
     pub build_deps: BuildDepsOverrides,
     pub stage: StageOverrides,
     pub build: BuildOverrides,
+    pub check: CheckOverrides,
     /// `[package].exclude` -- glob list of staged paths to prune from
     /// the package before classify/emit.
     pub exclude: Vec<String>,
@@ -119,6 +143,12 @@ impl OverridesToml {
                 timeout_secs: recipe.build.timeout_secs,
                 hardening: recipe.build.hardening,
                 makefile: recipe.build.makefile.clone(),
+            },
+            check: CheckOverrides {
+                enabled: recipe.check.enabled,
+                required: recipe.check.required,
+                command: recipe.check.command.clone(),
+                args: recipe.check.args.clone(),
             },
             exclude: recipe.exclude.clone(),
         }

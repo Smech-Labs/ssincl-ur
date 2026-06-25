@@ -130,6 +130,17 @@ command = "/usr/bin/make"
 cwd = "$build_dir"
 args = ["DESTDIR=$staging", "$jobs_flag", "install"]
 
+# Package check suite. NOT listed in `phases` -- rendered on demand and
+# run as a non-fatal post-gate stage (docs/design/package-testing.md).
+# Serial (no -jN): test harnesses interleave output under parallelism,
+# which muddies the pass/fail/skip parse, and a test suite is not on the
+# build's critical path. automake prints a `# TOTAL/# PASS/# FAIL/...`
+# summary the autotools parser reads.
+[probe.autotools.check]
+command = "/usr/bin/make"
+cwd = "$build_dir"
+args = ["check"]
+
 # ---- make (plain Makefile) -------------------------------------------
 [probe.make]
 phases = ["build", "install"]
@@ -142,6 +153,13 @@ args = ["$jobs_flag", "AR=ar -D", "RANLIB=ranlib -D", "$probe_args"]
 [probe.make.install]
 command = "/usr/bin/make"
 args = ["$probe_args_files", "AR=ar -D", "RANLIB=ranlib -D", "$probe_args_vars", "DESTDIR=$staging", "install"]
+
+# Plain-Makefile `make check`. Many hand-written Makefiles have no check
+# target; the resulting non-zero make exit is recorded as a failed-to-run
+# suite, never a build failure.
+[probe.make.check]
+command = "/usr/bin/make"
+args = ["check"]
 
 # ---- cmake -----------------------------------------------------------
 [probe.cmake]
@@ -170,6 +188,14 @@ args = ["--build", "$build_dir", "-j", "$jobs"]
 command = "/usr/bin/cmake"
 args = ["--install", "$build_dir"]
 
+# ctest in the build tree. Prints a `NN% tests passed, M tests failed out
+# of Z` summary the cmake parser reads. --output-on-failure surfaces a
+# failing test's log into the captured output.
+[probe.cmake.check]
+command = "/usr/bin/ctest"
+cwd = "$build_dir"
+args = ["--output-on-failure"]
+
 # ---- meson + ninja ---------------------------------------------------
 [probe.meson]
 phases = ["configure", "build", "install"]
@@ -197,6 +223,13 @@ args = ["compile", "-C", "$build_dir", "$jobs_serial"]
 command = "/usr/bin/meson"
 args = ["install", "-C", "$build_dir", "--no-rebuild"]
 
+# meson test. Prints an `Ok: N / Expected Fail: .. / Fail: M / ...`
+# summary the meson parser reads (and writes meson-logs/testlog.json).
+# --no-rebuild: tests run against the already-built, gate-verified tree.
+[probe.meson.check]
+command = "/usr/bin/meson"
+args = ["test", "-C", "$build_dir", "--no-rebuild"]
+
 # ---- cargo (Rust) ----------------------------------------------------
 [probe.cargo]
 phases = ["build", "install"]
@@ -211,6 +244,12 @@ args = ["build", "--release", "--locked", "--frozen"]
 [probe.cargo.install]
 command = "/usr/bin/cargo"
 args = ["install", "--path", ".", "--root=$staging/usr", "--locked", "--frozen", "--no-track"]
+
+# cargo test. Prints one `test result: ok. N passed; M failed; K ignored;
+# ...` line per test binary; the cargo parser sums them.
+[probe.cargo.check]
+command = "/usr/bin/cargo"
+args = ["test", "--release", "--locked", "--frozen"]
 
 # ---- go --------------------------------------------------------------
 [probe.go]

@@ -205,6 +205,11 @@ struct ProbeSpec {
     inject_repro: bool,
     inject_floor: bool,
     env: Vec<(String, String)>,
+    // The package check suite command, rendered on demand by
+    // `check_phase_for` -- deliberately NOT part of `phases` (it runs as
+    // a separate, non-fatal post-gate stage, not in the build plan). See
+    // docs/design/package-testing.md.
+    check: Option<RawPhase>,
 }
 
 /// A loaded, validated probe build-flag policy.
@@ -318,6 +323,12 @@ impl ProbePolicy {
                     inject_repro: rp.inject_repro,
                     inject_floor: rp.inject_floor,
                     env: rp.env.into_iter().map(|e| (e.key, e.value)).collect(),
+                    // Retained whether or not "check" is in `phases`: the
+                    // check stage is rendered on demand, not built into the
+                    // plan. A `[probe.x.check]` table with "check" listed in
+                    // phases would still wrap into the fatal loop above; the
+                    // policy convention is to omit it from `phases`.
+                    check: rp.check,
                 },
             );
         }
@@ -368,7 +379,7 @@ impl ProbePolicy {
             for (_, v) in &spec.env {
                 check(v)?;
             }
-            for (_, ph) in &spec.phases {
+            for ph in spec.phases.iter().map(|(_, p)| p).chain(spec.check.as_ref()) {
                 check(&ph.command)?;
                 if let Some(w) = &ph.wrapper {
                     check(w)?;
@@ -419,6 +430,28 @@ impl ProbePolicy {
             sysroot: env.sysroot.clone(),
             work_dir: None,
         }
+    }
+
+    /// Render the probe's package-check command, if it declares one.
+    ///
+    /// Unlike [`build_plan_for`](Self::build_plan_for), this is NOT part
+    /// of the build plan: the autobuilder runs it as a separate non-fatal
+    /// stage after the reproducibility gate (see
+    /// docs/design/package-testing.md). Returns `None` for a probe with no
+    /// `[probe.<name>.check]` table (no autobuilder-runnable suite) and for
+    /// an undefined probe (callers already validated the name against the
+    /// active policy when they built the plan). The rendered `Command`
+    /// carries any working-directory shim itself (e.g. autotools' `make
+    /// check` runs in `$build_dir`), exactly like a phase command.
+    pub fn check_phase_for(
+        &self,
+        probe_name: &str,
+        source_tree: &Path,
+        env: &BuildEnv,
+    ) -> Option<Command> {
+        let raw = self.probes.get(probe_name)?.check.as_ref()?;
+        let ctx = self.ctx_for(source_tree, env);
+        Some(self.render_phase(raw, &ctx))
     }
 
     fn ctx_for(&self, source_tree: &Path, env: &BuildEnv) -> Ctx {
@@ -1153,6 +1186,70 @@ args = ["check"]
         assert!(
             plan.phases.iter().any(|p| matches!(p, Phase::Check(_))),
             "the check phase must wrap to Phase::Check"
+        );
+    }
+
+    fn check_env() -> crate::probe::BuildEnv {
+        crate::probe::BuildEnv {
+            extra_env: vec![],
+            source_date_epoch: 0,
+            arch: "x86_64".into(),
+            staging: std::path::PathBuf::from("/staging"),
+            sysroot: None,
+            probe_args: vec![],
+            libdir: "lib64".into(),
+            serial: false,
+            hardening: false,
+        }
+    }
+
+    #[test]
+    fn check_phase_for_renders_builtin_autotools_make_check() {
+        use std::path::PathBuf;
+        let policy = ProbePolicy::builtin();
+        let cmd = policy
+            .check_phase_for("autotools", &PathBuf::from("/src"), &check_env())
+            .expect("autotools declares a check command");
+        assert_eq!(cmd.program.to_string_lossy(), "/usr/bin/make");
+        assert_eq!(cmd.args, vec!["check".to_string()]);
+        // Rendered out-of-tree, like the build/install phases.
+        assert_eq!(cmd.cwd.as_deref(), Some(std::path::Path::new("/src/build")));
+    }
+
+    #[test]
+    fn check_phase_for_is_none_when_probe_declares_no_check() {
+        use std::path::PathBuf;
+        // `go` ships no [probe.go.check] table -> no autobuilder-runnable
+        // suite, so check_phase_for yields None (recorded as no-suite).
+        let policy = ProbePolicy::builtin();
+        assert!(
+            policy
+                .check_phase_for("go", &PathBuf::from("/src"), &check_env())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn check_phase_for_is_none_for_undefined_probe() {
+        use std::path::PathBuf;
+        let policy = ProbePolicy::builtin();
+        assert!(
+            policy
+                .check_phase_for("not-a-probe", &PathBuf::from("/src"), &check_env())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn check_phase_is_not_in_the_build_plan() {
+        use std::path::PathBuf;
+        // The check command must NOT leak into the fatal phase loop: the
+        // builtin autotools plan is configure/build/install only.
+        let policy = ProbePolicy::builtin();
+        let plan = policy.build_plan_for("autotools", &PathBuf::from("/src"), &check_env());
+        assert!(
+            !plan.phases.iter().any(|p| matches!(p, Phase::Check(_))),
+            "check must run post-gate, never as a build phase"
         );
     }
 

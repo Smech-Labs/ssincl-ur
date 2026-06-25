@@ -2482,6 +2482,7 @@ mod tests {
             manifests,
             payloads: pairs,
             warnings: Vec::new(),
+            check: None,
         }
     }
 

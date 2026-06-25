@@ -126,6 +126,12 @@ pub enum Error {
     #[error("recipe.toml: [build].makefile must be a non-empty filename")]
     BuildMakefileEmpty,
 
+    #[error("recipe.toml: [check].command must be a non-empty program path")]
+    CheckCommandEmpty,
+
+    #[error("recipe.toml: [check].required = true contradicts enabled = false")]
+    CheckRequiredButDisabled,
+
     #[error("patches: {0}")]
     Patches(#[from] autobuilder_patch::Error),
 

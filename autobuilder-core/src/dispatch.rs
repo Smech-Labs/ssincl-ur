@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use pkg_build::BuildPlan;
+use pkg_build::{BuildPlan, Command};
 
 use crate::error::Error;
 use crate::probe::{BuildEnv, Probe};
@@ -13,6 +13,11 @@ use crate::probe::{BuildEnv, Probe};
 pub struct ProbePlan {
     pub probe: String,
     pub plan: BuildPlan,
+    /// The rendered package-check command, if this probe declares one
+    /// and the recipe leaves `[check].enabled` on. NOT part of
+    /// `plan.phases`: the worker runs it as a separate non-fatal stage
+    /// after the reproducibility gate (docs/design/package-testing.md).
+    pub check_command: Option<Command>,
 }
 
 /// Filter a probe set to those whose `applies()` returns true.
@@ -138,6 +143,10 @@ pub fn build_plans(
         .map(|p| ProbePlan {
             probe: p.name().to_string(),
             plan: p.build_plan(source_tree, env),
+            // The check command is rendered in the pipeline's
+            // `collect_build_plans` (which has the recipe `[check]`
+            // override and policy); this lower-level helper has neither.
+            check_command: None,
         })
         .collect()
 }

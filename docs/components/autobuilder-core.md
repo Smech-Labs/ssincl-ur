@@ -42,7 +42,18 @@ pub struct BuildResult {
     pub payloads: Vec<(PathBuf, PathBuf)>,  // (canonical path, on-disk temp file) per .pkg-data;
                                             // payloads stream to disk during emit, not buffered in RAM
     pub warnings: Vec<Warning>,
+    pub check: Option<CheckPlanned>,        // pre-rendered package check; run() does NOT execute it
 }
+
+// Run the package's own test suite once, AFTER the reproducibility gate,
+// against the retained build tree. Non-fatal: a failing/hung/missing suite
+// is recorded, never a build failure. The worker calls this with the
+// BuildResult.check the (first) build produced. See
+// docs/design/package-testing.md.
+pub fn run_check(
+    planned: &CheckPlanned,
+    timeout: Option<Duration>,
+) -> Result<CheckResult, Error>;   // CheckResult {passed, failed, skipped, errored, xfailed, status, extra}
 ```
 
 `RunConfig` bundles the pipeline-level path policy that the

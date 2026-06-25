@@ -12,6 +12,7 @@
 //! `docs/design/autobuilder.md` (pipeline semantics).
 
 mod arch_detect;
+mod check_parse;
 mod dispatch;
 mod elf;
 mod error;
@@ -31,19 +32,20 @@ mod unpack;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
 
+pub use check_parse::{CheckResult, CheckStatus, classify as classify_check};
 pub use dispatch::{ProbePlan, build_plans, detect_applying, filter_disabled, select_winner};
 pub use error::Error;
 pub use fetch::{cache_path, fetch, fetch_all, verify};
 pub use overrides::OverridesToml;
-pub use pipeline::{BUILD_NS_ROOT, PackageIdentity, PrivateKey, RunConfig, detect, run};
+pub use pipeline::{BUILD_NS_ROOT, PackageIdentity, PrivateKey, RunConfig, detect, run, run_check};
 pub use pkg_build::StripPolicy;
 pub use probe::{BuildEnv, PathPattern, Probe, detect_libdir};
 pub use probe_policy::{PolicyError, ProbePolicy};
 pub use recipe::{
-    Abi, BuildDeps, BuildSection, ExtraDeps, PatchEntryRaw, PatchSeriesRaw, Probes, RecipeHeader,
-    RecipeToml, StageRange, parse_recipe, parse_recipe_text, patch_series_for_apply,
+    Abi, BuildDeps, BuildSection, CheckSection, ExtraDeps, PatchEntryRaw, PatchSeriesRaw, Probes,
+    RecipeHeader, RecipeToml, StageRange, parse_recipe, parse_recipe_text, patch_series_for_apply,
 };
-pub use result::{BuildResult, Warning};
+pub use result::{BuildResult, CheckPlanned, Warning};
 pub use sources::{Source, SourceOrigin, SourcesToml, intree_content_digest};
 pub use tree::{LuaScript, UpstreamTree};
 pub use unpack::{ArchiveFormat, detect_format, unpack};

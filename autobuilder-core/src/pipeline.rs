@@ -26,7 +26,7 @@ use crate::probe_policy::ProbePolicy;
 use crate::error::Error;
 use crate::fetch::fetch;
 use crate::probe::{BuildEnv, Probe};
-use crate::result::BuildResult;
+use crate::result::{BuildResult, CheckPlanned};
 use crate::sources::SourceOrigin;
 use crate::tree::UpstreamTree;
 use crate::unpack::unpack;
@@ -323,6 +323,24 @@ pub fn run(
     let build_hostname = config.identity_hint.as_ref().map(|id| {
         pkg_build::canonical_build_hostname(&id.name, &id.version, &id.release.to_string())
     });
+    // Capture the post-gate check (best-probe-wins -> at most one plan
+    // carries a command) BEFORE execute consumes `plans`. It is rendered
+    // here but run by the worker after the reproducibility gate, against
+    // the retained build tree. See docs/design/package-testing.md.
+    let check = plans.iter().find_map(|pp| {
+        pp.check_command.as_ref().map(|cmd| CheckPlanned {
+            probe: pp.probe.clone(),
+            plan: pkg_build::CheckPlan {
+                source_tree: pp.plan.source_tree.clone(),
+                command: cmd.clone(),
+                env: pp.plan.env.clone(),
+                net: pkg_build::NetMode::None,
+                sysroot: pp.plan.sysroot.clone(),
+                work_dir: pp.plan.work_dir.clone(),
+                hostname: build_hostname.clone(),
+            },
+        })
+    });
     let outputs =
         execute_build_plans(plans, &config.work_root, phase_timeout, build_hostname, config.strip)?;
     eprintln!(
@@ -562,7 +580,33 @@ pub fn run(
         manifests,
         payloads,
         warnings,
+        check,
     })
+}
+
+/// Run a pre-rendered package check (from [`BuildResult::check`]) and
+/// classify its output into a [`CheckResult`].
+///
+/// The worker calls this once after the reproducibility gate, against the
+/// retained build tree. It never fails the build: a non-zero, hung, or
+/// crashed suite is recorded in the returned `CheckResult`; the only
+/// `Err` is a sandbox-launch failure (the suite never started). See
+/// docs/design/package-testing.md.
+pub fn run_check(
+    planned: &CheckPlanned,
+    timeout: Option<std::time::Duration>,
+) -> Result<crate::check_parse::CheckResult, Error> {
+    let run = pkg_build::run_check(&planned.plan, timeout).map_err(|e| Error::BuildFailed {
+        probe: planned.probe.clone(),
+        message: format!("check launch failed: {e}"),
+    })?;
+    Ok(crate::check_parse::classify(
+        &planned.probe,
+        &run.stdout,
+        &run.stderr,
+        run.success,
+        run.timed_out,
+    ))
 }
 
 /// Final package coordinate (name / version / release / arch) used
@@ -1727,7 +1771,7 @@ fn execute_build_plans(
 ) -> Result<Vec<(String, BuildOutput)>, Error> {
     let staging_root = work_root.join("staging");
     let mut outputs = Vec::with_capacity(plans.len());
-    for ProbePlan { probe, plan } in plans {
+    for ProbePlan { probe, plan, .. } in plans {
         let staging = staging_root.join(&probe);
         std::fs::create_dir_all(&staging).map_err(|source| Error::Read {
             path: staging.clone(),
@@ -2061,9 +2105,27 @@ fn collect_build_plans(
             // not the probe.
             let mut plan = p.build_plan(&source_tree_in_sandbox, &env);
             plan.work_dir = Some(work_root.clone());
+            // Render the package-check command (run post-gate, never in
+            // the plan above). Disabled -> None; a recipe `[check].command`
+            // overrides the probe default wholesale.
+            let check_command = if tree.overrides.check.enabled {
+                match &tree.overrides.check.command {
+                    Some(cmd) => Some(
+                        pkg_build::Command::new(cmd).args(tree.overrides.check.args.clone()),
+                    ),
+                    None => ProbePolicy::active().check_phase_for(
+                        p.name(),
+                        &source_tree_in_sandbox,
+                        &env,
+                    ),
+                }
+            } else {
+                None
+            };
             ProbePlan {
                 probe: p.name().to_string(),
                 plan,
+                check_command,
             }
         })
         .collect()

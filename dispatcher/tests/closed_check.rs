@@ -45,6 +45,7 @@ fn stub_tree(name: &str) -> UpstreamTree {
         },
         probe_args: BTreeMap::new(),
         build: BuildSection::default(),
+        check: Default::default(),
         classify: Default::default(),
         env: BTreeMap::new(),
         exclude: Vec::new(),
