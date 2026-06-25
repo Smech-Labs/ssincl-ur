@@ -41,6 +41,7 @@ use crate::scratch::{
     load_view_for_closure_nvr as load_scratch_view_for_closure_nvr,
     load_view_for_job as load_scratch_view_for_job,
 };
+use crate::search::{LocalSearch, SearchError, load_search_view};
 use crate::stages::{LocalStages, load_view as load_stages_view};
 use crate::trust::{LocalTrust, load_view as load_trust_view};
 
@@ -71,6 +72,7 @@ pub struct Server {
     local_trust: LocalTrust,
     local_diskfree: LocalDiskFree,
     local_upstreams: LocalUpstreams,
+    local_search: LocalSearch,
 }
 
 impl Server {
@@ -97,6 +99,7 @@ impl Server {
             local_trust: LocalTrust::default(),
             local_diskfree: LocalDiskFree::default(),
             local_upstreams: LocalUpstreams::default(),
+            local_search: LocalSearch::default(),
         })
     }
 
@@ -119,6 +122,7 @@ impl Server {
             local_trust: LocalTrust::default(),
             local_diskfree: LocalDiskFree::default(),
             local_upstreams: LocalUpstreams::default(),
+            local_search: LocalSearch::default(),
         }
     }
 
@@ -228,6 +232,15 @@ impl Server {
         self
     }
 
+    /// Attach the repo-search index path. When `Some` (and the index exists
+    /// at `<data-dir>/state/search.sqlite`), `GET /local/search` opens it
+    /// read-only and projects grouped hits. When `None`, the endpoint
+    /// returns 404.
+    pub fn with_local_search(mut self, ls: LocalSearch) -> Self {
+        self.local_search = ls;
+        self
+    }
+
     /// Synchronous entrypoint. Builds a tokio runtime and runs the
     /// server to completion (graceful shutdown on SIGINT/SIGTERM).
     pub fn run(self) -> Result<(), Error> {
@@ -280,6 +293,7 @@ impl Server {
             self.local_trust,
             self.local_diskfree,
             self.local_upstreams,
+            self.local_search,
         );
 
         let listener = tokio::net::TcpListener::bind(config.listen)
@@ -354,6 +368,7 @@ fn router(
     local_trust: LocalTrust,
     local_diskfree: LocalDiskFree,
     local_upstreams: LocalUpstreams,
+    local_search: LocalSearch,
 ) -> Router {
     let api = Router::new()
         .route("/api/v1/{*rest}", any(proxy::handler))
@@ -406,6 +421,9 @@ fn router(
         .route("/local/upstreams/{name}/disable", post(serve_upstream_disable))
         .route("/local/upstreams/{name}/assign", post(serve_upstream_assign))
         .with_state(local_upstreams);
+    let local_srch = Router::new()
+        .route("/local/search", get(serve_local_search))
+        .with_state(local_search);
     let designer_api = designer_target.map(|t| {
         Router::new()
             .route("/designer/v1/{*rest}", any(proxy::handler))
@@ -435,7 +453,8 @@ fn router(
         .merge(local_tst)
         .merge(local_rnvr)
         .merge(local_df)
-        .merge(local_ups);
+        .merge(local_ups)
+        .merge(local_srch);
     if let Some(designer_api) = designer_api {
         app = app.merge(designer_api);
     }
@@ -668,6 +687,56 @@ async fn serve_local_designer_target(
             json_error(StatusCode::NOT_FOUND, "designer-target", &reason)
         }
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer-target", &reason),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchQuery {
+    /// The search text. Tokenized by repo-search's path/soname-aware matcher;
+    /// a trailing `*` is a prefix query.
+    q: Option<String>,
+    /// Narrow to one document kind (file|provides|requires|recipe_flag|
+    /// source_url|patch|package). Omitted == all kinds, grouped.
+    kind: Option<String>,
+    /// Scope to one repo by name. Omitted == all repos.
+    repo: Option<String>,
+    /// Cap the hit count (clamped server-side). Omitted == default.
+    limit: Option<usize>,
+}
+
+async fn serve_local_search(
+    State(ls): State<LocalSearch>,
+    Query(q): Query<SearchQuery>,
+) -> Response {
+    let Some(db) = ls.db_path.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local search not configured",
+            "dispatch-web was launched without a data-dir, or no index at <data-dir>/state/search.sqlite (has the dispatcher built it yet?)",
+        );
+    };
+    let text = q.q.unwrap_or_default();
+    let text = text.trim();
+    if text.is_empty() {
+        return json_error_static(
+            StatusCode::BAD_REQUEST,
+            "empty query",
+            "provide a non-empty ?q= search term",
+        );
+    }
+    match load_search_view(db, text, q.kind.as_deref(), q.repo.as_deref(), q.limit) {
+        Ok(v) => json_ok(&v),
+        Err(SearchError::EmptyQuery) => json_error_static(
+            StatusCode::BAD_REQUEST,
+            "empty query",
+            "the query tokenized to nothing; try a different term",
+        ),
+        Err(SearchError::BadKind(k)) => {
+            json_error(StatusCode::BAD_REQUEST, "search", &format!("unknown kind {k:?}"))
+        }
+        Err(SearchError::Backend(reason)) => {
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, "search", &reason)
+        }
     }
 }
 

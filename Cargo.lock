@@ -1388,6 +1388,7 @@ dependencies = [
  "pkg-resolve",
  "pkg-sign",
  "repo-layout",
+ "repo-search",
  "rusqlite",
  "serde",
  "serde_json",

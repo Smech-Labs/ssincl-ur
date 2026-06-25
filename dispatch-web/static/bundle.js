@@ -9835,6 +9835,8 @@
         }
       } else if (parts[0] === "runs") {
         view = await viewRuns();
+      } else if (parts[0] === "search") {
+        view = await viewSearch(query);
       } else if (parts[0] === "scratch") {
         // Folded into the closures page (scratch disk footprint section).
         // Redirect so old bookmarks / links keep working.
@@ -9863,6 +9865,171 @@
     main.appendChild(view);
     if (keepScroll || soft) window.scrollTo(0, y);
     scheduleAutoRefresh(parts);
+  }
+
+  // -- Search (repo-search FTS5 index over packages + recipes) -------
+
+  // dispatch-web-local endpoint (not proxied): the dispatcher-written
+  // FTS5 index at <data-dir>/state/search.sqlite, read-only. 404 when no
+  // data-dir or the index has not been built yet.
+  const SEARCH_KINDS = [
+    ["file", "Files"],
+    ["provides", "Provides"],
+    ["requires", "Requires"],
+    ["recipe_flag", "Recipe flags"],
+    ["source_url", "Source URLs"],
+    ["patch", "Patches"],
+    ["package", "Packages"],
+  ];
+
+  async function fetchSearch(qs) {
+    const r = await fetch(`/local/search?${qs}`, {
+      headers: { Accept: "application/json" },
+    });
+    if (!r.ok) {
+      const body = await r.json().catch(() => null);
+      return {
+        ok: false,
+        status: r.status,
+        reason: (body && body.reason) || r.statusText,
+      };
+    }
+    return { ok: true, data: await r.json() };
+  }
+
+  async function viewSearch(query) {
+    const q = (query.get("q") || "").trim();
+    const kind = query.get("kind") || "";
+    const repo = query.get("repo") || "";
+
+    const root = h("section", { class: "search-view" });
+    root.appendChild(h("h1", null, "Search"));
+
+    const input = h("input", {
+      type: "search",
+      class: "search-input",
+      placeholder: "path, soname, flag, url... (trailing * = prefix)",
+      value: q,
+      autofocus: "autofocus",
+    });
+    const kindSel = h(
+      "select",
+      { class: "search-kind" },
+      h("option", { value: "" }, "all kinds"),
+      SEARCH_KINDS.map(([v, label]) =>
+        h("option", v === kind ? { value: v, selected: "selected" } : { value: v }, label),
+      ),
+    );
+    const repoInput = h("input", {
+      type: "text",
+      class: "search-repo",
+      placeholder: "repo (optional)",
+      value: repo,
+    });
+    const form = h(
+      "form",
+      {
+        class: "search-form",
+        onsubmit: (ev) => {
+          ev.preventDefault();
+          const text = input.value.trim();
+          if (!text) return;
+          const p = new URLSearchParams();
+          p.set("q", text);
+          if (kindSel.value) p.set("kind", kindSel.value);
+          if (repoInput.value.trim()) p.set("repo", repoInput.value.trim());
+          window.location.hash = `#/search?${p.toString()}`;
+        },
+      },
+      input,
+      kindSel,
+      repoInput,
+      h("button", { type: "submit" }, "search"),
+    );
+    root.appendChild(form);
+
+    const slot = h("div", { class: "search-results" });
+    root.appendChild(slot);
+
+    if (!q) {
+      slot.appendChild(
+        h(
+          "p",
+          { class: "fg-mute" },
+          "Search installed file paths, capabilities (who provides / who requires a soname), recipe flags, source URLs, and patch text across every package and recipe on this host.",
+        ),
+      );
+      return root;
+    }
+
+    slot.appendChild(renderLoading());
+    const p = new URLSearchParams();
+    p.set("q", q);
+    if (kind) p.set("kind", kind);
+    if (repo) p.set("repo", repo);
+    const res = await fetchSearch(p.toString());
+    clear(slot);
+
+    if (!res.ok) {
+      slot.appendChild(
+        h(
+          "p",
+          { class: "err" },
+          res.status === 404
+            ? `search index unavailable: ${res.reason}`
+            : `search failed: ${res.reason}`,
+        ),
+      );
+      return root;
+    }
+
+    const data = res.data;
+    const ageSecs =
+      data.index_newest_at == null
+        ? null
+        : Math.max(0, Math.floor(Date.now() / 1000) - data.index_newest_at);
+    slot.appendChild(
+      h(
+        "p",
+        { class: "search-meta fg-mute" },
+        `${data.total} hit${data.total === 1 ? "" : "s"}${data.truncated ? " (capped)" : ""} -- ${data.index_documents} documents indexed, ${ageSecs == null ? "freshness unknown" : "updated " + fmtDuration(ageSecs) + " ago"}`,
+      ),
+    );
+
+    if (!data.groups.length) {
+      slot.appendChild(h("p", { class: "fg-mute" }, `no matches for "${q}"`));
+      return root;
+    }
+
+    for (const g of data.groups) {
+      const sec = h("div", { class: "search-group" });
+      sec.appendChild(
+        h("h2", null, g.label, " ", h("span", { class: "fg-mute" }, `(${g.hits.length})`)),
+      );
+      const list = h("ul", { class: "search-hits" });
+      for (const hit of g.hits) {
+        const shown = hit.text.length > 200 ? hit.text.slice(0, 200) + "..." : hit.text;
+        const ns = hit.namespace ? `${hit.namespace}:` : "";
+        const pkgHref = hit.release
+          ? `#/packages/${encodeURIComponent(hit.package)}/${encodeURIComponent(hit.version)}/${encodeURIComponent(hit.release)}`
+          : null;
+        const pkgEl = pkgHref
+          ? h("a", { href: pkgHref }, `${hit.package} ${hit.version}`)
+          : h("span", null, `${hit.package} ${hit.version}`);
+        list.appendChild(
+          h(
+            "li",
+            { class: "search-hit" },
+            h("span", { class: "search-text" }, `${ns}${shown}`),
+            h("span", { class: "search-pkg" }, pkgEl),
+            hit.repo ? h("span", { class: "search-repo-tag fg-mute" }, hit.repo) : null,
+          ),
+        );
+      }
+      sec.appendChild(list);
+      slot.appendChild(sec);
+    }
+    return root;
   }
 
   // -- Upstreams (upstream-watcher health + coverage) ----------------
@@ -10220,6 +10387,7 @@
       navGroup("#/designer", "designer", [["#/closures", "closures"]]),
       h("a", { href: "#/registries" }, "registries"),
       h("a", { href: "#/packages" }, "packages"),
+      h("a", { href: "#/search" }, "search"),
       navGroup("#/upstreams", "supply-chain", [
         ["#/upstreams", "upstreams"],
         ["#/license", "license"],

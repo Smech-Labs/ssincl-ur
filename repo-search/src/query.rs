@@ -17,7 +17,7 @@ pub fn search(db: &Connection, q: &Query) -> Result<Vec<Hit>, Error> {
     }
 
     let mut sql = String::from(
-        "SELECT kind, repo, package, version, arch, namespace, text, source_key, rank \
+        "SELECT kind, repo, package, version, release, arch, namespace, text, source_key, rank \
          FROM documents WHERE documents MATCH ?1",
     );
     let mut binds: Vec<Box<dyn ToSql>> = vec![Box::new(match_expr)];
@@ -42,16 +42,17 @@ pub fn search(db: &Connection, q: &Query) -> Result<Vec<Hit>, Error> {
     let hits = stmt
         .query_map(params_from_iter(binds.iter().map(|b| b.as_ref())), |r| {
             let kind_s: String = r.get(0)?;
-            let rank: f64 = r.get(8)?;
+            let rank: f64 = r.get(9)?;
             Ok(Hit {
                 kind: Kind::from_str(&kind_s).unwrap_or(Kind::Package),
                 repo: r.get(1)?,
                 package: r.get(2)?,
                 version: r.get(3)?,
-                arch: r.get(4)?,
-                namespace: r.get(5)?,
-                text: r.get(6)?,
-                source_key: r.get(7)?,
+                release: r.get(4)?,
+                arch: r.get(5)?,
+                namespace: r.get(6)?,
+                text: r.get(7)?,
+                source_key: r.get(8)?,
                 // bm25 rank is ascending (more negative == better); flip so
                 // higher == better as the public contract promises.
                 score: -rank as f32,

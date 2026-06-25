@@ -1509,3 +1509,44 @@ button.chip mark.booked-term { font-size: inherit; }
    pick lights up in the computed line; the rest stay muted. */
 .corpus-stats .agg-id { color: var(--fg); }
 .corpus-stats .agg-id.agg-id-active { background: #fff3a8; padding: 0 0.2em; }
+
+/* Search view (#/search): the repo-search FTS5 index over packages +
+   recipes. One global box, results grouped by document kind. */
+.search-form {
+  display: flex;
+  gap: 0.5em;
+  flex-wrap: wrap;
+  margin: 0.75em 0 1em;
+}
+.search-form .search-input { flex: 1 1 24em; }
+.search-form input,
+.search-form select,
+.search-form button {
+  font: inherit;
+  padding: 0.35em 0.5em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-panel);
+  color: var(--fg);
+}
+.search-form button { cursor: pointer; }
+.search-form button:hover { border-color: var(--link); color: var(--link); }
+.search-meta { margin: 0 0 1em; font-size: 0.9em; }
+.search-group { margin-bottom: 1.5em; }
+.search-group h2 { font-size: 1.05em; margin: 0 0 0.4em; }
+.search-hits { list-style: none; margin: 0; padding: 0; }
+.search-hit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25em 1em;
+  padding: 0.25em 0;
+  border-bottom: 1px solid var(--border);
+}
+.search-hit .search-text {
+  font-family: var(--mono);
+  flex: 1 1 30em;
+  word-break: break-all;
+}
+.search-hit .search-pkg { flex: 0 0 auto; }
+.search-hit .search-repo-tag { font-size: 0.85em; }

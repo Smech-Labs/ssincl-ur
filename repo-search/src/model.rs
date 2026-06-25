@@ -85,6 +85,7 @@ pub struct Hit {
     pub repo: String,
     pub package: String,
     pub version: String,
+    pub release: String,
     pub arch: String,
     /// Set for capability/flag kinds; None for plain file/url/package.
     pub namespace: Option<String>,

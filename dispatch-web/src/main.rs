@@ -21,8 +21,8 @@ use std::process::ExitCode;
 
 use dispatch_web::{
     Config, Error, LocalCatalog, LocalDesigner, LocalDiskFree, LocalPackages, LocalRepos,
-    LocalScratch, LocalStages, LocalTrust, LocalUpstreams, Server, TokenSource, load_config,
-    resolve_data_dir,
+    LocalScratch, LocalSearch, LocalStages, LocalTrust, LocalUpstreams, Server, TokenSource,
+    load_config, resolve_data_dir,
 };
 use std::sync::Arc;
 
@@ -327,6 +327,18 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         repo_root: repo_root_arc,
     };
 
+    // repo-search index: the dispatcher writes <data-dir>/state/search.sqlite.
+    // None until the dispatcher has built it against this data tree.
+    let local_search = LocalSearch {
+        db_path: resolved.search_db_path.clone().map(Arc::new),
+    };
+    match local_search.db_path.as_deref() {
+        Some(p) => eprintln!("dispatch-web: local search index {}", p.display()),
+        None => {
+            // Silent: the dispatcher has not built the search index yet.
+        }
+    }
+
     let curation_verifier = load_curation_verifier(data_dir, auth_verify_key_override.as_deref());
     match &curation_verifier {
         Some(_) => eprintln!("dispatch-web: upstream curation writes ENABLED (Curator-gated)"),
@@ -352,7 +364,8 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         .with_local_upstreams(LocalUpstreams {
             data_dir: Some(Arc::new(data_dir.to_path_buf())),
             verifier: curation_verifier.map(Arc::new),
-        });
+        })
+        .with_local_search(local_search);
     server.run()?;
     Ok(())
 }

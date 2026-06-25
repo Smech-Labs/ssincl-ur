@@ -60,6 +60,10 @@ repo-layout = { path = "../repo-layout" }
 # than the queries actually need. The SQL is small enough that
 # review-by-comparison-to-designer/migrations/*.sql is honest.
 rusqlite = { workspace = true }
+# Local repo-search read endpoint (`GET /local/search`): open the FTS5 index
+# read-only and project grouped hits. Uses repo-search's public API
+# (open_read_only + search + stats) -- the schema contract, not raw SQL.
+repo-search = { path = "../repo-search" }
 serde_json = { workspace = true }
 # Header disk-free indicator (`GET /local/diskfree`): statvfs the
 # data-dir filesystem. libc is already in the workspace tree

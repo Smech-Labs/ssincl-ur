@@ -4,6 +4,11 @@ spec = "docs/components/repo-search.md"
 progress_pct = 75
 last_updated = "2026-06-25"
 notes = """
+2026-06-25 (later still): Hit gained a `release` field (additive). dispatch-web's
+/local/search deep-links each hit to #/packages/<name>/<version>/<release>; the
+release was already stored in the index (UNINDEXED column), just not surfaced on
+Hit. query.rs SELECT + row map updated. 31 tests green.
+
 2026-06-25 (later): API firmed up against the real dispatcher consumer +
 writer wired in (cross-component, maintainer-authorized). (1) reconcile now
 takes an explicit repo name -- reconcile(db, repo, repo_root) -- because the

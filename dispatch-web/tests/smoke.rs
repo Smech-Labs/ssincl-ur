@@ -150,6 +150,7 @@ fn serve_returns_bundle_js() {
         "viewRepoDetail",
         "viewRuns",
         "viewStages",
+        "viewSearch",
     ] {
         assert!(body.contains(marker), "bundle missing view '{marker}'");
     }
@@ -234,6 +235,22 @@ fn serve_data_dir_local_designer_404_when_absent() {
     let _ = child.kill();
     let _ = child.wait();
     assert_eq!(result.expect("/local/designer"), 404);
+}
+
+#[test]
+fn serve_data_dir_local_search_404_when_index_absent() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
+
+    // No <data-dir>/state/search.sqlite -> the endpoint is not configured.
+    let result = wait_for_status(&listen, "/local/search?q=zlib", Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(result.expect("/local/search"), 404);
 }
 
 #[test]

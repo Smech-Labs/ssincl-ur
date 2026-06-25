@@ -90,6 +90,11 @@ pub struct ResolvedDataDir {
     /// `stage_repo_metadata_dir` pin (which `--stage-repo` can
     /// override); the multi-repo enumeration runs off `repo_root`.
     pub repo_root: Option<PathBuf>,
+    /// repo-search FTS5 index under the conventional location
+    /// `<data-dir>/state/search.sqlite`, written by the dispatcher. `None`
+    /// if the file is absent (the dispatcher has not built the index against
+    /// this data tree yet); the `/local/search` endpoint then returns 404.
+    pub search_db_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,6 +212,13 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         None
     };
 
+    let search_db = layout.state().join("search.sqlite");
+    let search_db_path = if search_db.is_file() {
+        Some(search_db)
+    } else {
+        None
+    };
+
     Ok(ResolvedDataDir {
         config,
         viewer_token,
@@ -221,6 +233,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         scratch_root,
         closures_root,
         repo_root,
+        search_db_path,
     })
 }
 

@@ -1,10 +1,27 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-web.md"
-progress_pct = 97
+progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-06-24"
+last_updated = "2026-06-25"
 notes = """
+2026-06-25: /local/search endpoint + SPA search view (repo-search lane,
+maintainer-authorized). New read-only endpoint
+GET /local/search?q=&kind=&repo=&limit= opens the dispatcher-written FTS5
+index at <data-dir>/state/search.sqlite via repo-search's public API
+(open_read_only + search + stats -- the schema contract, not raw SQL) and
+returns hits grouped by kind (Files / Provides / Requires / Recipe flags /
+Source URLs / Patches / Packages) plus index freshness. 404 when the index is
+absent (the dispatcher has not built it against this data tree yet). New
+src/search.rs (LocalSearch handle + load_search_view); data_dir resolves
+state/search.sqlite; threaded through the server builder like the other local
+handles. SPA: a `search` nav link + #/search view with one global box, a kind
+facet + optional repo filter, results grouped per kind, each hit deep-linking
+to #/packages/<name>/<version>/<release>. 5 load_search_view unit tests + a
+404 smoke; the bundle marker test pins viewSearch. repo-search Hit gained a
+`release` field (additive) so the package deep-link resolves. NOT deployed
+(rebuild + restart the dispatch-web user unit).
+
 2026-06-24: self-hosting fixed-point header badge added; version ordering
 across the packages + scratch views now uses rpmvercmp via
 pkg_resolve::cmp_nvr (release numeric) instead of lexical sort. Upstreams
