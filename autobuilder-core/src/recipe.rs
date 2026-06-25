@@ -170,6 +170,10 @@ pub struct CheckSection {
     /// runs where the default check would; `$build_dir`/`$src` templates
     /// resolve as in a phase. Ignored when `command` is `None`.
     pub cwd: Option<String>,
+    /// Force-pick the test runner instead of auto-detecting it from the
+    /// built tree. Names the parser (and, for `gtest`, swaps the command to
+    /// run the detected binaries). One of [`crate::check_detect::RUNNERS`].
+    pub runner: Option<String>,
 }
 
 impl Default for CheckSection {
@@ -180,6 +184,7 @@ impl Default for CheckSection {
             command: None,
             args: Vec::new(),
             cwd: None,
+            runner: None,
         }
     }
 }
@@ -360,6 +365,8 @@ struct RawCheck {
     args: Vec<String>,
     #[serde(default)]
     cwd: Option<String>,
+    #[serde(default)]
+    runner: Option<String>,
 }
 
 impl Default for RawCheck {
@@ -370,6 +377,7 @@ impl Default for RawCheck {
             command: None,
             args: Vec::new(),
             cwd: None,
+            runner: None,
         }
     }
 }
@@ -499,6 +507,11 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             return Err(Error::CheckCwdWithoutCommand);
         }
     }
+    if let Some(r) = &raw.check.runner {
+        if !crate::check_detect::is_runner(r) {
+            return Err(Error::CheckRunnerUnknown(r.clone()));
+        }
+    }
     if raw.check.required && !raw.check.enabled {
         return Err(Error::CheckRequiredButDisabled);
     }
@@ -584,6 +597,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             command: raw.check.command,
             args: raw.check.args,
             cwd: raw.check.cwd,
+            runner: raw.check.runner,
         },
         classify: ClassifyOverrides { prepend },
         env: raw.env,
@@ -1863,6 +1877,60 @@ cwd = ""
             ),
         );
         assert!(matches!(parse_recipe(&root), Err(Error::CheckCwdEmpty)));
+    }
+
+    #[test]
+    fn check_runner_force_pick_parses() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[check]
+runner = "gtest"
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.check.runner.as_deref(), Some("gtest"));
+    }
+
+    #[test]
+    fn check_runner_unknown_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[check]
+runner = "pytest"
+"#
+            ),
+        );
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::CheckRunnerUnknown(_))
+        ));
     }
 
     #[test]

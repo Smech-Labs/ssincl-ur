@@ -499,11 +499,17 @@ hardening = false
 #   probe's own check cwd (typically `$build_dir`), so the override runs
 #   where the default check would; `$build_dir`/`$src` resolve as in a
 #   phase. No effect without command.
+# runner: force-pick the test runner instead of auto-detecting it from the
+#   built tree. One of make/autotools/cmake/ctest/meson/cargo/autotest/
+#   dejagnu/gtest/prove/tap. Names the result parser; `gtest` also runs the
+#   detected GoogleTest binaries instead of the build system's check. Omit
+#   to auto-detect (gtest binaries -> gtest, else the build probe default).
 enabled = true
 required = false
 command = "make"
 args = ["check"]
 cwd = "$build_dir"
+runner = "gtest"
 
 [classify]
 # Prepend classify rules ahead of the defaults. Each rule routes a

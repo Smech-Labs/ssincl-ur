@@ -138,6 +138,9 @@ pub enum Error {
     #[error("recipe.toml: [check].cwd has no effect without [check].command")]
     CheckCwdWithoutCommand,
 
+    #[error("recipe.toml: [check].runner '{0}' is not a known runner")]
+    CheckRunnerUnknown(String),
+
     #[error("patches: {0}")]
     Patches(#[from] autobuilder_patch::Error),
 

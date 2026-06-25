@@ -12,6 +12,7 @@
 //! `docs/design/autobuilder.md` (pipeline semantics).
 
 mod arch_detect;
+mod check_detect;
 mod check_parse;
 mod dispatch;
 mod elf;

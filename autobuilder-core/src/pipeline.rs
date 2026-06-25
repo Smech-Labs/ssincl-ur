@@ -323,26 +323,46 @@ pub fn run(
     let build_hostname = config.identity_hint.as_ref().map(|id| {
         pkg_build::canonical_build_hostname(&id.name, &id.version, &id.release.to_string())
     });
-    // Capture the post-gate check (best-probe-wins -> at most one plan
-    // carries a command) BEFORE execute consumes `plans`. It is rendered
-    // here but run by the worker after the reproducibility gate, against
-    // the retained build tree. See docs/design/package-testing.md.
-    let check = plans.iter().find_map(|pp| {
-        pp.check_command.as_ref().map(|cmd| CheckPlanned {
-            probe: pp.probe.clone(),
-            plan: pkg_build::CheckPlan {
-                source_tree: pp.plan.source_tree.clone(),
-                command: cmd.clone(),
-                env: pp.plan.env.clone(),
-                net: pkg_build::NetMode::None,
-                sysroot: pp.plan.sysroot.clone(),
-                work_dir: pp.plan.work_dir.clone(),
-                hostname: build_hostname.clone(),
-            },
+    // Capture the post-gate check SEED (best-probe-wins -> at most one plan
+    // carries a command) BEFORE execute consumes `plans`: the winning probe
+    // and its default check command. The runner is resolved AFTER the build,
+    // once the built tree exists (gtest detection needs the binaries). It is
+    // rendered here but run by the worker after the reproducibility gate.
+    // See docs/design/package-testing.md.
+    let check_seed = plans.iter().find_map(|pp| {
+        pp.check_command.as_ref().map(|cmd| {
+            (
+                pp.probe.clone(),
+                pkg_build::CheckPlan {
+                    source_tree: pp.plan.source_tree.clone(),
+                    command: cmd.clone(),
+                    env: pp.plan.env.clone(),
+                    net: pkg_build::NetMode::None,
+                    sysroot: pp.plan.sysroot.clone(),
+                    work_dir: pp.plan.work_dir.clone(),
+                    hostname: build_hostname.clone(),
+                },
+            )
         })
     });
     let outputs =
         execute_build_plans(plans, &config.work_root, phase_timeout, build_hostname, config.strip)?;
+    // Post-build runner resolution: a `[check].runner` force-pick wins, else
+    // auto-detect (gtest binaries in the built tree), else the build probe's
+    // default. `gtest` swaps the command to run the detected binaries; an
+    // explicit `[check].command` is always respected.
+    let check = check_seed.map(|(probe, mut plan)| {
+        let (runner, swapped) = crate::check_detect::resolve(
+            tree.overrides.check.runner.as_deref(),
+            tree.overrides.check.command.is_some(),
+            &config.work_root,
+            &probe,
+        );
+        if let Some(cmd) = swapped {
+            plan.command = cmd;
+        }
+        CheckPlanned { probe, runner, plan }
+    });
     eprintln!(
         "autobuilder-core: build complete, {} probe(s) produced output:",
         outputs.len()
@@ -601,7 +621,7 @@ pub fn run_check(
         message: format!("check launch failed: {e}"),
     })?;
     Ok(crate::check_parse::classify(
-        &planned.probe,
+        &planned.runner,
         &run.stdout,
         &run.stderr,
         run.success,

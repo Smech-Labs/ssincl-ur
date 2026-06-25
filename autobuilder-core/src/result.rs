@@ -28,11 +28,15 @@ pub struct BuildResult {
 }
 
 /// A rendered-but-not-run package check: the winning probe's name (for
-/// result parsing) plus the sandbox-ready check command and its build
-/// context.
+/// diagnostics), the detected/forced test runner (the result-parser
+/// dispatch key), and the sandbox-ready check command and its build context.
 #[derive(Debug, Clone)]
 pub struct CheckPlanned {
     pub probe: String,
+    /// Parser dispatch key from [`crate::check_detect`] -- the build-probe
+    /// default, an auto-detected runner (gtest), or a `[check].runner`
+    /// force-pick. Usually equals `probe` for build-system checks.
+    pub runner: String,
     pub plan: pkg_build::CheckPlan,
 }
 

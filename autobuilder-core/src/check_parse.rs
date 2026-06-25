@@ -542,31 +542,34 @@ fn parse_automake_serial(text: &str) -> Option<CheckResult> {
 /// gtest adds `[ SKIPPED ] N tests.`. Detection requires the PASSED line or
 /// the `[==========] N tests ... ran` total.
 fn parse_gtest(text: &str) -> Option<CheckResult> {
-    let mut passed: Option<u32> = None;
+    let mut passed: u32 = 0;
     let mut failed: u32 = 0;
     let mut skipped: u32 = 0;
-    let mut ran = false;
+    let mut seen = false;
+    // The detector may run several gtest binaries back to back, each with its
+    // own summary; sum across all blocks (like automake's per-subdir boxes).
     for line in text.lines() {
         let l = line.trim_start();
         if let Some(rest) = l.strip_prefix("[  PASSED  ]") {
-            passed = first_u32(rest);
+            passed += first_u32(rest).unwrap_or(0);
+            seen = true;
         } else if let Some(rest) = l.strip_prefix("[  FAILED  ]") {
             if let Some(n) = leading_u32(rest) {
-                failed = n;
+                failed += n;
             }
         } else if let Some(rest) = l.strip_prefix("[ SKIPPED ]") {
-            skipped = first_u32(rest).unwrap_or(0);
+            skipped += first_u32(rest).unwrap_or(0);
         } else if let Some(rest) = l.strip_prefix("[==========]") {
             if rest.contains("ran") {
-                ran = true;
+                seen = true;
             }
         }
     }
-    if passed.is_none() && !ran {
+    if !seen {
         return None;
     }
     Some(CheckResult {
-        passed: passed.unwrap_or(0),
+        passed,
         failed,
         skipped,
         ..CheckResult::default()
@@ -982,6 +985,22 @@ SKIP: t-cipher-gcm
         let text = "[==========] 5 tests from 1 test suite ran.\n[  PASSED  ] 5 tests.\n";
         let r = parse_gtest(text).unwrap();
         assert_eq!((r.passed, r.failed), (5, 0));
+    }
+
+    #[test]
+    fn gtest_sums_multiple_binaries() {
+        // The detector runs several gtest binaries back to back; counts sum.
+        let text = "\
+[==========] 3 tests from 1 test suite ran.
+[  PASSED  ] 3 tests.
+[==========] 4 tests from 2 test suites ran.
+[  PASSED  ] 2 tests.
+[  FAILED  ] 2 tests, listed below:
+[  FAILED  ] B.x
+[  FAILED  ] B.y
+";
+        let r = parse_gtest(text).unwrap();
+        assert_eq!((r.passed, r.failed), (5, 2));
     }
 
     // --- DejaGnu ---

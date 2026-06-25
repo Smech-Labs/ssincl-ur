@@ -59,6 +59,9 @@ pub struct CheckOverrides {
     /// probe's check cwd (typically `$build_dir`). Ignored without
     /// `command`.
     pub cwd: Option<String>,
+    /// Force-pick the test runner instead of auto-detecting it from the
+    /// built tree. `None` auto-detects.
+    pub runner: Option<String>,
 }
 
 impl Default for CheckOverrides {
@@ -69,6 +72,7 @@ impl Default for CheckOverrides {
             command: None,
             args: Vec::new(),
             cwd: None,
+            runner: None,
         }
     }
 }
@@ -155,6 +159,7 @@ impl OverridesToml {
                 command: recipe.check.command.clone(),
                 args: recipe.check.args.clone(),
                 cwd: recipe.check.cwd.clone(),
+                runner: recipe.check.runner.clone(),
             },
             exclude: recipe.exclude.clone(),
         }

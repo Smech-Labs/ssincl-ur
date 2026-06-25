@@ -132,6 +132,22 @@ most-specific-first order:
 `cmake` is ctest-summary then GoogleTest; `meson` is its own summary then
 bare TAP.
 
+### Runner detection
+
+Which parser applies follows from which *runner* ran, and the build
+probe's default (`make check` / `ctest` / ...) does not always run the
+real suite -- a project may ship GoogleTest binaries the default never
+invokes. After the build (when the binaries exist), the check resolves a
+runner from the built tree: a `[check].runner` force-pick wins; otherwise
+auto-detection (GoogleTest binaries -- executables whose `DT_NEEDED`
+carries `libgtest*` -- run as `gtest`); otherwise the build probe's
+default. The `gtest` runner swaps the command to run the detected
+binaries (summed across binaries); other force-picks keep the build
+system's check command and only change the parser. An explicit
+`[check].command` is always respected. Detection sees only what the build
+already produced -- a suite whose test binaries are built by `make check`
+itself (not `make`) needs a `[check].command` that builds them first.
+
 These are pure functions over bytes and are fuzzed and proptested like
 every other parser in the workspace (the format-class rules in
 [`testing.md`](testing.md) apply), with a conformance corpus of real
