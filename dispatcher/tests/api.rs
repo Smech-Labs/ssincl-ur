@@ -250,6 +250,7 @@ fn seed_jobs(fx: &Fixture, n: usize) {
             failure_kind: None,
             version: String::new(),
             release: 0,
+            check: None,
         };
         fx.state.create_job(&job).unwrap();
     }
@@ -1255,6 +1256,7 @@ fn make_job_with_events(state: &SqliteStateStore, recipe: &str, events: &[JobEve
             failure_kind: None,
             version: String::new(),
             release: 0,
+            check: None,
     };
     state.create_job(&job).unwrap();
     for e in events {
@@ -1959,6 +1961,7 @@ async fn slots_reports_capacity_and_running_pending_counts() {
         failure_kind: None,
         version: String::new(),
         release: 0,
+        check: None,
     };
     fx.state.create_job(&mk("J-R1", JobState::Running)).unwrap();
     fx.state.create_job(&mk("J-R2", JobState::Running)).unwrap();

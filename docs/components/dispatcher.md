@@ -533,8 +533,11 @@ re-classified.
         each worker:
             fetch inputs (recipe.toml `[[source]]` + tarballs verified by sha256)
             materialise buildroot from prior stage repo
-            invoke autobuilder-core (configure/build/check/install)
+            invoke autobuilder-core (configure/build/install)
             run reproducibility gate (two builds, byte-compare)
+            run package check ONCE post-gate against the retained build-1
+              tree (non-fatal; records pass/fail/skip into the jobs row's
+              check_* columns; see docs/design/package-testing.md)
             request signatures via signing service
             stream events back via the per-job event file
             choose publish target:

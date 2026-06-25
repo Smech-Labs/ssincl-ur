@@ -1009,6 +1009,7 @@ mod tests {
             failure_kind: None,
             version: String::new(),
             release: 0,
+            check: None,
         };
         store.create_job(&job).expect("create job");
         if state != JobState::Pending {

@@ -813,6 +813,7 @@ fn executor_skips_run_record_for_scratch_run() {
         failure_kind: None,
         version: String::new(),
         release: 0,
+        check: None,
     };
     state.create_job(&job).unwrap();
 

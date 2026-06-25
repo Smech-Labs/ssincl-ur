@@ -59,6 +59,7 @@ fn sample_job(id: &str, run_id: &str, recipe: &str, layer: u32, state: JobState)
             failure_kind: None,
             version: String::new(),
             release: 0,
+            check: None,
     }
 }
 

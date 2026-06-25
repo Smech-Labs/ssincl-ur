@@ -1,6 +1,6 @@
 use autobuilder_api::{
-    ArtifactRef, Job, JobEvent, JobFailureKind, JobId, JobState, RegistryName, Run, RunId,
-    RunSummary, StageRepoName,
+    ArtifactRef, CheckCounts, Job, JobEvent, JobFailureKind, JobId, JobState, RegistryName, Run,
+    RunId, RunSummary, StageRepoName,
 };
 use serde::{Deserialize, Serialize};
 
@@ -78,6 +78,13 @@ pub trait StateStore: Send + Sync {
         id: &JobId,
         kind: JobFailureKind,
     ) -> Result<(), Error>;
+    /// Record the package-check (test-suite) result for a job. Called by
+    /// the worker after the reproducibility gate, against the retained
+    /// build tree. Unconditional, idempotent, and a no-op on an unknown
+    /// id -- same contract as [`Self::set_job_failure_kind`]. Advisory
+    /// data: it never affects the job's state. See
+    /// docs/design/package-testing.md.
+    fn set_job_check_result(&self, id: &JobId, check: &CheckCounts) -> Result<(), Error>;
     /// Increment a job's interrupt counter (incremented once each
     /// time startup reconciliation finds the job interrupted by a
     /// daemon death) and return the new value. The caller compares it

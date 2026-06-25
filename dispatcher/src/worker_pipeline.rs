@@ -732,6 +732,36 @@ fn run_real_pipeline(
     );
     let result = first;
 
+    // Package check (Part 1, docs/design/package-testing.md): run the
+    // recipe's own test suite ONCE, now that the build has reproduced,
+    // against the retained build-1 tree. Advisory data -- a failing,
+    // hung, or missing suite is recorded, never a build failure -- so
+    // every step here is best-effort and never returns early.
+    if let Some(planned) = &result.check {
+        phase_start("check");
+        let check_started = Instant::now();
+        // The check command's work_dir is the `build` symlink; the second
+        // run left it pointing at build-2, so re-point it at build-1.
+        if let Err(e) = point_build_symlink(&build_link, &first_target) {
+            eprintln!("worker: check skipped, could not re-point build tree: {e}");
+        } else {
+            match autobuilder_core::run_check(planned, None) {
+                Ok(cr) => {
+                    let counts = check_counts_from(&cr);
+                    eprintln!(
+                        "worker: check {} -- {} passed, {} failed, {} skipped",
+                        counts.status, counts.passed, counts.failed, counts.skipped,
+                    );
+                    if let Err(e) = store.set_job_check_result(&phase_jid, &counts) {
+                        eprintln!("worker: failed to record check result: {e}");
+                    }
+                }
+                Err(e) => eprintln!("worker: check did not run: {e}"),
+            }
+        }
+        phase_end("check", check_started.elapsed().as_secs());
+    }
+
     phase_start("publish");
     let publish_started = Instant::now();
     let mut items = Vec::with_capacity(result.manifests.len());
@@ -1682,6 +1712,27 @@ fn merge_build_dep_names(
     out.sort();
     out.dedup();
     out
+}
+
+/// Project an autobuilder-core `CheckResult` onto the wire `CheckCounts`
+/// (status enum -> snake_case token, counts widened to the wire shape).
+fn check_counts_from(cr: &autobuilder_core::CheckResult) -> autobuilder_api::CheckCounts {
+    use autobuilder_core::CheckStatus;
+    let status = match cr.status {
+        CheckStatus::Ran => "ran",
+        CheckStatus::NoSuite => "no_suite",
+        CheckStatus::ParseError => "parse_error",
+        CheckStatus::FailedToRun => "failed_to_run",
+    };
+    autobuilder_api::CheckCounts {
+        passed: cr.passed,
+        failed: cr.failed,
+        skipped: cr.skipped,
+        errored: cr.errored,
+        xfailed: cr.xfailed,
+        status: status.to_string(),
+        extra: cr.extra.clone(),
+    }
 }
 
 /// - Warning lists are not compared. Warnings are advisory.

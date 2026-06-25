@@ -346,6 +346,7 @@ fn write_run_record_persists_toml_under_runs() {
             failure_kind: None,
             version: String::new(),
             release: 0,
+            check: None,
         }],
     };
     p.write_run_record(&StageRepoName::from("test"), &record)

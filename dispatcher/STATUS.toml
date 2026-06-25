@@ -2,8 +2,29 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-24"
+last_updated = "2026-06-25"
 notes = """
+2026-06-25: package check produce-side (Part 1 of
+docs/design/package-testing.md). orchestrator.db v8 adds nullable
+check_{passed,failed,skipped,errored,xfailed,status,extra} columns on
+jobs. New StateStore::set_job_check_result writes them (idempotent,
+no-op on unknown id, never gates the job); row_to_job reads them back
+into Job.check (a check ran iff check_status is non-NULL). The wire Job
+carries it across the API to designer.
+
+worker run_real_pipeline: after the reproducibility gate passes, if the
+first build's BuildResult.check is Some, re-point the `build` symlink at
+build-1 and call autobuilder_core::run_check ONCE against that retained
+tree (the second run left the symlink at build-2). The CheckResult is
+projected to CheckCounts (check_counts_from) and stored. All best-effort:
+a failing/hung/missing suite logs and continues -- the check never fails
+the build. New "check" progress phase between repro and publish.
+
+Tests: state_sqlite check round-trip + unknown-id no-op; StubState gains
+the trait method. ~14 Job literals across dispatcher (+autobuilder-api,
+designer) gained `check` (None) as forced fixups of the wire field. 242
+lib tests green. DEPLOY: rebuild + restart; v8 migration auto-applies.
+
 2026-06-24: build floor reshaped + bootstrap round driver landed. The
 build sysroot floor is now curated, cached, and usrmerged: human/runtime
 and source/mod subpackages dropped from the floor; needed-host vs

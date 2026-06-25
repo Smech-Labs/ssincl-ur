@@ -161,6 +161,7 @@ fn seed_run_and_job(state: &SqliteStateStore, run_id: &str, job_id: &str, recipe
             failure_kind: None,
             version: String::new(),
             release: 0,
+            check: None,
     };
     state.create_job(&job).unwrap();
 }
@@ -345,6 +346,7 @@ fn demo_worker_unknown_stage_repo_errors() {
             failure_kind: None,
             version: String::new(),
             release: 0,
+            check: None,
     };
     fx.state.create_job(&job).unwrap();
 
@@ -789,6 +791,7 @@ fn demo_worker_unknown_registry_errors() {
             failure_kind: None,
             version: String::new(),
             release: 0,
+            check: None,
     };
     fx.state.create_job(&job).unwrap();
 
@@ -1115,6 +1118,7 @@ fn seed_scratch_run_and_job(
         failure_kind: None,
         version: String::new(),
         release: 0,
+        check: None,
     };
     state.create_job(&job).unwrap();
 }

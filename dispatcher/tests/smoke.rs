@@ -196,6 +196,13 @@ impl StateStore for StubState {
     fn set_dep_fingerprint(&self, _: &JobId, _: &str) -> Result<(), Error> {
         Ok(())
     }
+    fn set_job_check_result(
+        &self,
+        _: &JobId,
+        _: &autobuilder_api::CheckCounts,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
     fn bump_interrupt_count(&self, _: &JobId) -> Result<u32, Error> {
         Ok(1)
     }

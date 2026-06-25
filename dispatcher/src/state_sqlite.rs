@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use autobuilder_api::{
-    ArtifactRef, BuildMode, Job, JobEvent, JobFailureKind, JobId, JobState, RecipeName,
-    RegistryName, Run, RunId, RunSummary, StageRepoName, Trigger,
+    ArtifactRef, BuildMode, CheckCounts, Job, JobEvent, JobFailureKind, JobId, JobState,
+    RecipeName, RegistryName, Run, RunId, RunSummary, StageRepoName, Trigger,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -142,6 +142,20 @@ const MIGRATIONS: &[&str] = &[
     // public Run wire type (run-manifest format) on purpose. See
     // docs/components/dispatcher.md "Closure store".
     "ALTER TABLE runs ADD COLUMN closure_store TEXT;",
+    // v8: package-check (test-suite) result, written by the worker after
+    // the reproducibility gate. All NULL when no check ran (recipe
+    // disabled it, the probe has no suite, or the row predates this) --
+    // advisory data, never gates the job. check_status is the snake_case
+    // token (ran / no_suite / parse_error / failed_to_run); check_extra
+    // is a JSON object of per-probe numbers. See
+    // docs/design/package-testing.md.
+    "ALTER TABLE jobs ADD COLUMN check_passed  INTEGER;
+     ALTER TABLE jobs ADD COLUMN check_failed  INTEGER;
+     ALTER TABLE jobs ADD COLUMN check_skipped INTEGER;
+     ALTER TABLE jobs ADD COLUMN check_errored INTEGER;
+     ALTER TABLE jobs ADD COLUMN check_xfailed INTEGER;
+     ALTER TABLE jobs ADD COLUMN check_status  TEXT;
+     ALTER TABLE jobs ADD COLUMN check_extra   TEXT;",
 ];
 
 impl SqliteStateStore {
@@ -334,12 +348,39 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Result<Job, Error>> {
     let failure_kind_str: Option<String> = row.get("failure_kind")?;
     let version: String = row.get("version")?;
     let release: u64 = row.get("release")?;
+    let check_status: Option<String> = row.get("check_status")?;
+    let check_passed: Option<i64> = row.get("check_passed")?;
+    let check_failed: Option<i64> = row.get("check_failed")?;
+    let check_skipped: Option<i64> = row.get("check_skipped")?;
+    let check_errored: Option<i64> = row.get("check_errored")?;
+    let check_xfailed: Option<i64> = row.get("check_xfailed")?;
+    let check_extra_json: Option<String> = row.get("check_extra")?;
 
     Ok((|| -> Result<Job, Error> {
         let state = parse_job_state(&state_str)?;
         let artifacts: Vec<ArtifactRef> = serde_json::from_str(&artifacts_json)?;
         let failure_kind = match failure_kind_str.as_deref() {
             Some(s) => Some(parse_failure_kind(s)?),
+            None => None,
+        };
+        // A check ran iff check_status is set; the count columns then
+        // carry data (NULL -> 0). check_extra is a JSON object map.
+        let check = match check_status {
+            Some(status) => {
+                let extra = match check_extra_json.as_deref() {
+                    Some(j) => serde_json::from_str(j)?,
+                    None => std::collections::BTreeMap::new(),
+                };
+                Some(CheckCounts {
+                    passed: check_passed.unwrap_or(0) as u32,
+                    failed: check_failed.unwrap_or(0) as u32,
+                    skipped: check_skipped.unwrap_or(0) as u32,
+                    errored: check_errored.unwrap_or(0) as u32,
+                    xfailed: check_xfailed.unwrap_or(0) as u32,
+                    status,
+                    extra,
+                })
+            }
             None => None,
         };
         Ok(Job {
@@ -358,9 +399,7 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Result<Job, Error>> {
             failure_kind,
             version,
             release,
-            // Populated from the check_* columns once they carry data;
-            // wired in the dispatcher check-result step.
-            check: None,
+            check,
         })
     })())
 }
@@ -569,6 +608,31 @@ impl StateStore for SqliteStateStore {
         let _ = conn.execute(
             "UPDATE jobs SET failure_kind = ?1 WHERE id = ?2",
             params![failure_kind_str(kind), id.as_str()],
+        )?;
+        Ok(())
+    }
+
+    fn set_job_check_result(&self, id: &JobId, check: &CheckCounts) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        let extra = serde_json::to_string(&check.extra)?;
+        // Idempotent, state-agnostic, no-op on unknown id -- same
+        // contract as set_job_failure_kind. Advisory data; never gates
+        // the job. check_status being non-NULL is what marks "a check
+        // ran" when the row is read back.
+        let _ = conn.execute(
+            "UPDATE jobs SET check_passed = ?1, check_failed = ?2, check_skipped = ?3, \
+             check_errored = ?4, check_xfailed = ?5, check_status = ?6, check_extra = ?7 \
+             WHERE id = ?8",
+            params![
+                check.passed as i64,
+                check.failed as i64,
+                check.skipped as i64,
+                check.errored as i64,
+                check.xfailed as i64,
+                check.status,
+                extra,
+                id.as_str(),
+            ],
         )?;
         Ok(())
     }
@@ -941,6 +1005,7 @@ mod tests {
             failure_kind: None,
             version: "1.0".to_string(),
             release: 1,
+            check: None,
         };
         store.create_job(&job).expect("create_job");
     }
@@ -973,6 +1038,60 @@ mod tests {
         // an error -- the convergence stamp races job cleanup.
         store
             .set_dep_fingerprint(&JobId("ghost".to_string()), "x")
+            .expect("noop ok");
+    }
+
+    #[test]
+    fn check_result_roundtrips_and_absent_reads_none() {
+        let store = SqliteStateStore::open_in_memory().expect("open");
+        seed_job(&store, "run1", "job1", "gcc");
+
+        // No check recorded yet -> Job.check is None.
+        let job = store.get_job(&JobId("job1".to_string())).unwrap().unwrap();
+        assert!(job.check.is_none());
+
+        let mut extra = std::collections::BTreeMap::new();
+        extra.insert("xpass".to_string(), 2i64);
+        store
+            .set_job_check_result(
+                &JobId("job1".to_string()),
+                &CheckCounts {
+                    passed: 40,
+                    failed: 1,
+                    skipped: 3,
+                    errored: 0,
+                    xfailed: 0,
+                    status: "ran".to_string(),
+                    extra: extra.clone(),
+                },
+            )
+            .expect("set check");
+
+        let job = store.get_job(&JobId("job1".to_string())).unwrap().unwrap();
+        let c = job.check.expect("check recorded");
+        assert_eq!(c.passed, 40);
+        assert_eq!(c.failed, 1);
+        assert_eq!(c.skipped, 3);
+        assert_eq!(c.status, "ran");
+        assert_eq!(c.extra, extra);
+    }
+
+    #[test]
+    fn set_job_check_result_on_unknown_job_is_a_noop() {
+        let store = SqliteStateStore::open_in_memory().expect("open");
+        store
+            .set_job_check_result(
+                &JobId("ghost".to_string()),
+                &CheckCounts {
+                    passed: 1,
+                    failed: 0,
+                    skipped: 0,
+                    errored: 0,
+                    xfailed: 0,
+                    status: "ran".to_string(),
+                    extra: Default::default(),
+                },
+            )
             .expect("noop ok");
     }
 
