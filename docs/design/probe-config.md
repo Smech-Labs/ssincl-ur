@@ -274,6 +274,30 @@ GO111MODULE = "on"
 CGO_ENABLED = "0"
 ```
 
+### The check phase
+
+A `[probe.<name>.check]` block declares the command that runs the
+package's own test suite (`make check`, `ctest`, `meson test`,
+`cargo test`). It has the same shape as any other phase block (`command`,
+`args`, optional `wrapper`/`cwd`), but it is **not** listed in the
+probe's `phases` array and is therefore never part of the normal build
+plan. The autobuilder renders it on demand, after the reproducibility
+gate, via `ProbePolicy::check_phase_for`, and runs it as a separate
+non-fatal stage against the built tree -- see
+[`package-testing.md`](package-testing.md). A probe with no `check` block
+has no autobuilder-runnable suite (recorded as `no-suite`).
+
+```toml
+[probe.autotools.check]
+command = "/usr/bin/make"
+cwd     = "$build_dir"
+args    = ["check"]
+```
+
+The recipe `[check]` table (`enabled`, `command`/`args` override) layers
+on top of this default exactly as `[probe_args]`/`[env]` layer on the
+phase commands.
+
 The remaining probes follow the same shape; their phase maps:
 
 | Probe | Phases | Notable fixed env | inject_repro |

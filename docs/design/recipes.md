@@ -483,6 +483,23 @@ serial = true
 timeout_secs = 172800
 hardening = false
 
+[check]
+# Per-package control of the post-gate test suite (`make check` and the
+# per-probe equivalents). The check pass runs ONCE after the
+# reproducibility gate, against the built tree, and is non-fatal: its
+# pass/fail/skip result is recorded locally but never blocks the build.
+# See package-testing.md. Most recipes omit this table entirely.
+#
+# enabled (default true): false skips the check pass for a suite that is
+#   hopelessly flaky, hangs, or is wrong to run in a hermetic sandbox.
+# required (default false): RESERVED. A future opt-in where a specific
+#   package's suite gates promotion. Off by default and during bring-up.
+# command / args: override the probe's default check command.
+enabled = true
+required = false
+command = "make"
+args = ["check"]
+
 [classify]
 # Prepend classify rules ahead of the defaults. Each rule routes a
 # path pattern to a subpackage target. Rarely needed.

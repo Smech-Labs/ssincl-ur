@@ -5,7 +5,9 @@ Terminology used across Ur Linux design and code.
 | Term | Meaning |
 |---|---|
 | **autobuilder** | The pipeline that consumes an upstream tarball + nudges and produces signed `.pkg-meta` manifests. Replaces hand-written specs entirely. |
+| **`build_metrics`** | Designer-journal SQLite table mirroring per-build test results, keyed by `(recipe_name, version, release, arch, closure_id)`. Powers the cross-closure test-result diff. Local-only, never in an artifact. See [`design/package-testing.md`](design/package-testing.md). |
 | **capability** | A namespaced provides/requires token, `namespace:name` (e.g. `soname:libc.so.6`, `pkgconfig:zlib`, `interp:/usr/bin/perl`). Manifests carry `[deps.provides]` / `[deps.requires]` tables keyed by capability; `pkg-resolve` and `repo-search` match against them. The namespace partitions the matching domain so a soname never collides with a pkg-config name. |
+| **check phase** | The package's own test suite (`make check`, `cargo test`, ctest, meson test) run as a separate non-fatal stage after the reproducibility gate, against the built tree. Distinct from the inner build phases; its pass/fail/skip result is recorded locally but never gates the build. See [`design/package-testing.md`](design/package-testing.md). |
 | **classify rules** | Path-glob -> subpackage rules that turn build output into multiple subpackages (bin/lib/dev/doc/etc.). |
 | **composition** | The phase that turns raw `.pkg-meta` + `.pkg-data` artifacts into a deployable shape (FHS install, slice, OCI image, disk image). |
 | **DT_NEEDED** | ELF dynamic-section entry naming a required shared library. The basis of GC-style remove safety. |

@@ -4,6 +4,8 @@ Extensive testing, effective full coverage. "Full coverage" is read as **every m
 
 Aim for >=90% measured coverage, but the load-bearing thing is which test categories apply per component class.
 
+**Scope.** This doc covers testing the *tooling* -- the Rust crates that build the distro. Testing the *packages the distro ships* (running an upstream's own `make check`, and functional testing of installed programs) is a separate concern owned by [`package-testing.md`](package-testing.md). The per-probe test parsers it adds are themselves format-class code and fall under the parser rules below.
+
 ## Categories per component class
 
 | Component class | Required categories |

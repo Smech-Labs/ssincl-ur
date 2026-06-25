@@ -19,10 +19,11 @@ Fixed phase sequence:
 
 1. **configure** -- autotools `./configure`, cmake configure, meson setup, etc.
 2. **build** -- make, ninja, cargo build.
-3. **check** -- make check, cargo test (run by default; can be disabled per-package).
-4. **install** -- install into the staging directory under `DESTDIR=/`.
+3. **install** -- install into the staging directory under `DESTDIR=/`.
 
-Each phase is sandboxed independently. Phase commands come from the build-system probe (autotools probe says `./configure --prefix=/usr`, cmake probe says `cmake -DCMAKE_INSTALL_PREFIX=/usr`, etc.). Per-package overrides can replace any phase.
+Each phase is sandboxed independently. Phase commands come from the build-system probe (autotools probe says `./configure --prefix=/usr`, cmake probe says `cmake -DCMAKE_INSTALL_PREFIX=/usr`, etc.). Per-package overrides can replace any phase. Any non-zero phase exit is a hard build failure.
+
+A package's own test suite (`make check`, `cargo test`, ctest, meson test) is **not** one of these phases: it runs as a separate, non-fatal stage after the reproducibility gate, against the retained build tree, and its result is recorded but never blocks the build. See [`package-testing.md`](package-testing.md).
 
 ## Reproducibility
 
