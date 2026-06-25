@@ -1,10 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Meson + Ninja build-system probe.
-//!
-//! Detects source trees with a top-level `meson.build`. Standard
-//! flow: `meson setup` -> `meson compile` -> `meson install`.
-//!
 //! Spec: [`docs/components/autobuilder-probes.md`](../../docs/components/autobuilder-probes.md).
 
 use std::path::Path;

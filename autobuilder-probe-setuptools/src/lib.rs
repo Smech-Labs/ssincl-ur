@@ -1,11 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Python setuptools (`setup.py`) build-system probe.
-//!
-//! Detects legacy-style Python projects: a `setup.py` at the root and
-//! no `pyproject.toml`. Projects shipping `pyproject.toml` go to the
-//! `pep517` probe, which is the modern path.
-//!
 //! Spec: [`docs/components/autobuilder-probes.md`](../../docs/components/autobuilder-probes.md).
 
 use std::path::Path;

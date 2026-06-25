@@ -1,13 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Node.js / npm build-system probe.
-//!
-//! Detects source trees with a top-level `package.json` and no
-//! `yarn.lock` / `pnpm-lock.yaml` (those yield to the yarn / pnpm
-//! probes). Build via `npm ci` against `package-lock.json`; install
-//! globally under `/usr` so binaries land in `/usr/bin` and modules
-//! in `/usr/lib/node_modules`.
-//!
 //! Spec: [`docs/components/autobuilder-probes.md`](../../docs/components/autobuilder-probes.md).
 
 use std::path::Path;

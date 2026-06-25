@@ -1,19 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Autotools (autoconf/automake) build-system probe.
-//!
-//! Detects source trees that build with the classic
-//! `./configure && make && make install` sequence. The probe is
-//! conservative: it requires a generated `configure` script at the
-//! root, or a `configure.ac`/`configure.in` paired with `Makefile.am`
-//! (the autoreconf-required shape).
-//!
-//! Detection lives here; every flag, FHS path, and environment
-//! variable the build plan emits comes from the central probe policy
-//! (`ProbePolicy`, keyed by this probe's name). The out-of-tree
-//! `build/` shim, the `-j` parallelism, and the reproducibility
-//! CFLAGS/LDFLAGS injection are all expressed in that policy.
-//!
 //! Spec: [`docs/components/autobuilder-probes.md`](../../docs/components/autobuilder-probes.md).
 
 use std::path::Path;
@@ -21,12 +7,9 @@ use std::path::Path;
 use autobuilder_core::{BuildEnv, PathPattern, Probe, ProbePolicy};
 use pkg_build::BuildPlan;
 
-/// Stateless autotools probe. Construct via [`probe`].
 #[derive(Debug, Clone, Copy)]
 pub struct AutotoolsProbe;
 
-/// Probe constructor. Returns a value, not a `Box<dyn Probe>` -- the
-/// `dispatcher` boxes it at composition time.
 pub fn probe() -> AutotoolsProbe {
     AutotoolsProbe
 }

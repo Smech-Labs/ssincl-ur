@@ -1,11 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! PEP 517 (modern Python `pyproject.toml`) build-system probe.
-//!
-//! Detects source trees with a top-level `pyproject.toml`. Builds and
-//! installs in a single hermetic `pip install` invocation: no build
-//! isolation, no network, no implicit dependency resolution.
-//!
 //! Spec: [`docs/components/autobuilder-probes.md`](../../docs/components/autobuilder-probes.md).
 
 use std::path::Path;

@@ -1,13 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Java / Gradle build-system probe.
-//!
-//! Detects source trees with a top-level `build.gradle`,
-//! `build.gradle.kts`, `settings.gradle`, or `settings.gradle.kts`.
-//! Build via `gradle assemble`; the install phase invokes
-//! `installDist` (provided by the application plugin) -- projects
-//! that don't apply that plugin must wire the install via overrides.
-//!
 //! Spec: [`docs/components/autobuilder-probes.md`](../../docs/components/autobuilder-probes.md).
 
 use std::path::Path;

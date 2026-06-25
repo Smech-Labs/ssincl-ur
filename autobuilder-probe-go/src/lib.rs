@@ -1,11 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Go modules build-system probe.
-//!
-//! Detects source trees with a top-level `go.mod`. Build phase
-//! invokes `go install ./...` with `GOBIN=<staging>/usr/bin` so all
-//! produced binaries land under the FHS bin path.
-//!
 //! Spec: [`docs/components/autobuilder-probes.md`](../../docs/components/autobuilder-probes.md).
 
 use std::path::Path;

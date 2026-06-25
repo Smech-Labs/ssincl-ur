@@ -1,12 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Cargo (Rust) build-system probe.
-//!
-//! Detects source trees built with cargo: a top-level `Cargo.toml`
-//! containing a `[package]` block. Workspace-only `Cargo.toml`
-//! (no `[package]`) is rejected -- workspace roots are typically not
-//! shipped as upstream tarballs; the publishable crates inside are.
-//!
 //! Spec: [`docs/components/autobuilder-probes.md`](../../docs/components/autobuilder-probes.md).
 
 use std::fs;

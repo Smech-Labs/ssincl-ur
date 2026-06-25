@@ -1,10 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! CMake build-system probe.
-//!
-//! Detects source trees with a top-level `CMakeLists.txt`. Out-of-
-//! tree builds in `build/`; install via `cmake --install`.
-//!
 //! Spec: [`docs/components/autobuilder-probes.md`](../../docs/components/autobuilder-probes.md).
 
 use std::path::Path;

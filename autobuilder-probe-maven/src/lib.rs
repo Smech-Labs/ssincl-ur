@@ -1,12 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Java / Maven build-system probe.
-//!
-//! Detects source trees with a top-level `pom.xml`. Build via
-//! `mvn package`; install via `mvn install` (writes to the
-//! sandbox-local m2 cache). The FHS handoff (target/*.jar ->
-//! /usr/share/java) is overrides territory, same caveat as gradle.
-//!
 //! Spec: [`docs/components/autobuilder-probes.md`](../../docs/components/autobuilder-probes.md).
 
 use std::path::Path;
