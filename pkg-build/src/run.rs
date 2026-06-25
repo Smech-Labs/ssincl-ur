@@ -9,8 +9,8 @@ use pkg_sandbox::{
 
 use crate::canonical::{SOURCE_DATE_EPOCH, canonical_base_env, env_hash, merge_env};
 use crate::error::Error;
-use crate::output::{BuildOutput, EnvHash};
-use crate::plan::{BuildPlan, LuaScript, Phase};
+use crate::output::{BuildOutput, CheckRun, EnvHash};
+use crate::plan::{BuildPlan, CheckPlan, LuaScript, Phase};
 use crate::staging::walk_staging;
 use crate::strip::{StripPolicy, apply_build_ids, strip_staging};
 use crate::uid::{current_user_identity, current_user_to_root};
@@ -201,6 +201,63 @@ pub fn run_with_strip(
         files,
         log,
         env_hash: env_h,
+    })
+}
+
+/// Run a package's own test suite once against an already-built tree,
+/// non-fatally.
+///
+/// Deliberately NOT part of [`run`]'s phase loop: that loop aborts on the
+/// first non-zero phase exit, which is correct for configure/build/install
+/// and wrong for a test suite. A failing, crashing, or timed-out suite here
+/// yields a [`CheckRun`] with `success = false`, never an `Error` -- the
+/// autobuilder runs this after the reproducibility gate and records the
+/// result without blocking the build (see
+/// `docs/design/package-testing.md`). The check inherits the same sandbox
+/// posture as a `Phase::Check`: network denied, operator (not root) uid, no
+/// write to staging. The only `Err` is a sandbox-launch failure -- the suite
+/// never started.
+pub fn run_check(plan: &CheckPlan, timeout: Option<Duration>) -> Result<CheckRun, Error> {
+    let timeout = timeout.unwrap_or(PHASE_TIMEOUT);
+    let combined = merge_env(&canonical_base_env(), &plan.env);
+
+    let phase = Phase::Check(plan.command.clone());
+    // `staging` is unused for a Check phase (fs_allow grants the staging
+    // tree to Install only); pass the source tree as a harmless placeholder.
+    let spec = phase_spec(
+        &phase,
+        plan.net,
+        &plan.source_tree,
+        &plan.source_tree,
+        combined,
+        plan.sysroot.clone(),
+        plan.work_dir.clone(),
+        timeout,
+        plan.hostname.clone(),
+    )?;
+
+    let mut trace: Vec<u8> = Vec::new();
+    trace.extend_from_slice(b"=== phase: check (non-fatal) ===\n");
+    write_phase_trace(&mut trace, &spec.env, &plan.command);
+    let _ = io::stderr().write_all(&trace);
+
+    let stdout_capture = Arc::new(Mutex::new(Vec::new()));
+    let stderr_capture = Arc::new(Mutex::new(Vec::new()));
+    let status = spawn_command_streaming(
+        spec,
+        plan.command.clone(),
+        TeeSink(Arc::clone(&stdout_capture)),
+        TeeSink(Arc::clone(&stderr_capture)),
+    )
+    .map_err(Error::SandboxLaunch)?;
+
+    Ok(CheckRun {
+        success: status.success(),
+        code: status.code,
+        signal: status.signal,
+        timed_out: status.timed_out,
+        stdout: unwrap_capture(stdout_capture),
+        stderr: unwrap_capture(stderr_capture),
     })
 }
 

@@ -42,6 +42,32 @@ pub struct BuildPlan {
     pub work_dir: Option<PathBuf>,
 }
 
+/// A single, non-fatal test-suite run against an already-built tree.
+///
+/// Unlike a [`BuildPlan`] phase, [`run_check`](crate::run_check) never
+/// turns a non-zero exit into an error: the package's own test suite is
+/// advisory data, not a build gate. The caller (the autobuilder, post
+/// reproducibility-gate) renders `command` from the build-system probe's
+/// `check` block and points `work_dir`/`source_tree` at the retained
+/// build tree. `command` carries any working-directory shim itself (the
+/// probe wrapper cds into `$build_dir`), so pkg-build runs it verbatim.
+#[derive(Debug, Clone)]
+pub struct CheckPlan {
+    /// In-sandbox source tree path the suite runs in (matches a
+    /// `BuildPlan.source_tree`: `/build` when `work_dir` is set).
+    pub source_tree: PathBuf,
+    pub command: Command,
+    pub env: Vec<(String, String)>,
+    /// Plan-wide net request. Tightened to `NetMode::None` for the
+    /// check run regardless, exactly as a `Phase::Check` would be.
+    pub net: NetMode,
+    pub sysroot: Option<PathBuf>,
+    /// Host directory pkg-sandbox pivots to `/build` (the retained
+    /// build tree). Mirrors `BuildPlan.work_dir`.
+    pub work_dir: Option<PathBuf>,
+    pub hostname: Option<String>,
+}
+
 /// One phase of a build plan.
 ///
 /// Configure/Build/Check/Install carry a `pkg_sandbox::Command`. `Lua`

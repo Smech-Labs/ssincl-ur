@@ -2,8 +2,23 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-06-22"
+last_updated = "2026-06-25"
 notes = """
+2026-06-25: run_check added -- the non-fatal package-check entry point
+(docs/design/package-testing.md). A package's own test suite (make check
+et al.) is no longer an inline build phase: run(plan) still runs
+configure/build/install fatally, but the suite runs through
+run_check(&CheckPlan, timeout) -> CheckRun, which captures stdout/stderr +
+exit status and returns Ok even on a non-zero / timed-out / signalled
+suite (only a sandbox-launch failure is Err). The autobuilder calls it
+once after the reproducibility gate, against the retained build tree.
+CheckPlan mirrors a BuildPlan's sandbox inputs (source_tree, env, net,
+sysroot, work_dir, hostname); the run inherits the Phase::Check posture
+(net denied, operator uid, no staging write). New exports: run_check,
+CheckPlan, CheckRun. Three real-kernel integration tests (tests/run.rs):
+passing suite -> success; failing suite -> Ok(success=false) NOT
+PhaseFailed; suite stdout captured. Additive; progress unchanged.
+
 2026-06-22: PWD=/build added to canonical_base_env() and the
 reserved-key set. The audit recipe (the only recipe that runs
 autoreconf, via Makefile.custom) failed with

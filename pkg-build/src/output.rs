@@ -19,6 +19,24 @@ pub struct BuildOutput {
     pub env_hash: EnvHash,
 }
 
+/// Captured result of a non-fatal check run (see
+/// [`run_check`](crate::run_check)). A non-zero `success` is recorded,
+/// never an error: interpreting the counts is the caller's job (the
+/// per-probe parser in autobuilder-core). `stdout`/`stderr` are kept
+/// separate so a parser can read whichever stream its build system
+/// writes the test summary to.
+#[derive(Debug, Clone)]
+pub struct CheckRun {
+    pub success: bool,
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    /// The suite hit the per-phase wall-clock cap and was killed -- a
+    /// hung suite, distinct from a clean non-zero exit.
+    pub timed_out: bool,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
 impl BuildOutput {
     /// SHA-256 over a fixed, platform-stable canonical encoding of
     /// `self.files`. Suitable as a cross-host reproducibility canary:

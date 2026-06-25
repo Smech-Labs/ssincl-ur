@@ -6,7 +6,7 @@
 
 ## Purpose
 
-Build phase runner. Executes configure -> build -> check -> install in sequence, each phase sandboxed independently, against a declared build plan. Captures staging output and emits per-file metadata for manifest generation.
+Build phase runner. Executes configure -> build -> install in sequence, each phase sandboxed independently, against a declared build plan. Captures staging output and emits per-file metadata for manifest generation. A package's own test suite runs through the separate, non-fatal `run_check` entry point (the autobuilder calls it post reproducibility-gate; see [`../design/package-testing.md`](../design/package-testing.md)) -- never folded into the fatal phase loop.
 
 ## Position in architecture
 
@@ -35,6 +35,21 @@ pub enum Phase {
 }
 
 pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error>;
+
+// Non-fatal test-suite run against an already-built tree. A non-zero
+// suite yields CheckRun { success: false, .. }, never an Error -- the
+// only Err is a sandbox-launch failure. Inherits the Check sandbox
+// posture (net denied, operator uid, no staging write).
+pub fn run_check(plan: &CheckPlan, timeout: Option<Duration>) -> Result<CheckRun, Error>;
+
+pub struct CheckRun {
+    pub success: bool,
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    pub timed_out: bool,             // hit the wall-clock cap (hung suite)
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
 
 // Higher-level hermetic helper: resolves the closure, materializes it via
 // compose-fhs into a tmpdir, fills in plan.buildroot, runs, tears down.
@@ -80,7 +95,8 @@ The MVP target is mode 1 + mode 2. Mode 3 is the **hermetic milestone**, gated o
 - **Integration:** build a small test package end-to-end; verify staging contents.
 - **Buildroot integration:** with `plan.buildroot = Some(stage0_path)`, the build sees only the buildroot's `/usr`, not the host's. Verified by symlinking a sentinel file into the host `/usr/bin` and confirming it is unreachable from inside the sandbox.
 - **Reproducibility (CI gate):** rebuild N times, byte-compare. Drift blocks merge. Once hermetic mode is online: the gate covers both `BuildOutput.buildroot_hash` and the staging tree.
-- **Sandbox failure modes:** configure phase missing prereqs, build phase compile error, check phase test failure, install phase permission error -- each surfaces correctly.
+- **Sandbox failure modes:** configure phase missing prereqs, build phase compile error, install phase permission error -- each surfaces as a fatal `Error::PhaseFailed`.
+- **Non-fatal check:** `run_check` returns `CheckRun` for both a passing and a deliberately-failing suite (never `PhaseFailed`); a missing/hung suite is recorded, not raised.
 
 ## Acceptance criteria for MVP
 

@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::process::Command as StdCommand;
 
-use pkg_build::{BuildPlan, Command, NetMode, Phase, run};
+use pkg_build::{BuildPlan, CheckPlan, Command, NetMode, Phase, run, run_check};
 
 fn userns_available() -> bool {
     StdCommand::new("/usr/bin/unshare")
@@ -1223,4 +1223,60 @@ fn ar_ranlib_reproducibility_via_make_default_vars() {
         }
         panic!("ar/ranlib repro unexpected error: {e:?}");
     }
+}
+
+fn check_plan(source_tree: PathBuf, command: Command) -> CheckPlan {
+    CheckPlan {
+        source_tree,
+        command,
+        env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
+        net: NetMode::None,
+        sysroot: None,
+        work_dir: None,
+        hostname: None,
+    }
+}
+
+#[test]
+fn run_check_passing_suite_reports_success() {
+    skip_unless_userns!();
+    let (_keep, source_tree, _staging) = fresh_tree();
+    let out = run_check(&check_plan(source_tree, Command::new("/usr/bin/true")), None)
+        .expect("run_check launches the suite");
+    assert!(out.success, "exit-0 suite must report success");
+    assert_eq!(out.code, Some(0));
+    assert!(!out.timed_out);
+}
+
+#[test]
+fn run_check_failing_suite_is_non_fatal() {
+    skip_unless_userns!();
+    let (_keep, source_tree, _staging) = fresh_tree();
+    // A non-zero suite must come back as Ok(success=false), NOT as the
+    // Error::PhaseFailed that the fatal build phases produce. This is the
+    // whole point of run_check: a failing test suite never blocks a build.
+    let out = run_check(&check_plan(source_tree, Command::new("/usr/bin/false")), None)
+        .expect("a failing suite is recorded, not an error");
+    assert!(!out.success, "exit-1 suite must report failure");
+    assert_eq!(out.code, Some(1));
+    assert!(!out.timed_out);
+}
+
+#[test]
+fn run_check_captures_suite_stdout() {
+    skip_unless_userns!();
+    if !require_bins(&["/usr/bin/sh"]) {
+        return;
+    }
+    let (_keep, source_tree, _staging) = fresh_tree();
+    let cmd = Command::new("/usr/bin/sh")
+        .arg("-c")
+        .arg("echo '# PASS: 7'; echo '# FAIL: 0'");
+    let out = run_check(&check_plan(source_tree, cmd), None).expect("run_check");
+    assert!(out.success);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("# PASS: 7"),
+        "expected suite stdout captured, got: {stdout:?}"
+    );
 }
