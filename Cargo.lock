@@ -843,6 +843,7 @@ dependencies = [
  "pkg-resolve",
  "pkg-sign",
  "thiserror 1.0.69",
+ "triggers-core",
  "triggers-runner",
 ]
 
@@ -861,8 +862,6 @@ dependencies = [
  "tempfile",
  "test-vm",
  "thiserror 1.0.69",
- "triggers-core",
- "triggers-runner",
 ]
 
 [[package]]
@@ -906,8 +905,6 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 1.0.69",
- "triggers-core",
- "triggers-runner",
 ]
 
 [[package]]
@@ -1434,7 +1431,7 @@ dependencies = [
  "repo-layout",
  "repo-server",
  "rusqlite",
- "rustix 0.38.44",
+ "rustix 1.1.4",
  "rusty_paseto",
  "serde",
  "serde_json",
