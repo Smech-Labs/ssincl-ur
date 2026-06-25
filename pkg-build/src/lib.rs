@@ -1,21 +1,5 @@
 #![deny(unsafe_code)]
 
-//! Build phase runner for urlinux.
-//!
-//! Executes a sequence of phases (configure -> build -> check -> install,
-//! with a Lua escape hatch) against a declared `BuildPlan`. Each phase
-//! runs in a fresh `pkg-sandbox` sandbox; the install phase populates a
-//! staging directory whose contents become the input to manifest
-//! emission downstream (`pkg-payload`, `pkg-format`).
-//!
-//! `run` dispatches command phases through
-//! `pkg_sandbox::spawn_command_streaming`, applies the canonical
-//! reproducibility-friendly base env (`LC_ALL=LANG=C.UTF-8`, `TZ=UTC`,
-//! a pinned `PATH`, `HOME=/build`), requires `SOURCE_DATE_EPOCH` in
-//! `plan.env`, and
-//! tightens `NetMode` per phase. `Phase::Lua` is rejected at runtime
-//! until `pkg-lua` is implemented.
-
 mod canonical;
 mod error;
 mod output;

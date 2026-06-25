@@ -10,16 +10,12 @@ use pkg_format::FileEntry;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnvHash(pub [u8; 32]);
 
-/// Result of a successful build.
 #[derive(Debug)]
 pub struct BuildOutput {
-    /// Absolute path of the staging tree the build wrote into.
     pub staging: PathBuf,
-    /// Entries discovered under `staging`, sorted by path.
     pub files: Vec<FileEntry>,
     /// Combined stdout+stderr across all phases, separated by phase banners.
     pub log: Vec<u8>,
-    /// SHA-256 over the canonical+plan env used for the build.
     pub env_hash: EnvHash,
 }
 

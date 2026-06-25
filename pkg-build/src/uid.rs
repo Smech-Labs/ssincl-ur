@@ -140,8 +140,6 @@ mod tests {
 
     #[test]
     fn read_subid_for_self_parses_first_matching_entry() {
-        // First entry for the current user wins; a decoy line for
-        // another user and a second entry for us are both ignored.
         let Some(user) = current_user_name() else {
             eprintln!("skipping: current user has no passwd name");
             return;

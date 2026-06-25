@@ -81,9 +81,6 @@ pub struct HttpStore {
 }
 
 impl HttpStore {
-    /// Build a store rooted at `base_url`. The URL must use the
-    /// `http` or `https` scheme. A trailing `/` is normalised away
-    /// so callers can pass either form.
     pub fn new(base_url: impl Into<String>) -> Result<Self, Error> {
         let mut url: String = base_url.into();
         validate_base_url(&url)?;
@@ -97,21 +94,16 @@ impl HttpStore {
         })
     }
 
-    /// Cap on a single blob's body size.
     pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
         self.max_bytes = max_bytes;
         self
     }
 
-    /// Per-request read timeout in seconds.
     pub fn with_read_timeout_secs(mut self, secs: u64) -> Self {
         self.read_timeout_secs = secs;
         self
     }
 
-    /// Resolve the canonical URL a `sha256` maps to under this
-    /// store's `base_url`. Useful for tests and for surfacing the
-    /// expected URL in error messages.
     pub fn blob_url(&self, sha256: &str) -> Result<String, Error> {
         let key = repo_layout::data_target_key(sha256).map_err(|_| {
             Error::InvalidSha256(sha256.to_string(), "sha256 must be 64 lowercase hex chars")
@@ -178,11 +170,6 @@ pub struct VerifyingReader<R: Read> {
 }
 
 impl<R: Read> VerifyingReader<R> {
-    /// Wrap `inner` so reads stream through a sha256 hasher; on EOF
-    /// the accumulated hash must equal `expected` (lowercase 64-hex)
-    /// or the final read surfaces [`std::io::ErrorKind::InvalidData`].
-    /// `url` is used only in error messages. `max_bytes` caps the
-    /// total bytes read.
     pub fn new(inner: R, expected: String, url: String, max_bytes: u64) -> Self {
         Self {
             inner,

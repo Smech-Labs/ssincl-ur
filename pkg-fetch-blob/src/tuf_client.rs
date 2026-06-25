@@ -60,13 +60,10 @@ pub struct TufView {
 }
 
 impl TufView {
-    /// Look up a target entry by TUF path-key (e.g.
-    /// `"pkgs/<n>/<s>/<v>/<r>/<a>/pkg-meta"`).
     pub fn target(&self, key: &str) -> Option<&TargetFile> {
         self.verified.targets.targets.get(key)
     }
 
-    /// Iterate every target key in the verified `targets.json`.
     pub fn target_keys(&self) -> impl Iterator<Item = &String> {
         self.verified.targets.targets.keys()
     }
@@ -84,8 +81,6 @@ impl TufView {
             .filter(|k| k.starts_with("pkgs/") && k.ends_with("/pkg-meta"))
     }
 
-    /// The verified `Targets` body. Use when the caller wants
-    /// the raw type for downstream work.
     pub fn targets(&self) -> &Targets {
         &self.verified.targets
     }
@@ -113,36 +108,27 @@ impl TufClient {
         })
     }
 
-    /// Parse + self-verify `root_bytes` as a TUF `Root` envelope,
-    /// then build a client around it. The bytes are typically a
-    /// `1.root.json` the operator obtained out-of-band.
     pub fn with_root_bytes(base_url: impl Into<String>, root_bytes: &[u8]) -> Result<Self, Error> {
         let root = pkg_tuf::verify_root(root_bytes, None)
             .map_err(|e| Error::InvalidRoot(e.to_string()))?;
         Self::new(base_url, root)
     }
 
-    /// Cap on metadata fetch size. Default
-    /// [`DEFAULT_METADATA_MAX_BYTES`].
     pub fn with_metadata_max_bytes(mut self, max_bytes: u64) -> Self {
         self.metadata_max_bytes = max_bytes;
         self
     }
 
-    /// Cap on target fetch size. Default
-    /// [`crate::DEFAULT_MAX_BYTES`].
     pub fn with_target_max_bytes(mut self, max_bytes: u64) -> Self {
         self.target_max_bytes = max_bytes;
         self
     }
 
-    /// Per-request read timeout in seconds.
     pub fn with_read_timeout_secs(mut self, secs: u64) -> Self {
         self.read_timeout_secs = secs;
         self
     }
 
-    /// The trust root the client was constructed with.
     pub fn root(&self) -> &Root {
         &self.root
     }
@@ -152,9 +138,6 @@ impl TufClient {
         &self.base_url
     }
 
-    /// Fetch `timestamp.json`, `snapshot.json`, `targets.json`
-    /// from `<base>/metadata/`; verify the chain against the
-    /// trust root; return a snapshot view.
     pub fn refresh(&self) -> Result<TufView, Error> {
         let timestamp_bytes = self.fetch_metadata("timestamp.json")?;
         let snapshot_bytes = self.fetch_metadata("snapshot.json")?;

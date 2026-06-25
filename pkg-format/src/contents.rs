@@ -96,7 +96,6 @@ pub fn build_contents_view_filtered(
         return (title, body);
     }
 
-    // Sort subpackages by name, then by file path within each.
     manifests.sort_by(|a, b| {
         (&a.package.subpkg, &a.package.version, a.package.release).cmp(&(
             &b.package.subpkg,
@@ -160,15 +159,6 @@ pub fn build_contents_view_filtered(
 /// degenerate tree recurse unbounded.
 const MAX_SUBPKG_SEGMENTS: usize = 4;
 
-/// Render the contents listing for one specific subpackage at one
-/// name-version-release. `subpkg` is the *logical* name (e.g.
-/// `lang/en@boldquot`); the on-disk directory is the
-/// [`repo_layout::encode_subpkg_path`] form, so multi-segment and
-/// locale-modifier slices resolve. Each arch manifest's header is
-/// followed by its license + requires/provides/conflicts block,
-/// then the file table rendered through [`render_entry`]. This is
-/// the single per-subpkg renderer for both the review TUI and the
-/// web contents views.
 pub fn build_subpkg_contents_view(
     stage_root: &Path,
     target_name: &str,
@@ -243,10 +233,6 @@ pub fn build_subpkg_contents_view(
     body
 }
 
-/// The license + dependency block under each arch-manifest header in
-/// [`build_subpkg_contents_view`]: SPDX expression and the
-/// requires/provides/conflicts relations, labels aligned so the
-/// listing stays scannable in a fixed-width view.
 fn render_meta_block(m: &Manifest) -> String {
     let spdx = if m.license.spdx.is_empty() {
         "(unset)".to_string()
@@ -347,7 +333,6 @@ pub fn format_mode(mode: u32, kind: char) -> String {
     let setuid = mode & 0o4000 != 0;
     let setgid = mode & 0o2000 != 0;
     let sticky = mode & 0o1000 != 0;
-    // Owner
     s.push(if mode & 0o400 != 0 { 'r' } else { '-' });
     s.push(if mode & 0o200 != 0 { 'w' } else { '-' });
     s.push(match (mode & 0o100 != 0, setuid) {
@@ -356,7 +341,6 @@ pub fn format_mode(mode: u32, kind: char) -> String {
         (true, false) => 'x',
         (false, false) => '-',
     });
-    // Group
     s.push(if mode & 0o040 != 0 { 'r' } else { '-' });
     s.push(if mode & 0o020 != 0 { 'w' } else { '-' });
     s.push(match (mode & 0o010 != 0, setgid) {
@@ -365,7 +349,6 @@ pub fn format_mode(mode: u32, kind: char) -> String {
         (true, false) => 'x',
         (false, false) => '-',
     });
-    // Other
     s.push(if mode & 0o004 != 0 { 'r' } else { '-' });
     s.push(if mode & 0o002 != 0 { 'w' } else { '-' });
     s.push(match (mode & 0o001 != 0, sticky) {
@@ -577,9 +560,6 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
 
     #[test]
     fn filtered_view_isolates_one_release_when_many_exist_on_disk() {
-        // Simulates the libxcrypt scenario: same target with three
-        // releases on disk. Unfiltered shows all three; filtered to
-        // release=2 shows only release 2.
         let tmp = tempfile::tempdir().unwrap();
         for r in [1u32, 2, 3] {
             write_meta_release(tmp.path(), "bin", "4.5.2", r);

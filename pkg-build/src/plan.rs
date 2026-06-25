@@ -31,8 +31,6 @@ pub struct BuildPlan {
     pub phases: Vec<Phase>,
     pub env: Vec<(String, String)>,
     pub net: NetMode,
-    /// Optional pre-assembled sysroot. See SandboxSpec::sysroot;
-    /// pkg-build threads this into spec.sysroot.
     pub sysroot: Option<PathBuf>,
     /// Optional host directory pkg-sandbox should pivot into the
     /// sandbox at `/build`. When set, pkg-build uses post-pivot
@@ -68,9 +66,6 @@ pub enum Phase {
 }
 
 impl Phase {
-    /// Lowercase phase name: `"configure"`, `"build"`, `"check"`,
-    /// `"install"`, or `"lua"`. Used in log banners and error
-    /// messages.
     pub fn name(&self) -> &'static str {
         match self {
             Phase::Configure(_) => "configure",
@@ -88,9 +83,7 @@ impl Phase {
 /// exposes a Script API.
 #[derive(Debug, Clone)]
 pub struct LuaScript {
-    /// Human-readable script name; appears in log banners.
     pub name: String,
-    /// Lua source code to execute.
     pub source: String,
 }
 

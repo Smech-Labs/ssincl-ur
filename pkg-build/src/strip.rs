@@ -45,19 +45,15 @@ pub enum StripPolicy {
 }
 
 impl StripPolicy {
-    /// True when the strip pass runs at all (either `Separate` variant).
     pub fn is_on(self) -> bool {
         !matches!(self, StripPolicy::Off)
     }
 
-    /// True when a missing eu-strip must hard-fail the build.
     pub fn requires_tool(self) -> bool {
         matches!(self, StripPolicy::SeparateRequired)
     }
 }
 
-/// Outcome of the strip pass: build-ids to stamp onto the walked file
-/// entries, plus any soft warnings for the build log.
 pub(crate) struct StripStep {
     pub build_ids: BTreeMap<String, String>,
     pub warnings: Vec<String>,
@@ -123,7 +119,6 @@ pub(crate) fn strip_staging(
     Ok(step)
 }
 
-/// Stamp scanned build-ids onto the matching regular-file entries.
 pub(crate) fn apply_build_ids(files: &mut [FileEntry], build_ids: &BTreeMap<String, String>) {
     for f in files.iter_mut() {
         if let FileEntry::Regular(r) = f {
@@ -209,7 +204,6 @@ impl Separator for SandboxEuStrip {
     }
 }
 
-/// Sink that accumulates child output into a shared buffer.
 struct CaptureSink(Arc<Mutex<Vec<u8>>>);
 
 impl Write for CaptureSink {
@@ -290,7 +284,6 @@ mod tests {
         ];
         let mut map = BTreeMap::new();
         map.insert("/usr/bin/foo".to_string(), "abcd1234".to_string());
-        // A path that is present as a symlink, not a regular file: ignored.
         map.insert("/usr/bin/baz".to_string(), "ffff".to_string());
 
         apply_build_ids(&mut files, &map);
@@ -303,7 +296,6 @@ mod tests {
             FileEntry::Regular(r) => assert_eq!(r.build_id, None),
             _ => panic!(),
         }
-        // Symlink is untouched (no build_id field exists on it).
         assert!(matches!(&files[2], FileEntry::Symlink(_)));
     }
 

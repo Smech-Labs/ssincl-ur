@@ -152,9 +152,6 @@ mod tests {
 
     #[test]
     fn canonical_base_env_sets_home_to_build_pivot() {
-        // cmake fails when HOME is unset/nonexistent; HOME must be
-        // the post-pivot work root, never /root, and reserved so a
-        // recipe cannot repoint it at a non-canonical path.
         let e = canonical_base_env();
         let by_key: std::collections::BTreeMap<&str, &str> =
             e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -164,11 +161,6 @@ mod tests {
 
     #[test]
     fn canonical_base_env_pins_pwd_to_build_pivot() {
-        // autoreconf resolves its cwd via pwd; without a valid PWD that
-        // falls back to walking `..`, which landlock denies, and
-        // autoreconf aborts on chdir(""). PWD must be the pivot root and
-        // reserved so a recipe cannot repoint it and reintroduce the
-        // stat-mismatch that disables `pwd -L`'s short-circuit.
         let e = canonical_base_env();
         let by_key: std::collections::BTreeMap<&str, &str> =
             e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -187,11 +179,6 @@ mod tests {
 
     #[test]
     fn canonical_base_env_disables_xz_self_landlock() {
-        // Regression guard: xz 5.4+ calls landlock_restrict_self at
-        // startup; that crashes when pkg-sandbox has already
-        // landlock'd the process. The env knob the runner sets
-        // must reach every sandboxed phase so tar -J / xz -d
-        // inside a recipe's build doesn't SIGSEGV.
         let e = canonical_base_env();
         let by_key: std::collections::BTreeMap<&str, &str> =
             e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -204,8 +191,6 @@ mod tests {
         let by_key: std::collections::BTreeMap<&str, &str> =
             e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(by_key.get("RANLIB"), Some(&"ranlib -D"));
-        // ARFLAGS/AR_FLAGS are not exported: they trip ncurses'
-        // CF_AR_FLAGS probe. `ar` determinism rides the binutils default.
         assert_eq!(by_key.get("ARFLAGS"), None);
         assert_eq!(by_key.get("AR_FLAGS"), None);
     }
@@ -227,7 +212,6 @@ mod tests {
 
     #[test]
     fn canonical_build_hostname_sanitizes_illegal_chars() {
-        // '+', '~', '_', uppercase all collapse/lower to hostname-legal.
         assert_eq!(
             canonical_build_hostname("Foo_Bar", "1.0+git", "2~rc1"),
             "foo-bar-1.0-git-2-rc1.build"

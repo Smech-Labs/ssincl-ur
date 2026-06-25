@@ -31,13 +31,6 @@ const PHASE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 const LUA_MEMORY_CAP_BYTES: usize = 64 * 1024 * 1024;
 const LUA_INSTRUCTION_CAP: u64 = 100_000_000;
 
-/// Execute a build plan against `staging`.
-///
-/// Each command phase runs in a fresh sandbox. `Phase::Lua` is rejected
-/// at runtime until `pkg-lua` is implemented. Returns once every phase
-/// has completed successfully; the first failing phase aborts the run.
-/// After all phases finish, the staging tree is walked deterministically
-/// and emitted into `BuildOutput.files` for manifest generation.
 pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error> {
     run_with_timeout(plan, staging, None)
 }
@@ -236,9 +229,6 @@ impl Write for TeeSink {
     }
 }
 
-/// Take ownership of the bytes accumulated by a drainer thread. Called after
-/// `spawn_command_streaming` returns, by which point both drainer threads
-/// have joined and dropped their `Arc` clones.
 fn unwrap_capture(arc: Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
     match Arc::try_unwrap(arc) {
         Ok(m) => m.into_inner().unwrap_or_default(),
@@ -258,11 +248,6 @@ fn tee_to_stderr(log: &mut Vec<u8>, bytes: &[u8]) {
     log.extend_from_slice(bytes);
 }
 
-/// Append a `set -x` style trace block for one phase to `log`:
-/// the resolved environment (one `+ NAME=value` line per var, in the
-/// order they will be seen by the child), followed by the command
-/// line itself (`+ program arg1 arg2 ...`). Each value is POSIX-shell
-/// quoted on demand so the log is copy-pasteable into a real shell.
 fn write_phase_trace(log: &mut Vec<u8>, env: &[(String, String)], cmd: &Command) {
     for (k, v) in env {
         log.extend_from_slice(b"+ ");
@@ -793,10 +778,6 @@ mod tests {
     // observes the value.
     #[test]
     fn phase_timeout_is_two_hours() {
-        // The default cap. Recipes that need more (gcc's 3-stage
-        // bootstrap) raise it via `[build] timeout_secs`; drop the
-        // default back toward 30 min once the autotools probe
-        // enables `-jN` and we have a repro regression suite.
         assert_eq!(PHASE_TIMEOUT.as_secs(), 7200);
     }
 
@@ -887,7 +868,6 @@ mod tests {
                  run by a non-root user; otherwise identity-mapping IS root)"
             );
         }
-        // Lua phase too.
         let lua_map = uid_map_for_phase(&Phase::Lua(LuaScript {
             name: "test".into(),
             source: "-- noop".into(),

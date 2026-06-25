@@ -17,7 +17,6 @@ mod validate;
 
 pub use error::Error;
 
-/// Parsed `pkg-meta` document: identity, payload binding, deps, drops, file table, signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub package: PackageHeader,
@@ -51,7 +50,6 @@ impl Meta {
     }
 }
 
-/// Identity tuple `(name, subpkg, version, release, arch)` -- the package coordinate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageHeader {
     pub name: String,
@@ -61,7 +59,6 @@ pub struct PackageHeader {
     pub arch: String,
 }
 
-/// Cryptographic binding from the manifest to its `pkg-data` blob: algorithm, sha256, size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PayloadRef {
     pub algorithm: String,
@@ -86,12 +83,10 @@ impl Namespace {
         Ok(Namespace(s))
     }
 
-    /// The ELF soname namespace (`DT_NEEDED` / `DT_SONAME`).
     pub fn soname() -> Self {
         Namespace("soname".to_string())
     }
 
-    /// The package-coordinate namespace (`name/subpkg` edges).
     pub fn package() -> Self {
         Namespace("package".to_string())
     }
@@ -127,12 +122,10 @@ impl Capability {
         }
     }
 
-    /// A capability in the ELF soname namespace.
     pub fn soname(name: impl Into<String>) -> Self {
         Capability::new(Namespace::soname(), name)
     }
 
-    /// A capability in the package-coordinate namespace.
     pub fn package(name: impl Into<String>) -> Self {
         Capability::new(Namespace::package(), name)
     }
@@ -157,9 +150,6 @@ impl std::fmt::Display for Capability {
     }
 }
 
-/// Dependency relations: `requires`, `provides`, `conflicts`. Keys are
-/// namespaced [`Capability`] values; `requires`/`conflicts` values are
-/// version constraints, `provides` values are [`ProvideAttrs`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Deps {
     pub requires: BTreeMap<Capability, String>,
@@ -177,13 +167,11 @@ pub struct ProvideAttrs {
     pub abi: Option<String>,
 }
 
-/// Opt-in flag for kernel-style side-by-side installs of multiple versions; default `false`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MultiInstallable {
     pub enabled: bool,
 }
 
-/// `/usr/lib`-shipped configuration drops (sysusers/tmpfiles/preset), keyed by filename.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Drops {
     pub sysusers: BTreeMap<String, String>,
@@ -191,21 +179,18 @@ pub struct Drops {
     pub preset: BTreeMap<String, String>,
 }
 
-/// Top-level SPDX expression plus the per-file license map produced by askalono.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct License {
     pub spdx: String,
     pub files: Vec<LicenseFileEntry>,
 }
 
-/// One entry in `[license].files`: a payload path and the SPDX expression scanned for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LicenseFileEntry {
     pub path: String,
     pub spdx: String,
 }
 
-/// One row of the `[[files]]` table: regular file, symlink, or directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileEntry {
     Regular(RegularFile),
@@ -214,7 +199,6 @@ pub enum FileEntry {
 }
 
 impl FileEntry {
-    /// Filesystem path of the entry, regardless of variant.
     pub fn path(&self) -> &str {
         match self {
             FileEntry::Regular(r) => &r.path,
@@ -264,8 +248,6 @@ pub struct SymlinkEntry {
     pub gid: u32,
 }
 
-/// Directory entry: path, octal mode, and owning uid/gid. Owned
-/// directories the package is responsible for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DirectoryEntry {
     pub path: String,
@@ -333,7 +315,6 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, Error> {
     parse::parse(bytes)
 }
 
-/// Serialize a `Manifest` to its canonical wire bytes. Equivalent to [`canonical_bytes`].
 pub fn write(m: &Manifest) -> Vec<u8> {
     canonical::canonical_bytes(m)
 }

@@ -69,8 +69,6 @@ pub struct FetchRequest<'a> {
     /// created if missing) so a failed verification never lands at
     /// this path.
     pub destination: &'a Path,
-    /// Maximum bytes to download before giving up. Defaults to
-    /// [`DEFAULT_MAX_BYTES`].
     pub max_bytes: Option<u64>,
 }
 
@@ -113,15 +111,9 @@ pub enum VerificationOutcome {
         method: &'static str,
         source: String,
     },
-    /// `Verification::None`. Bytes are on disk but no trusted
-    /// source vouched for them.
     NotVerified,
 }
 
-/// Fetch + verify entry point. On success, the bytes are at
-/// `destination` with sha256 matching `result.sha256`. On error
-/// (any verification failure, transport error, or io error), the
-/// destination is untouched.
 pub fn fetch(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
     let max_bytes = req.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
 
@@ -175,9 +167,6 @@ pub fn fetch(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
     })
 }
 
-/// Stream `url` into `file`, hashing as we go. Honors `max_bytes`.
-/// When `tee` is given, the body bytes are also appended there (the
-/// GpgSig path needs them again for signature verification).
 fn stream_into(
     file: &mut File,
     url: &str,
@@ -212,7 +201,6 @@ fn stream_into(
     Ok((sha256, total))
 }
 
-/// Build a reader for `url`. Supports `http`, `https`, `file`.
 fn open_url_for_read(url: &str) -> Result<Box<dyn Read>, Error> {
     match scheme_of(url)? {
         "http" | "https" => {
@@ -234,7 +222,6 @@ fn open_url_for_read(url: &str) -> Result<Box<dyn Read>, Error> {
     }
 }
 
-/// `scheme://...` -> `"scheme"`.
 fn scheme_of(url: &str) -> Result<&str, Error> {
     let (s, _) = url
         .split_once("://")
@@ -245,7 +232,6 @@ fn scheme_of(url: &str) -> Result<&str, Error> {
     Ok(s)
 }
 
-/// `file:///abs/path` -> `/abs/path`. Rejects relative file:// URLs.
 fn file_url_to_path(url: &str) -> Result<PathBuf, Error> {
     let path = url
         .strip_prefix("file://")
@@ -472,10 +458,6 @@ fn load_keyring(path: &Path) -> Result<Vec<pgp::composed::SignedPublicKey>, Erro
     Ok(out)
 }
 
-/// Fetch a URL into a Vec<u8>. Returns Ok(None) when the URL
-/// 404s; Ok(Some(bytes)) on success; Err on transport / oversize.
-/// Sibling helper to [`try_fetch_text`], used for binary
-/// signatures.
 fn try_fetch_bytes(url: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, Error> {
     match scheme_of(url)? {
         "http" | "https" => {
@@ -505,9 +487,6 @@ fn try_fetch_bytes(url: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, Error> 
     }
 }
 
-/// Fetch a small text file (eg. SHA256SUMS). Returns Ok(None) when
-/// the URL 404s; Ok(Some(body)) on success; Err on transport error
-/// or oversized response.
 fn try_fetch_text(url: &str, max_bytes: u64) -> Result<Option<String>, Error> {
     match scheme_of(url)? {
         "http" | "https" => {
@@ -772,8 +751,6 @@ mod tests {
         assert!(!dest.exists());
     }
 
-    // ---- GpgSig fixtures ----
-
     /// Generate a fresh OpenPGP signing keypair at test time.
     /// Self-contained: no checked-in fixtures, no system gpg
     /// dependency. Returns (signed_secret_for_signing,
@@ -807,8 +784,6 @@ mod tests {
         (signed_secret, armored)
     }
 
-    /// Sign `data` with `signing_key`, return the armored
-    /// detached signature.
     fn sign_detached(signing_key: &pgp::composed::SignedSecretKey, data: &[u8]) -> String {
         use pgp::composed::{ArmorOptions, StandaloneSignature};
         use pgp::crypto::hash::HashAlgorithm;
@@ -872,8 +847,6 @@ mod tests {
 
     #[test]
     fn gpg_sig_tampered_data_is_rejected() {
-        // The tarball we feed is different from the bytes we
-        // signed; the signature MUST fail to verify.
         let tmp = tempdir().unwrap();
         let original = b"the signed bytes\n";
         let tampered = b"the OTHER bytes\n";
@@ -1131,8 +1104,6 @@ mod tests {
         assert!(matches!(err, Error::Http(_)), "got {err:?}");
         assert!(!dest.exists());
     }
-
-    // ---- helper-fn unit coverage ----
 
     #[test]
     fn split_url_filename_basic() {

@@ -3,7 +3,6 @@ use thiserror::Error;
 
 use pkg_sandbox::ExitStatus;
 
-/// Errors raised by `pkg-build`.
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("build plan has zero phases")]

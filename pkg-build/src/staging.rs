@@ -56,10 +56,6 @@ pub fn entry_digest_bytes(entry: &FileEntry) -> Vec<u8> {
     out
 }
 
-/// SHA-256 over a canonical, platform-stable encoding of the file
-/// entries. Used as a cross-host reproducibility canary. The encoding
-/// is fixed by `entry_digest_bytes` -- changing it breaks any pinned
-/// value in tests downstream.
 pub(crate) fn files_hash(files: &[FileEntry]) -> [u8; 32] {
     let mut sorted: Vec<&FileEntry> = files.iter().collect();
     sorted.sort_by(|a, b| a.path().cmp(b.path()));
@@ -100,10 +96,6 @@ pub(crate) fn walk_staging(
     Ok(out)
 }
 
-/// Translate an outside (host-view) id back to its inside
-/// (namespace-view) id via a uid_map/gid_map range list. Outside
-/// values that fall in any declared range are mapped; values
-/// outside all ranges are returned unchanged.
 fn translate_id(outside: u32, ranges: &[pkg_sandbox::IdRange]) -> u32 {
     for r in ranges {
         let end = r.outside.saturating_add(r.count);
@@ -142,16 +134,6 @@ fn visit(
         let ft = meta.file_type();
         let install_path = install_path_for(root, &entry_path)?;
 
-        // uid/gid captured from inode (MetadataExt) -- the *outside*
-        // view of the install-phase userns. Translate back to the
-        // *inside* (namespace) value via install_uid_map before
-        // recording: pkg-meta must reflect the recipe's installation
-        // intent ("root owns this", "mail owns that"), not the
-        // host-side projection of the userns mapping. Without the
-        // translation, files installed inside the namespace as uid 0
-        // would show up as the operator's host uid in pkg-meta,
-        // which is the wrong thing to materialize on a different
-        // host later.
         let (uid, gid) = match install_uid_map {
             Some(m) => (
                 translate_id(meta.uid(), &m.uid_ranges),
@@ -544,7 +526,6 @@ mod tests {
 
     #[test]
     fn files_hash_distinguishes_variant_tag() {
-        // Same /a path; differ only in variant tag.
         let dir = vec![FileEntry::Directory(DirectoryEntry {
             path: "/a".into(),
             mode: 0o644,
