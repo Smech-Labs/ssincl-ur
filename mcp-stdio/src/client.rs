@@ -1,13 +1,3 @@
-//! Client half of the line-delimited JSON-RPC 2.0 stdio transport:
-//! the mirror image of [`crate::serve`]. Owns request framing, id
-//! matching, the MCP initialize handshake, and unwrapping the
-//! `tools/call` content envelope; tool names and argument schemas
-//! stay with the caller.
-//!
-//! Calls are strictly sequential (send one request, read its
-//! response); the servers in this workspace answer in order, so an
-//! out-of-order id is a protocol error, not something to wait out.
-
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
@@ -93,7 +83,6 @@ impl<R: BufRead, W: Write> Client<R, W> {
         Ok(())
     }
 
-    /// Send a notification (no id, no response expected).
     pub fn notify(&mut self, method: &str, params: Value) -> Result<(), ClientError> {
         self.send(&json!({
             "jsonrpc": "2.0",
@@ -102,9 +91,6 @@ impl<R: BufRead, W: Write> Client<R, W> {
         }))
     }
 
-    /// Send one request and block for its response. Returns the
-    /// `result` value, or [`ClientError::Rpc`] for an error
-    /// envelope.
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, ClientError> {
         let id = self.next_id;
         self.next_id += 1;
@@ -234,8 +220,6 @@ mod tests {
     use super::*;
     use crate::{Request, error_response, serve, success_response};
 
-    /// Run `handle` as a serve loop on a background thread, wired to
-    /// the returned client over two in-process pipes.
     fn paired(
         handle: impl FnMut(Request) -> Option<String> + Send + 'static,
     ) -> Client<BufReader<std::io::PipeReader>, std::io::PipeWriter> {
@@ -309,7 +293,6 @@ mod tests {
         let v = c.request("ping", json!({ "k": 1 })).unwrap();
         assert_eq!(v["method"], "ping");
         assert_eq!(v["params"]["k"], 1);
-        // ids advance per request
         let v2 = c.request("pong", json!(null)).unwrap();
         assert_eq!(v2["method"], "pong");
     }

@@ -1,12 +1,3 @@
-//! Minimal ELF synthesizers for tests: build a shared-object image
-//! carrying a `DT_SONAME` and a set of `DT_NEEDED` entries, enough for a
-//! dynamic-section parser to read back (not runnable). The fixture
-//! counterpart to this crate's readers; gated behind the `fixtures`
-//! feature so it never compiles into production builds. Enabled by
-//! dependents as a dev-dependency feature.
-
-/// Minimal ELF64 little-endian shared object with the requested
-/// `DT_SONAME` and `DT_NEEDED` entries.
 pub fn build_elf64(soname: Option<&str>, needed: &[&str]) -> Vec<u8> {
     let mut shstr = vec![0u8];
     let n_shstr = push_string(&mut shstr, ".shstrtab");
@@ -46,9 +37,6 @@ pub fn build_elf64(soname: Option<&str>, needed: &[&str]) -> Vec<u8> {
     out
 }
 
-/// Minimal ELF32 little-endian shared object with the requested
-/// `DT_SONAME` and `DT_NEEDED` entries. Mirrors [`build_elf64`] for the
-/// ELFCLASS32 dynamic-section parse path.
 pub fn build_elf32(soname: Option<&str>, needed: &[&str]) -> Vec<u8> {
     let mut shstr = vec![0u8];
     let n_shstr = push_string(&mut shstr, ".shstrtab");

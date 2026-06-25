@@ -1,41 +1,8 @@
-//! `repo-layout` -- canonical-layout path primitives and
-//! atomic-write helper.
-//!
-//! Single source of path computations for the layout in
-//! `docs/design/repo.md`:
-//!
-//! ```text
-//! <root>/
-//!   metadata/                                # TUF
-//!   pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta
-//!   data/<sha[:2]>/<sha[2:4]>/<sha>
-//! ```
-//!
-//! Pure functions: no I/O on the path helpers, no policy
-//! anywhere. Two functions touch disk: [`atomic_write`] (the
-//! standard tmp+fsync+rename pattern every layout writer uses)
-//! and [`pkg_meta_paths`] (the canonical recursive walk every
-//! reader uses to enumerate `pkg-meta` files in the tree).
-//!
-//! Reverse-deps:
-//!
-//! - `dispatcher` (writer side, stage repos)
-//! - `repo-server` (writer side, stage + release; future)
-//! - `pkg-cli` (reader side: FilesystemStore + repo::load)
-//! - `pkg-fetch-blob` (reader side: HTTP URL builder)
-//!
-//! See `docs/components/repo-layout.md` for the design rationale
-//! and `docs/design/foundations.md` for the ownership map this
-//! crate anchors. Invariant: this crate has zero dependencies and
-//! keeps it that way -- that is what lets every crate in the
-//! workspace depend on it for free.
-
 #![forbid(unsafe_code)]
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-/// Validation failure on a layout path input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LayoutError {
     /// Input was not a 64-char lowercase-hex sha256 string.
@@ -437,7 +404,6 @@ pub fn pkg_meta_paths(root: &Path) -> PkgMetaPaths {
     }
 }
 
-/// Iterator returned by [`pkg_meta_paths`].
 pub struct PkgMetaPaths {
     dirs: Vec<PathBuf>,
     pending: VecDeque<std::io::Result<PathBuf>>,

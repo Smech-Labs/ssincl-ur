@@ -1,8 +1,3 @@
-//! Incremental Server-Sent Events parser: feed bytes, get complete
-//! `data:` payloads out. Other fields (`event:`, `id:`, `retry:`,
-//! `:` comments) are recognised and dropped. Multiple `data:` lines
-//! in one event join with `\n` per the eventsource rule.
-
 #[derive(Default)]
 pub struct Parser {
     line_buf: Vec<u8>,

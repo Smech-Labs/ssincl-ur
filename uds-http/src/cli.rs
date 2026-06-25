@@ -1,14 +1,5 @@
-//! CLI glue shared by the `*-api` review binaries (cve-api, license-api,
-//! designer-api, upstream-resolver-api): the `serve`/`version`/`help`
-//! subcommand dispatch and the common serve flag preamble. Each binary
-//! keys its serve body off the parsed [`ServeFlags`]; the data-dir / key /
-//! journal wiring that follows stays per-binary.
-
 use std::process::ExitCode;
 
-/// Standard `*-api` subcommand dispatch. `serve` receives the arguments
-/// that follow the `serve` subcommand; `version` / `help` (and a bare
-/// invocation) are handled here, an unknown subcommand exits 2.
 pub fn api_main<I, F>(bin: &str, version: &str, usage: &str, mut args: I, serve: F) -> ExitCode
 where
     I: Iterator<Item = String>,

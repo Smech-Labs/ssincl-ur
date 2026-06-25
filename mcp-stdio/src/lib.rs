@@ -1,14 +1,3 @@
-//! JSON-RPC 2.0 line-delimited stdio transport per the MCP stdio
-//! transport (`2025-03-26`). Owns the envelope and the read loop;
-//! method dispatch and tool semantics stay with the consumer's
-//! handler. Extracted from designer/src/mcp.rs (canonical copy;
-//! license-mcp and upstream-resolver carried verbatim siblings).
-//!
-//! The [`client`] module is the other end of the wire: a
-//! synchronous request/response client plus a spawned-child wrapper
-//! ([`SpawnedClient`]) for daemons that drive a workspace MCP
-//! server (first consumer: upstream-watcher -> designer-mcp).
-
 #![forbid(unsafe_code)]
 
 use std::io::{BufRead, Write};

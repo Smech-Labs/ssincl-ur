@@ -1,11 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! The shared ELF preamble: magic check, EI_CLASS dispatch, and the common
-//! read-only questions (DT_NEEDED/DT_SONAME, GNU build-id) on the `object`
-//! crate. Reads only the bytes a question needs -- `is_elf_file` reads 4
-//! bytes; full parses take caller-provided buffers so the caller controls IO.
-//! Spec: docs/components/elf-read.md.
-
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
 
@@ -25,7 +19,6 @@ pub enum Error {
     Malformed(String),
 }
 
-/// True when `prefix` begins with the four-byte ELF magic.
 pub fn is_elf(prefix: &[u8]) -> bool {
     prefix.len() >= 4 && prefix[..4] == *MAGIC
 }

@@ -1,45 +1,3 @@
-//! `repo-server` -- static-files writer for the canonical repo
-//! layout from `docs/design/repo.md`.
-//!
-//! Single crate backing both:
-//!
-//! - **Stage repos** (orchestrator-driven publishes; stage hot key
-//!   signs the TUF roles).
-//! - **Release repos** (promoted from stage, release-trust-root-
-//!   signed; CDN-fronted).
-//!
-//! The two differ in **trust root**, **retention**, and **who calls
-//! in** -- not in on-disk shape. This crate stays trust-root-
-//! agnostic at the path layer; the caller configures the right
-//! signer per `Repo` instance.
-//!
-//! ### Current scope
-//!
-//! - [`Repo::open`] -- attach to an existing root.
-//! - [`Repo::validate`] -- read-only walk; returns a
-//!   [`ValidateReport`] tallying manifests, dangling references,
-//!   orphan blobs.
-//! - [`Repo::gc`] -- sweep orphan `data/` blobs older than a
-//!   retention window. Builds refcount lazily from the manifest
-//!   tree; never persists.
-//! - [`Repo::publish_layer`] -- atomic per-layer publish:
-//!   validates every item (payload sha + path immutability)
-//!   before any write; writes data blobs (idempotent on content-
-//!   addressed dedup); writes pkg-meta files; optionally rolls
-//!   the TUF metadata forward under a caller-supplied signer.
-//!   `timestamp.json` rename is the visibility commit point.
-//! - [`Repo::retract_package_nvra`] -- signed retraction:
-//!   removes pkg-meta files matching the n-v-r-arch tuple, drops
-//!   the entries from `targets.json`, re-rolls snapshot +
-//!   timestamp. Content-addressed `data/` blobs are left in
-//!   place for [`Repo::gc`] to sweep when their refcount drops.
-//!
-//! Still deferred to a later slice:
-//!
-//! - [`Repo::promote_from`] -- stage->release copy + re-sign.
-//!   Needs a clear ArtifactRef-shaped boundary that does not
-//!   exist yet.
-
 #![forbid(unsafe_code)]
 
 pub mod error;
@@ -62,7 +20,6 @@ pub struct Repo {
     root: PathBuf,
 }
 
-/// Result of [`Repo::validate`].
 #[derive(Debug, Clone, Default)]
 pub struct ValidateReport {
     /// Number of `pkg-meta` files parsed successfully.
@@ -84,7 +41,6 @@ pub struct ValidateReport {
     pub missing_blobs: Vec<MissingBlob>,
 }
 
-/// A `data/` blob with no pkg-meta referencing it.
 #[derive(Debug, Clone)]
 pub struct OrphanBlob {
     pub sha256: String,
@@ -93,14 +49,12 @@ pub struct OrphanBlob {
     pub size: u64,
 }
 
-/// A pkg-meta references a sha that has no backing blob.
 #[derive(Debug, Clone)]
 pub struct MissingBlob {
     pub sha256: String,
     pub referenced_by: PathBuf,
 }
 
-/// Result of [`Repo::gc`].
 #[derive(Debug, Clone, Default)]
 pub struct GcStats {
     /// Number of `data/` blobs deleted.
@@ -136,7 +90,6 @@ pub struct PublishItem {
     pub payload_path: PathBuf,
 }
 
-/// Result of [`Repo::publish_layer`].
 #[derive(Debug, Clone)]
 pub enum PublishOutcome {
     /// Every item was either freshly written or already on disk
@@ -153,7 +106,6 @@ pub enum PublishOutcome {
     Rejected { reason: String },
 }
 
-/// Result of [`Repo::retract_package_nvra`].
 #[derive(Debug, Clone)]
 pub struct RetractOutcome {
     /// `targets.json` keys removed (each is a
@@ -164,7 +116,6 @@ pub struct RetractOutcome {
 }
 
 impl Repo {
-    /// The repo root.
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -274,7 +225,6 @@ impl Repo {
         // this same lock (roll_tuf_metadata assumes the caller holds it).
         let _lock = lock_repo(root)?;
 
-        // Pass 1: validate every item up-front.
         for item in items {
             check_item_components(item)?;
             let computed = sha256_file(&item.payload_path).map_err(|source| Error::Io {
@@ -305,7 +255,6 @@ impl Repo {
             }
         }
 
-        // Pass 2: write data blobs (content-addressed, idempotent).
         for item in items {
             let data_p = repo_layout::data_path(root, &item.claimed_sha256).map_err(|_| {
                 Error::UnsafePathComponent {
@@ -354,7 +303,6 @@ impl Repo {
             }
         }
 
-        // Pass 4 (optional): TUF roll-forward.
         if let Some(signer) = signer {
             roll_tuf_metadata(root, signer, items)?;
         }
@@ -604,8 +552,6 @@ fn ensure_signer_enrolled(meta_dir: &Path, signer: &pkg_tuf::Signer) -> Result<(
     Ok(())
 }
 
-/// Walk `<root>/pkgs/**/pkg-meta`, parse each, return (path,
-/// manifest) pairs. Missing `pkgs/` -> empty vec.
 fn walk_pkg_metas(root: &Path) -> Result<Vec<(PathBuf, Manifest)>, Error> {
     let pkgs_root = root.join("pkgs");
     if !pkgs_root.is_dir() {
