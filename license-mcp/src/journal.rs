@@ -77,8 +77,6 @@ pub struct CustomStoreSnapshot {
     pub by_template_name: HashMap<String, (PatternId, String)>,
 }
 
-/// Thin wrapper around a `rusqlite::Connection` carrying the
-/// license-mcp corpus.
 pub struct Journal {
     conn: Connection,
 }
@@ -94,15 +92,12 @@ impl Journal {
         Ok(Self { conn })
     }
 
-    /// Open an in-memory journal. Tests only.
     pub fn open_in_memory() -> Result<Self, Error> {
         let conn = Connection::open_in_memory()?;
         apply_migrations(&conn)?;
         Ok(Self { conn })
     }
 
-    /// Borrow the underlying connection. Used by callers that
-    /// want to run ad-hoc SQL the typed API doesn't cover.
     pub fn conn(&self) -> &Connection {
         &self.conn
     }
@@ -118,8 +113,6 @@ impl Journal {
             .flatten();
         Ok(v)
     }
-
-    // ---- patterns ----
 
     /// Insert a new pattern in `Candidate` status. The journal
     /// validates `spdx` with `spdx::Expression::parse_mode(LAX)`
@@ -411,8 +404,6 @@ impl Journal {
         })
     }
 
-    // ---- scans + unknowns (migration 0002) ----
-
     /// Insert a `scans` row. The id is minted by the journal;
     /// timings and counts come from the caller (the MCP scan
     /// tool already has them after running the ladder).
@@ -628,8 +619,6 @@ impl Journal {
         }
         Ok(out)
     }
-
-    // ---- blacklist + translations (migration 0003) ----
 
     /// Add a new blacklist token. The token is matched
     /// verbatim against post-translation SPDX submissions in
@@ -847,8 +836,6 @@ impl Journal {
             .optional()
             .map_err(Into::into)
     }
-
-    // ---- excluded snippets (migration 0007) ----
 
     /// The active suppression set: every snippet a curator has
     /// marked "no license." Loaded once per scan session (frozen
@@ -1609,8 +1596,6 @@ See the accompanying LICENSE file for the full text.
         assert!(snapshot.by_template_name.is_empty());
     }
 
-    // ---- scans + unknowns (migration 0002) ----
-
     fn sample_new_scan() -> NewScan {
         NewScan {
             started_at: "2026-05-21T12:00:00.000Z".into(),
@@ -1866,8 +1851,6 @@ See the accompanying LICENSE file for the full text.
         assert!(row.resolved_at.is_some());
         assert!(row.resolved_at.as_ref().unwrap().contains('T'));
     }
-
-    // ---- blacklist + translations (migration 0003) ----
 
     #[test]
     fn add_blacklist_token_succeeds_and_is_blacklisted_reports_true() {

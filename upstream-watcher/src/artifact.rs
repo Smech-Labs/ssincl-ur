@@ -18,14 +18,12 @@ use crate::error::Error;
 /// well under 200 MiB) while still bounding a runaway download.
 pub const DEFAULT_MAX_ARTIFACT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-/// Streaming byte access to a URL, mockable for tests.
 pub trait ByteSource: Send + Sync {
     /// Open `url` for reading. Non-2xx statuses come back as
     /// [`Error::HttpStatus`]; transport errors as [`Error::Http`].
     fn open(&self, url: &str) -> Result<Box<dyn Read>, Error>;
 }
 
-/// Real byte source backed by ureq.
 pub struct UreqByteSource {
     agent: ureq::Agent,
 }

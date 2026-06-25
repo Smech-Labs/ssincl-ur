@@ -53,13 +53,10 @@ pub struct ReapOutcome {
     pub already_reaped: bool,
 }
 
-/// A closure can only be reaped once it is in a terminal state.
 pub fn is_terminal(state: ClosureState) -> bool {
     matches!(state, ClosureState::Completed | ClosureState::Abandoned)
 }
 
-/// Read-only: how much a reap of `name` would reclaim right now.
-/// Cheap for ineligible closures (no filesystem walk).
 pub fn plan(dirs: &DataDirs, journal: &Journal, name: &str) -> Result<ReclaimPlan, Error> {
     let closure = journal
         .closure_by_name(name)?
@@ -158,8 +155,6 @@ pub fn reap_closure(dirs: &DataDirs, journal: &Journal, name: &str) -> Result<Re
         prune_empty_dir(&dirs.candidates.join(&t.name));
     }
 
-    // The closure's package store is iteration scaffolding too -- drop
-    // it whole on terminal reap.
     let store = dirs.closure_store(&closure.name);
     if store.is_dir() {
         bytes_freed += path_size(&store);
@@ -244,7 +239,6 @@ pub fn reconcile_store(
         return Ok(out);
     }
 
-    // Desired set: name -> kept (version, release-as-string).
     let mut keep: std::collections::HashMap<String, (String, String)> =
         std::collections::HashMap::new();
     for t in &targets {
@@ -269,8 +263,6 @@ pub fn reconcile_store(
         keep.insert(name, (version, release.to_string()));
     }
 
-    // Reap every store manifest outside the desired set, tracking the
-    // payload blobs the survivors still reference.
     let mut reaped_nvrs: std::collections::HashSet<(String, String, String)> =
         std::collections::HashSet::new();
     let mut referenced: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -314,7 +306,6 @@ pub fn reconcile_store(
     }
     out.builds_reaped = reaped_nvrs.len();
 
-    // Sweep payload blobs no surviving manifest references.
     let data = store.join("data");
     for blob in collect_files(&data) {
         let Some(sha) = blob.file_name().and_then(|s| s.to_str()) else {
@@ -349,7 +340,6 @@ fn nvr_in_repo(repo: &Path, name: &str, version: &str, release: i64) -> bool {
     false
 }
 
-/// Every file named `pkg-meta` anywhere under `root`.
 fn collect_pkg_meta_files(root: &Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     for f in collect_files(root) {
@@ -360,7 +350,6 @@ fn collect_pkg_meta_files(root: &Path) -> Vec<std::path::PathBuf> {
     out
 }
 
-/// Every regular file under `root`, recursively. Empty if absent.
 fn collect_files(root: &Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -377,7 +366,6 @@ fn collect_files(root: &Path) -> Vec<std::path::PathBuf> {
     out
 }
 
-/// Remove empty directories bottom-up beneath (and including) `root`.
 fn prune_empty_tree(root: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
@@ -390,7 +378,6 @@ fn prune_empty_tree(root: &Path) {
     let _ = std::fs::remove_dir(root); // no-op unless now empty
 }
 
-/// Size of an attempt's artifacts without deleting them (for `plan`).
 fn measure_attempt(dirs: &DataDirs, recipe_path: &str, log_path: Option<&str>) -> u64 {
     let mut bytes = 0u64;
     if is_under(&dirs.candidates, recipe_path) {
@@ -404,10 +391,6 @@ fn measure_attempt(dirs: &DataDirs, recipe_path: &str, log_path: Option<&str>) -
     bytes
 }
 
-/// Delete `path` (file or dir) if it lives under `root` and exists,
-/// adding its size to `freed`. Returns true when something was
-/// removed. Best-effort: a path that resolves outside `root`, is
-/// already gone, or fails to delete contributes nothing.
 fn remove_under(root: &Path, path: &str, freed: &mut u64) -> bool {
     if !is_under(root, path) {
         return false;
@@ -459,9 +442,6 @@ fn path_size(path: &Path) -> u64 {
     }
 }
 
-/// Remove `dir` if it is an empty directory. Used to tidy the
-/// `candidates/<target>/` parent left behind once every attempt dir
-/// under it is gone.
 fn prune_empty_dir(dir: &Path) {
     if dir.is_dir() {
         let _ = std::fs::remove_dir(dir);

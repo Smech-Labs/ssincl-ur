@@ -2287,7 +2287,6 @@ fn dashboard<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Per-closure target counts.
     let conn = journal.conn();
     let mut stmt = match conn.prepare(
         "SELECT c.id, c.name, c.state, \
@@ -2343,7 +2342,6 @@ fn dashboard<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         }
     }
 
-    // Pending proposals.
     let pending_proposals: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM proposals WHERE state = 'pending'",
@@ -2351,7 +2349,6 @@ fn dashboard<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             |row| row.get(0),
         )
         .unwrap_or(0);
-    // Open blocks (split by kind).
     let mut open_block_stmt = match conn.prepare(
         "SELECT kind, COUNT(*) FROM blocks WHERE state = 'open' \
          GROUP BY kind ORDER BY kind",
@@ -2535,7 +2532,6 @@ fn run<I: Iterator<Item = String>>(args: I) -> ExitCode {
     if let Err(e) = designer::wake::write_pidfile(&dirs.pid_path) {
         eprintln!("designer run: write pidfile {}: {e}", dirs.pid_path.display());
     }
-    // Drop guard so the pidfile is removed on every exit path.
     struct PidfileGuard(std::path::PathBuf);
     impl Drop for PidfileGuard {
         fn drop(&mut self) {

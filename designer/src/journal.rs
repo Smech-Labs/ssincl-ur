@@ -52,7 +52,6 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (14, include_str!("../migrations/0014_target_origin.sql")),
 ];
 
-/// Thin wrapper around a `rusqlite::Connection`.
 pub struct Journal {
     conn: Connection,
 }
@@ -67,15 +66,12 @@ impl Journal {
         Ok(Self { conn })
     }
 
-    /// Open an in-memory journal. For tests only.
     pub fn open_in_memory() -> Result<Self, Error> {
         let conn = Connection::open_in_memory()?;
         apply_migrations(&conn)?;
         Ok(Self { conn })
     }
 
-    /// Borrow the underlying connection. Used for one-off queries
-    /// not yet wrapped by a typed method.
     pub fn conn(&self) -> &Connection {
         &self.conn
     }
@@ -101,8 +97,6 @@ impl Journal {
         let n: i64 = self.conn.query_row(&sql, [], |row| row.get(0))?;
         Ok(n)
     }
-
-    // ---- closures ----
 
     pub fn insert_closure(&self, new: &NewClosure) -> Result<ClosureId, Error> {
         self.insert_closure_with_state(new, ClosureState::Active, None)

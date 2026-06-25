@@ -427,8 +427,6 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
     }
 }
 
-// ---- tool handlers ----
-
 fn tool_scan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let subs_value = args
         .get("submissions")
@@ -710,8 +708,6 @@ fn tool_pattern_retire(journal: &Journal, args: &Value) -> Result<Value, String>
     }))
 }
 
-// ---- blacklist / translations tool handlers ----
-
 fn tool_blacklist_add(journal: &Journal, args: &Value) -> Result<Value, String> {
     let token = arg_string(args, "token")?;
     let decided_by = arg_string(args, "decided_by")?;
@@ -809,8 +805,6 @@ fn translation_json(t: &TranslationEntry) -> Value {
         "retire_reason": t.retire_reason,
     })
 }
-
-// ---- helpers ----
 
 fn arg_string(args: &Value, key: &str) -> Result<String, String> {
     args.get(key)
@@ -933,8 +927,6 @@ mod tests {
         parse_success(&resp)
     }
 
-    // ---- wire protocol ----
-
     #[test]
     fn malformed_json_returns_parse_error() {
         let j = fresh();
@@ -1036,8 +1028,6 @@ mod tests {
         let (code, _) = parse_error(&resp);
         assert_eq!(code, mcp_stdio::METHOD_NOT_FOUND);
     }
-
-    // ---- scan ----
 
     fn b64(bytes: &[u8]) -> String {
         use base64::Engine as _;
@@ -1388,10 +1378,6 @@ mod tests {
         assert!(msg.contains("label"), "msg = {msg}");
     }
 
-    // ---- resolve_unknown ----
-
-    /// Helper: run a scan that produces exactly one unknown,
-    /// return its id from the response.
     fn scan_to_one_unknown(j: &Journal) -> String {
         let result = call_tool(
             &ctx(j),
@@ -1712,7 +1698,6 @@ copies or substantial portions of the Software.
         assert!(msg.contains("snippet"), "msg = {msg}");
     }
 
-    // ---- blacklist + translations ----
 
     #[test]
     fn blacklist_add_and_list_roundtrips() {
@@ -1815,7 +1800,6 @@ copies or substantial portions of the Software.
         assert_eq!(active["count"], 0);
     }
 
-    // ---- resolve_unknown gates ----
 
     #[test]
     fn resolve_unknown_translates_loose_string_before_validation() {
@@ -1900,7 +1884,6 @@ copies or substantial portions of the Software.
         );
     }
 
-    // ---- corpus_stats ----
 
     #[test]
     fn corpus_stats_on_empty_journal_returns_zeros() {
@@ -1932,7 +1915,6 @@ copies or substantial portions of the Software.
         assert_eq!(stats["total"], 3);
     }
 
-    // ---- pattern_list ----
 
     #[test]
     fn pattern_list_without_filter_returns_every_row() {
@@ -1965,7 +1947,6 @@ copies or substantial portions of the Software.
         assert!(msg.contains("unknown status"), "msg = {msg}");
     }
 
-    // ---- pattern_inspect ----
 
     #[test]
     fn pattern_inspect_returns_pattern_and_events() {
@@ -2004,7 +1985,6 @@ copies or substantial portions of the Software.
         assert!(msg.contains("missing required arg"), "msg = {msg}");
     }
 
-    // ---- pattern_promote ----
 
     #[test]
     fn pattern_promote_candidate_to_proposed_succeeds() {
@@ -2085,7 +2065,6 @@ copies or substantial portions of the Software.
         assert!(msg.contains("decided_by"), "msg = {msg}");
     }
 
-    // ---- pattern_retire ----
 
     #[test]
     fn pattern_retire_marks_retired_and_records_reason() {

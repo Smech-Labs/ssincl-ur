@@ -74,15 +74,12 @@ pub fn apply_accept(
     note: Option<&str>,
     force: bool,
 ) -> Result<AcceptOutcome, Error> {
-    // Step 1: durable accept.
     let after = if force {
         journal.accept_suggestion_force(id, decided_by, note)?
     } else {
         journal.accept_suggestion(id, decided_by, note)?
     };
 
-    // Step 2: locate parent target via source_attempt_id (one
-    // resolution, shared between mutation + seed + wait).
     let parent_target = match after.source_attempt_id.as_ref() {
         Some(attempt_id) => match journal.get_attempt(attempt_id)? {
             Some(attempt) => journal.get_target(&attempt.target_id)?,
@@ -98,7 +95,6 @@ pub fn apply_accept(
     let mut seeded_target_id: Option<TargetId> = None;
     let mut seed_skipped_reason: Option<&'static str> = None;
 
-    // Step 3: recipe mutation on X.
     'mutate: {
         let Some(target) = parent_target.as_ref() else {
             mutation_skipped_reason =
@@ -142,7 +138,6 @@ pub fn apply_accept(
         }
     }
 
-    // Step 4: auto-seed Y.
     'seed: {
         let closure_id = match (after.closure_id.as_ref(), parent_target.as_ref()) {
             (Some(c), _) => c.clone(),
@@ -187,7 +182,6 @@ pub fn apply_accept(
         seeded_target_id = Some(seeded_id);
     }
 
-    // Step 5: open WaitingOnTarget from X to Y.
     let mut waiting_block_id: Option<BlockId> = None;
     let mut wait_skipped_reason: Option<String> = None;
     'wait: {

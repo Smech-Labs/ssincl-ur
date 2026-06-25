@@ -28,13 +28,10 @@ macro_rules! id_type {
                 Self(Ulid::new().to_string())
             }
 
-            /// Construct from an existing `ulid::Ulid` value. Useful
-            /// when tests need to fix IDs for assertion stability.
             pub fn new_from_ulid(u: Ulid) -> Self {
                 Self(u.to_string())
             }
 
-            /// Borrow the underlying string for SQL parameter binding.
             pub fn as_str(&self) -> &str {
                 &self.0
             }

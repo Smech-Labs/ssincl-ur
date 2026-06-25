@@ -228,8 +228,6 @@ impl DispatcherClient {
         }
     }
 
-    // ---- internals ----
-
     fn client(&self) -> uds_http::Client {
         // uds-http always enforces a socket read timeout; `None`
         // ("disabled") is approximated with a day.
@@ -313,7 +311,6 @@ fn map_transport(e: uds_http::Error) -> Error {
     }
 }
 
-/// Terminal job states -- once a job is here, no further polling.
 pub fn is_terminal(state: JobState) -> bool {
     matches!(
         state,

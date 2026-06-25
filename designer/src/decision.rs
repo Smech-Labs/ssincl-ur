@@ -101,8 +101,6 @@ impl From<Error> for DecisionError {
     }
 }
 
-// ---- proposals -----------------------------------------------------
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProposalVerb {
     Approve,
@@ -184,8 +182,6 @@ pub fn decide_proposal(
         }
     }
 }
-
-// ---- blocks --------------------------------------------------------
 
 pub enum BlockInstruction {
     Retry,
@@ -291,8 +287,6 @@ pub fn resolve_block(
     })
 }
 
-// ---- suggestions ---------------------------------------------------
-
 pub struct SuggestionAcceptOutcome {
     pub accept: crate::flow::AcceptOutcome,
     pub designer_woken: bool,
@@ -331,8 +325,6 @@ pub fn reject_suggestion(
         designer_woken,
     })
 }
-
-// ---- knowledge rules ----------------------------------------------
 
 pub struct RuleOutcome {
     pub rule: KnowledgeRule,
@@ -462,8 +454,6 @@ pub fn graduate_rule(
         designer_woken,
     })
 }
-
-// ---- curation (deny) rules ----------------------------------------
 
 pub struct CurationAddOutcome {
     pub rule: CurationRule,

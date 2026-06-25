@@ -491,8 +491,6 @@ mod tests {
         }
     }
 
-    /// Write `m` at its canonical layout path under `root` so it round-trips
-    /// through `pkg_format::parse`.
     fn write_meta_at(
         root: &Path,
         recipe: &str,
@@ -512,7 +510,6 @@ mod tests {
         fs::write(dir.join("pkg-meta"), pkg_format::write(m)).unwrap();
     }
 
-    /// Build and write a manifest carrying bare soname requires/provides.
     fn write_meta(
         root: &Path,
         recipe: &str,

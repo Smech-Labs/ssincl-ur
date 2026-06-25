@@ -1011,7 +1011,6 @@ mod tests {
 
     use std::collections::VecDeque;
 
-    /// Multi-call fetcher: pops one queued (status, body) per get.
     struct SeqFetcher {
         responses: Mutex<VecDeque<(u16, String)>>,
     }
@@ -1060,7 +1059,6 @@ mod tests {
         }
     }
 
-    /// Recording mock designer handoff; optionally refuses.
     struct MockHandoff {
         submissions: Mutex<Vec<CandidateSubmission>>,
         refuse: bool,

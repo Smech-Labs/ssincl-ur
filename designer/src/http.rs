@@ -285,8 +285,6 @@ fn opt_str(body: &Value, key: &str) -> Option<String> {
     body.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
 }
 
-// ---- closure lifecycle + retention handlers -----------------------
-
 fn closure_json(c: &crate::rows::Closure) -> Value {
     json!({
         "id": c.id,
@@ -428,8 +426,6 @@ fn closure_reap(state: &ApiState, name: &str) -> HttpResponse {
     }
 }
 
-// ---- read-only review-diff handlers -------------------------------
-
 fn diff_roots(state: &ApiState) -> crate::proposal_diff::DiffRoots<'_> {
     crate::proposal_diff::DiffRoots {
         canonical_root: state.canonical_recipes_root.as_deref(),
@@ -471,8 +467,6 @@ fn proposal_diff(state: &ApiState, id: &str) -> HttpResponse {
         &id,
     ))
 }
-
-// ---- handlers (actor is always claims.sub) ------------------------
 
 fn proposal_decide(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
     let decision = match req_str(body, "decision") {

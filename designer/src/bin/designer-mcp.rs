@@ -85,8 +85,6 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     if let Some(root) = canonical_root {
         ctx = ctx.with_canonical_root(root);
     }
-    // Thread the stage repo root so the read-only inspect tools can
-    // attach the pkg-meta + contents half of the review diff.
     if let Some(root) = stage_root {
         ctx = ctx.with_stage_root(root);
     }

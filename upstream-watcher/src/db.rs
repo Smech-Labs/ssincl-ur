@@ -18,7 +18,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::Error;
 
-/// Highest migration this build knows.
 pub const SCHEMA_VERSION: i64 = 2;
 
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -26,7 +25,6 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (2, include_str!("../migrations/0002_events.sql")),
 ];
 
-/// One entry in an upstream's poll-history timeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
     pub at: u64,
@@ -175,7 +173,6 @@ pub struct StatusUpdate<'a> {
     pub target: Option<&'a str>,
 }
 
-/// The watch registry database (one owned connection).
 pub struct Db {
     conn: Connection,
 }
@@ -185,7 +182,6 @@ const COLS: &str = "name, state, backend, backend_param, backend_extra, track, c
      last_poll, outcome, detail, flagged, consecutive_failures, available, behind_since, target";
 
 impl Db {
-    /// Open (creating + migrating if absent) the DB at `path`.
     pub fn open_or_init(path: &Path) -> Result<Self, Error> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -200,7 +196,6 @@ impl Db {
         Ok(Self { conn })
     }
 
-    /// Open an in-memory DB. Tests only.
     pub fn open_in_memory() -> Result<Self, Error> {
         let conn = Connection::open_in_memory()?;
         apply_migrations(&conn)?;
@@ -215,7 +210,6 @@ impl Db {
             .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| r.get(0))?)
     }
 
-    /// One row by name, or `None`.
     pub fn get(&self, name: &str) -> Result<Option<UpstreamRow>, Error> {
         Ok(self
             .conn
@@ -227,12 +221,10 @@ impl Db {
             .optional()?)
     }
 
-    /// Every row, sorted by name.
     pub fn list(&self) -> Result<Vec<UpstreamRow>, Error> {
         self.select("SELECT {COLS} FROM upstreams ORDER BY name")
     }
 
-    /// The watched (pollable) rows, sorted by name.
     pub fn list_watched(&self) -> Result<Vec<UpstreamRow>, Error> {
         self.select("SELECT {COLS} FROM upstreams WHERE state = 'watched' ORDER BY name")
     }
@@ -405,7 +397,6 @@ impl Db {
     }
 }
 
-/// The DB-backed [`LastSeenStore`] the watch service polls through.
 pub struct DbStore<'a> {
     db: &'a Db,
 }

@@ -124,9 +124,7 @@ struct PollOpts {
     tree: PathBuf,
     state_root: PathBuf,
     api_base: Option<String>,
-    /// submit only: designer closure to file the candidate into.
     closure: Option<String>,
-    /// submit only: designer-mcp server command, whitespace-split.
     designer_mcp: Option<Vec<String>>,
 }
 
@@ -729,7 +727,6 @@ fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
     }
 }
 
-/// The watch registry DB lives beside the watcher's state.
 fn open_db(state_root: &std::path::Path) -> Result<Db, Failure> {
     Db::open_or_init(&state_root.join("upstreams.db")).map_err(runtime)
 }

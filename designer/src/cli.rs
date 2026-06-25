@@ -20,8 +20,6 @@ pub fn resolve_data_dir(explicit_root: Option<String>) -> Result<(String, String
     }
 }
 
-/// The fully-implied form (no argument). Thin wrapper over
-/// [`resolve_data_dir`] for call sites that never take a positional.
 pub fn implied_data_dir() -> Result<(String, String), String> {
     resolve_data_dir(None)
 }

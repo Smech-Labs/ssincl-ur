@@ -1,6 +1,5 @@
 use thiserror::Error;
 
-/// Errors surfaced by license-mcp.
 #[derive(Debug, Error)]
 pub enum Error {
     /// Catch-all for scaffold-phase stubs; real variants replace
