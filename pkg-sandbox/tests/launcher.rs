@@ -126,6 +126,36 @@ fn timeout_kills_overrunning_child() {
 }
 
 #[test]
+fn backgrounded_descendant_does_not_wedge_the_drain() {
+    // Regression for the package-check hang (less/perl): a harness backgrounds
+    // a child that outlives the direct command and inherits its stdout pipe.
+    // Without a process-group kill the drainer blocks on that pipe until the
+    // grandchild exits on its own (here: 120s). The group kill reaps it, so
+    // the call returns promptly with the parent's output intact.
+    skip_unless_userns!();
+    let mut spec = launchable("/tmp");
+    // A real test suite forks freely; use the build profile so the shell's
+    // job-control (setpgid for `&`) is allowed, matching the check phase.
+    spec.syscall_allow = SyscallProfile::Build;
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("sleep 120 & echo started");
+    let started = std::time::Instant::now();
+    let o = spawn_command(spec, cmd).unwrap();
+    let elapsed = started.elapsed();
+    assert!(o.success(), "shell exited non-zero: {o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("started"),
+        "missing parent output: {:?}",
+        o.stdout
+    );
+    assert!(
+        elapsed < Duration::from_secs(8),
+        "drain wedged on a backgrounded descendant: elapsed = {elapsed:?}"
+    );
+}
+
+#[test]
 fn nonexistent_program_is_a_spawn_error() {
     skip_unless_userns!();
     let spec = launchable("/tmp");

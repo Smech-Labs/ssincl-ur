@@ -65,6 +65,11 @@ use std::time::{Duration, Instant};
 
 use crate::{Error, IdRange, NetMode, SandboxSpec, landlock_apply, netns_loopback, seccomp_apply};
 
+/// Max wait for a pipe drainer after the command's process group is killed,
+/// before abandoning it. Guards against a setsid-escaped descendant holding
+/// the output pipe open and wedging the caller.
+const DRAIN_GRACE: Duration = Duration::from_secs(5);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
     pub program: PathBuf,
@@ -286,6 +291,7 @@ where
             let wd_after_pivot = working_dir_for_pivot.clone();
             let hn = hostname_bytes.clone();
             std_cmd.pre_exec(move || {
+                new_process_group()?;
                 multi_range_setup_namespaces(
                     pid_wr_for_child,
                     proceed_rd_for_child,
@@ -310,6 +316,7 @@ where
             let wd_after_pivot = working_dir_for_pivot.clone();
             let hn = hostname_bytes.clone();
             std_cmd.pre_exec(move || {
+                new_process_group()?;
                 setup_namespaces(
                     &uid_map_bytes,
                     &gid_map_bytes,
@@ -380,17 +387,21 @@ where
         .take()
         .map(|r| spawn_pipe_drainer(r, stderr_sink));
 
+    // The child is a process-group leader (setpgid in pre_exec), so its pid
+    // is the group id. Signaling the negative pid reaches every descendant
+    // that has not started its own group -- the test-spawned tree.
+    let pgid = child.id() as libc::pid_t;
     let start = Instant::now();
     let (status, timed_out) = loop {
         if let Some(status) = child.try_wait().map_err(Error::Wait)? {
             break (status, false);
         }
         if start.elapsed() >= spec.timeout {
-            // SIGKILL is a best-effort safety net. The child is still in
-            // our process tree (no successful wait yet), so the pid is
-            // ours to signal -- no PID-reuse race here.
+            // Kill the whole group, not just the leader: a test harness
+            // (perl's runtests, less's lesstest) spawns children that would
+            // otherwise survive and keep the output pipe open.
             unsafe {
-                libc::kill(child.id() as libc::pid_t, libc::SIGKILL);
+                libc::kill(-pgid, libc::SIGKILL);
             }
             let status = child.wait().map_err(Error::Wait)?;
             break (status, true);
@@ -398,8 +409,23 @@ where
         thread::sleep(Duration::from_millis(20));
     };
 
-    join_drainer(stdout_thread);
-    join_drainer(stderr_thread);
+    // Reap any group survivors that outlived the leader (e.g. less's
+    // orphaned pager subprocesses after `make check` itself exited). The
+    // group persists while any member lives -- and that membership is what
+    // keeps the negative-pid target valid and unrecyclable here even though
+    // the leader is already reaped. A survivor holding the stdout/stderr
+    // pipe open would otherwise deadlock the drainers below.
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+
+    // Bounded drain: with the group killed the pipe write-ends close and the
+    // drainers see EOF promptly. A descendant that escaped the group (called
+    // setsid) could still hold the pipe; cap the wait so it can never wedge
+    // the caller -- abandon the drainer (its captured-so-far output stands)
+    // rather than block forever.
+    join_drainer_bounded(stdout_thread, DRAIN_GRACE);
+    join_drainer_bounded(stderr_thread, DRAIN_GRACE);
 
     Ok(ExitStatus {
         code: status.code(),
@@ -458,10 +484,36 @@ where
     })
 }
 
-fn join_drainer(handle: Option<thread::JoinHandle<()>>) {
+/// Join a pipe-drainer, but never block longer than `grace` once the
+/// process group has been killed. The drainers normally end the instant the
+/// last pipe write-end closes; a descendant that escaped the group (setsid)
+/// could keep it open indefinitely, so after the grace we abandon the thread
+/// -- it exits on its own when the pipe finally closes -- rather than let it
+/// wedge the caller. Captured output read so far is unaffected.
+fn join_drainer_bounded(handle: Option<thread::JoinHandle<()>>, grace: Duration) {
     if let Some(h) = handle {
+        let start = Instant::now();
+        while !h.is_finished() {
+            if start.elapsed() >= grace {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
         let _ = h.join();
     }
+}
+
+/// Put the freshly forked child into its own process group (as leader), so
+/// the timeout / cleanup path can SIGKILL the entire test-spawned tree via
+/// killpg. Without a PID namespace, orphaned grandchildren otherwise survive
+/// and keep the stdout/stderr pipe open. Runs in the child between fork and
+/// exec, so it must be async-signal-safe.
+fn new_process_group() -> std::io::Result<()> {
+    // SAFETY: setpgid is async-signal-safe; we are in the pre-exec child.
+    if unsafe { libc::setpgid(0, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn format_idmap(ranges: &[IdRange]) -> String {
