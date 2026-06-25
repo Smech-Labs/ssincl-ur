@@ -100,9 +100,20 @@ pub fn classify(
 /// proptest-able over raw text without synthesizing exit codes.
 pub fn parse_counts(probe_name: &str, text: &str) -> Option<CheckResult> {
     match probe_name {
-        "autotools" | "make" => parse_automake(text),
+        // make/autotools `check` targets vary: the automake parallel
+        // harness emits a `# PASS:` summary box (even under its TAP
+        // driver); perl/EU::MM checks run `prove` and emit its
+        // Test::Harness summary; a Makefile that runs a TAP test script
+        // directly emits bare TAP. Try most-specific first, then fall
+        // back -- the first format whose markers appear wins.
+        "autotools" | "make" => parse_automake(text)
+            .or_else(|| parse_prove(text))
+            .or_else(|| parse_tap(text)),
         "cmake" => parse_ctest(text),
-        "meson" => parse_meson(text),
+        // meson's own summary wins even when a test declares
+        // protocol:'tap' (meson consumes the TAP and reports Ok:/Fail:);
+        // bare TAP from a custom test runner is the fallback.
+        "meson" => parse_meson(text).or_else(|| parse_tap(text)),
         "cargo" => parse_cargo(text),
         _ => None,
     }
@@ -298,6 +309,105 @@ fn parse_meson(text: &str) -> Option<CheckResult> {
     Some(r)
 }
 
+/// Bare TAP (Test Anything Protocol): `ok`/`not ok` lines with optional
+/// `# SKIP` / `# TODO` directives. Emitted by libtap, raw `.t` scripts,
+/// `prove -v`, and any Makefile that runs a TAP test directly. A `SKIP`
+/// directive maps to skipped; `not ok ... # TODO` is an expected failure
+/// (xfailed); `ok ... # TODO` is an unexpected pass (folded into failed,
+/// recorded under `extra["tap_todo_pass"]`). The plan line (`1..N`) and
+/// `TAP version` are ignored; `Bail out!` counts as an error.
+fn parse_tap(text: &str) -> Option<CheckResult> {
+    let mut r = CheckResult::default();
+    let mut todo_pass: i64 = 0;
+    let mut seen = false;
+    for line in text.lines() {
+        let l = line.trim_start();
+        if l.starts_with("Bail out!") {
+            r.errored += 1;
+            seen = true;
+            continue;
+        }
+        let (is_not_ok, rest) = if let Some(rest) = l.strip_prefix("not ok") {
+            (true, rest)
+        } else if let Some(rest) = l.strip_prefix("ok") {
+            (false, rest)
+        } else {
+            continue;
+        };
+        // Guard against words like "okay"/"oklahoma": a real test line
+        // continues with end-of-line, a space, or the test number.
+        match rest.chars().next() {
+            None | Some(' ') => {}
+            Some(c) if c.is_ascii_digit() => {}
+            _ => continue,
+        }
+        seen = true;
+        // The directive is the last `#`-delimited segment, case-folded.
+        let directive = if rest.contains('#') {
+            rest.rsplit('#').next().unwrap_or("").trim().to_ascii_lowercase()
+        } else {
+            String::new()
+        };
+        if directive.starts_with("skip") {
+            r.skipped += 1;
+        } else if directive.starts_with("todo") {
+            if is_not_ok {
+                r.xfailed += 1;
+            } else {
+                todo_pass += 1;
+                r.failed += 1;
+            }
+        } else if is_not_ok {
+            r.failed += 1;
+        } else {
+            r.passed += 1;
+        }
+    }
+    if !seen {
+        return None;
+    }
+    if todo_pass > 0 {
+        r.extra.insert("tap_todo_pass".into(), todo_pass);
+    }
+    Some(r)
+}
+
+/// `prove` / Test::Harness summary -- what perl `make test` (EU::MM /
+/// Module::Build) emits. The `Files=N, Tests=M,` line is the canonical
+/// total; per-file `(Wstat: .. Tests: T Failed: F)` lines carry the
+/// failure (and optional `Skip:`) counts. passed = total - failed - skip.
+fn parse_prove(text: &str) -> Option<CheckResult> {
+    let mut total: Option<u32> = None;
+    let mut failed: u32 = 0;
+    let mut skipped: u32 = 0;
+    for line in text.lines() {
+        let l = line.trim();
+        if let Some(idx) = l.find("Tests=") {
+            if let Some(n) = first_u32(&l[idx + "Tests=".len()..]) {
+                total = Some(n);
+            }
+        }
+        if let Some(idx) = l.find("Failed:") {
+            if let Some(n) = first_u32(&l[idx + "Failed:".len()..]) {
+                failed += n;
+            }
+        }
+        if let Some(idx) = l.find("Skip:") {
+            if let Some(n) = first_u32(&l[idx + "Skip:".len()..]) {
+                skipped += n;
+            }
+        }
+    }
+    let total = total?;
+    let passed = total.saturating_sub(failed).saturating_sub(skipped);
+    Some(CheckResult {
+        passed,
+        failed,
+        skipped,
+        ..CheckResult::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,5 +545,135 @@ Timeout:            0
     #[test]
     fn no_suite_helper() {
         assert_eq!(CheckResult::no_suite().status, CheckStatus::NoSuite);
+    }
+
+    // ---- TAP + prove ----
+
+    #[test]
+    fn tap_counts_ok_notok_skip_and_todo() {
+        // Real bare-TAP shape (libtap / a .t script / `prove -v`).
+        let text = "\
+TAP version 13
+1..5
+ok 1 - loads
+ok 2 - parses
+not ok 3 - handles unicode
+ok 4 - skips windows # SKIP not on windows
+not ok 5 - future feature # TODO not implemented yet
+";
+        let r = parse_tap(text).unwrap();
+        assert_eq!(r.passed, 2);
+        assert_eq!(r.failed, 1);
+        assert_eq!(r.skipped, 1);
+        assert_eq!(r.xfailed, 1); // not ok ... # TODO == expected failure
+    }
+
+    #[test]
+    fn tap_todo_pass_folds_into_failed() {
+        // `ok ... # TODO` is an unexpected pass -- a TODO that started
+        // passing. Folded into failed (like automake XPASS), recorded.
+        let r = parse_tap("ok 1 - surprise # TODO not done yet\nok 2\n").unwrap();
+        assert_eq!(r.passed, 1);
+        assert_eq!(r.failed, 1);
+        assert_eq!(r.extra.get("tap_todo_pass"), Some(&1));
+    }
+
+    #[test]
+    fn tap_ignores_words_starting_with_ok() {
+        assert!(parse_tap("okay then\nbuilding...\noklahoma\n").is_none());
+    }
+
+    #[test]
+    fn prove_summary_failed_run() {
+        // Real `prove` Test::Harness summary (perl `make test`).
+        let text = "\
+t/a.t ..
+Failed 1/2 subtests
+
+Test Summary Report
+-------------------
+t/a.t (Wstat: 0 Tests: 2 Failed: 1)
+  Failed test:  2
+Files=1, Tests=2,  0 wallclock secs ( 0.02 usr +  0.01 sys =  0.03 CPU)
+Result: FAIL
+";
+        let r = parse_prove(text).unwrap();
+        assert_eq!(r.passed, 1);
+        assert_eq!(r.failed, 1);
+    }
+
+    #[test]
+    fn prove_summary_all_pass() {
+        let text = "\
+All tests successful.
+Files=3, Tests=42,  1 wallclock secs
+Result: PASS
+";
+        let r = parse_prove(text).unwrap();
+        assert_eq!(r.passed, 42);
+        assert_eq!(r.failed, 0);
+    }
+
+    // ---- dispatch over the make/autotools fallback chain ----
+
+    #[test]
+    fn make_probe_falls_back_to_tap_then_prove() {
+        let tap = "1..2\nok 1\nnot ok 2\n";
+        let r = parse_counts("make", tap).unwrap();
+        assert_eq!((r.passed, r.failed), (1, 1));
+
+        let prove = "Files=1, Tests=5,  0s\nt/x (Wstat: 0 Tests: 5 Failed: 2)\nResult: FAIL\n";
+        let r = parse_counts("autotools", prove).unwrap();
+        assert_eq!((r.passed, r.failed), (3, 2));
+    }
+
+    // ---- real captured tool output (conformance corpus) ----
+    //
+    // These embed the EXACT bytes the real tools printed on this host so
+    // a format drift in a future tool version trips a test rather than
+    // silently degrading a live build to ParseError.
+
+    #[test]
+    fn real_automake_make_check_summary() {
+        let text = "\
+PASS: pass.test
+FAIL: fail.test
+SKIP: skip.test
+============================================================================
+Testsuite summary for t 1
+============================================================================
+# TOTAL: 3
+# PASS:  1
+# SKIP:  1
+# XFAIL: 0
+# FAIL:  1
+# XPASS: 0
+# ERROR: 0
+============================================================================
+";
+        let r = parse_counts("autotools", text).unwrap();
+        assert_eq!((r.passed, r.failed, r.skipped), (1, 1, 1));
+    }
+
+    #[test]
+    fn real_ctest_summary() {
+        let r = parse_counts("cmake", "50% tests passed, 1 tests failed out of 2\n").unwrap();
+        assert_eq!((r.passed, r.failed), (1, 1));
+    }
+
+    #[test]
+    fn real_meson_summary() {
+        // Note the trailing spaces meson prints after the Ok count.
+        let text = "Ok:                1   \nFail:              1\n";
+        let r = parse_counts("meson", text).unwrap();
+        assert_eq!((r.passed, r.failed), (1, 1));
+    }
+
+    #[test]
+    fn real_cargo_test_result() {
+        let text =
+            "test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+        let r = parse_counts("cargo", text).unwrap();
+        assert_eq!((r.passed, r.failed, r.skipped), (2, 1, 1));
     }
 }

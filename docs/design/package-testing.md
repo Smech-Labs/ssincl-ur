@@ -103,15 +103,27 @@ no suite (`no-suite`) or a parser that did not understand the output
 ### Parsing
 
 Each build system reports counts in its own shape (automake's
-`# PASS:/# FAIL:/# SKIP:/# XFAIL:/# ERROR:` summary, cargo's
-`test result: ok. N passed; M failed; K ignored`, meson's
-`meson-logs/testlog.json`, ctest's `Test #N: ... Passed/Failed`). A small
+`# PASS:/# FAIL:/# SKIP:/# XFAIL:/# ERROR:` summary box, cargo's
+`test result: ok. N passed; M failed; K ignored`, meson's `Ok:/Fail:`
+summary, ctest's `NN% tests passed, M tests failed out of Z`). A small
 per-probe parser turns captured stdout/log bytes into a `CheckResult`,
-dispatched by probe name. These are pure functions over bytes and are
-fuzzed and proptested like every other parser in the workspace (the
-format-class rules in [`testing.md`](testing.md) apply). A parser that
-fails to understand its input yields `status = parse-error` with zero
-counts -- never a wrong count.
+dispatched by probe name.
+
+The `make`/`autotools` probes fall back through a chain, because a
+`check` target's output format is not fixed by the build system: the
+automake harness prints its `# PASS:` box (even when driving TAP tests);
+a perl/EU::MM check runs `prove` and prints a Test::Harness summary
+(`Files=N, Tests=M`, `Failed N/M subtests`); and a Makefile that runs a
+TAP test directly emits bare TAP (`ok`/`not ok` with `# SKIP`/`# TODO`
+directives). The chain is automake-box -> prove-summary -> bare-TAP,
+most-specific first; `meson` also falls back to bare TAP for a custom
+runner.
+
+These are pure functions over bytes and are fuzzed and proptested like
+every other parser in the workspace (the format-class rules in
+[`testing.md`](testing.md) apply), with a conformance corpus of real
+captured tool output. A parser that fails to understand its input yields
+`status = parse-error` with zero counts -- never a wrong count.
 
 ### Recipe knob
 
