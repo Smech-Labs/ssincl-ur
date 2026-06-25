@@ -118,7 +118,6 @@ const SPECS: &[Spec] = &[
     },
 ];
 
-/// A single policy hit against a shipped path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Violation {
     pub code: &'static str,
@@ -417,7 +416,6 @@ fn is_doc_page(path: &str) -> bool {
     !path.ends_with(".gz") && DOC_PREFIXES.iter().any(|p| path.starts_with(p))
 }
 
-/// Append `.gz` to a symlink target unless it already carries it.
 fn with_gz(target: &str) -> String {
     if target.ends_with(".gz") {
         target.to_string()
@@ -469,8 +467,6 @@ mod tests {
     fn paths(m: &BTreeMap<String, Vec<FileEntry>>) -> Vec<String> {
         m.values().flatten().map(|f| f.path().to_string()).collect()
     }
-
-    // --- gate (lint) ---
 
     #[test]
     fn clean_tree_has_no_violations() {
@@ -538,8 +534,6 @@ mod tests {
         })]));
         assert_eq!(codes(&v), vec!["usr-local"]);
     }
-
-    // --- prune ---
 
     #[test]
     fn default_prune_drops_turds_keeps_real_files() {
@@ -651,8 +645,6 @@ mod tests {
         assert_eq!(dropped, vec!["/usr/lib64/perl5/perllocal.pod".to_string()]);
         assert_eq!(paths(&m), vec!["/var/log/foo"]);
     }
-
-    // --- symlink target fix/gate ---
 
     fn link(path: &str, target: &str) -> FileEntry {
         FileEntry::Symlink(SymlinkEntry {
@@ -792,8 +784,6 @@ mod tests {
         );
         assert_eq!(paths(&m), vec!["/opt/p/a", "/opt/p/a/x"]);
     }
-
-    // --- doc-page (man + info) compression ---
 
     use std::io::Read;
 

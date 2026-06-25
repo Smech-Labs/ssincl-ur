@@ -18,7 +18,6 @@ enum Segment {
     Locale,
 }
 
-/// Compiled glob pattern.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pattern {
     segments: Vec<Segment>,

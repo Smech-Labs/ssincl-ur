@@ -12,7 +12,6 @@ mod glob;
 
 pub use glob::Pattern;
 
-/// What a matching rule produces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// A fixed subpackage name, e.g. `"lib"` or `"dev"`.
@@ -54,7 +53,6 @@ pub struct Rule {
 }
 
 impl Rule {
-    /// Build a rule from a glob string and a fixed subpackage name.
     pub fn fixed(pattern: &str, name: &str) -> Self {
         Self {
             pattern: Pattern::compile(pattern),
@@ -63,7 +61,6 @@ impl Rule {
         }
     }
 
-    /// Like [`Rule::fixed`], but matching symlink entries only.
     pub fn fixed_symlink(pattern: &str, name: &str) -> Self {
         Self {
             pattern: Pattern::compile(pattern),
@@ -82,7 +79,6 @@ impl Rule {
         }
     }
 
-    /// Build a rule from a glob string that captures `<L>` and a locale prefix.
     pub fn locale(pattern: &str, prefix: &str) -> Self {
         Self {
             pattern: Pattern::compile(pattern),
@@ -112,7 +108,6 @@ pub struct ClassifyOverrides {
     pub prepend: Vec<Rule>,
 }
 
-/// The built-in ruleset from the component spec.
 pub fn default_classifier() -> Classifier {
     Classifier {
         arch_objects: HashSet::new(),

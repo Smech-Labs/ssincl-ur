@@ -133,71 +133,6 @@ impl PhaseLog {
     }
 }
 
-/// End-to-end autobuilder pipeline.
-///
-/// Currently implements:
-///   1. Fetch every source in `tree.sources` (cache-first; downloads
-///      on miss; sha256-verified).
-///   2. Unpack each source into `config.work_root`, respecting the
-///      source's `unpack_to` subpath.
-///   3. Apply `pre-probe`-stage patches via `autobuilder-patch`.
-///   4. Dispatch the probe set: detect which probes apply to the
-///      unpacked source tree. Duplicate probe names surface here.
-///   5. Apply `build`-stage patches via `autobuilder-patch`.
-///   6. Collect build plans from the applying probes. Each probe
-///      gets its own staging directory under
-///      `work_root/staging/<probe-name>`, so plan execution can
-///      install into a probe-private tree.
-///   7. Cross-probe `owned_files()` overlap check. Any
-///      `PathPattern` claimed by two or more applying probes is a
-///      hard error (`Error::ProbeOverlap`). The check uses exact-
-///      string pattern matching; full glob-intersection is a
-///      future refinement when a real upstream surfaces a case
-///      the exact-match heuristic misses.
-///   8. Execute each `ProbePlan` through `pkg_build::run` into the
-///      probe-private staging dir from step 6. Per-probe
-///      `BuildOutput`s are collected; pkg-build errors surface as
-///      `Error::BuildFailed { probe, message }`. The outputs are
-///      kept for the upcoming classify, license, emit and sign
-///      stages.
-///   9. Apply `post-build`-stage patches via `autobuilder-patch`.
-///      Operates on `work_root` (the source tree). The
-///      autobuilder-patch spec describes these as "between build
-///      and install"; given pkg-build runs build+install in one
-///      pass, the practical reading is "after all build phases
-///      finish, before classify/emit reads the tree."
-///  10. Classify the aggregated staging file set into subpackages
-///      via `autobuilder-classify`. Files from every probe's
-///      `BuildOutput.files` are concatenated (the overlap check
-///      at step 7 guarantees no path is claimed twice), then run
-///      through a classifier built from
-///      `default_classifier()` + `tree.overrides.classify`.
-///  11. License discovery via `autobuilder-license::detect` on the
-///      source tree. Filename-based candidate recognition (LICENSE,
-///      COPYING, NOTICE, etc.) feeds askalono for SPDX matching;
-///      the aggregate goes onto every emitted subpackage manifest
-///      and low-confidence files surface as warnings.
-///  12. Merge per-probe staging trees into a single `_merged`
-///      directory under `work_root/staging/_merged/`. Regular
-///      files are hardlinked (with a copy fallback); symlinks are
-///      recreated; directories are created with their declared
-///      mode. The unified file list is the input that
-///      `pkg-payload::write_payload` walks to build each
-///      subpackage's `.pkg-data` blob.
-///  13. Emit one `Manifest` and one `(payload_path, bytes)` per
-///      classified subpackage. Package identity comes from the
-///      `[recipe]` block of recipe.toml. The recipe is the
-///      canonical source of identity; the caller may override via
-///      `RunConfig.identity_hint`. Payload bytes are
-///      `pkg-payload::write_payload`'s tar.zst output.
-///  14. Signing: when `signing_key` is `Some`, each emitted manifest
-///      is signed via `pkg_sign::sign` over its canonical bytes;
-///      `signature.algorithm` / `public_key` / `value` are filled
-///      from the supplied key. When `signing_key` is `None`, every
-///      manifest carries a zero-byte ed25519-shaped placeholder
-///      signature and a `Warning { kind: "unsigned" }` is appended
-///      to `BuildResult.warnings`.
-///
 /// `probes` is a caller-supplied slice rather than an internal
 /// registry: autobuilder-core owns the `Probe` trait, so depending
 /// on every probe crate to materialize a default set would invert
@@ -536,7 +471,6 @@ pub fn run(
         &subpackages,
         &skeleton_symlinks(&config.closure_manifests),
     )?;
-    // Post-build manifest policy: any hit hard-fails here, before emit.
     check_manifest_policy(&identity.name, &subpackages)?;
     phases.mark("lint-install");
     let license_hint = tree.recipe.recipe.license_hint.trim();
@@ -1103,8 +1037,6 @@ fn check_usrmerge(
     Ok(())
 }
 
-/// Run the post-build manifest policy ([`crate::manifest_lint`]) over
-/// every shipped path. Any hit is a hard `ManifestPolicy` error.
 fn check_manifest_policy(
     package: &str,
     subpackages: &BTreeMap<String, Vec<FileEntry>>,
@@ -1782,9 +1714,6 @@ fn classify_outputs(
     classifier.with_arch_objects(arch_objects).classify(&files)
 }
 
-/// Run each `ProbePlan` through `pkg_build::run` into its probe-
-/// private staging dir, returning one `BuildOutput` per probe.
-///
 /// Staging directories live under `work_root/staging/<probe-name>`
 /// (matching `collect_build_plans`). They are created here right
 /// before `pkg_build::run` runs, because pkg-build expects the

@@ -60,7 +60,6 @@ pub struct StageOverrides {
     pub max: Option<String>,
 }
 
-/// Pipeline-facing projection of a `RecipeToml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OverridesToml {
     pub extra_requires: Vec<String>,
@@ -91,7 +90,6 @@ pub struct OverridesToml {
 }
 
 impl OverridesToml {
-    /// Project the relevant tables out of a parsed `RecipeToml`.
     pub fn from_recipe(recipe: &RecipeToml) -> Self {
         let extra_env: Vec<(String, String)> = recipe
             .env

@@ -70,8 +70,6 @@ pub enum PolicyError {
     ProbeUnranked(String),
 }
 
-// ---- Parsed schema ---------------------------------------------------
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawPolicy {
@@ -253,7 +251,6 @@ impl ProbePolicy {
         ACTIVE.set(policy).is_ok()
     }
 
-    /// Read and validate a `probes.toml` from disk.
     pub fn load(path: &std::path::Path) -> Result<ProbePolicy, PolicyError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| PolicyError::Read(path.to_path_buf(), e))?;
@@ -283,7 +280,6 @@ impl ProbePolicy {
         self.jobs
     }
 
-    /// Parse and validate a `probes.toml` document.
     pub fn parse(text: &str) -> Result<ProbePolicy, PolicyError> {
         let raw: RawPolicy = toml::from_str(text)?;
         if raw.schema_version != 1 {
@@ -614,7 +610,6 @@ struct Ctx {
     probe_args: Vec<String>,
 }
 
-/// The whole-token splat forms.
 fn is_splat(token: &str) -> bool {
     matches!(
         token,
@@ -626,7 +621,6 @@ fn is_splat(token: &str) -> bool {
     )
 }
 
-/// Expand one `args` token to zero or more shell words.
 fn expand_arg(token: &str, ctx: &Ctx) -> Vec<String> {
     match token {
         "$probe_args" => ctx.probe_args.clone(),
