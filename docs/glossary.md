@@ -5,6 +5,7 @@ Terminology used across Ur Linux design and code.
 | Term | Meaning |
 |---|---|
 | **autobuilder** | The pipeline that consumes an upstream tarball + nudges and produces signed `.pkg-meta` manifests. Replaces hand-written specs entirely. |
+| **capability** | A namespaced provides/requires token, `namespace:name` (e.g. `soname:libc.so.6`, `pkgconfig:zlib`, `interp:/usr/bin/perl`). Manifests carry `[deps.provides]` / `[deps.requires]` tables keyed by capability; `pkg-resolve` and `repo-search` match against them. The namespace partitions the matching domain so a soname never collides with a pkg-config name. |
 | **classify rules** | Path-glob -> subpackage rules that turn build output into multiple subpackages (bin/lib/dev/doc/etc.). |
 | **composition** | The phase that turns raw `.pkg-meta` + `.pkg-data` artifacts into a deployable shape (FHS install, slice, OCI image, disk image). |
 | **DT_NEEDED** | ELF dynamic-section entry naming a required shared library. The basis of GC-style remove safety. |
@@ -19,6 +20,7 @@ Terminology used across Ur Linux design and code.
 | **recipe** | A per-upstream git tree telling the autobuilder how to build one source. A single `recipe.toml` carries everything -- identity, `[[source]]`, `[[patch]]`, build deps, stage, overrides -- alongside sidecar blobs (`patches/*.patch`, optional `overrides.lua` / `upstream-key.asc`). See [`design/recipes.md`](design/recipes.md). |
 | **recipe registry** | A `registry.toml` plus a directory of recipes that an automated runner walks to produce a coherent build set (e.g., the bootstrap closure). Local or federated shapes; see [`design/recipes.md`](design/recipes.md). |
 | **release** | Monotonic integer suffix on a version. Bumped when the same upstream tarball is repackaged with patches/template fixes. |
+| **repo-search** | The FTS5 search index over a host's packages and recipes. Indexes file paths, capabilities, source URLs, and recipe content (flags, patches) as kind-faceted documents; the dispatcher is the sole writer, dispatch-web and a CLI read it. A derived cache, regenerable from on-disk artifacts. See [`components/repo-search.md`](components/repo-search.md). |
 | **stage** | A pin on a recipe identifying which step of the bootstrap chain it belongs to (`stage0`, `stage1`, `stage2`, `native`). Used only for toolchain-core recipes that close the fixed-point proof (stage1 == stage2 bytes). |
 | **slice** | An immutable, signed erofs artifact composed from a closure of packages. Mountable directly; stackable. |
 | **subpackage** | A path-component subdivision of a package (e.g., `gcc/bin`, `gcc/lib`, `gcc/dev`). Every name describes contents; the catch-all is `data`. The subpkg path slot is never elided. |
