@@ -421,3 +421,38 @@ pub struct BlockedTargetDepHints {
     /// Distinct, alphabetically sorted.
     pub hinted_dep_names: Vec<String>,
 }
+
+/// `build_metrics` insert variant. The journal mints the id +
+/// `recorded_at`; the runner fills these from a finished job's check
+/// result (docs/design/package-testing.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewBuildMetric {
+    pub closure_id: ClosureId,
+    pub recipe_name: String,
+    pub version: String,
+    pub release: i64,
+    pub arch: String,
+    pub passed: i64,
+    pub failed: i64,
+    pub skipped: i64,
+    pub errored: i64,
+    pub xfailed: i64,
+    pub status: String,
+    pub extra_json: Option<String>,
+}
+
+/// `build_metrics` row as read for the cross-closure test-result diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildMetric {
+    pub recipe_name: String,
+    pub version: String,
+    pub release: i64,
+    pub arch: String,
+    pub passed: i64,
+    pub failed: i64,
+    pub skipped: i64,
+    pub errored: i64,
+    pub xfailed: i64,
+    pub status: String,
+    pub recorded_at: String,
+}

@@ -295,6 +295,20 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "closure_test_diff",
+                "description":
+                    "Diff per-package test-suite (make check / cargo test / ctest / meson test) results between two closures, to catch recipe changes that silently broke a package's tests. Provide two closure names: 'baseline' and 'current'. Returns a per-package delta keyed by name+arch -- pass/fail/skip counts on each side, the signed change, and a 'kind' (regression = failures up or passes down; improvement = the reverse; new / removed; unchanged). 'summary' totals the regressions/improvements. Reads the local build_metrics mirror (advisory data, never a gate); a package built in only one closure shows as new/removed. Read-only. See docs/design/package-testing.md.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "baseline": { "type": "string" },
+                        "current": { "type": "string" }
+                    },
+                    "required": ["baseline", "current"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "block_list",
                 "description":
                     "List blocks filtered by state ('open', 'resolved', 'withdrawn', or 'all'). Defaults to 'open'.",
@@ -730,6 +744,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "proposal_list" => tool_proposal_list(journal, &args),
         "proposal_inspect" => tool_proposal_inspect(ctx, &args),
         "source_diff" => tool_source_diff(ctx, &args),
+        "closure_test_diff" => tool_closure_test_diff(journal, &args),
         "block_list" => tool_block_list(journal, &args),
         "suggestion_list" => tool_suggestion_list(journal, &args),
         "proposal_decide" => tool_proposal_decide(ctx, &args),
@@ -1058,6 +1073,107 @@ fn tool_closure_status(journal: &Journal, args: &Value) -> Result<Value, String>
         "updated_at": closure.updated_at,
         "target_counts": counts,
         "open_blocks": open_blocks,
+    }))
+}
+
+fn tool_closure_test_diff(journal: &Journal, args: &Value) -> Result<Value, String> {
+    use std::collections::BTreeMap;
+    let baseline_name = arg_string(args, "baseline")?;
+    let current_name = arg_string(args, "current")?;
+    let resolve = |name: &str| -> Result<_, String> {
+        journal
+            .closure_by_name(name)
+            .map_err(|e| format!("sqlite: {e}"))?
+            .ok_or_else(|| format!("closure {name:?} not found"))
+    };
+    let baseline = resolve(&baseline_name)?;
+    let current = resolve(&current_name)?;
+
+    // Key by name+arch: a package may build for more than one arch, and
+    // each arch's suite is its own result.
+    let index = |c_id| -> Result<BTreeMap<(String, String), crate::rows::BuildMetric>, String> {
+        let mut m = BTreeMap::new();
+        for row in journal
+            .build_metrics_for_closure(c_id)
+            .map_err(|e| format!("sqlite: {e}"))?
+        {
+            m.insert((row.recipe_name.clone(), row.arch.clone()), row);
+        }
+        Ok(m)
+    };
+    let base = index(&baseline.id)?;
+    let curr = index(&current.id)?;
+
+    let counts_json = |m: &crate::rows::BuildMetric| {
+        json!({
+            "version": m.version,
+            "release": m.release,
+            "passed": m.passed,
+            "failed": m.failed,
+            "skipped": m.skipped,
+            "errored": m.errored,
+            "xfailed": m.xfailed,
+            "status": m.status,
+            "recorded_at": m.recorded_at,
+        })
+    };
+
+    let mut keys: Vec<(String, String)> = base.keys().chain(curr.keys()).cloned().collect();
+    keys.sort();
+    keys.dedup();
+
+    let (mut regressions, mut improvements, mut new_pkgs, mut removed) = (0, 0, 0, 0);
+    let mut packages = Vec::new();
+    for (name, arch) in keys {
+        let b = base.get(&(name.clone(), arch.clone()));
+        let c = curr.get(&(name.clone(), arch.clone()));
+        let kind = match (b, c) {
+            (None, Some(_)) => {
+                new_pkgs += 1;
+                "new"
+            }
+            (Some(_), None) => {
+                removed += 1;
+                "removed"
+            }
+            (Some(bm), Some(cm)) => {
+                // A test regression is more failures or fewer passes.
+                if cm.failed > bm.failed || cm.passed < bm.passed {
+                    regressions += 1;
+                    "regression"
+                } else if cm.failed < bm.failed || cm.passed > bm.passed {
+                    improvements += 1;
+                    "improvement"
+                } else {
+                    "unchanged"
+                }
+            }
+            (None, None) => unreachable!("key came from one of the maps"),
+        };
+        // Skip the noise floor: only surface packages that moved.
+        if kind == "unchanged" {
+            continue;
+        }
+        packages.push(json!({
+            "name": name,
+            "arch": arch,
+            "kind": kind,
+            "baseline": b.map(counts_json),
+            "current": c.map(counts_json),
+        }));
+    }
+
+    Ok(json!({
+        "baseline": baseline.name,
+        "current": current.name,
+        "summary": {
+            "regressions": regressions,
+            "improvements": improvements,
+            "new": new_pkgs,
+            "removed": removed,
+            "changed_total": packages.len(),
+        },
+        "packages": packages,
     }))
 }
 
@@ -2624,6 +2740,58 @@ mod tests {
         .unwrap()
     }
 
+    fn seed_metric(j: &Journal, c: &ClosureId, name: &str, passed: i64, failed: i64) {
+        j.record_build_metric(&crate::rows::NewBuildMetric {
+            closure_id: c.clone(),
+            recipe_name: name.into(),
+            version: "1.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+            passed,
+            failed,
+            skipped: 0,
+            errored: 0,
+            xfailed: 0,
+            status: "ran".into(),
+            extra_json: None,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn closure_test_diff_classifies_movers_and_omits_unchanged() {
+        let j = fresh();
+        let base = seed_closure(&j, "base");
+        let next = seed_closure(&j, "next");
+        seed_metric(&j, &base, "zlib", 10, 0);
+        seed_metric(&j, &next, "zlib", 8, 2); // regression
+        seed_metric(&j, &base, "openssl", 5, 0);
+        seed_metric(&j, &next, "openssl", 5, 0); // unchanged -> omitted
+        seed_metric(&j, &next, "curl", 3, 0); // new
+
+        let args = json!({ "baseline": "base", "current": "next" });
+        let out = tool_closure_test_diff(&j, &args).expect("diff");
+
+        assert_eq!(out["summary"]["regressions"], 1);
+        assert_eq!(out["summary"]["new"], 1);
+        assert_eq!(out["summary"]["removed"], 0);
+        let pkgs = out["packages"].as_array().unwrap();
+        // openssl (unchanged) is omitted: only zlib + curl moved.
+        assert_eq!(pkgs.len(), 2);
+        let zlib = pkgs.iter().find(|p| p["name"] == "zlib").unwrap();
+        assert_eq!(zlib["kind"], "regression");
+        assert_eq!(zlib["baseline"]["passed"], 10);
+        assert_eq!(zlib["current"]["failed"], 2);
+    }
+
+    #[test]
+    fn closure_test_diff_unknown_closure_errors() {
+        let j = fresh();
+        seed_closure(&j, "base");
+        let args = json!({ "baseline": "base", "current": "ghost" });
+        assert!(tool_closure_test_diff(&j, &args).is_err());
+    }
+
     fn parse_response(line: &str) -> Value {
         serde_json::from_str(line).unwrap()
     }
@@ -2859,6 +3027,7 @@ mod tests {
                 "proposal_list",
                 "proposal_inspect",
                 "source_diff",
+                "closure_test_diff",
                 "block_list",
                 "suggestion_list",
                 "proposal_decide",

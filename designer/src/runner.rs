@@ -24,7 +24,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use autobuilder_api::{ArtifactRef, BuildMode, Job, JobId, JobState};
+use autobuilder_api::{ArtifactRef, BuildMode, CheckCounts, Job, JobId, JobState};
 use serde_json::{Value, json};
 
 use crate::config::Config;
@@ -48,6 +48,13 @@ struct DispatchOutcome {
     error_excerpt: Option<String>,
     artifacts: Vec<ArtifactRef>,
     log_path: Option<String>,
+    /// Package-check result the dispatcher recorded for this build, to
+    /// be mirrored into build_metrics. None when no suite ran. Carried
+    /// with the N-V-R/arch needed to key the mirror.
+    check: Option<CheckCounts>,
+    version: String,
+    release: u64,
+    arch: String,
 }
 
 /// One scratch build the runner has submitted but not yet
@@ -98,8 +105,8 @@ use crate::model::{
     SuggestionConfidence, SuggestionSource, TargetState,
 };
 use crate::rows::{
-    BlockedTargetDepHints, KnowledgeRule, NewAttempt, NewBlock, NewProposal, NewSeedSuggestion,
-    Target,
+    BlockedTargetDepHints, KnowledgeRule, NewAttempt, NewBlock, NewBuildMetric, NewProposal,
+    NewSeedSuggestion, Target,
 };
 
 /// Outcome of one iteration of the loop.
@@ -884,10 +891,22 @@ impl Runner {
                 job.state
             ))
         };
+        // arch is per-artifact; a recipe's subpackages share one arch,
+        // so the first artifact's arch keys the metric (x86_64 until
+        // aarch64 lands).
+        let arch = job
+            .artifacts
+            .first()
+            .map(|a| a.arch.clone())
+            .unwrap_or_else(|| "x86_64".to_string());
         DispatchOutcome {
             verdict,
             run_id: f.run_id.clone(),
             error_excerpt,
+            check: job.check,
+            version: job.version,
+            release: job.release,
+            arch,
             artifacts: job.artifacts,
             log_path: job.log_path,
         }
@@ -967,6 +986,10 @@ impl Runner {
             error_excerpt,
             artifacts,
             log_path,
+            check,
+            version,
+            release,
+            arch,
         } = outcome;
         self.journal.attempt_set_dispatch(
             &attempt_id,
@@ -979,6 +1002,32 @@ impl Runner {
             error_excerpt.as_deref(),
             log_path.as_deref(),
         )?;
+        // Mirror the package-check result into build_metrics, keyed by
+        // N-V-R + closure, for the cross-closure test diff. Advisory:
+        // a mirror failure is logged, never blocks finalization.
+        if let Some(c) = &check {
+            let extra_json = if c.extra.is_empty() {
+                None
+            } else {
+                serde_json::to_string(&c.extra).ok()
+            };
+            if let Err(e) = self.journal.record_build_metric(&NewBuildMetric {
+                closure_id: target.closure_id.clone(),
+                recipe_name: target.name.clone(),
+                version: version.clone(),
+                release: release as i64,
+                arch: arch.clone(),
+                passed: c.passed as i64,
+                failed: c.failed as i64,
+                skipped: c.skipped as i64,
+                errored: c.errored as i64,
+                xfailed: c.xfailed as i64,
+                status: c.status.clone(),
+                extra_json,
+            }) {
+                eprintln!("designer: failed to record build_metric for {}: {e}", target.name);
+            }
+        }
         // If a curated rule fired on the previous attempt
         // for this target, refine its outcome now that we
         // have the next-attempt verdict.
@@ -3601,6 +3650,10 @@ recipe_path = "/abs/libxcrypt"
             error_excerpt: None,
             artifacts: Vec::new(),
             log_path: None,
+            check: None,
+            version: String::new(),
+            release: 0,
+            arch: "x86_64".into(),
         };
         (inflight, outcome)
     }
@@ -5795,6 +5848,7 @@ recipe_path = "{}"
             failure_kind: kind,
             version: String::new(),
             release: 0,
+            check: None,
         };
         // Pass: failure_kind ignored.
         assert_eq!(

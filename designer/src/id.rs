@@ -123,6 +123,10 @@ id_type!(
     /// `license_scans.id`
     LicenseScanId
 );
+id_type!(
+    /// `build_metrics.id`
+    BuildMetricId
+);
 
 #[cfg(test)]
 mod tests {

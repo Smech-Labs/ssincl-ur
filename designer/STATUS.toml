@@ -2,8 +2,32 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-06-24"
+last_updated = "2026-06-25"
 notes = """
+2026-06-25: package-check mirror + cross-closure diff (Part 1 of
+docs/design/package-testing.md). journal migration 0015 adds build_metrics
+(SCHEMA_VERSION 14->15), keyed by (closure_id, recipe_name, version,
+release, arch) with the check counts + status + extra; N-V-R identity
+(INSERT OR REPLACE, newest wins). Journal gains record_build_metric +
+build_metrics_for_closure; rows BuildMetric/NewBuildMetric; id
+BuildMetricId.
+
+runner finalize_attempt mirrors the finished job's check result into
+build_metrics (DispatchOutcome now carries check + N-V-R + arch, pulled
+from the dispatcher Job in outcome_from_job). Best-effort: a mirror
+failure logs, never derails finalization. arch from the first artifact
+(x86_64 until aarch64).
+
+designer-mcp closure_test_diff(baseline, current): per-package delta of
+check pass/fail/skip between two closures, classified regression /
+improvement / new / removed (unchanged omitted) + a summary -- the
+recipe-regression review surface. Read-only over the journal mirror.
+
+Tests: journal round-trip + REPLACE + per-closure scoping; mcp diff
+classification + unknown-closure error; tool-list + schema-version pins
+updated. 806 lib tests green. Deploy: rebuild both binaries + restart
+designer-run; 0015 auto-applies on next journal open.
+
 2026-06-24: shared-primitive routing + two-phase ABI gate + deploy-env
 socket fixes. (1) N-V-R ordering now defers to pkg-resolve: NvrKey and
 the "order latest N-V-R" logic route through the new pkg_resolve::cmp_nvr

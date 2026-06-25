@@ -734,6 +734,7 @@ attempt_inspect(id: &AttemptId)             -> AttemptDetail       // mutation +
 attempt_log_tail(id: &AttemptId, bytes: u32) -> String             // full-log tail
 proposal_list(state: ProposalState)         -> Vec<ProposalSummary>
 proposal_inspect(id: &ProposalId)           -> ProposalDetail      // diff + rationale + alternatives
+closure_test_diff(baseline: &str, current: &str) -> TestDiff       // per-package check delta between two closures
 block_list(state: BlockState)               -> Vec<BlockSummary>
 block_inspect(id: &BlockId)                 -> BlockDetail         // ladder + log + tried
 rule_list(state: RuleState)                 -> Vec<RuleSummary>

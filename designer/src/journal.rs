@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -50,6 +50,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (12, include_str!("../migrations/0012_license_scans.sql")),
     (13, include_str!("../migrations/0013_license_scan_status.sql")),
     (14, include_str!("../migrations/0014_target_origin.sql")),
+    (15, include_str!("../migrations/0015_build_metrics.sql")),
 ];
 
 pub struct Journal {
@@ -1023,6 +1024,73 @@ impl Journal {
             params![&now, verdict.as_str(), error_excerpt, log_path, id],
         )?;
         Ok(())
+    }
+
+    // ---- build_metrics ----
+
+    /// Mirror a finished build's package-check result, keyed by N-V-R +
+    /// closure. N-V-R-only identity: a rebuild of the same N-V-R in the
+    /// same closure REPLACEs the prior row (newest wins). Advisory data;
+    /// see docs/design/package-testing.md.
+    pub fn record_build_metric(&self, m: &NewBuildMetric) -> Result<(), Error> {
+        let id = BuildMetricId::new();
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT OR REPLACE INTO build_metrics \
+             (id, closure_id, recipe_name, version, release, arch, \
+              check_passed, check_failed, check_skipped, check_errored, \
+              check_xfailed, check_status, check_extra, recorded_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                &id,
+                &m.closure_id,
+                &m.recipe_name,
+                &m.version,
+                m.release,
+                &m.arch,
+                m.passed,
+                m.failed,
+                m.skipped,
+                m.errored,
+                m.xfailed,
+                &m.status,
+                &m.extra_json,
+                &now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// All package-check results recorded for a closure, ordered by
+    /// package name then arch. Drives the cross-closure test diff.
+    pub fn build_metrics_for_closure(
+        &self,
+        closure_id: &ClosureId,
+    ) -> Result<Vec<BuildMetric>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT recipe_name, version, release, arch, check_passed, check_failed, \
+                    check_skipped, check_errored, check_xfailed, check_status, recorded_at \
+             FROM build_metrics WHERE closure_id = ?1 \
+             ORDER BY recipe_name, arch",
+        )?;
+        let rows = stmt
+            .query_map(params![closure_id], |row| {
+                Ok(BuildMetric {
+                    recipe_name: row.get(0)?,
+                    version: row.get(1)?,
+                    release: row.get(2)?,
+                    arch: row.get(3)?,
+                    passed: row.get(4)?,
+                    failed: row.get(5)?,
+                    skipped: row.get(6)?,
+                    errored: row.get(7)?,
+                    xfailed: row.get(8)?,
+                    status: row.get(9)?,
+                    recorded_at: row.get(10)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     // ---- knowledge_rules ----
@@ -2699,6 +2767,63 @@ mod tests {
         assert_eq!(got.state, ClosureState::Active);
     }
 
+    fn metric(c: &ClosureId, name: &str, passed: i64, failed: i64) -> NewBuildMetric {
+        NewBuildMetric {
+            closure_id: c.clone(),
+            recipe_name: name.into(),
+            version: "1.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+            passed,
+            failed,
+            skipped: 0,
+            errored: 0,
+            xfailed: 0,
+            status: "ran".into(),
+            extra_json: None,
+        }
+    }
+
+    #[test]
+    fn build_metric_round_trips_and_replaces_same_nvr() {
+        let j = open();
+        let c = seed_closure(&j);
+        j.record_build_metric(&metric(&c, "zlib", 10, 0)).unwrap();
+
+        let rows = j.build_metrics_for_closure(&c).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].recipe_name, "zlib");
+        assert_eq!(rows[0].passed, 10);
+
+        // Same N-V-R + closure REPLACEs (newest wins), not a second row.
+        j.record_build_metric(&metric(&c, "zlib", 8, 2)).unwrap();
+        let rows = j.build_metrics_for_closure(&c).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].passed, 8);
+        assert_eq!(rows[0].failed, 2);
+    }
+
+    #[test]
+    fn build_metrics_are_scoped_per_closure() {
+        let j = open();
+        let a = j
+            .insert_closure(&NewClosure {
+                name: "base".into(),
+                spec_path: "x".into(),
+            })
+            .unwrap();
+        let b = j
+            .insert_closure(&NewClosure {
+                name: "next".into(),
+                spec_path: "y".into(),
+            })
+            .unwrap();
+        j.record_build_metric(&metric(&a, "zlib", 10, 0)).unwrap();
+        j.record_build_metric(&metric(&b, "zlib", 9, 1)).unwrap();
+        assert_eq!(j.build_metrics_for_closure(&a).unwrap()[0].passed, 10);
+        assert_eq!(j.build_metrics_for_closure(&b).unwrap()[0].failed, 1);
+    }
+
     #[test]
     fn closure_by_name_finds_existing() {
         let j = open();
@@ -3838,12 +3963,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_fourteen() {
+    fn schema_version_is_fifteen() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(14));
+        assert_eq!(j.schema_version().unwrap(), Some(15));
     }
 
     #[test]
