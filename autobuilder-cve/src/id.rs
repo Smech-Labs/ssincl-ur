@@ -11,13 +11,11 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
-/// Identifier for a row in `cve_groups`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct GroupId(String);
 
 impl GroupId {
-    /// Mint a fresh id.
     pub fn new() -> Self {
         Self(Ulid::new().to_string())
     }

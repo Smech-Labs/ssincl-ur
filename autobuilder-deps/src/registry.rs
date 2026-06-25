@@ -139,7 +139,6 @@ impl From<CoreAbi> for RecipeAbi {
     }
 }
 
-/// One recipe in a loaded registry.
 #[derive(Debug)]
 pub struct RecipeRef {
     pub name: RecipeName,
@@ -157,8 +156,6 @@ pub struct RecipeRef {
     pub abi: RecipeAbi,
 }
 
-/// A loaded registry: the `registry.toml` manifest plus every recipe
-/// it names, parsed and cross-checked.
 #[derive(Debug)]
 pub struct Registry {
     pub root: PathBuf,
@@ -445,10 +442,6 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
         );
     }
 
-    // Closure enforcement (see `RegistryHeader::required_in_closure`).
-    // Runs after every recipe has been parsed so the closure walk has
-    // the full registry to traverse. Exempt: the named recipe itself
-    // and recipes whose stage_max == stage0 (pure-bootstrap).
     if let Some(required_str) = manifest.registry.required_in_closure.as_deref() {
         let required = RecipeName::from(required_str);
         if !recipes.contains_key(&required) {

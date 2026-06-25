@@ -1,6 +1,5 @@
 use thiserror::Error;
 
-/// Errors surfaced by autobuilder-cve.
 #[derive(Debug, Error)]
 pub enum Error {
     /// Anything sqlite-shaped: open, prepare, execute, migration failure.
@@ -16,7 +15,6 @@ pub enum Error {
         source: serde_json::Error,
     },
 
-    /// `decide` was called for a group id with no matching row.
     #[error("cve group {id} not found")]
     GroupNotFound { id: String },
 

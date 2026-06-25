@@ -1,5 +1,3 @@
-//! CVE severity + group-status enums and their string/score mappings.
-
 use serde::{Deserialize, Serialize};
 
 /// CVSS-derived qualitative severity. Ordered: `Unknown < Low < Medium

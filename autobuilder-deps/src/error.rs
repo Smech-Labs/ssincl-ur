@@ -1,6 +1,5 @@
 use thiserror::Error;
 
-/// Errors surfaced by the registry loader and DAG builder.
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("not implemented")]

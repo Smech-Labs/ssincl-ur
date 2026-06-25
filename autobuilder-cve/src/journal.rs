@@ -64,8 +64,6 @@ fn apply_migrations(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-// ----- scan ----------------------------------------------------------
-
 struct MatchRow {
     osv_id: String,
     cve_aliases: Vec<String>,
@@ -349,8 +347,6 @@ fn upsert_clean(
     }
 }
 
-// ----- gate ----------------------------------------------------------
-
 /// Gate predicate the dispatcher checks before a package enters a
 /// closure. `Ok(())` means promotable; `Err` carries the block reason.
 pub fn promotion_gate(
@@ -405,8 +401,6 @@ fn latest_rationale(conn: &Connection, id: &GroupId) -> Option<String> {
     .ok()
     .flatten()
 }
-
-// ----- decide --------------------------------------------------------
 
 /// Record a reviewer's verdict on a group and update its gate status.
 /// `status` must be a decision (`AcceptedRisk`, `Waived`, `Rejected`);
@@ -469,8 +463,6 @@ pub fn decide(
         id: group_id.to_string(),
     })
 }
-
-// ----- read ----------------------------------------------------------
 
 /// Load one group, including its full verdict history (oldest first).
 pub fn get_group(conn: &Connection, id: &GroupId) -> Result<Option<CveGroup>, Error> {

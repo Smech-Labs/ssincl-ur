@@ -70,7 +70,6 @@ pub struct CveGroup {
     pub verdicts: Vec<CveVerdict>,
 }
 
-/// One recorded reviewer decision on a group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CveVerdict {
     pub status: CveStatus,
@@ -134,7 +133,6 @@ pub struct Exposure {
     pub rebuild_proposed_at: Option<String>,
 }
 
-/// Why [`promotion_gate`] blocked a package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromotionBlocked {
     /// Hits present with no settling verdict (or new CVEs since the last

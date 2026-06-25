@@ -75,7 +75,6 @@ fn cmp_comp(a: &Comp, b: &Comp) -> Ordering {
     }
 }
 
-/// Compare two version strings. See module docs for the algorithm.
 pub fn compare(a: &str, b: &str) -> Ordering {
     let za = Comp::Num(0);
     let zb = Comp::Num(0);
