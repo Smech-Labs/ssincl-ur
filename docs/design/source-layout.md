@@ -35,6 +35,14 @@ Everything that ships *as* urlinux's tooling and core infrastructure:
 
 What's NOT here: any individual upstream package's recipe.
 
+### Workspace lockfile: commit it with the dependency change
+
+`Cargo.lock` is a single workspace-root file shared by all ~48 crates. Any commit that edits a crate's `[dependencies]` regenerates it on the next `cargo build`. **Stage `Cargo.lock` in that same commit** -- the one that changed the `Cargo.toml`.
+
+This is not a lane violation. The lockfile delta is the direct, mechanical consequence of an in-lane `Cargo.toml` edit, so its author owns it; bundling the two is correct, not a drive-by edit of a shared file. The failure mode is the opposite: a path-scoped component commit (`git add <crate>/`) that omits the root `Cargo.lock` leaves the regeneration uncommitted, and every later `cargo build` reproduces the same dirty diff until someone notices. A standalone `Cargo.lock: sync ...` catch-up commit is the fallback when several dep changes have already landed lockfile-less, not the intended path.
+
+The same principle covers any shared-root file a scoped change touches as a side effect: if component work adds a `docs/glossary.md` term (or any other root doc line), that line ships in the component's commit, not orphaned in the worktree.
+
 ## Upstream package recipes: polyrepo (no submodules)
 
 Each upstream software project being packaged for urlinux gets its own git repo. Naming convention: `urlinux-pkg-<name>` (e.g., `urlinux-pkg-glibc`, `urlinux-pkg-systemd`, `urlinux-pkg-cargo`). Per [`autobuilder.md`](autobuilder.md), each contains:
