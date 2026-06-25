@@ -55,6 +55,10 @@ pub struct CheckOverrides {
     /// `command` is `None`, the probe default runs.
     pub command: Option<String>,
     pub args: Vec<String>,
+    /// Working directory for an override `command`. `None` inherits the
+    /// probe's check cwd (typically `$build_dir`). Ignored without
+    /// `command`.
+    pub cwd: Option<String>,
 }
 
 impl Default for CheckOverrides {
@@ -64,6 +68,7 @@ impl Default for CheckOverrides {
             required: false,
             command: None,
             args: Vec::new(),
+            cwd: None,
         }
     }
 }
@@ -149,6 +154,7 @@ impl OverridesToml {
                 required: recipe.check.required,
                 command: recipe.check.command.clone(),
                 args: recipe.check.args.clone(),
+                cwd: recipe.check.cwd.clone(),
             },
             exclude: recipe.exclude.clone(),
         }

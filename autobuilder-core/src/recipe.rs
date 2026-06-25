@@ -165,6 +165,11 @@ pub struct CheckSection {
     /// it wholesale (with `args`); when `None`, the probe default runs.
     pub command: Option<String>,
     pub args: Vec<String>,
+    /// Working directory for an override `command`. `None` inherits the
+    /// probe's own check cwd (typically `$build_dir`), so the override
+    /// runs where the default check would; `$build_dir`/`$src` templates
+    /// resolve as in a phase. Ignored when `command` is `None`.
+    pub cwd: Option<String>,
 }
 
 impl Default for CheckSection {
@@ -174,6 +179,7 @@ impl Default for CheckSection {
             required: false,
             command: None,
             args: Vec::new(),
+            cwd: None,
         }
     }
 }
@@ -352,6 +358,8 @@ struct RawCheck {
     command: Option<String>,
     #[serde(default)]
     args: Vec<String>,
+    #[serde(default)]
+    cwd: Option<String>,
 }
 
 impl Default for RawCheck {
@@ -361,6 +369,7 @@ impl Default for RawCheck {
             required: false,
             command: None,
             args: Vec::new(),
+            cwd: None,
         }
     }
 }
@@ -482,6 +491,14 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             return Err(Error::CheckCommandEmpty);
         }
     }
+    if let Some(d) = &raw.check.cwd {
+        if d.is_empty() {
+            return Err(Error::CheckCwdEmpty);
+        }
+        if raw.check.command.is_none() {
+            return Err(Error::CheckCwdWithoutCommand);
+        }
+    }
     if raw.check.required && !raw.check.enabled {
         return Err(Error::CheckRequiredButDisabled);
     }
@@ -566,6 +583,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             required: raw.check.required,
             command: raw.check.command,
             args: raw.check.args,
+            cwd: raw.check.cwd,
         },
         classify: ClassifyOverrides { prepend },
         env: raw.env,
@@ -1789,6 +1807,89 @@ required = true
         assert!(matches!(
             parse_recipe(&root),
             Err(Error::CheckRequiredButDisabled)
+        ));
+    }
+
+    #[test]
+    fn check_cwd_parses_with_command() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[check]
+command = "/usr/bin/make"
+args = ["-C", "test", "check"]
+cwd = "$build_dir"
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.check.command.as_deref(), Some("/usr/bin/make"));
+        assert_eq!(r.check.cwd.as_deref(), Some("$build_dir"));
+    }
+
+    #[test]
+    fn check_cwd_empty_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[check]
+command = "/usr/bin/make"
+cwd = ""
+"#
+            ),
+        );
+        assert!(matches!(parse_recipe(&root), Err(Error::CheckCwdEmpty)));
+    }
+
+    #[test]
+    fn check_cwd_without_command_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[check]
+cwd = "$build_dir"
+"#
+            ),
+        );
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::CheckCwdWithoutCommand)
         ));
     }
 

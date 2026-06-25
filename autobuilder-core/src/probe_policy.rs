@@ -454,6 +454,38 @@ impl ProbePolicy {
         Some(self.render_phase(raw, &ctx))
     }
 
+    /// Render a recipe `[check]` override (command + args) into a sandbox
+    /// `Command`. The override replaces the probe's default check command
+    /// wholesale, but the working directory is resolved like a phase: an
+    /// explicit `cwd` wins, else the probe's own `[probe.<name>.check].cwd`
+    /// (typically `$build_dir`) is inherited, so the override runs where
+    /// the default check would. `$build_dir`/`$src`/... templates resolve
+    /// as in a phase. `command`/`args` are taken verbatim.
+    pub fn render_check_override(
+        &self,
+        probe_name: &str,
+        command: &str,
+        args: &[String],
+        cwd: Option<&str>,
+        source_tree: &Path,
+        env: &BuildEnv,
+    ) -> Command {
+        let ctx = self.ctx_for(source_tree, env);
+        let mut cmd = Command::new(command.to_string()).args(args.to_vec());
+        let cwd_tmpl = cwd.map(str::to_string).or_else(|| {
+            self.probes
+                .get(probe_name)
+                .and_then(|s| s.check.as_ref())
+                .and_then(|c| c.cwd.clone())
+        });
+        if let Some(t) = cwd_tmpl {
+            if let Ok(rendered) = subst(&t, &ctx.vars) {
+                cmd = cmd.cwd(rendered);
+            }
+        }
+        cmd
+    }
+
     fn ctx_for(&self, source_tree: &Path, env: &BuildEnv) -> Ctx {
         let src = source_tree.display().to_string();
         let build_dir = source_tree.join("build").display().to_string();
@@ -1238,6 +1270,63 @@ args = ["check"]
                 .check_phase_for("not-a-probe", &PathBuf::from("/src"), &check_env())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn render_check_override_inherits_probe_build_dir_cwd() {
+        use std::path::{Path, PathBuf};
+        // An override with no explicit cwd inherits the autotools check
+        // phase's cwd ($build_dir), so `make -C test check` reaches the
+        // out-of-tree build tree rather than the source root.
+        let policy = ProbePolicy::builtin();
+        let cmd = policy.render_check_override(
+            "autotools",
+            "/usr/bin/make",
+            &["-C".to_string(), "test".to_string(), "check".to_string()],
+            None,
+            &PathBuf::from("/src"),
+            &check_env(),
+        );
+        assert_eq!(cmd.program.to_string_lossy(), "/usr/bin/make");
+        assert_eq!(
+            cmd.args,
+            vec!["-C".to_string(), "test".to_string(), "check".to_string()]
+        );
+        assert_eq!(cmd.cwd.as_deref(), Some(Path::new("/src/build")));
+    }
+
+    #[test]
+    fn render_check_override_explicit_cwd_wins_and_substitutes() {
+        use std::path::{Path, PathBuf};
+        let policy = ProbePolicy::builtin();
+        let cmd = policy.render_check_override(
+            "autotools",
+            "/usr/bin/make",
+            &["check".to_string()],
+            Some("$build_dir/test"),
+            &PathBuf::from("/src"),
+            &check_env(),
+        );
+        assert_eq!(cmd.cwd.as_deref(), Some(Path::new("/src/build/test")));
+    }
+
+    #[test]
+    fn render_check_override_no_probe_check_leaves_cwd_unset() {
+        use std::path::PathBuf;
+        // `go` declares no [probe.go.check] table, so with no explicit cwd
+        // there is nothing to inherit; the command runs in the default
+        // working dir (cwd unset).
+        let policy = ProbePolicy::builtin();
+        let cmd = policy.render_check_override(
+            "go",
+            "/usr/bin/make",
+            &["test".to_string()],
+            None,
+            &PathBuf::from("/src"),
+            &check_env(),
+        );
+        assert_eq!(cmd.args, vec!["test".to_string()]);
+        assert!(cmd.cwd.is_none());
     }
 
     #[test]

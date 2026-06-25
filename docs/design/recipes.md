@@ -495,10 +495,15 @@ hardening = false
 # required (default false): RESERVED. A future opt-in where a specific
 #   package's suite gates promotion. Off by default and during bring-up.
 # command / args: override the probe's default check command.
+# cwd: working directory for an override command. Omit to inherit the
+#   probe's own check cwd (typically `$build_dir`), so the override runs
+#   where the default check would; `$build_dir`/`$src` resolve as in a
+#   phase. No effect without command.
 enabled = true
 required = false
 command = "make"
 args = ["check"]
+cwd = "$build_dir"
 
 [classify]
 # Prepend classify rules ahead of the defaults. Each rule routes a

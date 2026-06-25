@@ -2110,9 +2110,14 @@ fn collect_build_plans(
             // overrides the probe default wholesale.
             let check_command = if tree.overrides.check.enabled {
                 match &tree.overrides.check.command {
-                    Some(cmd) => Some(
-                        pkg_build::Command::new(cmd).args(tree.overrides.check.args.clone()),
-                    ),
+                    Some(cmd) => Some(ProbePolicy::active().render_check_override(
+                        p.name(),
+                        cmd,
+                        &tree.overrides.check.args,
+                        tree.overrides.check.cwd.as_deref(),
+                        &source_tree_in_sandbox,
+                        &env,
+                    )),
                     None => ProbePolicy::active().check_phase_for(
                         p.name(),
                         &source_tree_in_sandbox,

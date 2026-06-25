@@ -132,6 +132,12 @@ pub enum Error {
     #[error("recipe.toml: [check].required = true contradicts enabled = false")]
     CheckRequiredButDisabled,
 
+    #[error("recipe.toml: [check].cwd must be a non-empty path")]
+    CheckCwdEmpty,
+
+    #[error("recipe.toml: [check].cwd has no effect without [check].command")]
+    CheckCwdWithoutCommand,
+
     #[error("patches: {0}")]
     Patches(#[from] autobuilder_patch::Error),
 
