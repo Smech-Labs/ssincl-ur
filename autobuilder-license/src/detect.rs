@@ -16,15 +16,12 @@ use crate::aggregate::{aggregate_spdx, find_conflicts};
 use crate::store::{Store, builtin_store};
 use crate::{Error, LicenseReport, SpdxExpression};
 
-/// Score at or above which a match goes into `per_file`.
 pub const HIGH_CONFIDENCE: f32 = 0.9;
 
-/// Score at or above which a match is flagged for human review, below which
-/// the file is treated as unrelated to licensing.
+/// Below which the file is treated as unrelated to licensing.
 pub const LOW_CONFIDENCE: f32 = 0.5;
 
-/// Maximum size (bytes) we will read for a single license-candidate file.
-/// Larger files are skipped -- license texts are well under this in practice.
+/// License texts are well under this in practice.
 pub const MAX_FILE_BYTES: u64 = 1 << 20; // 1 MiB
 
 /// Outcome of fuzzy-matching a single file's bytes against a [`Store`],
@@ -47,8 +44,6 @@ pub enum MatchOutcome {
     Found { spdx: String, score: f32 },
 }
 
-/// Match `bytes` (one file's contents) against `store` using the default
-/// [`LOW_CONFIDENCE`]/[`HIGH_CONFIDENCE`] thresholds.
 pub fn match_text(store: &Store, bytes: &[u8]) -> MatchOutcome {
     match_text_with_thresholds(store, bytes, LOW_CONFIDENCE, HIGH_CONFIDENCE)
 }
@@ -83,14 +78,12 @@ impl PreparedText {
     }
 }
 
-/// Like [`match_text`] but over an already-tokenized [`PreparedText`].
 pub fn match_prepared(store: &Store, prepared: &PreparedText) -> MatchOutcome {
     match_prepared_with_thresholds(store, prepared, LOW_CONFIDENCE, HIGH_CONFIDENCE)
 }
 
-/// Like [`match_text_with_thresholds`] but over an already-tokenized
-/// [`PreparedText`]. This is where the askalono `analyze` happens; the
-/// byte-taking variant just builds the [`PreparedText`] and delegates.
+/// This is where the askalono `analyze` happens; the byte-taking variant
+/// just builds the [`PreparedText`] and delegates.
 pub fn match_prepared_with_thresholds(
     store: &Store,
     prepared: &PreparedText,
@@ -131,8 +124,8 @@ pub fn scan_contained(store: &Store, bytes: &[u8], confidence: f32) -> Vec<(Stri
     }
 }
 
-/// Like [`scan_contained`] but over an already-tokenized [`PreparedText`],
-/// so a caller running the full ladder tokenizes the file only once.
+/// Like [`scan_contained`] but tokenizes only once; a caller running the
+/// full ladder avoids re-tokenizing the same bytes.
 pub fn scan_contained_prepared(
     store: &Store,
     prepared: &PreparedText,
@@ -170,13 +163,11 @@ pub fn scan_contained_prepared(
     out
 }
 
-/// Detect licenses across `source_tree` using the bundled template store.
 pub fn detect(source_tree: &Path) -> Result<LicenseReport, Error> {
     detect_with_store(source_tree, &builtin_store())
 }
 
-/// Detect licenses using a caller-supplied store. Exposed for tests and for
-/// downstream tools that want to inject a custom corpus.
+/// Exposed for tests and for downstream tools that want to inject a custom corpus.
 pub fn detect_with_store(source_tree: &Path, store: &Store) -> Result<LicenseReport, Error> {
     detect_with_store_filtered(source_tree, store, None)
 }

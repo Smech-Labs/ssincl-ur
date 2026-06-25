@@ -12,7 +12,6 @@ use askalono::{Store as Inner, TextData};
 
 use crate::corpus::CORPUS;
 
-/// A populated license-template store.
 pub struct Store {
     inner: Inner,
     /// Verbatim text of every template added, used to drop byte-identical
@@ -21,7 +20,7 @@ pub struct Store {
 }
 
 impl Store {
-    /// Create an empty store. Tests use this to inject minimal corpora.
+    /// Tests use this to inject minimal corpora.
     pub fn empty() -> Self {
         Self {
             inner: Inner::new(),
@@ -29,24 +28,21 @@ impl Store {
         }
     }
 
-    /// Add a single template. `name` should be a canonical SPDX identifier.
+    /// `name` should be a canonical SPDX identifier.
     pub fn add(&mut self, name: &str, text: &str) {
         self.inner
             .add_license(name.to_string(), TextData::from(text));
         self.seen_texts.insert(text.to_string());
     }
 
-    /// Number of distinct SPDX templates loaded.
     pub fn len(&self) -> usize {
         self.inner.len()
     }
 
-    /// Whether the store has no templates.
     pub fn is_empty(&self) -> bool {
         self.inner.is_empty()
     }
 
-    /// Borrow the underlying askalono store for analysis.
     pub fn inner(&self) -> &Inner {
         &self.inner
     }
@@ -111,7 +107,6 @@ impl Store {
     }
 }
 
-/// Return a [`Store`] populated from the bundled SPDX template corpus.
 pub fn builtin_store() -> Store {
     let mut store = Store::empty();
     for (name, text) in CORPUS {

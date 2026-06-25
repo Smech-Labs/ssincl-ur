@@ -28,8 +28,6 @@ pub struct RebuildJob {
     pub depth: u32,
 }
 
-/// Build the rebuild-job list from a resolved consumer set.
-///
 /// Deterministic: jobs sorted by recipe name. Idempotent: each
 /// recipe appears at most once even if multiple sonames hit it.
 pub fn rebuild_jobs(

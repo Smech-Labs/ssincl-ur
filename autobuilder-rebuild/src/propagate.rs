@@ -10,19 +10,8 @@ use crate::types::RecipeName;
 /// End-to-end entry point. Given a just-built manifest and its
 /// build context, return the rebuild jobs to dispatch.
 ///
-/// Composition:
-/// 1. `diff_abi` -- compute the soname diff against the previous
-///    build.
-/// 2. `is_abi_break` -- short-circuit with an empty list if there
-///    is no trigger.
-/// 3. `affected_consumers` -- walk the reverse-dep index.
-/// 4. `rebuild_jobs` -- materialize per-recipe rebuild jobs.
-/// 5. Optional `symbols_filter` -- precision-prune the list.
-///
-/// The optional filter is the hook for `autobuilder-abi-symbols`.
-/// Passing `None` keeps every job (i.e. the conservative
-/// MVP-only behaviour); passing `Some(&filter)` lets the filter
-/// drop jobs it can prove are unnecessary.
+/// `symbols_filter = None` keeps every job (conservative MVP behaviour);
+/// `Some(&filter)` lets the filter drop jobs it can prove are unnecessary.
 #[allow(clippy::too_many_arguments)]
 pub fn propagate(
     candidate: &Manifest,

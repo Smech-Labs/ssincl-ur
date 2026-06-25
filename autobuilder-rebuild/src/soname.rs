@@ -74,7 +74,6 @@ pub fn is_soname(key: &str) -> bool {
     parts.all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// Extract the sonames from a manifest's `Deps::provides` map.
 /// Output is sorted for determinism.
 pub fn classify_provides(m: &Manifest) -> Vec<Soname> {
     let mut out: Vec<Soname> = m
@@ -88,7 +87,6 @@ pub fn classify_provides(m: &Manifest) -> Vec<Soname> {
     out
 }
 
-/// Extract the sonames from a manifest's `Deps::requires` map.
 /// Output is sorted for determinism.
 pub fn classify_requires(m: &Manifest) -> Vec<Soname> {
     let mut out: Vec<Soname> = m

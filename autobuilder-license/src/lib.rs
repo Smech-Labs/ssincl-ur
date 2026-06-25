@@ -31,20 +31,16 @@ pub use store::{Store, builtin_store};
 pub struct SpdxExpression(String);
 
 impl SpdxExpression {
-    /// Parse and validate an SPDX expression string.
     pub fn parse(s: &str) -> Result<Self, Error> {
         spdx::Expression::parse(s).map_err(|e| Error::InvalidSpdx(e.to_string()))?;
         Ok(Self(s.to_string()))
     }
 
-    /// The validated SPDX string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-/// A conflict surfaced by the aggregator: two licenses present in the tree
-/// whose combination warrants explicit maintainer review.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
     pub a: SpdxExpression,
@@ -52,7 +48,6 @@ pub struct Conflict {
     pub reason: String,
 }
 
-/// The result of license detection across a source tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LicenseReport {
     /// Conservative SPDX expression covering every detected license in the
@@ -79,7 +74,6 @@ pub struct LicenseReport {
     pub low_confidence: Vec<PathBuf>,
 }
 
-/// Errors raised by license detection.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("invalid SPDX expression: {0}")]

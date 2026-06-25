@@ -29,7 +29,6 @@ pub trait ReverseDepIndex {
     fn all_packages(&self) -> Vec<PackageName>;
 }
 
-/// Result of walking the reverse-dep index for a given diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AffectedConsumers {
     /// Per-soname breakdown: which packages were pulled in by

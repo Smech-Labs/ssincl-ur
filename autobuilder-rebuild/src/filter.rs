@@ -49,7 +49,6 @@ pub trait AbiSymbolsFilter {
     fn filter(&self, job: &RebuildJob, ctx: &FilterCtx<'_>) -> Option<RebuildJob>;
 }
 
-/// Identity filter. Always keeps the proposed job.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopFilter;
 
