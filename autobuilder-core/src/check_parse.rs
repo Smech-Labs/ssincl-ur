@@ -107,9 +107,15 @@ pub fn parse_counts(probe_name: &str, text: &str) -> Option<CheckResult> {
         // directly emits bare TAP. Try most-specific first, then fall
         // back -- the first format whose markers appear wins.
         "autotools" | "make" => parse_automake(text)
+            .or_else(|| parse_autotest(text))
+            .or_else(|| parse_dejagnu(text))
+            .or_else(|| parse_automake_serial(text))
+            .or_else(|| parse_gtest(text))
             .or_else(|| parse_prove(text))
             .or_else(|| parse_tap(text)),
-        "cmake" => parse_ctest(text),
+        // ctest's percent summary wins; a project whose check shells out to
+        // raw gtest binaries (no ctest wrapper) falls back to the gtest form.
+        "cmake" => parse_ctest(text).or_else(|| parse_gtest(text)),
         // meson's own summary wins even when a test declares
         // protocol:'tap' (meson consumes the TAP and reports Ok:/Fail:);
         // bare TAP from a custom test runner is the fallback.
@@ -408,6 +414,210 @@ fn parse_prove(text: &str) -> Option<CheckResult> {
     })
 }
 
+/// Last run of digits in `s` (`(4 expected` -> 4). Mirror of `first_u32`
+/// from the other end; used to read the parenthesized count that trails a
+/// phrase (`17 failed (4 expected failures)`).
+fn last_u32(s: &str) -> Option<u32> {
+    let bytes = s.as_bytes();
+    let end = bytes.iter().rposition(|b| b.is_ascii_digit())? + 1;
+    let start = bytes[..end]
+        .iter()
+        .rposition(|b| !b.is_ascii_digit())
+        .map(|p| p + 1)
+        .unwrap_or(0);
+    s[start..end].parse().ok()
+}
+
+/// Leading integer of `s` after trimming, or None if it does not start with
+/// a digit. Distinguishes a gtest count line (`2 tests, listed below:`) from
+/// a per-test line (`FooTest.Bar`) that shares the `[  FAILED  ]` tag.
+fn leading_u32(s: &str) -> Option<u32> {
+    let t = s.trim_start();
+    if t.chars().next()?.is_ascii_digit() {
+        first_u32(t)
+    } else {
+        None
+    }
+}
+
+/// GNU Autotest (`tests/testsuite`) summary -- what autoconf, automake, m4,
+/// bison, libtool, gdbm, kbd run from `make check`. Two shapes: the success
+/// path reports `N tests behaved as expected.` (passes incl. nothing-failed)
+/// plus `M tests were skipped.`; the failure path reports `ERROR: N tests
+/// were run,` then `X failed[ unexpectedly][ (Y expected failures)].` and
+/// the skip line. `unsupported` folds into skipped. In the failure path,
+/// passed = run - X - skipped and failed = X - Y (Y -> xfailed).
+fn parse_autotest(text: &str) -> Option<CheckResult> {
+    let mut behaved: Option<u32> = None;
+    let mut run_total: Option<u32> = None;
+    let mut failed_total: u32 = 0;
+    let mut xfailed: u32 = 0;
+    let mut skipped: u32 = 0;
+    for line in text.lines() {
+        let l = line.trim();
+        if l.contains("behaved as expected") {
+            behaved = first_u32(l);
+        } else if l.starts_with("All ") && l.contains("tests passed") {
+            behaved = first_u32(l);
+        } else if l.contains("tests were run") || l.contains("test was run") {
+            run_total = first_u32(l);
+        } else if l.contains("failed") && l.contains("expected failure") {
+            failed_total = first_u32(l).unwrap_or(0);
+            xfailed = l.find("expected failure").and_then(|i| last_u32(&l[..i])).unwrap_or(0);
+        } else if l.contains("failed unexpectedly") {
+            failed_total = first_u32(l).unwrap_or(0);
+        } else if l.contains("were skipped") || l.contains("was skipped") {
+            skipped += first_u32(l).unwrap_or(0);
+        } else if l.contains("were unsupported") || l.contains("was unsupported") {
+            skipped += first_u32(l).unwrap_or(0);
+        }
+    }
+    // Require an anchor count (success or failure path) to claim Autotest.
+    if run_total.is_none() && behaved.is_none() {
+        return None;
+    }
+    let r = if let Some(total) = run_total {
+        let failed = failed_total.saturating_sub(xfailed);
+        let passed = total.saturating_sub(failed_total).saturating_sub(skipped);
+        CheckResult {
+            passed,
+            failed,
+            skipped,
+            xfailed,
+            ..CheckResult::default()
+        }
+    } else {
+        CheckResult {
+            passed: behaved.unwrap_or(0),
+            skipped,
+            ..CheckResult::default()
+        }
+    };
+    Some(r)
+}
+
+/// automake's serial test driver (and the gnupg/nettle test wrappers that
+/// mimic it): one `PASS:`/`FAIL:`/`SKIP:`/`XFAIL:`/`XPASS:`/`ERROR:` line
+/// per test, with no `# PASS:` summary box (that is [`parse_automake`],
+/// tried first). Counts are the line tallies. Anchored at line start with
+/// the trailing space so a test's own `PASS: ...` log line is less likely
+/// to be miscounted; still a fallback after the boxed and Autotest forms.
+fn parse_automake_serial(text: &str) -> Option<CheckResult> {
+    let mut r = CheckResult::default();
+    let mut xpass: i64 = 0;
+    let mut seen = false;
+    for line in text.lines() {
+        let l = line.trim_start();
+        let label = if let Some((label, _)) = l.split_once(": ") {
+            label
+        } else {
+            continue;
+        };
+        match label {
+            "PASS" => r.passed += 1,
+            "FAIL" => r.failed += 1,
+            "SKIP" => r.skipped += 1,
+            "XFAIL" => r.xfailed += 1,
+            "ERROR" => r.errored += 1,
+            "XPASS" => {
+                xpass += 1;
+                r.failed += 1;
+            }
+            _ => continue,
+        }
+        seen = true;
+    }
+    if !seen {
+        return None;
+    }
+    if xpass > 0 {
+        r.extra.insert("xpass".into(), xpass);
+    }
+    Some(r)
+}
+
+/// GoogleTest console summary. `[  PASSED  ] N tests.` and (on failure)
+/// `[  FAILED  ] N tests, listed below:` carry the counts; the per-test
+/// `[  FAILED  ] Suite.Case` lines are skipped (no leading digit). Newer
+/// gtest adds `[ SKIPPED ] N tests.`. Detection requires the PASSED line or
+/// the `[==========] N tests ... ran` total.
+fn parse_gtest(text: &str) -> Option<CheckResult> {
+    let mut passed: Option<u32> = None;
+    let mut failed: u32 = 0;
+    let mut skipped: u32 = 0;
+    let mut ran = false;
+    for line in text.lines() {
+        let l = line.trim_start();
+        if let Some(rest) = l.strip_prefix("[  PASSED  ]") {
+            passed = first_u32(rest);
+        } else if let Some(rest) = l.strip_prefix("[  FAILED  ]") {
+            if let Some(n) = leading_u32(rest) {
+                failed = n;
+            }
+        } else if let Some(rest) = l.strip_prefix("[ SKIPPED ]") {
+            skipped = first_u32(rest).unwrap_or(0);
+        } else if let Some(rest) = l.strip_prefix("[==========]") {
+            if rest.contains("ran") {
+                ran = true;
+            }
+        }
+    }
+    if passed.is_none() && !ran {
+        return None;
+    }
+    Some(CheckResult {
+        passed: passed.unwrap_or(0),
+        failed,
+        skipped,
+        ..CheckResult::default()
+    })
+}
+
+/// DejaGnu summary block (`# of expected passes 120`). Used by gcc, gdb,
+/// binutils' and libffi's `runtest`-driven suites. `unexpected failures`
+/// are real failures; `expected failures` map to xfailed; `unresolved` and
+/// `unsupported`/`untested` are recorded as errored / skipped. `unexpected
+/// successes` (xpass) fold into failed.
+fn parse_dejagnu(text: &str) -> Option<CheckResult> {
+    let mut r = CheckResult::default();
+    let mut xpass: i64 = 0;
+    let mut seen = false;
+    for line in text.lines() {
+        let rest = match line.trim_start().strip_prefix("# of ") {
+            Some(rest) => rest,
+            None => continue,
+        };
+        let n = match trailing_u32(rest) {
+            Some(n) => n,
+            None => continue,
+        };
+        if rest.starts_with("expected passes") {
+            r.passed += n;
+        } else if rest.starts_with("unexpected failures") {
+            r.failed += n;
+        } else if rest.starts_with("expected failures") {
+            r.xfailed += n;
+        } else if rest.starts_with("unexpected successes") {
+            xpass += n as i64;
+            r.failed += n;
+        } else if rest.starts_with("unresolved testcases") {
+            r.errored += n;
+        } else if rest.starts_with("unsupported tests") || rest.starts_with("untested testcases") {
+            r.skipped += n;
+        } else {
+            continue;
+        }
+        seen = true;
+    }
+    if !seen {
+        return None;
+    }
+    if xpass > 0 {
+        r.extra.insert("xpass".into(), xpass);
+    }
+    Some(r)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,5 +885,134 @@ Testsuite summary for t 1
             "test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
         let r = parse_counts("cargo", text).unwrap();
         assert_eq!((r.passed, r.failed, r.skipped), (2, 1, 1));
+    }
+
+    // --- GNU Autotest (autoconf, libtool, gdbm, kbd) ---
+
+    #[test]
+    fn real_autotest_success_summary() {
+        // Captured from autoconf 2.72 `make check`.
+        let text = "\
+## ------------- ##
+## Test results. ##
+## ------------- ##
+
+557 tests behaved as expected.
+52 tests were skipped.
+";
+        let r = parse_counts("autotools", text).unwrap();
+        assert_eq!((r.passed, r.failed, r.skipped), (557, 0, 52));
+    }
+
+    #[test]
+    fn classify_autotest_success_is_ran() {
+        let text = "557 tests behaved as expected.\n52 tests were skipped.\n";
+        let r = classify("autotools", text.as_bytes(), b"", true, false);
+        assert_eq!(r.status, CheckStatus::Ran);
+        assert_eq!((r.passed, r.skipped), (557, 52));
+    }
+
+    #[test]
+    fn real_autotest_failure_summary_with_xfail() {
+        // Captured from libtool `make check`.
+        let text = "\
+ERROR: 145 tests were run,
+17 failed (4 expected failures).
+31 tests were skipped.
+";
+        let r = parse_counts("autotools", text).unwrap();
+        // run=145, 17 failed (4 expected) -> failed=13, xfailed=4, skip=31,
+        // passed = 145 - 17 - 31 = 97.
+        assert_eq!(r.passed, 97);
+        assert_eq!(r.failed, 13);
+        assert_eq!(r.xfailed, 4);
+        assert_eq!(r.skipped, 31);
+    }
+
+    #[test]
+    fn autotest_failed_unexpectedly_phrasing() {
+        let text = "ERROR: 50 tests were run,\n3 failed unexpectedly.\n";
+        let r = parse_autotest(text).unwrap();
+        assert_eq!((r.passed, r.failed, r.xfailed), (47, 3, 0));
+    }
+
+    // --- automake serial driver / gnupg test wrappers ---
+
+    #[test]
+    fn real_automake_serial_pass_lines() {
+        // Captured from libgcrypt `make check` (no `# PASS:` box).
+        let text = "\
+PASS: version
+PASS: t-secmem
+PASS: mpitests
+FAIL: t-sexp
+SKIP: t-cipher-gcm
+";
+        let r = parse_counts("autotools", text).unwrap();
+        assert_eq!((r.passed, r.failed, r.skipped), (3, 1, 1));
+    }
+
+    #[test]
+    fn automake_box_wins_over_serial_when_both_present() {
+        // A real automake run prints `PASS:` lines AND the box; the box is
+        // authoritative (serial would double the counts).
+        let text = "PASS: a\nPASS: b\n# PASS:  2\n# FAIL:  0\n";
+        let r = parse_counts("make", text).unwrap();
+        assert_eq!(r.passed, 2);
+    }
+
+    // --- GoogleTest ---
+
+    #[test]
+    fn gtest_summary_counts_pass_fail_skip() {
+        let text = "\
+[==========] 12 tests from 3 test suites ran. (5 ms total)
+[  PASSED  ] 9 tests.
+[ SKIPPED ] 1 test.
+[  FAILED  ] 2 tests, listed below:
+[  FAILED  ] FooTest.Bar
+[  FAILED  ] FooTest.Baz
+";
+        let r = parse_counts("cmake", text).unwrap();
+        assert_eq!((r.passed, r.failed, r.skipped), (9, 2, 1));
+    }
+
+    #[test]
+    fn gtest_all_pass() {
+        let text = "[==========] 5 tests from 1 test suite ran.\n[  PASSED  ] 5 tests.\n";
+        let r = parse_gtest(text).unwrap();
+        assert_eq!((r.passed, r.failed), (5, 0));
+    }
+
+    // --- DejaGnu ---
+
+    #[test]
+    fn dejagnu_summary_block() {
+        let text = "\
+		=== gawk Summary ===
+
+# of expected passes		120
+# of unexpected failures	2
+# of expected failures		3
+# of unsupported tests		1
+";
+        let r = parse_counts("autotools", text).unwrap();
+        assert_eq!(r.passed, 120);
+        assert_eq!(r.failed, 2);
+        assert_eq!(r.xfailed, 3);
+        assert_eq!(r.skipped, 1);
+    }
+
+    #[test]
+    fn dejagnu_folds_unexpected_success_into_failed() {
+        let text = "# of expected passes 10\n# of unexpected successes 2\n";
+        let r = parse_dejagnu(text).unwrap();
+        assert_eq!((r.passed, r.failed), (10, 2));
+        assert_eq!(r.extra.get("xpass"), Some(&2));
+    }
+
+    #[test]
+    fn unrecognized_autotools_output_is_none() {
+        assert!(parse_counts("autotools", "configure: nothing relevant here\n").is_none());
     }
 }

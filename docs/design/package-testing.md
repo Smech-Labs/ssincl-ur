@@ -110,14 +110,27 @@ per-probe parser turns captured stdout/log bytes into a `CheckResult`,
 dispatched by probe name.
 
 The `make`/`autotools` probes fall back through a chain, because a
-`check` target's output format is not fixed by the build system: the
-automake harness prints its `# PASS:` box (even when driving TAP tests);
-a perl/EU::MM check runs `prove` and prints a Test::Harness summary
-(`Files=N, Tests=M`, `Failed N/M subtests`); and a Makefile that runs a
-TAP test directly emits bare TAP (`ok`/`not ok` with `# SKIP`/`# TODO`
-directives). The chain is automake-box -> prove-summary -> bare-TAP,
-most-specific first; `meson` also falls back to bare TAP for a custom
-runner.
+`check` target's output format is not fixed by the build system. In
+most-specific-first order:
+
+- **automake box** -- `# PASS:/# FAIL:/# SKIP:/# XFAIL:/# ERROR:` (the
+  parallel harness, even when driving TAP tests).
+- **GNU Autotest** (`tests/testsuite`) -- `N tests behaved as expected.`
+  / `ERROR: N tests were run,` + `X failed (Y expected failures).` /
+  `M tests were skipped.` Used by autoconf, automake, m4, bison, libtool,
+  gdbm, kbd.
+- **DejaGnu** -- `# of expected passes N` / `# of unexpected failures N`
+  / `# of expected failures N` / `# of unsupported tests N`. Used by
+  gcc/gdb/binutils' and libffi's `runtest`-driven suites.
+- **automake serial driver** -- bare `PASS:`/`FAIL:`/`SKIP:` lines with
+  no box (the gnupg/nettle wrappers: libgcrypt, libksba, npth, nettle).
+- **GoogleTest** -- `[  PASSED  ] N tests.` / `[  FAILED  ] N tests`.
+- **prove / Test::Harness** -- `Files=N, Tests=M`, `Failed N/M subtests`
+  (perl / EU::MM checks).
+- **bare TAP** -- `ok`/`not ok` with `# SKIP`/`# TODO` directives.
+
+`cmake` is ctest-summary then GoogleTest; `meson` is its own summary then
+bare TAP.
 
 These are pure functions over bytes and are fuzzed and proptested like
 every other parser in the workspace (the format-class rules in
