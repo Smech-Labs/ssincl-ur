@@ -4,6 +4,13 @@ spec = "docs/components/repo-search.md"
 progress_pct = 75
 last_updated = "2026-06-25"
 notes = """
+2026-06-25 (perf): added index_freshness(conn) -> (sources, newest_at), a
+cheap header read from the small indexed_sources table. stats() scans the
+documents FTS5 table ~9x (7 per-kind count(*) + total + count(DISTINCT); FTS5
+has no fast row count) -- fine for the on-demand CLI, far too slow for a
+per-request web hot path. dispatch-web's /local/search now uses
+index_freshness; a live search dropped from ~7s to milliseconds. +1 test.
+
 2026-06-25 (later still): Hit gained a `release` field (additive). dispatch-web's
 /local/search deep-links each hit to #/packages/<name>/<version>/<release>; the
 release was already stored in the index (UNINDEXED column), just not surfaced on

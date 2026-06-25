@@ -183,6 +183,12 @@ fn reconcile_and_query_the_fixture() {
     assert_eq!(s.distinct_packages, 2);
     assert!(s.sources >= 3);
     assert!(s.newest_indexed_at.is_some());
+
+    // index_freshness is the cheap header read: same source count + newest
+    // time as stats, without scanning the documents table.
+    let (sources, newest) = repo_search::index_freshness(&db).unwrap();
+    assert_eq!(sources, s.sources);
+    assert_eq!(newest, s.newest_indexed_at);
 }
 
 #[test]

@@ -22,7 +22,7 @@ mod schema;
 pub use error::Error;
 pub use index::{index_target, reconcile, sweep_recipes};
 pub use model::{Document, Hit, Kind, Query, SweepStats};
-pub use query::{Stats, fts_match, search, stats};
+pub use query::{Stats, fts_match, index_freshness, search, stats};
 pub use schema::{SCHEMA_VERSION, open_in_memory, open_or_init, open_read_only};
 
 // Feeders are exposed for direct use (and unit tests) without a database.

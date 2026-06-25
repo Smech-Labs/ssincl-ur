@@ -33,8 +33,11 @@ pub struct SearchView {
     pub total: usize,
     /// True when the result set was capped at `limit` (more may exist).
     pub truncated: bool,
-    /// Index freshness for the header staleness indicator.
-    pub index_documents: u64,
+    /// Indexed sources (packages + recipes) for the header freshness
+    /// indicator. A cheap count from `indexed_sources` -- deliberately not a
+    /// `documents` row count, which is O(rows) on FTS5 and too slow per
+    /// request.
+    pub index_sources: u64,
     /// Unix seconds of the most recent index write, `None` on an empty index.
     pub index_newest_at: Option<i64>,
 }
@@ -133,15 +136,19 @@ pub fn load_search_view(
         }
     }
 
-    let stats = repo_search::stats(&conn).map_err(|e| SearchError::Backend(e.to_string()))?;
+    // Freshness for the header only -- the cheap indexed_sources read, NOT
+    // stats() (which scans the documents FTS table ~9x and made a search take
+    // seconds on a large corpus).
+    let (index_sources, index_newest_at) =
+        repo_search::index_freshness(&conn).map_err(|e| SearchError::Backend(e.to_string()))?;
 
     Ok(SearchView {
         query: query.to_string(),
         groups,
         total,
         truncated,
-        index_documents: stats.total_documents,
-        index_newest_at: stats.newest_indexed_at,
+        index_sources,
+        index_newest_at,
     })
 }
 
@@ -164,7 +171,7 @@ pub fn append_timing(
     kind: Option<&str>,
     repo: Option<&str>,
     hits: usize,
-    docs: u64,
+    sources: u64,
     elapsed: Duration,
 ) {
     let ts = SystemTime::now()
@@ -173,7 +180,7 @@ pub fn append_timing(
         .unwrap_or(0);
     let q = query.replace(['\n', '\r'], " ");
     let line = format!(
-        "{ts} elapsed_us={} hits={hits} docs={docs} kind={} repo={} q={q}\n",
+        "{ts} elapsed_us={} hits={hits} sources={sources} kind={} repo={} q={q}\n",
         elapsed.as_micros(),
         kind.unwrap_or("*"),
         repo.unwrap_or("*"),
@@ -262,7 +269,7 @@ mod tests {
         assert!(group(&v, "file").is_some());
         assert!(group(&v, "source_url").is_some());
         assert!(v.total > 0);
-        assert!(v.index_documents > 0);
+        assert!(v.index_sources > 0);
         assert!(v.index_newest_at.is_some());
         // groups follow the declared display order.
         let order: Vec<&str> = v.groups.iter().map(|g| g.kind.as_str()).collect();
@@ -314,7 +321,7 @@ mod tests {
         assert_eq!(log.file_name().unwrap(), "search-timings.log");
         let body = std::fs::read_to_string(&log).unwrap();
         assert!(body.contains("elapsed_us=1234"), "{body}");
-        assert!(body.contains("hits=3 docs=42"), "{body}");
+        assert!(body.contains("hits=3 sources=42"), "{body}");
         assert!(body.contains("kind=provides repo=*"), "{body}");
         assert!(body.trim_end().ends_with("q=libz.so.1"));
         assert!(body.ends_with('\n'));

@@ -9992,7 +9992,7 @@
       h(
         "p",
         { class: "search-meta fg-mute" },
-        `${data.total} hit${data.total === 1 ? "" : "s"}${data.truncated ? " (capped)" : ""} -- ${data.index_documents} documents indexed, ${ageSecs == null ? "freshness unknown" : "updated " + fmtDuration(ageSecs) + " ago"}`,
+        `${data.total} hit${data.total === 1 ? "" : "s"}${data.truncated ? " (capped)" : ""} -- ${data.index_sources} sources indexed, ${ageSecs == null ? "freshness unknown" : "updated " + fmtDuration(ageSecs) + " ago"}`,
       ),
     );
 

@@ -736,7 +736,7 @@ async fn serve_local_search(
                 q.kind.as_deref(),
                 q.repo.as_deref(),
                 v.total,
-                v.index_documents,
+                v.index_sources,
                 started.elapsed(),
             );
             json_ok(&v)

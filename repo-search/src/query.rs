@@ -74,6 +74,18 @@ pub struct Stats {
     pub newest_indexed_at: Option<i64>,
 }
 
+/// Cheap index-freshness read for a header: the indexed-source count and the
+/// most recent write time, both from the small `indexed_sources` table.
+/// Unlike [`stats`], this never scans the `documents` FTS5 table (FTS5 has no
+/// fast row count, so a `count(*)`/`count(DISTINCT ...)` over it is O(rows) --
+/// far too slow for a per-request search hot path on a large corpus).
+pub fn index_freshness(db: &Connection) -> Result<(u64, Option<i64>), Error> {
+    let sources: u64 = db.query_row("SELECT count(*) FROM indexed_sources", [], |r| r.get(0))?;
+    let newest_at: Option<i64> =
+        db.query_row("SELECT max(indexed_at) FROM indexed_sources", [], |r| r.get(0))?;
+    Ok((sources, newest_at))
+}
+
 pub fn stats(db: &Connection) -> Result<Stats, Error> {
     const KINDS: &[Kind] = &[
         Kind::File,

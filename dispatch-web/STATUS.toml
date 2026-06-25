@@ -5,6 +5,14 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-06-25"
 notes = """
+2026-06-25 (perf fix): /local/search was ~7s/request on the live corpus. The
+freshness header called repo_search::stats(), which scans the documents FTS5
+table ~9x (O(rows)); the FTS MATCH query itself was always sub-ms. Swapped to
+the new repo_search::index_freshness (indexed_sources only, instant).
+SearchView.index_documents -> index_sources (the cheap source count; a raw
+document count is not worth a per-request FTS scan); search-timings.log field
+docs= -> sources=; the SPA header now reads "N sources indexed".
+
 2026-06-25 (later): /local/search now records a best-effort per-search timing
 line to <data-dir>/state/search-timings.log (beside the index) -- one
 space-separated record per served search: <epoch_ms> elapsed_us= hits= docs=
