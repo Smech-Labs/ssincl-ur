@@ -46,7 +46,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use autobuilder_api::{ArtifactRef, JobEvent, JobId};
 use sha2::{Digest, Sha256};
@@ -732,36 +732,6 @@ fn run_real_pipeline(
     );
     let result = first;
 
-    // Package check (Part 1, docs/design/package-testing.md): run the
-    // recipe's own test suite ONCE, now that the build has reproduced,
-    // against the retained build-1 tree. Advisory data -- a failing,
-    // hung, or missing suite is recorded, never a build failure -- so
-    // every step here is best-effort and never returns early.
-    if let Some(planned) = &result.check {
-        phase_start("check");
-        let check_started = Instant::now();
-        // The check command's work_dir is the `build` symlink; the second
-        // run left it pointing at build-2, so re-point it at build-1.
-        if let Err(e) = point_build_symlink(&build_link, &first_target) {
-            eprintln!("worker: check skipped, could not re-point build tree: {e}");
-        } else {
-            match autobuilder_core::run_check(planned, None) {
-                Ok(cr) => {
-                    let counts = check_counts_from(&cr);
-                    eprintln!(
-                        "worker: check {} -- {} passed, {} failed, {} skipped",
-                        counts.status, counts.passed, counts.failed, counts.skipped,
-                    );
-                    if let Err(e) = store.set_job_check_result(&phase_jid, &counts) {
-                        eprintln!("worker: failed to record check result: {e}");
-                    }
-                }
-                Err(e) => eprintln!("worker: check did not run: {e}"),
-            }
-        }
-        phase_end("check", check_started.elapsed().as_secs());
-    }
-
     phase_start("publish");
     let publish_started = Instant::now();
     let mut items = Vec::with_capacity(result.manifests.len());
@@ -791,6 +761,39 @@ fn run_real_pipeline(
         })?;
     publish_outcome_to_count("real-pipeline", outcome, count)?;
     phase_end("publish", publish_started.elapsed().as_secs());
+
+    // Package check (Part 1, docs/design/package-testing.md): run the
+    // recipe's own test suite ONCE, against the retained build-1 tree --
+    // AFTER publish, so a slow, hung, or timed-out suite never blocks the
+    // artifact from landing. Advisory: a failing/hung/timed-out/missing
+    // suite is recorded, never a build failure. Wall-clock capped
+    // (CHECK_TIMEOUT) and the sandbox kills the whole test process group on
+    // overrun, so it cannot wedge the worker.
+    if let Some(planned) = &result.check {
+        phase_start("check");
+        let check_started = Instant::now();
+        // The check command's work_dir is the `build` symlink; the second
+        // run left it pointing at build-2, so re-point it at build-1.
+        if let Err(e) = point_build_symlink(&build_link, &first_target) {
+            eprintln!("worker: check skipped, could not re-point build tree: {e}");
+        } else {
+            match autobuilder_core::run_check(planned, Some(CHECK_TIMEOUT)) {
+                Ok(cr) => {
+                    let counts = check_counts_from(&cr);
+                    eprintln!(
+                        "worker: check {} -- {} passed, {} failed, {} skipped",
+                        counts.status, counts.passed, counts.failed, counts.skipped,
+                    );
+                    if let Err(e) = store.set_job_check_result(&phase_jid, &counts) {
+                        eprintln!("worker: failed to record check result: {e}");
+                    }
+                }
+                Err(e) => eprintln!("worker: check did not run: {e}"),
+            }
+        }
+        phase_end("check", check_started.elapsed().as_secs());
+    }
+
     Ok(items.into_iter().map(|i| i.artifact).collect())
 }
 
@@ -850,6 +853,13 @@ const WORKER_STRIP_POLICY: autobuilder_core::StripPolicy =
 /// registry declares no `buildroot_repo` and for all scratch/closure
 /// designer attempts.
 const DEFAULT_BUILDROOT: &str = "stage0";
+
+/// Wall-clock cap for the advisory package-check run. The check is not the
+/// build's 2h phase budget: a test suite that hangs (interactive pager,
+/// blocked socket) must be killed quickly and recorded as timed-out, never
+/// allowed to hold the worker. The sandbox kills the whole test process
+/// group on overrun (pkg-sandbox), so this bounds slot occupancy.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Resolve the buildroot stage repo name for a build. Scratch/closure
 /// designer attempts always floor on the seed; a registry build takes
