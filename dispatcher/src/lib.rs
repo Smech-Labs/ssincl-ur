@@ -47,6 +47,7 @@ mod repro_delta;
 mod round;
 mod scheduler;
 mod scheduler_local;
+mod search_index;
 mod signing;
 mod signing_hot;
 mod source_diff;

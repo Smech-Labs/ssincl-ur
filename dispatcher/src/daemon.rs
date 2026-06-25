@@ -109,6 +109,20 @@ impl Daemon {
                 .with_run_record_sink(run_record_sink),
         );
 
+        // repo-search index writer. A derived cache: a failure to open it
+        // disables search but never blocks the daemon from starting.
+        let search_index = match crate::search_index::SearchIndex::open(
+            &config.state_dir,
+            &config.stage_repos,
+            &config.registries,
+        ) {
+            Ok(si) => Some(Arc::new(si)),
+            Err(e) => {
+                eprintln!("search-index: disabled (open failed: {e})");
+                None
+            }
+        };
+
         let app_state = AppState {
             store,
             scheduler,
@@ -123,6 +137,7 @@ impl Daemon {
                 &config.state_dir,
             )),
             attestation_key_seed_hex: config.attestation_key_seed_hex.clone(),
+            search_index,
         };
 
         Ok(Daemon { config, app_state })
@@ -208,6 +223,16 @@ impl Daemon {
         // "Convergence".
         if self.config.converge.enabled {
             tokio::spawn(converge_loop(self.app_state.clone()));
+        }
+
+        // One-shot search-index backfill at startup (the reconcile +
+        // sweep_recipes of docs/components/repo-search.md). Runs in the
+        // background so it never delays accepting requests; a derived cache,
+        // so a slow or failing pass is harmless.
+        if let Some(si) = self.app_state.search_index.clone() {
+            tokio::spawn(async move {
+                let _ = tokio::task::spawn_blocking(move || si.refresh()).await;
+            });
         }
 
         // Authoritative restart recovery: reconcile jobs the previous
@@ -410,6 +435,13 @@ async fn converge_loop(app: AppState) {
                 report.blocked,
                 report.suppressed
             );
+        }
+
+        // This pass woke on the timer or a build completion -- either way a
+        // publish may have landed. Refresh the search index (hash-gated, so a
+        // no-op pass is cheap). Best-effort; never blocks convergence.
+        if let Some(si) = app.search_index.clone() {
+            let _ = tokio::task::spawn_blocking(move || si.refresh()).await;
         }
     }
 }

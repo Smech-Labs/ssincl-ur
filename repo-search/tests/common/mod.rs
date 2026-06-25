@@ -76,7 +76,9 @@ pub fn write_recipe(recipes_root: &Path, name: &str, toml: &str, patches: &[(&st
     }
 }
 
-/// A two-package, one-recipe instance under a fresh tempdir.
+/// A two-package, one-recipe instance under a fresh tempdir. The second tuple
+/// element is the `stage0` repo root (`<tmp>/repo/stage0`), passed straight to
+/// `reconcile` as a single repo's root; the third is the recipe substrate root.
 pub fn fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let repo_root = dir.path().join("repo");
@@ -115,5 +117,5 @@ pub fn fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) 
          [probe_args]\ncmake = [\"-DCMAKE_BUILD_TYPE=Release\"]\n",
         &[],
     );
-    (dir, repo_root, recipes_root)
+    (dir, repo_root.join("stage0"), recipes_root)
 }

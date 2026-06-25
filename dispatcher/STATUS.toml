@@ -4,6 +4,23 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-06-25"
 notes = """
+2026-06-25: repo-search index writer wired in (cross-component,
+maintainer-authorized). The dispatcher is the single writer of the FTS5
+package/recipe search index at <state_dir>/search.sqlite
+(docs/components/repo-search.md). New src/search_index.rs (SearchIndex:
+Mutex<Connection> + the stage-repo and registry-recipe roots captured from
+config) is built in Daemon::from_config -- an Option in AppState; a failed
+open logs and disables search, never blocking startup. It refreshes once at
+startup and after every converge pass (which fires on each build completion
+as well as the timer) via spawn_blocking. refresh() = reconcile each stage
+repo (repo-search reconcile, by name) + sweep each registry's
+<local_path>/recipes; hash-gated and best-effort (logs, never fails a build
+or the daemon). +2 search_index unit tests; the 4 AppState test literals in
+tests/api.rs gained search_index: None. Deferred: per-publish index_target
+instead of a full hash-gated reconcile each pass -- publishing runs in the
+worker subprocess, so the in-process converge pass is the chosen hook. NOT
+deployed (rebuild + restart needed; do not restart mid-build).
+
 2026-06-25: package check produce-side (Part 1 of
 docs/design/package-testing.md). orchestrator.db v8 adds nullable
 check_{passed,failed,skipped,errored,xfailed,status,extra} columns on

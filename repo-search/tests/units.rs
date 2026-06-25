@@ -37,7 +37,7 @@ fn read_only_open_sees_writer_rows() {
     let path = dir.0.path().join("search.sqlite");
     {
         let db = open_or_init(&path).unwrap();
-        reconcile(&db, &dir.1).unwrap();
+        reconcile(&db, "stage0", &dir.1).unwrap();
     }
     let ro = open_read_only(&path).unwrap();
     let mut q = Query::new("/usr/bin/foo");
@@ -91,14 +91,14 @@ fn index_target_on_garbage_pkg_meta_errors() {
     let p = dir.path().join("pkg-meta");
     fs::write(&p, "not a manifest").unwrap();
     let db = open_in_memory().unwrap();
-    let err = index_target(&db, "stage0", "k", &p).unwrap_err();
+    let err = index_target(&db, "stage0", &p).unwrap_err();
     assert!(matches!(err, repo_search::Error::PkgMeta { .. }));
 }
 
 #[test]
 fn index_target_missing_file_errors() {
     let db = open_in_memory().unwrap();
-    let err = index_target(&db, "stage0", "k", std::path::Path::new("/no/pkg-meta")).unwrap_err();
+    let err = index_target(&db, "stage0", std::path::Path::new("/no/pkg-meta")).unwrap_err();
     assert!(matches!(err, repo_search::Error::Io { .. }));
 }
 
@@ -109,7 +109,7 @@ fn reconcile_on_a_non_directory_root_errors() {
     fs::write(&f, "x").unwrap();
     let db = open_in_memory().unwrap();
     assert!(matches!(
-        reconcile(&db, &f).unwrap_err(),
+        reconcile(&db, "stage0", &f).unwrap_err(),
         repo_search::Error::Io { .. }
     ));
 }

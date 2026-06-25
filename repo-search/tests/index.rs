@@ -133,7 +133,7 @@ fn reconcile_and_query_the_fixture() {
     let (_d, repo_root, recipes_root) = fixture();
     let db = open_in_memory().unwrap();
 
-    let pub_stats = reconcile(&db, &repo_root).unwrap();
+    let pub_stats = reconcile(&db, "stage0", &repo_root).unwrap();
     assert_eq!(pub_stats.indexed, 2);
     let rec_stats = sweep_recipes(&db, &recipes_root).unwrap();
     assert_eq!(rec_stats.indexed, 1);
@@ -169,8 +169,10 @@ fn reconcile_and_query_the_fixture() {
     q.kinds = vec![Kind::SourceUrl];
     assert_eq!(search(&db, &q).unwrap()[0].package, "bar");
 
-    // repo filter
+    // repo filter: the real repo name matches, a bogus one filters all out
     let mut q = Query::new("/usr/bin/foo");
+    q.repo = Some("stage0".into());
+    assert_eq!(search(&db, &q).unwrap().len(), 1);
     q.repo = Some("nonsuch".into());
     assert!(search(&db, &q).unwrap().is_empty());
 
@@ -187,10 +189,10 @@ fn reconcile_and_query_the_fixture() {
 fn reconcile_is_idempotent() {
     let (_d, repo_root, recipes_root) = fixture();
     let db = open_in_memory().unwrap();
-    reconcile(&db, &repo_root).unwrap();
+    reconcile(&db, "stage0", &repo_root).unwrap();
     sweep_recipes(&db, &recipes_root).unwrap();
 
-    let again = reconcile(&db, &repo_root).unwrap();
+    let again = reconcile(&db, "stage0", &repo_root).unwrap();
     assert_eq!(again.indexed, 0);
     assert_eq!(again.pruned, 0);
     assert_eq!(again.skipped, 2);
@@ -204,20 +206,21 @@ fn reconcile_is_idempotent() {
 fn publish_delta_indexes_one_target() {
     let (_d, repo_root, _r) = fixture();
     let db = open_in_memory().unwrap();
-    let path = repo_root.join("stage0/pkgs/libfoo/main/1.0/1/x86_64/pkg-meta");
+    let path = repo_root.join("pkgs/libfoo/main/1.0/1/x86_64/pkg-meta");
+    let key = path.to_string_lossy().into_owned();
 
-    index_target(&db, "stage0", "libfoo-key", &path).unwrap();
+    index_target(&db, "stage0", &path).unwrap();
     let n: i64 = db
         .query_row(
-            "SELECT count(*) FROM documents WHERE source_key = 'libfoo-key'",
-            [],
+            "SELECT count(*) FROM documents WHERE source_key = ?1",
+            [&key],
             |r| r.get(0),
         )
         .unwrap();
     assert!(n > 0);
 
     // re-index unchanged is a no-op (watermark short-circuit): same row count.
-    index_target(&db, "stage0", "libfoo-key", &path).unwrap();
+    index_target(&db, "stage0", &path).unwrap();
     let n2: i64 = db
         .query_row("SELECT count(*) FROM documents", [], |r| r.get(0))
         .unwrap();
@@ -228,10 +231,10 @@ fn publish_delta_indexes_one_target() {
 fn reconcile_prunes_removed_targets() {
     let (_d, repo_root, _r) = fixture();
     let db = open_in_memory().unwrap();
-    reconcile(&db, &repo_root).unwrap();
+    reconcile(&db, "stage0", &repo_root).unwrap();
 
-    fs::remove_dir_all(repo_root.join("stage0/pkgs/bar")).unwrap();
-    let after = reconcile(&db, &repo_root).unwrap();
+    fs::remove_dir_all(repo_root.join("pkgs/bar")).unwrap();
+    let after = reconcile(&db, "stage0", &repo_root).unwrap();
     assert_eq!(after.pruned, 1);
 
     let mut q = Query::new("/usr/bin/bar");
@@ -291,7 +294,7 @@ fn patch_body_edit_is_detected_by_watermark() {
 #[test]
 fn missing_roots_are_empty_not_error() {
     let db = open_in_memory().unwrap();
-    let s = reconcile(&db, Path::new("/nonexistent/repo")).unwrap();
+    let s = reconcile(&db, "stage0", Path::new("/nonexistent/repo")).unwrap();
     assert_eq!(s, repo_search::SweepStats::default());
     let s = sweep_recipes(&db, Path::new("/nonexistent/recipes")).unwrap();
     assert_eq!(s, repo_search::SweepStats::default());

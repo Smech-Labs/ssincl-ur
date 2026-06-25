@@ -12,24 +12,23 @@ use crate::model::{Document, SweepStats};
 use crate::{pkgmeta, recipe};
 
 /// Re-index a single published target's pkg-meta. Called on publish. A no-op
-/// if the file's content hash is unchanged since the last index.
-pub fn index_target(
-    db: &Connection,
-    repo: &str,
-    target_key: &str,
-    pkg_meta_path: &Path,
-) -> Result<(), Error> {
+/// if the file's content hash is unchanged since the last index. The
+/// source_key (and UI back-link) is the pkg-meta path itself, which is exactly
+/// what [`reconcile`] reproduces from a filesystem walk, so the two paths
+/// agree on keys.
+pub fn index_target(db: &Connection, repo: &str, pkg_meta_path: &Path) -> Result<(), Error> {
     let bytes = read(pkg_meta_path)?;
     let hash = sha256_hex(&bytes);
-    if watermark(db, target_key)? == Some(hash.clone()) {
+    let source_key = pkg_meta_path.to_string_lossy();
+    if watermark(db, &source_key)? == Some(hash.clone()) {
         return Ok(());
     }
     let manifest = pkg_format::parse(&bytes).map_err(|source| Error::PkgMeta {
         path: pkg_meta_path.display().to_string(),
         source,
     })?;
-    let docs = pkgmeta::documents_from_manifest(repo, target_key, &manifest);
-    replace_source(db, target_key, &docs, &hash)?;
+    let docs = pkgmeta::documents_from_manifest(repo, &source_key, &manifest);
+    replace_source(db, &source_key, &docs, &hash)?;
     Ok(())
 }
 
@@ -53,31 +52,34 @@ pub fn sweep_recipes(db: &Connection, recipes_root: &Path) -> Result<SweepStats,
         stats.indexed += 1;
     }
 
-    stats.pruned += prune_missing(db, |k| k.ends_with("recipe.toml"), &seen)?;
+    // Prune is scoped by the swept root so sweeping registry A never drops
+    // registry B's recipe rows.
+    let prefix = recipes_root.to_string_lossy().into_owned();
+    stats.pruned += prune_missing(
+        db,
+        |k| k.starts_with(&prefix) && k.ends_with("recipe.toml"),
+        &seen,
+    )?;
     Ok(stats)
 }
 
-/// Diff the watermark against the published substrate on disk: backfill
-/// missing targets, re-index changed, prune removed. Called on startup. Walks
-/// `repo_root` for pkg-meta files; the target key is the path relative to
-/// `repo_root`, the repo is that path's first component.
-pub fn reconcile(db: &Connection, repo_root: &Path) -> Result<SweepStats, Error> {
+/// Diff the watermark against one published repo on disk: backfill missing
+/// targets, re-index changed, prune removed. Called on startup and on the
+/// converge tick. Walks `repo_root` (a single repo's root, e.g.
+/// `<data>/repo/stage0`) for pkg-meta files; `repo` is that repo's name,
+/// carried into every document's `repo` column. The source_key is the
+/// pkg-meta's own path, matching what [`index_target`] writes.
+pub fn reconcile(db: &Connection, repo: &str, repo_root: &Path) -> Result<SweepStats, Error> {
     let mut stats = SweepStats::default();
     let mut seen = Vec::new();
 
     for path in find_files(repo_root, "pkg-meta")? {
-        let rel = path.strip_prefix(repo_root).unwrap_or(&path);
-        let target_key = rel.to_string_lossy().into_owned();
-        let repo = rel
-            .components()
-            .next()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .unwrap_or_default();
-        seen.push(target_key.clone());
+        let source_key = path.to_string_lossy().into_owned();
+        seen.push(source_key.clone());
 
         let bytes = read(&path)?;
         let hash = sha256_hex(&bytes);
-        if watermark(db, &target_key)? == Some(hash.clone()) {
+        if watermark(db, &source_key)? == Some(hash.clone()) {
             stats.skipped += 1;
             continue;
         }
@@ -85,12 +87,19 @@ pub fn reconcile(db: &Connection, repo_root: &Path) -> Result<SweepStats, Error>
             path: path.display().to_string(),
             source,
         })?;
-        let docs = pkgmeta::documents_from_manifest(&repo, &target_key, &manifest);
-        replace_source(db, &target_key, &docs, &hash)?;
+        let docs = pkgmeta::documents_from_manifest(repo, &source_key, &manifest);
+        replace_source(db, &source_key, &docs, &hash)?;
         stats.indexed += 1;
     }
 
-    stats.pruned += prune_missing(db, |k| k.ends_with("pkg-meta"), &seen)?;
+    // Prune is scoped to this repo's root so reconciling stage0 never drops
+    // stage-dev's rows.
+    let prefix = repo_root.to_string_lossy().into_owned();
+    stats.pruned += prune_missing(
+        db,
+        |k| k.starts_with(&prefix) && k.ends_with("pkg-meta"),
+        &seen,
+    )?;
     Ok(stats)
 }
 

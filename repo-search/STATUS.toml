@@ -1,12 +1,26 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-search.md"
-progress_pct = 60
+progress_pct = 75
 last_updated = "2026-06-25"
 notes = """
+2026-06-25 (later): API firmed up against the real dispatcher consumer +
+writer wired in (cross-component, maintainer-authorized). (1) reconcile now
+takes an explicit repo name -- reconcile(db, repo, repo_root) -- because the
+dispatcher carries (name, root) pairs and does not derive the name from the
+path. (2) Prune is prefix-scoped to the swept root (source_keys are the
+absolute pkg-meta / recipe.toml paths) so reconciling stage0 never drops
+stage-dev's rows and sweeping registry A never drops registry B's recipe
+rows. (3) index_target is keyed on the pkg-meta path (source_key == path),
+which reconcile reproduces from its filesystem walk, so the publish-hook and
+startup paths agree on keys. (4) CLI `reindex` enumerates the per-repo child
+dirs under <repo-root> and reconciles each by name. The dispatcher hosts the
+writer (dispatcher/src/search_index.rs: startup + per-converge-pass refresh).
+31 repo-search tests green; line coverage >=90%. NOT deployed.
+
 2026-06-25: Initial standalone scaffold -- library + binary, building and
-testing in isolation (temporary [workspace] block in Cargo.toml; the
-workspace-join lands as a separate isolated commit per CLAUDE.md).
+testing in isolation (temporary [workspace] block in Cargo.toml; joined to
+workspace members as a separate isolated commit).
 
 Implemented per docs/components/repo-search.md:
 - schema.rs / migrations/0001_initial.sql: the faceted `documents` fts5
@@ -20,32 +34,21 @@ Implemented per docs/components/repo-search.md:
   scalars/string-arrays, [[patch]].file + patch body). Permissive: unknown
   recipe keys ignored.
 - index.rs writer: index_target (publish hook, hash-gated), sweep_recipes
-  (converge tick, hash-gated + self-pruning), reconcile (startup, walks the
-  repo tree, backfill/skip/prune). Watermark = sha256; the recipe watermark
-  folds in referenced patch bodies so a patch-only edit is detected.
-- query.rs: fts_match (path/soname-aware MATCH builder, trailing-* prefix),
-  search (kind + repo filters, bm25 score flipped so higher==better), stats.
+  (converge tick, hash-gated + self-pruning), reconcile (startup, walks one
+  repo's tree, backfill/skip/prune). Watermark = sha256; the recipe
+  watermark folds in referenced patch bodies so a patch-only edit is
+  detected.
+- query.rs: fts_match (path/soname-aware MATCH builder mirroring the
+  tokenizer, trailing-* prefix), search (kind + repo filters, bm25 score
+  flipped so higher==better), stats.
 - main.rs CLI: query / reindex / stats / version / help; count-reporting,
   fail-loud on empty, read-only opens for query/stats.
 
-Deliberate refinements over the spec (faithful, noted for review):
-- reconcile owns ONLY the published substrate (walks <repo_root> for
-  pkg-meta, prunes vanished targets keyed on the `*pkg-meta` suffix);
-  sweep_recipes owns the recipe substrate end-to-end including its own
-  prune (keyed on the `recipe.toml` suffix). The spec phrased prune as
-  reconcile-only; splitting prune per-substrate keeps each entry point
-  idempotent over exactly one corpus. CLI `reindex` runs both.
-- target_key is canonically the pkg-meta path relative to repo_root; that
-  is the watermark key reconcile reproduces from a filesystem walk, so
-  publish-hook index_target and startup reconcile agree on keys.
-
 Remaining for MVP-complete:
-- Tests: unit (feeders, watermark, fts_match, kind round-trip) + integration
-  (fixture repo+recipes reconcile/sweep, publish-delta, prune, idempotence)
-  + property (round-trip, convergence). Partially in; coverage pass pending.
-- Coverage >= 90% gate.
-- Dispatcher writer wiring (publish hook + converge tick + startup
-  reconcile) -- dispatcher lane, maintainer-gated, NOT in this crate.
+- Deferred optimization: per-publish index_target instead of a full
+  hash-gated reconcile each converge pass. Publishing runs in the worker
+  subprocess, so the dispatcher hooks the in-process converge pass (which
+  fires on every build completion) rather than the publish call itself.
 - dispatch-web /local/search endpoint + UI -- dispatch-web lane.
 """
 

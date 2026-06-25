@@ -160,6 +160,7 @@ fn build_fixture() -> Fixture {
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
+        search_index: None,
         state_dir: state_dir.clone(),
     };
     let router = routes(app_state);
@@ -481,6 +482,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
+        search_index: None,
         state_dir,
     };
     let router = routes(app_state);
@@ -546,6 +548,7 @@ async fn converge_status_reports_built_buildable_blocked() {
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
+        search_index: None,
         state_dir,
     };
     let router = routes(app_state);
@@ -928,6 +931,7 @@ unpack_to = "."
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
+        search_index: None,
         state_dir,
     };
     let router = routes(app_state);

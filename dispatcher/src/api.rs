@@ -80,6 +80,9 @@ pub struct AppState {
     /// `None` -> a passing round cannot be attested; progress and
     /// divergence outcomes still return. See [`crate::config::Config`].
     pub attestation_key_seed_hex: Option<String>,
+    /// repo-search index writer. `None` when the index could not be opened
+    /// (logged at startup); a derived cache, so its absence is non-fatal.
+    pub search_index: Option<Arc<crate::search_index::SearchIndex>>,
 }
 
 /// Build the API router with all v1 endpoints attached.

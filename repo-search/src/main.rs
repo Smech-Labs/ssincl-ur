@@ -245,10 +245,29 @@ fn cmd_reindex(args: &[String]) -> ExitCode {
         Ok(c) => c,
         Err(e) => return fail(&format!("open {}: {e}", db_path.display())),
     };
-    let pub_stats = match repo_search::reconcile(&db, &repo_root) {
-        Ok(s) => s,
-        Err(e) => return fail(&e.to_string()),
-    };
+    // <repo-root> is the parent of per-repo roots (repo/stage0, repo/stage-dev,
+    // ...); reconcile each child directory as its own named repo.
+    let mut pub_stats = repo_search::SweepStats::default();
+    match std::fs::read_dir(&repo_root) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                if !entry.path().is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                match repo_search::reconcile(&db, &name, &entry.path()) {
+                    Ok(s) => {
+                        pub_stats.indexed += s.indexed;
+                        pub_stats.skipped += s.skipped;
+                        pub_stats.pruned += s.pruned;
+                    }
+                    Err(e) => return fail(&e.to_string()),
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return fail(&format!("read {}: {e}", repo_root.display())),
+    }
     let rec_stats = match repo_search::sweep_recipes(&db, &recipes_root) {
         Ok(s) => s,
         Err(e) => return fail(&e.to_string()),
