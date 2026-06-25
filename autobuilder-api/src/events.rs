@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::{ArtifactRef, JobState};
 
-/// Which standard stream a captured log line came from.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogStream {
@@ -10,7 +9,6 @@ pub enum LogStream {
     Stderr,
 }
 
-/// One captured log line streamed to a client via SSE.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LogEvent {
     /// RFC3339 timestamp.

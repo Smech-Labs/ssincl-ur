@@ -44,7 +44,6 @@ str_newtype! {
     StageRepoName,
 }
 
-/// Lifecycle state of a single per-recipe build job.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum JobState {
@@ -82,7 +81,6 @@ pub enum JobFailureKind {
     /// than the restart cap allows; reconciliation gave up and moved
     /// it to `Failed` instead of resuming again.
     Interrupted,
-    /// Catch-all for any other dispatcher / worker error.
     Other,
 }
 
@@ -99,7 +97,6 @@ pub enum BuildMode {
     Release,
 }
 
-/// Provenance of an orchestrator run.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Trigger {
@@ -120,7 +117,6 @@ pub struct ArtifactRef {
     pub sha256: String,
 }
 
-/// One per-recipe build job within a run.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Job {
     pub id: JobId,
@@ -165,7 +161,6 @@ pub struct Job {
     pub release: u64,
 }
 
-/// Aggregate counts for a run.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RunSummary {
     pub layers_total: u32,
@@ -244,7 +239,6 @@ pub struct JobSubmitRequest {
     pub mode: BuildMode,
 }
 
-/// One-line summary of a registry as seen by the daemon.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RegistrySummary {
     pub name: RegistryName,
@@ -301,7 +295,6 @@ pub struct RecipeDetail {
     pub name: RecipeName,
     pub version: String,
     pub release: u32,
-    /// Verbatim recipe.toml.
     pub recipe_toml: String,
     /// Patch filenames in apply order (the recipe.toml `[[patch]]`
     /// array, projected to bare filenames). Empty when the recipe
@@ -316,7 +309,6 @@ pub struct RecipeDetail {
     pub files: Vec<RecipeFile>,
 }
 
-/// Topologically ordered partition of a registry's recipes.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RegistryOrder {
     pub registry: RegistryName,
@@ -405,7 +397,6 @@ pub struct SourceDiffFile {
     pub note: Option<String>,
 }
 
-/// Lightweight summary of a stage repo's current TUF state.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StageRepoIndex {
     pub name: StageRepoName,

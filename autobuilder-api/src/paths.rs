@@ -1,6 +1,5 @@
 use crate::types::{JobId, RecipeName, RegistryName, StageRepoName};
 
-/// API path prefix. All endpoints in v1 live under this.
 pub const API_V1: &str = "/api/v1";
 
 pub fn jobs() -> String {

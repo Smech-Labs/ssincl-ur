@@ -18,7 +18,6 @@ pub const ERR_NOT_IMPLEMENTED: &str = "not-implemented";
 /// expected case rather than an empty diff.
 pub const ERR_SOURCE_NOT_CACHED: &str = "source-not-cached";
 
-/// Wire-format error body returned with every non-2xx response.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ApiError {
     /// HTTP status code echoed in the body for clients that strip headers.
