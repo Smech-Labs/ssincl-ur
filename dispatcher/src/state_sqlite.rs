@@ -358,6 +358,9 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Result<Job, Error>> {
             failure_kind,
             version,
             release,
+            // Populated from the check_* columns once they carry data;
+            // wired in the dispatcher check-result step.
+            check: None,
         })
     })())
 }

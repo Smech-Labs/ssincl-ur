@@ -165,6 +165,7 @@ impl LocalScheduler {
                     failure_kind: None,
                     version: nvr.map(|r| r.version.clone()).unwrap_or_default(),
                     release: nvr.map(|r| r.release).unwrap_or(0),
+                    check: None,
                 };
                 self.state.create_job(&job)?;
             }
@@ -245,6 +246,7 @@ impl LocalScheduler {
             failure_kind: None,
             version: nvr.map(|r| r.version.clone()).unwrap_or_default(),
             release: nvr.map(|r| r.release).unwrap_or(0),
+            check: None,
         };
         self.state.create_job(&job)?;
 
@@ -357,6 +359,7 @@ impl LocalScheduler {
             failure_kind: None,
             version: recipe_toml.recipe.version.clone(),
             release: recipe_toml.recipe.release,
+            check: None,
         };
         self.state.create_job(&job)?;
 

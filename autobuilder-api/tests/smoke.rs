@@ -4,7 +4,7 @@
 //! and a few invariants from the spec are checked at the type level.
 
 use autobuilder_api::{
-    API_V1, API_VERSION, ApiError, ArtifactRef, BuildMode, ERR_BAD_REQUEST, ERR_CONFLICT,
+    API_V1, API_VERSION, ApiError, ArtifactRef, BuildMode, CheckCounts, ERR_BAD_REQUEST, ERR_CONFLICT,
     ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND, ERR_NOT_IMPLEMENTED, ERR_SOURCE_NOT_CACHED,
     ERR_UNAUTHORIZED, Error, Job, JobEvent, JobFailureKind, JobId, JobState, JobSubmitRequest,
     LogEvent, LogStream, RecipeDetail, RecipeFile, RecipeName, RecipeSummary, RegistryName,
@@ -274,6 +274,7 @@ fn dtos_round_trip() {
             failure_kind: None,
             version: String::new(),
             release: 0,
+            check: None,
     };
     roundtrip(&job);
 
@@ -496,11 +497,22 @@ fn job_round_trips_with_all_optional_fields_populated() {
         failure_kind: Some(JobFailureKind::Repro),
         version: "13.2.0".into(),
         release: 1,
+        check: Some(CheckCounts {
+            passed: 42,
+            failed: 1,
+            skipped: 3,
+            errored: 0,
+            xfailed: 0,
+            status: "ran".into(),
+            extra: Default::default(),
+        }),
     };
     let s = serde_json::to_string(&job).unwrap();
     assert!(s.contains("\"log_path\""), "{s}");
     assert!(s.contains("\"failure_kind\":\"repro\""), "{s}");
     assert!(s.contains("\"version\":\"13.2.0\""), "{s}");
+    assert!(s.contains("\"check\""), "{s}");
+    assert!(s.contains("\"status\":\"ran\""), "{s}");
     roundtrip(&job);
 
     // failure_kind omitted on a non-failed job (skip_serializing_if).

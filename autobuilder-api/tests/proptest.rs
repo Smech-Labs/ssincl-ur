@@ -106,6 +106,7 @@ fn arb_job() -> impl Strategy<Value = Job> {
             failure_kind,
             version,
             release,
+            check: None,
         },
     )
 }

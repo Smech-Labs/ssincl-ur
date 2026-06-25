@@ -214,6 +214,7 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         failure_kind: Some(JobFailureKind::Other),
         version: "1".into(),
         release: 1,
+        check: None,
     };
     m.insert(s("Job"), Shape::Object(keys(&job)));
 

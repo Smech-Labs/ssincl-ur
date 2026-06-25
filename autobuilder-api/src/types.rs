@@ -159,6 +159,27 @@ pub struct Job {
     pub version: String,
     #[serde(default)]
     pub release: u64,
+    /// Package-check (test-suite) result for this build, when one ran.
+    /// Local-only advisory data -- never gates the job. None when the
+    /// recipe disables checks, the probe has no suite, or the row
+    /// predates the column. See docs/design/package-testing.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckCounts>,
+}
+
+/// Wire shape of a package check result (the dispatcher->designer
+/// boundary form of `autobuilder_core::CheckResult`). `status` is the
+/// snake_case token `ran` / `no_suite` / `parse_error` / `failed_to_run`.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CheckCounts {
+    pub passed: u32,
+    pub failed: u32,
+    pub skipped: u32,
+    pub errored: u32,
+    pub xfailed: u32,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra: std::collections::BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
