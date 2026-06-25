@@ -7,9 +7,11 @@
 //! public API (`open_read_only` + `search` + `stats`) rather than touching
 //! the schema. See `docs/components/repo-search.md`.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use repo_search::{Hit, Kind, Query};
 use serde::Serialize;
@@ -143,6 +145,46 @@ pub fn load_search_view(
     })
 }
 
+/// The per-search timing log, beside the index at
+/// `<data-dir>/state/search-timings.log`.
+pub fn timing_log_path(db_path: &Path) -> PathBuf {
+    db_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("search-timings.log")
+}
+
+/// Append one space-separated timing record for a served search. Best-effort:
+/// any I/O failure is swallowed, exactly like `deploy_env::perf_log` -- a
+/// timing-log hiccup must never affect the response. Newlines in the query are
+/// flattened so a record stays one line.
+pub fn append_timing(
+    db_path: &Path,
+    query: &str,
+    kind: Option<&str>,
+    repo: Option<&str>,
+    hits: usize,
+    docs: u64,
+    elapsed: Duration,
+) {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let q = query.replace(['\n', '\r'], " ");
+    let line = format!(
+        "{ts} elapsed_us={} hits={hits} docs={docs} kind={} repo={} q={q}\n",
+        elapsed.as_micros(),
+        kind.unwrap_or("*"),
+        repo.unwrap_or("*"),
+    );
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(timing_log_path(db_path))
+        .and_then(|mut f| f.write_all(line.as_bytes()));
+}
+
 fn to_hit_view(h: &Hit) -> HitView {
     HitView {
         package: h.package.clone(),
@@ -262,6 +304,25 @@ mod tests {
             load_search_view(&db, "zlib", Some("bogus"), None, None),
             Err(SearchError::BadKind(_))
         ));
+    }
+
+    #[test]
+    fn timing_log_appends_one_line_per_call() {
+        let (_d, db) = fixture();
+        append_timing(&db, "libz.so.1", Some("provides"), None, 3, 42, Duration::from_micros(1234));
+        let log = timing_log_path(&db);
+        assert_eq!(log.file_name().unwrap(), "search-timings.log");
+        let body = std::fs::read_to_string(&log).unwrap();
+        assert!(body.contains("elapsed_us=1234"), "{body}");
+        assert!(body.contains("hits=3 docs=42"), "{body}");
+        assert!(body.contains("kind=provides repo=*"), "{body}");
+        assert!(body.trim_end().ends_with("q=libz.so.1"));
+        assert!(body.ends_with('\n'));
+        // a newline in the query is flattened to keep one record per line.
+        append_timing(&db, "a\nb", None, None, 0, 42, Duration::from_micros(5));
+        let body = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(body.lines().count(), 2);
+        assert!(body.contains("q=a b"));
     }
 
     #[test]

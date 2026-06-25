@@ -5,6 +5,13 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-06-25"
 notes = """
+2026-06-25 (later): /local/search now records a best-effort per-search timing
+line to <data-dir>/state/search-timings.log (beside the index) -- one
+space-separated record per served search: <epoch_ms> elapsed_us= hits= docs=
+kind= repo= q=. Always-on, append-only, I/O failures swallowed (same
+discipline as deploy_env::perf_log); distinct from the shared >250ms request
+perf log. +1 unit test (record shape + newline flattening).
+
 2026-06-25: /local/search endpoint + SPA search view (repo-search lane,
 maintainer-authorized). New read-only endpoint
 GET /local/search?q=&kind=&repo=&limit= opens the dispatcher-written FTS5

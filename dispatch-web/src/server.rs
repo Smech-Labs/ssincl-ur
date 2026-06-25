@@ -724,8 +724,23 @@ async fn serve_local_search(
             "provide a non-empty ?q= search term",
         );
     }
-    match load_search_view(db, text, q.kind.as_deref(), q.repo.as_deref(), q.limit) {
-        Ok(v) => json_ok(&v),
+    let started = std::time::Instant::now();
+    let result = load_search_view(db, text, q.kind.as_deref(), q.repo.as_deref(), q.limit);
+    match result {
+        Ok(v) => {
+            // Record the served-search timing to <state>/search-timings.log
+            // (best-effort, never affects the response).
+            crate::search::append_timing(
+                db,
+                text,
+                q.kind.as_deref(),
+                q.repo.as_deref(),
+                v.total,
+                v.index_documents,
+                started.elapsed(),
+            );
+            json_ok(&v)
+        }
         Err(SearchError::EmptyQuery) => json_error_static(
             StatusCode::BAD_REQUEST,
             "empty query",
