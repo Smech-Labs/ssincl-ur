@@ -196,6 +196,22 @@ impl RegistrySet {
     pub fn roots(&self) -> impl Iterator<Item = (&str, &Path)> {
         self.entries.iter().map(|(n, p)| (n.as_str(), p.as_path()))
     }
+
+    /// Ordered stack of canonical roots a closure's build_deps resolve
+    /// against: the closure's own registry first, then -- once the
+    /// `[[recipe_registry]] consumes` graph (docs/design/catalog.md)
+    /// and pkg-resolve's overlay resolver land -- the registries it
+    /// consumes, in declared precedence order. Designer does not model
+    /// the consume graph yet, so today the stack is the single target
+    /// registry; the overlay resolver feeds the full ordered stack
+    /// here when it exists. Empty when the registry name is unknown
+    /// and there is no default to fall back to.
+    pub fn resolve_stack(&self, closure_registry: Option<&str>) -> Vec<PathBuf> {
+        match self.root_for(closure_registry) {
+            Some(p) => vec![p.to_path_buf()],
+            None => Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -828,6 +844,20 @@ mod tests {
         assert_eq!(set.name_for(Some("staging")), Some("staging"));
         assert_eq!(set.name_for(Some("ghost")), None);
         assert_eq!(set.roots().count(), 2);
+    }
+
+    #[test]
+    fn resolve_stack_is_the_single_target_registry_today() {
+        let set = two_registry_config().registry_set();
+        // No consume graph yet: the stack is exactly the resolved root.
+        assert_eq!(set.resolve_stack(None), vec![PathBuf::from("data/recipes/dev")]);
+        assert_eq!(
+            set.resolve_stack(Some("staging")),
+            vec![PathBuf::from("data/recipes/staging")]
+        );
+        // Unknown registry resolves to nothing to scan.
+        assert!(set.resolve_stack(Some("ghost")).is_empty());
+        assert!(RegistrySet::default().resolve_stack(None).is_empty());
     }
 
     #[test]

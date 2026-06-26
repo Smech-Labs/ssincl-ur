@@ -1381,6 +1381,7 @@ impl Runner {
             return Ok(());
         };
         let mut seeded = 0usize;
+        let registry_set = self.config.registry_set();
         for job in &jobs {
             let consumer = job.recipe.as_str();
             // Never cascade onto the soname-bumper itself.
@@ -1411,6 +1412,7 @@ impl Runner {
                 true,
                 &crate::closure::RedoMeta::default(),
                 crate::model::Origin::Converger,
+                Some(&registry_set),
             )?;
             seeded += 1;
         }
@@ -3109,7 +3111,7 @@ mod tests {
         let dirs = DataDirs::at(tmp_root.join("designer"));
         crate::init_data_dir(&dirs).unwrap();
         let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
-        let _cid = crate::closure::load_to_journal(&journal, spec, &spec_path).unwrap();
+        let _cid = crate::closure::load_to_journal(&journal, spec, &spec_path, None).unwrap();
         Runner {
             journal,
             dispatcher: DispatcherClient::new(socket, "tok"),
@@ -4107,7 +4109,7 @@ recipe_path = "/abs/b"
 "#;
         let spec_path = write_spec(tmp.path(), "stage1-core", spec_body);
         let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let _cid = crate::closure::load_to_journal(&journal, &spec, &spec_path).unwrap();
+        let _cid = crate::closure::load_to_journal(&journal, &spec, &spec_path, None).unwrap();
 
         let socket = tmp.path().join("d.sock");
         // Two targets x (POST + list-jobs + get-job)
@@ -4162,7 +4164,7 @@ recipe_path = "/abs/b"
         let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
         let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
         let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let cid = crate::closure::load_to_journal(&journal, &spec, &spec_path).unwrap();
+        let cid = crate::closure::load_to_journal(&journal, &spec, &spec_path, None).unwrap();
         journal
             .conn()
             .execute(

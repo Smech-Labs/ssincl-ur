@@ -678,7 +678,8 @@ fn load_closure<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match closure::load_to_journal(&j, &spec, spec_path) {
+    let registry_set = Config::read(&dirs.config_path).ok().map(|c| c.registry_set());
+    match closure::load_to_journal(&j, &spec, spec_path, registry_set.as_ref()) {
         Ok(id) => {
             println!(
                 "designer load-closure: ok\n  closure:      {} (id {id})\n  seeds:        {}\n  data dir:     {}",
@@ -774,6 +775,7 @@ fn import_registry<I: Iterator<Item = String>>(args: I) -> ExitCode {
             dirs.config_path.display()
         );
     }
+    let registry_set = Config::read(&dirs.config_path).ok().map(|c| c.registry_set());
     match closure::import_registry_tree(
         &j,
         &dirs,
@@ -782,6 +784,7 @@ fn import_registry<I: Iterator<Item = String>>(args: I) -> ExitCode {
         &closure_name,
         note.as_deref(),
         activate,
+        registry_set.as_ref(),
     ) {
         Ok(o) => {
             println!(
@@ -976,11 +979,14 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
             let auto_seeded = recipe_path
                 .as_deref()
                 .map(|p| {
+                    let registry_set =
+                        Config::read(&dirs.config_path).ok().map(|c| c.registry_set());
                     closure::seed_build_deps_from_recipe(
                         &journal,
                         &closure_id,
                         Path::new(p),
                         seed_name,
+                        registry_set.as_ref(),
                     )
                     .unwrap_or(0)
                 })
@@ -1117,6 +1123,7 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
 
+    let registry_set = Config::read(&dirs.config_path).ok().map(|c| c.registry_set());
     let outcome = match closure::redo_into_closure(
         &dirs,
         &journal,
@@ -1127,6 +1134,7 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         bump_release,
         &meta,
         designer::model::Origin::Operator,
+        registry_set.as_ref(),
     ) {
         Ok(o) => o,
         Err(e) => {

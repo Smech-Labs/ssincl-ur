@@ -1973,6 +1973,7 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
             bump_release,
             &meta,
             crate::model::Origin::Operator,
+            Some(&ctx.registry_set),
         )
             .map_err(|e| e.to_string())?;
     let woken = wake_designer_if_configured(ctx);
@@ -2034,6 +2035,7 @@ fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<Value, Strin
         src,
         &upstream,
         origin,
+        Some(&ctx.registry_set),
     )
     .map_err(|e| e.to_string())?;
     let woken = if outcome.deduped {
