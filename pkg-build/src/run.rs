@@ -466,6 +466,16 @@ pub(crate) fn fs_allow_for_phase(
     staging: &Path,
 ) -> Vec<FsRule> {
     let mut rules = vec![
+        // Read the pivot root itself. It is a fresh tmpfs whose only
+        // entries are the bind-mount points below (usr/etc/dev/proc/tmp/
+        // build); `/oldroot` is detached post-pivot. Granting it lets a
+        // physical `pwd` succeed: autoreconf's nested getcwd opendir()s
+        // ".." (= "/") from the source root, and our native coreutils
+        // pwd walks `..` instead of trusting $PWD. Without this the walk
+        // is landlock-denied and autoreconf aborts ("cannot chdir to :").
+        // Read-only, and recursive only over subtrees already granted
+        // below -- it exposes nothing the build cannot already reach.
+        FsRule::new("/", FsAccess::RO),
         FsRule::new("/usr", FsAccess::RX),
         FsRule::new("/etc", FsAccess::RO),
         FsRule::new("/proc", FsAccess::RW),
