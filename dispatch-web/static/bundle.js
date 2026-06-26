@@ -1408,21 +1408,24 @@
     const allDone = ids.every((p) => ended.has(p));
     const activeId = ids.find((id) => started.has(id) && !ended.has(id)) || null;
     const failedId = failed ? activeId : null;
+    // Segments stop short of each node (gap = r + 3) so the track never
+    // runs through a node interior. That keeps open rings genuinely
+    // transparent -- no opaque backing fill that Dark Reader would leave
+    // light -- and gives the dashed @--@--O look.
+    const gap = r + 3;
     const kids = [];
     for (let i = 0; i < n - 1; i++) {
       const done = allDone || i < last;
       kids.push(
         svg("line", {
-          x1: cx(i),
+          x1: cx(i) + gap,
           y1: cy,
-          x2: cx(i + 1),
+          x2: cx(i + 1) - gap,
           y2: cy,
           class: "pd-seg" + (done ? " pd-seg-done" : ""),
         }),
       );
     }
-    // Left half-disc, drawn over a background circle so the track never
-    // shows through the open (right) half of an active/failed node.
     const half = (i, cls) =>
       svg("path", {
         d: `M ${cx(i)} ${cy} L ${cx(i)} ${cy - r} A ${r} ${r} 0 0 0 ${cx(i)} ${cy + r} Z`,
@@ -1436,7 +1439,6 @@
       else if (started.has(id)) state = "active";
       else if (i < last) state = "skipped";
       else state = "todo";
-      kids.push(svg("circle", { cx: cx(i), cy, r, class: "pd-bg" }));
       if (state === "active") kids.push(half(i, "pd-half pd-half-active"));
       else if (state === "failed") kids.push(half(i, "pd-half pd-half-failed"));
       kids.push(svg("circle", { cx: cx(i), cy, r, class: `pd-node pd-node-${state}` }));

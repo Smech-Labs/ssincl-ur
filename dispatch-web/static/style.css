@@ -597,7 +597,8 @@ details.events-pane[open] > summary { margin-bottom: 0.4em; }
 }
 .pd-seg { stroke: var(--border); stroke-width: 3; }
 .pd-seg-done { stroke: #1f6feb; }
-.pd-bg { fill: var(--bg-panel); stroke: none; }
+/* Open rings are transparent (no backing fill) so they read as hollow
+   under Dark Reader, which can't track an SVG fill to the panel bg. */
 .pd-node { stroke-width: 2.5; fill: none; }
 .pd-node-todo { stroke: var(--border); }
 .pd-node-skipped { stroke: var(--ok); }
