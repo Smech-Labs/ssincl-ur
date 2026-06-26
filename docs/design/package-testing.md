@@ -201,6 +201,31 @@ a recipe in a fresh closure, rebuild, diff against the baseline closure,
 see which packages' suites moved -- and whether a recipe change is the
 cause.
 
+### Review-line diff: candidate closure vs target repo
+
+The closure-to-closure diff above is the bulk regression-catching tool. The
+designer **target review surface** (the per-target page in dispatch-web)
+needs a narrower view: for the one package up for promotion, did its suite
+regress against what is **currently in the repo it would merge into**?
+
+The comparison is FROM the source closure the proposal lives in, TO the
+target registry it would promote into (`registry -> repo` is 1:1). The
+candidate counts are the target closure's `build_metrics` row; the baseline
+counts are the repo's current build of that package, read from the
+dispatcher `jobs.check_*` source of truth keyed by the canonical N-V-R (the
+same N-V-R the binary review-diff resolves from the canonical recipe). No
+new baseline store is introduced: every repo build already records its check
+counts on its job row.
+
+The regression rule is the closure-diff rule (failures up or passes down).
+This stays **advisory** -- equal-or-better, a new package, or no suite
+disposition automatically; a regression is surfaced for a curator, who may
+record a **waive** or **reject** verdict (with a mandatory rationale,
+mirroring the CVE disposition). Verdicts live in a local-only
+`test_verdicts` table (keyed by target, append-only, newest wins); like
+every other test result they are never an artifact, never cross a `pkg-meta`
+boundary, and never hard-block promotion.
+
 ### Failure semantics
 
 Part 1 is **advisory**: check results are recorded and surfaced, never a
