@@ -46,6 +46,21 @@
   function clear(el) {
     while (el.firstChild) el.removeChild(el.firstChild);
   }
+  // SVG sibling of h(): elements must live in the SVG namespace or the
+  // browser renders an inert <svg> with no geometry.
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function svg(tag, attrs, ...children) {
+    const el = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v == null || v === false) continue;
+        if (k === "class") el.setAttribute("class", v);
+        else el.setAttribute(k, v);
+      }
+    }
+    appendChildren(el, children);
+    return el;
+  }
 
   // -- API helpers ---------------------------------------------------
 
@@ -1296,7 +1311,38 @@
   // (2/4)" -> ██░░). `repro` is the reproducibility re-build -- a
   // full second pass -- so it gets its own cell, not folded into
   // "build". `started`/`ended` are Sets of phase names seen so far.
-  const BUILD_PHASES = ["sysroot", "build", "repro", "publish"];
+  const BUILD_PHASES = [
+    "sysroot",
+    "configure1",
+    "build1",
+    "install1",
+    "configure2",
+    "build2",
+    "install2",
+    "repocompare",
+    "publish",
+    "check",
+  ];
+  // Short rotated-label text for the job-detail phase diagram. The
+  // `1`/`2` suffixes are the first build pass and the reproducibility
+  // re-build; repocompare is the byte-equality gate between them. A
+  // probe with no configure phase never fires that label, so the node
+  // stays hollow and the line passes straight through it.
+  const PHASE_LABELS = {
+    sysroot: "sysroot",
+    configure1: "configure 1",
+    build1: "build 1",
+    install1: "install 1",
+    configure2: "configure 2",
+    build2: "build 2",
+    install2: "install 2",
+    repocompare: "repro cmp",
+    publish: "publish",
+    check: "check",
+  };
+  // The compact builds-list bar is a fixed width regardless of phase
+  // count, so the jobs-done and per-phase bars line up in the column.
+  const COMPACT_BAR_WIDTH = 10;
   function renderPhaseStrip(started, ended, opts) {
     const compact = !!(opts && opts.compact);
     let last = -1;
@@ -1318,13 +1364,92 @@
     // builds list -- two cells per phase, the phase/progress text
     // demoted to the hover title so the column stays narrow.
     if (compact) {
-      return renderProgressBar(filled, total, { width: total * 2, title: label });
+      return renderProgressBar(filled, total, { width: COMPACT_BAR_WIDTH, title: label });
     }
     return h(
       "span",
       { class: "phase-strip" },
       renderProgressBar(filled, total, { width: total, title: BUILD_PHASES.join(" -> ") }),
       h("span", { class: "phase-strip-label" }, " " + label),
+    );
+  }
+
+  // Job-detail phase diagram: a fixed-size linear track, one node per
+  // BUILD_PHASE. A node fills green once its phase-end arrives, glows
+  // amber while in flight, stays hollow until seen; the segments fill
+  // green up to the furthest-reached node. The geometry is constant
+  // regardless of how far the build has got, so the panel never jumps.
+  // Labels are angled -30deg so all ten fit without overlapping.
+  const PD = { W: 800, H: 120, padX: 70, top: 28, r: 7 };
+  function renderPhaseDiagram(started, ended) {
+    const ids = BUILD_PHASES;
+    const n = ids.length;
+    const step = n > 1 ? (PD.W - 2 * PD.padX) / (n - 1) : 0;
+    const cx = (i) => PD.padX + i * step;
+    let last = -1;
+    for (let i = 0; i < n; i++) {
+      if (started.has(ids[i]) || ended.has(ids[i])) last = i;
+    }
+    const allDone = ids.every((p) => ended.has(p));
+    const kids = [];
+    for (let i = 0; i < n - 1; i++) {
+      const filled = allDone || i < last;
+      kids.push(
+        svg("line", {
+          x1: cx(i),
+          y1: PD.top,
+          x2: cx(i + 1),
+          y2: PD.top,
+          class: "pd-seg" + (filled ? " pd-seg-done" : ""),
+        }),
+      );
+    }
+    for (let i = 0; i < n; i++) {
+      const id = ids[i];
+      const state = ended.has(id) ? "done" : started.has(id) ? "active" : "todo";
+      kids.push(
+        svg("circle", {
+          cx: cx(i),
+          cy: PD.top,
+          r: PD.r,
+          class: `pd-node pd-node-${state}`,
+        }),
+      );
+      const ly = PD.top + PD.r + 9;
+      kids.push(
+        svg(
+          "text",
+          {
+            x: cx(i),
+            y: ly,
+            transform: `rotate(-30 ${cx(i)} ${ly})`,
+            "text-anchor": "end",
+            class: `pd-label pd-label-${state}`,
+          },
+          PHASE_LABELS[id] || id,
+        ),
+      );
+    }
+    const reached = last < 0 ? 0 : allDone ? n : last + 1;
+    const status = allDone
+      ? "done"
+      : last < 0
+        ? "queued"
+        : PHASE_LABELS[ids[last]] || ids[last];
+    return h(
+      "div",
+      { class: "phase-diagram" },
+      svg(
+        "svg",
+        {
+          class: "pd-svg",
+          viewBox: `0 0 ${PD.W} ${PD.H}`,
+          preserveAspectRatio: "xMidYMid meet",
+          role: "img",
+        },
+        kids,
+      ),
+      h("div", { class: "pd-status" }, `${reached}/${n} -- ${status}`),
     );
   }
 
@@ -1563,7 +1688,7 @@
     // Width matches the compact phase strip (two cells per phase) so
     // the jobs-done and per-phase bars line up in the progress column.
     return renderProgressBar(done, total, {
-      width: BUILD_PHASES.length * 2,
+      width: COMPACT_BAR_WIDTH,
       title: `${done}/${total} jobs done`,
     });
   }
@@ -2111,12 +2236,20 @@
     phaseSlot.appendChild(phaseStripSlot);
     function updatePhaseStrip() {
       clear(phaseStripSlot);
-      phaseStripSlot.appendChild(renderPhaseStrip(phaseStarted, phaseEnded));
+      phaseStripSlot.appendChild(renderPhaseDiagram(phaseStarted, phaseEnded));
     }
     updatePhaseStrip();
-    const eventsSlot = h("div", { class: "events-pane" }, h("h2", null, "events"));
+    // Events fold into a collapsed <details>: the new diagram carries
+    // the phase narrative, so the raw event list is on-demand backup
+    // (state changes, reproduce-fail, diagnostics) that no longer eats
+    // vertical space the taller log wants.
     const eventsList = h("ul", { class: "events" });
-    eventsSlot.appendChild(eventsList);
+    const eventsSlot = h(
+      "details",
+      { class: "events-pane" },
+      h("summary", null, "events"),
+      eventsList,
+    );
     const logSlot = h("div", { class: "log-pane" }, h("h2", null, "log"));
     const logBox = h("pre", { class: "log" });
     logSlot.appendChild(logBox);
