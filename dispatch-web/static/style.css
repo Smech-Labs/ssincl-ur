@@ -601,7 +601,7 @@ details.events-pane[open] > summary { margin-bottom: 0.4em; }
    under Dark Reader, which can't track an SVG fill to the panel bg. */
 .pd-node { stroke-width: 2.5; fill: none; }
 .pd-node-todo { stroke: var(--border); }
-.pd-node-skipped { stroke: var(--ok); }
+.pd-node-skipped { stroke: #1f6feb; }
 .pd-node-active { stroke: var(--ok); }
 .pd-node-failed { stroke: var(--fail); }
 .pd-node-done { stroke: #1f6feb; fill: #1f6feb; }
