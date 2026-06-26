@@ -393,6 +393,13 @@ table.license-patterns td.reason {
    scan-status/cve-status classes the license and CVE states reuse. */
 .review-overview .review-state .st-action { color: var(--warn); }
 .review-overview .review-state .st-done { color: var(--link); }
+/* Testing row: ok=green (equal/better), regression/rejected=red,
+   new=blue (no baseline), waived=yellow (curator set aside). */
+.review-overview .review-state .test-ok { color: var(--ok); }
+.review-overview .review-state .test-new { color: var(--link); }
+.review-overview .review-state .test-waived { color: var(--warn); }
+.review-overview .review-state .test-regression,
+.review-overview .review-state .test-rejected { color: var(--fail); }
 .license-corpus .license-section h3 {
   font-family: var(--mono);
   font-size: 0.95em;

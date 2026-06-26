@@ -5221,6 +5221,25 @@
           cve.error = String((e && e.message) || e);
         }
       }
+      // The target repo's baseline package-check counts -- the build a
+      // promotion would replace. The dispatcher keys it by the canonical
+      // N-V-R (+ registry, == repo 1:1). Proxied + viewer-gated; degrades
+      // to an "unavailable" Testing line rather than failing the page.
+      const testing = { baseline: null, error: null };
+      if (tname && d.canonical_test_nvr) {
+        try {
+          const q = new URLSearchParams({
+            recipe: tname,
+            version: String(d.canonical_test_nvr.version),
+            release: String(d.canonical_test_nvr.release),
+          });
+          if (d.test_registry) q.set("registry", d.test_registry);
+          const cr = await apiGet(`/api/v1/check-result?${q.toString()}`);
+          testing.baseline = cr && cr.check ? cr.check : null;
+        } catch (e) {
+          testing.error = String((e && e.message) || e);
+        }
+      }
       clear(slot);
       // In-place contents modal for the build-outputs subpackages. The
       // scratch job-id comes from the proposal's winning attempt; a
@@ -5257,7 +5276,7 @@
             ),
         });
       }
-      slot.appendChild(renderTargetDetail(d, targetId, openContents, cve));
+      slot.appendChild(renderTargetDetail(d, targetId, openContents, cve, testing));
       // A deep link (?scratch=&subpkg= in the hash, set by a modifier-
       // click or a bookmark) opens the modal on first paint; every
       // open/close after that is DOM-only.
@@ -5520,12 +5539,70 @@
     el.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  // Unified per-target review overview: one row each for the three review
-  // dimensions -- License, Vulnerabilities, Code and outputs -- with action
-  // buttons on the left and status on the right. The deep-review surfaces
-  // (proposal diff, license scan evidence, CVE group detail) live in the
-  // sections below or on their own pages; this is the quick-action summary.
-  function renderTargetReview(d, cve, targetId) {
+  // Unified per-target review overview: one row each for the four review
+  // dimensions -- License, Vulnerabilities, Testing, Code and outputs --
+  // with action buttons on the left and status on the right. The deep-review
+  // surfaces (proposal diff, license scan evidence, CVE group detail) live in
+  // the sections below or on their own pages; this is the quick-action summary.
+  // The two Testing verdict buttons (waive / reject) shown when the
+  // candidate's suite regressed against the target repo's baseline. Both
+  // record a verdict against the target (advisory -- testing never gates
+  // promotion); waive is the neutral "set aside", reject is red. Each
+  // requires a rationale, mirroring the CVE disposition.
+  function testVerdictButtons(targetId) {
+    const decide = (status, label, cls, danger, title, canned) =>
+      decideBtn(
+        label,
+        cls,
+        async () => {
+          const v = await modalForm({
+            title: `${label} test regression`,
+            submitLabel: label,
+            danger,
+            fields: [
+              {
+                key: "rationale",
+                label: "rationale (required)",
+                kind: "textarea",
+                required: true,
+                canned,
+              },
+            ],
+          });
+          if (!v) return false;
+          return apiPost(
+            `/designer/v1/test-verdicts/${encodeURIComponent(targetId)}/decide`,
+            { decision: status, rationale: v.rationale.trim() },
+          );
+        },
+        undefined,
+        title,
+      );
+    return [
+      decide(
+        "waive",
+        "waive",
+        "mid",
+        false,
+        "Waive the regression: acknowledge the new test failures and let the promotion proceed. Requires a rationale; advisory only.",
+        [
+          "flaky upstream suite",
+          "pre-existing failure, unrelated to this change",
+          "test needs network / unavailable in the hermetic sandbox",
+        ],
+      ),
+      decide(
+        "reject",
+        "reject",
+        "no",
+        true,
+        "Reject the regression: the new test failures must be fixed before this candidate is promoted. Requires a rationale.",
+        ["regression must be fixed before promotion", "await an upstream fix"],
+      ),
+    ];
+  }
+
+  function renderTargetReview(d, cve, testing, targetId) {
     const t = d.target;
 
     // 1. License -- state word + [resolve] when the daemon flagged the
@@ -5593,7 +5670,80 @@
       }
     }
 
-    // 3. Code and outputs -- the designer proposal decision (the recipe +
+    // 3. Testing -- the candidate's package-check counts (FROM = source
+    //    closure) vs the target repo's baseline (TO, fetched by the
+    //    caller). Regression = more failures or fewer passes; equal-or-
+    //    better, a new package, or no suite disposition automatically. A
+    //    regression offers waive/reject (advisory; never gates promotion).
+    const cand = d.candidate_check;
+    const base = testing && testing.baseline;
+    // A recorded verdict only applies to the candidate build it
+    // dispositioned; a rebuild at a new N-V-R re-surfaces the regression.
+    let verdict = d.test_verdict || null;
+    if (
+      verdict &&
+      cand &&
+      (verdict.version !== cand.version ||
+        String(verdict.release) !== String(cand.release))
+    ) {
+      verdict = null;
+    }
+    const candRan = cand && cand.status === "ran";
+    const isRegression =
+      candRan && base && (cand.failed > base.failed || cand.passed < base.passed);
+    const countsLine = (c) =>
+      `${c.passed} passed, ${c.failed} failed, ${c.skipped} skipped`;
+    const regressionSummary = () => {
+      const df = cand.failed - base.failed;
+      const dp = cand.passed - base.passed;
+      const parts = [];
+      if (df > 0) parts.push(`+${df} failed`);
+      if (dp < 0) parts.push(`${dp} passed`);
+      const reg = d.test_registry ? ` in ${d.test_registry}` : "";
+      const bnvr = d.canonical_test_nvr
+        ? ` (${t.name}-${d.canonical_test_nvr.version}-${d.canonical_test_nvr.release})`
+        : "";
+      return `${cand.failed} failed vs ${base.failed}${reg}${bnvr}: ${parts.join(", ")}`;
+    };
+    let testDispo = null;
+    let testState;
+    let testDetail = null;
+    let testFree = null;
+    if (testing && testing.error) {
+      testState = h("span", { class: "muted", title: testing.error }, "unavailable");
+      testFree = h("span", { class: "muted" }, "set token to load");
+    } else if (!candRan) {
+      testState = h("span", { class: "empty" }, "no tests");
+      testFree = cand
+        ? h("span", { class: "muted" }, cand.status)
+        : null;
+    } else if (verdict) {
+      const waived = verdict.status === "Waived";
+      testState = h(
+        "span",
+        { class: waived ? "test-waived" : "test-rejected" },
+        waived ? "waived" : "rejected",
+      );
+      testDetail = h("span", { class: "mono" }, regressionSummary());
+      testFree = h(
+        "span",
+        { class: "muted", title: `${verdict.decided_by}: ${verdict.rationale}` },
+        verdict.rationale,
+      );
+    } else if (!base) {
+      testState = h("span", { class: "test-new" }, "new");
+      testFree = h("span", { class: "muted" }, `${countsLine(cand)} (no baseline)`);
+    } else if (isRegression) {
+      testState = h("span", { class: "test-regression" }, "regression");
+      testDispo = testVerdictButtons(t.id);
+      testDetail = h("span", { class: "mono" }, regressionSummary());
+      testFree = h("span", { class: "muted" }, countsLine(cand));
+    } else {
+      testState = h("span", { class: "test-ok" }, "ok");
+      testFree = h("span", { class: "muted" }, countsLine(cand));
+    }
+
+    // 4. Code and outputs -- the designer proposal decision (the recipe +
     //    build-outputs review). approve/reject/withdraw when there is an
     //    open proposal; state falls back to the target state; detail jumps
     //    to the diff/recipe/outputs sections below; freeform is the
@@ -5697,13 +5847,14 @@
           null,
           review5Row("License", licDispo, licState, licDetail, licFree),
           review5Row("Vulnerabilities", cveDispo, cveState, cveDetail, cveFree),
+          review5Row("Testing", testDispo, testState, testDetail, testFree),
           review5Row("Code and outputs", codeDispo, codeState, codeDetail, codeFree),
         ),
       ),
     );
   }
 
-  function renderTargetDetail(d, targetId, onSubpkgClick, cve) {
+  function renderTargetDetail(d, targetId, onSubpkgClick, cve, testing) {
     const wrap = h("div", { class: "designer-target-detail" });
     const t = d.target;
 
@@ -5743,7 +5894,7 @@
 
     // Unified review overview (License / Vulnerabilities / Code and
     // outputs) -- the quick-action summary, right under the meta table.
-    wrap.appendChild(renderTargetReview(d, cve, targetId));
+    wrap.appendChild(renderTargetReview(d, cve, testing, targetId));
 
     // The pending-proposal decision (approve/reject/withdraw + rationale)
     // now lives in the review overview above (Code and outputs row). The

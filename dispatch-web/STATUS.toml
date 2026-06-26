@@ -3,8 +3,27 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-06-25"
+last_updated = "2026-06-26"
 notes = """
+2026-06-26: Testing review line (4th row on the designer target view,
+above "Code and outputs"). load_target_detail now also loads the candidate
+package-check counts (newest build_metrics row for the closure+recipe), the
+canonical recipe N-V-R (the target-repo baseline to diff against), the
+baseline registry (closure.registry, else the config default; == repo 1:1),
+and the newest recorded test_verdict -- four new TargetDetailView fields,
+all degrading to None on a pre-0015/0016/0017 journal or missing config. The
+SPA fetches the baseline counts from the dispatcher GET /api/v1/check-result
+(proxied, viewer-gated) keyed by that N-V-R + registry, classifies the row
+(no tests / new / ok / regression / waived / rejected / unavailable), and on
+a regression offers waive/reject buttons posting to designer-api
+/test-verdicts/{target_id}/decide (rationale required, modalForm). A verdict
+only applies to the candidate N-V-R it dispositioned (stale after a rebuild).
+Advisory -- the Testing line never disables the approve button. +3 designer.rs
+loader tests; style.css test-ok/new/waived/regression/rejected hues. 180 lib
+tests green; bundle.js node --check clean. Deploy = restart dispatch-web (and
+the new dispatcher + designer-api endpoints must be deployed for the row to
+populate). NEEDS a screenshot pass per the UI-screenshot-loop rule.
+
 2026-06-25 (perf fix): /local/search was ~7s/request on the live corpus. The
 freshness header called repo_search::stats(), which scans the documents FTS5
 table ~9x (O(rows)); the FTS MATCH query itself was always sub-ms. Swapped to

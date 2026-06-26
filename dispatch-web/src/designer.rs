@@ -337,6 +337,20 @@ pub struct TargetDetailView {
     /// collapsed diffstat. Empty for a new recipe (no baseline), an
     /// unchanged source, or a recipe with no remote sources.
     pub source_diffs: Vec<SourceDiffRef>,
+    /// The candidate's package-check counts (FROM = source closure).
+    /// `None` when no check was recorded for this target.
+    pub candidate_check: Option<TestMetricView>,
+    /// The canonical recipe's N-V-R (TO = target repo baseline). The SPA
+    /// queries the dispatcher's `/api/v1/check-result` for this N-V-R +
+    /// `test_registry` to get the baseline counts to diff against.
+    pub canonical_test_nvr: Option<CanonicalNvr>,
+    /// The registry (== repo, 1:1) the proposal would merge into, for the
+    /// dispatcher baseline query. The closure's explicit `registry`, else
+    /// the instance default. `None` -> the SPA queries unfiltered.
+    pub test_registry: Option<String>,
+    /// The recorded curator verdict on this target's test regression, if
+    /// any (newest). `None` when undisposed or the journal predates 0017.
+    pub test_verdict: Option<TestVerdictView>,
 }
 
 /// One upstream source whose sha differs between the canonical
@@ -381,6 +395,50 @@ pub struct LicenseScanView {
     /// that walk here would duplicate the digest, so we abstain
     /// rather than risk disagreeing with it).
     pub matches_sources: Option<bool>,
+}
+
+/// The candidate (source-closure) package-check counts for this target,
+/// the newest `build_metrics` row for `(closure_id, recipe_name)`. The
+/// SPA compares this against the target repo's baseline (fetched from the
+/// dispatcher) to classify the Testing review line. `None` when no check
+/// was recorded (or the journal predates migration 0015).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct TestMetricView {
+    pub version: String,
+    pub release: i64,
+    pub arch: String,
+    pub passed: i64,
+    pub failed: i64,
+    pub skipped: i64,
+    pub errored: i64,
+    pub xfailed: i64,
+    /// `ran` / `no_suite` / `parse_error` / `failed_to_run`.
+    pub status: String,
+}
+
+/// The canonical recipe's current N-V-R -- the baseline build the SPA
+/// asks the dispatcher for via `GET /api/v1/check-result`. `None` when
+/// the canonical root or recipe is unreadable (a new recipe with no
+/// baseline, or unresolvable config).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct CanonicalNvr {
+    pub version: String,
+    pub release: i64,
+}
+
+/// A recorded curator disposition of a test regression for this target
+/// (newest wins). `version`/`release` scope it to the candidate build it
+/// dispositioned, so the SPA can ignore a stale verdict after a rebuild.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct TestVerdictView {
+    pub id: String,
+    /// `Waived` | `Rejected`.
+    pub status: String,
+    pub version: String,
+    pub release: i64,
+    pub rationale: String,
+    pub decided_by: String,
+    pub decided_at: String,
 }
 
 /// Single-row target projection. Strict superset of [`TargetView`]: adds
@@ -564,6 +622,12 @@ pub fn load_target_detail(
             .map_err(|e| format!("license scans: {e}"))?;
     let source_diffs =
         resolve_source_diffs(journal_path, &target.name, target.recipe_path.as_deref());
+    let candidate_check = load_candidate_build_metric(&conn, &closure_id, &target.name)
+        .map_err(|e| format!("candidate check: {e}"))?;
+    let canonical_test_nvr = canonical_recipe_nvr(journal_path, &target.name);
+    let test_registry = baseline_registry(&conn, journal_path, &closure_id);
+    let test_verdict = load_test_verdict_for_target(&conn, &target.id)
+        .map_err(|e| format!("test verdict: {e}"))?;
 
     Ok(TargetDetailView {
         target,
@@ -576,7 +640,154 @@ pub fn load_target_detail(
         recipe_kind,
         license_scans,
         source_diffs,
+        candidate_check,
+        canonical_test_nvr,
+        test_registry,
+        test_verdict,
     })
+}
+
+/// The newest `build_metrics` row for `(closure_id, recipe_name)` -- the
+/// candidate's package-check counts. Tolerates a pre-0015 journal (no
+/// `build_metrics` table) by returning `None`, like
+/// [`load_license_scans_for_recipe`] does for pre-0012.
+fn load_candidate_build_metric(
+    conn: &Connection,
+    closure_id: &str,
+    recipe_name: &str,
+) -> rusqlite::Result<Option<TestMetricView>> {
+    if !table_exists(conn, "build_metrics")? {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT version, release, arch, check_passed, check_failed, check_skipped, \
+                check_errored, check_xfailed, check_status \
+         FROM build_metrics WHERE closure_id = ?1 AND recipe_name = ?2 \
+         ORDER BY recorded_at DESC LIMIT 1",
+        rusqlite::params![closure_id, recipe_name],
+        |row| {
+            Ok(TestMetricView {
+                version: row.get(0)?,
+                release: row.get(1)?,
+                arch: row.get(2)?,
+                passed: row.get(3)?,
+                failed: row.get(4)?,
+                skipped: row.get(5)?,
+                errored: row.get(6)?,
+                xfailed: row.get(7)?,
+                status: row.get(8)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// The newest `test_verdicts` row for a target. Read by `rowid` (same-ms
+/// ULIDs are not monotonic, matching designer's own read). Tolerates a
+/// pre-0017 journal by returning `None`.
+fn load_test_verdict_for_target(
+    conn: &Connection,
+    target_id: &str,
+) -> rusqlite::Result<Option<TestVerdictView>> {
+    if !table_exists(conn, "test_verdicts")? {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT id, status, version, release, rationale, decided_by, decided_at \
+         FROM test_verdicts WHERE target_id = ?1 ORDER BY rowid DESC LIMIT 1",
+        rusqlite::params![target_id],
+        |row| {
+            Ok(TestVerdictView {
+                id: row.get(0)?,
+                status: row.get(1)?,
+                version: row.get(2)?,
+                release: row.get(3)?,
+                rationale: row.get(4)?,
+                decided_by: row.get(5)?,
+                decided_at: row.get(6)?,
+            })
+        },
+    )
+    .optional()
+}
+
+fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        rusqlite::params![name],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+/// The canonical recipe's current `(version, release)` -- the baseline
+/// N-V-R for the test diff. Mirrors designer `proposal_diff::read_recipe_nvr`
+/// against `<canonical_recipes_root>/recipes/<name>/recipe.toml`. `None`
+/// for a new recipe (no canonical dir) or unresolvable config.
+fn canonical_recipe_nvr(journal_path: &Path, target_name: &str) -> Option<CanonicalNvr> {
+    let recipe = canonical_recipes_root(journal_path)?
+        .join("recipes")
+        .join(target_name)
+        .join("recipe.toml");
+    let doc: toml::Value = std::fs::read_to_string(recipe).ok()?.parse().ok()?;
+    let r = doc.get("recipe")?;
+    Some(CanonicalNvr {
+        version: r.get("version")?.as_str()?.to_string(),
+        release: r.get("release")?.as_integer()?,
+    })
+}
+
+/// The registry (== repo, 1:1) a closure's promotions land in, for the
+/// dispatcher baseline query. The closure's explicit `registry` column
+/// wins; otherwise the instance default from the designer `config.toml`
+/// (`default_registry`, then `canonical_registry_name`, then the basename
+/// of `canonical_recipes_root`) -- mirroring designer's resolution order.
+/// `None` leaves the SPA's baseline query unfiltered.
+fn baseline_registry(conn: &Connection, journal_path: &Path, closure_id: &str) -> Option<String> {
+    if let Ok(Some(r)) = closure_registry(conn, closure_id) {
+        return Some(r);
+    }
+    default_registry_name(journal_path)
+}
+
+fn closure_registry(conn: &Connection, closure_id: &str) -> rusqlite::Result<Option<String>> {
+    // The `registry` column arrived with migration 0016; tolerate older
+    // journals that lack it.
+    let has_col: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('closures') WHERE name = 'registry'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_col == 0 {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT registry FROM closures WHERE id = ?1",
+        rusqlite::params![closure_id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .map(Option::flatten)
+}
+
+fn default_registry_name(journal_path: &Path) -> Option<String> {
+    let config_path = journal_path.parent()?.join("config.toml");
+    let doc: toml::Value = std::fs::read_to_string(config_path).ok()?.parse().ok()?;
+    let from = |k: &str| {
+        doc.get(k)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    from("default_registry")
+        .or_else(|| from("canonical_registry_name"))
+        .or_else(|| {
+            let root = doc.get("canonical_recipes_root")?.as_str()?;
+            Path::new(root)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+        })
 }
 
 /// All scan verdicts recorded under this recipe name, newest first.
@@ -2083,6 +2294,143 @@ release = 1
         // license_scans table); the page degrades to "no scans"
         // instead of erroring.
         assert!(v.license_scans.is_empty());
+        // Likewise pre-0015/0017: no build_metrics / test_verdicts
+        // tables, no config -> the Testing fields all degrade to None.
+        assert!(v.candidate_check.is_none());
+        assert!(v.canonical_test_nvr.is_none());
+        assert!(v.test_registry.is_none());
+        assert!(v.test_verdict.is_none());
+    }
+
+    /// build_metrics per migration 0015, pared to the columns
+    /// load_candidate_build_metric SELECTs.
+    fn add_build_metrics_table(p: &Path) {
+        Connection::open(p)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE build_metrics (
+                     id TEXT PRIMARY KEY, closure_id TEXT NOT NULL, recipe_name TEXT NOT NULL,
+                     version TEXT NOT NULL, release INTEGER NOT NULL, arch TEXT NOT NULL,
+                     check_passed INTEGER NOT NULL, check_failed INTEGER NOT NULL,
+                     check_skipped INTEGER NOT NULL, check_errored INTEGER NOT NULL,
+                     check_xfailed INTEGER NOT NULL, check_status TEXT NOT NULL,
+                     check_extra TEXT, recorded_at TEXT NOT NULL);",
+            )
+            .unwrap();
+    }
+
+    /// test_verdicts per migration 0017.
+    fn add_test_verdicts_table(p: &Path) {
+        Connection::open(p)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE test_verdicts (
+                     id TEXT PRIMARY KEY, target_id TEXT NOT NULL, recipe_name TEXT NOT NULL,
+                     version TEXT NOT NULL, release INTEGER NOT NULL, registry TEXT,
+                     status TEXT NOT NULL, rationale TEXT NOT NULL,
+                     decided_by TEXT NOT NULL, decided_at TEXT NOT NULL);",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn load_target_detail_collects_candidate_check_and_baseline_nvr() {
+        let (tmp, p) = empty_target_detail_journal();
+        add_build_metrics_table(&p);
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
+                 INSERT INTO targets (id, closure_id, name, state, upstream)
+                     VALUES ('t1', 'c1', 'bash', 'building', 'https://example');
+                 INSERT INTO build_metrics VALUES
+                     ('m0','c1','bash','5.1',1,'x86_64',5,5,0,0,0,'ran',NULL,'t0'),
+                     ('m1','c1','bash','5.2',7,'x86_64',12,3,1,0,0,'ran',NULL,'t1');",
+            )
+            .unwrap();
+        }
+        // The newest build_metric (by recorded_at) is the candidate.
+        let v = load_target_detail(&p, "t1").unwrap();
+        let cand = v.candidate_check.expect("candidate check present");
+        assert_eq!(cand.version, "5.2");
+        assert_eq!(cand.release, 7);
+        assert_eq!(cand.passed, 12);
+        assert_eq!(cand.failed, 3);
+        assert_eq!(cand.status, "ran");
+
+        // Baseline N-V-R + registry come from the canonical recipe and
+        // the designer config.
+        let canon = tmp.path().join("canon");
+        std::fs::create_dir_all(canon.join("recipes").join("bash")).unwrap();
+        std::fs::write(
+            canon.join("recipes").join("bash").join("recipe.toml"),
+            "[recipe]\nversion = \"5.2\"\nrelease = 6\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("config.toml"),
+            format!(
+                "canonical_recipes_root = {:?}\ndefault_registry = \"dev\"\n",
+                canon.display().to_string()
+            ),
+        )
+        .unwrap();
+        let v = load_target_detail(&p, "t1").unwrap();
+        let nvr = v.canonical_test_nvr.expect("baseline nvr present");
+        assert_eq!(nvr.version, "5.2");
+        assert_eq!(nvr.release, 6);
+        assert_eq!(v.test_registry.as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn baseline_registry_prefers_the_closures_explicit_registry() {
+        let (tmp, p) = empty_target_detail_journal();
+        {
+            let conn = Connection::open(&p).unwrap();
+            // Add the 0016 registry column and a closure that sets it.
+            conn.execute_batch(
+                "ALTER TABLE closures ADD COLUMN registry TEXT;
+                 INSERT INTO closures (id, name, state, created_at, updated_at, registry)
+                     VALUES ('c1', 'stage1', 'active', 't0', 't0', 'edge');
+                 INSERT INTO targets (id, closure_id, name, state, upstream)
+                     VALUES ('t1', 'c1', 'bash', 'building', 'https://example');",
+            )
+            .unwrap();
+        }
+        // config default is 'dev', but the closure's explicit 'edge' wins.
+        std::fs::write(
+            tmp.path().join("config.toml"),
+            "canonical_recipes_root = \"/x/dev\"\ndefault_registry = \"dev\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load_target_detail(&p, "t1").unwrap().test_registry.as_deref(),
+            Some("edge")
+        );
+    }
+
+    #[test]
+    fn load_target_detail_collects_newest_test_verdict() {
+        let (_tmp, p) = empty_target_detail_journal();
+        add_test_verdicts_table(&p);
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
+                 INSERT INTO targets (id, closure_id, name, state, upstream)
+                     VALUES ('t1', 'c1', 'bash', 'building', 'https://example');
+                 INSERT INTO test_verdicts VALUES
+                     ('v0','t1','bash','5.2',7,'dev','Waived','first','auke','t0'),
+                     ('v1','t1','bash','5.2',7,'dev','Rejected','final','auke','t1');",
+            )
+            .unwrap();
+        }
+        // Newest by rowid wins.
+        let verdict = load_target_detail(&p, "t1").unwrap().test_verdict.expect("verdict");
+        assert_eq!(verdict.id, "v1");
+        assert_eq!(verdict.status, "Rejected");
+        assert_eq!(verdict.rationale, "final");
+        assert_eq!(verdict.decided_by, "auke");
     }
 
     /// license_scans table per migrations 0012 + 0013, pared to the
