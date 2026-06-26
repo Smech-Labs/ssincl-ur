@@ -385,13 +385,14 @@ fn tools_list_result() -> Value {
             {
                 "name": "closure_create",
                 "description":
-                    "Create a new, empty closure. With `paused: true` (the default for mass imports) it starts in the paused state, so the runner ignores it until `closure_resume` is called -- file every target with `redo`/`candidate_submit` first, then resume once. This avoids the create-then-pause race where the runner grabs the first submitted target before the pause lands. With `paused: false` the closure starts active immediately. Either way you MUST create the closure here before filing any target into it: `redo`/`candidate_submit` no longer auto-create a missing closure -- they error pointing back at this tool. Refuses if a closure with this name already exists (abandon it first to recreate). `note` is recorded on the closure row. Creating a closure files no targets; it only allocates the named container.",
+                    "Create a new, empty closure. With `paused: true` (the default for mass imports) it starts in the paused state, so the runner ignores it until `closure_resume` is called -- file every target with `redo`/`candidate_submit` first, then resume once. This avoids the create-then-pause race where the runner grabs the first submitted target before the pause lands. With `paused: false` the closure starts active immediately. Either way you MUST create the closure here before filing any target into it: `redo`/`candidate_submit` no longer auto-create a missing closure -- they error pointing back at this tool. Refuses if a closure with this name already exists (abandon it first to recreate). `note` is recorded on the closure row. `registry` (optional) names the canonical registry every target in this closure promotes and lands into -- it must match a `[[registry]]` entry in the server's config; omit it to use the instance's default registry. The registry is fixed at the closure level, so a target's registry is inherited from its closure (there is no per-seed registry argument). Creating a closure files no targets; it only allocates the named container.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "name":   { "type": "string" },
-                        "paused": { "type": "boolean" },
-                        "note":   { "type": "string" }
+                        "name":     { "type": "string" },
+                        "paused":   { "type": "boolean" },
+                        "note":     { "type": "string" },
+                        "registry": { "type": "string" }
                     },
                     "required": ["name"],
                     "additionalProperties": false
@@ -1750,6 +1751,17 @@ fn tool_closure_create(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
     let paused = args.get("paused").and_then(Value::as_bool).unwrap_or(true);
     let note = opt_arg_string(args, "note");
     let registry = opt_arg_string(args, "registry");
+
+    if let Some(ref r) = registry {
+        if !ctx.registry_set.contains(r) {
+            let known: Vec<&str> = ctx.registry_set.roots().map(|(n, _)| n).collect();
+            return Err(format!(
+                "registry {r:?} is not configured on this server (known: {known:?}); \
+                 add a [[registry]] entry to data/designer/config.toml, or omit `registry` \
+                 to use the default"
+            ));
+        }
+    }
 
     if ctx
         .journal
@@ -3851,6 +3863,31 @@ mod tests {
         let v = call(&j, "closure_create", json!({ "name": "n", "note": "mass import 2026-06-10" }));
         let body = payload(&v);
         assert_eq!(body["closure"]["note"], "mass import 2026-06-10");
+    }
+
+    #[test]
+    fn closure_create_records_known_registry() {
+        let j = fresh();
+        let ctx = Context::read_only(&j)
+            .with_registry_set(crate::config::RegistrySet::single("staging", "/r/staging"));
+        let v = call_with_ctx(&ctx, "closure_create", json!({ "name": "edge", "registry": "staging" }));
+        let body = payload(&v);
+        assert_eq!(body["closure"]["registry"], "staging");
+        assert_eq!(
+            j.closure_by_name("edge").unwrap().unwrap().registry.as_deref(),
+            Some("staging")
+        );
+    }
+
+    #[test]
+    fn closure_create_rejects_unknown_registry() {
+        let j = fresh();
+        let ctx = Context::read_only(&j)
+            .with_registry_set(crate::config::RegistrySet::single("dev", "/r/dev"));
+        let v = call_with_ctx(&ctx, "closure_create", json!({ "name": "x", "registry": "ghost" }));
+        assert!(tool_text(&v).contains("not configured"), "{}", tool_text(&v));
+        // Nothing was created.
+        assert!(j.closure_by_name("x").unwrap().is_none());
     }
 
     #[test]
