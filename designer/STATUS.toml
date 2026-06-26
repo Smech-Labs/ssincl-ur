@@ -2,8 +2,43 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-06-25"
+last_updated = "2026-06-26"
 notes = """
+2026-06-26: per-closure registry routing. Closures now carry a
+`registry` column (migration 0016, SCHEMA_VERSION 15->16; NULL = the
+instance default, so existing rows + single-registry deploys are
+unchanged). Config gains a `[[registry]]` map (name -> on-disk root) +
+optional `default_registry`; RegistrySet (config.rs) resolves a
+closure's registry (or the default) to its canonical root and the
+landing registry name. When `registries` is empty the legacy
+`canonical_recipes_root` synthesizes a one-entry set, so nothing
+changes for single-registry instances; setting both is rejected as
+ambiguous. Promotion (shared decision core + TUI approve) and the TUI
+landing dispatch route per-closure via
+promote::resolve_registry_for_proposal; RebuildDispatcher dropped its
+single registry field. Startup reconcile is registry-aware:
+reconcile_registry_set sweeps each registry against only the proposed
+targets whose closure resolves to it (a same-name recipe proposed in
+two registries advances in the right one). closure_create (MCP) takes
+an optional `registry` validated against the config map; add-seed
+needs no registry arg -- a target inherits its closure's registry.
+Commits f2bbc36 (column), b826a39 (config+resolver), 1991ae3 (promote
+routing), 70f7e22 (reconcile), 69a3808 (closure_create validation).
++13 tests, 820 lib green. Deploy: rebuild + restart; 0016 auto-applies
+on next journal open.
+
+DEFERRED (default-registry for now, follow-ups): redo / source_diff /
+review-diff baselines + the RBAC token scope all still key on the
+DEFAULT registry root, not the per-closure one; the import-registry /
+license-gaps CLIs read config.canonical_recipes_root directly (so a
+multi-registry-only config sees None there); the closure.toml spec
+header has no registry field yet. None of these block single-registry
+use.
+
+DOCS (maintainer, shared-lane): docs/components/designer.md and
+docs/design/rbac.md ("instance == registry" no longer holds -- an
+instance can host N registries, though scope is still
+default-registry-gated) want updating; flagged rather than edited.
 2026-06-25: package-check mirror + cross-closure diff (Part 1 of
 docs/design/package-testing.md). journal migration 0015 adds build_metrics
 (SCHEMA_VERSION 14->15), keyed by (closure_id, recipe_name, version,

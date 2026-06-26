@@ -549,6 +549,24 @@ scratch_stage_repo = "stage-dev"
 # tree the Makefile lays out and primes.
 canonical_recipes_root = "data/recipes/dev"
 
+# Multi-registry (optional). To promote into more than one canonical
+# registry from a single designer instance, DROP `canonical_recipes_root`
+# above and list the registries here instead -- each names a registry
+# and its on-disk root (a dir with `registry.toml` + `recipes/`). A
+# closure's `registry` (set at `closure_create`) selects among them;
+# targets inherit their closure's registry, so there is no per-seed
+# registry knob. `default_registry` is what a closure with no explicit
+# registry promotes into; it defaults to the first entry. Setting both
+# `canonical_recipes_root` and `[[registry]]` is rejected as ambiguous.
+#
+#   [[registry]]
+#   name = "dev"
+#   root = "data/recipes/dev"
+#   [[registry]]
+#   name = "staging"
+#   root = "data/recipes/staging"
+#   default_registry = "dev"
+
 # license-api's Unix socket (license-mcp's scan-session surface).
 # When set, the runner refuses to dispatch the FIRST build of any
 # recipe whose (name, source sha-set) has no license_scans record:
