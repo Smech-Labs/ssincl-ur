@@ -45,6 +45,18 @@ pub struct BackoffRow {
     pub dep_fingerprint: String,
 }
 
+/// The latest recorded package-check result for one N-V-R, the narrow
+/// projection [`StateStore::latest_check_result`] returns. Powers the
+/// designer review surface's baseline lookup (the repo build the
+/// candidate would replace); see `docs/design/package-testing.md`
+/// "Review-line diff". Test results are never stored in artifacts -- the
+/// dispatcher `jobs` row is the source of truth.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct CheckResultRow {
+    pub job_id: String,
+    pub check: CheckCounts,
+}
+
 /// A run record persisted to disk and copied into the stage repo's
 /// `runs/<run-id>/manifest.toml`.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -119,6 +131,20 @@ pub trait StateStore: Send + Sync {
     /// reconnect.
     fn append_event(&self, id: &JobId, event: &JobEvent) -> Result<i64, Error>;
     fn list_jobs(&self, filter: &JobFilter) -> Result<Vec<Job>, Error>;
+    /// The newest job's recorded check result for an exact N-V-R,
+    /// optionally scoped to a registry (`registry -> repo` is 1:1).
+    /// Latest-wins by job id (ULID = creation order). `None` when no
+    /// matching job recorded a check. Default `Ok(None)` so stub stores
+    /// need not implement it. See `docs/design/package-testing.md`.
+    fn latest_check_result(
+        &self,
+        _recipe: &str,
+        _version: &str,
+        _release: u64,
+        _registry: Option<&str>,
+    ) -> Result<Option<CheckResultRow>, Error> {
+        Ok(None)
+    }
     /// Fetch every job's [`BackoffRow`] projection (all runs,
     /// store-wide). The convergence driver filters these by
     /// registry-scoped run ids to build the per-registry failure

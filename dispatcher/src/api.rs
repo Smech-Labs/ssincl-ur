@@ -89,6 +89,7 @@ pub struct AppState {
 pub fn routes(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/jobs", get(list_jobs).post(submit_job))
+        .route("/api/v1/check-result", get(get_check_result))
         .route("/api/v1/converge", post(converge))
         .route("/api/v1/converge/status", get(converge_status))
         .route("/api/v1/round", post(round))
@@ -345,6 +346,65 @@ fn truncate_to_newest(jobs: &mut Vec<Job>, limit: usize) {
     ids.sort_unstable();
     let threshold = ids[ids.len() - limit].to_string();
     jobs.retain(|j| j.id.as_str() >= threshold.as_str());
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CheckResultQuery {
+    recipe: Option<String>,
+    version: Option<String>,
+    release: Option<u64>,
+    registry: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct CheckResultResponse {
+    recipe: String,
+    version: String,
+    release: u64,
+    registry: Option<String>,
+    job_id: Option<String>,
+    check: Option<autobuilder_api::CheckCounts>,
+}
+
+/// GET /api/v1/check-result?recipe=&version=&release=&registry= -- the
+/// newest recorded package-check result for one exact N-V-R. Powers the
+/// designer review surface's baseline lookup (the repo build a candidate
+/// would replace; `registry -> repo` is 1:1). `check: null` (HTTP 200)
+/// means no matching job recorded a check -- distinct from a transport
+/// or auth error.
+async fn get_check_result(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<CheckResultQuery>,
+) -> Result<Json<CheckResultResponse>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    let recipe = q
+        .recipe
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiErr::bad_request("recipe is required"))?;
+    let version = q
+        .version
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiErr::bad_request("version is required"))?;
+    let release = q
+        .release
+        .ok_or_else(|| ApiErr::bad_request("release is required"))?;
+    let found = app
+        .store
+        .latest_check_result(&recipe, &version, release, q.registry.as_deref())
+        .map_err(ApiErr::from)?;
+    let (job_id, check) = match found {
+        Some(row) => (Some(row.job_id), Some(row.check)),
+        None => (None, None),
+    };
+    Ok(Json(CheckResultResponse {
+        recipe,
+        version,
+        release,
+        registry: q.registry,
+        job_id,
+        check,
+    }))
 }
 
 async fn get_job(

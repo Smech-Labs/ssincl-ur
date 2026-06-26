@@ -93,7 +93,8 @@ pub use worker_subprocess::{SubprocessWorkerHarness, log_path_for_job};
 // autobuilder-api. The contract is one-source-of-truth: these are
 // re-exports, not redefinitions.
 pub use autobuilder_api::{
-    ArtifactRef, BuildMode, Job, JobEvent, JobId, JobState, JobSubmitRequest, LogEvent, LogStream,
+    ArtifactRef, BuildMode, CheckCounts, Job, JobEvent, JobId, JobState, JobSubmitRequest,
+    LogEvent, LogStream,
     RecipeDetail, RecipeName, RecipeSummary, RegistryName, RegistryOrder, RegistrySummary, Role,
     Run, RunId, RunSummary, Scope, SourceDiffEntry, SourceDiffFile, SourceDiffStat,
     SourceDiffStatus, StageRepoIndex, StageRepoName, TOKEN_AUDIENCE, TokenClaims,

@@ -2,8 +2,20 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-25"
+last_updated = "2026-06-26"
 notes = """
+2026-06-26: GET /api/v1/check-result?recipe=&version=&release=&registry=
+-- newest recorded package-check result for one exact N-V-R (Viewer role).
+Powers the designer review surface's Testing line: the baseline is the repo
+build a promotion candidate would replace (registry->repo is 1:1). New
+StateStore::latest_check_result + CheckResultRow (default Ok(None) for stubs;
+SqliteStateStore selects the newest job by ULID with check_status NOT NULL,
+optional registry filter via the runs join). check:null (HTTP 200) = no
+recorded check, distinct from an auth/transport error. Additive, no API
+regression. +4 store unit tests, +4 api oneshot tests; full suite green. Part
+of the cross-component Testing-review work (designer test_verdicts +
+dispatch-web row); deploy = rebuild + restart.
+
 2026-06-25: repo-search index writer wired in (cross-component,
 maintainer-authorized). The dispatcher is the single writer of the FTS5
 package/recipe search index at <state_dir>/search.sqlite

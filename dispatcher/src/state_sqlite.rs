@@ -28,7 +28,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Error;
 use crate::clock::now_rfc3339;
-use crate::state::{AuditEntry, BackoffRow, JobFilter, StateStore};
+use crate::state::{AuditEntry, BackoffRow, CheckResultRow, JobFilter, StateStore};
 
 /// SQLite-backed state store.
 pub struct SqliteStateStore {
@@ -755,6 +755,70 @@ impl StateStore for SqliteStateStore {
         Ok(out)
     }
 
+    fn latest_check_result(
+        &self,
+        recipe: &str,
+        version: &str,
+        release: u64,
+        registry: Option<&str>,
+    ) -> Result<Option<CheckResultRow>, Error> {
+        let conn = self.lock_conn()?;
+        // check_status IS NOT NULL is the "a check ran" marker (mirrors
+        // the writer in set_job_check_result); it also excludes pre-v6
+        // rows that predate the check_* columns. id is a ULID, so
+        // ORDER BY id DESC LIMIT 1 is latest-wins without a timestamp.
+        let sql = "SELECT j.id, j.check_passed, j.check_failed, j.check_skipped, \
+                          j.check_errored, j.check_xfailed, j.check_status, j.check_extra \
+                   FROM jobs j JOIN runs r ON r.id = j.run_id \
+                   WHERE j.recipe = :recipe AND j.version = :version AND j.release = :release \
+                     AND j.check_status IS NOT NULL \
+                     AND (:registry IS NULL OR r.registry = :registry) \
+                   ORDER BY j.id DESC LIMIT 1";
+        let mut stmt = conn.prepare(sql)?;
+        let release_i = release as i64;
+        let row = stmt
+            .query_row(
+                rusqlite::named_params! {
+                    ":recipe": recipe,
+                    ":version": version,
+                    ":release": release_i,
+                    ":registry": registry,
+                },
+                |row| {
+                    let job_id: String = row.get("id")?;
+                    let status: String = row.get("check_status")?;
+                    let passed: Option<i64> = row.get("check_passed")?;
+                    let failed: Option<i64> = row.get("check_failed")?;
+                    let skipped: Option<i64> = row.get("check_skipped")?;
+                    let errored: Option<i64> = row.get("check_errored")?;
+                    let xfailed: Option<i64> = row.get("check_xfailed")?;
+                    let extra_json: Option<String> = row.get("check_extra")?;
+                    Ok((job_id, status, passed, failed, skipped, errored, xfailed, extra_json))
+                },
+            )
+            .optional()?;
+        let Some((job_id, status, passed, failed, skipped, errored, xfailed, extra_json)) = row
+        else {
+            return Ok(None);
+        };
+        let extra = match extra_json.as_deref() {
+            Some(j) => serde_json::from_str(j)?,
+            None => std::collections::BTreeMap::new(),
+        };
+        Ok(Some(CheckResultRow {
+            job_id,
+            check: CheckCounts {
+                passed: passed.unwrap_or(0) as u32,
+                failed: failed.unwrap_or(0) as u32,
+                skipped: skipped.unwrap_or(0) as u32,
+                errored: errored.unwrap_or(0) as u32,
+                xfailed: xfailed.unwrap_or(0) as u32,
+                status,
+                extra,
+            },
+        }))
+    }
+
     fn list_backoff_rows(&self) -> Result<Vec<BackoffRow>, Error> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
@@ -1093,6 +1157,156 @@ mod tests {
                 },
             )
             .expect("noop ok");
+    }
+
+    fn seed_run_with_registry(store: &SqliteStateStore, run_id: &str, registry: &str) {
+        let run = Run {
+            id: RunId(run_id.to_string()),
+            trigger: Trigger::Scheduled,
+            mode: BuildMode::Release,
+            registry: RegistryName::from(registry),
+            registry_sha: String::new(),
+            stage_repo: StageRepoName::from("stage-dev"),
+            started_at: "2026-06-02T00:00:00Z".to_string(),
+            finished_at: None,
+            summary: RunSummary {
+                layers_total: 1,
+                layers_done: 0,
+                recipes_total: 1,
+                recipes_ok: 0,
+                recipes_fail: 0,
+                recipes_skip: 0,
+            },
+            recipe_path: None,
+        };
+        store.create_run(&run).expect("create_run");
+    }
+
+    fn seed_check_job(
+        store: &SqliteStateStore,
+        run_id: &str,
+        job_id: &str,
+        recipe: &str,
+        version: &str,
+        release: u64,
+        check: Option<CheckCounts>,
+    ) {
+        let job = Job {
+            id: JobId(job_id.to_string()),
+            run_id: RunId(run_id.to_string()),
+            recipe: RecipeName::from(recipe),
+            layer: 0,
+            state: JobState::Succeeded,
+            started_at: None,
+            finished_at: None,
+            duration_s: None,
+            artifacts: Vec::new(),
+            log_path: None,
+            failure_kind: None,
+            version: version.to_string(),
+            release,
+            check: None,
+        };
+        store.create_job(&job).expect("create_job");
+        if let Some(c) = check {
+            store
+                .set_job_check_result(&JobId(job_id.to_string()), &c)
+                .expect("set check");
+        }
+    }
+
+    fn ran(passed: u32, failed: u32) -> CheckCounts {
+        CheckCounts {
+            passed,
+            failed,
+            skipped: 0,
+            errored: 0,
+            xfailed: 0,
+            status: "ran".to_string(),
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn latest_check_result_returns_newest_by_id_for_an_nvr() {
+        let store = SqliteStateStore::open_in_memory().expect("open");
+        seed_run_with_registry(&store, "run1", "dev");
+        // Two builds of the same N-V-R; newer ULID wins.
+        seed_check_job(&store, "run1", "01AAA", "bash", "5.2", 7, Some(ran(10, 3)));
+        seed_check_job(&store, "run1", "01BBB", "bash", "5.2", 7, Some(ran(13, 0)));
+
+        let row = store
+            .latest_check_result("bash", "5.2", 7, None)
+            .expect("query")
+            .expect("some");
+        assert_eq!(row.job_id, "01BBB");
+        assert_eq!(row.check.passed, 13);
+        assert_eq!(row.check.failed, 0);
+    }
+
+    #[test]
+    fn latest_check_result_filters_by_registry() {
+        let store = SqliteStateStore::open_in_memory().expect("open");
+        seed_run_with_registry(&store, "run-dev", "dev");
+        seed_run_with_registry(&store, "run-main", "main");
+        seed_check_job(&store, "run-dev", "01AAA", "bash", "5.2", 7, Some(ran(1, 9)));
+        seed_check_job(&store, "run-main", "01BBB", "bash", "5.2", 7, Some(ran(12, 0)));
+
+        let main = store
+            .latest_check_result("bash", "5.2", 7, Some("main"))
+            .expect("query")
+            .expect("some");
+        assert_eq!(main.job_id, "01BBB");
+        assert_eq!(main.check.failed, 0);
+
+        let dev = store
+            .latest_check_result("bash", "5.2", 7, Some("dev"))
+            .expect("query")
+            .expect("some");
+        assert_eq!(dev.job_id, "01AAA");
+        assert_eq!(dev.check.failed, 9);
+
+        assert!(
+            store
+                .latest_check_result("bash", "5.2", 7, Some("nope"))
+                .expect("query")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn latest_check_result_excludes_jobs_without_a_recorded_check() {
+        let store = SqliteStateStore::open_in_memory().expect("open");
+        seed_run_with_registry(&store, "run1", "dev");
+        // A build that never recorded a check (NULL check_status).
+        seed_check_job(&store, "run1", "01AAA", "bash", "5.2", 7, None);
+        assert!(
+            store
+                .latest_check_result("bash", "5.2", 7, None)
+                .expect("query")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn latest_check_result_no_match_is_none() {
+        let store = SqliteStateStore::open_in_memory().expect("open");
+        seed_run_with_registry(&store, "run1", "dev");
+        seed_check_job(&store, "run1", "01AAA", "bash", "5.2", 7, Some(ran(10, 0)));
+        // Wrong release.
+        assert!(
+            store
+                .latest_check_result("bash", "5.2", 8, None)
+                .expect("query")
+                .is_none()
+        );
+        // Wrong recipe.
+        assert!(
+            store
+                .latest_check_result("zsh", "5.2", 7, None)
+                .expect("query")
+                .is_none()
+        );
     }
 
     #[test]

@@ -290,6 +290,122 @@ async fn list_jobs_under_default_limit_returns_all() {
     assert_eq!(jobs.len(), 5);
 }
 
+fn seed_checked_job(fx: &Fixture, recipe: &str, version: &str, release: u64, passed: u32, failed: u32) {
+    let run = Run {
+        id: RunId::from("01J6RUN"),
+        trigger: Trigger::Scheduled,
+        mode: BuildMode::Release,
+        registry: RegistryName::from("test"),
+        registry_sha: "deadbeef".into(),
+        stage_repo: StageRepoName::from("test-stage"),
+        started_at: "2026-06-06T00:00:00Z".into(),
+        finished_at: None,
+        summary: RunSummary {
+            layers_total: 1,
+            layers_done: 0,
+            recipes_total: 1,
+            recipes_ok: 0,
+            recipes_fail: 0,
+            recipes_skip: 0,
+        },
+        recipe_path: None,
+    };
+    let _ = fx.state.create_run(&run); // ok if it already exists
+    let job_id = format!("01J6{recipe}{version}{release}");
+    let job = Job {
+        id: JobId::from(job_id.as_str()),
+        run_id: RunId::from("01J6RUN"),
+        recipe: RecipeName::from(recipe),
+        layer: 0,
+        state: JobState::Succeeded,
+        started_at: None,
+        finished_at: None,
+        duration_s: None,
+        artifacts: Vec::new(),
+        log_path: None,
+        failure_kind: None,
+        version: version.to_string(),
+        release,
+        check: None,
+    };
+    fx.state.create_job(&job).unwrap();
+    fx.state
+        .set_job_check_result(
+            &JobId::from(job_id.as_str()),
+            &dispatcher::CheckCounts {
+                passed,
+                failed,
+                skipped: 0,
+                errored: 0,
+                xfailed: 0,
+                status: "ran".to_string(),
+                extra: Default::default(),
+            },
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn check_result_without_auth_returns_401() {
+    let fx = build_fixture();
+    let req = Request::builder()
+        .uri("/api/v1/check-result?recipe=bash&version=5.2&release=7")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn check_result_returns_counts_for_a_match() {
+    let fx = build_fixture();
+    seed_checked_job(&fx, "bash", "5.2", 7, 12, 0);
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/check-result?recipe=bash&version=5.2&release=7&registry=test")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["check"]["passed"], 12);
+    assert_eq!(v["check"]["failed"], 0);
+    assert_eq!(v["check"]["status"], "ran");
+    assert!(v["job_id"].is_string());
+}
+
+#[tokio::test]
+async fn check_result_no_match_returns_null_check() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/check-result?recipe=ghost&version=9.9&release=1")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(v["check"].is_null());
+    assert!(v["job_id"].is_null());
+    assert_eq!(v["recipe"], "ghost");
+}
+
+#[tokio::test]
+async fn check_result_missing_required_args_returns_400() {
+    let fx = build_fixture();
+    let (name, value) = auth_header(Role::Viewer);
+    // Missing version and release.
+    let req = Request::builder()
+        .uri("/api/v1/check-result?recipe=bash")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test]
 async fn submit_job_with_viewer_returns_403() {
     let fx = build_fixture();
