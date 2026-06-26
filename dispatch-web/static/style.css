@@ -610,7 +610,7 @@ details.events-pane[open] > summary { margin-bottom: 0.4em; }
 .pd-half-failed { fill: var(--fail); }
 .pd-label { font-family: var(--mono); font-size: 12px; fill: var(--fg-mute); }
 .pd-label-done { fill: var(--fg); }
-.pd-label-active { fill: var(--ok); font-weight: 600; }
+.pd-label-active { fill: #1f6feb; font-weight: 600; }
 .pd-label-failed { fill: var(--fail); font-weight: 600; }
 .pd-label-skipped { fill: var(--fg-mute); }
 .pd-status {
