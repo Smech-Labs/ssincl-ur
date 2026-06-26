@@ -111,42 +111,53 @@ let that rule fire across the corpus.
 ## Scope semantics
 
 The existing `Scope` (registry + stage-repo globs) maps onto designer
-decisions at the **instance boundary**, not per row. The designer
-journal carries no registry on any row: closures, targets,
-proposals, blocks, and suggestions have no registry field. Instead, a
-**designer instance maps to exactly one registry**, fixed by config:
-`Config::effective_canonical_registry_name()` returns the explicit
-`canonical_registry_name`, else the basename of
-`canonical_recipes_root` (so `data/recipes/dev` -> `dev`). Every
-proposal in that instance promotes into the same
-`<canonical_recipes_root>/recipes/<name>/`; every rule and curation
-rule is global to that one registry's corpus.
+decisions at the **instance boundary**, currently checked against the
+instance's **default registry** rather than per row.
 
-Therefore scope enforcement is a **single check applied uniformly to
+A designer instance has a **default registry** and may host one or
+more registries. The mapping lives in `data/designer/config.toml`:
+the single `canonical_recipes_root` (legacy) names one registry by
+its basename, or an explicit `[[registry]]` map names several with a
+`default_registry`. `Config::registry_set().default_name()` returns
+that default (for a single-registry instance it is the only
+registry). Most journal rows -- targets, proposals, blocks,
+suggestions, rules -- carry no registry; the one exception is the
+`closures.registry` column (migration `0016`), which routes a
+closure's promotions to a specific registry within the instance (see
+[designer.md Registry routing](../components/designer.md#registry-routing)).
+
+Scope enforcement is today a **single check applied uniformly to
 every `/designer/v1/*` mutation**, regardless of decision type: the
-token's `registries` glob must match the instance's
-`effective_canonical_registry_name()`. There is no per-proposal or
-per-closure registry to look up. A curator scoped to
-`registries = ["dev-*"]` may operate on any designer instance whose
-effective registry matches; an admin with `registries = ["*"]`
-reaches all of them.
+token's `registries` glob must match the instance's default registry.
+A curator scoped to `registries = ["dev-*"]` may operate on any
+designer instance whose default registry matches; an admin with
+`registries = ["*"]` reaches all of them.
 
-When `dispatch-web` fronts several designer instances (one UDS per
-registry), this same glob decides which instances an operator's token
-can reach -- the routing key is the instance's registry, checked once
-at the proxy/handler boundary.
+When `dispatch-web` fronts several designer instances, this same glob
+decides which instances an operator's token can reach -- the routing
+key is the instance's default registry, checked once at the
+proxy/handler boundary.
 
-If an instance has no canonical registry configured
-(`effective_canonical_registry_name()` returns `None` -- a
-scratch-only instance that cannot promote), registry-gated operations
-have no registry to match against; treat such an instance as
-requiring an unrestricted (`["*"]`) token, or deny promotion-class
-operations outright. v0 may simply require `["*"]` there.
+If an instance has no registry configured
+(`registry_set()` is empty -- a scratch-only instance that cannot
+promote), registry-gated operations have no registry to match
+against; treat such an instance as requiring an unrestricted (`["*"]`)
+token, or deny promotion-class operations outright. v0 may simply
+require `["*"]` there.
 
-No new scope dimension is introduced. If finer (per-rule or
-per-closure) scoping is ever needed, it is an additive `Scope` field
-and a major `API_VERSION` bump -- deferred until a real multi-operator
-need exists.
+**Known limitation (per-closure scope).** Because a single instance
+can now promote into multiple registries (one per closure), the
+default-registry check is coarser than the underlying routing: a
+token scoped to the default registry currently authorizes approving a
+proposal whose closure promotes into a *different* registry of the
+same instance. Tightening this means looking up the proposal's
+closure `registry` and checking the token's `registries` glob against
+*that* (the same resolution promotion already performs via
+`resolve_registry_for_proposal`). It is an additive enforcement
+change -- no `Scope` shape change, no `API_VERSION` bump -- deferred
+until a real multi-registry, multi-operator need exists. Until then,
+co-locating registries that demand different operator scopes in one
+instance is not safe; split them across instances.
 
 ## Topology
 
@@ -173,11 +184,14 @@ dispatch-web  --/api/v1/* ----------> dispatcher UDS   (jobs, registries)
 - The designer API binds a **Unix domain socket** under the data
   tree (e.g. `<data-dir>/state/designer-api.sock`), matching the
   dispatcher's UDS pattern, so it is not network-exposed and
-  `dispatch-web` is the only gateway. Because a designer instance
-  maps to exactly one registry (see [Scope semantics](#scope-semantics)),
-  fronting multiple registries means one designer UDS per instance;
-  `dispatch-web` routes `/designer/v1/*` to the instance for the
-  target registry and applies the scope check there.
+  `dispatch-web` is the only gateway. A designer instance is scoped
+  by its **default registry** (see [Scope semantics](#scope-semantics));
+  fronting registries that need distinct operator scopes means one
+  designer UDS per instance, and `dispatch-web` routes `/designer/v1/*`
+  to the instance for the target registry and applies the scope check
+  there. (A single instance may itself host several registries via the
+  per-closure `registry` column, but the proxy-boundary scope check
+  still keys on that instance's default registry.)
 - **Verification key placement.** The designer API verifies PASETO
   tokens with the same public verification key the dispatcher holds.
   `dispatch-web` forwards the operator's bearer token unchanged; it

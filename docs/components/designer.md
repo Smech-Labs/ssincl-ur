@@ -320,6 +320,59 @@ a `blocks` row with `kind = "budget_exhausted"` and the full
 ladder. The connected Claude session sees every mutation tried
 plus its log excerpt in one MCP call.
 
+## Registry routing
+
+Each closure promotes and lands into exactly one canonical
+registry, recorded on its `registry` column (set at
+`closure_create`; `NULL` means the instance default). Targets
+inherit their closure's registry -- there is no per-target or
+per-seed registry, so `add-seed` takes no registry argument; the
+routing key is the closure.
+
+A registry is a name plus an on-disk root (a directory holding
+`registry.toml` + a `recipes/` subtree). The mapping lives in
+`data/designer/config.toml`. The single-registry form is the
+legacy default -- the registry name is the basename of the root:
+
+```toml
+canonical_recipes_root = "data/recipes/dev"   # -> registry "dev"
+```
+
+The multi-registry form lists each registry explicitly and names
+the default a closure with no `registry` uses:
+
+```toml
+[[registry]]
+name = "dev"
+root = "data/recipes/dev"
+[[registry]]
+name = "staging"
+root = "data/recipes/staging"
+default_registry = "dev"
+```
+
+`Config::registry_set()` resolves either form into a `RegistrySet`
+(an empty `registries` list synthesizes a one-entry set from
+`canonical_recipes_root`, so existing single-registry deployments
+are byte-for-byte unchanged). Setting both forms is rejected as
+ambiguous, as is a duplicate or empty name or a `default_registry`
+that names no entry. Promotion, the post-promotion landing
+dispatch, and the startup reconcile sweep all resolve a closure's
+registry through this set; the reconcile sweep walks each
+registry's `registry.toml` against only the proposed targets whose
+closure resolves to it, so a same-named recipe proposed in two
+registries advances in the right one. A closure naming a registry
+with no config entry is refused at approve time, and
+`closure_create`'s optional `registry` is validated against the
+set on the way in.
+
+Two surfaces still key on the instance's **default** registry
+rather than the per-closure one, pending follow-up: the RBAC token
+scope check (see [rbac.md](../design/rbac.md#scope-semantics)) and
+the read-only review-diff / `source_diff` / `redo` canonical
+baselines. Both are correct for single-registry instances and
+default-registry closures; per-closure refinement is additive.
+
 ## data/designer/ layout
 
 Tracked (committed to the repo):
@@ -384,12 +437,15 @@ rule bundles are meant to be committed and shared. See
 SQLite, WAL mode, FK on. ULIDs everywhere so rows sort
 chronologically without join gymnastics.
 
-This reflects the effective schema at `schema_version = 14` -- the
-cumulative result of `designer/migrations/0001`..`0014`. Columns and
+This reflects the effective schema at `schema_version = 16` -- the
+cumulative result of `designer/migrations/0001`..`0016`. Columns and
 tables added by later migrations carry an inline `(NNNN)` tag naming
 the migration that introduced them; everything untagged is original
 to `0001`. The migrations are the source of truth; this block tracks
-them.
+them. One table is not reproduced below: `0015` added `build_metrics`
+(per-N-V-R `make check` / `cargo test` results, keyed by
+`(closure_id, recipe_name, version, release, arch)`) -- see the
+migration and `build_metrics_for_closure` in `journal.rs`.
 
 ```sql
 CREATE TABLE closures (
@@ -400,7 +456,9 @@ CREATE TABLE closures (
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     note        TEXT,                       -- (0004) free-form audit text (abandon reason, etc.)
-    reaped_at   TEXT                        -- (0011) set once the closure's work dirs are reaped
+    reaped_at   TEXT,                       -- (0011) set once the closure's work dirs are reaped
+    registry    TEXT                        -- (0016) canonical registry this closure's targets
+                                            -- promote + land into; NULL = the instance default
 );
 
 CREATE TABLE targets (
@@ -874,7 +932,8 @@ q        quit
 ```
 
 On a proposal row, `a` (approve) drives the full promotion
-ceremony when `config.canonical_recipes_root` is configured.
+ceremony when a canonical registry is configured (see [Registry
+routing](#registry-routing)).
 Three gates run first, each refusing the promotion outright:
 the required-closure guard (a non-stage0 recipe with empty
 `[build_deps].needed` never lands), the lint gate (any
@@ -892,16 +951,21 @@ scan was ambiguous; a curator must resolve the final aggregate in
 the dispatch-web License view (or POST
 `/designer/v1/license-scans/{id}/resolve`) first. Then the
 ceremony proper:
-the winning candidate directory is copied to
-`<root>/recipes/<target.name>/` (replacing any existing
+the target's closure is resolved to its canonical registry root
+(its `registry` column, or the instance default -- see [Registry
+routing](#registry-routing)); the winning candidate directory is
+copied to `<root>/recipes/<target.name>/` (replacing any existing
 directory wholesale), a `[[recipe]] path = "recipes/<name>"`
 entry is appended to `<root>/registry.toml` if not already
 listed, the proposal is marked `approved`, and the target
-advances to `promoted` in the same flow. No `git` calls -- the
-canonical tree may or may not be a git working tree, and
-staging / committing remains the operator's job. With the
-config unset the TUI falls back to a bare
-`decide_proposal(Approved)` write (target stays at `proposed`).
+advances to `promoted` in the same flow. The post-promotion
+landing dispatch then submits a registry build to that same
+registry. No `git` calls -- the canonical tree may or may not be a
+git working tree, and staging / committing remains the operator's
+job. With no registry configured (and for a closure naming a
+registry that has no config entry) approve **refuses** -- it does
+not fall back to a bare `decide_proposal(Approved)` write, which
+would desync the journal from the canonical tree.
 See [`src/promote.rs`](../../designer/src/promote.rs).
 
 The sha-set the gate matches is computed from the **candidate's**
