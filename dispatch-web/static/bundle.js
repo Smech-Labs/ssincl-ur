@@ -5731,8 +5731,13 @@
         verdict.rationale,
       );
     } else if (!base) {
-      testState = h("span", { class: "test-new" }, "new");
-      testFree = h("span", { class: "muted" }, `${countsLine(cand)} (no baseline)`);
+      // No recorded check for the target repo's build of this package
+      // (a genuinely new recipe, or a baseline built before the check
+      // phase / in another registry). Nothing to diff against, so this
+      // auto-dispositions -- but it is NOT "new" (that reads as a brand-
+      // new package); say so plainly.
+      testState = h("span", { class: "test-nobaseline" }, "no baseline");
+      testFree = h("span", { class: "muted" }, countsLine(cand));
     } else if (isRegression) {
       testState = h("span", { class: "test-regression" }, "regression");
       testDispo = testVerdictButtons(t.id);

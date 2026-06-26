@@ -396,7 +396,7 @@ table.license-patterns td.reason {
 /* Testing row: ok=green (equal/better), regression/rejected=red,
    new=blue (no baseline), waived=yellow (curator set aside). */
 .review-overview .review-state .test-ok { color: var(--ok); }
-.review-overview .review-state .test-new { color: var(--link); }
+.review-overview .review-state .test-nobaseline { color: var(--fg-mute); }
 .review-overview .review-state .test-waived { color: var(--warn); }
 .review-overview .review-state .test-regression,
 .review-overview .review-state .test-rejected { color: var(--fail); }
