@@ -1713,6 +1713,7 @@ fn closure_json(c: &crate::rows::Closure) -> Value {
         "updated_at": c.updated_at,
         "note": c.note,
         "reaped_at": c.reaped_at,
+        "registry": c.registry,
     })
 }
 
@@ -1732,6 +1733,7 @@ fn tool_closure_create(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
     let name = arg_string(args, "name")?;
     let paused = args.get("paused").and_then(Value::as_bool).unwrap_or(true);
     let note = opt_arg_string(args, "note");
+    let registry = opt_arg_string(args, "registry");
 
     if ctx
         .journal
@@ -1754,6 +1756,7 @@ fn tool_closure_create(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
             &crate::rows::NewClosure { name: name.clone(), spec_path: String::new() },
             state,
             note.as_deref(),
+            registry.as_deref(),
         )
         .map_err(|e| format!("{e}"))?;
 

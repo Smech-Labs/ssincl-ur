@@ -26,6 +26,12 @@ pub struct Closure {
     /// existed). Journal rows survive a reap, so this is a marker,
     /// not a tombstone.
     pub reaped_at: Option<String>,
+    /// Canonical registry this closure's promotions land in, resolved
+    /// against the `[[registry]]` map in designer config at promote /
+    /// landing / reconcile time. `None` means "use the instance
+    /// default registry" -- the only value pre-multi-registry rows
+    /// carry, and the default for single-registry deployments.
+    pub registry: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

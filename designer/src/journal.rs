@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -51,6 +51,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (13, include_str!("../migrations/0013_license_scan_status.sql")),
     (14, include_str!("../migrations/0014_target_origin.sql")),
     (15, include_str!("../migrations/0015_build_metrics.sql")),
+    (16, include_str!("../migrations/0016_closure_registry.sql")),
 ];
 
 pub struct Journal {
@@ -100,7 +101,7 @@ impl Journal {
     }
 
     pub fn insert_closure(&self, new: &NewClosure) -> Result<ClosureId, Error> {
-        self.insert_closure_with_state(new, ClosureState::Active, None)
+        self.insert_closure_with_state(new, ClosureState::Active, None, None)
     }
 
     /// Insert a closure in an explicit initial state, optionally with an
@@ -114,13 +115,14 @@ impl Journal {
         new: &NewClosure,
         state: ClosureState,
         note: Option<&str>,
+        registry: Option<&str>,
     ) -> Result<ClosureId, Error> {
         let id = ClosureId::new();
         let now = now_rfc3339();
         self.conn.execute(
-            "INSERT INTO closures (id, name, spec_path, state, created_at, updated_at, note) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
-            params![&id, &new.name, &new.spec_path, state.as_str(), &now, note],
+            "INSERT INTO closures (id, name, spec_path, state, created_at, updated_at, note, registry) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)",
+            params![&id, &new.name, &new.spec_path, state.as_str(), &now, note, registry],
         )?;
         Ok(id)
     }
@@ -128,7 +130,7 @@ impl Journal {
     pub fn get_closure(&self, id: &ClosureId) -> Result<Option<Closure>, Error> {
         self.conn
             .query_row(
-                "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at \
+                "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at, registry \
                  FROM closures WHERE id = ?1",
                 params![id],
                 row_to_closure,
@@ -140,7 +142,7 @@ impl Journal {
     pub fn closure_by_name(&self, name: &str) -> Result<Option<Closure>, Error> {
         self.conn
             .query_row(
-                "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at \
+                "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at, registry \
                  FROM closures WHERE name = ?1",
                 params![name],
                 row_to_closure,
@@ -2467,6 +2469,7 @@ fn row_to_closure(row: &rusqlite::Row<'_>) -> rusqlite::Result<Closure> {
         updated_at: row.get(5)?,
         note: row.get(6)?,
         reaped_at: row.get(7)?,
+        registry: row.get(8)?,
     })
 }
 
@@ -2765,6 +2768,24 @@ mod tests {
         let got = j.get_closure(&id).unwrap().unwrap();
         assert_eq!(got.name, "gnome");
         assert_eq!(got.state, ClosureState::Active);
+        assert_eq!(got.registry, None);
+    }
+
+    #[test]
+    fn closure_registry_round_trips() {
+        let j = open();
+        let id = j
+            .insert_closure_with_state(
+                &NewClosure { name: "edge".into(), spec_path: String::new() },
+                ClosureState::Paused,
+                None,
+                Some("staging"),
+            )
+            .unwrap();
+        let got = j.get_closure(&id).unwrap().unwrap();
+        assert_eq!(got.registry.as_deref(), Some("staging"));
+        let by_name = j.closure_by_name("edge").unwrap().unwrap();
+        assert_eq!(by_name.registry.as_deref(), Some("staging"));
     }
 
     fn metric(c: &ClosureId, name: &str, passed: i64, failed: i64) -> NewBuildMetric {
@@ -3963,12 +3984,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_fifteen() {
+    fn schema_version_is_sixteen() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(15));
+        assert_eq!(j.schema_version().unwrap(), Some(16));
     }
 
     #[test]

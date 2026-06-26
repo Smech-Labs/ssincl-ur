@@ -448,6 +448,7 @@ pub fn import_registry_tree(
         },
         ClosureState::Paused,
         note,
+        None,
     )?;
     for (name, candidate, _release) in &prepared {
         journal.insert_target(&NewTarget {
