@@ -3,7 +3,7 @@
 //! Kept TOML-only (no env-var overrides) so reproducibility is
 //! always traceable to a file on disk.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -103,6 +103,89 @@ pub struct Config {
     /// Authenticates with `dispatcher_token` (needs Operator).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license_api_socket: Option<String>,
+
+    /// Multi-registry map. Each entry names a canonical recipe
+    /// registry and its on-disk root (same shape a single
+    /// `canonical_recipes_root` points at: a dir holding
+    /// `registry.toml` + `recipes/`). A closure's `registry` column
+    /// selects among these by name; an unset closure registry uses
+    /// `default_registry`. When this list is empty, the legacy
+    /// `canonical_recipes_root`/`canonical_registry_name` pair is
+    /// synthesized into a single-entry set, so existing
+    /// single-registry deployments are unchanged. Setting both this
+    /// list and `canonical_recipes_root` is rejected as ambiguous.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registries: Vec<RegistryRoot>,
+
+    /// Registry name a closure with no explicit `registry` promotes
+    /// into. Only meaningful alongside `registries`; defaults to the
+    /// first `registries` entry when unset. Must name one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_registry: Option<String>,
+}
+
+/// One entry in the [`Config::registries`] map: a registry name and
+/// the on-disk canonical root it promotes into.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RegistryRoot {
+    pub name: String,
+    pub root: String,
+}
+
+/// Resolved name -> canonical-root map plus the default registry,
+/// built from a [`Config`] via [`Config::registry_set`]. Downstream
+/// (promote / landing / reconcile) holds this rather than a single
+/// `canonical_recipes_root`, and resolves a closure's `registry`
+/// column (or `None` -> default) to the root to write into.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegistrySet {
+    entries: Vec<(String, PathBuf)>,
+    default: Option<String>,
+}
+
+impl RegistrySet {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Name of the registry a closure with no explicit registry uses.
+    pub fn default_name(&self) -> Option<&str> {
+        self.default.as_deref()
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.entries.iter().any(|(n, _)| n == name)
+    }
+
+    pub fn root_by_name(&self, name: &str) -> Option<&Path> {
+        self.entries
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, p)| p.as_path())
+    }
+
+    /// Resolve a closure's `registry` column (`None` -> default) to
+    /// the registry name actually used. Returns `None` when the name
+    /// is unknown or there is no default to fall back to.
+    pub fn name_for(&self, closure_registry: Option<&str>) -> Option<&str> {
+        let name = closure_registry.or_else(|| self.default_name())?;
+        self.entries
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(n, _)| n.as_str())
+    }
+
+    /// Resolve a closure's `registry` column (`None` -> default) to
+    /// the on-disk canonical root to promote into.
+    pub fn root_for(&self, closure_registry: Option<&str>) -> Option<&Path> {
+        let name = closure_registry.or_else(|| self.default_name())?;
+        self.root_by_name(name)
+    }
+
+    /// Every distinct (name, root) pair, for the reconcile sweep.
+    pub fn roots(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.entries.iter().map(|(n, p)| (n.as_str(), p.as_path()))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -312,6 +395,41 @@ impl Config {
             .map(|s| s.to_string())
     }
 
+    /// Resolve the configured registries into a [`RegistrySet`].
+    /// When `registries` is non-empty it is used verbatim, with the
+    /// default taken from `default_registry` (falling back to the
+    /// first entry). When `registries` is empty, the legacy single
+    /// `canonical_recipes_root` (named via
+    /// `effective_canonical_registry_name`) is synthesized into a
+    /// one-entry set -- so single-registry deployments resolve
+    /// exactly as before. Returns an empty set when neither is
+    /// configured (promotion / landing then refuse at the call site,
+    /// same as the old unset-root contract).
+    pub fn registry_set(&self) -> RegistrySet {
+        if !self.registries.is_empty() {
+            let entries: Vec<(String, PathBuf)> = self
+                .registries
+                .iter()
+                .map(|r| (r.name.clone(), PathBuf::from(&r.root)))
+                .collect();
+            let default = self
+                .default_registry
+                .clone()
+                .or_else(|| entries.first().map(|(n, _)| n.clone()));
+            return RegistrySet { entries, default };
+        }
+        match (
+            self.effective_canonical_registry_name(),
+            self.canonical_recipes_root.as_deref(),
+        ) {
+            (Some(name), Some(root)) => RegistrySet {
+                entries: vec![(name.clone(), PathBuf::from(root))],
+                default: Some(name),
+            },
+            _ => RegistrySet::default(),
+        }
+    }
+
     /// Suggested defaults for a fresh `designer init`. Operator
     /// overrides afterwards by editing the TOML.
     pub fn default_for_init() -> Self {
@@ -321,6 +439,8 @@ impl Config {
             scratch_stage_repo_root: None,
             canonical_recipes_root: Some("data/recipes/dev".to_string()),
             canonical_registry_name: None,
+            registries: Vec::new(),
+            default_registry: None,
             license_api_socket: Some("data/state/license-api.sock".to_string()),
             dispatcher_token: TokenSource::File {
                 path: "data/keys/designer.token".to_string(),
@@ -537,6 +657,50 @@ probation_max_inflight   = 1
                 reason: "must be >= 1".into(),
             });
         }
+        if !self.registries.is_empty() {
+            if self.canonical_recipes_root.is_some() {
+                return Err(Error::ConfigInvalid {
+                    field: "registries",
+                    reason: "ambiguous: set either [[registry]] entries or the legacy \
+                             canonical_recipes_root, not both"
+                        .into(),
+                });
+            }
+            let mut seen = std::collections::HashSet::new();
+            for r in &self.registries {
+                if r.name.is_empty() {
+                    return Err(Error::ConfigInvalid {
+                        field: "registries.name",
+                        reason: "must not be empty".into(),
+                    });
+                }
+                if r.root.is_empty() {
+                    return Err(Error::ConfigInvalid {
+                        field: "registries.root",
+                        reason: format!("registry {:?} has an empty root", r.name),
+                    });
+                }
+                if !seen.insert(r.name.as_str()) {
+                    return Err(Error::ConfigInvalid {
+                        field: "registries.name",
+                        reason: format!("duplicate registry name {:?}", r.name),
+                    });
+                }
+            }
+            if let Some(ref d) = self.default_registry {
+                if !self.registries.iter().any(|r| &r.name == d) {
+                    return Err(Error::ConfigInvalid {
+                        field: "default_registry",
+                        reason: format!("{d:?} names no [[registry]] entry"),
+                    });
+                }
+            }
+        } else if self.default_registry.is_some() {
+            return Err(Error::ConfigInvalid {
+                field: "default_registry",
+                reason: "set only alongside [[registry]] entries".into(),
+            });
+        }
         Ok(())
     }
 }
@@ -589,6 +753,99 @@ mod tests {
         let parsed: Config = toml::from_str(Config::init_template()).unwrap();
         assert_eq!(parsed, Config::default_for_init());
         parsed.validate().unwrap();
+    }
+
+    #[test]
+    fn legacy_canonical_root_synthesizes_single_registry() {
+        let mut cfg = Config::default_for_init();
+        cfg.canonical_recipes_root = Some("data/recipes/dev".into());
+        cfg.canonical_registry_name = None;
+        let set = cfg.registry_set();
+        assert_eq!(set.default_name(), Some("dev"));
+        assert_eq!(set.root_for(None), Some(Path::new("data/recipes/dev")));
+        assert_eq!(set.root_for(Some("dev")), Some(Path::new("data/recipes/dev")));
+        assert_eq!(set.root_for(Some("nope")), None);
+        assert_eq!(set.name_for(None), Some("dev"));
+    }
+
+    #[test]
+    fn empty_config_yields_empty_registry_set() {
+        let mut cfg = Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.canonical_registry_name = None;
+        let set = cfg.registry_set();
+        assert!(set.is_empty());
+        assert_eq!(set.root_for(None), None);
+    }
+
+    fn two_registry_config() -> Config {
+        let mut cfg = Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.canonical_registry_name = None;
+        cfg.registries = vec![
+            RegistryRoot { name: "dev".into(), root: "data/recipes/dev".into() },
+            RegistryRoot { name: "staging".into(), root: "data/recipes/staging".into() },
+        ];
+        cfg
+    }
+
+    #[test]
+    fn explicit_registries_resolve_and_default_to_first() {
+        let cfg = two_registry_config();
+        cfg.validate().unwrap();
+        let set = cfg.registry_set();
+        assert_eq!(set.default_name(), Some("dev"));
+        assert_eq!(set.root_for(None), Some(Path::new("data/recipes/dev")));
+        assert_eq!(set.root_for(Some("staging")), Some(Path::new("data/recipes/staging")));
+        assert_eq!(set.name_for(Some("staging")), Some("staging"));
+        assert_eq!(set.name_for(Some("ghost")), None);
+        assert_eq!(set.roots().count(), 2);
+    }
+
+    #[test]
+    fn default_registry_override_picks_named_entry() {
+        let mut cfg = two_registry_config();
+        cfg.default_registry = Some("staging".into());
+        cfg.validate().unwrap();
+        let set = cfg.registry_set();
+        assert_eq!(set.default_name(), Some("staging"));
+        assert_eq!(set.root_for(None), Some(Path::new("data/recipes/staging")));
+    }
+
+    #[test]
+    fn registries_plus_legacy_root_rejected() {
+        let mut cfg = two_registry_config();
+        cfg.canonical_recipes_root = Some("data/recipes/dev".into());
+        let msg = format!("{}", cfg.validate().unwrap_err());
+        assert!(msg.contains("ambiguous"), "{msg}");
+    }
+
+    #[test]
+    fn duplicate_registry_name_rejected() {
+        let mut cfg = two_registry_config();
+        cfg.registries[1].name = "dev".into();
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn empty_registry_root_rejected() {
+        let mut cfg = two_registry_config();
+        cfg.registries[0].root = String::new();
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn unknown_default_registry_rejected() {
+        let mut cfg = two_registry_config();
+        cfg.default_registry = Some("nope".into());
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn default_registry_without_entries_rejected() {
+        let mut cfg = Config::default_for_init();
+        cfg.default_registry = Some("dev".into());
+        assert!(cfg.validate().is_err());
     }
 
     #[test]

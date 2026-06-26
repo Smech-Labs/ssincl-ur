@@ -3129,6 +3129,8 @@ mod tests {
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
+                registries: Vec::new(),
+                default_registry: None,
             },
             params: LoopParams {
                 poll_interval: Duration::from_millis(5),
@@ -3440,6 +3442,8 @@ recipe_path = "/abs/libxcrypt"
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
+                registries: Vec::new(),
+                default_registry: None,
             },
             params: LoopParams::default(),
         };
@@ -4137,6 +4141,8 @@ recipe_path = "/abs/b"
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
+                registries: Vec::new(),
+                default_registry: None,
             },
             params: LoopParams {
                 poll_interval: Duration::from_millis(5),
@@ -4184,6 +4190,8 @@ recipe_path = "/abs/b"
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
+                registries: Vec::new(),
+                default_registry: None,
             },
             params: LoopParams::default(),
         };
@@ -5732,6 +5740,8 @@ recipe_path = "{}"
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
+                registries: Vec::new(),
+                default_registry: None,
             },
             params: LoopParams::default(),
         };
@@ -5791,6 +5801,8 @@ recipe_path = "{}"
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
+                registries: Vec::new(),
+                default_registry: None,
             },
             params: LoopParams::default(),
         };
@@ -5825,6 +5837,8 @@ recipe_path = "{}"
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
+                registries: Vec::new(),
+                default_registry: None,
             },
             params: LoopParams::default(),
         };
@@ -5919,6 +5933,8 @@ recipe_path = "{}"
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
+                registries: Vec::new(),
+                default_registry: None,
             },
             params: LoopParams::default(),
         };
@@ -5959,6 +5975,8 @@ recipe_path = "{}"
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
+                registries: Vec::new(),
+                default_registry: None,
             },
             params: LoopParams::default(),
         };
@@ -6312,6 +6330,8 @@ recipe_path = "/abs/readline"
                 explore_budget: ExploreBudget::default(),
                 rule_retirement: crate::config::RuleRetirement::default(),
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
+                registries: Vec::new(),
+                default_registry: None,
             },
             params: LoopParams::default(),
         };
