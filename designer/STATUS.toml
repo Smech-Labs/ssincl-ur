@@ -4,6 +4,23 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-06-26"
 notes = """
+2026-06-26: test_verdicts -- curator disposition of a package-test
+regression for the Testing review line (migration 0017, SCHEMA_VERSION
+16->17). New test_verdicts table (append-only; newest row per target_id is
+the current verdict, read by rowid since same-ms ULIDs are not monotonic).
+NewTestVerdict/TestVerdict rows + TestVerdictId; journal record_test_verdict
++ latest_test_verdict_for_target. decision::TestVerdictVerb {Waive,Reject} +
+decide_test_verdict: derives the candidate N-V-R from the target's latest
+build_metric and the registry from its closure (never the body), requires a
+rationale, and -- unlike proposal reject -- does NOT mutate the target or
+gate promotion (advisory; docs/design/package-testing.md). HTTP POST
+/designer/v1/test-verdicts/{target_id}/decide (Curator-gated, actor from
+token sub), mirroring proposal_decide. +12 tests (journal round-trip/append-
+only/per-target scope; verb parse; decide happy/derive/no-mutate/empty-
+rationale/no-candidate/unknown-target; http 401/403/400/404/200). 833 lib
+tests green. Consumed by the dispatch-web Testing row (Lane C). Deploy =
+rebuild + restart designer-api.
+
 2026-06-26: per-closure registry routing. Closures now carry a
 `registry` column (migration 0016, SCHEMA_VERSION 15->16; NULL = the
 instance default, so existing rows + single-registry deploys are

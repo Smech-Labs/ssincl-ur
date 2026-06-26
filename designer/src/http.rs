@@ -28,7 +28,7 @@ use dispatch_token::verify::{AuthorizationDecision, PasetoVerifier};
 use serde_json::{Value, json};
 
 use crate::decision::{self, DecisionCtx, DecisionError};
-use crate::id::{BlockId, CurationRuleId, ProposalId, RuleId, SuggestionId};
+use crate::id::{BlockId, CurationRuleId, ProposalId, RuleId, SuggestionId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
 use crate::rows::{CurationRule, KnowledgeRule, NewCurationRule};
@@ -186,6 +186,11 @@ pub fn handle_request(
         ("POST", ["proposals", id, "decide"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
                 proposal_decide(st, claims, id, &body_json)
+            })
+        }
+        ("POST", ["test-verdicts", target_id, "decide"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                test_verdict_decide(st, claims, target_id, &body_json)
             })
         }
         ("POST", ["blocks", id, "resolve"]) => {
@@ -518,6 +523,52 @@ fn proposal_decide(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
         });
     }
     HttpResponse::ok(resp)
+}
+
+fn test_verdict_decide(
+    state: &ApiState,
+    claims: &TokenClaims,
+    target_id: &str,
+    body: &Value,
+) -> HttpResponse {
+    let decision = match req_str(body, "decision") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let verb = match decision::TestVerdictVerb::parse(&decision) {
+        Ok(v) => v,
+        Err(e) => return e.into(),
+    };
+    let rationale = match req_str(body, "rationale") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let target_id = TargetId::from(target_id);
+    let journal = state.journal();
+    let out = match decision::decide_test_verdict(
+        &state.decision_ctx(&journal),
+        &target_id,
+        verb,
+        &claims.sub,
+        &rationale,
+    ) {
+        Ok(o) => o,
+        Err(e) => return e.into(),
+    };
+    let v = &out.verdict;
+    HttpResponse::ok(json!({
+        "id": v.id,
+        "target_id": v.target_id,
+        "recipe_name": v.recipe_name,
+        "version": v.version,
+        "release": v.release,
+        "registry": v.registry,
+        "status": v.status,
+        "rationale": v.rationale,
+        "decided_by": v.decided_by,
+        "decided_at": v.decided_at,
+        "designer_woken": out.designer_woken,
+    }))
 }
 
 fn block_resolve(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
@@ -1436,6 +1487,110 @@ mod tests {
             "/designer/v1/license-scans/01ZZZZZZZZZZZZZZZZZZZZZZZZ/resolve",
             Role::Curator,
             r#"{"aggregate": "MIT"}"#,
+        );
+        assert_eq!(r.status, 404, "{:?}", r.body);
+    }
+
+    fn seed_target_with_metric(st: &ApiState) -> crate::id::TargetId {
+        use crate::rows::{NewBuildMetric, NewClosure, NewTarget};
+        let j = st.journal();
+        let c = j
+            .insert_closure(&NewClosure { name: "stage1".into(), spec_path: "/x".into() })
+            .unwrap();
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: c.clone(),
+                name: "bash".into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: None,
+            })
+            .unwrap();
+        j.record_build_metric(&NewBuildMetric {
+            closure_id: c,
+            recipe_name: "bash".into(),
+            version: "5.2".into(),
+            release: 8,
+            arch: "x86_64".into(),
+            passed: 10,
+            failed: 3,
+            skipped: 0,
+            errored: 0,
+            xfailed: 0,
+            status: "ran".into(),
+            extra_json: None,
+        })
+        .unwrap();
+        t
+    }
+
+    #[test]
+    fn test_verdict_decide_missing_token_is_401() {
+        let st = state_with(Some("dev"));
+        let r = handle_request(
+            &st,
+            "POST",
+            "/designer/v1/test-verdicts/TID/decide",
+            None,
+            r#"{"decision":"waive","rationale":"x"}"#,
+        );
+        assert_eq!(r.status, 401);
+    }
+
+    #[test]
+    fn viewer_cannot_decide_test_verdicts() {
+        let st = state_with(Some("dev"));
+        let r = post(
+            &st,
+            "/designer/v1/test-verdicts/TID/decide",
+            Role::Viewer,
+            r#"{"decision":"waive","rationale":"x"}"#,
+        );
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn curator_waives_test_regression() {
+        let st = state_with(Some("dev"));
+        let t = seed_target_with_metric(&st);
+        let r = post(
+            &st,
+            &format!("/designer/v1/test-verdicts/{}/decide", t.as_str()),
+            Role::Curator,
+            r#"{"decision":"waive","rationale":"flaky upstream suite"}"#,
+        );
+        assert_eq!(r.status, 200, "body: {}", r.body);
+        assert_eq!(r.body["status"], "Waived");
+        assert_eq!(r.body["version"], "5.2");
+        assert_eq!(r.body["release"], 8);
+        assert_eq!(r.body["decided_by"], "c");
+        assert_eq!(r.body["rationale"], "flaky upstream suite");
+    }
+
+    #[test]
+    fn test_verdict_decide_requires_decision_and_rationale() {
+        let st = state_with(Some("dev"));
+        let t = seed_target_with_metric(&st);
+        let path = format!("/designer/v1/test-verdicts/{}/decide", t.as_str());
+        // Missing decision.
+        let r = post(&st, &path, Role::Curator, r#"{"rationale":"x"}"#);
+        assert_eq!(r.status, 400, "{:?}", r.body);
+        // Missing rationale.
+        let r = post(&st, &path, Role::Curator, r#"{"decision":"waive"}"#);
+        assert_eq!(r.status, 400, "{:?}", r.body);
+        // Unknown verb.
+        let r = post(&st, &path, Role::Curator, r#"{"decision":"approve","rationale":"x"}"#);
+        assert_eq!(r.status, 400, "{:?}", r.body);
+    }
+
+    #[test]
+    fn test_verdict_decide_unknown_target_is_404_past_authz() {
+        let st = state_with(Some("dev"));
+        let r = post(
+            &st,
+            "/designer/v1/test-verdicts/01ZZZZZZZZZZZZZZZZZZZZZZZZ/decide",
+            Role::Curator,
+            r#"{"decision":"waive","rationale":"x"}"#,
         );
         assert_eq!(r.status, 404, "{:?}", r.body);
     }

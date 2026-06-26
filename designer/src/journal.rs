@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -52,6 +52,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (14, include_str!("../migrations/0014_target_origin.sql")),
     (15, include_str!("../migrations/0015_build_metrics.sql")),
     (16, include_str!("../migrations/0016_closure_registry.sql")),
+    (17, include_str!("../migrations/0017_test_verdicts.sql")),
 ];
 
 pub struct Journal {
@@ -1093,6 +1094,79 @@ impl Journal {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    // ---- test_verdicts ----
+
+    /// Append a curator's disposition of a test regression. Append-only:
+    /// the newest row per target_id is the current verdict, so a
+    /// re-decision is a new row, not an update.
+    pub fn record_test_verdict(&self, v: &NewTestVerdict) -> Result<TestVerdict, Error> {
+        let id = TestVerdictId::new();
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT INTO test_verdicts \
+             (id, target_id, recipe_name, version, release, registry, \
+              status, rationale, decided_by, decided_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                &id,
+                &v.target_id,
+                &v.recipe_name,
+                &v.version,
+                v.release,
+                &v.registry,
+                &v.status,
+                &v.rationale,
+                &v.decided_by,
+                &now,
+            ],
+        )?;
+        Ok(TestVerdict {
+            id,
+            target_id: v.target_id.clone(),
+            recipe_name: v.recipe_name.clone(),
+            version: v.version.clone(),
+            release: v.release,
+            registry: v.registry.clone(),
+            status: v.status.clone(),
+            rationale: v.rationale.clone(),
+            decided_by: v.decided_by.clone(),
+            decided_at: now,
+        })
+    }
+
+    /// The current (newest) test verdict for a target, or None.
+    pub fn latest_test_verdict_for_target(
+        &self,
+        target_id: &TargetId,
+    ) -> Result<Option<TestVerdict>, Error> {
+        self.conn
+            .query_row(
+                // rowid is the reliable insertion order: ULIDs minted in
+                // the same millisecond are not monotonic (random low bits).
+                "SELECT id, target_id, recipe_name, version, release, registry, \
+                        status, rationale, decided_by, decided_at \
+                 FROM test_verdicts WHERE target_id = ?1 \
+                 ORDER BY rowid DESC LIMIT 1",
+                params![target_id],
+                |row| {
+                    Ok(TestVerdict {
+                        id: row.get::<_, String>(0)?.into(),
+                        target_id: row.get::<_, String>(1)?.into(),
+                        recipe_name: row.get(2)?,
+                        version: row.get(3)?,
+                        release: row.get(4)?,
+                        registry: row.get(5)?,
+                        status: row.get(6)?,
+                        rationale: row.get(7)?,
+                        decided_by: row.get(8)?,
+                        decided_at: row.get(9)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Error::from)
     }
 
     // ---- knowledge_rules ----
@@ -2845,6 +2919,58 @@ mod tests {
         assert_eq!(j.build_metrics_for_closure(&b).unwrap()[0].failed, 1);
     }
 
+    fn new_verdict(t: &TargetId, status: &str, rationale: &str) -> NewTestVerdict {
+        NewTestVerdict {
+            target_id: t.clone(),
+            recipe_name: "zlib".into(),
+            version: "1.0".into(),
+            release: 2,
+            registry: Some("dev".into()),
+            status: status.into(),
+            rationale: rationale.into(),
+            decided_by: "alice".into(),
+        }
+    }
+
+    #[test]
+    fn test_verdict_round_trips_and_newest_wins() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "zlib");
+        assert!(j.latest_test_verdict_for_target(&t).unwrap().is_none());
+
+        let v = j.record_test_verdict(&new_verdict(&t, "Waived", "flaky")).unwrap();
+        assert_eq!(v.status, "Waived");
+        assert_eq!(v.registry.as_deref(), Some("dev"));
+
+        let got = j.latest_test_verdict_for_target(&t).unwrap().unwrap();
+        assert_eq!(got.id, v.id);
+        assert_eq!(got.rationale, "flaky");
+
+        // Append-only: a second decision adds a row, newest wins.
+        let v2 = j
+            .record_test_verdict(&new_verdict(&t, "Rejected", "must fix"))
+            .unwrap();
+        let got = j.latest_test_verdict_for_target(&t).unwrap().unwrap();
+        assert_eq!(got.id, v2.id);
+        assert_eq!(got.status, "Rejected");
+        assert_eq!(got.rationale, "must fix");
+    }
+
+    #[test]
+    fn test_verdicts_are_scoped_per_target() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t1 = seed_target(&j, &c, "zlib");
+        let t2 = seed_target(&j, &c, "bash");
+        j.record_test_verdict(&new_verdict(&t1, "Waived", "one")).unwrap();
+        assert!(j.latest_test_verdict_for_target(&t2).unwrap().is_none());
+        assert_eq!(
+            j.latest_test_verdict_for_target(&t1).unwrap().unwrap().rationale,
+            "one"
+        );
+    }
+
     #[test]
     fn closure_by_name_finds_existing() {
         let j = open();
@@ -3984,12 +4110,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_sixteen() {
+    fn schema_version_is_seventeen() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(16));
+        assert_eq!(j.schema_version().unwrap(), Some(17));
     }
 
     #[test]

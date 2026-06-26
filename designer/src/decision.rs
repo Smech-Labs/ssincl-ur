@@ -19,13 +19,13 @@ use std::path::PathBuf;
 
 use crate::config::RegistrySet;
 use crate::error::Error;
-use crate::id::{BlockId, CurationRuleId, ProposalId, RuleId, SuggestionId};
+use crate::id::{BlockId, CurationRuleId, ProposalId, RuleId, SuggestionId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
 use crate::model::{BlockKind, ProposalState, RuleApplicationOutcome, RuleKind, RuleState};
 use crate::rows::{
-    Block, CurationRule, KnowledgeRule, NewCurationRule, NewKnowledgeRule, Proposal, SeedSuggestion,
-    Target,
+    Block, CurationRule, KnowledgeRule, NewCurationRule, NewKnowledgeRule, NewTestVerdict, Proposal,
+    SeedSuggestion, Target, TestVerdict,
 };
 use crate::wake;
 
@@ -192,6 +192,91 @@ pub fn decide_proposal(
             })
         }
     }
+}
+
+/// The curator's disposition of a package-test regression. Mirrors the
+/// CVE waive/reject vocabulary; both record a verdict, neither gates
+/// promotion (testing is advisory -- see docs/design/package-testing.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestVerdictVerb {
+    Waive,
+    Reject,
+}
+impl TestVerdictVerb {
+    pub fn parse(s: &str) -> Result<Self, DecisionError> {
+        match s {
+            "waive" => Ok(TestVerdictVerb::Waive),
+            "reject" => Ok(TestVerdictVerb::Reject),
+            other => Err(DecisionError::BadRequest(format!(
+                "decision must be one of 'waive' / 'reject'; got {other:?}"
+            ))),
+        }
+    }
+    fn status_str(self) -> &'static str {
+        match self {
+            TestVerdictVerb::Waive => "Waived",
+            TestVerdictVerb::Reject => "Rejected",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct TestVerdictOutcome {
+    pub verdict: TestVerdict,
+    pub designer_woken: bool,
+}
+
+/// Record a curator's waive/reject of a test regression for one target.
+/// The candidate N-V-R is derived from the target's latest build_metric
+/// (never the request body) so the verdict is scoped to the build it
+/// dispositioned; the registry comes from the target's closure. A
+/// rationale is mandatory (matches the CVE disposition). This does not
+/// mutate the target or gate promotion -- it is advisory.
+pub fn decide_test_verdict(
+    ctx: &DecisionCtx<'_>,
+    target_id: &TargetId,
+    verb: TestVerdictVerb,
+    actor: &str,
+    rationale: &str,
+) -> Result<TestVerdictOutcome, DecisionError> {
+    let rationale = rationale.trim();
+    if rationale.is_empty() {
+        return Err(DecisionError::BadRequest("rationale is required".into()));
+    }
+    let target = ctx
+        .journal
+        .get_target(target_id)?
+        .ok_or_else(|| DecisionError::NotFound(format!("target not found: {target_id}")))?;
+    let closure = ctx
+        .journal
+        .get_closure(&target.closure_id)?
+        .ok_or_else(|| DecisionError::Internal("target's closure disappeared".into()))?;
+    let candidate = ctx
+        .journal
+        .build_metrics_for_closure(&target.closure_id)?
+        .into_iter()
+        .find(|m| m.recipe_name == target.name)
+        .ok_or_else(|| {
+            DecisionError::BadRequest(format!(
+                "no recorded test result for target {:?}; nothing to disposition",
+                target.name
+            ))
+        })?;
+    let verdict = ctx.journal.record_test_verdict(&NewTestVerdict {
+        target_id: target_id.clone(),
+        recipe_name: target.name,
+        version: candidate.version,
+        release: candidate.release,
+        registry: closure.registry,
+        status: verb.status_str().to_string(),
+        rationale: rationale.to_string(),
+        decided_by: actor.to_string(),
+    })?;
+    let designer_woken = ctx.wake();
+    Ok(TestVerdictOutcome {
+        verdict,
+        designer_woken,
+    })
 }
 
 pub enum BlockInstruction {
@@ -601,5 +686,131 @@ mod tests {
             .unwrap();
         let res = graduate_rule(&ctx(&j), &id, "auke", r#"{"add_build_deps": ["x"]}"#);
         assert!(matches!(res, Err(DecisionError::BadRequest(_))));
+    }
+
+    // ---- test verdicts ----
+
+    fn seed_target_with_metric(j: &Journal) -> TargetId {
+        let c = j
+            .insert_closure_with_state(
+                &crate::rows::NewClosure { name: "edge".into(), spec_path: String::new() },
+                crate::model::ClosureState::Active,
+                None,
+                Some("dev"),
+            )
+            .unwrap();
+        let t = j
+            .insert_target(&crate::rows::NewTarget {
+                closure_id: c.clone(),
+                name: "zlib".into(),
+                upstream: "https://example.com/zlib.tar.gz".into(),
+                topo_rank: 0,
+                recipe_path: None,
+            })
+            .unwrap();
+        j.record_build_metric(&crate::rows::NewBuildMetric {
+            closure_id: c,
+            recipe_name: "zlib".into(),
+            version: "1.3".into(),
+            release: 4,
+            arch: "x86_64".into(),
+            passed: 8,
+            failed: 3,
+            skipped: 0,
+            errored: 0,
+            xfailed: 0,
+            status: "ran".into(),
+            extra_json: None,
+        })
+        .unwrap();
+        t
+    }
+
+    #[test]
+    fn test_verdict_verb_parses_known_and_rejects_unknown() {
+        assert_eq!(TestVerdictVerb::parse("waive").unwrap(), TestVerdictVerb::Waive);
+        assert_eq!(TestVerdictVerb::parse("reject").unwrap(), TestVerdictVerb::Reject);
+        assert!(matches!(
+            TestVerdictVerb::parse("approve"),
+            Err(DecisionError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn decide_test_verdict_records_and_derives_nvr_and_registry() {
+        let j = journal();
+        let t = seed_target_with_metric(&j);
+        let out = decide_test_verdict(&ctx(&j), &t, TestVerdictVerb::Waive, "auke", "flaky upstream")
+            .expect("waive records");
+        assert_eq!(out.verdict.status, "Waived");
+        // N-V-R derived from the candidate build_metric, not the body.
+        assert_eq!(out.verdict.version, "1.3");
+        assert_eq!(out.verdict.release, 4);
+        // Registry derived from the target's closure.
+        assert_eq!(out.verdict.registry.as_deref(), Some("dev"));
+        assert_eq!(out.verdict.decided_by, "auke");
+        // pid_path None -> not woken.
+        assert!(!out.designer_woken);
+        // Persisted + readable as the latest verdict.
+        assert_eq!(
+            j.latest_test_verdict_for_target(&t).unwrap().unwrap().id,
+            out.verdict.id
+        );
+    }
+
+    #[test]
+    fn decide_test_verdict_does_not_mutate_the_target() {
+        let j = journal();
+        let t = seed_target_with_metric(&j);
+        let before = j.get_target(&t).unwrap().unwrap().state;
+        decide_test_verdict(&ctx(&j), &t, TestVerdictVerb::Reject, "auke", "must fix").unwrap();
+        let after = j.get_target(&t).unwrap().unwrap().state;
+        assert_eq!(before, after, "a test verdict is advisory, never touches target state");
+    }
+
+    #[test]
+    fn decide_test_verdict_requires_a_rationale() {
+        let j = journal();
+        let t = seed_target_with_metric(&j);
+        let err = decide_test_verdict(&ctx(&j), &t, TestVerdictVerb::Waive, "auke", "   ")
+            .unwrap_err();
+        assert!(matches!(err, DecisionError::BadRequest(_)), "{err:?}");
+    }
+
+    #[test]
+    fn decide_test_verdict_refuses_a_target_with_no_recorded_check() {
+        let j = journal();
+        let c = j
+            .insert_closure(&crate::rows::NewClosure {
+                name: "edge".into(),
+                spec_path: String::new(),
+            })
+            .unwrap();
+        let t = j
+            .insert_target(&crate::rows::NewTarget {
+                closure_id: c,
+                name: "zlib".into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: None,
+            })
+            .unwrap();
+        let err = decide_test_verdict(&ctx(&j), &t, TestVerdictVerb::Waive, "auke", "x")
+            .unwrap_err();
+        assert!(matches!(err, DecisionError::BadRequest(_)), "{err:?}");
+    }
+
+    #[test]
+    fn decide_test_verdict_unknown_target_is_not_found() {
+        let j = journal();
+        let err = decide_test_verdict(
+            &ctx(&j),
+            &TargetId::from("nonexistent"),
+            TestVerdictVerb::Waive,
+            "auke",
+            "x",
+        )
+        .unwrap_err();
+        assert!(matches!(err, DecisionError::NotFound(_)), "{err:?}");
     }
 }

@@ -462,3 +462,30 @@ pub struct BuildMetric {
     pub status: String,
     pub recorded_at: String,
 }
+
+pub struct NewTestVerdict {
+    pub target_id: TargetId,
+    pub recipe_name: String,
+    pub version: String,
+    pub release: i64,
+    pub registry: Option<String>,
+    /// `Waived` | `Rejected`.
+    pub status: String,
+    pub rationale: String,
+    pub decided_by: String,
+}
+
+/// A recorded curator disposition of a test regression for one target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestVerdict {
+    pub id: TestVerdictId,
+    pub target_id: TargetId,
+    pub recipe_name: String,
+    pub version: String,
+    pub release: i64,
+    pub registry: Option<String>,
+    pub status: String,
+    pub rationale: String,
+    pub decided_by: String,
+    pub decided_at: String,
+}

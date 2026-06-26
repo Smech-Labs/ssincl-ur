@@ -127,6 +127,10 @@ id_type!(
     /// `build_metrics.id`
     BuildMetricId
 );
+id_type!(
+    /// `test_verdicts.id`
+    TestVerdictId
+);
 
 #[cfg(test)]
 mod tests {
