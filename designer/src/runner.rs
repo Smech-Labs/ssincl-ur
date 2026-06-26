@@ -6775,7 +6775,7 @@ ar cru libbz2.a blocksort.o huffman.o
             journal: &runner.journal,
             pid_path: None,
             data_dirs: None,
-            canonical_recipes_root: None,
+            registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
         };
         crate::decision::resolve_block(

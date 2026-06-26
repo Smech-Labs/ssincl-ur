@@ -57,8 +57,15 @@ pub struct Context<'a> {
     /// `proposal_inspect` names the registry for its diff. The MCP
     /// surface never *writes* here -- promotion (approve) is human-
     /// only and lives on the dispatch-web -> designer-api path.
-    /// Mirrors `Config::canonical_recipes_root`.
+    /// Mirrors `Config::canonical_recipes_root`. In a multi-registry
+    /// instance this carries the *default* registry's root, used by
+    /// the read-only `redo` / diff tools as their canonical baseline.
     pub canonical_recipes_root: Option<PathBuf>,
+    /// Resolved registry map. Only the human-gated approve verb (over
+    /// the designer-api/HTTP path) routes per-closure with it; the MCP
+    /// surface never promotes, but `decision_ctx` still forwards it so
+    /// the shared decision core has a uniform contract.
+    pub registry_set: crate::config::RegistrySet,
     /// On-disk stage repo root (`Config::scratch_stage_repo_root`).
     /// Lets `attempt_inspect` / `proposal_inspect` attach the binary
     /// (pkg-meta + contents) half of the review diff. `None` keeps the
@@ -78,6 +85,7 @@ impl<'a> Context<'a> {
             data_dirs: None,
             dispatcher: None,
             canonical_recipes_root: None,
+            registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
             scratch_root: None,
         }
@@ -92,6 +100,7 @@ impl<'a> Context<'a> {
             data_dirs: None,
             dispatcher: None,
             canonical_recipes_root: None,
+            registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
             scratch_root: None,
         }
@@ -102,6 +111,13 @@ impl<'a> Context<'a> {
     /// The MCP surface never writes here; promotion is human-only.
     pub fn with_canonical_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.canonical_recipes_root = Some(root.into());
+        self
+    }
+
+    /// Attach the resolved registry map (drives per-closure routing
+    /// in the shared decision core's approve verb).
+    pub fn with_registry_set(mut self, set: crate::config::RegistrySet) -> Self {
+        self.registry_set = set;
         self
     }
 
@@ -142,7 +158,7 @@ impl<'a> Context<'a> {
             journal: self.journal,
             pid_path: self.pid_path.clone(),
             data_dirs: self.data_dirs.as_ref(),
-            canonical_recipes_root: self.canonical_recipes_root.clone(),
+            registry_set: self.registry_set.clone(),
             // MCP rejects Approve (promotion is human-only over HTTP), so the
             // soname-abi gate never runs here; no stage repo needed.
             scratch_stage_repo_root: None,

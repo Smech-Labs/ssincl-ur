@@ -61,10 +61,13 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     // (now-removed) TUI approve-fallback path. Failure logs and
     // continues; reconcile is idempotent at the next start.
     let cfg = Config::read(&dirs.config_path).ok();
-    let canonical_root = cfg
-        .as_ref()
-        .and_then(|c| c.canonical_recipes_root.clone())
-        .map(PathBuf::from);
+    let registry_set = cfg.as_ref().map(|c| c.registry_set()).unwrap_or_default();
+    // Default registry's root: the baseline the read-only redo / diff
+    // tools resolve against. In a single-registry instance this is
+    // `canonical_recipes_root`; in a multi-registry one it's the
+    // default registry. Per-closure routing for approve uses the full
+    // `registry_set` threaded into Context below.
+    let canonical_root = registry_set.root_for(None).map(|p| p.to_path_buf());
     let stage_root = cfg
         .as_ref()
         .and_then(|c| c.scratch_stage_repo_root.clone())
@@ -77,7 +80,8 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         .map(|p| p.join("scratch"));
     designer::reconcile_and_log(&journal, canonical_root.as_deref(), "designer-mcp serve");
     let mut ctx = mcp::Context::with_pidfile(&journal, dirs.pid_path.clone())
-        .with_data_dirs(dirs.clone());
+        .with_data_dirs(dirs.clone())
+        .with_registry_set(registry_set);
     // Thread the canonical root into Context so the
     // proposal_decide approve path can run the full promote
     // ceremony. Absent root -> approve via MCP refuses with a

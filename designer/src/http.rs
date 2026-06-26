@@ -43,7 +43,14 @@ pub struct ApiState {
     /// the rbac.md scope-semantics section.
     pub registry: Option<String>,
     pub pid_path: Option<PathBuf>,
+    /// Default registry's canonical root (single-registry: the only
+    /// one). Drives the read-only review-diff baseline and the legacy
+    /// scope check. Per-closure approve routing uses `registry_set`.
     pub canonical_recipes_root: Option<PathBuf>,
+    /// Resolved registry map. The approve verb routes per-closure
+    /// through it; an empty set means nothing is configured and
+    /// approve refuses.
+    pub registry_set: crate::config::RegistrySet,
     /// On-disk root of the stage repo designer publishes builds into
     /// (`Config::scratch_stage_repo_root`). Used by the read-only
     /// review-diff endpoints to locate published `pkg-meta`. `None`
@@ -75,7 +82,7 @@ impl ApiState {
             journal,
             pid_path: self.pid_path.clone(),
             data_dirs: self.data_dirs.as_ref(),
-            canonical_recipes_root: self.canonical_recipes_root.clone(),
+            registry_set: self.registry_set.clone(),
             scratch_stage_repo_root: self.scratch_stage_repo_root.clone(),
         }
     }
@@ -975,6 +982,7 @@ mod tests {
             registry: registry.map(|s| s.to_string()),
             pid_path: None,
             canonical_recipes_root: None,
+            registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
             scratch_root: None,
             stage_repo: None,
@@ -1166,6 +1174,7 @@ mod tests {
             registry: registry.map(|s| s.to_string()),
             pid_path: None,
             canonical_recipes_root: None,
+            registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
             scratch_root: None,
             stage_repo: None,

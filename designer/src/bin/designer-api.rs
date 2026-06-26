@@ -81,13 +81,14 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     };
 
     let config = Config::read(&dirs.config_path).ok();
-    let registry = config
-        .as_ref()
-        .and_then(|c| c.effective_canonical_registry_name());
-    let canonical_recipes_root = config
-        .as_ref()
-        .and_then(|c| c.canonical_recipes_root.clone())
-        .map(PathBuf::from);
+    let registry_set = config.as_ref().map(|c| c.registry_set()).unwrap_or_default();
+    // Default registry: drives the token-scope check and the
+    // review-diff baseline. Per-closure approve routing uses the full
+    // `registry_set` below. In a single-registry instance these are
+    // exactly the old `effective_canonical_registry_name` /
+    // `canonical_recipes_root`.
+    let registry = registry_set.default_name().map(|s| s.to_string());
+    let canonical_recipes_root = registry_set.root_for(None).map(|p| p.to_path_buf());
     let stage_repo = config.as_ref().map(|c| c.scratch_stage_repo.clone());
     // Baseline-build root for the review diff. When the optional
     // `scratch_stage_repo_root` knob is unset (its default), fall back
@@ -131,6 +132,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         registry: registry.clone(),
         pid_path: Some(dirs.pid_path.clone()),
         canonical_recipes_root,
+        registry_set,
         scratch_stage_repo_root,
         scratch_root,
         stage_repo,

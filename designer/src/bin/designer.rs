@@ -2415,10 +2415,11 @@ fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     // is not fatal -- the TUI still works, the optional features
     // just degrade to their not-configured placeholders.
     let cfg = Config::read(&dirs.config_path).ok();
-    let canonical_recipes_root = cfg
-        .as_ref()
-        .and_then(|c| c.canonical_recipes_root.clone())
-        .map(std::path::PathBuf::from);
+    let registry_set = cfg.as_ref().map(|c| c.registry_set()).unwrap_or_default();
+    // Default registry's root: what the startup reconcile sweeps and
+    // the contents overlay resolves against. Per-closure approve
+    // routing uses the full `registry_set` threaded into run_review.
+    let canonical_recipes_root = registry_set.root_for(None).map(|p| p.to_path_buf());
     // Bring target rows back in sync with the canonical
     // registry.toml before the TUI reads its first batch. See
     // `designer::reconcile` for what this catches and why it's
@@ -2442,11 +2443,6 @@ fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             Ok(client) => Some(RebuildDispatcher {
                 client,
                 stage_repo: c.scratch_stage_repo.clone(),
-                // Resolved here (not at the call site) so a config
-                // with canonical_recipes_root but no explicit
-                // canonical_registry_name still gets a working
-                // landing dispatch via the basename fallback.
-                registry: c.effective_canonical_registry_name(),
             }),
             Err(e) => {
                 eprintln!(
@@ -2459,7 +2455,7 @@ fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     if let Err(e) = designer::run_review(
         &journal,
         Some(dirs),
-        canonical_recipes_root,
+        registry_set,
         scratch_stage_repo_root,
         rebuild_dispatcher,
     ) {

@@ -45,7 +45,8 @@ use crate::flow::{AcceptOutcome, apply_accept};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
 use crate::model::{CurationMatchType, CurationRuleKind, ProposalState, SuggestionState};
-use crate::promote::{PromoteOutcome, RebuildRequest, promote_proposal};
+use crate::config::RegistrySet;
+use crate::promote::{PromoteOutcome, RebuildRequest, promote_proposal, resolve_registry_for_proposal};
 use crate::rows::{Attempt, NewCurationRule, Proposal, SeedSuggestion, Target};
 use crate::wake;
 use autobuilder_api::BuildMode;
@@ -86,7 +87,7 @@ fn recipe_version_release(attempt_recipe_path: &str) -> Option<(String, u32)> {
 pub fn run_review(
     journal: &Journal,
     dirs: Option<DataDirs>,
-    canonical_recipes_root: Option<PathBuf>,
+    registry_set: RegistrySet,
     scratch_stage_repo_root: Option<PathBuf>,
     rebuild_dispatcher: Option<RebuildDispatcher>,
 ) -> Result<(), Error> {
@@ -99,7 +100,7 @@ pub fn run_review(
         &mut terminal,
         journal,
         dirs,
-        canonical_recipes_root,
+        registry_set,
         scratch_stage_repo_root,
         rebuild_dispatcher,
     );
@@ -111,22 +112,15 @@ pub fn run_review(
 
 /// Bundle the TUI needs to fire post-promotion dispatches: a
 /// configured dispatcher client + the scratch stage repo the
-/// landing/rebuild builds land into + the canonical registry
-/// name the *landing* dispatch targets (the registry build that
-/// publishes the promoted recipe's binary into the stage repo).
-/// Wrapped together because submission requires all three;
-/// missing any one is the same as having none.
-///
-/// `registry` is None when the operator hasn't configured
-/// `canonical_recipes_root` (so designer doesn't know which
-/// registry the promoted recipe belongs to). In that case the
-/// approve flow still copies into the canonical tree but skips
-/// the landing dispatch and reports the skip in the flash line.
+/// landing/rebuild builds land into. The *landing* dispatch's
+/// target registry is no longer carried here -- it is resolved
+/// per-closure at approve time from the promoted proposal's
+/// closure `registry` (see [`resolve_registry_for_proposal`]), so
+/// a multi-registry instance lands each recipe in its own registry.
 #[derive(Clone)]
 pub struct RebuildDispatcher {
     pub client: DispatcherClient,
     pub stage_repo: String,
-    pub registry: Option<String>,
 }
 
 /// How often the event loop wakes up when there's no input, to
@@ -140,14 +134,14 @@ fn event_loop<B: Backend>(
     terminal: &mut Terminal<B>,
     journal: &Journal,
     dirs: Option<DataDirs>,
-    canonical_recipes_root: Option<PathBuf>,
+    registry_set: RegistrySet,
     scratch_stage_repo_root: Option<PathBuf>,
     rebuild_dispatcher: Option<RebuildDispatcher>,
 ) -> Result<(), Error> {
     let mut state = AppState::load_with_dispatcher(
         journal,
         dirs,
-        canonical_recipes_root,
+        registry_set,
         scratch_stage_repo_root,
         rebuild_dispatcher,
     )?;
@@ -314,10 +308,11 @@ pub struct AppState {
     /// `Some` in production (the `designer review` binary path);
     /// `None` in unit tests that don't need the full flow.
     dirs: Option<DataDirs>,
-    /// Canonical registry root for promote-on-approve. `None`
-    /// drops back to the legacy `decide_proposal(Approved)`
-    /// behavior (no filesystem copy, target stays at `proposed`).
-    canonical_recipes_root: Option<PathBuf>,
+    /// Resolved registry map for promote-on-approve. Approve walks
+    /// the proposal's closure to its registry (or the default) and
+    /// promotes into that registry's canonical root. An empty set
+    /// means nothing is configured and approve refuses.
+    registry_set: RegistrySet,
     /// Root of the dispatcher's scratch stage repo
     /// (`<scratch_stage_repo_root>/pkgs/<name>/...`). Pressing
     /// `c` on a proposal row walks this tree for the target's
@@ -334,19 +329,19 @@ pub struct AppState {
 
 impl AppState {
     pub fn load(journal: &Journal, dirs: Option<DataDirs>) -> Result<Self, Error> {
-        Self::load_with(journal, dirs, None, None)
+        Self::load_with(journal, dirs, RegistrySet::default(), None)
     }
 
     pub fn load_with(
         journal: &Journal,
         dirs: Option<DataDirs>,
-        canonical_recipes_root: Option<PathBuf>,
+        registry_set: RegistrySet,
         scratch_stage_repo_root: Option<PathBuf>,
     ) -> Result<Self, Error> {
         Self::load_with_dispatcher(
             journal,
             dirs,
-            canonical_recipes_root,
+            registry_set,
             scratch_stage_repo_root,
             None,
         )
@@ -355,7 +350,7 @@ impl AppState {
     pub fn load_with_dispatcher(
         journal: &Journal,
         dirs: Option<DataDirs>,
-        canonical_recipes_root: Option<PathBuf>,
+        registry_set: RegistrySet,
         scratch_stage_repo_root: Option<PathBuf>,
         rebuild_dispatcher: Option<RebuildDispatcher>,
     ) -> Result<Self, Error> {
@@ -367,7 +362,7 @@ impl AppState {
             flash: None,
             view: View::List,
             dirs,
-            canonical_recipes_root,
+            registry_set,
             scratch_stage_repo_root,
             rebuild_dispatcher,
         })
@@ -854,7 +849,7 @@ pub fn apply_action(
                             .unwrap_or_else(|| pv.proposal.id.as_str().to_string());
                         state.flash = Some(approve_proposal(
                             journal,
-                            state.canonical_recipes_root.as_deref(),
+                            &state.registry_set,
                             state.dirs.as_ref(),
                             state.scratch_stage_repo_root.as_deref(),
                             state.rebuild_dispatcher.as_ref(),
@@ -987,7 +982,7 @@ pub fn apply_action(
 #[allow(clippy::too_many_arguments)]
 fn approve_proposal(
     journal: &Journal,
-    canonical_root: Option<&std::path::Path>,
+    registry_set: &RegistrySet,
     dirs: Option<&DataDirs>,
     stage_root: Option<&std::path::Path>,
     rebuild_dispatcher: Option<&RebuildDispatcher>,
@@ -995,15 +990,20 @@ fn approve_proposal(
     label: &str,
     note: Option<&str>,
 ) -> String {
-    let Some(root) = canonical_root else {
+    if registry_set.is_empty() {
         return "approve failed: canonical_recipes_root not configured in \
              data/designer/config.toml (configure it and reopen the TUI)".to_string();
-    };
+    }
+    let (root, registry_name) =
+        match resolve_registry_for_proposal(journal, registry_set, proposal_id) {
+            Ok(v) => v,
+            Err(e) => return format!("approve failed: {e}"),
+        };
     let gate = crate::promote::AbiGate {
         data_dirs: dirs,
         stage_root,
     };
-    match promote_proposal(journal, root, proposal_id, DECIDED_BY, note, gate) {
+    match promote_proposal(journal, &root, proposal_id, DECIDED_BY, note, gate) {
         Ok(outcome) if outcome.staged => {
             if let Some(d) = dirs {
                 let _ = wake::wake_designer(&d.pid_path);
@@ -1035,7 +1035,7 @@ fn approve_proposal(
             // A network hiccup on either does not roll back the
             // promotion; the operator can retry with dispatch-cli.
             let landing_summary =
-                dispatch_landing(rebuild_dispatcher, &outcome.promoted_name);
+                dispatch_landing(rebuild_dispatcher, &registry_name, &outcome.promoted_name);
             let rebuild_summary =
                 dispatch_rebuilds(rebuild_dispatcher, &outcome.rebuild_requests);
             let base = flash_for_promote(label, &outcome, &landing_summary, &rebuild_summary);
@@ -1068,15 +1068,11 @@ enum LandingSummary {
 
 fn dispatch_landing(
     dispatcher: Option<&RebuildDispatcher>,
+    registry: &str,
     promoted_name: &str,
 ) -> LandingSummary {
     let Some(d) = dispatcher else {
         return LandingSummary::Skipped { reason: "no dispatcher configured" };
-    };
-    let Some(ref registry) = d.registry else {
-        return LandingSummary::Skipped {
-            reason: "canonical registry name not configured",
-        };
     };
     match d.client.submit_registry(
         registry,
@@ -2231,7 +2227,8 @@ mod tests {
         })
         .unwrap();
 
-        let mut state = AppState::load_with(&j, None, Some(canon.clone()), None).unwrap();
+        let mut state =
+            AppState::load_with(&j, None, RegistrySet::single("dev", canon.clone()), None).unwrap();
         apply_action(&mut state, Action::BeginAccept, &j).unwrap();
         apply_action(&mut state, Action::ConfirmPrompt, &j).unwrap();
 
@@ -2506,7 +2503,7 @@ mod tests {
         let j = open();
         seed_pending_proposal(&j, "m4");
         let mut state =
-            AppState::load_with(&j, None, None, None).unwrap();
+            AppState::load_with(&j, None, RegistrySet::default(), None).unwrap();
         apply_action(&mut state, Action::BeginContentsView, &j).unwrap();
         match &state.view {
             View::Contents { content, .. } => {
@@ -2584,7 +2581,8 @@ mod tests {
         std::fs::create_dir_all(&per_job_meta).unwrap();
         std::fs::write(per_job_meta.join("pkg-meta"), MINIMAL_HELLO_META).unwrap();
 
-        let mut state = AppState::load_with(&j, None, None, Some(stage_root)).unwrap();
+        let mut state =
+            AppState::load_with(&j, None, RegistrySet::default(), Some(stage_root)).unwrap();
         apply_action(&mut state, Action::BeginContentsView, &j).unwrap();
         match &state.view {
             View::Contents { content, .. } => {
@@ -2612,7 +2610,7 @@ mod tests {
         let mut state = AppState::load_with(
             &j,
             None,
-            None,
+            RegistrySet::default(),
             Some(tmp.path().to_path_buf()),
         )
         .unwrap();
@@ -2710,7 +2708,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
                 scroll: 2,
             },
             dirs: None,
-            canonical_recipes_root: None,
+            registry_set: RegistrySet::default(),
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
         };
@@ -2739,7 +2737,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
                 scroll: 2,
             },
             dirs: None,
-            canonical_recipes_root: None,
+            registry_set: RegistrySet::default(),
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
         };
@@ -2794,7 +2792,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
                 scroll: 0,
             },
             dirs: None,
-            canonical_recipes_root: None,
+            registry_set: RegistrySet::default(),
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
         };
@@ -2826,7 +2824,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
                 scroll: 0,
             },
             dirs: None,
-            canonical_recipes_root: None,
+            registry_set: RegistrySet::default(),
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
         };
@@ -2918,7 +2916,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
                 scroll: 0,
             },
             dirs: None,
-            canonical_recipes_root: None,
+            registry_set: RegistrySet::default(),
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
         };
@@ -2983,7 +2981,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
 
     #[test]
     fn dispatch_landing_without_dispatcher_skips_with_reason() {
-        match dispatch_landing(None, "mpfr") {
+        match dispatch_landing(None, "dev", "mpfr") {
             LandingSummary::Skipped { reason } => {
                 assert!(reason.contains("no dispatcher"), "got: {reason}");
             }

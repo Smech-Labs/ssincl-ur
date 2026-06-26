@@ -144,6 +144,16 @@ pub struct RegistrySet {
 }
 
 impl RegistrySet {
+    /// Build a single-registry set -- the common case, and handy in
+    /// tests. The one entry is also the default.
+    pub fn single(name: impl Into<String>, root: impl Into<PathBuf>) -> Self {
+        let name = name.into();
+        Self {
+            entries: vec![(name.clone(), root.into())],
+            default: Some(name),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

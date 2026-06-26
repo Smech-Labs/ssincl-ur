@@ -39,12 +39,56 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::config::RegistrySet;
 use crate::error::Error;
 use crate::id::{ProposalId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
 use crate::Target;
 use crate::model::{ProposalState, TargetState};
+
+/// Resolve which canonical root + registry name a proposal promotes
+/// into, by walking proposal -> target -> closure and looking the
+/// closure's `registry` column up in `set` (a `None` closure registry
+/// resolves to the set's default). Returns a `ConfigInvalid` error
+/// when the closure names a registry no config entry provides, or
+/// when nothing is configured at all -- the same "refuse, don't
+/// guess" contract the single-root path had. The promote/landing
+/// callers use the root to write into and the name for the landing
+/// dispatch.
+pub fn resolve_registry_for_proposal(
+    journal: &Journal,
+    set: &RegistrySet,
+    proposal_id: &ProposalId,
+) -> Result<(PathBuf, String), Error> {
+    let proposal = journal
+        .get_proposal(proposal_id)?
+        .ok_or(Error::NotImplemented("promote: proposal not found"))?;
+    let target = journal
+        .get_target(&proposal.target_id)?
+        .ok_or(Error::NotImplemented("promote: proposal target row missing"))?;
+    let closure = journal
+        .get_closure(&target.closure_id)?
+        .ok_or(Error::NotImplemented("promote: target closure row missing"))?;
+    let closure_registry = closure.registry.as_deref();
+    let name = set.name_for(closure_registry).ok_or_else(|| Error::ConfigInvalid {
+        field: "closure.registry",
+        reason: match closure_registry {
+            Some(r) => format!(
+                "closure registry {r:?} names no configured [[registry]] entry; \
+                 add it to data/designer/config.toml or re-file the closure"
+            ),
+            None => "no canonical registry configured (set canonical_recipes_root, or \
+                     [[registry]] entries with a default_registry)"
+                .to_string(),
+        },
+    })?;
+    let root = set
+        .root_by_name(name)
+        .expect("name_for guarantees the name resolves to a root")
+        .to_path_buf();
+    Ok((root, name.to_string()))
+}
 
 /// Filesystem context the soname-abi promotion gate needs: the closure
 /// store (where the candidate's built pkg-meta carries its interface
@@ -1157,6 +1201,84 @@ mod tests {
             })
             .unwrap();
         (p, t, a, c)
+    }
+
+    fn seed_proposal_in_registry(
+        j: &Journal,
+        name: &str,
+        candidate: &Path,
+        registry: Option<&str>,
+    ) -> ProposalId {
+        let c = j
+            .insert_closure_with_state(
+                &NewClosure { name: format!("c-{name}"), spec_path: String::new() },
+                crate::model::ClosureState::Active,
+                None,
+                registry,
+            )
+            .unwrap();
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: c,
+                name: name.into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: Some(candidate.to_str().unwrap().into()),
+            })
+            .unwrap();
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: candidate.to_str().unwrap().into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(&a, crate::model::AttemptVerdict::Pass, None, None).unwrap();
+        j.propose_promotion(&NewProposal {
+            target_id: t,
+            winning_attempt_id: a,
+            rationale: "ok".into(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn resolve_registry_routes_per_closure() {
+        use crate::config::{Config, RegistryRoot};
+        let j = Journal::open_in_memory().unwrap();
+        let mut cfg = Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.canonical_registry_name = None;
+        cfg.registries = vec![
+            RegistryRoot { name: "dev".into(), root: "/r/dev".into() },
+            RegistryRoot { name: "staging".into(), root: "/r/staging".into() },
+        ];
+        let set = cfg.registry_set();
+
+        // No explicit closure registry -> the default (first entry).
+        let p_default = seed_proposal_in_registry(&j, "a", Path::new("/c/a"), None);
+        let (root, name) = resolve_registry_for_proposal(&j, &set, &p_default).unwrap();
+        assert_eq!(name, "dev");
+        assert_eq!(root, Path::new("/r/dev"));
+
+        // Explicit closure registry -> that registry's root.
+        let p_staging = seed_proposal_in_registry(&j, "b", Path::new("/c/b"), Some("staging"));
+        let (root, name) = resolve_registry_for_proposal(&j, &set, &p_staging).unwrap();
+        assert_eq!(name, "staging");
+        assert_eq!(root, Path::new("/r/staging"));
+
+        // Closure naming an unconfigured registry -> refuse, don't guess.
+        let p_ghost = seed_proposal_in_registry(&j, "c", Path::new("/c/c"), Some("ghost"));
+        let err = resolve_registry_for_proposal(&j, &set, &p_ghost).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { field: "closure.registry", .. }));
+
+        // Empty set (nothing configured) -> refuse, message names the knob.
+        let empty = RegistrySet::default();
+        let err = resolve_registry_for_proposal(&j, &empty, &p_default).unwrap_err();
+        assert!(format!("{err}").contains("canonical_recipes_root"));
     }
 
     fn setup_canonical_root(root: &Path) -> PathBuf {

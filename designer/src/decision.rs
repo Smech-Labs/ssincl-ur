@@ -17,6 +17,7 @@
 
 use std::path::PathBuf;
 
+use crate::config::RegistrySet;
 use crate::error::Error;
 use crate::id::{BlockId, CurationRuleId, ProposalId, RuleId, SuggestionId};
 use crate::journal::Journal;
@@ -37,7 +38,12 @@ pub struct DecisionCtx<'a> {
     pub journal: &'a Journal,
     pub pid_path: Option<PathBuf>,
     pub data_dirs: Option<&'a DataDirs>,
-    pub canonical_recipes_root: Option<PathBuf>,
+    /// Resolved registry map. The approve verb walks the proposal's
+    /// closure to its `registry` (or the default) and promotes into
+    /// that registry's canonical root, so a multi-registry instance
+    /// routes per-closure. An empty set means nothing is configured
+    /// and approve refuses, same as the old unset-root contract.
+    pub registry_set: RegistrySet,
     /// Canonical `dev` stage repo root (`Config::scratch_stage_repo_root`),
     /// for the soname-abi promotion gate to read what dev provides.
     pub scratch_stage_repo_root: Option<PathBuf>,
@@ -141,19 +147,24 @@ pub fn decide_proposal(
             // + target advance); a bare decide_proposal(Approved)
             // would drift from the canonical tree. Refuse when no
             // canonical root is configured -- same contract as the TUI.
-            let root = ctx.canonical_recipes_root.as_deref().ok_or_else(|| {
-                DecisionError::BadRequest(
-                    "approve refused: canonical_recipes_root not configured on this server; \
-                     either set it in data/designer/config.toml and restart, or use \
-                     decision='reject' / 'withdraw' which don't write to the canonical tree"
-                        .to_string(),
-                )
+            let (root, _registry) = crate::promote::resolve_registry_for_proposal(
+                ctx.journal,
+                &ctx.registry_set,
+                id,
+            )
+            .map_err(|e| match e {
+                Error::ConfigInvalid { .. } => DecisionError::BadRequest(format!(
+                    "approve refused: {e}; either configure it in \
+                     data/designer/config.toml and restart, or use decision='reject' / \
+                     'withdraw' which don't write to the canonical tree"
+                )),
+                other => DecisionError::Internal(format!("promote: {other}")),
             })?;
             let gate = crate::promote::AbiGate {
                 data_dirs: ctx.data_dirs,
                 stage_root: ctx.scratch_stage_repo_root.as_deref(),
             };
-            let promote = crate::promote::promote_proposal(ctx.journal, root, id, actor, note, gate)
+            let promote = crate::promote::promote_proposal(ctx.journal, &root, id, actor, note, gate)
                 .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
             let designer_woken = ctx.wake();
             let proposal = ctx
@@ -510,7 +521,7 @@ mod tests {
             journal: j,
             pid_path: None,
             data_dirs: None,
-            canonical_recipes_root: None,
+            registry_set: RegistrySet::default(),
             scratch_stage_repo_root: None,
         }
     }

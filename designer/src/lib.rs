@@ -53,11 +53,11 @@ pub mod source_scan;
 pub mod wake;
 
 pub use closure::{ClosureHeader, ClosureSeed, ClosureSpec, load_to_journal};
-pub use config::{Config, ExploreBudget, TokenSource};
+pub use config::{Config, ExploreBudget, RegistryRoot, RegistrySet, TokenSource};
 pub use rows::{NewSeedSuggestion, SeedSuggestion};
 pub use dispatcher::{DispatcherClient, is_terminal};
 pub use flow::{AcceptOutcome, apply_accept};
-pub use promote::{PromoteOutcome, RebuildRequest, promote_proposal};
+pub use promote::{PromoteOutcome, RebuildRequest, promote_proposal, resolve_registry_for_proposal};
 pub use proposal_diff::{AttemptDiff, DiffRoots, build_attempt_diff, build_proposal_diff};
 pub use reconcile::{ReconcileOutcome, reconcile_and_log, reconcile_registry_with_targets};
 pub use recipe_fmt::{LintReport, format_recipe, lint_recipe};
