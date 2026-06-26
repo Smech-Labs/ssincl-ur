@@ -1374,48 +1374,73 @@
     );
   }
 
+  // A job whose state landed here stopped at its in-flight phase. The
+  // wire uses lowercase JobState names (see autobuilder-api types.rs).
+  function isJobFailure(state) {
+    const s = String(state || "").toLowerCase();
+    return s === "failed" || s === "cancelled";
+  }
+
   // Job-detail phase diagram: a fixed-size linear track, one node per
-  // BUILD_PHASE. A node fills green once its phase-end arrives, glows
-  // amber while in flight, stays hollow until seen; the segments fill
-  // green up to the furthest-reached node. The geometry is constant
-  // regardless of how far the build has got, so the panel never jumps.
-  // Labels are angled -30deg so all ten fit without overlapping.
-  const PD = { W: 800, H: 120, padX: 70, top: 28, r: 7 };
-  function renderPhaseDiagram(started, ended) {
+  // BUILD_PHASE. Node states:
+  //   done    -- phase-end seen        -> solid green disc
+  //   active  -- current, in flight    -> half-filled green ring
+  //   failed  -- the failure point     -> half-filled red ring
+  //   skipped -- passed but never ran  -> green ring, open
+  //   todo    -- not reached yet        -> grey ring, open
+  // Segments fill blue up to the furthest-reached node; the rest stay
+  // grey. Geometry is constant regardless of progress, so the panel
+  // never reflows. Labels sit top-right, angled -30deg, so all ten fit.
+  // opts.failed marks the in-flight phase as the failure locus.
+  const PD = { W: 800, H: 104, padX: 70, nodeY: 82, r: 7 };
+  function renderPhaseDiagram(started, ended, opts) {
+    const failed = !!(opts && opts.failed);
     const ids = BUILD_PHASES;
     const n = ids.length;
     const step = n > 1 ? (PD.W - 2 * PD.padX) / (n - 1) : 0;
     const cx = (i) => PD.padX + i * step;
+    const cy = PD.nodeY;
+    const r = PD.r;
     let last = -1;
     for (let i = 0; i < n; i++) {
       if (started.has(ids[i]) || ended.has(ids[i])) last = i;
     }
     const allDone = ids.every((p) => ended.has(p));
+    const activeId = ids.find((id) => started.has(id) && !ended.has(id)) || null;
+    const failedId = failed ? activeId : null;
     const kids = [];
     for (let i = 0; i < n - 1; i++) {
-      const filled = allDone || i < last;
+      const done = allDone || i < last;
       kids.push(
         svg("line", {
           x1: cx(i),
-          y1: PD.top,
+          y1: cy,
           x2: cx(i + 1),
-          y2: PD.top,
-          class: "pd-seg" + (filled ? " pd-seg-done" : ""),
+          y2: cy,
+          class: "pd-seg" + (done ? " pd-seg-done" : ""),
         }),
       );
     }
+    // Left half-disc, drawn over a background circle so the track never
+    // shows through the open (right) half of an active/failed node.
+    const half = (i, cls) =>
+      svg("path", {
+        d: `M ${cx(i)} ${cy} L ${cx(i)} ${cy - r} A ${r} ${r} 0 0 0 ${cx(i)} ${cy + r} Z`,
+        class: cls,
+      });
     for (let i = 0; i < n; i++) {
       const id = ids[i];
-      const state = ended.has(id) ? "done" : started.has(id) ? "active" : "todo";
-      kids.push(
-        svg("circle", {
-          cx: cx(i),
-          cy: PD.top,
-          r: PD.r,
-          class: `pd-node pd-node-${state}`,
-        }),
-      );
-      const ly = PD.top + PD.r + 9;
+      let state;
+      if (ended.has(id)) state = "done";
+      else if (failedId === id) state = "failed";
+      else if (started.has(id)) state = "active";
+      else if (i < last) state = "skipped";
+      else state = "todo";
+      kids.push(svg("circle", { cx: cx(i), cy, r, class: "pd-bg" }));
+      if (state === "active") kids.push(half(i, "pd-half pd-half-active"));
+      else if (state === "failed") kids.push(half(i, "pd-half pd-half-failed"));
+      kids.push(svg("circle", { cx: cx(i), cy, r, class: `pd-node pd-node-${state}` }));
+      const ly = cy - r - 6;
       kids.push(
         svg(
           "text",
@@ -1423,7 +1448,7 @@
             x: cx(i),
             y: ly,
             transform: `rotate(-30 ${cx(i)} ${ly})`,
-            "text-anchor": "end",
+            "text-anchor": "start",
             class: `pd-label pd-label-${state}`,
           },
           PHASE_LABELS[id] || id,
@@ -1431,11 +1456,11 @@
       );
     }
     const reached = last < 0 ? 0 : allDone ? n : last + 1;
-    const status = allDone
-      ? "done"
-      : last < 0
-        ? "queued"
-        : PHASE_LABELS[ids[last]] || ids[last];
+    let status;
+    if (failedId) status = `failed at ${PHASE_LABELS[failedId] || failedId}`;
+    else if (allDone) status = "done";
+    else if (last < 0) status = "queued";
+    else status = PHASE_LABELS[ids[last]] || ids[last];
     return h(
       "div",
       { class: "phase-diagram" },
@@ -1449,7 +1474,11 @@
         },
         kids,
       ),
-      h("div", { class: "pd-status" }, `${reached}/${n} -- ${status}`),
+      h(
+        "div",
+        { class: "pd-status" + (failedId ? " pd-status-failed" : "") },
+        `${reached}/${n} -- ${status}`,
+      ),
     );
   }
 
@@ -2231,12 +2260,15 @@
     const outputsSlot = h("div", { class: "outputs-pane" });
     const phaseStarted = new Set();
     const phaseEnded = new Set();
+    let jobFailed = false;
     const phaseSlot = h("div", { class: "phase-pane" }, h("h2", null, "build phase"));
     const phaseStripSlot = h("div");
     phaseSlot.appendChild(phaseStripSlot);
     function updatePhaseStrip() {
       clear(phaseStripSlot);
-      phaseStripSlot.appendChild(renderPhaseDiagram(phaseStarted, phaseEnded));
+      phaseStripSlot.appendChild(
+        renderPhaseDiagram(phaseStarted, phaseEnded, { failed: jobFailed }),
+      );
     }
     updatePhaseStrip();
     // Events fold into a collapsed <details>: the new diagram carries
@@ -2298,6 +2330,12 @@
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
       ]);
+      // A job loaded in a terminal failure state marks its in-flight
+      // phase red straight away (replay of a finished failed build).
+      if (job && isJobFailure(job.state)) {
+        jobFailed = true;
+        updatePhaseStrip();
+      }
       const closure = runClosureMap(runIndex).get(job.run_id) || null;
       // Rebuild the title now that we know the owning build id +
       // whether the run is scratch. "builds / <buildId> / job <jobId>"
@@ -2371,6 +2409,12 @@
         } else if (ev && ev.kind === "phase-end" && ev.phase) {
           phaseEnded.add(ev.phase);
           updatePhaseStrip();
+        } else if (ev && ev.kind === "state-change" && ev.to) {
+          const failedNow = isJobFailure(ev.to);
+          if (failedNow !== jobFailed) {
+            jobFailed = failedNow;
+            updatePhaseStrip();
+          }
         }
       },
       (_e) => {

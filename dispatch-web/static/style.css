@@ -583,8 +583,11 @@ details.events-pane > summary {
 details.events-pane[open] > summary { margin-bottom: 0.4em; }
 
 /* Job-detail phase diagram: a fixed-size linear track of phase nodes,
-   one circle per BUILD_PHASE, connected by a line that fills green as
-   the build advances. Geometry is constant regardless of progress. */
+   one circle per BUILD_PHASE, connected by a line that fills blue as
+   the build advances. Geometry is constant regardless of progress.
+   Node states: done = solid green; active = half-filled green ring;
+   failed = half-filled red ring; skipped = green ring (open);
+   todo = grey ring (open). */
 .phase-diagram { margin-top: 0.3em; }
 .pd-svg {
   display: block;
@@ -593,22 +596,22 @@ details.events-pane[open] > summary { margin-bottom: 0.4em; }
   height: auto;
 }
 .pd-seg { stroke: var(--border); stroke-width: 3; }
-.pd-seg-done { stroke: var(--ok); }
-.pd-node { stroke-width: 2.5; fill: var(--bg-panel); }
+.pd-seg-done { stroke: #1f6feb; }
+.pd-bg { fill: var(--bg-panel); stroke: none; }
+.pd-node { stroke-width: 2.5; fill: none; }
 .pd-node-todo { stroke: var(--border); }
+.pd-node-skipped { stroke: var(--ok); }
+.pd-node-active { stroke: var(--ok); }
+.pd-node-failed { stroke: var(--fail); }
 .pd-node-done { stroke: var(--ok); fill: var(--ok); }
-.pd-node-active {
-  stroke: var(--running);
-  fill: var(--running);
-  animation: pd-pulse 1.1s ease-in-out infinite;
-}
-@keyframes pd-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
-}
+.pd-half { stroke: none; }
+.pd-half-active { fill: var(--ok); }
+.pd-half-failed { fill: var(--fail); }
 .pd-label { font-family: var(--mono); font-size: 12px; fill: var(--fg-mute); }
 .pd-label-done { fill: var(--fg); }
-.pd-label-active { fill: var(--running); font-weight: 600; }
+.pd-label-active { fill: var(--ok); font-weight: 600; }
+.pd-label-failed { fill: var(--fail); font-weight: 600; }
+.pd-label-skipped { fill: var(--fg-mute); }
 .pd-status {
   font-family: var(--mono);
   font-size: 0.9em;
@@ -616,6 +619,7 @@ details.events-pane[open] > summary { margin-bottom: 0.4em; }
   margin-top: 0.2em;
   font-variant-numeric: tabular-nums;
 }
+.pd-status-failed { color: var(--fail); font-weight: 600; }
 
 pre.log {
   font-family: var(--mono);
