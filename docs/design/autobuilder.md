@@ -173,9 +173,37 @@ a seed/from-source swap never dangles.
    ecosystem adds a generator, never a special case in the core. This
    import-graph generator is not implemented at MVP; the shape is fixed
    so it slots in without reworking the model.
-4. **Operator-declared.** The recipe's `[deps].extra_requires` carries
-   edges no generator can see -- a runtime dlopen, a hard data
-   dependency.
+4. **ELF dlopen note.** Read the `.note.dlopen` note (vendor `FDO`,
+   type `0x407c0c0a`) from each shipped ELF object and emit a requires
+   for each soname it declares. This is the FDO dlopen-metadata spec
+   (`man 3 SD_ELF_NOTE_DLOPEN`): a JSON array embedded at compile time
+   via the header-only `SD_ELF_NOTE_DLOPEN()` macro, one entry per
+   library the binary loads through `dlopen()` rather than linking.
+   These are precisely the edges generator 1 cannot see -- DT_NEEDED
+   carries nothing for a runtime `dlopen`, so a PAM stack, an NSS module
+   loader, a Mesa/PipeWire backend, or systemd's own optional libraries
+   link clean and then fail at first `dlopen` in a closure that didn't
+   happen to drag the library in. Where the providing upstream ships the
+   note, this generator recovers the edge from the binary itself --
+   byte-stable, reproducible, no recipe bookkeeping. Each note entry
+   carries:
+   - `soname`: one to five candidate sonames (version fallbacks),
+     satisfied if *any* is present -- an any-of group, not an AND set
+     (see "Resolution shape" below).
+   - `priority`: `required`, `recommended`, or `suggested`.
+   - `feature` / `description`: human-facing capability label and prose,
+     carried for the review UI; not resolution input.
+
+   Like every generator it emits a capability and stops -- it never
+   names a package. The capability namespace is `soname`, the same one
+   generator 1 emits into: a dlopen requires and a DT_NEEDED requires on
+   the same library are indistinguishable at closure time and dedup
+   against one soname index. No new namespace, no second resolver.
+5. **Operator-declared.** The recipe's `[deps].extra_requires` carries
+   edges no generator can see -- a hard data dependency, or a `dlopen`
+   whose provider does *not* ship the `.note.dlopen` note. With generator
+   4 in place this is the fallback for un-annotated upstreams, not the
+   primary path for dlopen edges.
 
 Because requires key off capabilities the provider declares (a soname,
 a module name) rather than build-time package names, the dangling-name
@@ -236,6 +264,62 @@ own coordinate is implicit (the header establishes it); only sonames,
 virtual names, and module exports are listed in `provides` -- the
 `interp` namespace has no `provides` side at all.
 
+dlopen priority and the closure model. The dlopen note's three-tier
+`priority` does not map onto the closure model today: urlinux has a
+single hard-requires tier and no weak/optional edge. Collapsing all
+three to hard requires over-links the floor (every `suggested` codec
+becomes mandatory); dropping the non-`required` tiers under-links (the
+edge the note exists to record is lost). Neither is acceptable as a
+silent default. Per the emit-and-stop principle -- the generator records
+what the binary declares and policy decides downstream -- the priority
+is carried verbatim into the wire and the closure/compose layer owns the
+policy. `required` edges merge byte-identically with DT_NEEDED edges
+(value `""`); `recommended`/`suggested` carry an explicit strength so a
+later weak-dependency tier (compose profile, image policy) can include
+or omit them without re-deriving anything. The authoritative schema
+lives in [`format.md`](format.md); proposed shape:
+
+    # a binary that dlopen's libxkbcommon, required
+    [deps.requires.soname]
+    "libxkbcommon.so.0" = ""              # required: identical to a DT_NEEDED edge
+
+    # an optional codec backend, suggested, with version fallback
+    [[deps.requires.soname_group]]
+    any = ["libavcodec.so.61", "libavcodec.so.60"]
+    strength = "suggested"
+
+The open schema question for `format.md` is whether the single-soname
+`required` case folds into the existing flat `deps.requires.soname`
+table (proposed above, for zero-diff dedup with DT_NEEDED) while only
+multi-soname or non-`required` entries use the `soname_group` array, or
+whether all dlopen edges use the group form for uniformity. The former
+is preferred: it keeps the common case a no-op against the existing
+index and confines the new shape to entries that genuinely need it.
+
+dlopen resolution shape. The multi-soname any-of group is a genuinely
+new resolution shape: the existing `soname` requires table is a flat AND
+set, but a dlopen entry with `soname = ["libfoo.so.6", "libfoo.so.5"]`
+is satisfied by *either*. Closure resolution gains one rule: a
+`soname_group` is satisfied when at least one member resolves against
+the target repo's soname provide index, unsatisfied only when none do. A
+`required` group with no member present is a hard closure error exactly
+as a missing DT_NEEDED soname is; a `suggested` group with none present
+is dropped per policy, not an error.
+
+dlopen primitive placement. The note walk is a read-only ELF question
+and belongs in `elf-read` next to `dynamic_deps` and `build_id`, a
+`dlopen_notes(data) -> Vec<String>` returning the raw JSON payload
+string(s) with the caller doing the parse. `elf-read` stays JSON-free
+(no serde_json in the foundational utility); `autobuilder-core`'s
+autodep pass owns the JSON parse and the capability emit, alongside its
+existing DT_NEEDED and shebang passes. This mirrors how the FDO tooling
+exposes it (`systemd-analyze dlopen-metadata <binary>`) without taking a
+runtime dependency on systemd. Emitting the note from urlinux's own
+builds (the producer side of the spec) is deferred: it matters only once
+we ship first-party binaries that `dlopen`, and is purely additive when
+we do -- a build flag and a macro in the affected sources, no change to
+the consumption model above.
+
 Contents are not pruned, with the single skeleton exception above. A
 package's pkg-meta lists every path it installs, including directories
 it co-owns; the install layer reconciles co-ownership. The only paths
@@ -255,7 +339,9 @@ Implementation surfaces: `autobuilder-core` manifest-emit retires the
 contents-pruning and derived-requires passes built against the closure
 derived-requires pass built against the closure ownership map (the
 derived-requires map is removed) and gains the DT_NEEDED autodep pass
-(`src/elf.rs`, via the `object` crate). The build closure
+(`src/elf.rs`, via the `object` crate); the dlopen-note pass lands in
+the same surface, parsing the payloads `elf-read::dlopen_notes` returns.
+The build closure
 (`RunConfig.closure_manifests`) is consumed by exactly one emit pass --
 the skeleton-directory prune above -- and is otherwise reserved for
 future closure-aware passes. `pkg-format` defines the capability-keyed
