@@ -636,9 +636,33 @@ fn run_real_pipeline(
         })?,
         arch: "x86_64".to_string(),
     });
-    phase_start("build");
+    // Fine-grained progress: the worker emits one PhaseStart/PhaseEnd
+    // per configure/build/install the winning probe runs, suffixed `1`
+    // for the first build pass and `2` for the reproducibility re-build,
+    // so the job-detail diagram lights configure1/build1/install1 ...
+    // configure2/build2/install2 individually instead of one coarse
+    // "build"/"repro" cell. A probe without a configure phase (make,
+    // cargo) simply never fires that label -- the diagram skips it.
     let first_started = Instant::now();
-    let first = autobuilder_core::run(
+    let p1_start: std::cell::RefCell<Option<Instant>> = std::cell::RefCell::new(None);
+    let on_phase_1 = |name: &str, b: autobuilder_core::PhaseBoundary| {
+        let label = format!("{name}1");
+        match b {
+            autobuilder_core::PhaseBoundary::Start => {
+                *p1_start.borrow_mut() = Some(Instant::now());
+                phase_start(&label);
+            }
+            autobuilder_core::PhaseBoundary::End => {
+                let secs = p1_start
+                    .borrow_mut()
+                    .take()
+                    .map(|t| t.elapsed().as_secs())
+                    .unwrap_or(0);
+                phase_end(&label, secs);
+            }
+        }
+    };
+    let first = autobuilder_core::run_with_progress(
         &recipe.tree,
         &probes,
         &autobuilder_core::RunConfig {
@@ -655,9 +679,9 @@ fn run_real_pipeline(
             cve_journal_path: cve_journal_path.clone(),
         },
         Some(&privkey),
+        Some(&on_phase_1),
     )?;
     let first_elapsed_ms = first_started.elapsed().as_millis();
-    phase_end("build", (first_elapsed_ms / 1000) as u64);
 
     for warning in &first.warnings {
         eprintln!(
@@ -702,9 +726,26 @@ fn run_real_pipeline(
     })?;
     point_build_symlink(&build_link, &second_target)?;
     eprintln!("worker: starting reproducibility re-build");
-    phase_start("repro");
     let second_started = Instant::now();
-    let second = autobuilder_core::run(
+    let p2_start: std::cell::RefCell<Option<Instant>> = std::cell::RefCell::new(None);
+    let on_phase_2 = |name: &str, b: autobuilder_core::PhaseBoundary| {
+        let label = format!("{name}2");
+        match b {
+            autobuilder_core::PhaseBoundary::Start => {
+                *p2_start.borrow_mut() = Some(Instant::now());
+                phase_start(&label);
+            }
+            autobuilder_core::PhaseBoundary::End => {
+                let secs = p2_start
+                    .borrow_mut()
+                    .take()
+                    .map(|t| t.elapsed().as_secs())
+                    .unwrap_or(0);
+                phase_end(&label, secs);
+            }
+        }
+    };
+    let second = autobuilder_core::run_with_progress(
         &recipe.tree,
         &probes,
         &autobuilder_core::RunConfig {
@@ -721,10 +762,13 @@ fn run_real_pipeline(
             cve_journal_path: None,
         },
         Some(&privkey),
+        Some(&on_phase_2),
     )?;
     let second_elapsed_ms = second_started.elapsed().as_millis();
+    phase_start("repocompare");
+    let compare_started = Instant::now();
     assert_reproducible(&first, &second)?;
-    phase_end("repro", (second_elapsed_ms / 1000) as u64);
+    phase_end("repocompare", compare_started.elapsed().as_secs());
     eprintln!(
         "worker: reproducibility gate passed ({} manifest(s)) in {} ms",
         first.manifests.len(),

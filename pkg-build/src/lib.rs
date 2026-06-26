@@ -13,7 +13,10 @@ pub use canonical::{canonical_build_hostname, is_reserved_env_key};
 pub use error::Error;
 pub use output::{BuildOutput, CheckRun, EnvHash};
 pub use plan::{BuildPlan, CheckPlan, LuaScript, Phase};
-pub use run::{run, run_check, run_with_strip, run_with_timeout, run_with_timeout_hostname};
+pub use run::{
+    PhaseBoundary, run, run_check, run_with_strip, run_with_strip_cb, run_with_timeout,
+    run_with_timeout_hostname,
+};
 pub use staging::entry_digest_bytes;
 pub use strip::StripPolicy;
 

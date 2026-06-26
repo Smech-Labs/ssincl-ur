@@ -83,6 +83,30 @@ pub fn run_with_strip(
     hostname: Option<String>,
     strip: StripPolicy,
 ) -> Result<BuildOutput, Error> {
+    run_with_strip_cb(plan, staging, phase_timeout, hostname, strip, None)
+}
+
+/// Boundary handed to a phase-progress callback: `Start` fires just
+/// before a configure/build/install phase launches, `End` just after it
+/// exits zero. A failing phase fires `Start` but never `End`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhaseBoundary {
+    Start,
+    End,
+}
+
+/// Like [`run_with_strip`], but invokes `on_phase` around each
+/// command phase so a caller can surface fine-grained progress. The
+/// phase name is the same `&str` [`Phase::name`] returns
+/// (configure/build/install/check). Lua phases are not reported.
+pub fn run_with_strip_cb(
+    plan: BuildPlan,
+    staging: &Path,
+    phase_timeout: Option<Duration>,
+    hostname: Option<String>,
+    strip: StripPolicy,
+    on_phase: Option<&dyn Fn(&str, PhaseBoundary)>,
+) -> Result<BuildOutput, Error> {
     let phase_timeout = phase_timeout.unwrap_or(PHASE_TIMEOUT);
     plan.validate()?;
     if !staging.is_absolute() {
@@ -132,6 +156,9 @@ pub fn run_with_strip(
             phase_timeout,
             hostname.clone(),
         )?;
+        if let Some(cb) = on_phase {
+            cb(phase.name(), PhaseBoundary::Start);
+        }
         let banner = format!("=== phase: {} ===\n", phase.name());
         tee_to_stderr(&mut log, banner.as_bytes());
         let trace_start = log.len();
@@ -157,6 +184,9 @@ pub fn run_with_strip(
                 status,
                 log,
             });
+        }
+        if let Some(cb) = on_phase {
+            cb(phase.name(), PhaseBoundary::End);
         }
     }
 

@@ -282,6 +282,21 @@ pub fn run(
     config: &RunConfig,
     signing_key: Option<&PrivateKey>,
 ) -> Result<BuildResult, Error> {
+    run_with_progress(tree, probes, config, signing_key, None)
+}
+
+/// Like [`run`], but invokes `on_phase` around each configure/build/
+/// install phase the winning probe(s) execute, so a caller (the worker)
+/// can emit fine-grained progress events. The phase name is the probe's
+/// own (configure/build/install); the callback runs per probe, so a
+/// multi-probe build reports each probe's phases in turn.
+pub fn run_with_progress(
+    tree: &UpstreamTree,
+    probes: &[Box<dyn Probe>],
+    config: &RunConfig,
+    signing_key: Option<&PrivateKey>,
+    on_phase: Option<&dyn Fn(&str, pkg_build::PhaseBoundary)>,
+) -> Result<BuildResult, Error> {
     let mut phases = PhaseLog::new();
     let (stripped_prefix, selected) =
         materialize_and_select(tree, probes, config, &mut phases)?;
@@ -345,8 +360,14 @@ pub fn run(
             )
         })
     });
-    let outputs =
-        execute_build_plans(plans, &config.work_root, phase_timeout, build_hostname, config.strip)?;
+    let outputs = execute_build_plans(
+        plans,
+        &config.work_root,
+        phase_timeout,
+        build_hostname,
+        config.strip,
+        on_phase,
+    )?;
     // Post-build runner resolution: a `[check].runner` force-pick wins, else
     // auto-detect (gtest binaries in the built tree), else the build probe's
     // default. `gtest` swaps the command to run the detected binaries; an
@@ -1788,6 +1809,7 @@ fn execute_build_plans(
     phase_timeout: Option<std::time::Duration>,
     hostname: Option<String>,
     strip: StripPolicy,
+    on_phase: Option<&dyn Fn(&str, pkg_build::PhaseBoundary)>,
 ) -> Result<Vec<(String, BuildOutput)>, Error> {
     let staging_root = work_root.join("staging");
     let mut outputs = Vec::with_capacity(plans.len());
@@ -1803,12 +1825,13 @@ fn execute_build_plans(
         // time the call returns. Just mark the probe boundary so
         // operators reading the log can see which probe owned the
         // phases that just ran.
-        let output = pkg_build::run_with_strip(
+        let output = pkg_build::run_with_strip_cb(
             plan,
             &staging,
             phase_timeout,
             hostname.clone(),
             strip,
+            on_phase,
         )
         .map_err(|e| {
             if let pkg_build::Error::PhaseFailed { phase, status, .. } = &e {
