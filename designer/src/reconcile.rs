@@ -43,9 +43,11 @@ use std::io;
 use std::path::Path;
 
 use crate::closure::recipe_nvr;
+use crate::config::RegistrySet;
 use crate::error::Error;
 use crate::journal::Journal;
 use crate::model::TargetState;
+use crate::rows::Target;
 
 /// What [`reconcile_registry_with_targets`] actually did. Surfaced
 /// to the caller so the startup log can show each advance.
@@ -91,15 +93,61 @@ pub fn reconcile_registry_with_targets(
     journal: &Journal,
     canonical_root: &Path,
 ) -> Result<ReconcileOutcome, Error> {
+    let mut outcome = ReconcileOutcome::default();
+    advance_proposed_against_registry(journal, canonical_root, None, None, &mut outcome)?;
+    heal_promoted_targets(journal, &mut outcome)?;
+    Ok(outcome)
+}
+
+/// Reconcile every configured registry against its proposed targets.
+/// Each registry's `registry.toml` is compared only against targets
+/// whose closure resolves to that registry (a `None` closure registry
+/// resolves to the set's default), so a same-name recipe proposed in
+/// two registries advances in the right one. The promoted-target heal
+/// runs once across all registries.
+pub fn reconcile_registry_set(
+    journal: &Journal,
+    set: &RegistrySet,
+) -> Result<ReconcileOutcome, Error> {
+    let mut outcome = ReconcileOutcome::default();
+    let default = set.default_name();
+    for (registry, root) in set.roots() {
+        advance_proposed_against_registry(journal, root, Some(registry), default, &mut outcome)?;
+    }
+    heal_promoted_targets(journal, &mut outcome)?;
+    Ok(outcome)
+}
+
+/// Walk one registry's `registry.toml` and advance the `Proposed`
+/// targets whose candidate matches canonical. When `only_registry` is
+/// set, targets are first filtered to those whose closure resolves to
+/// it (so the multi-registry sweep doesn't advance a target against
+/// the wrong registry's tree). `None` keeps the single-root behaviour
+/// -- every same-named proposed target is a candidate.
+fn advance_proposed_against_registry(
+    journal: &Journal,
+    canonical_root: &Path,
+    only_registry: Option<&str>,
+    default_registry: Option<&str>,
+    outcome: &mut ReconcileOutcome,
+) -> Result<(), Error> {
     let registry_path = canonical_root.join("registry.toml");
     let names = match read_registered_recipe_names(&registry_path)? {
         Some(n) => n,
-        None => return Ok(ReconcileOutcome::default()),
+        None => return Ok(()),
     };
 
-    let mut outcome = ReconcileOutcome::default();
     for name in &names {
-        let matches = journal.list_targets_by_name_in_state(name, TargetState::Proposed)?;
+        let mut matches = journal.list_targets_by_name_in_state(name, TargetState::Proposed)?;
+        if let Some(registry) = only_registry {
+            let mut kept = Vec::with_capacity(matches.len());
+            for t in matches {
+                if target_resolves_to_registry(journal, &t, registry, default_registry)? {
+                    kept.push(t);
+                }
+            }
+            matches = kept;
+        }
         if matches.is_empty() {
             outcome.no_proposed_target.push(name.clone());
             continue;
@@ -140,16 +188,37 @@ pub fn reconcile_registry_with_targets(
             }
         }
     }
+    Ok(())
+}
 
-    // Heal any pre-existing `Promoted` + `pending` artifacts the
-    // per-name advance above could not reach (the target is already
-    // out of `Proposed`, so the registry walk never inspects it).
+/// True when `target`'s closure resolves to `registry` -- the closure's
+/// own `registry` column, or `default_registry` when it has none.
+fn target_resolves_to_registry(
+    journal: &Journal,
+    target: &Target,
+    registry: &str,
+    default_registry: Option<&str>,
+) -> Result<bool, Error> {
+    let closure = journal.get_closure(&target.closure_id)?;
+    let effective = closure
+        .and_then(|c| c.registry)
+        .or_else(|| default_registry.map(|s| s.to_string()));
+    Ok(effective.as_deref() == Some(registry))
+}
+
+/// Heal any pre-existing `Promoted` + `pending` artifacts the per-name
+/// advance could not reach (the target is already out of `Proposed`,
+/// so the registry walk never inspects it).
+fn heal_promoted_targets(
+    journal: &Journal,
+    outcome: &mut ReconcileOutcome,
+) -> Result<(), Error> {
     for (pid, tid, name) in journal.supersede_pending_proposals_on_promoted_targets()? {
         outcome
             .superseded
             .push((name, pid.as_str().to_string(), tid.as_str().to_string()));
     }
-    Ok(outcome)
+    Ok(())
 }
 
 /// Parse the `[[recipe]]` array from a `registry.toml`. Each
@@ -199,18 +268,19 @@ pub fn read_registered_recipe_names(registry: &Path) -> Result<Option<Vec<String
 /// number of advances so callers can decide whether to also log a
 /// summary.
 ///
-/// `canonical_root` is optional because not every deployment
-/// configures it; an absent root is a clean no-op (no reconcile
-/// possible, no warning printed).
+/// `set` may be empty because not every deployment configures a
+/// registry; an empty set is a clean no-op (no reconcile possible, no
+/// warning printed). A multi-registry set is swept registry by
+/// registry, each against its own proposed targets.
 pub fn reconcile_and_log(
     journal: &Journal,
-    canonical_root: Option<&Path>,
+    set: &RegistrySet,
     invocation_tag: &str,
 ) -> usize {
-    let Some(root) = canonical_root else {
+    if set.is_empty() {
         return 0;
-    };
-    match reconcile_registry_with_targets(journal, root) {
+    }
+    match reconcile_registry_set(journal, set) {
         Ok(out) => {
             for (name, id) in &out.advanced {
                 eprintln!(
@@ -352,6 +422,63 @@ mod tests {
             .unwrap()
             .unwrap()
             .state
+    }
+
+    #[test]
+    fn registry_set_routes_reconcile_per_closure() {
+        use crate::config::{Config, RegistryRoot};
+        use crate::model::ClosureState;
+        let tmp = tempdir().unwrap();
+        let j = open_journal(tmp.path());
+
+        // Two registries both listing "foo", at different canonical NVRs.
+        let dev_root = tmp.path().join("dev");
+        let staging_root = tmp.path().join("staging");
+        write_recipe(&dev_root.join("recipes/foo"), "foo", "1.0", 1);
+        write_registry(&dev_root, &["foo"]);
+        write_recipe(&staging_root.join("recipes/foo"), "foo", "2.0", 1);
+        write_registry(&staging_root, &["foo"]);
+
+        // A dev closure and a staging closure, each with a Proposed
+        // "foo" whose candidate matches ITS registry's canonical NVR.
+        let c_dev = j
+            .insert_closure_with_state(
+                &NewClosure { name: "cd".into(), spec_path: String::new() },
+                ClosureState::Active,
+                None,
+                Some("dev"),
+            )
+            .unwrap();
+        let cand_dev = write_recipe(&tmp.path().join("cand/dev/foo"), "foo", "1.0", 1);
+        seed_target_at(&j, &c_dev, "foo", TargetState::Proposed, cand_dev.to_str().unwrap());
+
+        let c_stg = j
+            .insert_closure_with_state(
+                &NewClosure { name: "cs".into(), spec_path: String::new() },
+                ClosureState::Active,
+                None,
+                Some("staging"),
+            )
+            .unwrap();
+        let cand_stg = write_recipe(&tmp.path().join("cand/stg/foo"), "foo", "2.0", 1);
+        seed_target_at(&j, &c_stg, "foo", TargetState::Proposed, cand_stg.to_str().unwrap());
+
+        let mut cfg = Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.canonical_registry_name = None;
+        cfg.registries = vec![
+            RegistryRoot { name: "dev".into(), root: dev_root.to_str().unwrap().into() },
+            RegistryRoot { name: "staging".into(), root: staging_root.to_str().unwrap().into() },
+        ];
+        let set = cfg.registry_set();
+
+        let outcome = reconcile_registry_set(&j, &set).unwrap();
+        // Both advance, each against its own registry's tree. A single
+        // shared root would have stranded staging (2.0-1 vs dev's
+        // 1.0-1) in left_proposed -- the per-closure filter is what
+        // lets each advance correctly.
+        assert_eq!(outcome.advanced.len(), 2, "{outcome:?}");
+        assert!(outcome.left_proposed.is_empty(), "{outcome:?}");
     }
 
     #[test]

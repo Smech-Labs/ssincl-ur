@@ -78,7 +78,7 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         .as_deref()
         .and_then(|p| p.parent())
         .map(|p| p.join("scratch"));
-    designer::reconcile_and_log(&journal, canonical_root.as_deref(), "designer-mcp serve");
+    designer::reconcile_and_log(&journal, &registry_set, "designer-mcp serve");
     let mut ctx = mcp::Context::with_pidfile(&journal, dirs.pid_path.clone())
         .with_data_dirs(dirs.clone())
         .with_registry_set(registry_set);

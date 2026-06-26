@@ -277,11 +277,8 @@ impl Runner {
         // registry.toml before the loop starts dispatching. See
         // `crate::reconcile` for what this catches and why it's
         // safe to run on every Runner::open.
-        let canonical_root = config
-            .canonical_recipes_root
-            .as_deref()
-            .map(std::path::Path::new);
-        crate::reconcile::reconcile_and_log(&journal, canonical_root, "designer run");
+        let registry_set = config.registry_set();
+        crate::reconcile::reconcile_and_log(&journal, &registry_set, "designer run");
         Ok(Self {
             journal,
             dispatcher,

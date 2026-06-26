@@ -2416,19 +2416,11 @@ fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     // just degrade to their not-configured placeholders.
     let cfg = Config::read(&dirs.config_path).ok();
     let registry_set = cfg.as_ref().map(|c| c.registry_set()).unwrap_or_default();
-    // Default registry's root: what the startup reconcile sweeps and
-    // the contents overlay resolves against. Per-closure approve
-    // routing uses the full `registry_set` threaded into run_review.
-    let canonical_recipes_root = registry_set.root_for(None).map(|p| p.to_path_buf());
-    // Bring target rows back in sync with the canonical
+    // Bring target rows back in sync with each registry's
     // registry.toml before the TUI reads its first batch. See
     // `designer::reconcile` for what this catches and why it's
     // safe to run on every TUI start.
-    designer::reconcile_and_log(
-        &journal,
-        canonical_recipes_root.as_deref(),
-        "designer review",
-    );
+    designer::reconcile_and_log(&journal, &registry_set, "designer review");
     let scratch_stage_repo_root = cfg
         .as_ref()
         .and_then(|c| c.scratch_stage_repo_root.clone())
