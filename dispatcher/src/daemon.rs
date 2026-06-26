@@ -438,10 +438,18 @@ async fn converge_loop(app: AppState) {
         }
 
         // This pass woke on the timer or a build completion -- either way a
-        // publish may have landed. Refresh the search index (hash-gated, so a
-        // no-op pass is cheap). Best-effort; never blocks convergence.
+        // publish may have landed. Kick off a search-index refresh
+        // (hash-gated, so a no-op pass is cheap), but DO NOT await it.
+        // refresh() holds a Mutex<Connection> across a full reconcile;
+        // awaiting it here would couple convergence to that lock, so a
+        // slow or contended refresh (e.g. racing the startup backfill, or
+        // a large reconcile) silently wedges the whole loop -- observed in
+        // the field. Fire-and-forget on a detached task; concurrent
+        // refreshes serialize on the Mutex harmlessly.
         if let Some(si) = app.search_index.clone() {
-            let _ = tokio::task::spawn_blocking(move || si.refresh()).await;
+            tokio::spawn(async move {
+                let _ = tokio::task::spawn_blocking(move || si.refresh()).await;
+            });
         }
     }
 }
