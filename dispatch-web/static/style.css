@@ -604,7 +604,7 @@ details.events-pane[open] > summary { margin-bottom: 0.4em; }
 .pd-node-skipped { stroke: var(--ok); }
 .pd-node-active { stroke: var(--ok); }
 .pd-node-failed { stroke: var(--fail); }
-.pd-node-done { stroke: var(--ok); fill: var(--ok); }
+.pd-node-done { stroke: #1f6feb; fill: #1f6feb; }
 .pd-half { stroke: none; }
 .pd-half-active { fill: var(--ok); }
 .pd-half-failed { fill: var(--fail); }
