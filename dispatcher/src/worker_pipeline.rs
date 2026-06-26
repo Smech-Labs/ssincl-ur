@@ -1035,7 +1035,16 @@ fn assemble_sysroot_if_needed(
     // back relative to the template; rejoin them onto this job's sysroot
     // and fold them into the accumulator so pass 2's writes still
     // precede pass 1's restrictive modes.
-    let stage0_install = resolve_floor_install(&stage0.root, floor_base)?;
+    // Curate only our-built buildroots. The stage0 seed is the externally
+    // imported Fedora floor: already tiny (~255MB, stripped) and
+    // Fedora-named (libtinfo lives in `ncurses-libs`, not our `ncurses`),
+    // so an our-name [floor].base resolves incompletely against it -- a
+    // curated seed floor silently loses libtinfo and the like, breaking
+    // /bin/sh. Leave the seed wholesale; curation targets the huge native
+    // floors (bootstrap-stage1's wholesale set was 27GB of unstripped
+    // llvm + kernel source).
+    let effective_base: &[String] = if buildroot_name == "stage0" { &[] } else { floor_base };
+    let stage0_install = resolve_floor_install(&stage0.root, effective_base)?;
     let floor = crate::floor_cache::ensure_floor(cache_root, &stage0.root, &stage0_install)?;
     crate::floor_cache::clone_tree(&floor.tree, &sysroot_dir)?;
     all_pending.extend(
