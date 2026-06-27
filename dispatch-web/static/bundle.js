@@ -3502,7 +3502,11 @@
             "tr",
             null,
             h("td", null, c.closure),
-            h("td", null, c.registry || "(default)"),
+            h(
+              "td",
+              null,
+              h("span", { class: "id-registry" }, c.registry || "(default)"),
+            ),
             h(
               "td",
               null,
@@ -3516,7 +3520,7 @@
               ),
             ),
             h("td", null, nvr),
-            h("td", null, c.state),
+            h("td", { class: stateClass(c.state) }, c.state),
           );
         }),
       ),
