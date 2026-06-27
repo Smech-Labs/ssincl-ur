@@ -4,6 +4,28 @@ spec = "docs/design/debuginfo.md"
 progress_pct = 75
 last_updated = "2026-06-27"
 notes = """
+2026-06-27: debugsrc generation assigned to this crate. Validation of
+the bc 1.08.2 debug subpackage (gdb steps main.c by line, resolves
+symbols/locals via the build-id .debug, but shows "No such file or
+directory" for source text) confirmed the chain works end-to-end except
+that no package ships the DWARF-referenced sources -- only the kernel's
+bespoke `source` subpkg (unrelated) carries any. debuginfo.md currently
+lists debugsrc under Deferred; the decision is to un-defer it and own
+*generation* here, since the work consumes the exact DWARF this crate
+just separated and runs at the same pipeline hook (after install, source
+tree still at /build, before walk_staging). Plan:
+  - Read the source-file list from the separated .debug DWARF, copy
+    those files out of the build tree into /usr/src/debug/<N>-<V>/...,
+    and rewrite DW_AT_comp_dir/DW_AT_name so gdb resolves the shipped
+    path. The byte-level DWARF rewrite is delegated to `debugedit`
+    (elfutils), behind a trait the way EuStripSeparator already wraps
+    eu-strip -- keep orchestration here, the external tool swappable.
+  - Routing is NOT this crate's job: autobuilder-classify gets a
+    /usr/src/debug/** -> debugsrc rule, symmetric to its existing
+    /usr/lib/debug/** -> debug rule.
+  - debuginfo.md must be updated first (Deferred -> owned-by-pkg-strip
+    via debugedit); that is a shared-docs edit for the maintainer.
+
 2026-06-27: scan_dir, strip_tree, strip_entries, read_build_id, EuStripSeparator, and all layout helpers in layout.rs are fully implemented; 16 tests in tests/units.rs achieve 100% mutation kill rate (41 mutants, 0 missed). The only remaining gaps are integration into pkg-build (another crate's lane), an autobuilder-classify rule for /usr/lib/debug/**, and a 32-bit ARM build-id extraction test -- none are in this crate's own source. progress_pct 60 understates the actual state since all crate-internal logic is complete.
 
 2026-06-13: cargo-mutants sweep -- 41 mutants, 40 caught / 0 missed / 1 unviable (100% kill rate). Added tests for the big-endian (ELFDATA2MSB) e_type read in scan, strip_tree non-empty outcome, EuStripSeparator surfacing eu-strip non-zero/spawn failure as Err, and the build_id_link_path len-3 (< vs <=) boundary.
@@ -78,6 +100,9 @@ Still open:
   - autobuilder-classify rule: /usr/lib/debug/** -> debuginfo.
   - Real-ELF build-id extraction test (32-bit arm still uncovered).
   - Coverage/mutation gates to mvp.
+  - debugsrc generation (see 2026-06-27): DWARF source-list + copy into
+    /usr/src/debug + debugedit comp_dir rewrite, behind a Separator-style
+    trait. Update debuginfo.md first.
 
 2026-05-29: Crate scaffolded.
 
@@ -94,4 +119,7 @@ boundary against its sandbox.
 
 [blockers]
 internal = []
-external = ["eu-strip (elfutils) available in the build environment"]
+external = [
+    "eu-strip (elfutils) available in the build environment",
+    "debugedit (elfutils) available in the build environment -- for debugsrc DWARF comp_dir rewrite",
+]

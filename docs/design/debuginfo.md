@@ -119,7 +119,12 @@ ahead of the lib rule:
 ```rust
 Rule::fixed("/usr/lib/debug/**", "debug"),
 Rule::fixed("/usr/lib*/lib*-gdb.py", "debug"),
+Rule::fixed("/usr/src/debug/**", "debugsrc"),
 ```
+
+The third rule routes the DWARF-referenced sources (see
+[Debugsrc](#debugsrc-dwarf-referenced-sources) below) to their own
+`debugsrc` subpackage, symmetric to the `/usr/lib/debug` rule.
 
 No new "split" concept in the classifier. Everything under
 `/usr/lib/debug` -- both the real `.debug` files and the
@@ -132,12 +137,12 @@ runtime binaries route to `bin`/`lib` as before.
 
 **One `debug` subpackage per package**, covering the debug
 data for binaries from *all* of that package's runtime subpackages
-(bin, lib, ...). Per-subpackage debug splits (Fedora's
-`foo-libs-debuginfo`) and a separate source package
-(`/usr/src/debug/**`, name `debugsrc` reserved) are modern-Fedora
-refinements that do not earn their complexity during bring-up. The
-build-id layout chosen here keeps the door open for both without a
-format change.
+(bin, lib, ...). The DWARF-referenced sources ship separately in a
+`debugsrc` subpackage (see [Debugsrc](#debugsrc-dwarf-referenced-sources)).
+Per-subpackage debug splits (Fedora's `foo-libs-debuginfo`) remain a
+modern-Fedora refinement that does not earn its complexity during
+bring-up; the build-id layout chosen here keeps the door open for it
+without a format change.
 
 ### No auto-Requires
 
@@ -193,6 +198,41 @@ build_id = "abcdef0123...456"   # optional; present only on ELF with a build-id
 - **Symlinks** -- never followed; only real ELF files are
   processed.
 
+## Debugsrc: DWARF-referenced sources
+
+A separated `.debug` file carries DWARF line tables, so gdb can map
+an address to `main.c:170` and step by line -- but the DWARF records
+only *paths* (`/build/...` comp-dir plus relative names like
+`./bc/main.c`), not source text. Without the sources on disk gdb
+reports `No such file or directory` at every step. The `debugsrc`
+subpackage ships those sources under `/usr/src/debug/<name>-<version>/`
+so a developer who installs `debug` + `debugsrc` gets full
+source-level stepping.
+
+**Owned by `pkg-strip`.** Generation runs at the same pipeline hook
+as the strip pass -- after install, while the build tree is still
+present at `/build`, before `walk_staging` hashes staging -- because
+it consumes the very DWARF the strip pass just separated. For each
+stripped binary:
+
+1. Enumerate the source files the `.debug` DWARF references.
+2. Copy those files out of the build tree into
+   `/usr/src/debug/<name>-<version>/...` in staging.
+3. Rewrite `DW_AT_comp_dir`/`DW_AT_name` in the `.debug` file so the
+   recorded paths resolve to the shipped `/usr/src/debug` location.
+
+The byte-level DWARF rewrite (step 3) and the source-list extraction
+(step 1) are delegated to **`debugedit`** (elfutils), behind a trait
+the way the section split is delegated to `eu-strip` via `Separator`.
+The external tool stays swappable for a future Rust-native DWARF
+editor; `pkg-strip` owns the orchestration and the staging layout.
+
+Classification needs no new concept: `/usr/src/debug/** -> debugsrc`
+is one path-glob rule (see [Classification](#classification-single-debug-subpackage)
+above), symmetric to the `/usr/lib/debug` rule. Like `debug`, the
+`debugsrc` subpackage carries no automatic `Requires`; it is an
+explicit operator opt-in.
+
 ## Reproducibility
 
 Stripping is exactly the kind of step that silently introduces
@@ -214,16 +254,20 @@ byte-identical `.debug` files. Drift in either blocks merge. This
 is enforced from the first commit of the strip work, not bolted on
 later.
 
+The `debugsrc` payload and the `debugedit` comp-dir rewrite fall
+under the same gate: the copied sources and the rewritten `.debug`
+files must both be byte-identical across a twice-built package. The
+`/build` pivot already pins the comp-dir string the rewrite reads
+from, so the rewritten paths are deterministic given deterministic
+DWARF.
+
 ## Deferred
 
-- **debugsrc** (`/usr/src/debug/**`; name reserved) -- requires
-  capturing the build's source tree into staging; revisit when
-  there is demand.
 - **Per-subpackage debug splits** -- the layout supports it; split
   only if a single `debug` proves too coarse in practice.
 - **debuginfod endpoint** and a **build-id -> package index** --
   both fall out of the recorded `build_id` field; future repo-side
   work, out of scope here.
-- **Fully Rust-native separation** -- replace the `eu-strip`
-  invocation once the behavior is pinned and a Rust DWARF splitter
-  is worth maintaining.
+- **Fully Rust-native separation** -- replace the `eu-strip` and
+  `debugedit` invocations once the behavior is pinned and a Rust
+  DWARF splitter/editor is worth maintaining.

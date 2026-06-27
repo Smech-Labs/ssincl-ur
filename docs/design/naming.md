@@ -54,10 +54,9 @@ Default subpackages emitted by the autobuilder:
 | `info` | `/usr/share/info/**` |
 | `lang/<L>` | `/usr/share/locale/<L>/**` per-locale translations |
 | `debug` | `/usr/lib/debug/**` (separated debug data, see [`debuginfo.md`](debuginfo.md)) |
+| `debugsrc` | `/usr/src/debug/**` (DWARF-referenced sources, see [`debuginfo.md`](debuginfo.md)) |
 | `data` | The default: anything not classified elsewhere |
 | `tests` | optional, when a probe declares them separable |
-
-The name `debugsrc` is reserved for a future `/usr/src/debug/**` split.
 
 When a package emits both `bin` and `data`, the autobuilder adds an implicit same-version `Requires` from `bin` to `data`: a program's non-code payload (`/usr/share`, `/etc`, ...) always installs with it, while data-only consumers can still take `data` alone.
 
