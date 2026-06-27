@@ -536,6 +536,12 @@ now core, not future work:
   proxy), proposal / suggestion / test-verdict decisions, closure
   pause / resume / abandon / reap, and upstream curate (disable / assign) --
   all carrying the operator token, RBAC-gated upstream.
+- **Recipe editor.** An in-browser CodeMirror editor for authoring and
+  editing recipes (edit-existing, new-from-URL, live lint + format, save
+  as candidate, build & preview), backed by the `designer-api` recipe
+  language-server endpoints. It is the one bundled frontend asset
+  (`static/editor.js`, built from `editor/` via esbuild; lazy-loaded on
+  the editor routes). See [`submission-ui.md`](submission-ui.md).
 
 ## Out of scope
 
