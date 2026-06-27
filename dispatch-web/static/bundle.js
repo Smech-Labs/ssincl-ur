@@ -6631,6 +6631,25 @@
     const wrap = h("div", { class: "designer-target-detail" });
     const t = d.target;
 
+    // Prominent edit affordance: open this target's candidate recipe in
+    // the editor. Only when it has a candidate (recipe_path set).
+    if (t.recipe_path) {
+      wrap.appendChild(
+        h(
+          "div",
+          { class: "recipe-actions" },
+          h(
+            "a",
+            {
+              class: "btn",
+              href: `#/candidates/${encodeURIComponent(d.closure_name)}/${encodeURIComponent(t.name)}`,
+            },
+            "edit recipe",
+          ),
+        ),
+      );
+    }
+
     // Meta row: parent closure (link back to #/designer), state,
     // topo rank, recipe path, attempts used vs budget hint, upstream
     // URL, last updated. Each cell is a self-describing label so the
