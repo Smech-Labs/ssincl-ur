@@ -84,6 +84,25 @@ impl GcPlan {
     }
 }
 
+/// Human-readable byte count in binary units, one decimal place. KiB
+/// is the floor unit, so sub-KiB values still read as `0.0 KiB`.
+pub fn fmt_bytes(n: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    const TIB: f64 = GIB * 1024.0;
+    let f = n as f64;
+    if f >= TIB {
+        format!("{:.1} TiB", f / TIB)
+    } else if f >= GIB {
+        format!("{:.1} GiB", f / GIB)
+    } else if f >= MIB {
+        format!("{:.1} MiB", f / MIB)
+    } else {
+        format!("{:.1} KiB", f / KIB)
+    }
+}
+
 /// Outcome of applying a plan: paths removed and bytes reclaimed.
 #[derive(Debug, Default, Clone, Eq, PartialEq)]
 pub struct GcReport {
@@ -535,6 +554,17 @@ mod tests {
             min_free_bytes: 50 * 1024 * 1024 * 1024,
             pressure_check_interval_secs: 60,
         }
+    }
+
+    #[test]
+    fn fmt_bytes_uses_kib_floor_and_one_decimal() {
+        assert_eq!(fmt_bytes(0), "0.0 KiB");
+        assert_eq!(fmt_bytes(512), "0.5 KiB");
+        assert_eq!(fmt_bytes(1024), "1.0 KiB");
+        assert_eq!(fmt_bytes(21044225), "20.1 MiB");
+        assert_eq!(fmt_bytes(1073741824), "1.0 GiB");
+        assert_eq!(fmt_bytes(33919221451), "31.6 GiB");
+        assert_eq!(fmt_bytes(5497558138880), "5.0 TiB");
     }
 
     #[test]

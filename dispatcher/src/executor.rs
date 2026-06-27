@@ -241,8 +241,9 @@ impl LayerExecutor {
                     if let Some(root) = &self.gc_work_root {
                         match crate::gc::reap_work_dir_now(root, job.id.as_str()) {
                             Ok(bytes) => eprintln!(
-                                "gc: reaped succeeded work dir {} ({bytes} bytes)",
-                                job.id.as_str()
+                                "gc: reaped succeeded work dir {} ({})",
+                                job.id.as_str(),
+                                crate::gc::fmt_bytes(bytes)
                             ),
                             Err(e) => eprintln!(
                                 "gc: failed to reap work dir {}: {e}",

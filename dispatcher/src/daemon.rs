@@ -324,8 +324,10 @@ async fn gc_sweep_loop(
             Ok(Ok(report)) => {
                 if report.work_dirs_removed + report.logs_removed > 0 {
                     eprintln!(
-                        "gc: sweep reclaimed {} work dir(s), {} log(s), {} bytes",
-                        report.work_dirs_removed, report.logs_removed, report.bytes_reclaimed
+                        "gc: sweep reclaimed {} work dir(s), {} log(s), {}",
+                        report.work_dirs_removed,
+                        report.logs_removed,
+                        crate::gc::fmt_bytes(report.bytes_reclaimed)
                     );
                 }
             }
@@ -371,8 +373,10 @@ async fn gc_pressure_loop(
         .await;
         match outcome {
             Ok(Ok(report)) => eprintln!(
-                "gc: pressure sweep reclaimed {} work dir(s), {} log(s), {} bytes",
-                report.work_dirs_removed, report.logs_removed, report.bytes_reclaimed
+                "gc: pressure sweep reclaimed {} work dir(s), {} log(s), {}",
+                report.work_dirs_removed,
+                report.logs_removed,
+                crate::gc::fmt_bytes(report.bytes_reclaimed)
             ),
             Ok(Err(e)) => eprintln!("gc: pressure sweep failed: {e}"),
             Err(e) => eprintln!("gc: pressure sweep task join error: {e}"),

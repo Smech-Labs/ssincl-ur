@@ -3,7 +3,8 @@ use std::process::ExitCode;
 
 use autobuilder_api::Role;
 use dispatcher::{
-    Daemon, DemoWorkerArgs, Error, SqliteStateStore, build_sweep_plan, estimate_bytes, load_config,
+    Daemon, DemoWorkerArgs, Error, SqliteStateStore, build_sweep_plan, estimate_bytes, fmt_bytes,
+    load_config,
     retract_package_nvra, run_demo_worker, run_sweep, signer_from_seed_hex,
 };
 use time::OffsetDateTime;
@@ -194,10 +195,10 @@ fn gc(args: &[String]) -> Result<(), Error> {
     if dry_run {
         let plan = build_sweep_plan(&store, &cfg.state_dir, &cfg.gc, now)?;
         println!(
-            "gc --dry-run: would remove {} work dir(s), {} log(s), ~{} bytes",
+            "gc --dry-run: would remove {} work dir(s), {} log(s), ~{}",
             plan.work_dirs.len(),
             plan.logs.len(),
-            estimate_bytes(&plan)
+            fmt_bytes(estimate_bytes(&plan))
         );
         for d in &plan.work_dirs {
             println!("  work {}", d.display());
@@ -208,8 +209,10 @@ fn gc(args: &[String]) -> Result<(), Error> {
     } else {
         let report = run_sweep(&store, &cfg.state_dir, &cfg.gc, now)?;
         println!(
-            "gc: removed {} work dir(s), {} log(s), {} bytes",
-            report.work_dirs_removed, report.logs_removed, report.bytes_reclaimed
+            "gc: removed {} work dir(s), {} log(s), {}",
+            report.work_dirs_removed,
+            report.logs_removed,
+            fmt_bytes(report.bytes_reclaimed)
         );
     }
     Ok(())
