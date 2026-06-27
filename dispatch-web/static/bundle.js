@@ -2827,6 +2827,13 @@
   async function viewRegistries(query) {
     const root = h("section");
     root.appendChild(h("h1", null, "Registries"));
+    root.appendChild(
+      h(
+        "div",
+        { class: "recipe-actions" },
+        h("a", { class: "btn", href: "#/recipes/new" }, "new recipe"),
+      ),
+    );
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
