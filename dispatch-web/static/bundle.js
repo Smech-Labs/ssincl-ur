@@ -3126,6 +3126,14 @@
         });
         return res.diagnostics || [];
       },
+      complete: async (text, line, col) => {
+        const res = await apiPost("/designer/v1/recipes/complete", {
+          toml: text,
+          line,
+          col,
+        });
+        return res.items || [];
+      },
     });
     const status = h("span", { class: "editor-status" });
     const formatBtn = h(
