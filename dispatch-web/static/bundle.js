@@ -3179,10 +3179,22 @@
           const btn = ev.currentTarget;
           btn.disabled = true;
           try {
+            // Reopen the target (resolves a block / returns it to the
+            // queue) so an edited candidate rebuilds, then make sure the
+            // closure is active. A plain resume 409s on an already-active
+            // closure -- tolerate that.
             await apiPost(
-              `/designer/v1/closures/${encodeURIComponent(session.closure)}/resume`,
+              `/designer/v1/targets/${encodeURIComponent(session.targetId)}/retry`,
               {},
             );
+            try {
+              await apiPost(
+                `/designer/v1/closures/${encodeURIComponent(session.closure)}/resume`,
+                {},
+              );
+            } catch (e) {
+              if (!String((e && e.message) || e).startsWith("409")) throw e;
+            }
             window.location.hash = `#/designer/targets/${encodeURIComponent(session.targetId)}`;
           } catch (e) {
             await modalInfo("build failed to start", String((e && e.message) || e));
