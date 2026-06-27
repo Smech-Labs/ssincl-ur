@@ -1159,6 +1159,51 @@ fn assemble_sysroot_if_needed(
         }
     }
 
+    // Provision `[build_deps].host_only` tools: a host-only dep is a tool
+    // from the PRIOR stage (rust's cargo/rustc bootstrapping rust), not a
+    // link dep of this stage, so it must come from the buildroot -- where
+    // the prior stage's build lives -- not the same-registry overlay,
+    // which has not built it yet (a self-cycle on the first build). The
+    // wholesale floor carried it incidentally (pass 1 installs the entire
+    // buildroot); a curated floor drops it, so resolve it explicitly from
+    // the chain (overlay-first, then buildroot) with host subpkg semantics
+    // -- bin/data/lib, never dev. Mirrors the probe-tool pass below. Runs
+    // unconditionally (not gated on a non-empty overlay): the buildroot is
+    // always a valid source for the prior-stage tool.
+    let host_only_names: Vec<String> = recipe
+        .build_deps_host_only
+        .iter()
+        .map(|n| n.as_str().to_string())
+        .collect();
+    if !host_only_names.is_empty() {
+        let mut host_chain: Vec<&Path> = overlay_repos.clone();
+        host_chain.push(stage0.root.as_path());
+        let host_install = install_specs_filtered(&host_only_names, &host_chain, host_subpkg)?;
+        if !host_install.is_empty() {
+            let (summary_host, pending_host) = pkg_sysroot::assemble_deferred_dir_chmod(
+                &pkg_sysroot::AssembleRequest {
+                    stage_repos: &host_chain,
+                    install: &host_install,
+                    sysroot: &sysroot_dir,
+                },
+            )
+            .map_err(|e| Error::Publish {
+                message: format!("sysroot assembly (host-only tool pass) failed: {e}"),
+            })?;
+            all_pending.extend(pending_host);
+            installed_pkgs.extend(
+                summary_host
+                    .installed
+                    .iter()
+                    .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
+            );
+            total_pkgs += summary_host.installed.len();
+            total_bytes += summary_host.bytes_extracted;
+            closure_manifests
+                .extend(collect_closure_manifests(&summary_host.installed, &host_chain));
+        }
+    }
+
     // Provision the winning probe's build-system tool(s) (cmake, meson,
     // autotools, ...) explicitly, resolved overlay-first then from the
     // buildroot. With today's wholesale floor these are already present
@@ -2249,6 +2294,34 @@ mod tests {
         assert!(overlay_install_specs(&cross_deps, &overlay)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn host_only_tool_resolves_from_buildroot_not_empty_overlay() {
+        // The curated-floor host_only fix: a prior-stage tool (rust's
+        // cargo) lives in the buildroot, not the same-registry overlay
+        // (stage2 has not built rust yet). Resolving the host_only chain
+        // [overlay, buildroot] with `host_subpkg` must pick rust's run
+        // bits (bin/data/lib) from the buildroot and drop dev -- exactly
+        // what the wholesale floor provided incidentally.
+        let tmp = tempfile::tempdir().unwrap();
+        let overlay = tmp.path().join("stage2");
+        let buildroot = tmp.path().join("stage1");
+        let seed = |root: &Path, name: &str, subpkg: &str| {
+            let meta = repo_layout::pkgs_path(root, name, subpkg, "1.95.0", 9, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        };
+        std::fs::create_dir_all(overlay.join("pkgs")).unwrap();
+        seed(&buildroot, "rust", "bin");
+        seed(&buildroot, "rust", "lib");
+        seed(&buildroot, "rust", "dev");
+
+        let names = vec!["rust".to_string()];
+        let chain: Vec<&Path> = vec![overlay.as_path(), buildroot.as_path()];
+        let specs = install_specs_filtered(&names, &chain, host_subpkg).unwrap();
+
+        assert_eq!(specs, vec!["rust/bin".to_string(), "rust/lib".to_string()]);
     }
 
     #[test]
