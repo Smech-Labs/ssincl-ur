@@ -259,6 +259,19 @@ pub fn handle_request(
                 license_scan_resolve(st, claims, id, &body_json)
             })
         }
+        // Recipe language-server analysis. Read-only (Viewer): the
+        // editor SPA posts the in-progress recipe text and gets back
+        // diagnostics / canonical form. No journal writes, no state.
+        ("POST", ["recipes", "lint"]) => {
+            guarded(state, auth_header, Role::Viewer, |_claims, st| {
+                recipes_lint(st, &body_json)
+            })
+        }
+        ("POST", ["recipes", "format"]) => {
+            guarded(state, auth_header, Role::Viewer, |_claims, _st| {
+                recipes_format(&body_json)
+            })
+        }
         _ => HttpResponse::err(404, format!("no such route: {method} {path}")),
     }
 }
@@ -967,6 +980,146 @@ fn curation_rule_json(r: &CurationRule) -> Value {
     })
 }
 
+/// Remove a scratch directory tree on drop. Lint materializes the
+/// posted recipe into a temp dir so the existing dir-based checks
+/// (patch-blob and upstream-key existence) run unchanged; the guard
+/// makes the cleanup panic-safe.
+struct ScratchDir(std::path::PathBuf);
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// JSON wire shape for one lint finding. `range` is reserved for
+/// per-span diagnostics (line/col); today's checks are recipe-wide so
+/// it is always null and the editor renders them file-level.
+fn diagnostic_json(severity: &str, code: &str, message: &str) -> Value {
+    json!({
+        "severity": severity,
+        "code": code,
+        "message": message,
+        "range": Value::Null,
+    })
+}
+
+/// POST /designer/v1/recipes/format -- rewrite the posted recipe into
+/// canonical F1-F6 form. 422 when the TOML does not parse.
+fn recipes_format(body: &Value) -> HttpResponse {
+    let toml = match req_str(body, "toml") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    match crate::recipe_fmt::format_recipe(&toml) {
+        Ok(out) => HttpResponse::ok(json!({ "toml": out })),
+        Err(e) => HttpResponse::err(422, e.to_string()),
+    }
+}
+
+/// POST /designer/v1/recipes/lint -- run the format gate plus every
+/// semantic / cross-file check against the posted recipe text and
+/// optional sibling `files` (patch blobs, upstream-key.asc), returning
+/// a flat diagnostics list. A parse failure short-circuits to a single
+/// error (the semantic checks cannot run on unparseable TOML).
+fn recipes_lint(state: &ApiState, body: &Value) -> HttpResponse {
+    let toml = match req_str(body, "toml") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+
+    let mut diagnostics: Vec<Value> = Vec::new();
+
+    match crate::recipe_fmt::format_recipe(&toml) {
+        Err(e) => {
+            diagnostics.push(diagnostic_json("error", "parse", &e.to_string()));
+            return HttpResponse::ok(json!({ "diagnostics": diagnostics }));
+        }
+        Ok(canonical) => {
+            if canonical != toml {
+                diagnostics.push(diagnostic_json(
+                    "info",
+                    "not-canonical",
+                    "recipe is not in canonical F1-F6 form; run format",
+                ));
+            }
+        }
+    }
+
+    let files = lint_files(body);
+    match lint_in_scratch(state, &toml, &files) {
+        Ok(found) => {
+            for d in &found {
+                diagnostics.push(diagnostic_json(d.severity.as_str(), d.code, &d.message));
+            }
+        }
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    }
+
+    HttpResponse::ok(json!({ "diagnostics": diagnostics }))
+}
+
+/// Parse the optional `files` array (`[{name, text}]`) of the lint
+/// request body. Entries without a string name+text are skipped.
+fn lint_files(body: &Value) -> Vec<(String, String)> {
+    body.get("files")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|f| {
+                    let name = f.get("name").and_then(|v| v.as_str())?;
+                    let text = f.get("text").and_then(|v| v.as_str())?;
+                    Some((name.to_string(), text.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Materialize the recipe + sibling files into a scratch dir under the
+/// instance's `work/` (falling back to the system temp dir for a
+/// dirless scratch instance) and run the dir-based semantic checks.
+/// Honors designer's "writes stay under DataDirs" invariant for a
+/// configured instance; the dir is removed on return.
+fn lint_in_scratch(
+    state: &ApiState,
+    toml: &str,
+    files: &[(String, String)],
+) -> Result<Vec<crate::recipe_lint::Diagnostic>, crate::error::Error> {
+    use std::path::Component;
+
+    let base = match &state.data_dirs {
+        Some(d) => d.work.clone(),
+        None => std::env::temp_dir(),
+    };
+    std::fs::create_dir_all(&base)?;
+    let dir = base.join(format!("recipe-lint-{}", ulid::Ulid::new()));
+    std::fs::create_dir_all(&dir)?;
+    let guard = ScratchDir(dir.clone());
+
+    std::fs::write(dir.join("recipe.toml"), toml)?;
+    for (name, text) in files {
+        let rel = std::path::Path::new(name);
+        // Refuse anything that could escape the scratch dir.
+        let unsafe_path = rel.is_absolute()
+            || rel
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::RootDir));
+        if unsafe_path {
+            continue;
+        }
+        let dest = dir.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(dest, text)?;
+    }
+
+    let result = crate::recipe_lint::lint_recipe_dir(&dir);
+    drop(guard);
+    result
+}
+
 /// Serve the HTTP API on a Unix socket until the process is killed.
 /// The worker pool, per-request panic isolation, and stale-socket
 /// removal live in `uds_http::serve_unix`; each worker locks the
@@ -1593,5 +1746,86 @@ mod tests {
             r#"{"decision":"waive","rationale":"x"}"#,
         );
         assert_eq!(r.status, 404, "{:?}", r.body);
+    }
+
+    // ---- recipe language-server endpoints ----
+
+    // A minimal recipe that parses cleanly; callers append sections to
+    // trigger specific checks.
+    const MIN_RECIPE: &str = "[recipe]\nname = \"x\"\nversion = \"1.0\"\nrelease = 1\nlicense_hint = \"MIT\"\n";
+
+    fn codes(body: &Value) -> Vec<String> {
+        body["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["code"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn recipes_lint_and_format_require_a_token() {
+        let st = state_with(Some("dev"));
+        for path in ["/designer/v1/recipes/lint", "/designer/v1/recipes/format"] {
+            let r = handle_request(&st, "POST", path, None, r#"{"toml":""}"#);
+            assert_eq!(r.status, 401, "{path}");
+        }
+    }
+
+    #[test]
+    fn recipes_format_canonicalizes_and_is_idempotent() {
+        let st = state_with(Some("dev"));
+        // Reversed key order is valid TOML but not canonical.
+        let messy = "[recipe]\nlicense_hint = \"MIT\"\nrelease = 1\nversion = \"1.0\"\nname = \"x\"\n";
+        let r = post(&st, "/designer/v1/recipes/format", Role::Viewer, &json!({ "toml": messy }).to_string());
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let once = r.body["toml"].as_str().unwrap().to_string();
+        assert!(once.find("name").unwrap() < once.find("license_hint").unwrap());
+        let r2 = post(&st, "/designer/v1/recipes/format", Role::Viewer, &json!({ "toml": once }).to_string());
+        assert_eq!(r2.body["toml"].as_str().unwrap(), once);
+    }
+
+    #[test]
+    fn recipes_format_rejects_malformed_toml() {
+        let st = state_with(Some("dev"));
+        let r = post(&st, "/designer/v1/recipes/format", Role::Viewer, &json!({ "toml": "[recipe" }).to_string());
+        assert_eq!(r.status, 422, "{:?}", r.body);
+    }
+
+    #[test]
+    fn recipes_lint_flags_unknown_stage() {
+        let st = state_with(Some("dev"));
+        let recipe = format!("{MIN_RECIPE}\n[stage]\nmin = \"bogus\"\nmax = \"native\"\n");
+        let r = post(&st, "/designer/v1/recipes/lint", Role::Viewer, &json!({ "toml": recipe }).to_string());
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert!(codes(&r.body).contains(&"stage-unknown".to_string()), "{:?}", r.body);
+    }
+
+    #[test]
+    fn recipes_lint_reports_parse_error_without_running_semantic_checks() {
+        let st = state_with(Some("dev"));
+        let r = post(&st, "/designer/v1/recipes/lint", Role::Viewer, &json!({ "toml": "[recipe" }).to_string());
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let diags = r.body["diagnostics"].as_array().unwrap();
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0]["code"], json!("parse"));
+        assert_eq!(diags[0]["severity"], json!("error"));
+    }
+
+    #[test]
+    fn recipes_lint_materializes_files_so_patch_blob_resolves() {
+        let st = state_with(Some("dev"));
+        let recipe = format!("{MIN_RECIPE}\n[[patch]]\nfile = \"fix.patch\"\n");
+        // Without the blob, L1 fires.
+        let bare = post(&st, "/designer/v1/recipes/lint", Role::Viewer, &json!({ "toml": recipe }).to_string());
+        assert!(codes(&bare.body).contains(&"patch-missing".to_string()), "{:?}", bare.body);
+        // Supplying the sibling blob clears it.
+        let with_blob = post(
+            &st,
+            "/designer/v1/recipes/lint",
+            Role::Viewer,
+            &json!({ "toml": recipe, "files": [{ "name": "patches/fix.patch", "text": "x" }] }).to_string(),
+        );
+        assert!(!codes(&with_blob.body).contains(&"patch-missing".to_string()), "{:?}", with_blob.body);
     }
 }
