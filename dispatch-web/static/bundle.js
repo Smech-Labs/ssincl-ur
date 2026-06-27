@@ -3360,7 +3360,8 @@
   // New-recipe ("from scratch") flow: fetch + verify an upstream
   // tarball, which the backend turns into an editable candidate; on
   // success jump straight into the candidate editor.
-  async function viewRecipeNew() {
+  async function viewRecipeNew(query) {
+    const presetClosure = (query && query.get("closure")) || "";
     const root = h("section", { class: "recipe-editor" });
     root.appendChild(
       h("h1", null, h("a", { href: "#/registries" }, "registries"), " / new recipe"),
@@ -3369,7 +3370,7 @@
       h(
         "p",
         { class: "note" },
-        "Fetch an upstream tarball and open it as an editable recipe candidate. Every submission builds before review.",
+        "Fetch an upstream tarball and open it as an editable recipe candidate. Every submission builds before review. Leave closure blank for a fresh web-new-<name> closure, or target an existing one (e.g. to add a dependency into the same closure).",
       ),
     );
     const nameI = h("input", { type: "text", placeholder: "package name" });
@@ -3384,6 +3385,23 @@
       h("option", { value: "auto" }, "verify: auto"),
       h("option", { value: "none" }, "verify: none"),
     );
+    const closureI = h("input", {
+      type: "text",
+      placeholder: "blank = new web-new-<name>",
+      list: "closure-list",
+    });
+    closureI.value = presetClosure;
+    // Best-effort autocomplete of existing closure names.
+    const closureList = h("datalist", { id: "closure-list" });
+    fetchDesigner()
+      .then((dz) => {
+        if (dz && dz.ok) {
+          for (const c of dz.data.closures || []) {
+            closureList.appendChild(h("option", { value: c.name }));
+          }
+        }
+      })
+      .catch(() => {});
     const descI = h("input", {
       type: "text",
       placeholder: "one-line description (optional)",
@@ -3406,6 +3424,7 @@
               url: urlI.value.trim(),
               license_hint: licI.value.trim(),
               verify: verI.value,
+              closure: closureI.value.trim() || undefined,
               description: descI.value.trim() || undefined,
             });
             window.location.hash = `#/candidates/${encodeURIComponent(r.closure)}/${encodeURIComponent(r.name)}`;
@@ -3426,7 +3445,9 @@
         row("url", urlI),
         row("license", licI),
         row("verify", verI),
+        row("closure", closureI),
         row("description", descI),
+        closureList,
         h("div", { class: "recipe-actions" }, submit, status),
       ),
     );
@@ -4116,7 +4137,18 @@
         h("span", { class: stateClass(c.state) }, c.state),
       ),
     );
-    slot.appendChild(h("div", { class: "recipe-actions" }, closureActions(c)));
+    slot.appendChild(
+      h(
+        "div",
+        { class: "recipe-actions" },
+        ...closureActions(c),
+        h(
+          "a",
+          { class: "btn", href: `#/recipes/new?closure=${encodeURIComponent(name)}` },
+          "add recipe to this closure",
+        ),
+      ),
+    );
     if (c.targets && c.targets.length) {
       slot.appendChild(renderClosureTargetsTable(c));
     } else {
@@ -10763,7 +10795,7 @@
           );
         }
       } else if (parts[0] === "recipes" && parts[1] === "new") {
-        view = await viewRecipeNew();
+        view = await viewRecipeNew(query);
       } else if (parts[0] === "candidates") {
         if (parts.length === 1) {
           view = await viewCandidates();
