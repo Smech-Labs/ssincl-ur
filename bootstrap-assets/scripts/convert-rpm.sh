@@ -209,6 +209,21 @@ if [[ -f "${pc_wrapper}" ]] && grep -q 'rpm --eval' "${pc_wrapper}"; then
     note_fixup "usr/bin/pkg-config"
 fi
 
+# Fedora's binutils ships /usr/bin/ld as the gold linker (a real
+# binary), with the bfd linker alongside at /usr/bin/ld.bfd. The Linux
+# kernel's Kconfig hard-rejects gold ("not capable of linking the kernel
+# proper"), and urlinux-native binutils defaults /usr/bin/ld to bfd.
+# Repoint the stage0 default ld at the bfd sibling so the seed toolchain
+# matches the native one. Content-pattern driven -- fires only when ld
+# is gold and a bfd sibling is present -- so a fedora_release bump cannot
+# silently reintroduce gold-as-default.
+ld_path="${stage_dir}/usr/bin/ld"
+if [[ -f "${ld_path}" && -f "${stage_dir}/usr/bin/ld.bfd" ]] \
+    && grep -qa 'GNU gold' "${ld_path}"; then
+    cp -f --preserve=mode "${stage_dir}/usr/bin/ld.bfd" "${ld_path}"
+    note_fixup "usr/bin/ld"
+fi
+
 # License pulled from RPM header. Most fc43 packages already use
 # uppercase SPDX boolean keywords (AND/OR/WITH); a handful (the
 # gettext family at least) ship lowercase "and"/"or"/"with" which

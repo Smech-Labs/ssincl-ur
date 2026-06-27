@@ -35,8 +35,8 @@ recipe       = "recipes/bash.toml"
 generated_by = "scripts/build.sh"
 
 [binutils]
-sha256       = "a0c3f134cfc34fedb8b9623c212fc7d1668388b9bf6c930b213790875bb46e1f"
-size_bytes   = 6044332
+sha256       = "0be3565e27b2e22bcd69a4c7c4d2daabb0c2907dd2a1b3cb64e3fe52216d669e"
+size_bytes   = 5414453
 recipe       = "recipes/binutils.toml"
 generated_by = "scripts/build.sh"
 
