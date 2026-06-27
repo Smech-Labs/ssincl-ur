@@ -153,6 +153,11 @@ pub fn handle_request(
                 closure_reclaimable(st, name)
             });
         }
+        if let ["designer", "v1", "candidates", closure, name, "files"] = segs.as_slice() {
+            return guarded(state, auth_header, Role::Viewer, |_c, st| {
+                candidate_files(st, closure, name)
+            });
+        }
         if let ["designer", "v1", "license-scans"] = segs.as_slice() {
             let status_filter = path
                 .split_once('?')
@@ -270,6 +275,19 @@ pub fn handle_request(
         ("POST", ["recipes", "format"]) => {
             guarded(state, auth_header, Role::Viewer, |_claims, _st| {
                 recipes_format(&body_json)
+            })
+        }
+        // Recipe authoring writes (Curator). redo opens an editable
+        // candidate cloned from a canonical recipe; save persists editor
+        // changes back onto that candidate and re-lints.
+        ("POST", ["recipes", "redo"]) => {
+            guarded(state, auth_header, Role::Curator, |_claims, st| {
+                recipes_redo(st, &body_json)
+            })
+        }
+        ("POST", ["candidates", closure, name, "save"]) => {
+            guarded(state, auth_header, Role::Curator, |_claims, st| {
+                candidate_save(st, closure, name, &body_json)
             })
         }
         _ => HttpResponse::err(404, format!("no such route: {method} {path}")),
@@ -1120,6 +1138,251 @@ fn lint_in_scratch(
     result
 }
 
+/// Read a candidate dir into a flat file list for the editor: top-level
+/// files plus the `patches/` series. Text blobs carry `text`; binary
+/// (non-UTF-8) blobs carry `text: null` and just their byte count.
+fn read_candidate_files(dir: &std::path::Path) -> Vec<Value> {
+    fn push_file(out: &mut Vec<Value>, dir: &std::path::Path, rel: &str) {
+        let path = dir.join(rel);
+        if !path.is_file() {
+            return;
+        }
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        let text = String::from_utf8(bytes.clone()).ok();
+        out.push(json!({
+            "name": rel,
+            "bytes": bytes.len(),
+            "text": text,
+        }));
+    }
+
+    let mut out = Vec::new();
+    let mut top: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    top.sort();
+    for name in top {
+        push_file(&mut out, dir, &name);
+    }
+
+    let patches = dir.join("patches");
+    if patches.is_dir() {
+        let mut blobs: Vec<String> = std::fs::read_dir(&patches)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_file())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        blobs.sort();
+        for b in blobs {
+            push_file(&mut out, dir, &format!("patches/{b}"));
+        }
+    }
+    out
+}
+
+/// Format-gate + semantic diagnostics for an on-disk candidate dir.
+/// A parse failure short-circuits to a single error.
+fn diagnostics_for_dir(dir: &std::path::Path) -> Vec<Value> {
+    let mut out = Vec::new();
+    let toml = std::fs::read_to_string(dir.join("recipe.toml")).unwrap_or_default();
+    match crate::recipe_fmt::format_recipe(&toml) {
+        Err(e) => {
+            out.push(diagnostic_json("error", "parse", &e.to_string()));
+            return out;
+        }
+        Ok(canonical) => {
+            if canonical != toml {
+                out.push(diagnostic_json(
+                    "info",
+                    "not-canonical",
+                    "recipe is not in canonical F1-F6 form; run format",
+                ));
+            }
+        }
+    }
+    if let Ok(found) = crate::recipe_lint::lint_recipe_dir(dir) {
+        for d in &found {
+            out.push(diagnostic_json(d.severity.as_str(), d.code, &d.message));
+        }
+    }
+    out
+}
+
+/// Resolve a closure+recipe name to its current candidate dir via the
+/// journal (the source of truth for which dir backs a target). 404 when
+/// the closure/target is absent, 409 when the target has no candidate.
+fn candidate_dir_for(
+    journal: &Journal,
+    closure: &str,
+    name: &str,
+) -> Result<std::path::PathBuf, HttpResponse> {
+    let c = journal
+        .closure_by_name(closure)
+        .map_err(|e| HttpResponse::err(500, e.to_string()))?
+        .ok_or_else(|| HttpResponse::err(404, format!("closure {closure:?} not found")))?;
+    let t = journal
+        .target_by_name_in_closure(&c.id, name)
+        .map_err(|e| HttpResponse::err(500, e.to_string()))?
+        .ok_or_else(|| {
+            HttpResponse::err(404, format!("no target {name:?} in closure {closure:?}"))
+        })?;
+    let p = t
+        .recipe_path
+        .ok_or_else(|| HttpResponse::err(409, format!("target {name:?} has no candidate yet")))?;
+    Ok(std::path::PathBuf::from(p))
+}
+
+/// Reject a relative path that could escape its base dir.
+fn path_escapes(rel: &std::path::Path) -> bool {
+    use std::path::Component;
+    rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::RootDir))
+}
+
+/// POST /designer/v1/recipes/redo -- clone a canonical recipe into a
+/// fresh editable candidate (release bumped) filed against a closure,
+/// creating a paused `web-edit-<name>` closure when none is named. The
+/// canonical tree is never touched; the candidate is the editable copy.
+fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
+    let name = match req_str(body, "name") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let dirs = match &state.data_dirs {
+        Some(d) => d,
+        None => return HttpResponse::err(503, "no data dir configured"),
+    };
+    let registry = opt_str(body, "registry");
+    let root = match state.registry_set.root_for(registry.as_deref()) {
+        Some(p) => p.to_path_buf(),
+        None => {
+            return HttpResponse::err(
+                404,
+                "no canonical registry configured for redo".to_string(),
+            );
+        }
+    };
+    let src = root.join("recipes").join(&name);
+    if !src.join("recipe.toml").is_file() {
+        return HttpResponse::err(
+            404,
+            format!("no canonical recipe {name:?} under {}", src.display()),
+        );
+    }
+    let closure = opt_str(body, "closure").unwrap_or_else(|| format!("web-edit-{name}"));
+
+    let journal = state.journal();
+    if journal
+        .closure_by_name(&closure)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        if let Err(e) = journal.insert_closure(&crate::rows::NewClosure {
+            name: closure.clone(),
+            spec_path: String::new(),
+        }) {
+            return HttpResponse::err(500, e.to_string());
+        }
+    }
+
+    let outcome = match crate::closure::redo_into_closure(
+        dirs,
+        &journal,
+        &closure,
+        &name,
+        &src,
+        None,
+        true,
+        &crate::closure::RedoMeta::default(),
+        crate::model::Origin::Operator,
+        Some(&state.registry_set),
+    ) {
+        Ok(o) => o,
+        Err(crate::error::Error::ConfigInvalid { field, reason }) => {
+            return HttpResponse::err(400, format!("{field}: {reason}"));
+        }
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    };
+    drop(journal);
+
+    let files = read_candidate_files(&outcome.candidate_dir);
+    let diagnostics = diagnostics_for_dir(&outcome.candidate_dir);
+    HttpResponse::ok(json!({
+        "closure": closure,
+        "target_id": outcome.target_id.as_str(),
+        "name": name,
+        "candidate_dir": outcome.candidate_dir.display().to_string(),
+        "bumped": outcome.bumped,
+        "reopened": outcome.reopened,
+        "files": files,
+        "diagnostics": diagnostics,
+    }))
+}
+
+/// GET /designer/v1/candidates/{closure}/{name}/files -- the editable
+/// file set backing a target's current candidate.
+fn candidate_files(state: &ApiState, closure: &str, name: &str) -> HttpResponse {
+    let journal = state.journal();
+    let dir = match candidate_dir_for(&journal, closure, name) {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    drop(journal);
+    HttpResponse::ok(json!({
+        "dir": dir.display().to_string(),
+        "files": read_candidate_files(&dir),
+    }))
+}
+
+/// POST /designer/v1/candidates/{closure}/{name}/save -- persist editor
+/// changes onto the target's candidate dir (in place; designer owns the
+/// write), then re-lint. The body carries `files: [{name, text}]`
+/// including `recipe.toml`.
+fn candidate_save(state: &ApiState, closure: &str, name: &str, body: &Value) -> HttpResponse {
+    let files = lint_files(body);
+    if files.is_empty() {
+        return HttpResponse::err(400, "no files to save");
+    }
+
+    let journal = state.journal();
+    let dir = match candidate_dir_for(&journal, closure, name) {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    drop(journal);
+
+    for (fname, text) in &files {
+        let rel = std::path::Path::new(fname);
+        if path_escapes(rel) {
+            return HttpResponse::err(400, format!("unsafe path {fname:?}"));
+        }
+        let dest = dir.join(rel);
+        if let Some(parent) = dest.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                return HttpResponse::err(500, e.to_string());
+            }
+        }
+        if let Err(e) = std::fs::write(&dest, text) {
+            return HttpResponse::err(500, e.to_string());
+        }
+    }
+
+    HttpResponse::ok(json!({
+        "saved": true,
+        "dir": dir.display().to_string(),
+        "diagnostics": diagnostics_for_dir(&dir),
+    }))
+}
+
 /// Serve the HTTP API on a Unix socket until the process is killed.
 /// The worker pool, per-request panic isolation, and stale-socket
 /// removal live in `uds_http::serve_unix`; each worker locks the
@@ -1810,6 +2073,144 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0]["code"], json!("parse"));
         assert_eq!(diags[0]["severity"], json!("error"));
+    }
+
+    // ---- recipe authoring writes: redo + candidate save ----
+
+    // ApiState with a data dir (candidate writes) and a single canonical
+    // registry root holding one recipe `foo`. Both temp dirs are leaked
+    // so they outlive the test body.
+    fn state_with_canonical(registry: &str) -> ApiState {
+        let data = tempfile::tempdir().unwrap();
+        let dirs = DataDirs::at(data.path().join("designer"));
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
+        std::mem::forget(data);
+
+        let canon = tempfile::tempdir().unwrap();
+        let foo = canon.path().join("recipes").join("foo");
+        std::fs::create_dir_all(&foo).unwrap();
+        std::fs::write(
+            foo.join("recipe.toml"),
+            "[recipe]\nname = \"foo\"\nversion = \"1.0\"\nrelease = 1\nlicense_hint = \"MIT\"\n",
+        )
+        .unwrap();
+        let registry_set = crate::config::RegistrySet::single(registry, canon.path());
+        let canon_root = canon.path().to_path_buf();
+        std::mem::forget(canon);
+
+        ApiState {
+            journal: Mutex::new(journal),
+            verifier: verifier(),
+            registry: Some(registry.to_string()),
+            pid_path: None,
+            canonical_recipes_root: Some(canon_root),
+            registry_set,
+            scratch_stage_repo_root: None,
+            scratch_root: None,
+            stage_repo: None,
+            data_dirs: Some(dirs),
+        }
+    }
+
+    #[test]
+    fn redo_and_save_round_trip_through_a_candidate() {
+        let st = state_with_canonical("dev");
+
+        // redo clones the canonical recipe into an editable candidate
+        // (release bumped 1 -> 2) and files a target.
+        let r = post(&st, "/designer/v1/recipes/redo", Role::Curator, r#"{"name":"foo"}"#);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["bumped"], json!(2));
+        let closure = r.body["closure"].as_str().unwrap().to_string();
+        assert_eq!(closure, "web-edit-foo");
+        let names: Vec<String> = r.body["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap().to_string())
+            .collect();
+        assert!(names.contains(&"recipe.toml".to_string()), "{names:?}");
+
+        // the files endpoint resolves the same candidate.
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let g = handle_request(
+            &st,
+            "GET",
+            "/designer/v1/candidates/web-edit-foo/foo/files",
+            Some(&format!("Bearer {tok}")),
+            "",
+        );
+        assert_eq!(g.status, 200, "{:?}", g.body);
+
+        // save an edited recipe.toml; it persists and re-lints.
+        let edited = "[recipe]\nname = \"foo\"\nversion = \"2.0\"\nrelease = 2\nlicense_hint = \"MIT\"\n";
+        let body = json!({ "files": [{ "name": "recipe.toml", "text": edited }] }).to_string();
+        let s = post(&st, "/designer/v1/candidates/web-edit-foo/foo/save", Role::Curator, &body);
+        assert_eq!(s.status, 200, "{:?}", s.body);
+        assert_eq!(s.body["saved"], json!(true));
+
+        // the new text is read back.
+        let g2 = handle_request(
+            &st,
+            "GET",
+            "/designer/v1/candidates/web-edit-foo/foo/files",
+            Some(&format!("Bearer {tok}")),
+            "",
+        );
+        let recipe_text = g2.body["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == json!("recipe.toml"))
+            .unwrap()["text"]
+            .as_str()
+            .unwrap();
+        assert!(recipe_text.contains("version = \"2.0\""), "{recipe_text}");
+    }
+
+    #[test]
+    fn redo_of_unknown_canonical_recipe_is_404() {
+        let st = state_with_canonical("dev");
+        let r = post(&st, "/designer/v1/recipes/redo", Role::Curator, r#"{"name":"nope"}"#);
+        assert_eq!(r.status, 404, "{:?}", r.body);
+    }
+
+    #[test]
+    fn redo_and_save_are_curator_gated() {
+        let st = state_with_canonical("dev");
+        let r = post(&st, "/designer/v1/recipes/redo", Role::Viewer, r#"{"name":"foo"}"#);
+        assert_eq!(r.status, 403);
+        let s = post(
+            &st,
+            "/designer/v1/candidates/web-edit-foo/foo/save",
+            Role::Viewer,
+            r#"{"files":[{"name":"recipe.toml","text":"x"}]}"#,
+        );
+        assert_eq!(s.status, 403);
+    }
+
+    #[test]
+    fn candidate_save_rejects_path_escape() {
+        let st = state_with_canonical("dev");
+        post(&st, "/designer/v1/recipes/redo", Role::Curator, r#"{"name":"foo"}"#);
+        let body = json!({ "files": [{ "name": "../escape.txt", "text": "x" }] }).to_string();
+        let s = post(&st, "/designer/v1/candidates/web-edit-foo/foo/save", Role::Curator, &body);
+        assert_eq!(s.status, 400, "{:?}", s.body);
+    }
+
+    #[test]
+    fn candidate_files_unknown_closure_is_404() {
+        let st = state_with_canonical("dev");
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let g = handle_request(
+            &st,
+            "GET",
+            "/designer/v1/candidates/ghost/foo/files",
+            Some(&format!("Bearer {tok}")),
+            "",
+        );
+        assert_eq!(g.status, 404, "{:?}", g.body);
     }
 
     #[test]
