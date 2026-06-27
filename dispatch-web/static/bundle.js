@@ -3379,6 +3379,10 @@
       placeholder: "https://.../foo-1.2.3.tar.gz",
     });
     const licI = h("input", { type: "text", placeholder: "SPDX, e.g. MIT" });
+    const homeI = h("input", {
+      type: "text",
+      placeholder: "upstream project URL (optional)",
+    });
     const verI = h(
       "select",
       null,
@@ -3425,6 +3429,7 @@
               license_hint: licI.value.trim(),
               verify: verI.value,
               closure: closureI.value.trim() || undefined,
+              homepage: homeI.value.trim() || undefined,
               description: descI.value.trim() || undefined,
             });
             window.location.hash = `#/candidates/${encodeURIComponent(r.closure)}/${encodeURIComponent(r.name)}`;
@@ -3444,6 +3449,7 @@
         row("name", nameI),
         row("url", urlI),
         row("license", licI),
+        row("homepage", homeI),
         row("verify", verI),
         row("closure", closureI),
         row("description", descI),
