@@ -3520,7 +3520,20 @@
               ),
             ),
             h("td", null, nvr),
-            h("td", { class: stateClass(c.state) }, c.state),
+            c.state === "proposed"
+              ? h(
+                  "td",
+                  null,
+                  h(
+                    "a",
+                    {
+                      class: stateClass(c.state),
+                      href: `#/designer/targets/${encodeURIComponent(c.target_id)}`,
+                    },
+                    c.state,
+                  ),
+                )
+              : h("td", { class: stateClass(c.state) }, c.state),
           );
         }),
       ),
