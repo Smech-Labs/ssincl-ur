@@ -24,7 +24,8 @@ use crate::upstreams::{
     load_upstream_events, load_upstreams, now_unix as upstreams_now,
 };
 use crate::designer::{
-    LocalDesigner, load_run_index as load_designer_run_index,
+    LocalDesigner, load_candidates as load_designer_candidates,
+    load_run_index as load_designer_run_index,
     load_target_detail as load_designer_target_detail, load_view as load_designer_view,
 };
 use crate::error::Error;
@@ -378,6 +379,7 @@ fn router(
         .with_state(local_catalog);
     let local_des = Router::new()
         .route("/local/designer", get(serve_local_designer))
+        .route("/local/candidates", get(serve_local_candidates))
         .route(
             "/local/designer/run-index",
             get(serve_local_designer_run_index),
@@ -654,6 +656,20 @@ async fn serve_local_designer(State(ld): State<LocalDesigner>) -> Response {
     match load_designer_view(journal) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer", &reason),
+    }
+}
+
+async fn serve_local_candidates(State(ld): State<LocalDesigner>) -> Response {
+    let Some(journal) = ld.journal_path.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local designer not configured",
+            "dispatch-web was launched without a data-dir and no --designer-dir override, or no journal at <data-dir>/designer/journal.sqlite (is designer initialised?)",
+        );
+    };
+    match load_designer_candidates(journal) {
+        Ok(v) => json_ok(&v),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "candidates", &reason),
     }
 }
 

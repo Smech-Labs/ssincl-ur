@@ -285,6 +285,29 @@ pub struct RunIndexView {
     pub runs: Vec<RunClosureView>,
 }
 
+/// One editable candidate: a target carrying a `recipe_path` (a candidate
+/// dir under `data/designer/candidates/`). Drives the `#/candidates`
+/// index so an operator can find and reopen any in-flight recipe. The
+/// editor route is keyed by `(closure, name)`; `registry` is the
+/// closure's explicit registry (`None` -- undecided until promote -- for
+/// scratch / web-new closures).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct CandidateView {
+    pub target_id: String,
+    pub closure: String,
+    pub registry: Option<String>,
+    pub name: String,
+    pub state: String,
+    pub version: Option<String>,
+    pub release: Option<u32>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct CandidateIndexView {
+    pub candidates: Vec<CandidateView>,
+}
+
 const RECENT_LIMIT: usize = 50;
 
 /// Per-target rollup projection returned by `GET /local/designer/targets/{id}`.
@@ -577,6 +600,69 @@ fn load_run_closures(conn: &Connection) -> rusqlite::Result<Vec<RunClosureView>>
         }
     }
     Ok(out)
+}
+
+/// Every editable candidate (target with a `recipe_path`) across all
+/// un-reaped closures, newest-updated first. Powers the `#/candidates`
+/// index. Tolerates a pre-0016 journal (no `closures.registry`) by
+/// projecting `registry: None`.
+pub fn load_candidates(journal_path: &Path) -> Result<CandidateIndexView, String> {
+    if !journal_path.is_file() {
+        return Err(format!(
+            "journal {} does not exist (is designer initialised?)",
+            journal_path.display()
+        ));
+    }
+    let conn = Connection::open_with_flags(
+        journal_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|e| format!("open {} read-only: {e}", journal_path.display()))?;
+    let candidates = load_candidate_rows(&conn).map_err(|e| format!("candidates: {e}"))?;
+    Ok(CandidateIndexView { candidates })
+}
+
+fn column_exists(conn: &Connection, table: &str, col: &str) -> rusqlite::Result<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        rusqlite::params![table, col],
+        |row| row.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+fn load_candidate_rows(conn: &Connection) -> rusqlite::Result<Vec<CandidateView>> {
+    let reg_col = if column_exists(conn, "closures", "registry")? {
+        "c.registry"
+    } else {
+        "NULL"
+    };
+    let sql = format!(
+        "SELECT t.id, c.name, {reg_col}, t.name, t.state, t.recipe_path, t.updated_at
+         FROM targets t JOIN closures c ON c.id = t.closure_id
+         WHERE t.recipe_path IS NOT NULL AND c.reaped_at IS NULL
+         ORDER BY t.updated_at DESC, c.name ASC, t.name ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |row| {
+        let recipe_path: Option<String> = row.get(5)?;
+        let (version, release) = recipe_path
+            .as_deref()
+            .and_then(read_recipe_nvr)
+            .map(|(v, r)| (Some(v), Some(r)))
+            .unwrap_or((None, None));
+        Ok(CandidateView {
+            target_id: row.get(0)?,
+            closure: row.get(1)?,
+            registry: row.get(2)?,
+            name: row.get(3)?,
+            state: row.get(4)?,
+            version,
+            release,
+            updated_at: row.get(6)?,
+        })
+    })?;
+    rows.collect()
 }
 
 /// Load one target's full rollup: target row + parent closure + all
@@ -1689,6 +1775,66 @@ mod tests {
         assert_eq!(names, vec!["tar", "libfoo", "m4", "readline"]);
         // has_recipe_path is false for the bare-state fixture rows.
         assert!(c.targets.iter().all(|t| !t.has_recipe_path));
+    }
+
+    #[test]
+    fn load_candidates_filters_to_recipe_path_targets_with_registry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (16, 'x');
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT, registry TEXT);
+                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0, recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0, blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 INSERT INTO closures VALUES ('c1', 'web-new-foo', 'active', 't0', 't0', NULL, NULL);
+                 INSERT INTO closures VALUES ('c2', 'edit-bar', 'active', 't0', 't0', NULL, 'dev');
+                 INSERT INTO closures VALUES ('c3', 'reaped', 'abandoned', 't0', 't0', 'tr', 'dev');
+                 INSERT INTO targets (id, closure_id, name, state, recipe_path, updated_at) VALUES ('t1', 'c1', 'foo', 'building', '/no/such/cand', 't2');
+                 INSERT INTO targets (id, closure_id, name, state, recipe_path, updated_at) VALUES ('t2', 'c2', 'bar', 'proposed', '/no/such/cand2', 't3');
+                 INSERT INTO targets (id, closure_id, name, state, recipe_path) VALUES ('t3', 'c1', 'nostub', 'pending', NULL);
+                 INSERT INTO targets (id, closure_id, name, state, recipe_path) VALUES ('t4', 'c3', 'gone', 'abandoned', '/reaped/cand');",
+            )
+            .unwrap();
+        }
+        let v = load_candidates(&p).unwrap();
+        // No-recipe-path (t3) and reaped-closure (t4) rows excluded; ordered
+        // by updated_at desc -> bar (t3) before foo (t2).
+        let names: Vec<&str> = v.candidates.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["bar", "foo"]);
+        assert_eq!(v.candidates[0].closure, "edit-bar");
+        assert_eq!(v.candidates[0].registry.as_deref(), Some("dev"));
+        assert_eq!(v.candidates[1].closure, "web-new-foo");
+        assert_eq!(v.candidates[1].registry, None);
+    }
+
+    #[test]
+    fn load_candidates_tolerates_pre_0016_journal_without_registry_column() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (7, 'x');
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
+                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0, recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0, blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 INSERT INTO closures VALUES ('c1', 'web-new-foo', 'active', 't0', 't0', NULL);
+                 INSERT INTO targets (id, closure_id, name, state, recipe_path) VALUES ('t1', 'c1', 'foo', 'building', '/no/such/cand');",
+            )
+            .unwrap();
+        }
+        let v = load_candidates(&p).unwrap();
+        assert_eq!(v.candidates.len(), 1);
+        assert_eq!(v.candidates[0].name, "foo");
+        assert_eq!(v.candidates[0].registry, None);
     }
 
     #[test]

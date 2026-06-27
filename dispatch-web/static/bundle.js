@@ -885,7 +885,7 @@
       let best = null;
       for (const sub of p.subpackages || []) {
         for (const v of sub.versions || []) {
-          if (!best || `${v.version}-${v.release}` > `${best.version}-${best.release}`) {
+          if (!best || cmpNvr(v.version, v.release, best.version, best.release) > 0) {
             best = { version: v.version, release: v.release };
           }
         }
@@ -3404,7 +3404,7 @@
               verify: verI.value,
               description: descI.value.trim() || undefined,
             });
-            window.location.hash = `#/candidates/${encodeURIComponent(r.closure)}/${encodeURIComponent(r.name)}/edit`;
+            window.location.hash = `#/candidates/${encodeURIComponent(r.closure)}/${encodeURIComponent(r.name)}`;
           } catch (e) {
             clear(status);
             await modalInfo("submit failed", String((e && e.message) || e));
@@ -3427,6 +3427,100 @@
       ),
     );
     return root;
+  }
+
+  // Top-level index of every editable candidate (a target carrying a
+  // recipe_path), from /local/candidates. Each row opens the candidate
+  // editor. Lets an operator find and reopen an in-flight recipe without
+  // hand-typing its closure URL.
+  async function viewCandidates() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Candidates"));
+    root.appendChild(
+      h(
+        "p",
+        { class: "note" },
+        "Editable recipe candidates across all closures. Click one to open it in the editor.",
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const r = await fetch("/local/candidates", {
+        headers: { Accept: "application/json" },
+      });
+      const d = await r.json().catch(() => ({}));
+      clear(slot);
+      if (!r.ok) {
+        slot.appendChild(
+          h("p", { class: "empty" }, (d && d.error) || `error ${r.status}`),
+        );
+        return root;
+      }
+      const rows = d.candidates || [];
+      if (!rows.length) {
+        slot.appendChild(h("p", { class: "empty" }, "no candidates"));
+        return root;
+      }
+      slot.appendChild(renderCandidatesTable(rows));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderCandidatesTable(rows) {
+    return h(
+      "table",
+      { class: "recipes" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "closure"),
+          h("th", null, "registry"),
+          h("th", null, "recipe"),
+          h("th", null, "version"),
+          h("th", null, "state"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        rows.map((c) => {
+          const nvr =
+            c.version != null
+              ? c.release != null
+                ? `${c.version}-${c.release}`
+                : c.version
+              : "--";
+          return h(
+            "tr",
+            null,
+            h("td", null, c.closure),
+            h("td", null, c.registry || "(default)"),
+            h(
+              "td",
+              null,
+              h(
+                "a",
+                {
+                  class: "id-recipe",
+                  href: `#/candidates/${encodeURIComponent(c.closure)}/${encodeURIComponent(c.name)}`,
+                },
+                c.name,
+              ),
+            ),
+            h("td", null, nvr),
+            h("td", null, c.state),
+          );
+        }),
+      ),
+    );
   }
 
   // -- View: catalog (dispatch-web local read) -----------------------
@@ -6898,6 +6992,69 @@
     return wrap;
   }
 
+  // rpmvercmp-equivalent, mirroring pkg-resolve::vercmp so the SPA
+  // orders versions the same "newest build wins" way the backend does.
+  // Lexical string compare gets "5.4.0-10" wrong (sorts below "-9");
+  // this segments into numeric/alpha runs and compares numerics
+  // numerically.
+  function vercmp(a, b) {
+    if (a === b) return 0;
+    const alnum = (c) => /[a-zA-Z0-9]/.test(c);
+    const digit = (c) => c >= "0" && c <= "9";
+    const skipSep = (s, i) => {
+      while (i < s.length && !alnum(s[i]) && s[i] !== "~" && s[i] !== "^") i++;
+      return i;
+    };
+    let i = 0;
+    let j = 0;
+    for (;;) {
+      i = skipSep(a, i);
+      j = skipSep(b, j);
+      const ca = i < a.length ? a[i] : null;
+      const cb = j < b.length ? b[j] : null;
+      if (ca === null && cb === null) return 0;
+      if (ca === "~" || cb === "~") {
+        if (ca === "~" && cb === "~") { i++; j++; continue; }
+        return ca === "~" ? -1 : 1;
+      }
+      if (ca === "^" || cb === "^") {
+        if (ca === "^" && cb === "^") { i++; j++; continue; }
+        if (ca === "^") return cb === null ? 1 : -1;
+        return ca === null ? -1 : 1;
+      }
+      if (ca === null) return -1;
+      if (cb === null) return 1;
+      const aDigit = digit(ca);
+      const bDigit = digit(cb);
+      if (aDigit !== bDigit) return aDigit ? 1 : -1;
+      let ie = i;
+      let je = j;
+      while (ie < a.length && alnum(a[ie]) && digit(a[ie]) === aDigit) ie++;
+      while (je < b.length && alnum(b[je]) && digit(b[je]) === bDigit) je++;
+      let aSeg = a.slice(i, ie);
+      let bSeg = b.slice(j, je);
+      let ord;
+      if (aDigit) {
+        aSeg = aSeg.replace(/^0+(?=.)/, "");
+        bSeg = bSeg.replace(/^0+(?=.)/, "");
+        ord = aSeg.length !== bSeg.length
+          ? (aSeg.length < bSeg.length ? -1 : 1)
+          : (aSeg < bSeg ? -1 : aSeg > bSeg ? 1 : 0);
+      } else {
+        ord = aSeg < bSeg ? -1 : aSeg > bSeg ? 1 : 0;
+      }
+      if (ord !== 0) return ord;
+      i = ie;
+      j = je;
+    }
+  }
+
+  // Order two N-V-R pairs newest-last (vercmp on version, then numeric
+  // release). Negate for newest-first.
+  function cmpNvr(va, ra, vb, rb) {
+    return vercmp(va, vb) || ((parseInt(ra, 10) || 0) - (parseInt(rb, 10) || 0));
+  }
+
   // Group subpackages/versions of every package into (n, v, r)
   // buckets. Each bucket is one "build" -- the unit of package
   // identity in RPM-shaped repos.
@@ -6936,8 +7093,7 @@
       }))
       .sort((a, b) =>
         a.name.localeCompare(b.name) ||
-        b.version.localeCompare(a.version) ||
-        b.release.localeCompare(a.release),
+        cmpNvr(b.version, b.release, a.version, a.release),
       );
   }
 
@@ -10547,15 +10703,25 @@
         }
       } else if (parts[0] === "recipes" && parts[1] === "new") {
         view = await viewRecipeNew();
-      } else if (
-        parts[0] === "candidates" &&
-        parts.length === 4 &&
-        parts[3] === "edit"
-      ) {
-        view = await viewCandidateEditor(
-          decodeURIComponent(parts[1]),
-          decodeURIComponent(parts[2]),
-        );
+      } else if (parts[0] === "candidates") {
+        if (parts.length === 1) {
+          view = await viewCandidates();
+        } else if (
+          parts.length === 3 ||
+          (parts.length === 4 && parts[3] === "edit")
+        ) {
+          view = await viewCandidateEditor(
+            decodeURIComponent(parts[1]),
+            decodeURIComponent(parts[2]),
+          );
+        } else {
+          view = h(
+            "section",
+            null,
+            h("h1", null, "Not found"),
+            h("p", null, `no view for #/${raw}`),
+          );
+        }
       } else if (parts[0] === "audit") {
         view = await viewAudit();
       } else if (parts[0] === "catalog") {
@@ -11171,7 +11337,10 @@
       null,
       navGroup("#/", "activity", [["#/audit", "audit"]]),
       navGroup("#/builds", "builds", [["#/runs", "runs"]]),
-      navGroup("#/designer", "designer", [["#/closures", "closures"]]),
+      navGroup("#/designer", "designer", [
+        ["#/closures", "closures"],
+        ["#/candidates", "candidates"],
+      ]),
       h("a", { href: "#/registries" }, "registries"),
       h("a", { href: "#/packages" }, "packages"),
       h("a", { href: "#/search" }, "search"),
