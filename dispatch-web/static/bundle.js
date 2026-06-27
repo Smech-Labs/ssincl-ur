@@ -4631,7 +4631,18 @@
         null,
         closure.targets.map((t) => {
           const recipeCell = t.has_recipe_path
-            ? h("td", null, "yes")
+            ? h(
+                "td",
+                null,
+                h(
+                  "a",
+                  {
+                    class: "id-recipe",
+                    href: `#/candidates/${encodeURIComponent(closure.name)}/${encodeURIComponent(t.name)}`,
+                  },
+                  "edit",
+                ),
+              )
             : h("td", { class: "empty", title: "no recipe_path -- auto-seeded stub" }, "stub");
           // Surface name as name-version-release when the recipe
           // is parseable, so the operator can tell which patch
@@ -6644,6 +6655,17 @@
         "dd",
         { class: t.recipe_path ? null : "empty" },
         renderRecipePathCell(t.recipe_path),
+        t.recipe_path
+          ? h(
+              "a",
+              {
+                class: "btn",
+                style: "margin-left:0.5em",
+                href: `#/candidates/${encodeURIComponent(d.closure_name)}/${encodeURIComponent(t.name)}`,
+              },
+              "edit",
+            )
+          : null,
       ),
       h("dt", null, "attempts used"),
       h("dd", null, String(t.attempts_used)),
