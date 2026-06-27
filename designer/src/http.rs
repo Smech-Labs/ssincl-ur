@@ -1423,6 +1423,7 @@ fn recipes_seed_from_url(state: &ApiState, body: &Value) -> HttpResponse {
     let verify = opt_str(body, "verify").unwrap_or_else(|| "auto".to_string());
     let pubkey = opt_str(body, "pubkey");
     let sig_url = opt_str(body, "sig_url");
+    let homepage = opt_str(body, "homepage").filter(|s| !s.trim().is_empty());
 
     let verify_mode = match verify.as_str() {
         "auto" => crate::recipe_gen::VerifyMode::Auto,
@@ -1481,6 +1482,16 @@ fn recipes_seed_from_url(state: &ApiState, body: &Value) -> HttpResponse {
         Err(e) => return HttpResponse::err(500, e.to_string()),
     };
     drop(journal);
+
+    // The stub writer does not carry homepage; set it on the filed
+    // candidate (canonical-rewrite, no-op when absent).
+    if let Some(hp) = homepage.as_deref() {
+        if let Err(e) =
+            crate::recipe_gen::set_candidate_meta(&submit.candidate_dir, None, Some(hp), None)
+        {
+            return HttpResponse::err(500, e.to_string());
+        }
+    }
 
     HttpResponse::ok(json!({
         "closure": closure,
