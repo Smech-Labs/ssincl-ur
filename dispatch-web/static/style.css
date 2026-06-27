@@ -765,6 +765,7 @@ a.btn:hover { border-color: var(--fg-mute); }
   overflow: hidden;
 }
 .editor-status { color: var(--fg-mute); font-size: 0.85em; margin-left: 0.3em; }
+.cm-recipe-hover { max-width: 36em; padding: 0.3em 0.5em; font-size: 0.85em; }
 .recipe-new-form { max-width: 640px; }
 .recipe-new-form .form-row {
   display: flex;
