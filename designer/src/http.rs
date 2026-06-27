@@ -300,6 +300,11 @@ pub fn handle_request(
                 recipes_complete(st, &body_json)
             })
         }
+        ("POST", ["targets", id, "retry"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                target_retry(st, claims, id)
+            })
+        }
         _ => HttpResponse::err(404, format!("no such route: {method} {path}")),
     }
 }
@@ -1394,6 +1399,29 @@ fn candidate_save(state: &ApiState, closure: &str, name: &str, body: &Value) -> 
     }))
 }
 
+/// POST /designer/v1/targets/{id}/retry -- operator-initiated rebuild:
+/// resolves any open block with "retry" and returns the target to the
+/// runner's queue (refuses a terminal promoted/abandoned target). The
+/// editor's build & preview calls this so an edited candidate rebuilds
+/// even when its closure is already active (a plain resume would 409).
+fn target_retry(state: &ApiState, claims: &TokenClaims, target_id: &str) -> HttpResponse {
+    let journal = state.journal();
+    let after = match journal.retry_target(&crate::id::TargetId::from(target_id), &claims.sub) {
+        Ok(t) => t,
+        Err(crate::error::Error::ConfigInvalid { field, reason }) => {
+            return HttpResponse::err(409, format!("{field}: {reason}"));
+        }
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    };
+    drop(journal);
+    let woken = wake_after(state);
+    HttpResponse::ok(json!({
+        "target_id": after.id.as_str(),
+        "state": after.state.as_str(),
+        "designer_woken": woken,
+    }))
+}
+
 /// POST /designer/v1/recipes/seed-from-url -- the new-recipe ("from
 /// scratch") flow: fetch + verify an upstream tarball, write a stub
 /// recipe, and file it as an editable candidate in a paused
@@ -2426,6 +2454,60 @@ mod tests {
         let body = json!({ "files": [{ "name": "../escape.txt", "text": "x" }] }).to_string();
         let s = post(&st, "/designer/v1/candidates/web-edit-foo/foo/save", Role::Curator, &body);
         assert_eq!(s.status, 400, "{:?}", s.body);
+    }
+
+    // ---- target retry (build & preview's reopen) ----
+
+    #[test]
+    fn target_retry_is_curator_gated() {
+        let st = state_with(Some("dev"));
+        let r = post(
+            &st,
+            "/designer/v1/targets/01ZZZZZZZZZZZZZZZZZZZZZZZZ/retry",
+            Role::Viewer,
+            "{}",
+        );
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn target_retry_returns_a_target_to_the_queue() {
+        use crate::rows::{NewClosure, NewTarget};
+        let st = state_with(Some("dev"));
+        let tid = {
+            let j = st.journal();
+            let c = j
+                .insert_closure(&NewClosure { name: "k".into(), spec_path: "".into() })
+                .unwrap();
+            j.insert_target(&NewTarget {
+                closure_id: c,
+                name: "foo".into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: Some("/x".into()),
+            })
+            .unwrap()
+        };
+        let r = post(
+            &st,
+            &format!("/designer/v1/targets/{}/retry", tid.as_str()),
+            Role::Curator,
+            "{}",
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["state"], json!("pending"));
+    }
+
+    #[test]
+    fn target_retry_unknown_target_passes_authz_then_errors() {
+        let st = state_with(Some("dev"));
+        let r = post(
+            &st,
+            "/designer/v1/targets/01ZZZZZZZZZZZZZZZZZZZZZZZZ/retry",
+            Role::Curator,
+            "{}",
+        );
+        assert_eq!(r.status, 409, "{:?}", r.body);
     }
 
     // ---- seed-from-url (validation/auth; the fetch happy path needs
