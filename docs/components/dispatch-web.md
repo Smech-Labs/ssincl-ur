@@ -3,8 +3,12 @@
 > **Crate name:** `dispatch-web`. **Binary name:** `dispatch-web`.
 
 **Layer:** Ops infrastructure
-**Sizing:** M (~4 weeks for v0 scaffold + read-only dashboard)
-**Status:** Design.
+**Sizing:** M
+**Status:** In production. The read-only dashboard and the authenticated
+RBAC write surface (proposal / suggestion / test-verdict decisions, closure
+pause / resume / abandon / reap, build cancel, upstream curate) have shipped.
+v0 is long past; the "out of scope (v0)" notes below are retained only as a
+record of what the first cut deferred.
 
 ## Purpose
 
@@ -132,9 +136,13 @@ one binary:
   views are operator-facing introspection, not the source of
   trust. Each returns 404 with a JSON reason when the
   underlying files are missing or dispatch-web ran without a
-  data-dir. The designer view is deliberately read-only: it
-  shows *what designer has proposed*, and decisions still flow
-  through designer-mcp + an operator-driven commit.
+  data-dir. The `/local/designer` read is a read-only projection
+  of *what designer has proposed*; the decision actions
+  (approve / reject / resolve) are not part of this projection.
+  They POST through the authenticated designer-api RBAC proxy
+  carrying the operator's pasted Curator token (see Key
+  invariants), with an operator-driven commit still gating the
+  canonical-tree promote.
 
 The web UI does not consume the `autobuilder-api` Rust crate from the
 browser; it speaks the JSON+SSE wire protocol directly via `fetch` and
@@ -514,20 +522,28 @@ are tracked as `dispatch-web` enhancements:
 Both stay within the existing read-only + human-gated-promote model; neither
 needs a new write path.
 
-## Out of scope (v0)
+## Landed since v0
 
-- **Privileged actions.** No submit / cancel / registry-refresh
-  buttons. Requires browser auth, which is post-MVP in `dispatcher.md`.
-- **Browser auth.** No login screen, no cookie session, no token
-  paste box. Read-only dashboard only.
+The items the v0 cut deferred as "out of scope" have since shipped and are
+now core, not future work:
+
+- **Browser auth.** A token box in the header: the operator pastes their
+  per-user PASETO v4 public approval token, kept in `localStorage`
+  (`urlinux.designer.token`) and sent as the bearer on write calls. No
+  cookie session; the signed token gates every decision, and a viewer
+  token hitting a curator endpoint reads back the upstream 401/403 reason.
+- **Privileged actions.** Build cancel (DELETE through the dispatcher
+  proxy), proposal / suggestion / test-verdict decisions, closure
+  pause / resume / abandon / reap, and upstream curate (disable / assign) --
+  all carrying the operator token, RBAC-gated upstream.
+
+## Out of scope
+
 - **Multi-dispatcher.** Single dispatcher UDS per `dispatch-web`
   process. Federating views across multiple daemons is a separate
   design problem.
-- **TLS termination.** Loopback only in v0; if exposed off-host, do
+- **TLS termination.** Loopback only; if exposed off-host, do
   it behind a real reverse proxy that handles TLS.
-- **Authenticated views, admin views.** Per the design doc these are
-  third-to-land within `dispatch-web` itself; v0 ships the public
-  dashboard slice only.
 - **JS framework.** Svelte / React / Vue / etc. are explicitly not
   used. Vanilla TS keeps the dependency surface minimal.
 - **WASM frontend.** Ruled out by the pipeline design doc.
