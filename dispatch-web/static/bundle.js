@@ -3131,7 +3131,7 @@
       h(
         "p",
         { class: "note" },
-        "Live lint is on. Edits are local only -- saving as a candidate lands in the next phase.",
+        "Live lint is on. 'save as candidate' clones this recipe into an editable candidate (release bumped) and writes your edits; 'build & preview' runs it and opens the designer target.",
       ),
     );
     const host = h("div", { class: "editor-host" });
@@ -3182,7 +3182,70 @@
         },
         "format",
       );
+      // The edit session's candidate, created lazily on first save via
+      // redo (clone canonical + release bump). Reused for later saves
+      // and for build & preview.
+      const session = { closure: null, targetId: null };
+      const status = h("span", { class: "editor-status" });
+      const buildBtn = h(
+        "button",
+        {
+          class: "act ok",
+          onclick: async (ev) => {
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            try {
+              await apiPost(
+                `/designer/v1/closures/${encodeURIComponent(session.closure)}/resume`,
+                {},
+              );
+              window.location.hash = `#/designer/targets/${encodeURIComponent(session.targetId)}`;
+            } catch (e) {
+              await modalInfo("build failed to start", String((e && e.message) || e));
+              btn.disabled = false;
+            }
+          },
+        },
+        "build & preview",
+      );
+      buildBtn.disabled = true;
+      const saveBtn = h(
+        "button",
+        {
+          class: "act",
+          onclick: async (ev) => {
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            try {
+              if (!session.closure) {
+                const r = await apiPost("/designer/v1/recipes/redo", {
+                  name: recipeName,
+                  registry: registryName,
+                });
+                session.closure = r.closure;
+                session.targetId = r.target_id;
+              }
+              await apiPost(
+                `/designer/v1/candidates/${encodeURIComponent(session.closure)}/${encodeURIComponent(recipeName)}/save`,
+                { files: [{ name: "recipe.toml", text: handle.getDoc() }] },
+              );
+              clear(status);
+              status.appendChild(
+                document.createTextNode(`saved to candidate in ${session.closure}`),
+              );
+              buildBtn.disabled = false;
+            } catch (e) {
+              await modalInfo("save failed", String((e && e.message) || e));
+            }
+            btn.disabled = false;
+          },
+        },
+        "save as candidate",
+      );
       actions.appendChild(formatBtn);
+      actions.appendChild(saveBtn);
+      actions.appendChild(buildBtn);
+      actions.appendChild(status);
     } catch (e) {
       clear(host);
       host.appendChild(renderError(e));

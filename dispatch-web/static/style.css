@@ -764,6 +764,7 @@ a.btn:hover { border-color: var(--fg-mute); }
   border-radius: 3px;
   overflow: hidden;
 }
+.editor-status { color: var(--fg-mute); font-size: 0.85em; margin-left: 0.3em; }
 
 /* Catalog view */
 .catalog-detail table.catalog-list { margin-bottom: 0.8em; }
