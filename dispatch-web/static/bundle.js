@@ -3125,11 +3125,13 @@
         "edit",
       ),
     );
+    const actions = h("div", { class: "recipe-actions" });
+    root.appendChild(actions);
     root.appendChild(
       h(
         "p",
         { class: "note" },
-        "Preview: the recipe is shown read-only. Live lint, editing and save land in the next phases.",
+        "Live lint is on. Edits are local only -- saving as a candidate lands in the next phase.",
       ),
     );
     const host = h("div", { class: "editor-host" });
@@ -3143,10 +3145,44 @@
         loadEditorScript(),
       ]);
       clear(host);
-      window.RecipeEditor.mount(host, {
+      // Sibling text blobs (patch series, upstream-key.asc) ride along
+      // so the backend's dir-based checks (patch-blob/key existence)
+      // do not false-positive while editing just the TOML.
+      const lintFiles = (d.files || [])
+        .filter((f) => f.text != null)
+        .map((f) => ({ name: f.name, text: f.text }));
+      const handle = window.RecipeEditor.mount(host, {
         doc: d.recipe_toml || "",
-        readOnly: true,
+        readOnly: false,
+        lint: async (doc) => {
+          const res = await apiPost("/designer/v1/recipes/lint", {
+            toml: doc,
+            files: lintFiles,
+          });
+          return res.diagnostics || [];
+        },
       });
+      const formatBtn = h(
+        "button",
+        {
+          class: "act",
+          onclick: async (ev) => {
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            try {
+              const res = await apiPost("/designer/v1/recipes/format", {
+                toml: handle.getDoc(),
+              });
+              handle.setDoc(res.toml);
+            } catch (e) {
+              await modalInfo("format failed", String((e && e.message) || e));
+            }
+            btn.disabled = false;
+          },
+        },
+        "format",
+      );
+      actions.appendChild(formatBtn);
     } catch (e) {
       clear(host);
       host.appendChild(renderError(e));
