@@ -44,6 +44,8 @@ export interface EditorHandle {
   getDoc(): string;
   setDoc(text: string): void;
   setReadOnly(ro: boolean): void;
+  // "recipe" -> TOML highlighting; "text" -> plain (patch blobs etc.).
+  setMode(kind: "recipe" | "text"): void;
   destroy(): void;
 }
 
@@ -127,10 +129,13 @@ const recipeHover = hoverTooltip((view, pos) => {
 
 export function mount(el: HTMLElement, opts: MountOpts): EditorHandle {
   const editable = new Compartment();
+  // Swappable language: recipe.toml gets TOML highlighting; patch blobs
+  // and other plain files get none (setMode("text")).
+  const language = new Compartment();
 
   const extensions = [
     basicSetup,
-    recipeLanguage,
+    language.of(recipeLanguage),
     recipeHover,
     lintGutter(),
     keymap.of([indentWithTab, ...defaultKeymap]),
@@ -224,6 +229,10 @@ export function mount(el: HTMLElement, opts: MountOpts): EditorHandle {
     setReadOnly: (ro: boolean) =>
       view.dispatch({
         effects: editable.reconfigure(EditorState.readOnly.of(ro)),
+      }),
+    setMode: (kind: "recipe" | "text") =>
+      view.dispatch({
+        effects: language.reconfigure(kind === "recipe" ? recipeLanguage : []),
       }),
     destroy: () => view.destroy(),
   };

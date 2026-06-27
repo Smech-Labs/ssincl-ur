@@ -3126,18 +3126,46 @@
   // candidate already exists (new-from-URL / re-edit) and save writes
   // straight to it. `registryName` is only consulted on the redo path.
   function wireRecipeEditor(host, actions, opts) {
-    const { recipeName, registryName, session, doc, lintFiles, saveLabel } = opts;
+    const { recipeName, registryName, session, files, saveLabel } = opts;
+    // The full editable file set (recipe.toml + patch blobs + any other
+    // text files), held in memory; recipe.toml is always present.
+    const model = (files || [])
+      .filter((f) => f.text != null)
+      .map((f) => ({ name: f.name, text: f.text }));
+    if (!model.some((f) => f.name === "recipe.toml")) {
+      model.unshift({ name: "recipe.toml", text: "" });
+    }
+    const removed = [];
+    let active = "recipe.toml";
+
+    const fileBar = h("div", { class: "editor-filebar" });
+    host.before(fileBar);
+
+    // Sibling (non-recipe) files for the lint endpoint, live for the
+    // currently-edited buffer.
+    const siblingFiles = () =>
+      model
+        .filter((f) => f.name !== "recipe.toml")
+        .map((f) => ({
+          name: f.name,
+          text: f.name === active ? handle.getDoc() : f.text,
+        }));
+
     const handle = window.RecipeEditor.mount(host, {
-      doc,
+      doc: model.find((f) => f.name === "recipe.toml").text,
       readOnly: false,
+      // Lint and completions apply to recipe.toml only; on a patch blob
+      // the hooks return nothing.
       lint: async (text) => {
+        if (active !== "recipe.toml") return [];
         const res = await apiPost("/designer/v1/recipes/lint", {
           toml: text,
-          files: lintFiles,
+          files: siblingFiles(),
         });
         return res.diagnostics || [];
       },
       complete: async (text, line, col) => {
+        if (active !== "recipe.toml") return [];
         const res = await apiPost("/designer/v1/recipes/complete", {
           toml: text,
           line,
@@ -3150,12 +3178,77 @@
         return res.toml;
       },
     });
+
+    const persist = () => {
+      const f = model.find((x) => x.name === active);
+      if (f) f.text = handle.getDoc();
+    };
+    const updateModeButtons = () => {
+      formatBtn.disabled = active !== "recipe.toml";
+      deleteBtn.disabled = active === "recipe.toml";
+    };
+    const switchTo = (name) => {
+      persist();
+      active = name;
+      const f = model.find((x) => x.name === name);
+      handle.setMode(name === "recipe.toml" ? "recipe" : "text");
+      handle.setDoc(f ? f.text : "");
+      renderFileBar();
+      updateModeButtons();
+    };
+    const renderFileBar = () => {
+      clear(fileBar);
+      for (const f of model) {
+        fileBar.appendChild(
+          h(
+            "button",
+            {
+              class: "editor-filetab" + (f.name === active ? " active" : ""),
+              onclick: () => switchTo(f.name),
+            },
+            f.name,
+          ),
+        );
+      }
+      fileBar.appendChild(
+        h(
+          "button",
+          {
+            class: "editor-fileadd",
+            title: "add a patch blob",
+            onclick: async () => {
+              const v = await modalForm({
+                title: "new patch file",
+                submitLabel: "create",
+                fields: [{ key: "name", label: "filename", required: true }],
+              });
+              if (!v) return;
+              let name = v.name.trim();
+              if (!name) return;
+              if (!name.startsWith("patches/")) name = "patches/" + name;
+              if (model.some((f) => f.name === name)) {
+                await modalInfo("exists", `${name} already exists`);
+                return;
+              }
+              const ri = removed.indexOf(name);
+              if (ri >= 0) removed.splice(ri, 1);
+              model.push({ name, text: "" });
+              switchTo(name);
+            },
+          },
+          "+ patch",
+        ),
+      );
+    };
+    renderFileBar();
+
     const status = h("span", { class: "editor-status" });
     const formatBtn = h(
       "button",
       {
         class: "act",
         onclick: async (ev) => {
+          if (active !== "recipe.toml") return;
           const btn = ev.currentTarget;
           btn.disabled = true;
           try {
@@ -3170,6 +3263,28 @@
         },
       },
       "format",
+    );
+    const deleteBtn = h(
+      "button",
+      {
+        class: "act no",
+        onclick: async () => {
+          if (active === "recipe.toml") return;
+          const name = active;
+          const go = await modalConfirm({
+            title: `delete ${name}?`,
+            message: "Removed from the candidate on the next save.",
+            confirmLabel: "delete",
+            danger: true,
+          });
+          if (!go) return;
+          if (!removed.includes(name)) removed.push(name);
+          const idx = model.findIndex((f) => f.name === name);
+          if (idx >= 0) model.splice(idx, 1);
+          switchTo("recipe.toml");
+        },
+      },
+      "delete file",
     );
     const buildBtn = h(
       "button",
@@ -3215,6 +3330,7 @@
           const btn = ev.currentTarget;
           btn.disabled = true;
           try {
+            persist();
             if (!session.closure) {
               const r = await apiPost("/designer/v1/recipes/redo", {
                 name: recipeName,
@@ -3225,8 +3341,12 @@
             }
             await apiPost(
               `/designer/v1/candidates/${encodeURIComponent(session.closure)}/${encodeURIComponent(recipeName)}/save`,
-              { files: [{ name: "recipe.toml", text: handle.getDoc() }] },
+              {
+                files: model.map((f) => ({ name: f.name, text: f.text })),
+                remove: removed.slice(),
+              },
             );
+            removed.length = 0;
             clear(status);
             status.appendChild(
               document.createTextNode(`saved to candidate in ${session.closure}`),
@@ -3241,9 +3361,11 @@
       saveLabel,
     );
     actions.appendChild(formatBtn);
+    actions.appendChild(deleteBtn);
     actions.appendChild(saveBtn);
     actions.appendChild(buildBtn);
     actions.appendChild(status);
+    updateModeButtons();
   }
 
   async function viewRecipeEditor(registryName, recipeName) {
@@ -3277,7 +3399,7 @@
       h(
         "p",
         { class: "note" },
-        "Live lint is on. 'save as candidate' clones this recipe into an editable candidate (release bumped) and writes your edits; 'build & preview' runs it and opens the designer target.",
+        "Live lint is on. 'save as candidate' clones this recipe into an editable candidate (release bumped) and writes your edits; 'build & preview' runs it and opens the designer target. Use the file tabs to edit patch blobs ('+ patch' to add, 'delete file' to remove).",
       ),
     );
     const host = h("div", { class: "editor-host" });
@@ -3291,18 +3413,19 @@
         loadEditorScript(),
       ]);
       clear(host);
-      // Sibling text blobs (patch series, upstream-key.asc) ride along
-      // so the backend's dir-based checks (patch-blob/key existence)
-      // do not false-positive while editing just the TOML.
-      const lintFiles = (d.files || [])
-        .filter((f) => f.text != null)
-        .map((f) => ({ name: f.name, text: f.text }));
+      // The full editable set: recipe.toml plus its patch series / other
+      // text blobs (the detail API returns them alongside recipe_toml).
+      const files = [
+        { name: "recipe.toml", text: d.recipe_toml || "" },
+        ...(d.files || [])
+          .filter((f) => f.text != null)
+          .map((f) => ({ name: f.name, text: f.text })),
+      ];
       wireRecipeEditor(host, actions, {
         recipeName,
         registryName,
         session: { closure: null, targetId: null },
-        doc: d.recipe_toml || "",
-        lintFiles,
+        files,
         saveLabel: "save as candidate",
       });
     } catch (e) {
@@ -3335,7 +3458,7 @@
       h(
         "p",
         { class: "note" },
-        "Editing a candidate. Live lint is on; 'save' writes your edits, 'build & preview' runs it and opens the designer target.",
+        "Editing a candidate. Live lint is on; 'save' writes your edits, 'build & preview' runs it and opens the designer target. Use the file tabs to edit patch blobs ('+ patch' to add, 'delete file' to remove).",
       ),
     );
     const host = h("div", { class: "editor-host" });
@@ -3349,17 +3472,11 @@
         loadEditorScript(),
       ]);
       clear(host);
-      const files = data.files || [];
-      const recipeFile = files.find((f) => f.name === "recipe.toml");
-      const lintFiles = files
-        .filter((f) => f.text != null)
-        .map((f) => ({ name: f.name, text: f.text }));
       wireRecipeEditor(host, actions, {
         recipeName,
         registryName: undefined,
         session: { closure: closureName, targetId: data.target_id },
-        doc: recipeFile && recipeFile.text != null ? recipeFile.text : "",
-        lintFiles,
+        files: data.files || [],
         saveLabel: "save",
       });
     } catch (e) {
