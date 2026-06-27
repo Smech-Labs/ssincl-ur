@@ -1159,17 +1159,23 @@ fn assemble_sysroot_if_needed(
         }
     }
 
-    // Provision `[build_deps].host_only` tools: a host-only dep is a tool
-    // from the PRIOR stage (rust's cargo/rustc bootstrapping rust), not a
-    // link dep of this stage, so it must come from the buildroot -- where
-    // the prior stage's build lives -- not the same-registry overlay,
-    // which has not built it yet (a self-cycle on the first build). The
-    // wholesale floor carried it incidentally (pass 1 installs the entire
-    // buildroot); a curated floor drops it, so resolve it explicitly from
-    // the chain (overlay-first, then buildroot) with host subpkg semantics
-    // -- bin/data/lib, never dev. Mirrors the probe-tool pass below. Runs
-    // unconditionally (not gated on a non-empty overlay): the buildroot is
-    // always a valid source for the prior-stage tool.
+    // Provision `[build_deps].host_only` tools: a host-only dep is a build
+    // tool, not a link dep of this stage. Resolve it current-level-first
+    // (the overlay -- this registry's own stage repo), falling back to the
+    // buildroot (the prior stage) only when the current level has not built
+    // it yet. So rust's host_only=["rust"] builds against stage2's rust
+    // once stage2 has it, and against stage1's rust (the bootstrap
+    // snapshot) before then -- while rust's needed=["llvm"] always comes
+    // from the current level via the cross-recipe pass above. The chain
+    // [overlay, buildroot] gives exactly that precedence: the overlay
+    // shadows the buildroot, the same rule the cross-recipe pass uses.
+    //
+    // The wholesale floor carried host tools incidentally (pass 1 installs
+    // the entire buildroot); a curated floor installs only [floor].base, so
+    // a heavy prior-stage tool like rust must be provisioned here or it
+    // vanishes. Host subpkg semantics -- bin/data/lib, never dev. Mirrors
+    // the probe-tool pass below. Runs unconditionally: with an empty
+    // overlay the chain is just the buildroot.
     let host_only_names: Vec<String> = recipe
         .build_deps_host_only
         .iter()
