@@ -3501,7 +3501,7 @@
           return h(
             "tr",
             null,
-            h("td", null, c.closure),
+            h("td", null, h("span", { class: "id-closure" }, c.closure)),
             h(
               "td",
               null,
