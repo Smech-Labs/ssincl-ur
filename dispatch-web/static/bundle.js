@@ -2915,6 +2915,13 @@
         " / recipes",
       ),
     );
+    root.appendChild(
+      h(
+        "div",
+        { class: "recipe-actions" },
+        h("a", { class: "btn", href: "#/recipes/new" }, "new recipe"),
+      ),
+    );
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
@@ -3100,6 +3107,110 @@
     return editorScriptPromise;
   }
 
+  // Mount the CodeMirror editor into `host` and wire its actions
+  // (format / save / build & preview) into `actions`. Shared by the
+  // canonical-edit and candidate-edit views. `session` carries the
+  // candidate the edits land in: a null closure means "create one on
+  // first save via redo" (canonical edit); a preset closure means the
+  // candidate already exists (new-from-URL / re-edit) and save writes
+  // straight to it. `registryName` is only consulted on the redo path.
+  function wireRecipeEditor(host, actions, opts) {
+    const { recipeName, registryName, session, doc, lintFiles, saveLabel } = opts;
+    const handle = window.RecipeEditor.mount(host, {
+      doc,
+      readOnly: false,
+      lint: async (text) => {
+        const res = await apiPost("/designer/v1/recipes/lint", {
+          toml: text,
+          files: lintFiles,
+        });
+        return res.diagnostics || [];
+      },
+    });
+    const status = h("span", { class: "editor-status" });
+    const formatBtn = h(
+      "button",
+      {
+        class: "act",
+        onclick: async (ev) => {
+          const btn = ev.currentTarget;
+          btn.disabled = true;
+          try {
+            const res = await apiPost("/designer/v1/recipes/format", {
+              toml: handle.getDoc(),
+            });
+            handle.setDoc(res.toml);
+          } catch (e) {
+            await modalInfo("format failed", String((e && e.message) || e));
+          }
+          btn.disabled = false;
+        },
+      },
+      "format",
+    );
+    const buildBtn = h(
+      "button",
+      {
+        class: "act ok",
+        onclick: async (ev) => {
+          const btn = ev.currentTarget;
+          btn.disabled = true;
+          try {
+            await apiPost(
+              `/designer/v1/closures/${encodeURIComponent(session.closure)}/resume`,
+              {},
+            );
+            window.location.hash = `#/designer/targets/${encodeURIComponent(session.targetId)}`;
+          } catch (e) {
+            await modalInfo("build failed to start", String((e && e.message) || e));
+            btn.disabled = false;
+          }
+        },
+      },
+      "build & preview",
+    );
+    // Canonical edit has no candidate until the first save; a preset
+    // session (candidate edit) can build immediately.
+    buildBtn.disabled = !session.closure;
+    const saveBtn = h(
+      "button",
+      {
+        class: "act",
+        onclick: async (ev) => {
+          const btn = ev.currentTarget;
+          btn.disabled = true;
+          try {
+            if (!session.closure) {
+              const r = await apiPost("/designer/v1/recipes/redo", {
+                name: recipeName,
+                registry: registryName,
+              });
+              session.closure = r.closure;
+              session.targetId = r.target_id;
+            }
+            await apiPost(
+              `/designer/v1/candidates/${encodeURIComponent(session.closure)}/${encodeURIComponent(recipeName)}/save`,
+              { files: [{ name: "recipe.toml", text: handle.getDoc() }] },
+            );
+            clear(status);
+            status.appendChild(
+              document.createTextNode(`saved to candidate in ${session.closure}`),
+            );
+            buildBtn.disabled = false;
+          } catch (e) {
+            await modalInfo("save failed", String((e && e.message) || e));
+          }
+          btn.disabled = false;
+        },
+      },
+      saveLabel,
+    );
+    actions.appendChild(formatBtn);
+    actions.appendChild(saveBtn);
+    actions.appendChild(buildBtn);
+    actions.appendChild(status);
+  }
+
   async function viewRecipeEditor(registryName, recipeName) {
     const root = h("section", { class: "recipe-editor" });
     root.appendChild(
@@ -3151,105 +3262,151 @@
       const lintFiles = (d.files || [])
         .filter((f) => f.text != null)
         .map((f) => ({ name: f.name, text: f.text }));
-      const handle = window.RecipeEditor.mount(host, {
+      wireRecipeEditor(host, actions, {
+        recipeName,
+        registryName,
+        session: { closure: null, targetId: null },
         doc: d.recipe_toml || "",
-        readOnly: false,
-        lint: async (doc) => {
-          const res = await apiPost("/designer/v1/recipes/lint", {
-            toml: doc,
-            files: lintFiles,
-          });
-          return res.diagnostics || [];
-        },
+        lintFiles,
+        saveLabel: "save as candidate",
       });
-      const formatBtn = h(
-        "button",
-        {
-          class: "act",
-          onclick: async (ev) => {
-            const btn = ev.currentTarget;
-            btn.disabled = true;
-            try {
-              const res = await apiPost("/designer/v1/recipes/format", {
-                toml: handle.getDoc(),
-              });
-              handle.setDoc(res.toml);
-            } catch (e) {
-              await modalInfo("format failed", String((e && e.message) || e));
-            }
-            btn.disabled = false;
-          },
-        },
-        "format",
-      );
-      // The edit session's candidate, created lazily on first save via
-      // redo (clone canonical + release bump). Reused for later saves
-      // and for build & preview.
-      const session = { closure: null, targetId: null };
-      const status = h("span", { class: "editor-status" });
-      const buildBtn = h(
-        "button",
-        {
-          class: "act ok",
-          onclick: async (ev) => {
-            const btn = ev.currentTarget;
-            btn.disabled = true;
-            try {
-              await apiPost(
-                `/designer/v1/closures/${encodeURIComponent(session.closure)}/resume`,
-                {},
-              );
-              window.location.hash = `#/designer/targets/${encodeURIComponent(session.targetId)}`;
-            } catch (e) {
-              await modalInfo("build failed to start", String((e && e.message) || e));
-              btn.disabled = false;
-            }
-          },
-        },
-        "build & preview",
-      );
-      buildBtn.disabled = true;
-      const saveBtn = h(
-        "button",
-        {
-          class: "act",
-          onclick: async (ev) => {
-            const btn = ev.currentTarget;
-            btn.disabled = true;
-            try {
-              if (!session.closure) {
-                const r = await apiPost("/designer/v1/recipes/redo", {
-                  name: recipeName,
-                  registry: registryName,
-                });
-                session.closure = r.closure;
-                session.targetId = r.target_id;
-              }
-              await apiPost(
-                `/designer/v1/candidates/${encodeURIComponent(session.closure)}/${encodeURIComponent(recipeName)}/save`,
-                { files: [{ name: "recipe.toml", text: handle.getDoc() }] },
-              );
-              clear(status);
-              status.appendChild(
-                document.createTextNode(`saved to candidate in ${session.closure}`),
-              );
-              buildBtn.disabled = false;
-            } catch (e) {
-              await modalInfo("save failed", String((e && e.message) || e));
-            }
-            btn.disabled = false;
-          },
-        },
-        "save as candidate",
-      );
-      actions.appendChild(formatBtn);
-      actions.appendChild(saveBtn);
-      actions.appendChild(buildBtn);
-      actions.appendChild(status);
     } catch (e) {
       clear(host);
       host.appendChild(renderError(e));
     }
+    return root;
+  }
+
+  // Edit an existing candidate (e.g. one just seeded from a URL). The
+  // candidate already exists, so save writes straight to it -- no redo.
+  async function viewCandidateEditor(closureName, recipeName) {
+    const root = h("section", { class: "recipe-editor" });
+    root.appendChild(
+      h(
+        "h1",
+        null,
+        h("a", { href: "#/closures" }, "closures"),
+        " / ",
+        closureName,
+        " / ",
+        recipeName,
+        " / ",
+        "edit",
+      ),
+    );
+    const actions = h("div", { class: "recipe-actions" });
+    root.appendChild(actions);
+    root.appendChild(
+      h(
+        "p",
+        { class: "note" },
+        "Editing a candidate. Live lint is on; 'save' writes your edits, 'build & preview' runs it and opens the designer target.",
+      ),
+    );
+    const host = h("div", { class: "editor-host" });
+    root.appendChild(host);
+    host.appendChild(renderLoading());
+    try {
+      const [data] = await Promise.all([
+        apiGet(
+          `/designer/v1/candidates/${encodeURIComponent(closureName)}/${encodeURIComponent(recipeName)}/files`,
+        ),
+        loadEditorScript(),
+      ]);
+      clear(host);
+      const files = data.files || [];
+      const recipeFile = files.find((f) => f.name === "recipe.toml");
+      const lintFiles = files
+        .filter((f) => f.text != null)
+        .map((f) => ({ name: f.name, text: f.text }));
+      wireRecipeEditor(host, actions, {
+        recipeName,
+        registryName: undefined,
+        session: { closure: closureName, targetId: data.target_id },
+        doc: recipeFile && recipeFile.text != null ? recipeFile.text : "",
+        lintFiles,
+        saveLabel: "save",
+      });
+    } catch (e) {
+      clear(host);
+      host.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  // New-recipe ("from scratch") flow: fetch + verify an upstream
+  // tarball, which the backend turns into an editable candidate; on
+  // success jump straight into the candidate editor.
+  async function viewRecipeNew() {
+    const root = h("section", { class: "recipe-editor" });
+    root.appendChild(
+      h("h1", null, h("a", { href: "#/registries" }, "registries"), " / new recipe"),
+    );
+    root.appendChild(
+      h(
+        "p",
+        { class: "note" },
+        "Fetch an upstream tarball and open it as an editable recipe candidate. Every submission builds before review.",
+      ),
+    );
+    const nameI = h("input", { type: "text", placeholder: "package name" });
+    const urlI = h("input", {
+      type: "text",
+      placeholder: "https://.../foo-1.2.3.tar.gz",
+    });
+    const licI = h("input", { type: "text", placeholder: "SPDX, e.g. MIT" });
+    const verI = h(
+      "select",
+      null,
+      h("option", { value: "auto" }, "verify: auto"),
+      h("option", { value: "none" }, "verify: none"),
+    );
+    const descI = h("input", {
+      type: "text",
+      placeholder: "one-line description (optional)",
+    });
+    const status = h("span", { class: "editor-status" });
+    const row = (label, input) =>
+      h("div", { class: "form-row" }, h("label", null, label), input);
+    const submit = h(
+      "button",
+      {
+        class: "act ok",
+        onclick: async (ev) => {
+          const btn = ev.currentTarget;
+          btn.disabled = true;
+          clear(status);
+          status.appendChild(document.createTextNode("fetching..."));
+          try {
+            const r = await apiPost("/designer/v1/recipes/seed-from-url", {
+              name: nameI.value.trim(),
+              url: urlI.value.trim(),
+              license_hint: licI.value.trim(),
+              verify: verI.value,
+              description: descI.value.trim() || undefined,
+            });
+            window.location.hash = `#/candidates/${encodeURIComponent(r.closure)}/${encodeURIComponent(r.name)}/edit`;
+          } catch (e) {
+            clear(status);
+            await modalInfo("submit failed", String((e && e.message) || e));
+            btn.disabled = false;
+          }
+        },
+      },
+      "fetch & open",
+    );
+    root.appendChild(
+      h(
+        "div",
+        { class: "recipe-new-form" },
+        row("name", nameI),
+        row("url", urlI),
+        row("license", licI),
+        row("verify", verI),
+        row("description", descI),
+        h("div", { class: "recipe-actions" }, submit, status),
+      ),
+    );
     return root;
   }
 
@@ -10369,6 +10526,17 @@
             h("p", null, `no view for #/${raw}`),
           );
         }
+      } else if (parts[0] === "recipes" && parts[1] === "new") {
+        view = await viewRecipeNew();
+      } else if (
+        parts[0] === "candidates" &&
+        parts.length === 4 &&
+        parts[3] === "edit"
+      ) {
+        view = await viewCandidateEditor(
+          decodeURIComponent(parts[1]),
+          decodeURIComponent(parts[2]),
+        );
       } else if (parts[0] === "audit") {
         view = await viewAudit();
       } else if (parts[0] === "catalog") {

@@ -765,6 +765,29 @@ a.btn:hover { border-color: var(--fg-mute); }
   overflow: hidden;
 }
 .editor-status { color: var(--fg-mute); font-size: 0.85em; margin-left: 0.3em; }
+.recipe-new-form { max-width: 640px; }
+.recipe-new-form .form-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  margin-bottom: 0.5em;
+}
+.recipe-new-form .form-row label {
+  width: 6em;
+  text-align: right;
+  color: var(--fg-mute);
+  font-size: 0.9em;
+}
+.recipe-new-form .form-row input,
+.recipe-new-form .form-row select {
+  flex: 1;
+  font: inherit;
+  padding: 0.2em 0.4em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-panel);
+  color: var(--fg);
+}
 
 /* Catalog view */
 .catalog-detail table.catalog-list { margin-bottom: 0.8em; }
