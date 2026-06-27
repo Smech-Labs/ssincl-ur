@@ -1785,8 +1785,61 @@ async fn job_log_respects_limit() {
     let (status, body) = send(fx.router, req).await;
     assert_eq!(status, StatusCode::OK);
     let text = std::str::from_utf8(&body).unwrap();
-    let count = text.lines().filter(|l| l.starts_with("data:")).count();
-    assert_eq!(count, 3);
+    // The replay is tail-oriented: limit=3 over a 10-line file shows the
+    // LAST three lines, led by a `meta` event reporting the 7 hidden.
+    let log_lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.starts_with("data: line "))
+        .collect();
+    assert_eq!(log_lines, vec!["data: line 7", "data: line 8", "data: line 9"]);
+    assert!(text.contains("event: meta"), "{text}");
+    assert!(text.contains("data: {\"skipped\":7}"), "{text}");
+}
+
+#[tokio::test]
+async fn job_log_initial_load_under_limit_has_no_meta() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    write_log(&fx.state_dir, "J-SSE", b"only\ntwo\n");
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/log")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(!text.contains("event: meta"), "{text}");
+    assert!(text.contains("data: only"), "{text}");
+    assert!(text.contains("data: two"), "{text}");
+}
+
+#[tokio::test]
+async fn job_log_resume_after_cursor_walks_head_not_tail() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    let body: Vec<u8> = (0..10)
+        .flat_map(|n| format!("line {n}\n").into_bytes())
+        .collect();
+    write_log(&fx.state_dir, "J-SSE", &body);
+    let (name, value) = auth_header(Role::Viewer);
+    // A resume (after set) must never tail: it returns lines past the
+    // cursor in order, capped by limit, with no meta truncation event.
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/log?after=0&limit=3")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(!text.contains("event: meta"), "{text}");
+    let log_lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.starts_with("data: line "))
+        .collect();
+    assert_eq!(log_lines, vec!["data: line 1", "data: line 2", "data: line 3"]);
 }
 
 #[tokio::test]

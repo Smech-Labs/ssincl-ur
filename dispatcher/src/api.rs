@@ -978,23 +978,48 @@ async fn job_log_stream(
     };
 
     let limit = q.limit.unwrap_or(10_000).min(100_000);
-    let mut events = Vec::new();
+
+    // Index each line's start offset. For an initial load (no resume
+    // cursor) of a file longer than `limit`, replay only the LAST
+    // `limit` lines -- a build log puts its failure at the end, and
+    // streaming the head first is what made huge logs slow to open. A
+    // resume (`after` set) keeps the head-from-cursor walk so byte
+    // offsets stay monotonic across reconnects.
+    let mut lines: Vec<(u64, &[u8])> = Vec::new();
     let mut offset: u64 = 0;
     for line in bytes.split_inclusive(|&b| b == b'\n') {
-        let line_offset = offset;
+        lines.push((offset, line));
         offset += line.len() as u64;
+    }
+    let skipped = if q.after.is_none() && lines.len() > limit {
+        lines.len() - limit
+    } else {
+        0
+    };
+
+    let mut events = Vec::new();
+    // When the head was tailed away, lead with a `meta` event carrying
+    // the hidden-line count so the UI can say so. A named event never
+    // reaches the default `onmessage` log sink, so it can't be mistaken
+    // for log output.
+    if skipped > 0 {
+        events.push(
+            Event::default()
+                .event("meta")
+                .data(format!("{{\"skipped\":{skipped}}}")),
+        );
+    }
+    let mut emitted = 0usize;
+    for &(line_offset, line) in &lines[skipped..] {
         let visible = q.after.is_none_or(|c| line_offset > c);
         if !visible {
             continue;
         }
         let line_no_nl = line.strip_suffix(b"\n").unwrap_or(line);
         let text = String::from_utf8_lossy(line_no_nl).into_owned();
-        events.push(
-            Event::default()
-                .id(line_offset.to_string())
-                .data(text),
-        );
-        if events.len() >= limit {
+        events.push(Event::default().id(line_offset.to_string()).data(text));
+        emitted += 1;
+        if emitted >= limit {
             break;
         }
     }
