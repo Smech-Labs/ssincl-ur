@@ -298,6 +298,12 @@ size_bytes   = 392361
 recipe       = "recipes/glibc-devel.toml"
 generated_by = "scripts/build.sh"
 
+[glibc-gconv-extra]
+sha256       = "87e9638ae44cffb7f6cd088bcb642ee5326928b97c797824ba3745910e816634"
+size_bytes   = 1451247
+recipe       = "recipes/glibc-gconv-extra.toml"
+generated_by = "scripts/build.sh"
+
 [glibc-minimal-langpack]
 sha256       = "40c8329c9307b7ebd134f9c0a374fe30bd7352eeee5a2e8255e6259ce6d99601"
 size_bytes   = 21

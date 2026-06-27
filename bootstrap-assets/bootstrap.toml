@@ -73,4 +73,5 @@ seeds = [
     "openssl-devel",
     "xz-devel",
     "bzip2-devel",
+    "glibc-gconv-extra",
 ]
