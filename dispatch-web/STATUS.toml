@@ -3,8 +3,23 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-06-26"
+last_updated = "2026-06-27"
 notes = """
+2026-06-27: Recipe editor (submission-ui) -- Phases 0-3 landed. New CodeMirror
+editor under editor/ (esbuild -> static/editor.js, lazy-loaded only on the
+editor routes; `make editor` rebuilds; committed output keeps cargo build
+toolchain-free), served at /editor.js. SPA routes
+#/registries/{reg}/recipes/{name}/edit (canonical, redo-on-save),
+#/candidates/{closure}/{name}/edit (existing candidate), #/recipes/new
+(from-URL form); shared wireRecipeEditor (format/save/build). Backed by new
+designer-api endpoints /recipes/{lint,format,redo,seed-from-url} and
+/candidates/{c}/{n}/{files,save} (lint/format Viewer; writes Curator). Live
+lint squiggles + canonical format + save-as-candidate + build & preview;
+promotion stays the existing human-gated proposal decision. NOT yet
+deployed/verified live (needs designer-api + dispatch-web rebuild+restart;
+from-URL fetch + browser round-trip are live-only). Phase 4 (completions/
+hover/quickfixes) pending. See docs/components/submission-ui.md.
+
 2026-06-26: Testing review line (4th row on the designer target view,
 above "Code and outputs"). load_target_detail now also loads the candidate
 package-check counts (newest build_metrics row for the closure+recipe), the
