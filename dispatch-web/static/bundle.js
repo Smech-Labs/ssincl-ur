@@ -2263,6 +2263,7 @@
     const phaseStarted = new Set();
     const phaseEnded = new Set();
     let jobFailed = false;
+    let jobState = null;
     const phaseSlot = h("div", { class: "phase-pane" }, h("h2", null, "build phase"));
     const phaseStripSlot = h("div");
     phaseSlot.appendChild(phaseStripSlot);
@@ -2338,6 +2339,7 @@
         jobFailed = true;
         updatePhaseStrip();
       }
+      jobState = job && job.state ? String(job.state).toLowerCase() : null;
       const closure = runClosureMap(runIndex).get(job.run_id) || null;
       // Rebuild the title now that we know the owning build id +
       // whether the run is scratch. "builds / <buildId> / job <jobId>"
@@ -2427,26 +2429,105 @@
     );
     openStreams.push(evES);
 
-    // Subscribe to log SSE; explicitly opt in to live tail.
-    const logES = sse(
-      `/api/v1/jobs/${encodeURIComponent(jobId)}/log?live=true`,
-      (line) => {
-        // LogEvent shape: { ts, stream, line }
-        if (line && typeof line === "object") {
-          logBox.appendChild(renderLogLine(line));
-        } else {
-          logBox.appendChild(document.createTextNode(String(line) + "\n"));
+    // Log subscription. Two defences against huge build logs hanging
+    // the page: (1) incoming lines are coalesced and flushed once per
+    // animation frame into a single DocumentFragment, with one scroll
+    // write per flush -- never a reflow per line; (2) the DOM is capped
+    // at MAX_LOG_LINES, trimming the oldest lines and counting them in
+    // a header marker. The server already tails the replay to its last
+    // N lines and sends a `meta` event with the head it dropped; that
+    // count seeds the same marker.
+    const MAX_LOG_LINES = 5000;
+    let liveLines = 0;
+    let hiddenCount = 0;
+    let trimMarker = null;
+    let pending = [];
+    let flushScheduled = false;
+
+    function updateTrimMarker() {
+      if (hiddenCount <= 0) return;
+      if (!trimMarker) {
+        trimMarker = h("span", { class: "log-trim" }, "");
+        logBox.insertBefore(trimMarker, logBox.firstChild);
+      }
+      trimMarker.textContent =
+        `[${hiddenCount.toLocaleString()} earlier line` +
+        `${hiddenCount === 1 ? "" : "s"} hidden]\n`;
+    }
+
+    function trimHead(n) {
+      let node = logBox.firstChild;
+      if (node === trimMarker) node = node.nextSibling;
+      while (n-- > 0 && node) {
+        const next = node.nextSibling;
+        logBox.removeChild(node);
+        node = next;
+      }
+    }
+
+    function flushLog() {
+      flushScheduled = false;
+      if (pending.length === 0) return;
+      const frag = document.createDocumentFragment();
+      for (const s of pending) {
+        frag.appendChild(document.createTextNode(s + "\n"));
+      }
+      liveLines += pending.length;
+      pending = [];
+      logBox.appendChild(frag);
+      const over = liveLines - MAX_LOG_LINES;
+      if (over > 0) {
+        trimHead(over);
+        liveLines -= over;
+        hiddenCount += over;
+        updateTrimMarker();
+      }
+      if (follow) {
+        logBox.scrollTop = logBox.scrollHeight;
+      }
+    }
+
+    function scheduleFlush() {
+      if (flushScheduled) return;
+      flushScheduled = true;
+      requestAnimationFrame(flushLog);
+    }
+
+    // Live-tail only while the job can still produce output. A terminal
+    // job (succeeded/failed/cancelled/skipped) gets a one-shot replay
+    // that closes, rather than a connection that polls the file forever.
+    const live = isCancellableState(jobState || "");
+    const logURL =
+      `/api/v1/jobs/${encodeURIComponent(jobId)}/log` +
+      (live ? "?live=true" : "");
+    const logES = new EventSource(logURL);
+    logES.addEventListener("meta", (ev) => {
+      try {
+        const m = JSON.parse(ev.data);
+        if (m && m.skipped > 0) {
+          hiddenCount += m.skipped;
+          updateTrimMarker();
         }
-        if (follow) {
-          logBox.scrollTop = logBox.scrollHeight;
-        }
-      },
-      (_e) => {
-        logBox.appendChild(
-          document.createTextNode("\n[log stream closed]\n"),
-        );
-      },
-    );
+      } catch (_e) {
+        // ignore malformed meta
+      }
+    });
+    logES.onmessage = (ev) => {
+      pending.push(ev.data);
+      scheduleFlush();
+    };
+    logES.onerror = (_e) => {
+      // A non-live stream is a one-shot replay: the server closes it
+      // when the snapshot is exhausted, which EventSource would treat
+      // as a dropped connection and retry (re-replaying the tail in a
+      // loop). Close it ourselves so the replay happens exactly once.
+      if (!live) {
+        logES.close();
+        return;
+      }
+      pending.push("[log stream closed]");
+      scheduleFlush();
+    };
     openStreams.push(logES);
 
     return root;
@@ -2735,15 +2816,6 @@
       " ",
       h("span", { class: "body" }, body),
     );
-  }
-
-  function renderLogLine(l) {
-    const span = h(
-      "span",
-      { class: `log-${l.stream || "stdout"}` },
-      `${l.ts || ""} ${l.line || ""}\n`,
-    );
-    return span;
   }
 
   // -- View: registries ----------------------------------------------

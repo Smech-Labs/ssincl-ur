@@ -646,6 +646,14 @@ pre.log {
 }
 .log-stderr { color: var(--fail); }
 .log-stdout { color: var(--fg); }
+.log-trim {
+  display: block;
+  color: var(--fg-mute);
+  font-style: italic;
+  border-bottom: 1px dashed var(--border);
+  margin-bottom: 0.25em;
+  padding-bottom: 0.25em;
+}
 
 .sha { color: var(--fg-mute); }
 
