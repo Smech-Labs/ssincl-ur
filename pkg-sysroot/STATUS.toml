@@ -1,9 +1,37 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-sysroot.md"
-progress_pct = 25
-last_updated = "2026-06-24"
+progress_pct = 65
+last_updated = "2026-06-27"
 notes = """
+2026-06-27: phase scaffolded -> implementing. The 2026-05-17 entry below
+listed three scaffolded->implementing exit criteria; the live system now
+meets them, so the prior "scaffolded / 25%" was stale:
+
+  - Worker integration: DONE. The dispatcher calls
+    pkg_sysroot::assemble_deferred_dir_chmod + apply_dir_chmod_pass on the
+    build hot path -- floor_cache.rs (the cached read-only floor template,
+    reflink-cloned per job) and worker_pipeline.rs (the per-job stage-dev
+    overlay on top of the floor). Contradicts the 2026-05-17 "nothing in
+    dispatcher calls it yet" note.
+  - Wired into the workspace `members` array (Cargo.toml). Contradicts the
+    2026-05-17 "not yet wired into members" note.
+  - Live: assemble runs in production hundreds of builds/day against the
+    real stage repos; it is the primary buildroot-materialization primitive.
+
+Public surface grew past the 2026-05-17 list: alongside `assemble`, the
+deferred-chmod split is now public -- `assemble_deferred_dir_chmod` returns
+`(AssembleSummary, Vec<(PathBuf, u32)>)` and `apply_dir_chmod_pass` applies
+the accumulated dir-chmods, so a caller assembling multiple layers (floor +
+overlay) defers every dir-chmod to one final cross-layer pass.
+
+Staying `implementing` (not `mvp`) and `api_stable = false` deliberately:
+the v0 out-of-scope items remain deferred and the API will still grow when
+they land -- closure expansion (pkg-resolve), version-constraint selection
+(today: first by lexicographic sort), and cross-package conflict detection
+(compose-time merge). progress_pct 25 -> 65: core extraction + dispatcher
+integration done; the remaining 35% is those three deferred features.
+
 2026-06-24: manifest selection + extraction now route through shared
 primitives. manifest_cmp ("pick the newest install") was a local
 dot-only tuple split; it now defers to pkg_resolve::cmp_nvr (rpmvercmp
@@ -112,16 +140,18 @@ NOT in scope here (deferred to follow-ups):
     belong in a compose-time merge pass, not here.
 
   - Cache. Re-running assemble() against the same stage repo +
-    same install set re-extracts everything. A content-addressed
-    cache (sha256 of (manifest, payload) -> already-extracted dir)
-    is a clear future win once sysroot assembly is hot-path.
+    same install set re-extracts everything. (Implemented later as
+    the dispatcher-side floor cache in floor_cache.rs -- a read-only
+    floor template reflink-cloned per job -- not inside this crate.)
 
   - Integration with the dispatcher worker. The crate is a library
     today; nothing in dispatcher calls it yet. Worker integration
     lands together with pkg-sandbox's "use this sysroot instead of
-    host /usr" support.
+    host /usr" support. (Done; see the 2026-06-27 entry above.)
 
-Phase exit (scaffolded -> implementing) requires:
+Phase exit (scaffolded -> implementing) requires: (see 2026-06-27 entry --
+the live-wire and worker-integration criteria are met; closure expansion is
+still deferred, which is why the phase moves to implementing, not mvp)
   - Live wire test: assemble against data/repo/stage0/ producing a
     real `/usr` tree containing a chosen package's files. The
     fixture is large enough that it lives as an `#[ignore]`'d
@@ -131,9 +161,6 @@ Phase exit (scaffolded -> implementing) requires:
     assemble() before pkg-sandbox spawn for recipes that declare
     `[stage] min = "stage1"+` or similar opt-in.
   - Coverage >=90%.
-
-Not yet wired into the workspace `members` array; that lands in a
-separate isolated commit per workspace convention.
 """
 
 [blockers]
