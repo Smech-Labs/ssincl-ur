@@ -742,6 +742,29 @@ table.recipes td.desc {
 .recipe-file-size { color: var(--fg-mute); font-size: 0.85em; }
 .recipe-file[open] > summary { margin-bottom: 0.4em; }
 
+/* Recipe editor (CodeMirror host). The mounted editor sizes itself to
+   the host box; give it a tall, bordered panel and reuse the act-button
+   look for the inline edit affordance. */
+.recipe-actions { margin: 0 0 0.6em; }
+a.btn {
+  display: inline-block;
+  font-size: 0.85em;
+  padding: 0.15em 0.6em;
+  margin-right: 0.3em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-panel);
+  color: var(--fg);
+  text-decoration: none;
+}
+a.btn:hover { border-color: var(--fg-mute); }
+.editor-host {
+  height: 70vh;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
 /* Catalog view */
 .catalog-detail table.catalog-list { margin-bottom: 0.8em; }
 .catalog-detail td.url { color: var(--fg-mute); width: 100%; }

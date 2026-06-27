@@ -3007,6 +3007,20 @@
         recipeName,
       ),
     );
+    root.appendChild(
+      h(
+        "div",
+        { class: "recipe-actions" },
+        h(
+          "a",
+          {
+            class: "btn",
+            href: `#/registries/${encodeURIComponent(registryName)}/recipes/${encodeURIComponent(recipeName)}/edit`,
+          },
+          "edit",
+        ),
+      ),
+    );
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
@@ -3064,6 +3078,80 @@
       }
     }
     return wrap;
+  }
+
+  // -- Recipe editor (CodeMirror via static/editor.js) ----------------
+  // The editor bundle is lazy-loaded only on the edit route so CodeMirror
+  // stays off the main page weight. It attaches window.RecipeEditor.
+  let editorScriptPromise = null;
+  function loadEditorScript() {
+    if (window.RecipeEditor) return Promise.resolve();
+    if (editorScriptPromise) return editorScriptPromise;
+    editorScriptPromise = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "/editor.js";
+      s.onload = () => resolve();
+      s.onerror = () => {
+        editorScriptPromise = null;
+        reject(new Error("failed to load /editor.js"));
+      };
+      document.head.appendChild(s);
+    });
+    return editorScriptPromise;
+  }
+
+  async function viewRecipeEditor(registryName, recipeName) {
+    const root = h("section", { class: "recipe-editor" });
+    root.appendChild(
+      h(
+        "h1",
+        null,
+        h("a", { href: "#/registries" }, "registries"),
+        " / ",
+        h(
+          "a",
+          { href: `#/registries/${encodeURIComponent(registryName)}/recipes` },
+          registryName,
+        ),
+        " / ",
+        h(
+          "a",
+          {
+            href: `#/registries/${encodeURIComponent(registryName)}/recipes/${encodeURIComponent(recipeName)}`,
+          },
+          recipeName,
+        ),
+        " / ",
+        "edit",
+      ),
+    );
+    root.appendChild(
+      h(
+        "p",
+        { class: "note" },
+        "Preview: the recipe is shown read-only. Live lint, editing and save land in the next phases.",
+      ),
+    );
+    const host = h("div", { class: "editor-host" });
+    root.appendChild(host);
+    host.appendChild(renderLoading());
+    try {
+      const [d] = await Promise.all([
+        api(
+          `/api/v1/registries/${encodeURIComponent(registryName)}/recipes/${encodeURIComponent(recipeName)}`,
+        ),
+        loadEditorScript(),
+      ]);
+      clear(host);
+      window.RecipeEditor.mount(host, {
+        doc: d.recipe_toml || "",
+        readOnly: true,
+      });
+    } catch (e) {
+      clear(host);
+      host.appendChild(renderError(e));
+    }
+    return root;
   }
 
   // -- View: catalog (dispatch-web local read) -----------------------
@@ -10168,6 +10256,12 @@
           view = await viewRecipesList(parts[1]);
         } else if (parts.length === 4 && parts[2] === "recipes") {
           view = await viewRecipeDetail(parts[1], parts[3]);
+        } else if (
+          parts.length === 5 &&
+          parts[2] === "recipes" &&
+          parts[4] === "edit"
+        ) {
+          view = await viewRecipeEditor(parts[1], parts[3]);
         } else {
           view = h(
             "section",
