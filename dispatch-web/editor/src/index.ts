@@ -32,6 +32,9 @@ export interface MountOpts {
   // /designer/v1/recipes/complete). When omitted, only the editor's
   // built-in word completions run.
   complete?: (doc: string, line: number, col: number) => Promise<CompletionItem[]>;
+  // Canonicalize hook (POST /designer/v1/recipes/format). When set, the
+  // "not-canonical" diagnostic offers a one-click format quickfix.
+  format?: (doc: string) => Promise<string>;
   // Notified on every document change (debounce/dirty tracking lives in
   // the host SPA, not here).
   onChange?: (doc: string) => void;
@@ -63,11 +66,29 @@ export function mount(el: HTMLElement, opts: MountOpts): EditorHandle {
 
   if (opts.lint) {
     const run = opts.lint;
+    const fmt = opts.format;
     extensions.push(
       linter(
         async (view) => {
           const found = await run(view.state.doc.toString());
-          return found.map((d) => toCmDiagnostic(view, d));
+          return found.map((d) => {
+            const cm = toCmDiagnostic(view, d);
+            if (d.code === "not-canonical" && fmt) {
+              cm.actions = [
+                {
+                  name: "format",
+                  apply: (v) => {
+                    fmt(v.state.doc.toString()).then((text) =>
+                      v.dispatch({
+                        changes: { from: 0, to: v.state.doc.length, insert: text },
+                      }),
+                    );
+                  },
+                },
+              ];
+            }
+            return cm;
+          });
         },
         { delay: 400 },
       ),

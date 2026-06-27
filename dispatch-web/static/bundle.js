@@ -3134,6 +3134,10 @@
         });
         return res.items || [];
       },
+      format: async (text) => {
+        const res = await apiPost("/designer/v1/recipes/format", { toml: text });
+        return res.toml;
+      },
     });
     const status = h("span", { class: "editor-status" });
     const formatBtn = h(
