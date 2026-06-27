@@ -295,6 +295,11 @@ pub fn handle_request(
                 recipes_seed_from_url(st, &body_json)
             })
         }
+        ("POST", ["recipes", "complete"]) => {
+            guarded(state, auth_header, Role::Viewer, |_claims, st| {
+                recipes_complete(st, &body_json)
+            })
+        }
         _ => HttpResponse::err(404, format!("no such route: {method} {path}")),
     }
 }
@@ -1490,6 +1495,112 @@ fn recipes_seed_from_url(state: &ApiState, body: &Value) -> HttpResponse {
     }))
 }
 
+/// Common SPDX identifiers offered as `license_hint` completions. A
+/// curated subset (not the full SPDX list) kept embedded so designer
+/// stays self-contained; autobuilder-license remains the authority on a
+/// build's actual licensing.
+const SPDX_COMMON: &[&str] = &[
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "GPL-2.0-only",
+    "GPL-2.0-or-later",
+    "GPL-3.0-only",
+    "GPL-3.0-or-later",
+    "LGPL-2.1-only",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later",
+    "MPL-2.0",
+    "CC0-1.0",
+    "Unlicense",
+    "Artistic-2.0",
+    "BSL-1.0",
+    "Python-2.0",
+    "OpenSSL",
+    "CC-BY-4.0",
+    "CC-BY-SA-4.0",
+    "EPL-2.0",
+    "X11",
+];
+
+const STAGES_COMPLETE: &[&str] = &["stage0", "stage1", "stage2", "native"];
+
+/// The `[section]` / `[[section]]` whose body contains 1-based `line`,
+/// found by scanning upward for the nearest header. Cheap line scan --
+/// no full TOML parse, so it works on the in-progress (possibly
+/// unparseable) buffer the editor sends.
+fn nearest_section(lines: &[&str], line: usize) -> Option<String> {
+    let idx = line.saturating_sub(1).min(lines.len().saturating_sub(1));
+    for l in (0..=idx).rev() {
+        let t = lines[l].trim_start();
+        if let Some(rest) = t.strip_prefix("[[") {
+            return rest.split(']').next().map(|s| s.trim().to_string());
+        }
+        if let Some(rest) = t.strip_prefix('[') {
+            return rest.split(']').next().map(|s| s.trim().to_string());
+        }
+    }
+    None
+}
+
+/// Canonical recipe names across every configured registry root, the
+/// valid `[build_deps]` targets.
+fn recipe_name_items(state: &ApiState) -> Vec<Value> {
+    let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (_reg, root) in state.registry_set.roots() {
+        if let Ok(rd) = std::fs::read_dir(root.join("recipes")) {
+            for e in rd.flatten() {
+                if e.path().is_dir() {
+                    if let Ok(n) = e.file_name().into_string() {
+                        names.insert(n);
+                    }
+                }
+            }
+        }
+    }
+    names
+        .into_iter()
+        .map(|n| json!({ "label": n, "detail": "recipe", "kind": "class" }))
+        .collect()
+}
+
+/// POST /designer/v1/recipes/complete -- context-aware completions for
+/// the editor: SPDX ids in `license_hint`, stage names in `[stage]`,
+/// canonical recipe names in `[build_deps]`. Context is derived from the
+/// cursor line + nearest section header on the posted buffer.
+fn recipes_complete(state: &ApiState, body: &Value) -> HttpResponse {
+    let toml = match req_str(body, "toml") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let line = body.get("line").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+    let lines: Vec<&str> = toml.lines().collect();
+    let cur = lines.get(line.saturating_sub(1)).copied().unwrap_or("");
+    let section = nearest_section(&lines, line);
+
+    let items: Vec<Value> = if cur.contains("license_hint") {
+        SPDX_COMMON
+            .iter()
+            .map(|s| json!({ "label": s, "detail": "SPDX", "kind": "constant" }))
+            .collect()
+    } else if section.as_deref() == Some("stage") && (cur.contains("min") || cur.contains("max")) {
+        STAGES_COMPLETE
+            .iter()
+            .map(|s| json!({ "label": s, "detail": "stage", "kind": "constant" }))
+            .collect()
+    } else if section.as_deref() == Some("build_deps") {
+        recipe_name_items(state)
+    } else {
+        Vec::new()
+    };
+
+    HttpResponse::ok(json!({ "items": items }))
+}
+
 /// Serve the HTTP API on a Unix socket until the process is killed.
 /// The worker pool, per-request panic isolation, and stale-socket
 /// removal live in `uds_http::serve_unix`; each worker locks the
@@ -2357,6 +2468,74 @@ mod tests {
             r#"{"name":"foo","url":"https://x/foo-1.tar.gz","license_hint":"MIT","verify":"gpg"}"#,
         );
         assert_eq!(gpg_no_key.status, 400, "{:?}", gpg_no_key.body);
+    }
+
+    // ---- completions ----
+
+    fn complete_labels(body: &Value) -> Vec<String> {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["label"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn complete_offers_spdx_in_license_hint() {
+        let st = state_with_canonical("dev");
+        let toml = "[recipe]\nlicense_hint = \"\"\n";
+        let r = post(
+            &st,
+            "/designer/v1/recipes/complete",
+            Role::Viewer,
+            &json!({ "toml": toml, "line": 2 }).to_string(),
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let labels = complete_labels(&r.body);
+        assert!(labels.contains(&"MIT".to_string()), "{labels:?}");
+        assert!(labels.contains(&"Apache-2.0".to_string()), "{labels:?}");
+    }
+
+    #[test]
+    fn complete_offers_stages_in_stage_section() {
+        let st = state_with_canonical("dev");
+        let toml = "[stage]\nmin = \"\"\n";
+        let r = post(
+            &st,
+            "/designer/v1/recipes/complete",
+            Role::Viewer,
+            &json!({ "toml": toml, "line": 2 }).to_string(),
+        );
+        assert!(complete_labels(&r.body).contains(&"stage0".to_string()), "{:?}", r.body);
+    }
+
+    #[test]
+    fn complete_offers_recipe_names_in_build_deps() {
+        let st = state_with_canonical("dev");
+        let toml = "[build_deps]\nneeded = [\n  \"\",\n]\n";
+        let r = post(
+            &st,
+            "/designer/v1/recipes/complete",
+            Role::Viewer,
+            &json!({ "toml": toml, "line": 3 }).to_string(),
+        );
+        // `foo` is the recipe state_with_canonical plants under recipes/.
+        assert!(complete_labels(&r.body).contains(&"foo".to_string()), "{:?}", r.body);
+    }
+
+    #[test]
+    fn complete_is_empty_outside_a_known_context() {
+        let st = state_with_canonical("dev");
+        let toml = "[recipe]\nname = \"x\"\n";
+        let r = post(
+            &st,
+            "/designer/v1/recipes/complete",
+            Role::Viewer,
+            &json!({ "toml": toml, "line": 2 }).to_string(),
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert!(complete_labels(&r.body).is_empty(), "{:?}", r.body);
     }
 
     #[test]
