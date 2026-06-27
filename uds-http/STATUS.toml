@@ -1,8 +1,8 @@
-phase = "scaffolded"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/uds-http.md"
-progress_pct = 70
-last_updated = "2026-06-24"
+progress_pct = 85
+last_updated = "2026-06-27"
 notes = "2026-06-24: new cli module (api_main + parse_serve_flags) -- the identical *-api main() subcommand dispatch (serve/version/help/unknown) and serve flag-parse preamble (--socket, --auth-verify-key-hex/-file, positional data dir) lifted out of cve-api, license-api, designer-api, and upstream-resolver-api into this crate as the foundations owner of the serve harness; all four repointed, behaviour and operator messages unchanged. Workspace thiserror pin adopted. Scaffold: full spec API implemented (Client new/timeout/max_body/request/sse, Response, sse::Parser, serve_unix N-worker harness with per-request panic isolation, ServerHandle join/shutdown) plus loopback tests over a real UDS. Body allocation bounded by max_body (default 64 MiB), chunk extensions handled, socket read timeouts on by default (30s). Not yet in workspace members; consumer migrations (designer, dispatch-cli, designer-api, license-api, upstream-resolver) pending. Mutation sweep 2026-06-14 (cargo-mutants): 82 mutants, 65 caught / 3 missed / 6 unviable / 8 timeouts. Added loopback coverage for the cap boundaries (> vs >=, + vs *), chunked-vs-content-length detection, the graceful-EOF guards in request vs SSE mode (truncated content-length / chunk body / chunk CRLF, plus read-timeout paths via a holding server), is_graceful classification (non-UTF-8 size line), and ServerHandle shutdown/join lifecycle. The 3 residual misses are equivalent: FRAME_READ size (frames are concatenated so the value is API-invisible) and the terminal-chunk trailer-drain guard (the loop terminates either way with the body already complete)."
 
 [blockers]

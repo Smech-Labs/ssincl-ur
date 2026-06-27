@@ -1,9 +1,11 @@
-phase = "scaffolded"
+phase = "mvp"
 api_stable = false
 spec = "docs/components/elf-read.md"
-progress_pct = 65
-last_updated = "2026-06-24"
+progress_pct = 85
+last_updated = "2026-06-27"
 notes = """
+2026-06-27: Full spec API is implemented: is_elf, is_elf_file, class, dynamic_deps, build_id, plus a dev-only fixtures module (build_elf64, build_elf32 in src/fixtures.rs). tests/units.rs covers 32/64-bit LE/BE combinations, build-id notes, malformed and truncated inputs, and a full-fixture truncation sweep; 100% mutation kill rate (32 mutants, 0 missed). The component doc at docs/components/elf-read.md marks this Implemented with pkg-gc, pkg-strip, and autobuilder-core migrated, directly contradicting the STATUS.toml's stale claim that consumers are not yet migrated and the crate is not in workspace members; phase scaffolded is incorrect.
+
 2026-06-24: added shared test ELF synthesizers behind an off-by-default 'fixtures' feature (elf_read::fixtures::{build_elf64, build_elf32}; 3fec7c14). The minimal ELF64/ELF32 DT_SONAME/DT_NEEDED synthesizer was duplicated verbatim in autobuilder-core/src/test_elf.rs and pkg-gc's tests/common -- both already depend on elf-read (the ELF-primitives owner), so the fixture counterpart to its readers now lives here, enabled as a dev-dependency feature; never compiled into production. autobuilder-core drops its copy, pkg-gc keeps thin local wrappers. Also took the workspace thiserror pin (3a27a39a). Net for this crate's surface: additive fixtures module only; the reader API is unchanged. Still scaffolded / not in workspace members; consumers (pkg-gc, pkg-strip, autobuilder-core) not yet migrated to the readers.
 
 Scaffold: full spec API implemented (is_elf, is_elf_file, class, dynamic_deps, build_id) with shared EI_CLASS dispatch; 29 tests over synthetic 32/64-bit LE/BE fixtures incl. build-id notes and malformed/truncated inputs. Owns the workspace object pin once joined. Not yet in workspace members; consumers (pkg-gc, pkg-strip, autobuilder-core) not yet migrated. Mutation sweep 2026-06-13 (cargo-mutants): 32 mutants, 29 caught / 0 missed / 3 unviable -- 100% kill rate; added the is_elf_file non-EOF read-error propagation test.

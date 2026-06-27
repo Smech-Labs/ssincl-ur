@@ -1,10 +1,12 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-cli.md"
-progress_pct = 55
+progress_pct = 78
 last_invocation_works = true
-last_updated = "2026-06-24"
+last_updated = "2026-06-27"
 notes = """
+2026-06-27: All subcommands are fully implemented in src/main.rs (submit, rebuild, rebuild-world, converge, round, closed-check, cancel, runs, jobs, job, log, events, registries, version), SSE streaming with --follow works via uds_http::Client, SIGPIPE handling and token/socket resolution (--token-file / $DISPATCH_TOKEN) are complete and tested. The test suite includes 40+ unit tests and 9 smoke tests, plus a fake daemon integration harness over uds_http::serve_unix that drives every subcommand through a real UDS; the 2026-06-14 cargo-mutants pass shows 100% kill rate. Remaining gaps to implementing->mvp: --help per subcommand (currently just a one-line usage string) and property tests over argv parsing; the formal live-wire test against the real dispatcher (not the fake harness) is also listed as a phase-exit criterion. The scaffolded label and 55% figure predate the fake-daemon harness landing.
+
 2026-06-24: new `closed-check` verb over GET /api/v1/closed-check (300s
 read timeout -- a full-registry scan outlasts the 30s default) and an
 operator-triggered `bootstrap-round` verb paired with the dispatcher's

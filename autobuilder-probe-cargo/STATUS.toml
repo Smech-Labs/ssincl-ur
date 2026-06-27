@@ -1,9 +1,11 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
-progress_pct = 30
-last_updated = "2026-06-24"
+progress_pct = 40
+last_updated = "2026-06-27"
 notes = """
+2026-06-27: All four Probe trait methods (name, applies, owned_files, build_plan) are fully implemented in src/lib.rs. Detection correctly gates on [package] block plus binary-target heuristic (src/main.rs, src/bin/, [[bin]]); workspace-only manifests and lib-only crates are rejected. Build plan emits Build (cargo build --release --locked --frozen) + Install (cargo install --path . --root=/staging/usr --no-track) phases via ProbePolicy delegation; no Configure or Check phase (intentionally deferred). Tests in tests/applies.rs (10 cases) and tests/build_plan.rs (8 cases) achieve 100% mutation kill rate. Wired into dispatcher/src/worker_pipeline.rs. Primary gaps: no integration tests against real cargo tarballs (>=10 corpus required for MVP), vendored-deps story depends on an unbuilt autobuilder-fetch sidecar, and cdylib/staticlib targets are absent from owned_files.
+
 2026-06-24: tests now consume the shared autobuilder_core::fixtures::build_env() probe BuildEnv fixture (off-by-default fixtures feature, aliased to env at the import) instead of a local 13-line copy. No behavior change.
 
 2026-06-14 (mutation pass): cargo-mutants 14 mutants, 11 caught / 0 missed / 3 unviable = 100%

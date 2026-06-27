@@ -1,9 +1,11 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
-progress_pct = 30
-last_updated = "2026-06-24"
+progress_pct = 40
+last_updated = "2026-06-27"
 notes = """
+2026-06-27: All four Probe trait methods are fully implemented in src/lib.rs. Detection requires both package.json and yarn.lock as files. Build plan emits Build (yarn install --frozen-lockfile --offline --non-interactive --ignore-scripts --production) + Install (npm install -g --prefix=/staging/usr --offline .) phases; using npm for the FHS install phase is intentional and documented. Tests in tests/applies.rs (7 cases) and tests/build_plan.rs (8 cases) achieve 100% mutation kill rate. Wired into dispatcher/src/worker_pipeline.rs. Primary gaps: no integration tests against real yarn projects (corpus expansion is the main open item), yarn berry (v2+) PnP mode is not handled and would need a separate detection path, and native bindings are deferred.
+
 2026-06-24: tests now consume the shared autobuilder_core::fixtures::build_env() probe BuildEnv fixture (off-by-default fixtures feature, aliased to env at the import) instead of a local 13-line copy. No behavior change.
 
 2026-06-15 (mutation pass): cargo-mutants 9 mutants, 6 caught / 0

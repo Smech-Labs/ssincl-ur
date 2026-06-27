@@ -1,9 +1,11 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
-progress_pct = 30
-last_updated = "2026-06-24"
+progress_pct = 40
+last_updated = "2026-06-27"
 notes = """
+2026-06-27: All four Probe trait methods are fully implemented in src/lib.rs. Detection requires package.json as a file with neither yarn.lock nor pnpm-lock.yaml present (correct disambiguation from yarn and future pnpm probes). Build plan emits Build (npm ci --omit=dev --offline --no-audit --ignore-scripts) + Install (npm install -g --prefix=/staging/usr --offline --ignore-scripts .) phases; npm noise env vars (audit/fund/update_notifier=false) are propagated. Tests in tests/applies.rs (8 cases) and tests/build_plan.rs (9 cases) achieve 100% mutation kill rate. Wired into dispatcher/src/worker_pipeline.rs. Primary gaps: no integration tests against real npm packages (corpus expansion is the main open item), npm cache pre-population requires the fetch sidecar, and native bindings / npm workspaces are deferred.
+
 2026-06-24: tests now consume the shared autobuilder_core::fixtures::build_env() probe BuildEnv fixture (off-by-default fixtures feature, aliased to env at the import) instead of a local 13-line copy. No behavior change.
 
 2026-06-14 (mutation pass): cargo-mutants 12 mutants, 9 caught / 0 missed / 3 unviable = 100%

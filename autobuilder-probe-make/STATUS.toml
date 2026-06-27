@@ -1,9 +1,11 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
-progress_pct = 35
-last_updated = "2026-06-24"
+progress_pct = 50
+last_updated = "2026-06-27"
 notes = """
+2026-06-27: The 57-line src/lib.rs fully implements the Probe trait: applies() matches a top-level Makefile while backing off for configure/configure.ac/configure.in/CMakeLists.txt/meson.build/Cargo.toml/go.mod, owned_files() claims /usr/**/etc/**/var/**, and build_plan() delegates to ProbePolicy::active().build_plan_for("make",...) producing Build+Install (no Configure) phases with AR=ar -D/RANLIB=ranlib -D deterministic toolchain forcing, $probe_args_vars for install-only assignments, $probe_args_files to pass -f Makefile.custom into install, and $jobs_flag for parallelism. Has production customers (filesystem, sysusers, os-release recipes). Wired into dispatcher. tests/build_plan.rs has 24 tests covering all filtering rules and achieves 100% mutation kill rate. Gaps: no real-package corpus tests (no ignored integration fixture exists for plain-Makefile upstreams); no separate applies.rs (applies tests are inline in build_plan.rs).
+
 2026-06-24: tests now consume the shared autobuilder_core::fixtures::build_env() probe BuildEnv fixture (off-by-default fixtures feature, aliased to env at the import) instead of a local 13-line copy. No behavior change.
 
 2026-06-14: cargo-mutants sweep -- 100% kill rate. 9 mutants:

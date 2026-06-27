@@ -1,9 +1,11 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-fetch.md"
-progress_pct = 35
-last_updated = "2026-06-15"
+progress_pct = 65
+last_updated = "2026-06-27"
 notes = """
+2026-06-27: All four verification modes are fully implemented in src/lib.rs: KnownSha256, Auto (sibling .sha256 + SHA256SUMS lookup), GpgSig (rpgp, ASCII-armored + binary, single-file or directory keyring, revocation + expiration checks), and None. Atomic write is routed through repo_layout::atomic_write_streamed. The test suite has 30 tests covering happy paths, tamper detection, error surfaces, and boundary conditions; 2026-06-15 cargo-mutants pass shows 100% kill rate (65/75 caught, 6 unviable, 4 equivalent). Gaps to MVP: no fuzz target for the SHA256SUMS line parser, no retry on transient HTTP errors, and GitHub release-asset probing in Auto mode is not separately validated. The current phase=scaffolded at 35% predates GpgSig landing and is inaccurate.
+
 2026-06-15 (mutation pass): cargo-mutants 75 mutants, 65 caught / 4
 missed / 6 unviable after fixes (was 56 caught / 13 missed). Added 5
 inline tests killing 9 survivors: DEFAULT_MAX_BYTES pinned to its
