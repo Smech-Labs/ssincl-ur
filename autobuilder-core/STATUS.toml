@@ -2,8 +2,32 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-25"
+last_updated = "2026-06-27"
 notes = """
+2026-06-27: recipe [env] ops tables -- append/erase/prepend, not just
+replace. An [env] entry is now EITHER a scalar (KEY = "val", the
+historical REPLACE) or an ops table (KEY = { erase, prepend, append },
+or the dotted KEY.append = "..."). Ops EDIT the inherited value: erase
+whole space-separated tokens (exact match -- "-g" spares "-g3"/"-ggdb"),
+then prepend, then append, in that fixed order regardless of TOML key
+order; values are verbatim (no $var expansion). The inherited base is
+the repro default tail for CFLAGS/CXXFLAGS/LDFLAGS and the probe default
+(spec.env) for any other key. Floors stay non-negotiable: the ISA
+baseline + hardening set are appended AFTER ops and win, so an erase
+cannot remove a floor token and CFLAGS = "" empties only the recipe/
+probe contribution. Contained entirely in autobuilder-core: BuildEnv
+gained an additive `env_ops` field (the extra_env scalar carrier is
+unchanged, so the ~12 autobuilder-probe-* test crates and all all-scalar
+recipes stay byte-identical -- no repro perturbation, no cross-lane
+edits). New: recipe::{EnvValue, EnvOps}, RawEnvValue (serde untagged
+string|table), Error::EnvOpsEmpty (empty ops table rejected); overrides
+splits [env] into extra_env (scalars) + env_ops (tables);
+probe_policy::compose_env folds flag ops into compose_cflags/
+compose_ldflags and applies non-flag ops over the probe default via
+apply_env_ops/apply_ops. Reserved keys rejected in both forms. Spec:
+docs/design/recipes.md [env] + probe-config.md composition order
+(landed first). +14 tests; 385 lib green.
+
 2026-06-25: package check (Part 1 of docs/design/package-testing.md).
 A package's own test suite runs as a non-fatal post-gate stage, not a
 build phase. New surface:

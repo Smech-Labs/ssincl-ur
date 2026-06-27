@@ -385,9 +385,17 @@ CFLAGS-family special case):
    but not relax it. LDFLAGS follows the same shape (`ldflags_prepend`,
    recipe value, hardening `ldflags`; the baseline has no LDFLAGS).
 3. `[[probe.<name>.env]]` -- the probe's fixed env (`CGO_ENABLED=0`, ...).
-4. Recipe `[env]` -- replaces (does not append to) any key above, per
-   `recipes.md`. Reproducibility-reserved keys (LANG, TZ, PATH,
-   DESTDIR, SOURCE_DATE_EPOCH) are still rejected at recipe-parse time.
+4. Recipe `[env]` -- two forms, per `recipes.md`. A **scalar** replaces
+   (does not append to) any key above. An **ops table**
+   (`{ erase, prepend, append }`) edits the inherited value instead:
+   erase whole tokens, then prepend, then append, in that fixed order.
+   For the flag triple the inherited value is the repro default tail
+   (step 2's middle slot); for any other key it is the probe default
+   (step 3), or empty. Ops are folded into the composition at the same
+   slot the scalar occupies, so the floor still rides last and an
+   `erase` cannot remove a floor token. Reproducibility-reserved keys
+   (LANG, TZ, PATH, HOME, PWD, DESTDIR, RANLIB, SOURCE_DATE_EPOCH) are
+   rejected at recipe-parse time in both forms.
 
 The CFLAGS prepend/append composition is the one place env composition
 is not plain last-wins. The **hardening opt-out** is a per-recipe

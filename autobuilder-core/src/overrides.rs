@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use autobuilder_classify::ClassifyOverrides;
 
-use crate::recipe::RecipeToml;
+use crate::recipe::{EnvOps, EnvValue, RecipeToml};
 
 /// `[build]` shape. `serial` forces probes to omit `-jN` and run
 /// sequentially. `timeout_secs` raises pkg-build's per-phase
@@ -101,10 +101,16 @@ pub struct OverridesToml {
     /// (version-pinned); a token with a `/` is a literal external
     /// package capability. Applied on top of `extra_requires`.
     pub subpackage_requires: BTreeMap<String, Vec<String>>,
-    /// Ordered (key, value) pairs derived from `[env]`. Order is the
-    /// BTreeMap iteration order (alphabetical by key) so probes
-    /// receive a deterministic env layering.
+    /// Ordered (key, value) pairs derived from scalar `[env]` entries
+    /// (the `KEY = "value"` replace form). Order is the BTreeMap
+    /// iteration order (alphabetical by key) so probes receive a
+    /// deterministic env layering.
     pub extra_env: Vec<(String, String)>,
+    /// Ordered (key, ops) pairs derived from ops-table `[env]` entries
+    /// (the `KEY = { erase/prepend/append }` form). Resolved against the
+    /// inherited value in `probe_policy::compose_env`. Alphabetical by
+    /// key, same as `extra_env`.
+    pub env_ops: Vec<(String, EnvOps)>,
     pub probe_args: BTreeMap<String, Vec<String>>,
     pub disabled_probes: BTreeSet<String>,
     /// `[probes].preferred` -- force this probe to win best-probe-wins.
@@ -124,16 +130,20 @@ pub struct OverridesToml {
 
 impl OverridesToml {
     pub fn from_recipe(recipe: &RecipeToml) -> Self {
-        let extra_env: Vec<(String, String)> = recipe
-            .env
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
+        let mut extra_env: Vec<(String, String)> = Vec::new();
+        let mut env_ops: Vec<(String, EnvOps)> = Vec::new();
+        for (k, v) in &recipe.env {
+            match v {
+                EnvValue::Set(s) => extra_env.push((k.clone(), s.clone())),
+                EnvValue::Ops(o) => env_ops.push((k.clone(), o.clone())),
+            }
+        }
         OverridesToml {
             extra_requires: recipe.deps.extra_requires.clone(),
             extra_conflicts: recipe.deps.extra_conflicts.clone(),
             subpackage_requires: recipe.deps.subpackage_requires.clone(),
             extra_env,
+            env_ops,
             probe_args: recipe.probe_args.clone(),
             disabled_probes: recipe.probes.disabled.clone(),
             preferred_probe: recipe.probes.preferred.clone(),

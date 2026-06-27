@@ -39,10 +39,38 @@ pub struct RecipeToml {
     pub build: BuildSection,
     pub check: CheckSection,
     pub classify: ClassifyOverrides,
-    pub env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, EnvValue>,
     /// `[package].exclude` -- glob list of staged paths to drop from
     /// the package before classify/emit (the `%exclude` analogue).
     pub exclude: Vec<String>,
+}
+
+/// A single `[env]` entry. A bare string REPLACES the value the probe
+/// would otherwise set (the historical behaviour). An ops table edits
+/// the inherited value instead: erase whole tokens, then prepend, then
+/// append. Floors (ISA baseline / hardening) are appended after either
+/// form and always win -- ops cannot touch them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnvValue {
+    Set(String),
+    Ops(EnvOps),
+}
+
+/// Token-edit operations against the inherited value of one env key.
+/// Applied in a fixed order regardless of TOML key order: `erase`
+/// (drop matching whole, space-separated tokens), then `prepend`, then
+/// `append`. Values are taken verbatim -- no `$var` expansion.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvOps {
+    pub erase: Option<String>,
+    pub prepend: Option<String>,
+    pub append: Option<String>,
+}
+
+impl EnvOps {
+    pub fn is_empty(&self) -> bool {
+        self.erase.is_none() && self.prepend.is_none() && self.append.is_none()
+    }
 }
 
 /// `[recipe]` -- identity. Required.
@@ -216,9 +244,27 @@ struct RawRecipeToml {
     #[serde(default)]
     classify: RawClassify,
     #[serde(default)]
-    env: BTreeMap<String, String>,
+    env: BTreeMap<String, RawEnvValue>,
     #[serde(default)]
     package: RawPackage,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawEnvValue {
+    Set(String),
+    Ops(RawEnvOps),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEnvOps {
+    #[serde(default)]
+    erase: Option<String>,
+    #[serde(default)]
+    prepend: Option<String>,
+    #[serde(default)]
+    append: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -539,8 +585,24 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         });
     }
 
-    for key in raw.env.keys() {
-        validate_env_key(key)?;
+    let mut env: BTreeMap<String, EnvValue> = BTreeMap::new();
+    for (key, val) in raw.env {
+        validate_env_key(&key)?;
+        let value = match val {
+            RawEnvValue::Set(s) => EnvValue::Set(s),
+            RawEnvValue::Ops(o) => {
+                let ops = EnvOps {
+                    erase: o.erase,
+                    prepend: o.prepend,
+                    append: o.append,
+                };
+                if ops.is_empty() {
+                    return Err(Error::EnvOpsEmpty { key });
+                }
+                EnvValue::Ops(ops)
+            }
+        };
+        env.insert(key, value);
     }
 
     for g in &raw.package.exclude {
@@ -600,7 +662,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             runner: raw.check.runner,
         },
         classify: ClassifyOverrides { prepend },
-        env: raw.env,
+        env,
         exclude: raw.package.exclude,
     })
 }
@@ -1255,8 +1317,89 @@ EXTRA = "1"
         );
         let r = parse_recipe(&root).unwrap();
         assert_eq!(r.env.len(), 2);
-        assert_eq!(r.env.get("CFLAGS").map(String::as_str), Some("-O2 -g"));
-        assert_eq!(r.env.get("EXTRA").map(String::as_str), Some("1"));
+        assert_eq!(r.env.get("CFLAGS"), Some(&EnvValue::Set("-O2 -g".into())));
+        assert_eq!(r.env.get("EXTRA"), Some(&EnvValue::Set("1".into())));
+    }
+
+    fn recipe_with_env(env_block: &str) -> Result<RecipeToml, Error> {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[env]
+{env_block}
+"#
+            ),
+        );
+        let r = parse_recipe(&root);
+        // Keep the tempdir alive across the parse, which reads the file.
+        drop(_td);
+        r
+    }
+
+    #[test]
+    fn env_ops_table_parses_erase_and_append() {
+        let r = recipe_with_env(r#"CFLAGS = { erase = "-g", append = "-gg" }"#).unwrap();
+        assert_eq!(
+            r.env.get("CFLAGS"),
+            Some(&EnvValue::Ops(EnvOps {
+                erase: Some("-g".into()),
+                prepend: None,
+                append: Some("-gg".into()),
+            }))
+        );
+    }
+
+    #[test]
+    fn env_ops_dotted_key_parses() {
+        let r = recipe_with_env(r#"LDFLAGS.append = "-Wl,--as-needed""#).unwrap();
+        assert_eq!(
+            r.env.get("LDFLAGS"),
+            Some(&EnvValue::Ops(EnvOps {
+                erase: None,
+                prepend: None,
+                append: Some("-Wl,--as-needed".into()),
+            }))
+        );
+    }
+
+    #[test]
+    fn env_empty_ops_table_is_rejected() {
+        match recipe_with_env("CFLAGS = {}") {
+            Err(Error::EnvOpsEmpty { key }) => assert_eq!(key, "CFLAGS"),
+            other => panic!("expected EnvOpsEmpty, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn env_ops_unknown_field_is_rejected() {
+        // deny_unknown_fields on RawEnvOps catches typo'd op names.
+        assert!(recipe_with_env(r#"CFLAGS = { apend = "-x" }"#).is_err());
+    }
+
+    #[test]
+    fn env_ops_reserved_key_is_rejected() {
+        match recipe_with_env(r#"PATH = { append = "/x" }"#) {
+            Err(Error::EnvKeyReserved { key }) => assert_eq!(key, "PATH"),
+            other => panic!("expected EnvKeyReserved, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn env_empty_scalar_clears() {
+        let r = recipe_with_env(r#"CXXFLAGS = """#).unwrap();
+        assert_eq!(r.env.get("CXXFLAGS"), Some(&EnvValue::Set(String::new())));
     }
 
     #[test]

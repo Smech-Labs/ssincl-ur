@@ -188,6 +188,7 @@ mod tests {
     fn env() -> BuildEnv {
         BuildEnv {
             extra_env: Vec::new(),
+            env_ops: Vec::new(),
             source_date_epoch: 0,
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),

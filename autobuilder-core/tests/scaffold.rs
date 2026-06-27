@@ -1266,6 +1266,7 @@ fn probe_trait_object_safe_and_usable() {
 
     let env = BuildEnv {
         extra_env: Vec::new(),
+        env_ops: Vec::new(),
         source_date_epoch: 1700000000,
         arch: "x86_64".into(),
         staging: tmp.path().join("staging"),

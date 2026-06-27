@@ -2134,6 +2134,7 @@ fn collect_build_plans(
         .map(|p| {
             let env = BuildEnv {
                 extra_env: tree.overrides.extra_env.clone(),
+                env_ops: tree.overrides.env_ops.clone(),
                 source_date_epoch: 0,
                 arch: "x86_64".to_string(),
                 staging: staging_root_in_sandbox.join(p.name()),

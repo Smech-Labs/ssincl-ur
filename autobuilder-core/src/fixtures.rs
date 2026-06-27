@@ -12,6 +12,7 @@ use crate::BuildEnv;
 pub fn build_env() -> BuildEnv {
     BuildEnv {
         extra_env: Vec::new(),
+        env_ops: Vec::new(),
         source_date_epoch: 1_700_000_000,
         arch: "x86_64".to_string(),
         staging: PathBuf::from("/staging"),

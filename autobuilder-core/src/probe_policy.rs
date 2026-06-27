@@ -22,6 +22,7 @@ use pkg_sandbox::{Command, NetMode};
 use serde::Deserialize;
 
 use crate::probe::BuildEnv;
+use crate::recipe::{EnvOps, EnvValue};
 
 /// The reference policy, embedded so probes (and their tests) render
 /// without filesystem access. Also the text `make init` installs.
@@ -420,7 +421,7 @@ impl ProbePolicy {
             .iter()
             .map(|(kind, ph)| kind.wrap(self.render_phase(ph, &ctx)))
             .collect();
-        let plan_env = self.compose_env(spec, &ctx, &env.extra_env);
+        let plan_env = self.compose_env(spec, &ctx, &env.extra_env, &env.env_ops);
 
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
@@ -544,6 +545,7 @@ impl ProbePolicy {
         spec: &ProbeSpec,
         ctx: &Ctx,
         extra_env: &[(String, String)],
+        env_ops: &[(String, EnvOps)],
     ) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = Vec::new();
         for (k, vtpl) in &self.env_always {
@@ -566,21 +568,31 @@ impl ProbePolicy {
         } else {
             None
         };
-        if spec.inject_repro || baseline.is_some() || hardening.is_some() {
-            // Pull the recipe's compiler-flag overrides out; the rest
-            // pass through after the composed flags.
-            let mut user_cflags = None;
-            let mut user_cxxflags = None;
-            let mut user_ldflags = None;
-            let mut other: Vec<(String, String)> = Vec::new();
-            for (k, v) in extra_env {
-                match k.as_str() {
-                    "CFLAGS" => user_cflags = Some(v.clone()),
-                    "CXXFLAGS" => user_cxxflags = Some(v.clone()),
-                    "LDFLAGS" => user_ldflags = Some(v.clone()),
-                    _ => other.push((k.clone(), v.clone())),
-                }
+        // A flag override may arrive as a scalar (replace, via extra_env)
+        // or an ops table (edit, via env_ops). Per recipe a key uses one
+        // form or the other -- TOML cannot express both at once.
+        let flag_override = |key: &str| -> Option<EnvValue> {
+            if let Some((_, v)) = extra_env.iter().find(|(k, _)| k == key) {
+                Some(EnvValue::Set(v.clone()))
+            } else {
+                env_ops
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, o)| EnvValue::Ops(o.clone()))
             }
+        };
+
+        if spec.inject_repro || baseline.is_some() || hardening.is_some() {
+            let user_cflags = flag_override("CFLAGS");
+            let user_cxxflags = flag_override("CXXFLAGS");
+            let user_ldflags = flag_override("LDFLAGS");
+            // Non-flag scalar overrides pass through after the composed
+            // flags; flag scalars are folded into the composition above.
+            let other: Vec<(String, String)> = extra_env
+                .iter()
+                .filter(|(k, _)| !FLAG_KEYS.contains(&k.as_str()))
+                .cloned()
+                .collect();
             out.push((
                 "CFLAGS".into(),
                 self.compose_cflags(user_cflags, ctx, spec, baseline, hardening),
@@ -597,11 +609,17 @@ impl ProbePolicy {
                 out.push((k.clone(), subst(v, &ctx.vars).expect("validated template")));
             }
             out.extend(other);
+            // Non-flag ops edit the probe default; flag ops were folded
+            // into the composition above, so skip them here.
+            apply_env_ops(&mut out, env_ops, &FLAG_KEYS);
         } else {
             for (k, v) in &spec.env {
                 out.push((k.clone(), subst(v, &ctx.vars).expect("validated template")));
             }
             out.extend(extra_env.iter().cloned());
+            // No floor/repro composition for this probe: flags are
+            // ordinary keys here, so every op edits the probe default.
+            apply_env_ops(&mut out, env_ops, &[]);
         }
         out
     }
@@ -612,7 +630,7 @@ impl ProbePolicy {
     /// the floor but not relax it).
     fn compose_cflags(
         &self,
-        user: Option<String>,
+        user: Option<EnvValue>,
         ctx: &Ctx,
         spec: &ProbeSpec,
         baseline: Option<&RawFlagSet>,
@@ -623,7 +641,15 @@ impl ProbePolicy {
             parts.extend(self.render_list(&self.repro.cflags_prepend, ctx));
         }
         match user {
-            Some(u) => parts.push(u),
+            Some(EnvValue::Set(u)) => parts.push(u),
+            Some(EnvValue::Ops(ops)) => {
+                let base = if spec.inject_repro {
+                    join_nonempty(&self.render_list(&self.repro.cflags_default, ctx))
+                } else {
+                    String::new()
+                };
+                parts.push(apply_ops(&base, &ops));
+            }
             None => {
                 if spec.inject_repro {
                     parts.extend(self.render_list(&self.repro.cflags_default, ctx));
@@ -641,7 +667,7 @@ impl ProbePolicy {
 
     fn compose_ldflags(
         &self,
-        user: Option<String>,
+        user: Option<EnvValue>,
         ctx: &Ctx,
         spec: &ProbeSpec,
         hardening: Option<&RawFlagSet>,
@@ -650,8 +676,13 @@ impl ProbePolicy {
         if spec.inject_repro {
             parts.extend(self.render_list(&self.repro.ldflags_prepend, ctx));
         }
-        if let Some(u) = user {
-            parts.push(u);
+        // LDFLAGS has no repro default tail, so ops edit an empty base
+        // (erase is a no-op; prepend/append add tokens). The hardening
+        // floor is still appended after and wins.
+        match user {
+            Some(EnvValue::Set(u)) => parts.push(u),
+            Some(EnvValue::Ops(ops)) => parts.push(apply_ops("", &ops)),
+            None => {}
         }
         if let Some(h) = hardening {
             parts.extend(self.render_list(&h.ldflags, ctx));
@@ -913,6 +944,54 @@ fn sha256_hex(text: &str) -> String {
     let mut h = Sha256::new();
     h.update(text.as_bytes());
     hex::encode(h.finalize())
+}
+
+/// The three compiler-flag keys whose composition is owned by
+/// `compose_cflags`/`compose_ldflags` (repro + recipe + floor layering).
+/// Ops on these are folded into that composition, not the generic pass.
+const FLAG_KEYS: [&str; 3] = ["CFLAGS", "CXXFLAGS", "LDFLAGS"];
+
+/// Apply ops-table `[env]` edits over an already-composed env. Each op
+/// key edits its inherited value (the probe default already in `out`, or
+/// empty if absent), then replaces every prior entry for that key with
+/// the single composed result at the end. Keys in `skip` are left for a
+/// dedicated composer to handle.
+fn apply_env_ops(out: &mut Vec<(String, String)>, env_ops: &[(String, EnvOps)], skip: &[&str]) {
+    for (key, ops) in env_ops {
+        if skip.contains(&key.as_str()) {
+            continue;
+        }
+        let base = out
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        let composed = apply_ops(&base, ops);
+        out.retain(|(k, _)| k != key);
+        out.push((key.clone(), composed));
+    }
+}
+
+/// Edit a whitespace-separated token list: erase matching whole tokens,
+/// then prepend, then append. Fixed order, regardless of TOML key order.
+/// Token matching is exact -- `erase = "-g"` drops `-g` and leaves
+/// `-g3`/`-ggdb` untouched.
+fn apply_ops(base: &str, ops: &EnvOps) -> String {
+    let mut tokens: Vec<String> = base.split_whitespace().map(str::to_string).collect();
+    if let Some(erase) = &ops.erase {
+        let drop: Vec<&str> = erase.split_whitespace().collect();
+        tokens.retain(|t| !drop.contains(&t.as_str()));
+    }
+    if let Some(prepend) = &ops.prepend {
+        let mut pre: Vec<String> = prepend.split_whitespace().map(str::to_string).collect();
+        pre.extend(tokens.drain(..));
+        tokens = pre;
+    }
+    if let Some(append) = &ops.append {
+        tokens.extend(append.split_whitespace().map(str::to_string));
+    }
+    tokens.join(" ")
 }
 
 fn join_nonempty(parts: &[String]) -> String {
@@ -1205,6 +1284,7 @@ args = ["check"]
         .expect("a check phase must parse");
         let env = BuildEnv {
             extra_env: vec![],
+            env_ops: vec![],
             source_date_epoch: 0,
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),
@@ -1224,6 +1304,7 @@ args = ["check"]
     fn check_env() -> crate::probe::BuildEnv {
         crate::probe::BuildEnv {
             extra_env: vec![],
+            env_ops: vec![],
             source_date_epoch: 0,
             arch: "x86_64".into(),
             staging: std::path::PathBuf::from("/staging"),
@@ -1369,6 +1450,7 @@ command = "/usr/bin/make"
         .unwrap();
         let env = BuildEnv {
             extra_env: vec![],
+            env_ops: vec![],
             source_date_epoch: 0,
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),
@@ -1408,6 +1490,7 @@ command = "/usr/bin/make"
         use std::path::PathBuf;
         let mk = |hardening: bool| BuildEnv {
             extra_env: vec![],
+            env_ops: vec![],
             source_date_epoch: 0,
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),
@@ -1444,6 +1527,7 @@ command = "/usr/bin/make"
         use std::path::PathBuf;
         let env = BuildEnv {
             extra_env: vec![],
+            env_ops: vec![],
             source_date_epoch: 0,
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),
@@ -1492,6 +1576,7 @@ command = "/usr/bin/make"
                 ("CXXFLAGS".into(), "-DUSER_CXX".into()),
                 ("LDFLAGS".into(), "-Wl,--user".into()),
             ],
+            env_ops: vec![],
             source_date_epoch: 0,
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),
@@ -1522,6 +1607,142 @@ command = "/usr/bin/make"
         assert!(!ld[0].is_empty() && ld[0] != "xyzzy");
     }
 
+    fn autotools_cflags(env: &BuildEnv) -> String {
+        use std::path::PathBuf;
+        ProbePolicy::builtin()
+            .build_plan_for("autotools", &PathBuf::from("/src"), env)
+            .env
+            .into_iter()
+            .find(|(k, _)| k == "CFLAGS")
+            .map(|(_, v)| v)
+            .expect("CFLAGS present")
+    }
+
+    fn base_env() -> BuildEnv {
+        use std::path::PathBuf;
+        BuildEnv {
+            extra_env: vec![],
+            env_ops: vec![],
+            source_date_epoch: 0,
+            arch: "x86_64".into(),
+            staging: PathBuf::from("/staging"),
+            sysroot: None,
+            probe_args: vec![],
+            libdir: "lib64".into(),
+            serial: false,
+            hardening: true,
+        }
+    }
+
+    #[test]
+    fn cflags_ops_erase_drops_default_token_and_append_adds() {
+        // erase "-g" removes the repro default's debug token; append
+        // adds "-gg". The ISA baseline still rides after, untouched.
+        let mut env = base_env();
+        env.env_ops = vec![(
+            "CFLAGS".into(),
+            EnvOps {
+                erase: Some("-g".into()),
+                prepend: None,
+                append: Some("-gg".into()),
+            },
+        )];
+        let cflags = autotools_cflags(&env);
+        let tokens: Vec<&str> = cflags.split_whitespace().collect();
+        assert!(!tokens.contains(&"-g"), "-g not erased: {cflags}");
+        assert!(tokens.contains(&"-gg"), "-gg not appended: {cflags}");
+        assert!(tokens.contains(&"-O2"), "default -O2 lost: {cflags}");
+        assert!(tokens.contains(&"-march=x86-64-v2"), "baseline lost: {cflags}");
+        assert!(
+            tokens.contains(&"-frandom-seed=0"),
+            "repro prepend lost: {cflags}"
+        );
+    }
+
+    #[test]
+    fn cflags_ops_cannot_erase_the_floor() {
+        // The baseline/hardening floor is appended after ops; an erase
+        // targeting a floor token is a no-op (floors are non-negotiable).
+        let mut env = base_env();
+        env.env_ops = vec![(
+            "CFLAGS".into(),
+            EnvOps {
+                erase: Some("-march=x86-64-v2".into()),
+                prepend: None,
+                append: None,
+            },
+        )];
+        let cflags = autotools_cflags(&env);
+        assert!(
+            cflags.split_whitespace().any(|t| t == "-march=x86-64-v2"),
+            "floor token must survive erase: {cflags}"
+        );
+    }
+
+    #[test]
+    fn cflags_scalar_replaces_the_default_tail() {
+        // Scalar form keeps the historical replace semantics: the repro
+        // default tail (-g -O2) is gone, floors still ride after.
+        let mut env = base_env();
+        env.extra_env = vec![("CFLAGS".into(), "-DUSER".into())];
+        let cflags = autotools_cflags(&env);
+        let tokens: Vec<&str> = cflags.split_whitespace().collect();
+        assert!(tokens.contains(&"-DUSER"));
+        assert!(!tokens.contains(&"-O2"), "default tail not replaced: {cflags}");
+        assert!(tokens.contains(&"-march=x86-64-v2"), "baseline lost: {cflags}");
+    }
+
+    #[test]
+    fn non_flag_ops_edit_the_probe_default() {
+        // autotools sets AUTOMAKE="automake --foreign"; append edits that
+        // inherited value rather than replacing it.
+        let mut env = base_env();
+        env.env_ops = vec![(
+            "AUTOMAKE".into(),
+            EnvOps {
+                erase: None,
+                prepend: None,
+                append: Some("--warnings=none".into()),
+            },
+        )];
+        use std::path::PathBuf;
+        let plan = ProbePolicy::builtin().build_plan_for("autotools", &PathBuf::from("/src"), &env);
+        let automake: Vec<&(String, String)> =
+            plan.env.iter().filter(|(k, _)| k == "AUTOMAKE").collect();
+        assert_eq!(automake.len(), 1, "exactly one AUTOMAKE: {:?}", plan.env);
+        assert_eq!(automake[0].1, "automake --foreign --warnings=none");
+    }
+
+    #[test]
+    fn apply_ops_erase_is_whole_token_not_substring() {
+        let r = apply_ops("-g -g3 -ggdb -O2", &EnvOps {
+            erase: Some("-g".into()),
+            prepend: None,
+            append: None,
+        });
+        assert_eq!(r, "-g3 -ggdb -O2");
+    }
+
+    #[test]
+    fn apply_ops_order_is_erase_prepend_append() {
+        let r = apply_ops("-a -b", &EnvOps {
+            erase: Some("-b".into()),
+            prepend: Some("-pre".into()),
+            append: Some("-post".into()),
+        });
+        assert_eq!(r, "-pre -a -post");
+    }
+
+    #[test]
+    fn apply_ops_erase_multiple_tokens() {
+        let r = apply_ops("-a -b -c", &EnvOps {
+            erase: Some("-a -c".into()),
+            prepend: None,
+            append: None,
+        });
+        assert_eq!(r, "-b");
+    }
+
     #[test]
     fn hardening_floor_is_arch_keyed_and_absent_for_unknown_arch() {
         use crate::probe::BuildEnv;
@@ -1530,6 +1751,7 @@ command = "/usr/bin/make"
         // (not x86_64's flags) -- the repro defaults stand alone.
         let env = BuildEnv {
             extra_env: vec![],
+            env_ops: vec![],
             source_date_epoch: 0,
             arch: "aarch64".into(),
             staging: PathBuf::from("/staging"),
@@ -1592,6 +1814,7 @@ command = "/usr/bin/make"
         use std::path::PathBuf;
         let env = BuildEnv {
             extra_env: vec![],
+            env_ops: vec![],
             source_date_epoch: 0,
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),

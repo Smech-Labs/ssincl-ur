@@ -88,6 +88,9 @@ pub enum Error {
     )]
     EnvKeyReserved { key: String },
 
+    #[error("recipe.toml: [env] key {key:?} ops table is empty (set at least one of erase/prepend/append)")]
+    EnvOpsEmpty { key: String },
+
     #[error("recipe.toml: [classify] rule pattern is empty")]
     ClassifyPatternEmpty,
 

@@ -34,6 +34,13 @@ pub struct BuildEnv {
     /// time, not here.
     pub extra_env: Vec<(String, String)>,
 
+    /// Ops-table `[env]` entries (the `KEY = { erase/prepend/append }`
+    /// form). Unlike `extra_env`, these edit the inherited value rather
+    /// than replacing it; resolved in `probe_policy::compose_env`
+    /// against the probe default (or, for the flag triplet, the repro
+    /// default tail). Floors are appended after and always win.
+    pub env_ops: Vec<(String, crate::recipe::EnvOps)>,
+
     /// Source-date-epoch the autobuilder pins for this run. Probes
     /// must propagate this verbatim into their `BuildPlan::env`.
     pub source_date_epoch: u64,

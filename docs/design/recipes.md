@@ -519,14 +519,46 @@ prepend = [
 ]
 
 [env]
-# Build environment overrides. Each key REPLACES (does not append to)
-# the value the probe would otherwise set, so re-state the probe's
-# defaults you want to keep. Reproducibility-reserved keys (LANG, TZ,
-# PATH, DESTDIR, SOURCE_DATE_EPOCH) are rejected at parse time.
+# Build environment overrides. Each entry is EITHER a scalar (replace)
+# or an ops table (edit). Reproducibility-reserved keys (LANG, TZ, PATH,
+# HOME, PWD, DESTDIR, RANLIB, SOURCE_DATE_EPOCH) are rejected at parse
+# time in both forms.
+#
+# Scalar form -- REPLACES (does not append to) the value the probe would
+# otherwise set, so re-state the probe's defaults you want to keep. An
+# empty string clears the recipe/probe contribution (but not the floors;
+# see below).
 CFLAGS = "-ffile-prefix-map=/build=. -g -O2 -Wno-error=incompatible-pointer-types"
+
+# Ops-table form -- EDITS the inherited value instead of replacing it.
+# Three operations, applied in a FIXED order regardless of how they are
+# written: `erase` (drop matching whole, space-separated tokens), then
+# `prepend`, then `append`. Values are verbatim -- no `$var` expansion.
+# Token matching for `erase` is exact: `erase = "-g"` drops `-g` and
+# leaves `-g3`/`-ggdb` untouched. Use the dotted or inline-table form.
+CXXFLAGS = { erase = "-g", append = "-gg" }
+LDFLAGS.append = "-Wl,--as-needed"
 ```
 
-`[env]` is a plain table (keyed `KEY = "value"` pairs), not an
+A key uses one form or the other -- TOML cannot express both a scalar
+and an ops sub-table for the same key at once.
+
+The "inherited value" an ops table edits is the probe's default
+contribution for that key. For the compiler-flag triple
+(`CFLAGS`/`CXXFLAGS`/`LDFLAGS`) that is the repro default tail; for any
+other key it is whatever the probe set (empty if the probe sets
+nothing, so `append` then behaves as a plain set and `erase` as a
+no-op).
+
+Ops cannot touch the floors. The ISA `baseline` and the `hardening`
+security set are appended AFTER both the scalar and the ops form and
+always win -- an `erase` aimed at a floor token (e.g. `-march=...`,
+`-D_FORTIFY_SOURCE=3`) is a no-op. Relaxing the hardening floor stays
+`[build] hardening = false`; the baseline is non-negotiable.
+Consequently `CFLAGS = ""` empties only the recipe/probe contribution,
+not the floors that ride after it.
+
+`[env]` is a plain table (keyed `KEY = ...` pairs), not an
 array-of-tables: env vars are keyed and order-independent, so keeping
 it a table leaves `[[patch]]` as the only array-of-tables whose
 ordering carries meaning.
