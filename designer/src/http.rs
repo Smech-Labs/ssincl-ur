@@ -1365,7 +1365,16 @@ fn candidate_files(state: &ApiState, closure: &str, name: &str) -> HttpResponse 
 /// including `recipe.toml`.
 fn candidate_save(state: &ApiState, closure: &str, name: &str, body: &Value) -> HttpResponse {
     let files = lint_files(body);
-    if files.is_empty() {
+    let remove: Vec<String> = body
+        .get("remove")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    if files.is_empty() && remove.is_empty() {
         return HttpResponse::err(400, "no files to save");
     }
 
@@ -1389,6 +1398,22 @@ fn candidate_save(state: &ApiState, closure: &str, name: &str, body: &Value) -> 
         }
         if let Err(e) = std::fs::write(&dest, text) {
             return HttpResponse::err(500, e.to_string());
+        }
+    }
+
+    for fname in &remove {
+        let rel = std::path::Path::new(fname);
+        if path_escapes(rel) {
+            return HttpResponse::err(400, format!("unsafe path {fname:?}"));
+        }
+        if rel == std::path::Path::new("recipe.toml") {
+            return HttpResponse::err(400, "recipe.toml cannot be removed");
+        }
+        let dest = dir.join(rel);
+        if dest.is_file() {
+            if let Err(e) = std::fs::remove_file(&dest) {
+                return HttpResponse::err(500, e.to_string());
+            }
         }
     }
 
@@ -2424,6 +2449,48 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(recipe_text.contains("version = \"2.0\""), "{recipe_text}");
+    }
+
+    #[test]
+    fn candidate_save_adds_then_removes_a_patch_blob() {
+        let st = state_with_canonical("dev");
+        post(&st, "/designer/v1/recipes/redo", Role::Curator, r#"{"name":"foo"}"#);
+
+        // Add a patch blob alongside recipe.toml.
+        let add = json!({ "files": [
+            { "name": "recipe.toml", "text": "[recipe]\nname = \"foo\"\nversion = \"1.0\"\nrelease = 2\nlicense_hint = \"MIT\"\n" },
+            { "name": "patches/0001-fix.patch", "text": "--- a\n+++ b\n" }
+        ]}).to_string();
+        let r = post(&st, "/designer/v1/candidates/web-edit-foo/foo/save", Role::Curator, &add);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let names_now = || -> Vec<String> {
+            let g = handle_request(
+                &st,
+                "GET",
+                "/designer/v1/candidates/web-edit-foo/foo/files",
+                Some(&format!("Bearer {tok}")),
+                "",
+            );
+            g.body["files"].as_array().unwrap().iter()
+                .map(|f| f["name"].as_str().unwrap().to_string()).collect()
+        };
+        assert!(names_now().contains(&"patches/0001-fix.patch".to_string()));
+
+        // Remove it.
+        let rm = json!({ "remove": ["patches/0001-fix.patch"] }).to_string();
+        let r2 = post(&st, "/designer/v1/candidates/web-edit-foo/foo/save", Role::Curator, &rm);
+        assert_eq!(r2.status, 200, "{:?}", r2.body);
+        assert!(!names_now().contains(&"patches/0001-fix.patch".to_string()));
+    }
+
+    #[test]
+    fn candidate_save_refuses_to_remove_recipe_toml() {
+        let st = state_with_canonical("dev");
+        post(&st, "/designer/v1/recipes/redo", Role::Curator, r#"{"name":"foo"}"#);
+        let rm = json!({ "remove": ["recipe.toml"] }).to_string();
+        let r = post(&st, "/designer/v1/candidates/web-edit-foo/foo/save", Role::Curator, &rm);
+        assert_eq!(r.status, 400, "{:?}", r.body);
     }
 
     #[test]
