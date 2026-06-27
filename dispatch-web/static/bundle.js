@@ -1257,6 +1257,10 @@
     return `#/designer/targets/${encodeURIComponent(id)}`;
   }
 
+  function closureHref(name) {
+    return `#/closures/${encodeURIComponent(name)}`;
+  }
+
   // Outcome glyph: geometric shape + color. Project rule forbids
   // checkmarks; these are all neutral shapes (color carries the
   // semantic, shape gives a backup signal for colorblind viewers).
@@ -3501,7 +3505,11 @@
           return h(
             "tr",
             null,
-            h("td", null, h("span", { class: "id-closure" }, c.closure)),
+            h(
+              "td",
+              null,
+              h("a", { class: "id-closure", href: closureHref(c.closure) }, c.closure),
+            ),
             h(
               "td",
               null,
@@ -4064,6 +4072,59 @@
     return root;
   }
 
+  // One closure's detail page (#/closures/<name>): its lifecycle state +
+  // action button, and the multi-column targets table. Replaces the old
+  // collapse-per-closure expansion on the closures list.
+  async function viewClosureDetail(name) {
+    const root = h("section");
+    root.appendChild(
+      h(
+        "h1",
+        null,
+        h("a", { href: "#/closures" }, "closures"),
+        " / ",
+        h("span", { class: "id-closure" }, name),
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    const dz = await fetchDesigner();
+    clear(slot);
+    if (!dz.ok) {
+      slot.appendChild(
+        h(
+          "p",
+          { class: dz.status === 404 ? "empty" : "err" },
+          dz.status === 404
+            ? `no local designer: ${dz.reason}`
+            : `designer read failed: ${dz.reason}`,
+        ),
+      );
+      return root;
+    }
+    const c = (dz.data.closures || []).find((x) => x.name === name);
+    if (!c) {
+      slot.appendChild(h("p", { class: "empty" }, `closure ${name} not found`));
+      return root;
+    }
+    slot.appendChild(
+      h(
+        "p",
+        { class: "closure-state" },
+        "state: ",
+        h("span", { class: stateClass(c.state) }, c.state),
+      ),
+    );
+    slot.appendChild(h("div", { class: "recipe-actions" }, closureActions(c)));
+    if (c.targets && c.targets.length) {
+      slot.appendChild(renderClosureTargetsTable(c));
+    } else {
+      slot.appendChild(h("p", { class: "empty" }, "no targets in this closure"));
+    }
+    return root;
+  }
+
   // The closures page: the token bar (closure actions need it), the
   // per-state target-count matrix (now carrying each closure's scratch
   // disk footprint), the collapsed per-closure target lists, and the
@@ -4085,19 +4146,8 @@
       wrap.appendChild(
         renderClosuresTable(d.closures, scratch.ok ? scratch.byClosureId : null),
       );
-      // Per-closure target list: collapsed by default so the matrix
-      // above stays the at-a-glance summary; expand any single closure
-      // to see what's actually in it (e.g. find a freshly-seeded "tar"
-      // target after suggestion_accept).
-      const closuresWithTargets = d.closures.filter(
-        (c) => c.targets && c.targets.length > 0,
-      );
-      if (closuresWithTargets.length) {
-        wrap.appendChild(h("h2", null, "targets by closure"));
-        for (const c of closuresWithTargets) {
-          wrap.appendChild(renderClosureTargets(c));
-        }
-      }
+      // Per-closure contents live on the closure detail page
+      // (#/closures/<name>), reached by clicking a closure name above.
     }
     wrap.appendChild(renderScratchSection(scratch));
     return wrap;
@@ -4352,8 +4402,12 @@
             "tr",
             null,
             h("td", { class: "actions" }, closureActions(c)),
-            h("td", null, h("span", { class: "id-closure" }, c.name)),
-            h("td", null, c.state),
+            h(
+              "td",
+              null,
+              h("a", { class: "id-closure", href: closureHref(c.name) }, c.name),
+            ),
+            h("td", { class: stateClass(c.state) }, c.state),
             h("td", { class: "num" }, String(t.pending)),
             h("td", { class: "num" }, String(t.building)),
             h("td", { class: `num ${stateClass("succeeded")}` }, String(t.proposed)),
@@ -4384,20 +4438,11 @@
     );
   }
 
-  function renderClosureTargets(closure) {
-    // <details> with a summary line so each closure collapses
-    // to a single row; the per-target table renders on expand.
-    const summary = h(
-      "summary",
-      null,
-      h("strong", null, closure.name),
-      " (",
-      String(closure.targets.length),
-      " target",
-      closure.targets.length === 1 ? "" : "s",
-      ")",
-    );
-    const table = h(
+  // The per-closure targets table. Multi-column, one row per target,
+  // linking each to its target page. Rendered standalone on the closure
+  // detail page (#/closures/<name>).
+  function renderClosureTargetsTable(closure) {
+    return h(
       "table",
       { class: "designer-targets" },
       h(
@@ -4444,7 +4489,6 @@
         }),
       ),
     );
-    return h("details", { class: "designer-closure-targets" }, summary, table);
   }
 
   // Pick a display label for a designer target. Prefers the
@@ -4560,7 +4604,7 @@
               "td",
               { class: "closure" },
               p.closure_name
-                ? h("span", { class: "id-closure" }, p.closure_name)
+                ? h("a", { class: "id-closure", href: closureHref(p.closure_name) }, p.closure_name)
                 : "--",
             ),
             h("td", { class: "rationale", title: p.rationale || "" }, ellipsize(p.rationale, 120)),
@@ -4638,7 +4682,7 @@
               "td",
               { title: s.closure_name || s.closure_id || "" },
               s.closure_name
-                ? h("span", { class: "id-closure" }, ellipsize(s.closure_name, 16))
+                ? h("a", { class: "id-closure", href: closureHref(s.closure_name) }, ellipsize(s.closure_name, 16))
                 : h("span", { class: "muted" }, "--"),
             ),
             h("td", null, s.source_kind),
@@ -5093,7 +5137,7 @@
       "dl",
       { class: "review-dl" },
       h("dt", null, "closure"),
-      h("dd", null, h("a", { class: "id-closure", href: "#/designer" }, prov.closure_name || prov.closure_id || "--")),
+      h("dd", null, h("a", { class: "id-closure", href: prov.closure_name ? closureHref(prov.closure_name) : "#/designer" }, prov.closure_name || prov.closure_id || "--")),
       h("dt", null, "author"),
       h("dd", null, authorLabel),
       h("dt", null, "attempt"),
@@ -6424,7 +6468,7 @@
       h("dt", null, "state"),
       h("dd", null, h("span", { class: stateClass(t.state) }, t.state)),
       h("dt", null, "closure"),
-      h("dd", null, h("a", { class: "id-closure", href: "#/designer" }, d.closure_name)),
+      h("dd", null, h("a", { class: "id-closure", href: closureHref(d.closure_name) }, d.closure_name)),
       h("dt", null, "topo rank"),
       h("dd", null, String(t.topo_rank)),
       renderUpstreamRows(t.upstream),
@@ -10744,7 +10788,10 @@
       } else if (parts[0] === "catalog") {
         view = await viewCatalog();
       } else if (parts[0] === "closures") {
-        view = await viewClosures();
+        view =
+          parts.length >= 2
+            ? await viewClosureDetail(decodeURIComponent(parts[1]))
+            : await viewClosures();
       } else if (parts[0] === "convergence") {
         view = await viewConvergence();
       } else if (parts[0] === "designer") {
