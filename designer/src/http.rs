@@ -290,6 +290,11 @@ pub fn handle_request(
                 candidate_save(st, closure, name, &body_json)
             })
         }
+        ("POST", ["recipes", "seed-from-url"]) => {
+            guarded(state, auth_header, Role::Curator, |_claims, st| {
+                recipes_seed_from_url(st, &body_json)
+            })
+        }
         _ => HttpResponse::err(404, format!("no such route: {method} {path}")),
     }
 }
@@ -1221,7 +1226,7 @@ fn candidate_dir_for(
     journal: &Journal,
     closure: &str,
     name: &str,
-) -> Result<std::path::PathBuf, HttpResponse> {
+) -> Result<(std::path::PathBuf, crate::id::TargetId), HttpResponse> {
     let c = journal
         .closure_by_name(closure)
         .map_err(|e| HttpResponse::err(500, e.to_string()))?
@@ -1235,7 +1240,7 @@ fn candidate_dir_for(
     let p = t
         .recipe_path
         .ok_or_else(|| HttpResponse::err(409, format!("target {name:?} has no candidate yet")))?;
-    Ok(std::path::PathBuf::from(p))
+    Ok((std::path::PathBuf::from(p), t.id))
 }
 
 /// Reject a relative path that could escape its base dir.
@@ -1332,13 +1337,14 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
 /// file set backing a target's current candidate.
 fn candidate_files(state: &ApiState, closure: &str, name: &str) -> HttpResponse {
     let journal = state.journal();
-    let dir = match candidate_dir_for(&journal, closure, name) {
+    let (dir, target_id) = match candidate_dir_for(&journal, closure, name) {
         Ok(d) => d,
         Err(r) => return r,
     };
     drop(journal);
     HttpResponse::ok(json!({
         "dir": dir.display().to_string(),
+        "target_id": target_id.as_str(),
         "files": read_candidate_files(&dir),
     }))
 }
@@ -1354,7 +1360,7 @@ fn candidate_save(state: &ApiState, closure: &str, name: &str, body: &Value) -> 
     }
 
     let journal = state.journal();
-    let dir = match candidate_dir_for(&journal, closure, name) {
+    let (dir, _target_id) = match candidate_dir_for(&journal, closure, name) {
         Ok(d) => d,
         Err(r) => return r,
     };
@@ -1380,6 +1386,107 @@ fn candidate_save(state: &ApiState, closure: &str, name: &str, body: &Value) -> 
         "saved": true,
         "dir": dir.display().to_string(),
         "diagnostics": diagnostics_for_dir(&dir),
+    }))
+}
+
+/// POST /designer/v1/recipes/seed-from-url -- the new-recipe ("from
+/// scratch") flow: fetch + verify an upstream tarball, write a stub
+/// recipe, and file it as an editable candidate in a paused
+/// `web-new-<name>` closure. The editor then opens that candidate. Build
+/// happens only when the operator resumes the closure (build & preview).
+fn recipes_seed_from_url(state: &ApiState, body: &Value) -> HttpResponse {
+    let name = match req_str(body, "name") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let url = match req_str(body, "url") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let license_hint = match req_str(body, "license_hint") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let dirs = match &state.data_dirs {
+        Some(d) => d,
+        None => return HttpResponse::err(503, "no data dir configured"),
+    };
+
+    let version = opt_str(body, "version");
+    let description = opt_str(body, "description").unwrap_or_default();
+    let sha256 = opt_str(body, "sha256");
+    let verify = opt_str(body, "verify").unwrap_or_else(|| "auto".to_string());
+    let pubkey = opt_str(body, "pubkey");
+    let sig_url = opt_str(body, "sig_url");
+
+    let verify_mode = match verify.as_str() {
+        "auto" => crate::recipe_gen::VerifyMode::Auto,
+        "none" => crate::recipe_gen::VerifyMode::None,
+        "gpg" => match pubkey.as_deref() {
+            Some(pk) if !pk.trim().is_empty() => crate::recipe_gen::VerifyMode::Gpg {
+                pubkey_armored: pk,
+                sig_url: sig_url.as_deref(),
+            },
+            _ => return HttpResponse::err(400, "verify=gpg requires a pubkey"),
+        },
+        other => return HttpResponse::err(400, format!("unknown verify mode {other:?}")),
+    };
+
+    let spec = crate::recipe_gen::FetchSpec {
+        name: &name,
+        url: &url,
+        sha256: sha256.as_deref(),
+        verify: verify_mode,
+        version: version.as_deref(),
+        description: &description,
+        license_hint: &license_hint,
+    };
+    let fetched = match crate::recipe_gen::fetch_and_write_stub(dirs, &spec) {
+        Ok(o) => o,
+        Err(crate::error::Error::ConfigInvalid { field, reason }) => {
+            return HttpResponse::err(422, format!("{field}: {reason}"));
+        }
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    };
+
+    let closure = opt_str(body, "closure").unwrap_or_else(|| format!("web-new-{name}"));
+    let journal = state.journal();
+    if journal.closure_by_name(&closure).ok().flatten().is_none() {
+        if let Err(e) = journal.insert_closure(&crate::rows::NewClosure {
+            name: closure.clone(),
+            spec_path: String::new(),
+        }) {
+            return HttpResponse::err(500, e.to_string());
+        }
+    }
+    let submit = match crate::closure::submit_candidate_into_closure(
+        dirs,
+        &journal,
+        &closure,
+        &name,
+        &fetched.candidate_dir,
+        &url,
+        crate::model::Origin::Operator,
+        Some(&state.registry_set),
+    ) {
+        Ok(o) => o,
+        Err(crate::error::Error::ConfigInvalid { field, reason }) => {
+            return HttpResponse::err(400, format!("{field}: {reason}"));
+        }
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    };
+    drop(journal);
+
+    HttpResponse::ok(json!({
+        "closure": closure,
+        "target_id": submit.target_id.as_str(),
+        "name": name,
+        "candidate_dir": submit.candidate_dir.display().to_string(),
+        "sha256": fetched.sha256,
+        "size": fetched.size,
+        "deduped": submit.deduped,
+        "files": read_candidate_files(&submit.candidate_dir),
+        "diagnostics": diagnostics_for_dir(&submit.candidate_dir),
     }))
 }
 
@@ -2197,6 +2304,59 @@ mod tests {
         let body = json!({ "files": [{ "name": "../escape.txt", "text": "x" }] }).to_string();
         let s = post(&st, "/designer/v1/candidates/web-edit-foo/foo/save", Role::Curator, &body);
         assert_eq!(s.status, 400, "{:?}", s.body);
+    }
+
+    // ---- seed-from-url (validation/auth; the fetch happy path needs
+    // network and is exercised live) ----
+
+    #[test]
+    fn seed_from_url_is_curator_gated() {
+        let st = state_with_canonical("dev");
+        let r = post(
+            &st,
+            "/designer/v1/recipes/seed-from-url",
+            Role::Viewer,
+            r#"{"name":"foo","url":"https://x/foo-1.tar.gz","license_hint":"MIT"}"#,
+        );
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn seed_from_url_requires_url_and_license() {
+        let st = state_with_canonical("dev");
+        let no_url = post(
+            &st,
+            "/designer/v1/recipes/seed-from-url",
+            Role::Curator,
+            r#"{"name":"foo","license_hint":"MIT"}"#,
+        );
+        assert_eq!(no_url.status, 400, "{:?}", no_url.body);
+        let no_lic = post(
+            &st,
+            "/designer/v1/recipes/seed-from-url",
+            Role::Curator,
+            r#"{"name":"foo","url":"https://x/foo-1.tar.gz"}"#,
+        );
+        assert_eq!(no_lic.status, 400, "{:?}", no_lic.body);
+    }
+
+    #[test]
+    fn seed_from_url_rejects_bad_verify_before_fetching() {
+        let st = state_with_canonical("dev");
+        let bogus = post(
+            &st,
+            "/designer/v1/recipes/seed-from-url",
+            Role::Curator,
+            r#"{"name":"foo","url":"https://x/foo-1.tar.gz","license_hint":"MIT","verify":"bogus"}"#,
+        );
+        assert_eq!(bogus.status, 400, "{:?}", bogus.body);
+        let gpg_no_key = post(
+            &st,
+            "/designer/v1/recipes/seed-from-url",
+            Role::Curator,
+            r#"{"name":"foo","url":"https://x/foo-1.tar.gz","license_hint":"MIT","verify":"gpg"}"#,
+        );
+        assert_eq!(gpg_no_key.status, 400, "{:?}", gpg_no_key.body);
     }
 
     #[test]
