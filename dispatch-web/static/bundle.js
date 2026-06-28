@@ -9372,6 +9372,54 @@
   function cveGroupLink(g, label) {
     return h("a", { href: `#/cve/groups/${encodeURIComponent(g.id)}` }, label);
   }
+  // CVE records are keyed on upstream (name, version) -- the same tuple for
+  // every release. Build a name@version -> active build map from the local
+  // repo so a CVE row can resolve to a concrete promoted n-v-r and link to
+  // the package. Best-effort: returns an empty map if the repo read fails.
+  async function cveBuildPkgMap() {
+    const map = new Map();
+    try {
+      const res = await fetchPackages(null);
+      if (!res.ok) return map;
+      for (const b of flattenBuilds(res.data.packages)) {
+        const key = `${b.name}@${b.version}`;
+        const prev = map.get(key);
+        if (!prev || cmpNvr(b.version, b.release, prev.version, prev.release) > 0) {
+          map.set(key, { version: b.version, release: b.release, repo: b.repos[0] });
+        }
+      }
+    } catch (_e) {
+      // best-effort; rows fall back to an unlinked n-v label
+    }
+    return map;
+  }
+  // One package-identity cell. `release` is the authoritative R when known
+  // (exposures carry it); otherwise resolve the active release from the repo
+  // map. With a release we link to the package detail; without one we show a
+  // plain n-v label (no promoted build to point at).
+  function cveNvrCell(name, version, release, pkgMap) {
+    let rel = release;
+    let repo = null;
+    if (rel == null && pkgMap) {
+      const e = pkgMap.get(`${name}@${version}`);
+      if (e) {
+        rel = e.release;
+        repo = e.repo;
+      }
+    }
+    if (rel == null) {
+      return h(
+        "span",
+        { class: "mono", title: "no promoted release in the local repo" },
+        `${name}-${version}`,
+      );
+    }
+    return h(
+      "a",
+      { class: "id-package", href: nvrHref(name, version, rel, repo) },
+      `${name}-${version}-${rel}`,
+    );
+  }
   // Sort by exploitation urgency, not just severity: KEV (actively
   // exploited) first, then EPSS, then CVSS. A CVSS 9.8 with EPSS 0.01% is
   // less urgent than a CVSS 6.5 that is being exploited right now.
@@ -9393,22 +9441,23 @@
     root.appendChild(auditSlot);
     root.appendChild(exposureSlot);
     reviewSlot.appendChild(renderLoading());
+    exposureSlot.appendChild(renderLoading());
+    const pkgMap = await cveBuildPkgMap();
     try {
       const groups = (await apiGet("/cve/v1/groups")) || [];
       clear(reviewSlot);
       clear(auditSlot);
-      const parts = renderCveGroups(groups);
+      const parts = renderCveGroups(groups, pkgMap);
       reviewSlot.appendChild(parts.review);
       auditSlot.appendChild(parts.audit);
     } catch (e) {
       clear(reviewSlot);
       reviewSlot.appendChild(renderError(e));
     }
-    exposureSlot.appendChild(renderLoading());
     try {
       const exposures = (await apiGet("/cve/v1/exposures")) || [];
       clear(exposureSlot);
-      exposureSlot.appendChild(renderCveExposures(exposures));
+      exposureSlot.appendChild(renderCveExposures(exposures, pkgMap));
     } catch (e) {
       clear(exposureSlot);
       exposureSlot.appendChild(renderError(e));
@@ -9416,7 +9465,7 @@
     return root;
   }
 
-  function renderCveGroups(groups) {
+  function renderCveGroups(groups, pkgMap) {
     const wrap = h("div", { class: "license-corpus" });
     const audit = h("div", { class: "license-corpus" });
     const open = groups
@@ -9454,8 +9503,7 @@
           "tr",
           { class: g.kev_count > 0 || g.max_epss > 0.5 ? "cve-flagged" : null },
           h("td", { class: "actions" }, cveGroupLink(g, "review")),
-          h("td", null, g.source_name),
-          h("td", { class: "mono" }, g.version),
+          h("td", null, cveNvrCell(g.source_name, g.version, null, pkgMap)),
           h("td", null, String((g.cve_ids || []).length)),
           h("td", null, cveSevBadge(g.max_severity)),
           h("td", { class: "mono", title: `CVSS ${cveCvss(g.max_cvss)}` }, cvePct(g.max_epss)),
@@ -9468,7 +9516,7 @@
         licenseSection(
           "needs review",
           open.length,
-          ["", "package", "version", "cves", "highest sev", "highest epss", "kev", "fixed", "scanned"],
+          ["", "package", "cves", "highest sev", "highest epss", "kev", "fixed", "scanned"],
           rows,
         ),
       );
@@ -9479,8 +9527,7 @@
           "tr",
           null,
           h("td", { class: "actions" }, cveGroupLink(g, "view")),
-          h("td", null, g.source_name),
-          h("td", { class: "mono" }, g.version),
+          h("td", null, cveNvrCell(g.source_name, g.version, null, pkgMap)),
           h("td", null, cveStatusBadge(g.status)),
           h("td", null, cveSevBadge(g.max_severity)),
           h("td", null, cveKevCell(g.kev_count || 0)),
@@ -9491,7 +9538,7 @@
         licenseSection(
           "settled",
           settled.length,
-          ["", "package", "version", "verdict", "highest sev", "kev", "scanned"],
+          ["", "package", "verdict", "highest sev", "kev", "scanned"],
           rows,
         ),
       );
@@ -9499,7 +9546,7 @@
     return { review: wrap, audit };
   }
 
-  function renderCveExposures(exposures) {
+  function renderCveExposures(exposures, pkgMap) {
     const wrap = h("div", { class: "license-corpus" });
     if (!exposures.length) {
       wrap.appendChild(
@@ -9519,8 +9566,7 @@
         h(
           "tr",
           { class: e.kev || (e.epss_score || 0) > 0.5 ? "cve-flagged" : null },
-          h("td", null, e.source_name),
-          h("td", { class: "mono" }, e.version),
+          h("td", null, cveNvrCell(e.source_name, e.version, e.release, pkgMap)),
           h("td", { class: "mono" }, (e.cve_aliases || []).join(", ") || e.osv_id),
           h("td", null, cveSevBadge(e.severity)),
           h("td", { class: "mono" }, cvePct(e.epss_score)),
@@ -9534,7 +9580,7 @@
       licenseSection(
         "post-promotion exposures",
         exposures.length,
-        ["package", "version", "cve", "sev", "epss", "kev", "fixed", "rebuild", "detected"],
+        ["package", "cve", "sev", "epss", "kev", "fixed", "rebuild", "detected"],
         rows,
       ),
     );
