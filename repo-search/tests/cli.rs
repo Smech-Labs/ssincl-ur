@@ -67,8 +67,13 @@ fn reindex_query_stats_roundtrip_via_data_root() {
     let out = stdout(&o);
     assert!(out.contains("file") && out.contains("packages   2"));
 
-    // --full, --repo, --limit, and re-reindex (all-skips) paths.
+    // --full forces re-indexing past the watermark.
     let o = run(&["reindex", "--full", root]);
+    assert!(o.status.success());
+    assert!(stdout(&o).contains("published: 2 indexed"));
+
+    // a plain re-reindex is the all-skips path (watermarks now current).
+    let o = run(&["reindex", root]);
     assert!(o.status.success());
     assert!(stdout(&o).contains("2 skipped"));
 

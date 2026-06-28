@@ -29,8 +29,10 @@ usage:
         Search. --kind one of file|provides|requires|source_url|recipe_flag|
         patch|package (repeatable); --repo scopes to one repo.
     repo-search reindex [--full] [paths]
-        Reconcile the published substrate and sweep recipes. --full is the
-        same work (the index is always incremental + idempotent).
+        Reconcile the published substrate and sweep recipes. Incremental by
+        default (watermark-gated). --full forces re-indexing of every source
+        past the watermark -- the rebuild button after a feeder-code change,
+        which leaves content hashes unchanged so the gated sweep would skip.
     repo-search stats [paths]
         Per-kind row counts, distinct packages, and index age.
     repo-search version | help
@@ -222,8 +224,10 @@ fn cmd_reindex(args: &[String]) -> ExitCode {
         Ok(v) => v,
         Err(e) => return fail(&e),
     };
+    let mut full = false;
     for a in &rest {
         if a == "--full" {
+            full = true;
             continue;
         }
         if paths.data_root.is_none() && !a.starts_with("--") {
@@ -255,7 +259,12 @@ fn cmd_reindex(args: &[String]) -> ExitCode {
                     continue;
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
-                match repo_search::reconcile(&db, &name, &entry.path()) {
+                let r = if full {
+                    repo_search::reconcile_forced(&db, &name, &entry.path())
+                } else {
+                    repo_search::reconcile(&db, &name, &entry.path())
+                };
+                match r {
                     Ok(s) => {
                         pub_stats.indexed += s.indexed;
                         pub_stats.skipped += s.skipped;
@@ -268,7 +277,12 @@ fn cmd_reindex(args: &[String]) -> ExitCode {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return fail(&format!("read {}: {e}", repo_root.display())),
     }
-    let rec_stats = match repo_search::sweep_recipes(&db, &recipes_root) {
+    let sweep = if full {
+        repo_search::sweep_recipes_forced(&db, &recipes_root)
+    } else {
+        repo_search::sweep_recipes(&db, &recipes_root)
+    };
+    let rec_stats = match sweep {
         Ok(s) => s,
         Err(e) => return fail(&e.to_string()),
     };

@@ -19,6 +19,9 @@ const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_initia
 pub fn open_or_init(path: &Path) -> Result<Connection, Error> {
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
+    // A second writer (the on-demand `reindex` CLI racing the dispatcher's
+    // converge tick) should wait for the write lock, not fail with SQLITE_BUSY.
+    conn.busy_timeout(std::time::Duration::from_secs(30))?;
     apply_migrations(&conn)?;
     Ok(conn)
 }
@@ -30,6 +33,7 @@ pub fn open_read_only(path: &Path) -> Result<Connection, Error> {
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )?;
+    conn.busy_timeout(std::time::Duration::from_secs(30))?;
     Ok(conn)
 }
 

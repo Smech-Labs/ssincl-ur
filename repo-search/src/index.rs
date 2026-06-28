@@ -35,6 +35,24 @@ pub fn index_target(db: &Connection, repo: &str, pkg_meta_path: &Path) -> Result
 /// Hash-gated sweep of the recipe tree. Called on the converge tick. Indexes
 /// new/changed recipes, skips unchanged, and prunes recipes that vanished.
 pub fn sweep_recipes(db: &Connection, recipes_root: &Path) -> Result<SweepStats, Error> {
+    sweep_recipes_inner(db, recipes_root, false)
+}
+
+/// Like [`sweep_recipes`] but re-indexes every recipe regardless of its
+/// watermark -- the `reindex --full` path, used to backfill after a *feeder*
+/// change (which leaves recipe content hashes unchanged, so the gated sweep
+/// would skip them). `replace_source` rewrites each watermark to the current
+/// hash, so a gated writer racing this still sees matching hashes and skips --
+/// no clobber.
+pub fn sweep_recipes_forced(db: &Connection, recipes_root: &Path) -> Result<SweepStats, Error> {
+    sweep_recipes_inner(db, recipes_root, true)
+}
+
+fn sweep_recipes_inner(
+    db: &Connection,
+    recipes_root: &Path,
+    force: bool,
+) -> Result<SweepStats, Error> {
     let mut stats = SweepStats::default();
     let mut seen = Vec::new();
 
@@ -43,7 +61,7 @@ pub fn sweep_recipes(db: &Connection, recipes_root: &Path) -> Result<SweepStats,
         seen.push(source_key.clone());
         let recipe_dir = toml_path.parent().unwrap_or(recipes_root);
         let hash = hash_recipe(recipe_dir, &toml_path)?;
-        if watermark(db, &source_key)? == Some(hash.clone()) {
+        if !force && watermark(db, &source_key)? == Some(hash.clone()) {
             stats.skipped += 1;
             continue;
         }
@@ -70,6 +88,21 @@ pub fn sweep_recipes(db: &Connection, recipes_root: &Path) -> Result<SweepStats,
 /// carried into every document's `repo` column. The source_key is the
 /// pkg-meta's own path, matching what [`index_target`] writes.
 pub fn reconcile(db: &Connection, repo: &str, repo_root: &Path) -> Result<SweepStats, Error> {
+    reconcile_inner(db, repo, repo_root, false)
+}
+
+/// Like [`reconcile`] but re-indexes every target regardless of its watermark.
+/// The published-substrate half of `reindex --full`.
+pub fn reconcile_forced(db: &Connection, repo: &str, repo_root: &Path) -> Result<SweepStats, Error> {
+    reconcile_inner(db, repo, repo_root, true)
+}
+
+fn reconcile_inner(
+    db: &Connection,
+    repo: &str,
+    repo_root: &Path,
+    force: bool,
+) -> Result<SweepStats, Error> {
     let mut stats = SweepStats::default();
     let mut seen = Vec::new();
 
@@ -79,7 +112,7 @@ pub fn reconcile(db: &Connection, repo: &str, repo_root: &Path) -> Result<SweepS
 
         let bytes = read(&path)?;
         let hash = sha256_hex(&bytes);
-        if watermark(db, &source_key)? == Some(hash.clone()) {
+        if !force && watermark(db, &source_key)? == Some(hash.clone()) {
             stats.skipped += 1;
             continue;
         }

@@ -186,6 +186,30 @@ fn reconcile_on_a_non_directory_root_errors() {
 }
 
 #[test]
+fn forced_sweep_reindexes_unchanged_recipes() {
+    // The reindex --full path: an unchanged recipe is SKIPPED by the gated
+    // sweep but RE-INDEXED by the forced sweep -- the backfill mechanism after
+    // a feeder change (content hash unchanged, so gating alone never fires).
+    let dir = tempfile::tempdir().unwrap();
+    let recipes_root = dir.path().join("recipes");
+    write_recipe(
+        &recipes_root,
+        "z",
+        "[recipe]\nname = \"z\"\nversion = \"1\"\nrelease = 1\n\n\
+         [[source]]\nurl = \"https://example.com/z-1.tar.gz\"\n",
+        &[],
+    );
+    let db = open_in_memory().unwrap();
+    assert_eq!(sweep_recipes(&db, &recipes_root).unwrap().indexed, 1);
+    // gated: unchanged -> skip.
+    assert_eq!(sweep_recipes(&db, &recipes_root).unwrap().skipped, 1);
+    // forced: unchanged -> re-index anyway.
+    let s = repo_search::sweep_recipes_forced(&db, &recipes_root).unwrap();
+    assert_eq!(s.indexed, 1);
+    assert_eq!(s.skipped, 0);
+}
+
+#[test]
 fn sweep_prunes_removed_recipe() {
     let dir = tempfile::tempdir().unwrap();
     let recipes_root = dir.path().join("recipes");

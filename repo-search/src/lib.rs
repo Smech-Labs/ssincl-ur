@@ -20,7 +20,9 @@ mod recipe;
 mod schema;
 
 pub use error::Error;
-pub use index::{index_target, reconcile, sweep_recipes};
+pub use index::{
+    index_target, reconcile, reconcile_forced, sweep_recipes, sweep_recipes_forced,
+};
 pub use model::{Document, Hit, Kind, Query, SweepStats};
 pub use query::{Stats, fts_match, index_freshness, search, stats};
 pub use schema::{SCHEMA_VERSION, open_in_memory, open_or_init, open_read_only};
