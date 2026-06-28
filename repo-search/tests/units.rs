@@ -64,13 +64,64 @@ fn recipe_build_array_knob_indexes_each_string() {
     let docs = documents_from_recipe(dir.path(), "k").unwrap();
     let flags: Vec<_> = docs
         .iter()
-        .filter(|d| d.kind == Kind::RecipeFlag)
+        .filter(|d| d.kind == Kind::RecipeFlag && d.namespace.as_deref() == Some("build"))
         .map(|d| d.text.as_str())
         .collect();
     assert!(flags.contains(&"make_targets=all"));
     assert!(flags.contains(&"make_targets=install"));
     // non-string knobs (jobs=8, verbose=true) are not searchable text.
     assert_eq!(flags.len(), 2);
+}
+
+#[test]
+fn recipe_unmodeled_sections_are_indexed_generically() {
+    // [check], [package], and [deps] have no bespoke feeder code, yet a
+    // generic walk indexes every string leaf -- the whole point of the walker
+    // is that a section nobody hand-wired is still searchable.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("recipe.toml"),
+        "[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\n\n\
+         [check]\ncommand = \"make installcheck\"\nargs = [\"-k\"]\n\n\
+         [package]\nexclude = [\"**/*.la\"]\n\n\
+         [deps]\nextra_requires = [\"zlib\"]\n\n\
+         [deps.subpackage_requires]\nbin = [\"data\"]\n",
+    )
+    .unwrap();
+    let docs = documents_from_recipe(dir.path(), "k").unwrap();
+    let flag = |ns: &str, text: &str| {
+        docs.iter().any(|d| {
+            d.kind == Kind::RecipeFlag
+                && d.namespace.as_deref() == Some(ns)
+                && d.text == text
+        })
+    };
+    assert!(flag("check", "command=make installcheck"));
+    assert!(flag("check", "args=-k"));
+    assert!(flag("package", "exclude=**/*.la"));
+    assert!(flag("deps", "extra_requires=zlib"));
+    assert!(flag("deps", "subpackage_requires.bin=data"));
+    // the [recipe] header rides the same walk -- identity is searchable too.
+    assert!(flag("recipe", "name=x"));
+}
+
+#[test]
+fn recipe_env_ops_table_form_is_indexed() {
+    // [env] ops tables (erase/prepend/append) are nested tables -- the old
+    // string-or-array feeder skipped them entirely; the walk reaches them.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("recipe.toml"),
+        "[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\n\n\
+         [env]\nLDFLAGS = { append = \"-Wl,--as-needed\" }\n",
+    )
+    .unwrap();
+    let docs = documents_from_recipe(dir.path(), "k").unwrap();
+    assert!(docs.iter().any(|d| {
+        d.kind == Kind::RecipeFlag
+            && d.namespace.as_deref() == Some("env")
+            && d.text == "LDFLAGS.append=-Wl,--as-needed"
+    }));
 }
 
 #[test]

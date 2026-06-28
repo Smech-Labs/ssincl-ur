@@ -1,8 +1,17 @@
 //! Feeder: a recipe directory -> documents. Source of the `source_url`,
-//! `recipe_flag`, and `patch` kinds. `recipe_flag` covers `[probe_args]`,
-//! `[build]`, and `[env]` (CFLAGS and friends). Deliberately parses only the
-//! slices it indexes (a permissive subset), not the full recipe semantics --
-//! repo-search indexes recipe text, it does not interpret recipes.
+//! `recipe_flag`, and `patch` kinds. Deliberately parses only the slices it
+//! indexes (a permissive subset), not the full recipe semantics -- repo-search
+//! indexes recipe text, it does not interpret recipes.
+//!
+//! Three sections get bespoke faceting: `[[source]]` (url -> source_url),
+//! `[[patch]]` (file name + patch body -> patch), and `[probe_args]` (each arg
+//! -> recipe_flag namespaced by the probe it feeds). EVERY OTHER section is
+//! walked generically: each string leaf becomes a recipe_flag document
+//! namespaced by its top-level section, text "<dotted.key>=<value>". So a new
+//! recipe.toml section (or a new key in an existing one) is searchable with no
+//! feeder change -- `[build]`, `[env]`, `[check]`, `[package]`, `[classify]`,
+//! `[deps]`, `[build_deps]`, the `[recipe]` header, ... all flow through the
+//! one walk. Non-string leaves (bools, ints, hashes-as-numbers) are skipped.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,17 +21,19 @@ use serde::Deserialize;
 use crate::error::Error;
 use crate::model::{Document, Kind};
 
+/// Sections the generic walk skips because an explicit handler gives them a
+/// richer kind (source_url / patch) or namespace (per-probe).
+const EXPLICIT_SECTIONS: [&str; 3] = ["source", "patch", "probe_args"];
+
+/// The slices that need typed, bespoke handling. Everything else is reached
+/// through the generic `toml::Table` walk, not this struct.
 #[derive(Deserialize)]
-struct RecipeFile {
+struct Explicit {
     recipe: Header,
     #[serde(default)]
     source: Vec<Source>,
     #[serde(default)]
     probe_args: BTreeMap<String, Vec<String>>,
-    #[serde(default)]
-    build: BTreeMap<String, toml::Value>,
-    #[serde(default)]
-    env: BTreeMap<String, toml::Value>,
     #[serde(default)]
     patch: Vec<PatchEntry>,
 }
@@ -57,12 +68,16 @@ pub fn documents_from_recipe(recipe_dir: &Path, source_key: &str) -> Result<Vec<
         source,
     })?;
     let text = String::from_utf8_lossy(&bytes);
-    let recipe: RecipeFile = toml::from_str(&text).map_err(|source| Error::Recipe {
+    let recipe_err = |source| Error::Recipe {
         path: toml_path.display().to_string(),
         source,
-    })?;
+    };
+    let table: toml::Table = toml::from_str(&text).map_err(recipe_err)?;
+    let explicit: Explicit = toml::Value::Table(table.clone())
+        .try_into()
+        .map_err(recipe_err)?;
 
-    let h = &recipe.recipe;
+    let h = &explicit.recipe;
     let release = h.release.to_string();
     let base = |kind: Kind, namespace: Option<String>, text: String| Document {
         kind,
@@ -79,27 +94,19 @@ pub fn documents_from_recipe(recipe_dir: &Path, source_key: &str) -> Result<Vec<
 
     let mut docs = Vec::new();
 
-    for s in &recipe.source {
+    for s in &explicit.source {
         if let Some(url) = &s.url {
             docs.push(base(Kind::SourceUrl, None, url.clone()));
         }
     }
 
-    for (tool, args) in &recipe.probe_args {
+    for (tool, args) in &explicit.probe_args {
         for arg in args {
             docs.push(base(Kind::RecipeFlag, Some(tool.clone()), arg.clone()));
         }
     }
 
-    for (key, value) in &recipe.build {
-        push_knob(&mut docs, &base, "build", key, value);
-    }
-
-    for (key, value) in &recipe.env {
-        push_knob(&mut docs, &base, "env", key, value);
-    }
-
-    for p in &recipe.patch {
+    for p in &explicit.patch {
         docs.push(base(Kind::Patch, Some("name".to_string()), p.file.clone()));
         let patch_path = recipe_dir.join(&p.file);
         match std::fs::read(&patch_path) {
@@ -119,29 +126,50 @@ pub fn documents_from_recipe(recipe_dir: &Path, source_key: &str) -> Result<Vec<
         }
     }
 
+    for (section, value) in &table {
+        if EXPLICIT_SECTIONS.contains(&section.as_str()) {
+            continue;
+        }
+        walk_flags(&mut docs, &base, section, "", value);
+    }
+
     Ok(docs)
 }
 
-/// Index a `[build]`/`[env]` scalar or string array as recipe_flag documents
-/// under the given namespace. Non-string values (bools, ints, nested tables)
-/// are not searchable text and are skipped.
-fn push_knob(
+/// Emit a recipe_flag document for every string leaf under `value`, namespaced
+/// by `section`. `label` is the dotted path of table keys walked so far below
+/// the section (array indices are not part of the label); the leaf text is
+/// "<label>=<value>" so both the key and the value are searchable. Non-string
+/// scalars are not searchable text and are skipped.
+fn walk_flags(
     docs: &mut Vec<Document>,
     base: &impl Fn(Kind, Option<String>, String) -> Document,
-    namespace: &str,
-    key: &str,
+    section: &str,
+    label: &str,
     value: &toml::Value,
 ) {
-    let ns = Some(namespace.to_string());
     match value {
         toml::Value::String(s) => {
-            docs.push(base(Kind::RecipeFlag, ns, format!("{key}={s}")));
+            let text = if label.is_empty() {
+                s.clone()
+            } else {
+                format!("{label}={s}")
+            };
+            docs.push(base(Kind::RecipeFlag, Some(section.to_string()), text));
+        }
+        toml::Value::Table(t) => {
+            for (key, v) in t {
+                let next = if label.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{label}.{key}")
+                };
+                walk_flags(docs, base, section, &next, v);
+            }
         }
         toml::Value::Array(items) => {
-            for item in items {
-                if let toml::Value::String(s) = item {
-                    docs.push(base(Kind::RecipeFlag, ns.clone(), format!("{key}={s}")));
-                }
+            for v in items {
+                walk_flags(docs, base, section, label, v);
             }
         }
         _ => {}

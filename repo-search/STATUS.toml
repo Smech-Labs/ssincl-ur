@@ -4,6 +4,23 @@ spec = "docs/components/repo-search.md"
 progress_pct = 75
 last_updated = "2026-06-28"
 notes = """
+2026-06-28 (generic feeder): replaced the hand-maintained per-section recipe
+feeder with a generic toml leaf-walk. Three sections keep bespoke faceting
+(`[[source]]`.url -> source_url, `[[patch]]` -> patch name+body, `[probe_args]`
+-> recipe_flag namespaced per-probe); EVERY other section is walked
+generically -- each string leaf becomes a recipe_flag doc namespaced by its
+top-level section, text "<dotted.key>=<value>". This closes the gap class
+behind the CFLAGS miss for good: `[check]`, `[package]`, `[classify]`,
+`[deps]`, `[build_deps]`, the `[recipe]` header, and any FUTURE section are
+searchable with no feeder change. Also now reaches `[env]` ops-table forms
+(erase/prepend/append nested tables) the old string-or-array path skipped.
++2 unit tests, build/env behaviour preserved (one exact-count test rescoped to
+namespace="build"). 34 tests green, clippy clean. NOTE: spec
+docs/components/repo-search.md still describes recipe_flag as probe_args/build
+only -- broaden it to "all non-faceted sections" when the doc is next touched.
+Same deploy caveat as the env fix: hash-gated watermark means existing recipes
+are SKIPPED until `repo-search reindex --full` after rebuilding/restarting the
+dispatcher. Not deployed.
 2026-06-28 (fix): recipe feeder ignored the [env] table, so CFLAGS/CXXFLAGS/
 LDFLAGS (and any env-set flag) never became recipe_flag documents -- a
 `kind=recipe_flag` search for CFLAGS returned nothing despite recipes setting
