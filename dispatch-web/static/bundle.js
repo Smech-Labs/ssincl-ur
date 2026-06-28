@@ -3240,7 +3240,6 @@
   function renderGlossary(panel, sections, section, doc, onKey, onSection) {
     clear(panel);
     if (!sections.length) return;
-    panel.appendChild(h("h2", { class: "glossary-title" }, "recipe glossary"));
 
     const cur = section && sections.find((s) => s.name === section);
     const keyBox = h("div", { class: "glossary-keys" });
@@ -3318,12 +3317,21 @@
     // the right of the editor. fileBar (host.before) lands inside the
     // editor column, above the editor.
     const glossary = h("aside", { class: "editor-glossary" });
+    // The title sits in the column above the box (level with the editor's
+    // tab strip), not inside the box, so the bordered box top lines up with
+    // the editor host.
+    const glossaryCol = h(
+      "div",
+      { class: "editor-glossary-col" },
+      h("div", { class: "glossary-title" }, "recipe glossary"),
+      glossary,
+    );
     const split = h("div", { class: "editor-split" });
     const editorCol = h("div", { class: "editor-col" });
     host.replaceWith(split);
     editorCol.appendChild(host);
     split.appendChild(editorCol);
-    split.appendChild(glossary);
+    split.appendChild(glossaryCol);
     // The full editable file set (recipe.toml + patch blobs + any other
     // text files), held in memory; recipe.toml is always present.
     const model = (files || [])

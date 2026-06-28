@@ -801,9 +801,15 @@ a.btn:hover { border-color: var(--fg-mute); }
 .editor-split { display: flex; gap: 0.6em; align-items: stretch; }
 .editor-col { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 .editor-col .editor-host { flex: 1 1 auto; height: auto; }
+.editor-glossary-col {
+  flex: 0 0 19em;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .editor-glossary {
-  flex: 0 0 16em;
-  max-height: 70vh;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   border: 1px solid var(--border);
   border-radius: 3px;
@@ -811,10 +817,13 @@ a.btn:hover { border-color: var(--fg-mute); }
   padding: 0.4em 0.5em;
   font-size: 0.85em;
 }
+/* Title strip above the box, sized to line up with the editor tab strip. */
 .glossary-title {
-  margin: 0 0 0.4em;
-  font-size: 0.95em;
+  margin: 0 0 0.3em;
+  padding: 0.15em 0.1em;
+  font-size: 0.8em;
   font-family: var(--mono);
+  font-weight: 600;
   color: var(--c-recipe);
 }
 .glossary-section-head {
