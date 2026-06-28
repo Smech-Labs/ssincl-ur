@@ -1,24 +1,49 @@
 //! Detailed delta rendering for the reproducibility gate.
 //!
-//! This module renders a line diff of the canonical manifest text
-//! (TOML, so the changed sha256/size/dep row reads directly). The
-//! manifest carries each payload's `sha256` and `size`, so a payload
-//! that fails to reproduce surfaces as a changed manifest line -- the
-//! gate never needs the payload bytes themselves (they stream to disk
-//! and can be tens of GB).
+//! The gate compares two builds' canonical manifests. On divergence
+//! this renders a *structured*, path-keyed report rather than a text
+//! diff of the TOML: the manifest is structured data, and for a repo
+//! the unit that fails to reproduce is almost always a handful of
+//! files inside a package. A unified text diff buries that signal --
+//! it shows one contiguous hunk, so two files drifting at different
+//! table offsets drag everything between them into the diff, and a
+//! global cause (a changed compressor, a leaked timestamp or path)
+//! flips every file's sha256 at once and floods the line cap.
+//!
+//! The report leads each diverging package with a "N/M content
+//! changed" headline, then lists only the mismatching paths with the
+//! exact field that drifted (sha256 / size / mode / uid / gid /
+//! build_id / target) and its old -> new value. The payload hash and
+//! the signature change whenever any signed byte changes, so they are
+//! reported as consequences of the file drift, never as co-equal
+//! noise -- a lone signature divergence (signed content identical) is
+//! called out separately because that would mean nondeterministic
+//! signing.
 //!
 //! Output is capped at [`MAX_REPORT_LINES`] so a wholesale divergence
-//! (e.g. a different compressor) can't dump megabytes into a job log.
+//! can't dump megabytes into a job log; the headline counts carry the
+//! whole story even when the per-path list is truncated.
 
-use pkg_format::Manifest;
+use pkg_format::{FileEntry, Manifest, PayloadRef};
+use std::collections::BTreeMap;
 
 /// Hard ceiling on report lines. A truncation notice replaces the tail
 /// once this is hit.
 pub const MAX_REPORT_LINES: usize = 500;
 
-/// Lines of unchanged context kept on each side of a manifest line-diff
-/// hunk.
+/// Lines of unchanged context kept on each side of a section line-diff
+/// hunk (used only for the rare non-file section fallback).
 const DIFF_CONTEXT: usize = 3;
+
+/// Cap on paths listed per category (changed / removed / added) within a
+/// single package. The headline count is always exact; only the listing
+/// is bounded.
+const MAX_PATHS_PER_CATEGORY: usize = 40;
+
+/// sha256 and build-id hashes are abbreviated to this many leading hex
+/// chars in the report. That a hash changed is the signal; its full
+/// value is not human-actionable and doubles the line width.
+const HASH_ABBREV: usize = 16;
 
 /// Compare two pipeline runs' manifests and, on any divergence, return a
 /// detailed human-readable report. Returns `None` when the canonical
@@ -44,20 +69,17 @@ pub fn repro_delta(
         for m in second_manifests {
             buf.push(format!("    {}", coord(m)));
         }
-    } else {
-        for (idx, (m1, m2)) in first_manifests.iter().zip(second_manifests).enumerate() {
-            let b1 = pkg_format::canonical_bytes(m1);
-            let b2 = pkg_format::canonical_bytes(m2);
-            if b1 != b2 {
-                buf.push(format!("manifest {idx} ({}) diverged:", coord(m1)));
-                let a = String::from_utf8_lossy(&b1);
-                let b = String::from_utf8_lossy(&b2);
-                for line in line_diff(&a, &b) {
-                    buf.push(format!("  {line}"));
-                }
-                buf.push(String::new());
-            }
+        return Some(buf.render());
+    }
+
+    let total = first_manifests.len();
+    for (idx, (m1, m2)) in first_manifests.iter().zip(second_manifests).enumerate() {
+        if pkg_format::canonical_bytes(m1) == pkg_format::canonical_bytes(m2) {
+            continue;
         }
+        buf.push(format!("manifest {}/{} {} -- diverged", idx + 1, total, coord(m1)));
+        manifest_delta(m1, m2, &mut buf);
+        buf.push(String::new());
     }
 
     if buf.is_empty() {
@@ -75,11 +97,232 @@ fn coord(m: &Manifest) -> String {
     )
 }
 
+/// Render the structured delta for one diverging manifest pair.
+fn manifest_delta(m1: &Manifest, m2: &Manifest, buf: &mut LineBuf) {
+    // `content_differs` accumulates over everything the signature signs,
+    // so a lone signature divergence can be told apart at the end.
+    let mut content_differs = files_delta(&m1.files, &m2.files, buf);
+
+    content_differs |= section_delta("meta", &m1.meta, &m2.meta, buf);
+    content_differs |= section_delta("package", &m1.package, &m2.package, buf);
+    content_differs |= section_delta("deps", &m1.deps, &m2.deps, buf);
+    content_differs |= section_delta(
+        "multi_installable",
+        &m1.multi_installable,
+        &m2.multi_installable,
+        buf,
+    );
+    content_differs |= section_delta("drops", &m1.drops, &m2.drops, buf);
+    content_differs |= section_delta("license", &m1.license, &m2.license, buf);
+
+    if m1.payload != m2.payload {
+        let tail = if content_differs {
+            "  (follows from the content drift above)"
+        } else {
+            ""
+        };
+        buf.push(format!(
+            "  payload: {}{}",
+            join_fields(payload_fields(&m1.payload, &m2.payload)),
+            tail
+        ));
+        content_differs = true;
+    }
+
+    if m1.signature != m2.signature && !content_differs {
+        buf.push(
+            "  signature differs but all signed content is identical -- nondeterministic signing"
+                .into(),
+        );
+    }
+}
+
+/// Path-keyed file table comparison. Lists only the mismatching paths
+/// with the exact field(s) that drifted, led by exact counts. Returns
+/// `true` if anything was reported.
+fn files_delta(a: &[FileEntry], b: &[FileEntry], buf: &mut LineBuf) -> bool {
+    let am: BTreeMap<&str, &FileEntry> = a.iter().map(|e| (e.path(), e)).collect();
+    let bm: BTreeMap<&str, &FileEntry> = b.iter().map(|e| (e.path(), e)).collect();
+
+    let mut changed: Vec<(&str, Vec<String>)> = Vec::new();
+    let mut removed: Vec<&str> = Vec::new();
+    let mut common = 0usize;
+
+    for (path, ea) in &am {
+        match bm.get(path) {
+            Some(eb) => {
+                common += 1;
+                if ea != eb {
+                    changed.push((path, entry_fields(ea, eb)));
+                }
+            }
+            None => removed.push(path),
+        }
+    }
+    let added: Vec<&str> = bm.keys().filter(|p| !am.contains_key(*p)).copied().collect();
+
+    if changed.is_empty() && removed.is_empty() && added.is_empty() {
+        return false;
+    }
+
+    buf.push(format!(
+        "  files: {}/{} content changed, {} removed, {} added",
+        changed.len(),
+        common,
+        removed.len(),
+        added.len()
+    ));
+
+    for (path, fields) in changed.iter().take(MAX_PATHS_PER_CATEGORY) {
+        buf.push(format!("    ~ {path}  {}", join_fields(fields.clone())));
+    }
+    overflow(buf, changed.len());
+    for path in removed.iter().take(MAX_PATHS_PER_CATEGORY) {
+        buf.push(format!("    - {path}"));
+    }
+    overflow(buf, removed.len());
+    for path in added.iter().take(MAX_PATHS_PER_CATEGORY) {
+        buf.push(format!("    + {path}"));
+    }
+    overflow(buf, added.len());
+
+    true
+}
+
+fn overflow(buf: &mut LineBuf, total: usize) {
+    if total > MAX_PATHS_PER_CATEGORY {
+        buf.push(format!("    ... {} more", total - MAX_PATHS_PER_CATEGORY));
+    }
+}
+
+/// The per-field `name old -> new` deltas between two entries for the
+/// same path. Cross-type changes collapse to a single `type` delta.
+fn entry_fields(a: &FileEntry, b: &FileEntry) -> Vec<String> {
+    match (a, b) {
+        (FileEntry::Regular(x), FileEntry::Regular(y)) => {
+            let mut f = Vec::new();
+            if x.sha256 != y.sha256 {
+                f.push(format!("sha256 {} -> {}", abbrev(&x.sha256), abbrev(&y.sha256)));
+            }
+            if x.size != y.size {
+                f.push(format!("size {} -> {}", x.size, y.size));
+            }
+            if x.mode != y.mode {
+                f.push(format!("mode {:o} -> {:o}", x.mode, y.mode));
+            }
+            if x.uid != y.uid {
+                f.push(format!("uid {} -> {}", x.uid, y.uid));
+            }
+            if x.gid != y.gid {
+                f.push(format!("gid {} -> {}", x.gid, y.gid));
+            }
+            if x.build_id != y.build_id {
+                f.push(format!(
+                    "build_id {} -> {}",
+                    opt_abbrev(&x.build_id),
+                    opt_abbrev(&y.build_id)
+                ));
+            }
+            f
+        }
+        (FileEntry::Symlink(x), FileEntry::Symlink(y)) => {
+            let mut f = Vec::new();
+            if x.target != y.target {
+                f.push(format!("target {} -> {}", x.target, y.target));
+            }
+            if x.uid != y.uid {
+                f.push(format!("uid {} -> {}", x.uid, y.uid));
+            }
+            if x.gid != y.gid {
+                f.push(format!("gid {} -> {}", x.gid, y.gid));
+            }
+            f
+        }
+        (FileEntry::Directory(x), FileEntry::Directory(y)) => {
+            let mut f = Vec::new();
+            if x.mode != y.mode {
+                f.push(format!("mode {:o} -> {:o}", x.mode, y.mode));
+            }
+            if x.uid != y.uid {
+                f.push(format!("uid {} -> {}", x.uid, y.uid));
+            }
+            if x.gid != y.gid {
+                f.push(format!("gid {} -> {}", x.gid, y.gid));
+            }
+            f
+        }
+        _ => vec![format!("type {} -> {}", kind(a), kind(b))],
+    }
+}
+
+fn payload_fields(a: &PayloadRef, b: &PayloadRef) -> Vec<String> {
+    let mut f = Vec::new();
+    if a.sha256 != b.sha256 {
+        f.push(format!("sha256 {} -> {}", abbrev(&a.sha256), abbrev(&b.sha256)));
+    }
+    if a.size != b.size {
+        f.push(format!("size {} -> {}", a.size, b.size));
+    }
+    if a.algorithm != b.algorithm {
+        f.push(format!("algorithm {} -> {}", a.algorithm, b.algorithm));
+    }
+    f
+}
+
+fn join_fields(fields: Vec<String>) -> String {
+    fields.join("  ")
+}
+
+fn kind(e: &FileEntry) -> &'static str {
+    match e {
+        FileEntry::Regular(_) => "regular",
+        FileEntry::Symlink(_) => "symlink",
+        FileEntry::Directory(_) => "directory",
+    }
+}
+
+fn abbrev(h: &str) -> String {
+    if h.len() > HASH_ABBREV {
+        format!("{}..", &h[..HASH_ABBREV])
+    } else {
+        h.to_string()
+    }
+}
+
+fn opt_abbrev(h: &Option<String>) -> String {
+    match h {
+        Some(s) => abbrev(s),
+        None => "-".into(),
+    }
+}
+
+/// Fallback comparison for the structured non-file sections. These come
+/// from the recipe and are meant to be deterministic, so a divergence is
+/// rare and worth showing in full; a pretty-printed line diff keeps the
+/// detail without a bespoke per-section renderer. Returns `true` if the
+/// section differed.
+fn section_delta<T: PartialEq + std::fmt::Debug>(
+    name: &str,
+    a: &T,
+    b: &T,
+    buf: &mut LineBuf,
+) -> bool {
+    if a == b {
+        return false;
+    }
+    buf.push(format!("  section [{name}] differs:"));
+    let da = format!("{a:#?}");
+    let db = format!("{b:#?}");
+    for line in line_diff(&da, &db) {
+        buf.push(format!("    {line}"));
+    }
+    true
+}
+
 /// Line-oriented diff that trims the common prefix and suffix and shows
 /// the changed middle from both sides, with a few lines of context and
 /// 1-based line numbers. O(n) in the input -- no full LCS -- which keeps
-/// it cheap and predictable on large file tables while still pointing
-/// straight at the drift.
+/// it cheap and predictable while still pointing straight at the drift.
 fn line_diff(a: &str, b: &str) -> Vec<String> {
     let al: Vec<&str> = a.lines().collect();
     let bl: Vec<&str> = b.lines().collect();
@@ -203,6 +446,18 @@ mod tests {
         }
     }
 
+    fn reg(path: &str, sha: &str) -> FileEntry {
+        FileEntry::Regular(RegularFile {
+            path: path.into(),
+            mode: 0o644,
+            sha256: sha.into(),
+            size: 10,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        })
+    }
+
     #[test]
     fn identical_runs_return_none() {
         let m = vec![manifest("aa")];
@@ -210,14 +465,118 @@ mod tests {
     }
 
     #[test]
-    fn manifest_drift_shows_changed_line() {
+    fn file_drift_shows_path_and_field() {
         let a = vec![manifest("aaaa")];
         let b = vec![manifest("bbbb")];
         let report = repro_delta(&a, &b).expect("divergence");
-        assert!(report.contains("manifest 0"), "{report}");
-        assert!(report.contains("- "), "should show removed line: {report}");
-        assert!(report.contains("+ "), "should show added line: {report}");
-        assert!(report.contains("aaaa") && report.contains("bbbb"), "{report}");
+        assert!(report.contains("manifest 1/1"), "{report}");
+        assert!(report.contains("1/1 content changed, 0 removed, 0 added"), "{report}");
+        assert!(report.contains("~ /usr/bin/foo"), "{report}");
+        assert!(report.contains("sha256 aaaa -> bbbb"), "{report}");
+    }
+
+    #[test]
+    fn unchanged_files_are_not_listed() {
+        let mut a = manifest("aa");
+        let mut b = manifest("aa");
+        a.files = vec![reg("/a", "11"), reg("/b", "22"), reg("/c", "33")];
+        b.files = vec![reg("/a", "11"), reg("/b", "ZZ"), reg("/c", "33")];
+        // payload identical so the only signal is the one changed file.
+        let report = repro_delta(&[a], &[b]).expect("divergence");
+        assert!(report.contains("1/3 content changed"), "{report}");
+        assert!(report.contains("~ /b"), "{report}");
+        assert!(!report.contains("~ /a"), "{report}");
+        assert!(!report.contains("~ /c"), "{report}");
+    }
+
+    #[test]
+    fn added_and_removed_paths_are_reported() {
+        let mut a = manifest("aa");
+        let mut b = manifest("aa");
+        a.files = vec![reg("/keep", "11"), reg("/gone", "22")];
+        b.files = vec![reg("/keep", "11"), reg("/fresh", "33")];
+        let report = repro_delta(&[a], &[b]).expect("divergence");
+        assert!(report.contains("0/1 content changed, 1 removed, 1 added"), "{report}");
+        assert!(report.contains("- /gone"), "{report}");
+        assert!(report.contains("+ /fresh"), "{report}");
+    }
+
+    #[test]
+    fn multiple_fields_join_on_one_line() {
+        let a = vec![reg("/x", "aa")];
+        let b = vec![FileEntry::Regular(RegularFile {
+            path: "/x".into(),
+            mode: 0o755,
+            sha256: "bb".into(),
+            size: 20,
+            uid: 0,
+            gid: 0,
+            build_id: Some("deadbeef".into()),
+        })];
+        let fields = entry_fields(&a[0], &b[0]);
+        let line = join_fields(fields);
+        assert!(line.contains("sha256 aa -> bb"), "{line}");
+        assert!(line.contains("size 10 -> 20"), "{line}");
+        assert!(line.contains("mode 644 -> 755"), "{line}");
+        assert!(line.contains("build_id - -> deadbeef"), "{line}");
+    }
+
+    #[test]
+    fn cross_type_change_collapses_to_type_delta() {
+        let a = reg("/x", "aa");
+        let b = FileEntry::Symlink(pkg_format::SymlinkEntry {
+            path: "/x".into(),
+            target: "/y".into(),
+            uid: 0,
+            gid: 0,
+        });
+        assert_eq!(entry_fields(&a, &b), vec!["type regular -> symlink".to_string()]);
+    }
+
+    #[test]
+    fn long_hashes_are_abbreviated() {
+        let long_a = "a".repeat(64);
+        let long_b = "b".repeat(64);
+        let a = vec![reg("/x", &long_a)];
+        let b = vec![reg("/x", &long_b)];
+        let line = join_fields(entry_fields(&a[0], &b[0]));
+        assert!(line.contains(&format!("{}..", "a".repeat(HASH_ABBREV))), "{line}");
+        assert!(!line.contains(&long_a), "full hash should not appear: {line}");
+    }
+
+    #[test]
+    fn payload_only_drift_is_flagged_without_follows_note() {
+        let mut a = manifest("aa");
+        let mut b = manifest("aa");
+        // Same files, divergent payload -- archive-level nondeterminism.
+        b.payload.sha256 = "ff".into();
+        let report = repro_delta(&[a.clone()], &[b.clone()]).expect("divergence");
+        assert!(report.contains("payload: sha256 00 -> ff"), "{report}");
+        assert!(!report.contains("follows from"), "{report}");
+        // And when files also drift, the payload line is marked a consequence.
+        a.files = vec![reg("/x", "11")];
+        b.files = vec![reg("/x", "22")];
+        let report = repro_delta(&[a], &[b]).expect("divergence");
+        assert!(report.contains("follows from the content drift"), "{report}");
+    }
+
+    #[test]
+    fn lone_signature_divergence_is_called_out() {
+        let a = manifest("aa");
+        let mut b = manifest("aa");
+        b.signature.value = "ee".into();
+        let report = repro_delta(&[a], &[b]).expect("divergence");
+        assert!(report.contains("nondeterministic signing"), "{report}");
+    }
+
+    #[test]
+    fn section_divergence_is_reported() {
+        let a = manifest("aa");
+        let mut b = manifest("aa");
+        b.license.spdx = "Apache-2.0".into();
+        let report = repro_delta(&[a], &[b]).expect("divergence");
+        assert!(report.contains("section [license] differs"), "{report}");
+        assert!(report.contains("Apache-2.0"), "{report}");
     }
 
     #[test]
@@ -231,11 +590,27 @@ mod tests {
 
     #[test]
     fn report_is_capped() {
-        // Many diverging manifests still cap the report.
         let a = vec![manifest("aaaa"); 600];
         let b = vec![manifest("bbbb"); 600];
         let report = repro_delta(&a, &b).expect("divergence");
         assert!(report.lines().count() <= MAX_REPORT_LINES + 1, "{}", report.lines().count());
+    }
+
+    #[test]
+    fn per_category_listing_is_capped_but_count_is_exact() {
+        let mut af = Vec::new();
+        let mut bf = Vec::new();
+        for i in 0..100 {
+            af.push(reg(&format!("/f{i:03}"), "aa"));
+            bf.push(reg(&format!("/f{i:03}"), "bb"));
+        }
+        let mut a = manifest("aa");
+        let mut b = manifest("aa");
+        a.files = af;
+        b.files = bf;
+        let report = repro_delta(&[a], &[b]).expect("divergence");
+        assert!(report.contains("100/100 content changed"), "{report}");
+        assert!(report.contains(&format!("... {} more", 100 - MAX_PATHS_PER_CATEGORY)), "{report}");
     }
 
     #[test]
@@ -270,8 +645,6 @@ mod tests {
 
     #[test]
     fn line_diff_handles_pure_insertion_at_the_tail() {
-        // `a` is a strict prefix of `b`: the prefix scan consumes all of
-        // `a`, so the loop bounds must stop exactly at the shorter length.
         assert_eq!(
             line_diff("x\ny", "x\ny\nz"),
             vec![
@@ -284,7 +657,6 @@ mod tests {
 
     #[test]
     fn line_diff_handles_pure_deletion_at_the_tail() {
-        // `b` is a strict prefix of `a`: the mirror of the above.
         assert_eq!(
             line_diff("x\ny\nz", "x\ny"),
             vec![
@@ -297,8 +669,6 @@ mod tests {
 
     #[test]
     fn line_diff_handles_insertion_at_the_head() {
-        // No common prefix; the whole common part is the suffix, so the
-        // suffix-scan bound (al.len() - pre, with pre = 0) is exercised.
         assert_eq!(
             line_diff("y", "x\ny"),
             vec!["+     1 x".to_string(), "      1 y".to_string()]
@@ -315,9 +685,6 @@ mod tests {
 
     #[test]
     fn line_diff_suffix_bound_stops_at_a_len_not_beyond() {
-        // The last prefix line ("B") recurs inside b's tail, so an
-        // over-wide suffix bound (al.len()+pre) would keep matching past
-        // al.len()-pre and mangle the hunk. The real bound stops at C.
         let a = "A\nB\nC";
         let b = "A\nB\nX\nB\nC";
         assert_eq!(
@@ -334,8 +701,6 @@ mod tests {
 
     #[test]
     fn line_diff_suffix_bound_stops_at_b_len_not_beyond() {
-        // Mirror of the above with the long side on `a`, exercising the
-        // bl.len()-pre bound.
         let a = "A\nB\nX\nB\nC";
         let b = "A\nB\nC";
         assert_eq!(
