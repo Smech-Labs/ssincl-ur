@@ -1530,6 +1530,9 @@ table.converge-suppressed td:last-child { white-space: nowrap; text-align: right
 table.converge-blocked { margin-bottom: 0.8em; }
 table.converge-blocked td:first-child { font-family: var(--mono); }
 .converge-built > summary { cursor: pointer; color: var(--fg-mute); }
+.converge-idle { margin-top: 1.5em; }
+.converge-idle > summary { cursor: pointer; color: var(--fg-mute); }
+.converge-idle[open] > summary { margin-bottom: 1em; }
 
 /* Bootstrap stage chain view */
 .fixed-point {

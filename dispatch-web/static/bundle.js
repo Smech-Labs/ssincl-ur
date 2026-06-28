@@ -9030,8 +9030,26 @@
         return root;
       }
       const building = buildingRecipeSet(jobs);
-      for (const reg of data) {
+      const active = data.filter((reg) => !isIdleRegistry(reg));
+      const idle = data.filter(isIdleRegistry);
+      for (const reg of active) {
         slot.appendChild(renderConvergenceRegistry(reg, building));
+      }
+      if (!active.length) {
+        slot.appendChild(
+          h("p", { class: "empty" }, "all registries converged -- nothing converging"),
+        );
+      }
+      if (idle.length) {
+        const det = h(
+          "details",
+          { class: "converge-idle" },
+          h("summary", null, `idle -- converged (${idle.length})`),
+        );
+        for (const reg of idle) {
+          det.appendChild(renderConvergenceRegistry(reg, building));
+        }
+        slot.appendChild(det);
       }
     } catch (e) {
       clear(slot);
@@ -9096,6 +9114,16 @@
   function healthBadge(reg) {
     const health = convergenceHealth(reg);
     return h("span", { class: `health health-${health.cls}` }, health.label);
+  }
+
+  // A registry is idle once it has fully converged: nothing suppressed,
+  // buildable, or blocked. An errored registry is never idle -- it still
+  // needs attention, so it stays visible.
+  function isIdleRegistry(reg) {
+    if (reg.error) return false;
+    return (reg.suppressed || []).length === 0 &&
+      (reg.buildable || []).length === 0 &&
+      (reg.blocked || []).length === 0;
   }
 
   // Force a single-recipe build of a suppressed recipe, bypassing the
@@ -12082,7 +12110,10 @@
       "nav",
       null,
       navGroup("#/", "activity", [["#/audit", "audit"]]),
-      navGroup("#/builds", "builds", [["#/runs", "runs"]]),
+      navGroup("#/builds", "builds", [
+        ["#/runs", "runs"],
+        ["#/convergence", "convergence"],
+      ]),
       navGroup("#/designer", "designer", [
         ["#/closures", "closures"],
         ["#/candidates", "candidates"],
