@@ -558,7 +558,9 @@ table.tests th:nth-child(7), table.tests td:nth-child(7) { width: 7%; }
 table.tests th:nth-child(8), table.tests td:nth-child(8) { width: 7%; }
 table.tests th:nth-child(9), table.tests td:nth-child(9) { width: 10%; }
 table.tests td.num { text-align: right; font-variant-numeric: tabular-nums; }
-table.tests tr.t-warn td { color: var(--warn); }
+/* Tint only the count cells on a failing row; the status cell keeps its own
+   colour (gray for ran/no_suite, red for parse_error/failed_to_run). */
+table.tests tr.t-warn td.num { color: var(--warn); }
 .delta { font-size: 0.8em; }
 .delta-up { color: var(--ok); }
 .delta-down { color: var(--fail); }
