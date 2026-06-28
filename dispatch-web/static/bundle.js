@@ -9030,26 +9030,8 @@
         return root;
       }
       const building = buildingRecipeSet(jobs);
-      const active = data.filter((reg) => !isIdleRegistry(reg));
-      const idle = data.filter(isIdleRegistry);
-      for (const reg of active) {
+      for (const reg of data) {
         slot.appendChild(renderConvergenceRegistry(reg, building));
-      }
-      if (!active.length) {
-        slot.appendChild(
-          h("p", { class: "empty" }, "all registries converged -- nothing converging"),
-        );
-      }
-      if (idle.length) {
-        const det = h(
-          "details",
-          { class: "converge-idle" },
-          h("summary", null, `idle -- converged (${idle.length})`),
-        );
-        for (const reg of idle) {
-          det.appendChild(renderConvergenceRegistry(reg, building));
-        }
-        slot.appendChild(det);
       }
     } catch (e) {
       clear(slot);
@@ -12257,13 +12239,19 @@
         // 30s header poll: running jobs only, not the whole table.
         api("/api/v1/jobs?state=running").catch(() => []),
       ]);
-      if (!Array.isArray(data) || !data.length) {
+      // Idle (fully converged) registries carry no signal in the header
+      // line -- drop them so only the registries still moving show a chip.
+      // If every registry is idle the whole box hides.
+      const active = (Array.isArray(data) ? data : []).filter(
+        (reg) => !isIdleRegistry(reg),
+      );
+      if (!active.length) {
         el.hidden = true;
         return;
       }
       clear(el);
       const running = buildingRecipeSet(jobs);
-      for (const reg of data) {
+      for (const reg of active) {
         const chip = h(
           "a",
           { class: "conv-reg", href: "#/convergence" },
@@ -12278,26 +12266,21 @@
             (reg.buildable || []).filter((n) => running.has(n)).length;
           const buildable = (reg.buildable || []).length - building;
           const blocked = (reg.blocked || []).length;
-          if (failing + building + buildable + blocked === 0) {
-            chip.appendChild(
-              h("span", { class: "conv-dots" }, h("span", { class: "conv-ok" }, "●")),
-            );
-            chip.title = `${reg.registry}: converged`;
-          } else {
-            chip.appendChild(
-              h(
-                "span",
-                { class: "conv-dots" },
-                convDots("conv-fail", "●", failing),
-                convDots("conv-blocked", "●", blocked),
-                convDots("conv-building", "●", building),
-                convDots("conv-buildable", "○", buildable),
-              ),
-            );
-            chip.title =
-              `${reg.registry}: ${failing} failing, ${blocked} blocked, ` +
-              `${building} building, ${buildable} buildable`;
-          }
+          // Idle registries are filtered out above, so there is always
+          // at least one non-zero state to draw here.
+          chip.appendChild(
+            h(
+              "span",
+              { class: "conv-dots" },
+              convDots("conv-fail", "●", failing),
+              convDots("conv-blocked", "●", blocked),
+              convDots("conv-building", "●", building),
+              convDots("conv-buildable", "○", buildable),
+            ),
+          );
+          chip.title =
+            `${reg.registry}: ${failing} failing, ${blocked} blocked, ` +
+            `${building} building, ${buildable} buildable`;
         }
         chip.setAttribute("aria-label", chip.title);
         el.appendChild(chip);
