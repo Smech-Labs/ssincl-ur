@@ -1379,6 +1379,7 @@ name = "dispatch-web"
 version = "0.0.0"
 dependencies = [
  "autobuilder-api",
+ "autobuilder-core",
  "axum",
  "catalog",
  "deploy-env",

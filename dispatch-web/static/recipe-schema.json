@@ -1,0 +1,546 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "RawAbi": {
+      "additionalProperties": false,
+      "properties": {
+        "force_rebuild_consumers": {
+          "default": false,
+          "description": "Rebuild every consumer when this recipe's ABI changes.",
+          "type": "boolean"
+        },
+        "reason": {
+          "default": null,
+          "description": "Why the ABI break / forced rebuild is needed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RawBuild": {
+      "additionalProperties": false,
+      "properties": {
+        "hardening": {
+          "default": true,
+          "description": "Apply FORTIFY / stack-protection hardening (default true).",
+          "type": "boolean"
+        },
+        "makefile": {
+          "default": null,
+          "description": "Replacement Makefile body for recipes with no usable build system.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "serial": {
+          "default": false,
+          "description": "Omit -jN (serial build) when true.",
+          "type": "boolean"
+        },
+        "timeout_secs": {
+          "default": null,
+          "description": "Per-build timeout in seconds.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RawBuildDeps": {
+      "additionalProperties": false,
+      "properties": {
+        "host_only": {
+          "default": [],
+          "description": "Build-time-only tools, not part of the runtime closure.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "needed": {
+          "default": [],
+          "description": "Sibling packages required in the build/link closure.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "RawCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "default": [],
+          "description": "Extra arguments for the test command.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "default": null,
+          "description": "Override the test command (default is the probe's check command).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "default": null,
+          "description": "Working directory for the test command.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "default": true,
+          "description": "Run the post-build test suite (default true).",
+          "type": "boolean"
+        },
+        "required": {
+          "default": false,
+          "description": "Fail the build if the test suite fails.",
+          "type": "boolean"
+        },
+        "runner": {
+          "default": null,
+          "description": "Test runner to use instead of the probe default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RawClassify": {
+      "additionalProperties": false,
+      "properties": {
+        "prepend": {
+          "description": "Routing rules prepended ahead of the default subpackage classifier.",
+          "items": {
+            "$ref": "#/definitions/RawClassifyRule"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "RawClassifyRule": {
+      "additionalProperties": false,
+      "properties": {
+        "locale": {
+          "default": false,
+          "description": "Treat matches as locale data.",
+          "type": "boolean"
+        },
+        "pattern": {
+          "description": "Path glob the rule matches against.",
+          "type": "string"
+        },
+        "target": {
+          "description": "Target subpackage the matched files route to.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern",
+        "target"
+      ],
+      "type": "object"
+    },
+    "RawEnvOps": {
+      "additionalProperties": false,
+      "properties": {
+        "append": {
+          "default": null,
+          "description": "Text appended to the inherited value.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "erase": {
+          "default": null,
+          "description": "Space-separated tokens to remove from the inherited value (exact match).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prepend": {
+          "default": null,
+          "description": "Text prepended to the inherited value.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RawEnvValue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/definitions/RawEnvOps"
+        }
+      ],
+      "description": "An `[env]` entry: either a scalar that REPLACES the inherited value, or an ops table that edits it."
+    },
+    "RawExtraDeps": {
+      "additionalProperties": false,
+      "properties": {
+        "extra_conflicts": {
+          "default": [],
+          "description": "Conflicts to declare on the built package.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "extra_requires": {
+          "default": [],
+          "description": "Extra runtime requires to add beyond auto-detection.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "subpackage_requires": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "description": "Per-subpackage extra requires, keyed by subpackage name.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "RawPackage": {
+      "additionalProperties": false,
+      "properties": {
+        "exclude": {
+          "default": [],
+          "description": "Glob paths to drop from the built manifest.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "RawPatch": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "description": "Patch filename relative to `patches/`.",
+          "type": "string"
+        },
+        "stage": {
+          "default": "build",
+          "description": "When to apply: one of \"pre-probe\", \"build\" (default), \"post-build\".",
+          "type": "string"
+        },
+        "strip": {
+          "default": 1,
+          "description": "`patch -p<N>` strip count (default 1).",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "RawProbes": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_multiple": {
+          "default": false,
+          "description": "Allow more than one probe to run instead of best-probe-wins.",
+          "type": "boolean"
+        },
+        "disabled": {
+          "default": [],
+          "description": "Probe names to skip even when they apply.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "preferred": {
+          "default": null,
+          "description": "Probe to prefer when several apply.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RawRecipe": {
+      "additionalProperties": false,
+      "properties": {
+        "arch": {
+          "default": null,
+          "description": "Optional architecture lock; omit for auto-detection.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "default": "",
+          "description": "One line of end-user text (what it does for you), never provenance.",
+          "type": "string"
+        },
+        "homepage": {
+          "default": "",
+          "description": "Upstream project URL.",
+          "type": "string"
+        },
+        "license_hint": {
+          "default": "",
+          "description": "SPDX license expression (required; loader rejects empty).",
+          "type": "string"
+        },
+        "name": {
+          "description": "Package name; appears verbatim on the pkg-meta `[package]`.",
+          "type": "string"
+        },
+        "release": {
+          "description": "Release number; bump on a recipe change without a version bump.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "summary": {
+          "default": "",
+          "description": "Optional extended description.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Upstream version string.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "release",
+        "version"
+      ],
+      "type": "object"
+    },
+    "RawSource": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "default": null,
+          "description": "Source name; distinguishes multiple sources (default \"main\").",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "default": null,
+          "description": "In-tree source path, relative to the recipe root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256": {
+          "default": null,
+          "description": "Hex SHA-256 of the remote source.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unpack_to": {
+          "default": null,
+          "description": "Relative path in the source root to unpack into (default \".\").",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "default": null,
+          "description": "Remote source URL (paired with sha256; no network at build time).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RawStage": {
+      "additionalProperties": false,
+      "properties": {
+        "max": {
+          "default": null,
+          "description": "Highest bootstrap stage this recipe may build in (stage0/stage1/stage2/native).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "min": {
+          "default": null,
+          "description": "Lowest bootstrap stage this recipe may build in (stage0/stage1/stage2/native).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "The whole `recipe.toml`. Doc comments on these fields and the structs they reference are the source of the live editor glossary (see `recipe_schema_json`), so keep each a single ASCII line.",
+  "properties": {
+    "abi": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RawAbi"
+        }
+      ],
+      "description": "`[abi]`: ABI-break controls (force consumer rebuilds)."
+    },
+    "build": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RawBuild"
+        }
+      ],
+      "description": "`[build]`: build knobs (serial, timeout, hardening, makefile)."
+    },
+    "build_deps": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RawBuildDeps"
+        }
+      ],
+      "description": "`[build_deps]`: sibling packages needed to build/link this recipe."
+    },
+    "check": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RawCheck"
+        }
+      ],
+      "description": "`[check]`: post-build test-suite configuration."
+    },
+    "classify": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RawClassify"
+        }
+      ],
+      "description": "`[classify]`: subpackage routing prepend rules."
+    },
+    "deps": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RawExtraDeps"
+        }
+      ],
+      "description": "`[deps]`: manual runtime dependency overrides."
+    },
+    "env": {
+      "additionalProperties": {
+        "$ref": "#/definitions/RawEnvValue"
+      },
+      "description": "`[env]`: build environment overrides (scalar set, or erase/prepend/append ops).",
+      "type": "object"
+    },
+    "package": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RawPackage"
+        }
+      ],
+      "description": "`[package]`: manifest-level controls (file excludes)."
+    },
+    "patch": {
+      "description": "`[[patch]]`: the ordered patch series applied during the build.",
+      "items": {
+        "$ref": "#/definitions/RawPatch"
+      },
+      "type": "array"
+    },
+    "probe_args": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "default": {},
+      "description": "`[probe_args]`: per-probe extra configure arguments.",
+      "type": "object"
+    },
+    "probes": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RawProbes"
+        }
+      ],
+      "description": "`[probes]`: build-system probe selection overrides."
+    },
+    "recipe": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RawRecipe"
+        }
+      ],
+      "description": "`[recipe]`: package identity (name, version, release, ...)."
+    },
+    "source": {
+      "description": "`[[source]]`: fetch sources; remote (url+sha256) or in-tree (path).",
+      "items": {
+        "$ref": "#/definitions/RawSource"
+      },
+      "type": "array"
+    },
+    "stage": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RawStage"
+        }
+      ],
+      "description": "`[stage]`: bootstrap stage window this recipe may build in."
+    }
+  },
+  "required": [
+    "recipe"
+  ],
+  "title": "RawRecipeToml",
+  "type": "object"
+}

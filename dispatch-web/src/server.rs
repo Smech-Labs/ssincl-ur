@@ -445,6 +445,7 @@ fn router(
         .route("/", get(serve_index))
         .route("/bundle.js", get(serve_bundle_js))
         .route("/editor.js", get(serve_editor_js))
+        .route("/recipe-schema.json", get(serve_recipe_schema))
         .route("/style.css", get(serve_style_css))
         .merge(api)
         .merge(local_cat)
@@ -1324,6 +1325,13 @@ async fn serve_bundle_js() -> Response {
 
 async fn serve_editor_js() -> Response {
     static_asset(assets::EDITOR_JS, assets::EDITOR_JS_CONTENT_TYPE)
+}
+
+async fn serve_recipe_schema() -> Response {
+    static_asset(
+        assets::RECIPE_SCHEMA_JSON,
+        assets::RECIPE_SCHEMA_JSON_CONTENT_TYPE,
+    )
 }
 
 async fn serve_style_css() -> Response {
