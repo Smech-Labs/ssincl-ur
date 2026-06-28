@@ -9012,9 +9012,16 @@
   // job list (recipes with a running job) -- the planner's static
   // partition can't see in-flight work, so a recipe whose deps are all
   // built reads as "buildable" even while a worker is mid-build.
-  async function viewConvergence() {
+  // Optional `registry` scopes the view to one repo (#/convergence/<reg>),
+  // the target the header chips deep-link to; without it every registry
+  // renders (#/convergence).
+  async function viewConvergence(registry) {
     const root = h("section");
-    root.appendChild(h("h1", null, "Convergence"));
+    root.appendChild(
+      registry
+        ? h("h1", null, h("a", { href: "#/convergence" }, "convergence"), " / ", registry)
+        : h("h1", null, "Convergence"),
+    );
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
@@ -9029,8 +9036,13 @@
         slot.appendChild(h("p", { class: "empty" }, "no registries configured"));
         return root;
       }
+      const shown = registry ? data.filter((reg) => reg.registry === registry) : data;
+      if (registry && !shown.length) {
+        slot.appendChild(h("p", { class: "empty" }, `no registry named ${registry}`));
+        return root;
+      }
       const building = buildingRecipeSet(jobs);
-      for (const reg of data) {
+      for (const reg of shown) {
         slot.appendChild(renderConvergenceRegistry(reg, building));
       }
     } catch (e) {
@@ -11318,7 +11330,7 @@
             ? await viewClosureDetail(decodeURIComponent(parts[1]))
             : await viewClosures();
       } else if (parts[0] === "convergence") {
-        view = await viewConvergence();
+        view = await viewConvergence(parts[1] ? decodeURIComponent(parts[1]) : undefined);
       } else if (parts[0] === "designer") {
         if (parts.length === 1) {
           view = await viewDesigner();
@@ -12254,7 +12266,7 @@
       for (const reg of active) {
         const chip = h(
           "a",
-          { class: "conv-reg", href: "#/convergence" },
+          { class: "conv-reg", href: `#/convergence/${encodeURIComponent(reg.registry)}` },
           h("span", { class: "conv-name" }, reg.registry),
         );
         if (reg.error) {
