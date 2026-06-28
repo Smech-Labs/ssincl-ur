@@ -968,6 +968,43 @@ impl StateStore for SqliteStateStore {
         Ok(out)
     }
 
+    fn events_after_global(
+        &self,
+        after_id: i64,
+        limit: usize,
+    ) -> Result<Vec<(JobId, i64, JobEvent)>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT job_id, id, event FROM job_events
+             WHERE id > ?1
+             ORDER BY id ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![after_id, limit as i64], |row| {
+            let job_id: String = row.get(0)?;
+            let id: i64 = row.get(1)?;
+            let payload: String = row.get(2)?;
+            Ok((job_id, id, payload))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (job_id, id, payload) = r?;
+            let event: JobEvent = serde_json::from_str(&payload)?;
+            out.push((JobId::from(job_id.as_str()), id, event));
+        }
+        Ok(out)
+    }
+
+    fn max_event_id(&self) -> Result<i64, Error> {
+        let conn = self.lock_conn()?;
+        let max: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM job_events",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(max)
+    }
+
     fn audit_append(&self, entry: &AuditEntry) -> Result<(), Error> {
         let conn = self.lock_conn()?;
         conn.execute(
@@ -1093,6 +1130,56 @@ mod tests {
             .expect("set fp");
         let rows = store.list_backoff_rows().expect("rows");
         assert_eq!(rows[0].dep_fingerprint, "deadbeef");
+    }
+
+    #[test]
+    fn events_after_global_tails_all_jobs_in_cursor_order() {
+        let store = SqliteStateStore::open_in_memory().expect("open");
+        seed_job(&store, "run1", "job1", "gcc");
+        seed_job(&store, "run2", "job2", "glibc");
+
+        // Empty log: no rows, max cursor is the 0 sentinel.
+        assert_eq!(store.max_event_id().expect("max"), 0);
+        assert!(store.events_after_global(0, 10).expect("tail").is_empty());
+
+        let c1 = store
+            .append_event(
+                &JobId("job1".into()),
+                &JobEvent::PhaseStart { ts: "t".into(), phase: "sysroot".into() },
+            )
+            .expect("c1");
+        let c2 = store
+            .append_event(
+                &JobId("job2".into()),
+                &JobEvent::PhaseStart { ts: "t".into(), phase: "configure1".into() },
+            )
+            .expect("c2");
+        let c3 = store
+            .append_event(
+                &JobId("job1".into()),
+                &JobEvent::PhaseEnd { ts: "t".into(), phase: "sysroot".into(), duration_s: 2 },
+            )
+            .expect("c3");
+
+        // Interleaved across jobs, returned oldest-first with job ids.
+        let all = store.events_after_global(0, 10).expect("tail");
+        let ids: Vec<(String, i64)> =
+            all.iter().map(|(j, c, _)| (j.as_str().to_string(), *c)).collect();
+        assert_eq!(
+            ids,
+            vec![("job1".into(), c1), ("job2".into(), c2), ("job1".into(), c3)],
+        );
+        assert_eq!(store.max_event_id().expect("max"), c3);
+
+        // after_id excludes everything at or below the high-water mark.
+        let tail = store.events_after_global(c2, 10).expect("tail");
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].1, c3);
+
+        // limit caps the batch from the oldest end.
+        let capped = store.events_after_global(0, 2).expect("tail");
+        assert_eq!(capped.len(), 2);
+        assert_eq!(capped[1].1, c2);
     }
 
     #[test]

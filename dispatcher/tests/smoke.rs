@@ -213,6 +213,16 @@ impl StateStore for StubState {
     ) -> Result<i64, Error> {
         Err(Error::NotImplemented)
     }
+    fn events_after_global(
+        &self,
+        _: i64,
+        _: usize,
+    ) -> Result<Vec<(JobId, i64, dispatcher::JobEvent)>, Error> {
+        Ok(Vec::new())
+    }
+    fn max_event_id(&self) -> Result<i64, Error> {
+        Ok(0)
+    }
     fn list_jobs(&self, _: &JobFilter) -> Result<Vec<dispatcher::Job>, Error> {
         Ok(Vec::new())
     }

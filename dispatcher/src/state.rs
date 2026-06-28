@@ -187,6 +187,22 @@ pub trait StateStore: Send + Sync {
         after_id: Option<i64>,
         limit: usize,
     ) -> Result<Vec<(i64, JobEvent)>, Error>;
+    /// Global event tail across every job: each `(job_id, cursor,
+    /// event)` row whose autoincrement cursor is `> after_id`, oldest
+    /// first, capped at `limit`. The daemon's republish loop polls this
+    /// to lift events written out-of-process (the build worker
+    /// subprocess's PhaseStart/PhaseEnd) onto the in-process EventBus,
+    /// which only the daemon itself can publish to directly.
+    fn events_after_global(
+        &self,
+        after_id: i64,
+        limit: usize,
+    ) -> Result<Vec<(JobId, i64, JobEvent)>, Error>;
+    /// Largest event cursor currently persisted, or 0 when the log is
+    /// empty. The republish loop seeds its high-water mark from this at
+    /// startup so it tails only events appended from then on rather than
+    /// replaying the whole history onto the bus.
+    fn max_event_id(&self) -> Result<i64, Error>;
     fn audit_append(&self, entry: &AuditEntry) -> Result<(), Error>;
     fn audit_tail(&self, limit: usize) -> Result<Vec<AuditEntry>, Error>;
 }

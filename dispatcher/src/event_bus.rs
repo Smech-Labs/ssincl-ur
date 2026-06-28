@@ -6,6 +6,15 @@
 //! Persisted events are still authoritative -- the bus is a fanout
 //! layer over a write-ahead log, not a replacement for it.
 //!
+//! Two producers feed the bus and partition the event kinds. The
+//! executor publishes `StateChange` in-process at transition time. The
+//! build worker runs as a separate subprocess and cannot reach this
+//! in-memory channel, so the events it writes (the `PhaseStart` /
+//! `PhaseEnd` boundaries) are lifted onto the bus by the daemon's
+//! `event_republish_loop`, which tails the persisted log. Without that
+//! loop, phase events would surface only in a connect-time replay and a
+//! live job's phase diagram would never advance.
+//!
 //! Cursor invariant: every published [`EventMessage`] carries the
 //! same monotonic [`i64`] cursor that the persisted row has. SSE
 //! consumers subscribe BEFORE reading the replay snapshot, then

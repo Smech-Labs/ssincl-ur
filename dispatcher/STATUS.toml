@@ -2,8 +2,23 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-26"
+last_updated = "2026-06-28"
 notes = """
+2026-06-28: live phase-diagram fix. The build worker is a separate
+subprocess; it writes PhaseStart/PhaseEnd straight to job_events but cannot
+reach the daemon's in-process EventBus, so the /events SSE live-tail never
+carried phase events -- the job-detail (and builds-list compact) phase
+diagram only ever reflected the connect-time replay snapshot and froze (or,
+when a page connected before the first phase, never moved). Fix: daemon
+event_republish_loop tails job_events (new StateStore::events_after_global +
+max_event_id) on a 250ms poll and lifts non-StateChange rows onto the bus.
+StateChange stays on the executor's in-process publish (scheduling-critical),
+so the two producers partition event kinds -- no double-delivery, scheduling
+path untouched. needs_republish() predicate + store/predicate unit tests;
+full suite green. Pre-existing gap left as-is: a pending-job cancel recorded
+by the scheduler is still not bus-published. Deploy = rebuild + restart
+(maintainer-gated; do not restart mid-build).
+
 2026-06-26: GET /api/v1/check-result?recipe=&version=&release=&registry=
 -- newest recorded package-check result for one exact N-V-R (Viewer role).
 Powers the designer review surface's Testing line: the baseline is the repo

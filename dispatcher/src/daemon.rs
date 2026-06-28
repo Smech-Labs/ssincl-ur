@@ -11,7 +11,7 @@ use crate::auth_paseto::PasetoTokenVerifier;
 use crate::config::{ConvergeConfig, GcConfig, RegistryConfig, StageRepoConfig, WorkerMode};
 use crate::scheduler::{DispatchKind, DispatchRequest};
 use crate::state::JobFilter;
-use crate::event_bus::EventBus;
+use crate::event_bus::{EventBus, EventMessage};
 use crate::executor::LayerExecutor;
 use crate::scheduler_local::LocalScheduler;
 use crate::state_sqlite::SqliteStateStore;
@@ -224,6 +224,12 @@ impl Daemon {
         if self.config.converge.enabled {
             tokio::spawn(converge_loop(self.app_state.clone()));
         }
+
+        // Lift out-of-process worker events (phase boundaries) onto the
+        // in-process bus so the events SSE live-tail carries them. Runs
+        // unconditionally: the job-detail phase diagram is independent of
+        // convergence. See event_republish_loop.
+        tokio::spawn(event_republish_loop(self.app_state.clone()));
 
         // One-shot search-index backfill at startup (the reconcile +
         // sweep_recipes of docs/components/repo-search.md). Runs in the
@@ -456,6 +462,88 @@ async fn converge_loop(app: AppState) {
             });
         }
     }
+}
+
+/// Poll cadence for the event republish loop. Matched to the log-tail
+/// poll (200ms) so the phase diagram advances about as promptly as the
+/// log it sits above.
+const EVENT_REPUBLISH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+/// Rows lifted per tail query. A single job emits a handful of phase
+/// events; this only matters when a backlog accrues (e.g. a daemon that
+/// was busy or many jobs finishing at once). Kept under the bus
+/// capacity so one drain can't by itself lag a fresh subscriber.
+const EVENT_REPUBLISH_BATCH: usize = 512;
+
+/// Republish out-of-process events onto the in-process [`EventBus`].
+///
+/// Phase boundaries (`PhaseStart` / `PhaseEnd`) are written to the event
+/// log by the build *worker*, which runs as a separate subprocess and so
+/// cannot reach the daemon's in-memory bus. Without this, those events
+/// reach a client only through the connect-time replay snapshot: a live
+/// job's phase diagram freezes at whatever was persisted when the page
+/// connected, or never moves at all if it connected before the first
+/// phase. This loop tails the event log and lifts those rows onto the
+/// bus so the SSE live-tail carries them.
+///
+/// `StateChange` events are skipped: the daemon already publishes those
+/// in-process at transition time (the executor), so republishing them
+/// would double-deliver. The two producers partition the event kinds.
+/// (A pending-job cancel recorded by the scheduler is not bus-published
+/// by either path -- a pre-existing gap, harmless to the phase diagram.)
+async fn event_republish_loop(app: AppState) {
+    let mut high_water = match app.store.max_event_id() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("event-republish: max_event_id failed at startup: {e}");
+            0
+        }
+    };
+    let mut tick = tokio::time::interval(EVENT_REPUBLISH_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        // Drain the backlog within a tick: keep fetching while a full
+        // batch comes back, so a burst doesn't trickle out one batch per
+        // interval.
+        loop {
+            let store = app.store.clone();
+            let after = high_water;
+            let fetched = tokio::task::spawn_blocking(move || {
+                store.events_after_global(after, EVENT_REPUBLISH_BATCH)
+            })
+            .await;
+            let rows = match fetched {
+                Ok(Ok(rows)) => rows,
+                Ok(Err(e)) => {
+                    eprintln!("event-republish: tail query failed: {e}");
+                    break;
+                }
+                Err(e) => {
+                    eprintln!("event-republish: tail task join error: {e}");
+                    break;
+                }
+            };
+            let n = rows.len();
+            for (job_id, cursor, event) in rows {
+                high_water = high_water.max(cursor);
+                if !needs_republish(&event) {
+                    continue;
+                }
+                app.events.publish(EventMessage { job_id, cursor, event });
+            }
+            if n < EVENT_REPUBLISH_BATCH {
+                break;
+            }
+        }
+    }
+}
+
+/// Whether the republish loop should lift this event onto the bus.
+/// `StateChange` is published in-process by the executor at transition
+/// time, so the loop skips it to avoid double-delivery; every other kind
+/// originates in the out-of-process worker and reaches the bus only here.
+fn needs_republish(event: &autobuilder_api::JobEvent) -> bool {
+    !matches!(event, autobuilder_api::JobEvent::StateChange { .. })
 }
 
 /// Debounce window for event-triggered convergence: long enough that a
@@ -1268,6 +1356,27 @@ mod tests {
         assert!(!is_build_completion(&JobEvent::PhaseStart {
             ts: "t".into(),
             phase: "build".into(),
+        }));
+    }
+
+    #[test]
+    fn needs_republish_skips_state_change_lifts_worker_events() {
+        use autobuilder_api::JobEvent;
+        // StateChange is published in-process; the loop must not re-lift it.
+        assert!(!needs_republish(&JobEvent::StateChange {
+            ts: "t".into(),
+            from: JobState::Running,
+            to: JobState::Succeeded,
+        }));
+        // Worker-written phase boundaries reach the bus only via the loop.
+        assert!(needs_republish(&JobEvent::PhaseStart {
+            ts: "t".into(),
+            phase: "build1".into(),
+        }));
+        assert!(needs_republish(&JobEvent::PhaseEnd {
+            ts: "t".into(),
+            phase: "build1".into(),
+            duration_s: 3,
         }));
     }
 
