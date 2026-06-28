@@ -18,6 +18,27 @@ export interface CompletionItem {
   kind?: string;
 }
 
+// A recipe.toml key within a section. Sourced from the live JSON Schema
+// (/recipe-schema.json), parsed once in the host SPA and handed in, so the
+// glossary and hover cannot drift from what the loader accepts.
+export interface RecipeKey {
+  name: string;
+  type: string;
+  required: boolean;
+  doc: string;
+}
+
+// A recipe.toml section. `array` marks `[[section]]` (repeatable);
+// `map` marks free-key tables ([env], [probe_args]).
+export interface RecipeSection {
+  name: string;
+  array: boolean;
+  map: boolean;
+  required: boolean;
+  doc: string;
+  keys: RecipeKey[];
+}
+
 export interface MountOpts {
   // Initial recipe.toml text.
   doc: string;
@@ -38,6 +59,13 @@ export interface MountOpts {
   // Notified on every document change (debounce/dirty tracking lives in
   // the host SPA, not here).
   onChange?: (doc: string) => void;
+  // The recipe section/key catalog (parsed /recipe-schema.json). Drives
+  // schema-fed hover and is echoed to the glossary panel via onContext.
+  schema?: RecipeSection[];
+  // Notified when the cursor's enclosing section changes (the nearest
+  // `[section]` / `[[section]]` header above the cursor, or null at the
+  // top of the file). The host renders the glossary panel from this.
+  onContext?: (section: string | null) => void;
 }
 
 export interface EditorHandle {
@@ -46,97 +74,103 @@ export interface EditorHandle {
   setReadOnly(ro: boolean): void;
   // "recipe" -> TOML highlighting; "text" -> plain (patch blobs etc.).
   setMode(kind: "recipe" | "text"): void;
+  // Insert text at the primary cursor (used by glossary click-to-insert).
+  insertAtCursor(text: string): void;
+  // The section enclosing the cursor right now (for initial panel render).
+  currentSection(): string | null;
   destroy(): void;
+}
+
+// Nearest `[section]` / `[[section]]` header at or above the given line
+// (1-based scan over the document). Null when the cursor sits above the
+// first header.
+function sectionAtLine(view: EditorView, line: number): string | null {
+  for (let n = line; n >= 1; n--) {
+    const m = view.state.doc.line(n).text.match(/^\s*\[\[?([a-z_]+)/);
+    if (m) return m[1];
+  }
+  return null;
 }
 
 const recipeLanguage = StreamLanguage.define(toml);
 
-// Embedded one-line help for recipe sections and common keys (per
-// docs/design/recipes.md). Static, so hover works offline. Keyed by the
-// bare identifier (section name or key name).
-const HOVER_DOCS: Record<string, string> = {
-  recipe: "Identity: name, version, release, description, homepage, license_hint, summary.",
-  source: "A fetch source. Remote: url + sha256. In-tree: path. Optional unpack_to.",
-  patch: "A patch in the apply series: file (under patches/), strip, stage.",
-  build_deps: "Sibling packages: needed (link/build closure), host_only (build-time tools).",
-  stage: "Bootstrap pins: min/max in stage0 < stage1 < stage2 < native.",
-  abi: "ABI-break controls: force_rebuild_consumers, reason.",
-  deps: "Manual dep overrides: extra_requires/extra_conflicts, per-subpackage requires.",
-  probes: "disabled: skip listed probes even when they apply.",
-  probe_args: "Per-probe extra configure args.",
-  build: "Build knobs: serial, timeout_secs, hardening.",
-  check: "Post-build test suite: enabled, required, command, args, cwd, runner.",
-  classify: "Subpackage routing: path-pattern -> target prepend rules.",
-  env: "Build environment var overrides (REPLACES, not appends).",
-  name: "Package name; appears verbatim on the pkg-meta [package].",
-  version: "Upstream version string.",
-  release: "Release number; bump on a recipe change without a version bump.",
-  description: "One line of end-user text (what it does for you), never provenance.",
-  homepage: "Upstream project URL.",
-  license_hint: "SPDX license expression (required; loader rejects empty).",
-  summary: "Optional multi-line extended description.",
-  arch: "Optional architecture lock; omit for auto-detection.",
-  url: "Remote source URL (paired with sha256; no network at build time).",
-  sha256: "Hex SHA-256 of the remote source.",
-  path: "In-tree source path, relative to the recipe root.",
-  unpack_to: "Relative path in the source root to unpack into (default '.').",
-  file: "Patch filename relative to patches/.",
-  strip: "patch -p<N> strip count (default 1).",
-  needed: "Sibling packages required in the build/link closure.",
-  host_only: "Build-time-only tools, not part of the runtime closure.",
-  min: "Lowest bootstrap stage this recipe may build in.",
-  max: "Highest bootstrap stage this recipe may build in.",
-  serial: "Omit -jN (serial build) when true.",
-  timeout_secs: "Per-build timeout in seconds.",
-  hardening: "Apply FORTIFY / stack-protection hardening.",
-};
+// Hover docs are no longer a hand-maintained map: they come from the live
+// JSON Schema (opts.schema), so a section/key cannot show stale help.
+type SchemaIndex = Map<string, RecipeSection>;
 
-const recipeHover = hoverTooltip((view, pos) => {
-  const line = view.state.doc.lineAt(pos);
-  const rel = pos - line.from;
-  const text = line.text;
-  // Identifier under the cursor: section name on a header line, else the
-  // word being hovered.
-  const header = text.match(/^\s*\[\[?([a-z_]+)/);
-  let word: string;
-  let start: number;
-  let end: number;
-  if (header && rel <= (header.index ?? 0) + header[0].length) {
-    word = header[1];
-    start = text.indexOf(word);
-    end = start + word.length;
-  } else {
-    start = rel;
-    while (start > 0 && /[\w-]/.test(text[start - 1])) start--;
-    end = rel;
-    while (end < text.length && /[\w-]/.test(text[end])) end++;
-    word = text.slice(start, end);
+function buildIndex(schema?: RecipeSection[]): SchemaIndex {
+  const m: SchemaIndex = new Map();
+  for (const s of schema ?? []) m.set(s.name, s);
+  return m;
+}
+
+// One-line help for a key, preferring the doc from the enclosing section
+// (the same key name differs between sections, e.g. [recipe] name vs
+// [[source]] name), falling back to the first section that defines it.
+function keyDoc(index: SchemaIndex, section: string | null, key: string): string | null {
+  const sec = section ? index.get(section) : undefined;
+  const inSec = sec?.keys.find((k) => k.name === key);
+  if (inSec) return inSec.doc;
+  for (const s of index.values()) {
+    const k = s.keys.find((k) => k.name === key);
+    if (k) return k.doc;
   }
-  const doc = HOVER_DOCS[word];
-  if (!doc) return null;
-  return {
-    pos: line.from + start,
-    end: line.from + end,
-    above: true,
-    create: () => {
-      const dom = document.createElement("div");
-      dom.className = "cm-recipe-hover";
-      dom.textContent = doc;
-      return { dom };
-    },
-  };
-});
+  return null;
+}
+
+function makeRecipeHover(index: SchemaIndex) {
+  return hoverTooltip((view, pos) => {
+    const line = view.state.doc.lineAt(pos);
+    const rel = pos - line.from;
+    const text = line.text;
+    // Identifier under the cursor: section name on a header line, else the
+    // word being hovered.
+    const header = text.match(/^\s*\[\[?([a-z_]+)/);
+    let word: string;
+    let start: number;
+    let end: number;
+    let isHeader = false;
+    if (header && rel <= (header.index ?? 0) + header[0].length) {
+      word = header[1];
+      start = text.indexOf(word);
+      end = start + word.length;
+      isHeader = true;
+    } else {
+      start = rel;
+      while (start > 0 && /[\w-]/.test(text[start - 1])) start--;
+      end = rel;
+      while (end < text.length && /[\w-]/.test(text[end])) end++;
+      word = text.slice(start, end);
+    }
+    const doc = isHeader
+      ? (index.get(word)?.doc ?? null)
+      : keyDoc(index, sectionAtLine(view, line.number), word);
+    if (!doc) return null;
+    return {
+      pos: line.from + start,
+      end: line.from + end,
+      above: true,
+      create: () => {
+        const dom = document.createElement("div");
+        dom.className = "cm-recipe-hover";
+        dom.textContent = doc;
+        return { dom };
+      },
+    };
+  });
+}
 
 export function mount(el: HTMLElement, opts: MountOpts): EditorHandle {
   const editable = new Compartment();
   // Swappable language: recipe.toml gets TOML highlighting; patch blobs
   // and other plain files get none (setMode("text")).
   const language = new Compartment();
+  const index = buildIndex(opts.schema);
 
   const extensions = [
     basicSetup,
     language.of(recipeLanguage),
-    recipeHover,
+    makeRecipeHover(index),
     lintGutter(),
     keymap.of([indentWithTab, ...defaultKeymap]),
     editable.of(EditorState.readOnly.of(!!opts.readOnly)),
@@ -215,10 +249,32 @@ export function mount(el: HTMLElement, opts: MountOpts): EditorHandle {
     );
   }
 
+  const sectionOf = (v: EditorView): string | null =>
+    sectionAtLine(v, v.state.doc.lineAt(v.state.selection.main.head).number);
+
+  if (opts.onContext) {
+    const notify = opts.onContext;
+    let last: string | null | undefined = undefined;
+    extensions.push(
+      EditorView.updateListener.of((u) => {
+        if (!u.docChanged && !u.selectionSet) return;
+        const sec = sectionOf(u.view);
+        if (sec !== last) {
+          last = sec;
+          notify(sec);
+        }
+      }),
+    );
+  }
+
   const view = new EditorView({
     parent: el,
     state: EditorState.create({ doc: opts.doc, extensions }),
   });
+
+  // Seed the glossary panel with the section the cursor opens in; the
+  // listener only fires on later moves.
+  opts.onContext?.(sectionOf(view));
 
   return {
     getDoc: () => view.state.doc.toString(),
@@ -234,6 +290,15 @@ export function mount(el: HTMLElement, opts: MountOpts): EditorHandle {
       view.dispatch({
         effects: language.reconfigure(kind === "recipe" ? recipeLanguage : []),
       }),
+    insertAtCursor: (text: string) => {
+      const at = view.state.selection.main.head;
+      view.dispatch({
+        changes: { from: at, insert: text },
+        selection: { anchor: at + text.length },
+      });
+      view.focus();
+    },
+    currentSection: () => sectionOf(view),
     destroy: () => view.destroy(),
   };
 }
