@@ -797,6 +797,70 @@ a.btn:hover { border-color: var(--fg-mute); }
 .editor-filetab:hover, .editor-fileadd:hover { color: var(--fg); }
 .editor-fileadd { color: var(--c-recipe); }
 .cm-recipe-hover { max-width: 36em; padding: 0.3em 0.5em; font-size: 0.85em; }
+/* Editor + context glossary side-by-side. */
+.editor-split { display: flex; gap: 0.6em; align-items: stretch; }
+.editor-col { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.editor-col .editor-host { flex: 1 1 auto; height: auto; }
+.editor-glossary {
+  flex: 0 0 16em;
+  max-height: 70vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-panel);
+  padding: 0.4em 0.5em;
+  font-size: 0.85em;
+}
+.glossary-title {
+  margin: 0 0 0.4em;
+  font-size: 0.95em;
+  font-family: var(--mono);
+  color: var(--c-recipe);
+}
+.glossary-section-head {
+  font-family: var(--mono);
+  font-weight: 600;
+  color: var(--fg);
+  margin: 0.5em 0 0.2em;
+}
+.glossary-doc { color: var(--fg-mute); margin-bottom: 0.3em; line-height: 1.3; }
+.glossary-keys { margin-bottom: 0.5em; }
+.glossary-key {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4em;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  font-family: var(--mono);
+  padding: 0.15em 0.3em;
+  border: none;
+  border-radius: 3px;
+  background: none;
+  color: var(--fg);
+  cursor: pointer;
+}
+.glossary-key:hover { background: var(--bg); }
+.glossary-key-name { flex: 0 0 auto; }
+.glossary-key-type { flex: 0 0 auto; color: var(--fg-mute); font-size: 0.85em; }
+.glossary-key-req { flex: 0 0 auto; color: var(--warn); font-size: 0.8em; margin-left: auto; }
+.glossary-key-set { flex: 0 0 auto; color: var(--ok); font-size: 0.8em; }
+.glossary-key.present .glossary-key-name { color: var(--ok); }
+.glossary-sections { display: flex; flex-wrap: wrap; gap: 0.25em; }
+.glossary-sec {
+  font: inherit;
+  font-size: 0.85em;
+  font-family: var(--mono);
+  padding: 0.1em 0.4em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: none;
+  color: var(--fg-mute);
+  cursor: pointer;
+}
+.glossary-sec:hover { color: var(--fg); }
+.glossary-sec.present { color: var(--ok); border-color: var(--ok); }
+.glossary-sec.active { color: var(--c-recipe); border-color: var(--c-recipe); font-weight: 600; }
 .recipe-new-form { max-width: 640px; }
 .recipe-new-form .form-row {
   display: flex;

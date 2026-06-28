@@ -3118,6 +3118,192 @@
     return editorScriptPromise;
   }
 
+  // The recipe.toml section/key catalog, derived from autobuilder-core's
+  // parser structs and served as a static asset (no token needed). Fetched
+  // and parsed once, then handed to every editor mount for the glossary
+  // panel and schema-fed hover.
+  let recipeSchemaPromise = null;
+  function loadRecipeSchema() {
+    if (recipeSchemaPromise) return recipeSchemaPromise;
+    recipeSchemaPromise = fetch("/recipe-schema.json")
+      .then((r) => {
+        if (!r.ok) throw new Error(`recipe-schema.json: ${r.status}`);
+        return r.json();
+      })
+      .then(parseRecipeSchema)
+      .catch((e) => {
+        recipeSchemaPromise = null;
+        // The glossary is an enhancement; the editor still works without it.
+        console.warn("recipe schema unavailable:", e);
+        return [];
+      });
+    return recipeSchemaPromise;
+  }
+
+  // One JSON Schema property -> a short human type label.
+  function schemaTypeLabel(prop) {
+    if (prop.allOf || (prop.additionalProperties && !prop.type)) return "table";
+    let t = prop.type;
+    if (Array.isArray(t)) t = t.filter((x) => x !== "null")[0] || "any";
+    if (t === "array") {
+      const it = prop.items || {};
+      const inner = it.$ref ? "table" : it.type || "";
+      return inner ? `${inner}[]` : "array";
+    }
+    if (t === "integer") return "int";
+    return t || "any";
+  }
+
+  // Flatten the draft-07 recipe schema into [{name, array, map, required,
+  // doc, keys:[{name,type,required,doc}]}], in recipe.toml's spec order.
+  function parseRecipeSchema(schema) {
+    const defs = schema.definitions || {};
+    const props = schema.properties || {};
+    const reqTop = new Set(schema.required || []);
+    const deref = (ref) => defs[String(ref).replace("#/definitions/", "")];
+    const sections = [];
+    for (const name of Object.keys(props)) {
+      const p = props[name];
+      let def = null;
+      let array = false;
+      let map = false;
+      if (p.items && p.items.$ref) {
+        array = true;
+        def = deref(p.items.$ref);
+      } else if (p.allOf && p.allOf[0] && p.allOf[0].$ref) {
+        def = deref(p.allOf[0].$ref);
+      } else if (p.additionalProperties) {
+        map = true;
+      }
+      const keys = [];
+      if (def && def.properties) {
+        const reqK = new Set(def.required || []);
+        for (const kn of Object.keys(def.properties)) {
+          const kp = def.properties[kn];
+          keys.push({
+            name: kn,
+            type: schemaTypeLabel(kp),
+            required: reqK.has(kn),
+            doc: kp.description || "",
+          });
+        }
+      }
+      sections.push({
+        name,
+        array,
+        map,
+        required: reqTop.has(name),
+        doc: p.description || "",
+        keys,
+      });
+    }
+    const order = [
+      "recipe", "source", "patch", "build_deps", "stage", "abi", "deps",
+      "probes", "probe_args", "build", "check", "classify", "env", "package",
+    ];
+    sections.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
+    return sections;
+  }
+
+  // Section headers present in the document (e.g. {"recipe","source"}).
+  function presentSections(doc) {
+    const out = new Set();
+    for (const line of doc.split("\n")) {
+      const m = line.match(/^\s*\[\[?([a-z_]+)/);
+      if (m) out.add(m[1]);
+    }
+    return out;
+  }
+
+  // Key names set under any block of the named section. Loose for
+  // repeated `[[source]]` blocks (present in at least one), which is what
+  // the "missing a key" hint wants.
+  function presentKeys(doc, section) {
+    const out = new Set();
+    let inSection = false;
+    for (const line of doc.split("\n")) {
+      const hm = line.match(/^\s*\[\[?([a-z_]+)/);
+      if (hm) {
+        inSection = hm[1] === section;
+        continue;
+      }
+      if (!inSection) continue;
+      const km = line.match(/^\s*([a-z_]+)\s*=/);
+      if (km) out.add(km[1]);
+    }
+    return out;
+  }
+
+  // Paint the context glossary: the section the cursor is in (its keys with
+  // type / required / present markers, click to insert), plus the full
+  // section list. `onKey`/`onSection` insert at the cursor.
+  function renderGlossary(panel, sections, section, doc, onKey, onSection) {
+    clear(panel);
+    if (!sections.length) return;
+    panel.appendChild(h("h2", { class: "glossary-title" }, "recipe glossary"));
+
+    const cur = section && sections.find((s) => s.name === section);
+    const keyBox = h("div", { class: "glossary-keys" });
+    if (cur) {
+      const have = presentKeys(doc, cur.name);
+      const label = cur.array ? `[[${cur.name}]]` : `[${cur.name}]`;
+      keyBox.appendChild(h("div", { class: "glossary-section-head" }, label));
+      if (cur.doc) keyBox.appendChild(h("div", { class: "glossary-doc" }, cur.doc));
+      if (cur.map) {
+        keyBox.appendChild(
+          h("div", { class: "glossary-doc" }, "Free-form keys (see hover on existing entries)."),
+        );
+      }
+      for (const k of cur.keys) {
+        const present = have.has(k.name);
+        const row = h(
+          "button",
+          {
+            class:
+              "glossary-key" +
+              (present ? " present" : "") +
+              (k.required ? " required" : ""),
+            title: k.doc + (present ? " (already set)" : ""),
+            onclick: () => onKey(k.name),
+          },
+          h("span", { class: "glossary-key-name" }, k.name),
+          h("span", { class: "glossary-key-type" }, k.type),
+          k.required ? h("span", { class: "glossary-key-req" }, "required") : null,
+          present ? h("span", { class: "glossary-key-set" }, "set") : null,
+        );
+        keyBox.appendChild(row);
+      }
+    } else {
+      keyBox.appendChild(
+        h("div", { class: "glossary-doc" }, "Place the cursor in a section to see its keys."),
+      );
+    }
+    panel.appendChild(keyBox);
+
+    const have = presentSections(doc);
+    const list = h("div", { class: "glossary-sections" });
+    list.appendChild(h("div", { class: "glossary-section-head" }, "sections"));
+    for (const s of sections) {
+      const present = have.has(s.name);
+      list.appendChild(
+        h(
+          "button",
+          {
+            class:
+              "glossary-sec" +
+              (s.name === section ? " active" : "") +
+              (present ? " present" : "") +
+              (s.required ? " required" : ""),
+            title: s.doc,
+            onclick: () => onSection(s),
+          },
+          s.array ? `[[${s.name}]]` : `[${s.name}]`,
+        ),
+      );
+    }
+    panel.appendChild(list);
+  }
+
   // Mount the CodeMirror editor into `host` and wire its actions
   // (format / save / build & preview) into `actions`. Shared by the
   // canonical-edit and candidate-edit views. `session` carries the
@@ -3127,6 +3313,17 @@
   // straight to it. `registryName` is only consulted on the redo path.
   function wireRecipeEditor(host, actions, opts) {
     const { recipeName, registryName, session, files, saveLabel } = opts;
+    const schema = opts.schema || [];
+    // Wrap the host in a split row so the context glossary panel sits to
+    // the right of the editor. fileBar (host.before) lands inside the
+    // editor column, above the editor.
+    const glossary = h("aside", { class: "editor-glossary" });
+    const split = h("div", { class: "editor-split" });
+    const editorCol = h("div", { class: "editor-col" });
+    host.replaceWith(split);
+    editorCol.appendChild(host);
+    split.appendChild(editorCol);
+    split.appendChild(glossary);
     // The full editable file set (recipe.toml + patch blobs + any other
     // text files), held in memory; recipe.toml is always present.
     const model = (files || [])
@@ -3151,9 +3348,38 @@
           text: f.name === active ? handle.getDoc() : f.text,
         }));
 
-    const handle = window.RecipeEditor.mount(host, {
+    let curSection = null;
+    const refreshGlossary = () => {
+      if (active !== "recipe.toml") {
+        clear(glossary);
+        glossary.appendChild(
+          h("div", { class: "glossary-doc" }, "Glossary applies to recipe.toml."),
+        );
+        return;
+      }
+      renderGlossary(
+        glossary,
+        schema,
+        curSection,
+        handle ? handle.getDoc() : "",
+        (key) => handle && handle.insertAtCursor(`${key} = `),
+        (sec) =>
+          handle &&
+          handle.insertAtCursor((sec.array ? `[[${sec.name}]]` : `[${sec.name}]`) + "\n"),
+      );
+    };
+
+    let handle = window.RecipeEditor.mount(host, {
       doc: model.find((f) => f.name === "recipe.toml").text,
       readOnly: false,
+      schema,
+      onContext: (sec) => {
+        curSection = sec;
+        if (handle) refreshGlossary();
+      },
+      onChange: () => {
+        if (active === "recipe.toml") refreshGlossary();
+      },
       // Lint and completions apply to recipe.toml only; on a patch blob
       // the hooks return nothing.
       lint: async (text) => {
@@ -3193,8 +3419,10 @@
       const f = model.find((x) => x.name === name);
       handle.setMode(name === "recipe.toml" ? "recipe" : "text");
       handle.setDoc(f ? f.text : "");
+      curSection = name === "recipe.toml" ? handle.currentSection() : null;
       renderFileBar();
       updateModeButtons();
+      refreshGlossary();
     };
     const renderFileBar = () => {
       clear(fileBar);
@@ -3241,6 +3469,8 @@
       );
     };
     renderFileBar();
+    curSection = handle.currentSection();
+    refreshGlossary();
 
     const status = h("span", { class: "editor-status" });
     const formatBtn = h(
@@ -3406,11 +3636,12 @@
     root.appendChild(host);
     host.appendChild(renderLoading());
     try {
-      const [d] = await Promise.all([
+      const [d, , schema] = await Promise.all([
         api(
           `/api/v1/registries/${encodeURIComponent(registryName)}/recipes/${encodeURIComponent(recipeName)}`,
         ),
         loadEditorScript(),
+        loadRecipeSchema(),
       ]);
       clear(host);
       // The full editable set: recipe.toml plus its patch series / other
@@ -3427,6 +3658,7 @@
         session: { closure: null, targetId: null },
         files,
         saveLabel: "save as candidate",
+        schema,
       });
     } catch (e) {
       clear(host);
@@ -3465,11 +3697,12 @@
     root.appendChild(host);
     host.appendChild(renderLoading());
     try {
-      const [data] = await Promise.all([
+      const [data, , schema] = await Promise.all([
         apiGet(
           `/designer/v1/candidates/${encodeURIComponent(closureName)}/${encodeURIComponent(recipeName)}/files`,
         ),
         loadEditorScript(),
+        loadRecipeSchema(),
       ]);
       clear(host);
       wireRecipeEditor(host, actions, {
@@ -3478,6 +3711,7 @@
         session: { closure: closureName, targetId: data.target_id },
         files: data.files || [],
         saveLabel: "save",
+        schema,
       });
     } catch (e) {
       clear(host);
