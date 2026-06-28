@@ -9288,7 +9288,7 @@
   // is live over SSE, so both stay out. Values are deliberately slow:
   // this is "keep an unattended tab current", not live monitoring.
   const VIEW_REFRESH_MS = {
-    builds: 120000,
+    builds: 15000,
     convergence: 120000,
     runs: 120000,
     audit: 120000,
@@ -9297,7 +9297,6 @@
     stages: 180000,
     packages: 180000,
     repos: 180000,
-    topology: 180000,
   };
 
   // Re-render the current view in place on its cadence. Skips the tick
@@ -12374,11 +12373,11 @@
     updateDiskFree();
     setInterval(updateDiskFree, 30000);
     updateSlots();
-    setInterval(updateSlots, 5000);
+    setInterval(updateSlots, 15000);
     updateConvergeBadge();
-    setInterval(updateConvergeBadge, 30000);
+    setInterval(updateConvergeBadge, 120000);
     updateFixedPointBadge();
-    setInterval(updateFixedPointBadge, 30000);
+    setInterval(updateFixedPointBadge, 120000);
     window.addEventListener("hashchange", route);
     route();
   }
