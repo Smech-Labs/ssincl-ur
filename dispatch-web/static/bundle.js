@@ -11933,6 +11933,7 @@
             "tr",
             null,
             h("th", null, "n-v-r"),
+            h("th", null, "repo"),
             h("th", null, "status"),
             h("th", null, "pass"),
             h("th", null, "fail"),
@@ -11947,7 +11948,6 @@
           null,
           d.packages.map((p) => {
             const dl = p.delta;
-            const reg = p.registry && p.registry !== "default" ? p.registry : null;
             return h(
               "tr",
               { class: testRowClass(p) },
@@ -11959,7 +11959,13 @@
                   { class: "id-package", href: nvrHref(p.recipe, p.version, p.release) },
                   `${p.recipe}-${p.version}-${p.release}`,
                 ),
-                reg ? h("span", { class: "t-reg" }, ` (${reg})`) : null,
+              ),
+              h(
+                "td",
+                null,
+                p.registry
+                  ? h("a", { class: "id-repo", href: repoHref(p.registry) }, p.registry)
+                  : h("span", { class: "fg-mute" }, "-"),
               ),
               h(
                 "td",
