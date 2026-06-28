@@ -391,6 +391,24 @@ fn list_exposures_reads_watcher_rows() {
     assert!(e.kev);
     assert_eq!(e.refs[0].kind, "FIX");
     assert!(e.rebuild_proposed_at.is_none());
+    // Pre-release-capture rows (this insert omitted "release") read as None.
+    assert_eq!(e.release, None);
+
+    // A row that carries the promoted release (the R in N-V-R) reads it back.
+    conn.execute(
+        "INSERT INTO cve_exposures
+         (id, source_name, version, \"release\", purl, osv_id, cve_aliases, severity,
+          cvss_vector, cvss_score, epss_score, epss_percentile, kev, fixed_version,
+          \"references\", detected_at, rebuild_proposed_at)
+         VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FB0','bash','5.2',4,'pkg:rpm/urlinux/bash@5.2',
+                 'OSV-10','CVE-2026-1000','High','CVSS:3.1',7.1,0.10,0.20,0,'5.3',
+                 '[]','2026-06-15T02:00:00.000Z',NULL)",
+        [],
+    )
+    .unwrap();
+    let rows = list_exposures(&conn, 50).unwrap();
+    let bash = rows.iter().find(|r| r.source_name == "bash").unwrap();
+    assert_eq!(bash.release, Some(4));
 }
 
 #[test]

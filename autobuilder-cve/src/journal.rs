@@ -23,9 +23,12 @@ use crate::{
 
 /// Highest schema version this binary applies. Bump in lockstep with
 /// each new migration file.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_initial.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_initial.sql")),
+    (2, include_str!("../migrations/0002_exposure_release.sql")),
+];
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
@@ -642,7 +645,7 @@ pub fn list_exposures(conn: &Connection, limit: usize) -> Result<Vec<Exposure>, 
     let mut stmt = conn.prepare(
         "SELECT id, source_name, version, purl, osv_id, cve_aliases, severity, cvss_vector,
                 cvss_score, epss_score, epss_percentile, kev, fixed_version, \"references\",
-                detected_at, rebuild_proposed_at
+                detected_at, rebuild_proposed_at, \"release\"
          FROM cve_exposures ORDER BY detected_at DESC, id DESC LIMIT ?1",
     )?;
     let rows = stmt.query_map(params![limit as i64], |r| {
@@ -654,6 +657,7 @@ pub fn list_exposures(conn: &Connection, limit: usize) -> Result<Vec<Exposure>, 
             id: r.get(0)?,
             source_name: r.get(1)?,
             version: r.get(2)?,
+            release: r.get::<_, Option<i64>>(16)?.map(|n| n as u32),
             purl: r.get(3)?,
             osv_id: r.get(4)?,
             cve_aliases: parse_csv(&aliases),

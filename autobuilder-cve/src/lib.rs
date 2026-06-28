@@ -118,6 +118,9 @@ pub struct Exposure {
     pub id: String,
     pub source_name: String,
     pub version: String,
+    /// The promoted package's release (the R in N-V-R) at detection time.
+    /// `None` for exposures recorded before release capture was added.
+    pub release: Option<u32>,
     pub purl: String,
     pub osv_id: String,
     pub cve_aliases: Vec<String>,
