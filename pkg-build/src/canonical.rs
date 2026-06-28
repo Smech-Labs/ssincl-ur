@@ -124,6 +124,36 @@ pub fn canonical_build_hostname(name: &str, version: &str, release: &str) -> Str
     format!("{label}{suffix}")
 }
 
+/// Floor for the derived source-date-epoch: 2020-01-01T00:00:00Z.
+/// The derivation adds a hashed offset on top, so every package lands
+/// in `[EPOCH_FLOOR, EPOCH_FLOOR + EPOCH_WINDOW)` -- always non-zero.
+const EPOCH_FLOOR: u64 = 1_577_836_800;
+/// Width of the derived-epoch window: ten 365-day years of seconds.
+/// Wide enough that the hash spreads packages out, narrow enough that
+/// values stay in a plausible recent-past range.
+const EPOCH_WINDOW: u64 = 10 * 365 * 86_400;
+
+/// Derive the canonical `SOURCE_DATE_EPOCH` for a package from its
+/// N-V-R. Like `canonical_build_hostname`, a pure deterministic
+/// function of the package identity -- byte-identical across hosts and
+/// repro-gate passes, so it never perturbs a build, and recoverable
+/// offline by anyone who has the N-V-R (no stored field, no tarball or
+/// VCS timestamp to recover; see `docs/design/build.md`). A `release`
+/// bump rolls the value, which is exactly the build-is-allowed-to-differ
+/// boundary.
+///
+/// Guaranteed `> 0`: many tools gate their reproducible branch on a
+/// truthy check (e.g. gropdf's `if ($ENV{SOURCE_DATE_EPOCH})`, where
+/// Perl treats the string `"0"` as false and silently falls back to
+/// wall-clock). The `EPOCH_FLOOR` floor keeps `0` out of the range.
+pub fn canonical_source_date_epoch(name: &str, version: &str, release: &str) -> u64 {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{name}-{version}-{release}").as_bytes());
+    let digest: [u8; 32] = hasher.finalize().into();
+    let offset = u64::from_be_bytes(digest[..8].try_into().unwrap()) % EPOCH_WINDOW;
+    EPOCH_FLOOR + offset
+}
+
 pub fn env_hash(env: &[(String, String)]) -> [u8; 32] {
     let mut sorted: Vec<&(String, String)> = env.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
@@ -244,6 +274,47 @@ mod tests {
         // only end in one character, would never strip at all).
         assert_eq!(canonical_build_hostname("foo", "1", ""), "foo-1.build");
         assert_eq!(canonical_build_hostname("foo", "1.", ""), "foo-1.build");
+    }
+
+    #[test]
+    fn source_date_epoch_is_deterministic() {
+        assert_eq!(
+            canonical_source_date_epoch("groff", "1.24.1", "1"),
+            canonical_source_date_epoch("groff", "1.24.1", "1")
+        );
+    }
+
+    #[test]
+    fn source_date_epoch_is_nonzero_and_in_window() {
+        // The whole point: never 0 (Perl-falsy in gropdf et al.), and
+        // bounded to the plausible-recent-past window.
+        for (n, v, r) in [("groff", "1.24.1", "1"), ("a", "0", "0"), ("z", "9", "99")] {
+            let e = canonical_source_date_epoch(n, v, r);
+            assert!(e >= EPOCH_FLOOR, "{e} below floor");
+            assert!(e < EPOCH_FLOOR + EPOCH_WINDOW, "{e} above window");
+        }
+    }
+
+    #[test]
+    fn source_date_epoch_rolls_with_release() {
+        // A release bump (the rebuild-is-allowed-to-differ boundary)
+        // must move the epoch; name/version held constant.
+        assert_ne!(
+            canonical_source_date_epoch("groff", "1.24.1", "1"),
+            canonical_source_date_epoch("groff", "1.24.1", "2")
+        );
+    }
+
+    #[test]
+    fn source_date_epoch_varies_by_identity() {
+        assert_ne!(
+            canonical_source_date_epoch("groff", "1.24.1", "1"),
+            canonical_source_date_epoch("groff", "1.23.0", "1")
+        );
+        assert_ne!(
+            canonical_source_date_epoch("groff", "1.24.1", "1"),
+            canonical_source_date_epoch("nroff", "1.24.1", "1")
+        );
     }
 
     #[test]

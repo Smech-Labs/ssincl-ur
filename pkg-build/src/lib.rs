@@ -9,7 +9,7 @@ mod staging;
 mod strip;
 mod uid;
 
-pub use canonical::{canonical_build_hostname, is_reserved_env_key};
+pub use canonical::{canonical_build_hostname, canonical_source_date_epoch, is_reserved_env_key};
 pub use error::Error;
 pub use output::{BuildOutput, CheckRun, EnvHash};
 pub use plan::{BuildPlan, CheckPlan, LuaScript, Phase};
