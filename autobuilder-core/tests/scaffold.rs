@@ -352,7 +352,12 @@ fn run_collects_build_plans_with_per_probe_staging() {
     assert_eq!(b[0].0, PathBuf::from(autobuilder_core::BUILD_NS_ROOT));
     assert_eq!(a[0].1, PathBuf::from("/build/staging/autotools"));
     assert_eq!(b[0].1, PathBuf::from("/build/staging/cmake"));
-    assert_eq!(a[0].2, 0);
+    assert_eq!(
+        a[0].2,
+        pkg_build::canonical_source_date_epoch("hello", "1.0.0", "1"),
+        "build env carries the NVR-derived SOURCE_DATE_EPOCH"
+    );
+    assert!(a[0].2 > 0, "derived epoch is never the Perl-falsy 0");
     assert_eq!(a[0].3, "x86_64");
     assert!(a[0].4.is_empty());
     assert!(b[0].4.is_empty());

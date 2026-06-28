@@ -313,7 +313,28 @@ pub fn run_with_progress(
     let pristine_files = snapshot_source_files(&config.work_root)?;
     phases.mark("snapshot-source");
 
-    let plans = collect_build_plans(&selected, tree, &config.work_root, config.sysroot.as_deref());
+    // Resolve identity up front: its N-V-R derives the per-package
+    // SOURCE_DATE_EPOCH the build plans carry. Reused for the manifest
+    // emit below -- no second resolve.
+    let identity = resolve_package_identity(
+        &tree.sources,
+        &tree.recipe.recipe,
+        &config.work_root,
+        stripped_prefix.as_deref(),
+        config.identity_hint.as_ref(),
+    )?;
+    let source_date_epoch = pkg_build::canonical_source_date_epoch(
+        &identity.name,
+        &identity.version,
+        &identity.release.to_string(),
+    );
+    let plans = collect_build_plans(
+        &selected,
+        tree,
+        &config.work_root,
+        config.sysroot.as_deref(),
+        source_date_epoch,
+    );
 
     if allow_multiple {
         check_owned_files_overlap(&selected, &config.work_root)?;
@@ -436,14 +457,6 @@ pub fn run_with_progress(
     let (merged_root, _merged_files) = merge_staging(&config.work_root, &outputs)?;
     phases.mark("merge");
 
-    let identity = resolve_package_identity(
-        &tree.sources,
-        &tree.recipe.recipe,
-        &config.work_root,
-        stripped_prefix.as_deref(),
-        config.identity_hint.as_ref(),
-    )?;
-    let _ = stripped_prefix;
     eprintln!(
         "autobuilder-core: package identity {}-{}-{}.{}",
         identity.name, identity.version, identity.release, identity.arch
@@ -2085,11 +2098,11 @@ fn check_owned_files_overlap(applying: &[&dyn Probe], source_tree: &PathBuf) -> 
 /// overlap check (next commit) compares those trees.
 ///
 /// `extra_env` is taken verbatim from `tree.overrides.extra_env`.
-/// `source_date_epoch` and `arch` use placeholder values
-/// (`0` / `"x86_64"`) for the MVP: SOURCE_DATE_EPOCH derivation
-/// (max source-tree mtime) and arch selection (RunConfig field or
-/// host detection) are both deliberately punted until the build
-/// execution stage forces the discussion.
+/// `source_date_epoch` is derived from the resolved package N-V-R by
+/// the caller (`pkg_build::canonical_source_date_epoch`) and threaded
+/// in -- a non-zero, host-invariant, NVR-recoverable value; see
+/// `docs/design/build.md`. `arch` still uses the `"x86_64"` placeholder
+/// (arch selection -- RunConfig field or host detection -- is punted).
 /// A probe's `[probe_args]`, with the `[build] makefile` selection flag
 /// (`-f <name>`) prepended for the make probe. Prepended (not appended)
 /// so it precedes any recipe-supplied make args; the install phase
@@ -2116,6 +2129,7 @@ fn collect_build_plans(
     tree: &UpstreamTree,
     work_root: &PathBuf,
     sysroot: Option<&Path>,
+    source_date_epoch: u64,
 ) -> Vec<ProbePlan> {
     // pkg-sandbox surfaces `work_root` (host) at `/build` inside
     // the sandbox via pivot_root. Every probe-visible path is
@@ -2135,7 +2149,7 @@ fn collect_build_plans(
             let env = BuildEnv {
                 extra_env: tree.overrides.extra_env.clone(),
                 env_ops: tree.overrides.env_ops.clone(),
-                source_date_epoch: 0,
+                source_date_epoch,
                 arch: "x86_64".to_string(),
                 staging: staging_root_in_sandbox.join(p.name()),
                 sysroot: sysroot.map(Path::to_path_buf),
