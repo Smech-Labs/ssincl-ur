@@ -74,6 +74,26 @@ fn recipe_build_array_knob_indexes_each_string() {
 }
 
 #[test]
+fn recipe_env_flags_are_indexed_under_env_namespace() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("recipe.toml"),
+        "[recipe]\nname = \"gmp\"\nversion = \"6.3.0\"\nrelease = 1\n\n\
+         [env]\nCFLAGS = \"-std=gnu17 -g -O2\"\nCXXFLAGS = \"-std=gnu++17\"\n",
+    )
+    .unwrap();
+    let docs = documents_from_recipe(dir.path(), "k").unwrap();
+    let env: Vec<_> = docs
+        .iter()
+        .filter(|d| d.kind == Kind::RecipeFlag && d.namespace.as_deref() == Some("env"))
+        .map(|d| d.text.as_str())
+        .collect();
+    assert!(env.contains(&"CFLAGS=-std=gnu17 -g -O2"));
+    assert!(env.contains(&"CXXFLAGS=-std=gnu++17"));
+    assert_eq!(env.len(), 2);
+}
+
+#[test]
 fn recipe_parse_error_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(

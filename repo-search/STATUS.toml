@@ -2,8 +2,18 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-search.md"
 progress_pct = 75
-last_updated = "2026-06-25"
+last_updated = "2026-06-28"
 notes = """
+2026-06-28 (fix): recipe feeder ignored the [env] table, so CFLAGS/CXXFLAGS/
+LDFLAGS (and any env-set flag) never became recipe_flag documents -- a
+`kind=recipe_flag` search for CFLAGS returned nothing despite recipes setting
+it. recipe.rs now indexes [env] string/string-array values as recipe_flag
+under namespace "env" (text "KEY=value"), reusing the [build] knob path
+(push_build_knob -> push_knob(namespace, ...)). +1 unit test. NOTE: the index
+watermark is hash-gated on recipe content; existing recipes are unchanged, so
+a normal sweep will SKIP them and never pick up the new env docs. Deploying
+this requires rebuilding/restarting the dispatcher (the writer) AND forcing a
+full rebuild: `repo-search reindex --full`. Not deployed.
 2026-06-25 (perf): added index_freshness(conn) -> (sources, newest_at), a
 cheap header read from the small indexed_sources table. stats() scans the
 documents FTS5 table ~9x (7 per-kind count(*) + total + count(DISTINCT); FTS5
