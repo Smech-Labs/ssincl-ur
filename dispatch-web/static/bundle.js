@@ -3369,7 +3369,11 @@
       );
     };
 
-    let handle = window.RecipeEditor.mount(host, {
+    // Declared before mount: mount() fires the seed onContext synchronously,
+    // so the callback must read an initialized (null) handle, not a `let` in
+    // its temporal dead zone.
+    let handle = null;
+    handle = window.RecipeEditor.mount(host, {
       doc: model.find((f) => f.name === "recipe.toml").text,
       readOnly: false,
       schema,
