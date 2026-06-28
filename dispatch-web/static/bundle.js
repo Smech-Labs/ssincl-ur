@@ -2703,6 +2703,10 @@
   // place) instead of following the href; modifier-clicks still fall
   // through so open-in-new-tab / bookmark of the deep link keeps working.
   function outputsTable(list, activeSubpkg, onSubpkgClick) {
+    // The package-detail view tags each row with the stage repo it
+    // came from (the same N-V-R can sit in several repos); job-detail
+    // and designer-target rows have no repo, so the column folds away.
+    const showRepo = list.some((r) => r.repo);
     const trs = [];
     let lastSub = null;
     for (const r of list) {
@@ -2750,6 +2754,15 @@
           { class: isActive ? "active" : null, "data-subpkg": r.subpkg },
           h("td", { class: "subpkg" }, subCell),
           h("td", null, r.arch || "--"),
+          showRepo
+            ? h(
+                "td",
+                null,
+                r.repo
+                  ? h("a", { class: "id-repo", href: repoHref(r.repo) }, r.repo)
+                  : "--",
+              )
+            : null,
           h(
             "td",
             null,
@@ -2778,6 +2791,7 @@
           null,
           h("th", null, "subpackage"),
           h("th", null, "arch"),
+          showRepo ? h("th", null, "repo") : null,
           h("th", null, "v-r"),
           h("th", null, "compressed"),
           h("th", null, "uncompressed"),
@@ -8169,6 +8183,7 @@
         rows.push({
           subpkg: sub.name,
           arch: v.arch,
+          repo: v.repo,
           version: v.version,
           release: v.release,
           compressed: v.compressed,
