@@ -29,6 +29,7 @@ use crate::designer::{
     load_target_detail as load_designer_target_detail, load_view as load_designer_view,
 };
 use crate::error::Error;
+use crate::package_tests::{LocalTests, load_tests_view};
 use crate::packages::{
     LocalPackages, RepoSpec, load_view as load_packages_view, name_from_metadata_dir,
 };
@@ -74,6 +75,7 @@ pub struct Server {
     local_diskfree: LocalDiskFree,
     local_upstreams: LocalUpstreams,
     local_search: LocalSearch,
+    local_tests: LocalTests,
 }
 
 impl Server {
@@ -101,6 +103,7 @@ impl Server {
             local_diskfree: LocalDiskFree::default(),
             local_upstreams: LocalUpstreams::default(),
             local_search: LocalSearch::default(),
+            local_tests: LocalTests::default(),
         })
     }
 
@@ -124,6 +127,7 @@ impl Server {
             local_diskfree: LocalDiskFree::default(),
             local_upstreams: LocalUpstreams::default(),
             local_search: LocalSearch::default(),
+            local_tests: LocalTests::default(),
         }
     }
 
@@ -242,6 +246,16 @@ impl Server {
         self
     }
 
+    /// Attach the per-package test sources. When `db_path` is `Some` (and
+    /// `<data-dir>/state/orchestrator.db` exists), `GET /local/tests` projects
+    /// each package's latest checked build, the delta to the prior one, and any
+    /// curator verdict from the designer journal. When `None`, the endpoint
+    /// returns 404.
+    pub fn with_local_tests(mut self, lt: LocalTests) -> Self {
+        self.local_tests = lt;
+        self
+    }
+
     /// Synchronous entrypoint. Builds a tokio runtime and runs the
     /// server to completion (graceful shutdown on SIGINT/SIGTERM).
     pub fn run(self) -> Result<(), Error> {
@@ -295,6 +309,7 @@ impl Server {
             self.local_diskfree,
             self.local_upstreams,
             self.local_search,
+            self.local_tests,
         );
 
         let listener = tokio::net::TcpListener::bind(config.listen)
@@ -370,6 +385,7 @@ fn router(
     local_diskfree: LocalDiskFree,
     local_upstreams: LocalUpstreams,
     local_search: LocalSearch,
+    local_tests: LocalTests,
 ) -> Router {
     let api = Router::new()
         .route("/api/v1/{*rest}", any(proxy::handler))
@@ -426,6 +442,9 @@ fn router(
     let local_srch = Router::new()
         .route("/local/search", get(serve_local_search))
         .with_state(local_search);
+    let local_tst2 = Router::new()
+        .route("/local/tests", get(serve_local_tests))
+        .with_state(local_tests);
     let designer_api = designer_target.map(|t| {
         Router::new()
             .route("/designer/v1/{*rest}", any(proxy::handler))
@@ -458,7 +477,8 @@ fn router(
         .merge(local_rnvr)
         .merge(local_df)
         .merge(local_ups)
-        .merge(local_srch);
+        .merge(local_srch)
+        .merge(local_tst2);
     if let Some(designer_api) = designer_api {
         app = app.merge(designer_api);
     }
@@ -499,6 +519,20 @@ async fn time_request(req: axum::extract::Request, next: axum::middleware::Next)
         ));
     }
     resp
+}
+
+async fn serve_local_tests(State(lt): State<LocalTests>) -> Response {
+    let Some(db) = lt.db_path.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "tests not configured",
+            "dispatch-web was launched without a data-dir, or no <data-dir>/state/orchestrator.db (has the dispatcher run yet?)",
+        );
+    };
+    match load_tests_view(db, lt.journal_path.as_deref().map(|p| p.as_path())) {
+        Ok(v) => json_ok(&v),
+        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "tests", &reason),
+    }
 }
 
 async fn serve_local_upstreams(State(up): State<LocalUpstreams>) -> Response {
@@ -1534,6 +1568,12 @@ mod tests {
     #[tokio::test]
     async fn local_upstreams_without_data_dir_is_404() {
         let r = serve_local_upstreams(State(LocalUpstreams { data_dir: None, verifier: None })).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn local_tests_without_data_dir_is_404() {
+        let r = serve_local_tests(State(LocalTests::default())).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
     }
 

@@ -21,7 +21,8 @@ use std::process::ExitCode;
 
 use dispatch_web::{
     Config, Error, LocalCatalog, LocalDesigner, LocalDiskFree, LocalPackages, LocalRepos,
-    LocalScratch, LocalSearch, LocalStages, LocalTrust, LocalUpstreams, Server, TokenSource,
+    LocalScratch, LocalSearch, LocalStages, LocalTests, LocalTrust, LocalUpstreams, Server,
+    TokenSource,
     load_config, resolve_data_dir,
 };
 use std::sync::Arc;
@@ -339,6 +340,20 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         }
     }
 
+    // Per-package tests: the dispatcher's orchestrator.db holds the check
+    // results; the designer journal (reused from local_designer above) holds
+    // curator verdicts. None until the dispatcher has run against this tree.
+    let local_tests = LocalTests {
+        db_path: resolved.orchestrator_db_path.clone().map(Arc::new),
+        journal_path: local_designer.journal_path.clone(),
+    };
+    match local_tests.db_path.as_deref() {
+        Some(p) => eprintln!("dispatch-web: local orchestrator db {}", p.display()),
+        None => {
+            // Silent: the dispatcher has not run against this data tree yet.
+        }
+    }
+
     let curation_verifier = load_curation_verifier(data_dir, auth_verify_key_override.as_deref());
     match &curation_verifier {
         Some(_) => eprintln!("dispatch-web: upstream curation writes ENABLED (Curator-gated)"),
@@ -365,7 +380,8 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
             data_dir: Some(Arc::new(data_dir.to_path_buf())),
             verifier: curation_verifier.map(Arc::new),
         })
-        .with_local_search(local_search);
+        .with_local_search(local_search)
+        .with_local_tests(local_tests);
     server.run()?;
     Ok(())
 }

@@ -95,6 +95,11 @@ pub struct ResolvedDataDir {
     /// if the file is absent (the dispatcher has not built the index against
     /// this data tree yet); the `/local/search` endpoint then returns 404.
     pub search_db_path: Option<PathBuf>,
+    /// Dispatcher orchestrator DB at the conventional location
+    /// `<data-dir>/state/orchestrator.db`. `None` if the file is absent (no
+    /// dispatcher has run against this data tree yet); the `/local/tests`
+    /// endpoint then returns 404.
+    pub orchestrator_db_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +224,13 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         None
     };
 
+    let orchestrator_db = layout.state().join("orchestrator.db");
+    let orchestrator_db_path = if orchestrator_db.is_file() {
+        Some(orchestrator_db)
+    } else {
+        None
+    };
+
     Ok(ResolvedDataDir {
         config,
         viewer_token,
@@ -234,6 +246,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         closures_root,
         repo_root,
         search_db_path,
+        orchestrator_db_path,
     })
 }
 

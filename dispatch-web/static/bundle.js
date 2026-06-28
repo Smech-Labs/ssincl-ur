@@ -11336,6 +11336,8 @@
         view = await viewTopology(query);
       } else if (parts[0] === "upstreams") {
         view = await viewUpstreams();
+      } else if (parts[0] === "tests") {
+        view = await viewTests();
       } else {
         view = h(
           "section",
@@ -11822,6 +11824,168 @@
     return wrap;
   }
 
+  async function fetchTests() {
+    const r = await fetch("/local/tests", {
+      headers: { Accept: "application/json" },
+    });
+    if (r.status === 404) {
+      const detail = await r.json().catch(() => ({ reason: "not configured" }));
+      return { ok: false, status: 404, reason: detail.reason || "not configured" };
+    }
+    if (!r.ok) {
+      const body = await r.json().catch(() => null);
+      return {
+        ok: false,
+        status: r.status,
+        reason: (body && body.reason) || r.statusText,
+      };
+    }
+    return { ok: true, data: await r.json() };
+  }
+
+  async function viewTests() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "tests"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    const res = await fetchTests();
+    clear(slot);
+    if (!res.ok && res.status === 404) {
+      slot.appendChild(h("p", { class: "empty" }, `no test data yet: ${res.reason}`));
+      return root;
+    }
+    if (!res.ok) {
+      slot.appendChild(h("div", { class: "err" }, `tests read failed: ${res.reason}`));
+      return root;
+    }
+    slot.appendChild(renderTests(res.data));
+    return root;
+  }
+
+  function testFailing(p) {
+    return (
+      p.counts.failed > 0 ||
+      p.counts.errored > 0 ||
+      p.status === "parse_error" ||
+      p.status === "failed_to_run"
+    );
+  }
+
+  function testRowClass(p) {
+    if (p.verdict && p.verdict.status === "Rejected") return "s-failed";
+    if (testFailing(p) && p.verdict && p.verdict.status === "Waived") return "fg-mute";
+    if (testFailing(p)) return "t-warn";
+    return "";
+  }
+
+  // A count cell with its signed delta to the previous checked build.
+  // Deltas are coloured by goodness, not sign: more passes is green, more
+  // failures is red. `badUp` flips the mapping for the failed/errored cols.
+  function testCountCell(value, delta, badUp) {
+    const kids = [String(value)];
+    if (delta !== null && delta !== undefined && delta !== 0) {
+      const good = badUp ? delta < 0 : delta > 0;
+      kids.push(
+        h(
+          "span",
+          { class: "delta " + (good ? "delta-up" : "delta-down") },
+          ` ${delta > 0 ? "+" : ""}${delta}`,
+        ),
+      );
+    }
+    return h("td", { class: "num" }, ...kids);
+  }
+
+  function testVerdictCell(p) {
+    if (!p.verdict) return h("td", { class: "fg-mute" }, "-");
+    const v = p.verdict;
+    const cls = v.status === "Rejected" ? "verdict verdict-reject" : "verdict verdict-waive";
+    const title = `${v.rationale} -- ${v.decided_by} ${v.decided_at}`;
+    return h("td", null, h("span", { class: cls, title }, v.status.toLowerCase()));
+  }
+
+  function renderTests(d) {
+    const wrap = h("div");
+    const s = d.summary;
+    wrap.appendChild(
+      h(
+        "p",
+        { class: s.with_failures || s.rejected ? "s-failed" : "fg-mute" },
+        `${s.total} packages, ${s.with_failures} with failures, ${s.waived} waived, ` +
+          `${s.rejected} rejected, ${s.no_suite} no suite`,
+      ),
+    );
+
+    if (!d.packages.length) {
+      wrap.appendChild(h("p", { class: "empty" }, "no checked builds yet"));
+      return wrap;
+    }
+
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "tests" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "package"),
+            h("th", null, "n-v-r"),
+            h("th", null, "status"),
+            h("th", null, "pass"),
+            h("th", null, "fail"),
+            h("th", null, "skip"),
+            h("th", null, "error"),
+            h("th", null, "xfail"),
+            h("th", null, "verdict"),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          d.packages.map((p) => {
+            const dl = p.delta;
+            const reg = p.registry && p.registry !== "default" ? p.registry : null;
+            return h(
+              "tr",
+              { class: testRowClass(p) },
+              h(
+                "td",
+                null,
+                h(
+                  "a",
+                  { class: "id-package", href: nvrHref(p.recipe, p.version, p.release) },
+                  p.recipe,
+                ),
+              ),
+              h(
+                "td",
+                { class: "fg-mute", title: p.finished_at || "" },
+                `${p.version}-${p.release}`,
+                reg ? h("span", { class: "t-reg" }, ` (${reg})`) : null,
+              ),
+              h(
+                "td",
+                { class: p.status === "ran" || p.status === "no_suite" ? "fg-mute" : "s-failed" },
+                p.status,
+              ),
+              testCountCell(p.counts.passed, dl && dl.passed, false),
+              testCountCell(p.counts.failed, dl && dl.failed, true),
+              testCountCell(p.counts.skipped, dl && dl.skipped, false),
+              testCountCell(p.counts.errored, dl && dl.errored, true),
+              testCountCell(p.counts.xfailed, dl && dl.xfailed, false),
+              testVerdictCell(p),
+            );
+          }),
+        ),
+      ),
+    );
+    return wrap;
+  }
+
   // A top-level anchor that reveals a hover menu of related siblings.
   // The anchor itself navigates (to the group's hot member); the menu
   // holds the warm/cold siblings one hop away. convergence is omitted
@@ -11879,6 +12043,7 @@
       h("a", { href: "#/search" }, "search"),
       navGroup("#/upstreams", "supply-chain", [
         ["#/upstreams", "upstreams"],
+        ["#/tests", "tests"],
         ["#/license", "license"],
         ["#/cve", "cve"],
       ]),

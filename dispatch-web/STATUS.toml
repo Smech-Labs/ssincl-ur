@@ -3,8 +3,28 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-06-27"
+last_updated = "2026-06-28"
 notes = """
+2026-06-28: per-package tests view (#/tests, under the supply-chain nav menu
+beneath upstreams). New read-only endpoint GET /local/tests (src/package_tests.rs,
+LocalTests + load_tests_view) opens the dispatcher's orchestrator.db
+(<data-dir>/state/orchestrator.db) read-only and projects one row per package:
+the latest checked build (newest job with check_status NOT NULL, by id DESC),
+its pass/fail/skip/error/xfail counts, and the SIGNED delta to the prior checked
+build (top-2-per-recipe via a ROW_NUMBER window). Curator verdicts are joined in
+from the designer journal's test_verdicts table (newest row per N-V-R, Waived/
+Rejected + rationale), reusing the same journal path as /local/designer; an absent
+or pre-0017 journal degrades to no verdicts. data_dir resolves orchestrator.db
+like search.sqlite; threaded through the server builder (with_local_tests) like
+the other local handles. 404 when no data-dir or no orchestrator.db. SPA: viewTests
+/ renderTests with a summary line (total / with failures / waived / rejected /
+no suite), a table.tests (package -> nvrHref, n-v-r incl. non-default registry,
+status, the five counts each with an inline goodness-coloured delta, verdict pill);
+rows tint warn on failures, muted when waived, fail when rejected. 7 package_tests
+unit tests + 1 server 404 test; 35 lib tests green; bundle.js node --check clean;
+clippy clean on changed files. NOT deployed (rebuild + restart the dispatch-web
+user unit) and NEEDS a screenshot pass per the UI-screenshot-loop rule.
+
 2026-06-27: Recipe editor (submission-ui) -- Phases 0-3 landed. New CodeMirror
 editor under editor/ (esbuild -> static/editor.js, lazy-loaded only on the
 editor routes; `make editor` rebuilds; committed output keeps cargo build
