@@ -11932,7 +11932,6 @@
           h(
             "tr",
             null,
-            h("th", null, "package"),
             h("th", null, "n-v-r"),
             h("th", null, "status"),
             h("th", null, "pass"),
@@ -11954,17 +11953,12 @@
               { class: testRowClass(p) },
               h(
                 "td",
-                null,
+                { title: p.finished_at || "" },
                 h(
                   "a",
                   { class: "id-package", href: nvrHref(p.recipe, p.version, p.release) },
-                  p.recipe,
+                  `${p.recipe}-${p.version}-${p.release}`,
                 ),
-              ),
-              h(
-                "td",
-                { class: "fg-mute", title: p.finished_at || "" },
-                `${p.version}-${p.release}`,
                 reg ? h("span", { class: "t-reg" }, ` (${reg})`) : null,
               ),
               h(
