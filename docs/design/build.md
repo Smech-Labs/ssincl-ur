@@ -59,6 +59,43 @@ needed, is derived deterministically from the recipe NVR. Inject any of
 these by *appending* to recipe `CFLAGS`/`CXXFLAGS`/`RUSTFLAGS`, never by
 reserving the whole variable.
 
+### Source-date epoch
+
+`SOURCE_DATE_EPOCH` is **derived deterministically from the recipe NVR**,
+the same way `-frandom-seed` is (above) -- never stored, never an mtime.
+
+The value is a pure function `epoch(name, version, release)`: a fixed
+non-zero floor plus a bounded offset hashed from the `name-version-release`
+string. Properties that fall out:
+
+- **Recoverable offline.** Any reproducer has the NVR -- it *is* the
+  package identity -- and recomputes the identical epoch. No field to
+  read, no tarball to parse, no `git log`. This is what "trivially
+  recovered by any user doing a reproducible build" requires.
+- **Uniform across source kinds.** NVR exists for tarball, git,
+  multi-source, and synthetic/source-less packages alike. The
+  filesystem floor (no upstream archive) gets an epoch the same way
+  groff does. A source-derived rule (newest tarball mtime, git committer
+  date) cannot answer the source-less case and is rejected for that
+  reason.
+- **No bookkeeping on top of `release`.** The epoch is not a stored fact
+  to curate; it rides the `release` bump you already make. Same NVR in,
+  same epoch out, stable across reproductions; a `release` bump (a
+  rebuild that is *allowed* to differ) rolls the epoch with it. There is
+  no second field to increment.
+
+**Must be non-zero.** Many tools gate their reproducible branch on a
+truthy check, e.g. gropdf's `if ($ENV{SOURCE_DATE_EPOCH})` -- in Perl the
+string `"0"` is false, so `SOURCE_DATE_EPOCH=0` silently falls back to
+wall-clock and the build is non-reproducible (this is exactly how the
+groff `doc` subpackage's generated PDFs drifted). The floor guarantees
+`epoch > 0`; pinning `0` is treated as a bug, not a valid date.
+
+Wiring: this replaces the placeholder `BuildEnv::source_date_epoch = 0`.
+The value is injected as the reproducibility-reserved `SOURCE_DATE_EPOCH`
+env var (recipes cannot set it via `[env]`; `probe_policy` exports it and
+probes propagate it verbatim into `BuildPlan::env`).
+
 Debian's reproducible-builds project is a decade of evidence on what fails. Inherit their patches and methodology.
 
 ## Lua-5.4 escape hatch
