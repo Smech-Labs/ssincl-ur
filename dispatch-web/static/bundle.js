@@ -11948,6 +11948,9 @@
           null,
           d.packages.map((p) => {
             const dl = p.delta;
+            // parse_error / failed_to_run produced no usable results -- the
+            // counts are all zero and meaningless, so blank the result columns.
+            const noResults = p.status === "parse_error" || p.status === "failed_to_run";
             return h(
               "tr",
               { class: testRowClass(p) },
@@ -11972,12 +11975,12 @@
                 { class: p.status === "ran" || p.status === "no_suite" ? "fg-mute" : "s-failed" },
                 p.status,
               ),
-              testCountCell(p.counts.passed, dl && dl.passed, false),
-              testCountCell(p.counts.failed, dl && dl.failed, true),
-              testCountCell(p.counts.skipped, dl && dl.skipped, false),
-              testCountCell(p.counts.errored, dl && dl.errored, true),
-              testCountCell(p.counts.xfailed, dl && dl.xfailed, false),
-              testVerdictCell(p),
+              noResults ? h("td") : testCountCell(p.counts.passed, dl && dl.passed, false),
+              noResults ? h("td") : testCountCell(p.counts.failed, dl && dl.failed, true),
+              noResults ? h("td") : testCountCell(p.counts.skipped, dl && dl.skipped, false),
+              noResults ? h("td") : testCountCell(p.counts.errored, dl && dl.errored, true),
+              noResults ? h("td") : testCountCell(p.counts.xfailed, dl && dl.xfailed, false),
+              noResults ? h("td") : testVerdictCell(p),
             );
           }),
         ),

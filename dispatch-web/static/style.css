@@ -548,19 +548,16 @@ ul.up-flagged { margin: 0.3em 0; }
 /* Tests view (per-package check-suite health). Fixed layout, percentages
    summing to 100. Cols: 1 n-v-r 2 repo 3 status 4 pass 5 fail 6 skip
    7 error 8 xfail 9 verdict. */
-table.tests th:nth-child(1), table.tests td:nth-child(1) { width: 26%; }
+table.tests th:nth-child(1), table.tests td:nth-child(1) { width: 23%; }
 table.tests th:nth-child(2), table.tests td:nth-child(2) { width: 14%; }
-table.tests th:nth-child(3), table.tests td:nth-child(3) { width: 11%; }
-table.tests th:nth-child(4), table.tests td:nth-child(4) { width: 7%; }
-table.tests th:nth-child(5), table.tests td:nth-child(5) { width: 7%; }
-table.tests th:nth-child(6), table.tests td:nth-child(6) { width: 7%; }
+table.tests th:nth-child(3), table.tests td:nth-child(3) { width: 15%; }
+table.tests th:nth-child(4), table.tests td:nth-child(4) { width: 8%; }
+table.tests th:nth-child(5), table.tests td:nth-child(5) { width: 8%; }
+table.tests th:nth-child(6), table.tests td:nth-child(6) { width: 8%; }
 table.tests th:nth-child(7), table.tests td:nth-child(7) { width: 7%; }
 table.tests th:nth-child(8), table.tests td:nth-child(8) { width: 7%; }
-table.tests th:nth-child(9), table.tests td:nth-child(9) { width: 14%; }
+table.tests th:nth-child(9), table.tests td:nth-child(9) { width: 10%; }
 table.tests td.num { text-align: right; font-variant-numeric: tabular-nums; }
-/* n-v-r and repo are both identifier links here; colour them consistently
-   (the shared link blue) rather than the per-type id-package/id-repo hues. */
-table.tests td a { color: var(--link); }
 table.tests tr.t-warn td { color: var(--warn); }
 .delta { font-size: 0.8em; }
 .delta-up { color: var(--ok); }
