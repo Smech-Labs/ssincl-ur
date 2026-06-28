@@ -4,6 +4,28 @@ spec = "docs/components/repo-search.md"
 progress_pct = 75
 last_updated = "2026-06-28"
 notes = """
+2026-06-28 (deployed + reindex --full fix): backfilled the live index on
+pc-dad. reindex --full was a no-op (gated like a plain reindex), so after a
+FEEDER change there was no way to force re-indexing -- recipe content hashes
+are unchanged, so the gated sweep skips every recipe. Added reconcile_forced /
+sweep_recipes_forced (additive; the dispatcher's gated calls keep their
+signatures) and wired --full to them; replace_source still rewrites each
+watermark to the current hash, so the old-binary dispatcher racing the run
+sees matching hashes and skips -- no clobber. Added a 30s busy_timeout so the
+CLI waits for the write lock instead of failing SQLITE_BUSY against the live
+dispatcher. Ran a recipe-scoped force (--repo-root pointed at an empty dir so
+the 1.29M-row file index was untouched/not pruned): 238 recipes re-indexed, 0
+published touched. CFLAGS now returns 6 hits via both the CLI and
+dispatch-web /local/search; new namespaces live: build_deps, classify, deps,
+env, package, probes, recipe (+ the prior autotools/build/cmake/make/meson).
+NOTE: the running dispatcher still embeds the OLD feeder -- recipe docs stay
+correct (watermarks match -> it skips), but if a recipe is EDITED the
+dispatcher re-indexes that one with the old feeder until it is rebuilt
++restarted (held: no restart mid-build, gcc/rust/llvm building). Spec
+docs/components/repo-search.md updated to describe the generic walk + --full.
+Perf note: per-recipe DELETE on the FTS5 table is a full scan (source_key
+UNINDEXED), so a 238-recipe force took ~4 min CPU-bound on the 431MB index --
+fine for an on-demand button, would need a side index if it ever became hot.
 2026-06-28 (generic feeder): replaced the hand-maintained per-section recipe
 feeder with a generic toml leaf-walk. Three sections keep bespoke faceting
 (`[[source]]`.url -> source_url, `[[patch]]` -> patch name+body, `[probe_args]`

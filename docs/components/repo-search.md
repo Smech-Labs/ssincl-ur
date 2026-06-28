@@ -1,0 +1,334 @@
+# repo-search
+
+**Layer:** Ops infrastructure
+**Sizing:** M (~3 weeks)
+**Status:** Not started
+
+## Purpose
+
+Full-text search across the heterogeneous corpora a urlinux instance
+accumulates: installed file paths inside built packages, the
+capabilities those packages provide and require (sonames and the
+other capability namespaces), upstream source URLs, and recipe
+content (build flags, configure args, patch names and bodies,
+overrides).
+
+A single FTS5 index, faceted by document `kind`, answers all of:
+
+- "which package installs `/usr/bin/foo`?" (file path search)
+- "who provides `libdw.so.1`?" / "who requires `libcrypt.so.1`?"
+  (capability reverse lookup -- the ABI-cascade impact query)
+- "which recipes pass `-DCMAKE_BUILD_TYPE=Release`?" (recipe flag)
+- "who pulls sources from `github.com/llvm`?" (source URL)
+
+The component is a library crate plus a thin CLI. It owns the schema,
+the feeders, the incremental-refresh logic, and the query API. It is
+the single contract: consumers either call `search()` or open the
+index read-only. No consumer touches the schema directly.
+
+Kept separate from `pkg-resolve` and `repo-layout` because:
+
+- `pkg-resolve` answers "given a Requires set, what packages satisfy
+  it?" -- a resolution over a known input set.
+- `repo-search` answers "find any document matching this text across
+  every package and recipe on disk" -- an open-ended index query over
+  the whole instance, spanning two substrates (published artifacts
+  and recipe inputs) that `pkg-resolve` never reads together.
+
+## Position in architecture
+
+- **Depends on:** pkg-format (parse pkg-meta `[[files]]` and
+  `[deps.*]`), rusqlite (FTS5).
+- **Depended on by:** dispatcher (the single index writer), dispatch-web
+  (read-only reader, `/local/search` + UI), the `repo-search` CLI.
+- **Substrates indexed:**
+  - *Published artifacts* -- `<data-dir>/repo/<repo>/pkgs/.../pkg-meta`.
+    Stable, content-addressed, written by the dispatcher at publish.
+    Source of `file`, `provides`, `requires`, `package` documents.
+  - *Recipe inputs* -- `<data-dir>/recipes/<reg>/recipes/<name>/`
+    (`recipe.toml` + patch files). Dev-side, gitignored, per-clone,
+    churns outside the publish path. Source of `source_url`,
+    `recipe_flag`, `patch` documents.
+
+The recipe feeder is **schema-agnostic for `recipe_flag`**. Three
+sections get bespoke faceting -- `[[source]].url` -> `source_url`,
+`[[patch]]` -> `patch` (name + body), `[probe_args]` -> `recipe_flag`
+namespaced by the probe it feeds. EVERY other section is walked
+generically: each string leaf becomes a `recipe_flag` document
+namespaced by its top-level section, text `<dotted.key>=<value>` so both
+the key and the value tokenize. So `[build]`, `[env]` (incl. the
+`erase`/`prepend`/`append` ops form), `[check]`, `[package]`,
+`[classify]`, `[deps]`, `[build_deps]`, the `[recipe]` header, and any
+FUTURE recipe.toml section are searchable with no feeder change.
+Non-string scalars (bools, ints) are not searchable text and are
+skipped. The feeder indexes recipe text; it does not model the recipe
+schema, so the index never silently lags a new recipe field.
+
+## Single-writer model
+
+The dispatcher is the only writer. It already writes targets.json at
+publish, runs the autodep pass, owns a sqlite state store, and has a
+converge tick -- so it hosts the index driver:
+
+- On each publish: `index_target()` re-indexes the one new pkg-meta.
+  Published artifacts stay always-fresh.
+- On the converge tick: `sweep_recipes()` hash-scans the recipe tree
+  (small corpus, no-op tick is free) since recipes change outside
+  publish.
+- On startup: `reconcile()` diffs the watermark table against the
+  current targets.json key set -- backfills missing targets, prunes
+  removed ones, re-indexes changed ones.
+
+dispatch-web and the CLI open `search.sqlite` read-only (the exact
+pattern dispatch-web already uses for the designer `journal.sqlite`).
+The index is opened in WAL mode so readers never block the writer.
+
+The indexing logic lives in this crate, not in the dispatcher, so it
+can be re-hosted by a standalone unit later if search freshness ever
+needs decoupling from dispatcher liveness -- without a rewrite.
+
+## Storage
+
+`<data-dir>/state/search.sqlite`. A derived cache:
+
+- Regenerable from the substrates at any time (`reconcile()` or
+  `reindex --full`).
+- Excluded from reproducibility gates and from `make export` -- it is
+  scaffolding, not curated product, the same class as the
+  packages-view size cache.
+- Per-machine; does not transfer between hosts (an instance indexes
+  whatever packages and recipes exist on that host).
+
+## Schema
+
+```sql
+CREATE VIRTUAL TABLE documents USING fts5(
+  kind UNINDEXED,        -- file|provides|requires|source_url|recipe_flag|patch|package
+  repo UNINDEXED,
+  package,               -- searchable: package-name queries
+  subpkg UNINDEXED,
+  version UNINDEXED,
+  release UNINDEXED,
+  arch UNINDEXED,
+  namespace UNINDEXED,   -- soname|package|interp|pkgconfig|cmake (capability kinds)
+  text,                  -- the searchable atom: path / cap-name / url / flag / patch body
+  source_key UNINDEXED,  -- back-link to the source row + detail page
+  tokenize = "unicode61 separators './-'"
+);
+
+CREATE TABLE indexed_sources(
+  source_key   TEXT PRIMARY KEY,  -- target key (pkg-meta) or recipe path
+  content_hash TEXT NOT NULL,     -- sha256 of the source file
+  indexed_at   INTEGER NOT NULL
+);
+```
+
+`package` and `text` are the searchable columns; `kind`, `repo`, and
+`namespace` are stored filters applied as ordinary SQL predicates
+alongside the FTS `MATCH`. The `separators './-'` tokenizer config is
+the one quality-critical knob: it splits `/usr/lib64/libdw.so.1` into
+`usr`, `lib64`, `libdw`, `so`, `1`, so both substring and prefix
+(`libdw*`) queries hit file paths. It is a hard part of the contract;
+changing it after launch invalidates the index.
+
+## Incremental refresh
+
+`indexed_sources.content_hash` is the watermark. Per source file:
+
+- hash unchanged -> skip.
+- hash changed or absent -> delete every `documents` row with that
+  `source_key`, re-insert from the freshly parsed source, upsert the
+  watermark.
+- source file gone (`reconcile()` only) -> delete its rows and
+  watermark.
+
+Cold backfill is "parse ~7k pkg-meta + the recipe tree" -- a few
+seconds, one-time. Steady state is publish-hook deltas plus a
+hash-gated recipe sweep.
+
+## Public API surface (planned)
+
+```rust
+pub enum Kind {
+    File,
+    Provides,
+    Requires,
+    SourceUrl,
+    RecipeFlag,
+    Patch,
+    Package,
+}
+
+pub struct Query {
+    pub text: String,
+    pub kinds: Vec<Kind>,     // empty == all kinds
+    pub repo: Option<String>, // None == all repos
+    pub limit: usize,
+}
+
+pub struct Hit {
+    pub kind: Kind,
+    pub repo: String,
+    pub package: String,
+    pub version: String,
+    pub arch: String,
+    pub namespace: Option<String>, // set for capability kinds
+    pub text: String,              // the matched atom
+    pub source_key: String,        // back-link for the consumer
+    pub score: f32,                // FTS5 rank, higher == better
+}
+
+/// Read-only query. Opens nothing; caller passes an open connection.
+pub fn search(db: &Connection, q: &Query) -> Result<Vec<Hit>>;
+
+// -- writer side (dispatcher-hosted) --
+
+/// Re-index a single published target's pkg-meta. Called on publish.
+pub fn index_target(db: &Connection, repo: &str, target_key: &str,
+                    pkg_meta_path: &Path) -> Result<()>;
+
+/// Hash-gated sweep of the recipe tree. Called on the converge tick.
+pub fn sweep_recipes(db: &Connection, recipes_root: &Path) -> Result<SweepStats>;
+
+/// Diff the watermark against current targets.json; backfill, prune,
+/// re-index changed. Called on dispatcher startup.
+pub fn reconcile(db: &Connection, repo_root: &Path) -> Result<SweepStats>;
+
+pub struct SweepStats {
+    pub indexed: u64,
+    pub skipped: u64,
+    pub pruned: u64,
+}
+```
+
+Reverse-dep impact ("who requires `libcrypt.so.1`") is
+`Query { kinds: vec![Kind::Requires], text: "libcrypt.so.1".into(), .. }`.
+
+## CLI (`repo-search`)
+
+- `query <text> [--kind file] [--repo stage-dev] [--limit N]`
+  -- ad-hoc search, no dispatch-web required.
+- `reindex [--full]` -- watermark-gated reconcile + recipe sweep by
+  default. `--full` forces re-indexing of every source past the
+  watermark: the rebuild button after a *feeder-code* change, which
+  leaves source content hashes unchanged so the gated path would skip
+  every recipe. `replace_source` rewrites each watermark to the current
+  hash as it goes, so a gated writer (the dispatcher) racing a `--full`
+  still sees matching hashes and skips -- no clobber. Path flags
+  (`--repo-root`/`--recipes-root`) scope a `--full` to one substrate.
+- `stats` -- row counts per kind, distinct packages, index age.
+
+Follows the workspace CLI convention: report acted-on counts, exit
+non-zero with a hint on the empty/zero case.
+
+## dispatch-web surface
+
+`GET /local/search?q=&kind=&repo=&limit=` -> JSON grouped by kind,
+each hit carrying its `source_key` so the UI links straight to the
+existing package or recipe detail view. Opens `search.sqlite`
+read-only. One global search box, faceted Files / Capabilities /
+Recipes / Sources. The header surfaces index age so staleness is
+visible.
+
+## Key invariants
+
+- **Single writer.** Only the dispatcher writes `search.sqlite`.
+  Readers are strictly read-only. No second writer is ever
+  introduced without moving the writer role wholesale.
+- **Derived, never authoritative.** The index is a cache of the
+  on-disk substrates. Truth is the pkg-meta and recipe files; a
+  disagreement is always an index-staleness bug, fixed by reconcile,
+  never by trusting the index.
+- **Incremental and idempotent.** Re-indexing an unchanged source is
+  a no-op (hash short-circuit). Re-indexing a changed source fully
+  replaces its rows -- no orphan documents from a prior version.
+- **Two substrates, one index.** File/capability/package documents
+  come from published artifacts; url/flag/patch documents come from
+  the recipe tree. A query spans both transparently via `kind`.
+- **Tokenizer is contract.** The path tokenizer config is fixed at
+  launch; altering it requires a full rebuild and is a schema-version
+  bump.
+- **Read path opens nothing privileged.** dispatch-web and the CLI
+  need only read access to one sqlite file; no socket, no token.
+
+## Test requirements
+
+- **Unit:**
+  - pkg-meta -> documents: a manifest with N `[[files]]`, populated
+    `[deps.requires.soname]` / `[deps.provides.soname]`, and other
+    namespaces (pkgconfig, interp) yields exactly the expected rows
+    per kind.
+  - recipe.toml -> documents: `url`, `[[patch]]`, `cmake = [...]`,
+    configure args each map to the right kind; patch body indexed.
+  - watermark: unchanged hash skips; changed hash replaces rows;
+    missing source prunes.
+  - `search`: kind filter, repo filter, prefix query, path-separator
+    tokenization (a `/`-bearing path is found by an interior segment).
+- **Integration:**
+  - Fixture repo with a handful of packages and recipes; full
+    `reconcile()` then assert `stats` counts and a battery of queries
+    (file path, who-provides, who-requires, recipe flag, source URL).
+  - Publish-delta: index one new target, assert only its rows
+    change; prune a target, assert its rows vanish.
+  - Recipe-edit: change a recipe, `sweep_recipes()`, assert old flag
+    rows gone and new ones present.
+- **Property:**
+  - For a randomly generated set of pkg-meta + recipes: every emitted
+    document round-trips back to its source (no phantom rows), and
+    every `[[files]]`/capability/flag in a source appears as exactly
+    one document (no drops, no duplicates).
+  - reconcile is convergent: running it twice in a row leaves the
+    index byte-identical (second run is all skips).
+
+## Acceptance criteria for MVP
+
+- [ ] `reconcile()` backfills a fixture repo and produces the
+      expected per-kind row counts.
+- [ ] `search` answers file-path, who-provides, and who-requires
+      queries against the fixture.
+- [ ] `index_target()` publish-delta re-indexes one target in
+      isolation; prune removes rows.
+- [ ] `sweep_recipes()` indexes url/flag/patch documents and is
+      hash-gated (no-op second sweep).
+- [ ] dispatch-web `/local/search` returns grouped, linkable hits.
+- [ ] CLI `query` / `reindex` / `stats` functional, count-reporting,
+      fail-loud on empty.
+- [ ] Coverage >=90%.
+- [ ] reconcile is idempotent (second run = all skips).
+
+## Build order
+
+Cross-component feature; sequenced to keep the workspace green for
+parallel agents (see the workspace `CLAUDE.md` carve-out for adding a
+crate to `members`).
+
+1. Scaffold `repo-search` fully standalone -- schema, both feeders,
+   query API, CLI, tests. Verified buildable in isolation.
+2. One isolated commit adding the crate to workspace `members`.
+3. Wire the dispatcher writer (publish hook + converge tick + startup
+   reconcile). Dispatcher lane; maintainer-gated.
+4. Wire dispatch-web `/local/search` + UI. dispatch-web lane.
+5. Docs, `STATUS.toml`, dependency-graph and glossary entries.
+
+## Out of scope
+
+- **Symbol-level search.** Matching is over file paths, capability
+  names, flags, urls, and patch text -- not ELF symbol tables or
+  source ASTs. ELF symbol questions belong to `elf-read` /
+  `autobuilder-abi-symbols`.
+- **Relevance tuning beyond FTS5 rank.** The MVP uses FTS5's built-in
+  bm25 ranking. A dedicated relevance engine (tantivy) is not
+  adopted; revisit only if path/flag/url/capability matching proves
+  to need it.
+- **Cross-instance / federated search.** The index covers one host's
+  substrates. No aggregation across machines.
+- **Write access for non-dispatcher callers.** designer, the CLI, and
+  dispatch-web never write the index. A future standalone indexer
+  unit would replace the dispatcher as writer, not join it.
+- **Indexing build logs or job history.** Those live in the
+  dispatcher state store and have their own views; this index is
+  packages-and-recipes, not runs.
+- **Denormalizing the corpora into targets.json.** Considered and
+  rejected: it solves only the capability corpus and cannot carry the
+  182k-row file index or recipe text. The dedicated index supersedes
+  it.
