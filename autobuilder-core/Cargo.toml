@@ -41,6 +41,8 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 lzma-rs = { version = "0.3", default-features = false }
 bzip2 = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+schemars = "0.8"
+serde_json = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use autobuilder_classify::{ClassifyOverrides, Pattern, Rule, Target};
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::error::Error;
@@ -217,102 +218,142 @@ impl Default for CheckSection {
     }
 }
 
-#[derive(Deserialize)]
+/// The whole `recipe.toml`. Doc comments on these fields and the
+/// structs they reference are the source of the live editor glossary
+/// (see `recipe_schema_json`), so keep each a single ASCII line.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawRecipeToml {
+    /// `[recipe]`: package identity (name, version, release, ...).
     recipe: RawRecipe,
+    /// `[[source]]`: fetch sources; remote (url+sha256) or in-tree (path).
     #[serde(default, rename = "source")]
     source: Vec<RawSource>,
+    /// `[[patch]]`: the ordered patch series applied during the build.
     #[serde(default, rename = "patch")]
     patch: Vec<RawPatch>,
+    /// `[build_deps]`: sibling packages needed to build/link this recipe.
     #[serde(default)]
     build_deps: RawBuildDeps,
+    /// `[stage]`: bootstrap stage window this recipe may build in.
     #[serde(default)]
     stage: RawStage,
+    /// `[abi]`: ABI-break controls (force consumer rebuilds).
     #[serde(default)]
     abi: RawAbi,
+    /// `[deps]`: manual runtime dependency overrides.
     #[serde(default)]
     deps: RawExtraDeps,
+    /// `[probes]`: build-system probe selection overrides.
     #[serde(default)]
     probes: RawProbes,
+    /// `[probe_args]`: per-probe extra configure arguments.
     #[serde(default)]
     probe_args: BTreeMap<String, Vec<String>>,
+    /// `[build]`: build knobs (serial, timeout, hardening, makefile).
     #[serde(default)]
     build: RawBuild,
+    /// `[check]`: post-build test-suite configuration.
     #[serde(default)]
     check: RawCheck,
+    /// `[classify]`: subpackage routing prepend rules.
     #[serde(default)]
     classify: RawClassify,
+    /// `[env]`: build environment overrides (scalar set, or erase/prepend/append ops).
     #[serde(default)]
     env: BTreeMap<String, RawEnvValue>,
+    /// `[package]`: manifest-level controls (file excludes).
     #[serde(default)]
     package: RawPackage,
 }
 
-#[derive(Deserialize)]
+/// An `[env]` entry: either a scalar that REPLACES the inherited value,
+/// or an ops table that edits it.
+#[derive(Deserialize, JsonSchema)]
 #[serde(untagged)]
 enum RawEnvValue {
     Set(String),
     Ops(RawEnvOps),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawEnvOps {
+    /// Space-separated tokens to remove from the inherited value (exact match).
     #[serde(default)]
     erase: Option<String>,
+    /// Text prepended to the inherited value.
     #[serde(default)]
     prepend: Option<String>,
+    /// Text appended to the inherited value.
     #[serde(default)]
     append: Option<String>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 struct RawPackage {
+    /// Glob paths to drop from the built manifest.
     #[serde(default)]
     exclude: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawRecipe {
+    /// Package name; appears verbatim on the pkg-meta `[package]`.
     name: String,
+    /// Upstream version string.
     version: String,
+    /// Release number; bump on a recipe change without a version bump.
     release: u32,
+    /// One line of end-user text (what it does for you), never provenance.
     #[serde(default)]
     description: String,
+    /// Upstream project URL.
     #[serde(default)]
     homepage: String,
+    /// SPDX license expression (required; loader rejects empty).
     #[serde(default)]
     license_hint: String,
+    /// Optional extended description.
     #[serde(default)]
     summary: String,
+    /// Optional architecture lock; omit for auto-detection.
     #[serde(default)]
     arch: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawSource {
+    /// Source name; distinguishes multiple sources (default "main").
     #[serde(default)]
     name: Option<String>,
+    /// Remote source URL (paired with sha256; no network at build time).
     #[serde(default)]
     url: Option<String>,
+    /// Hex SHA-256 of the remote source.
     #[serde(default)]
     sha256: Option<String>,
+    /// In-tree source path, relative to the recipe root.
     #[serde(default)]
     path: Option<String>,
+    /// Relative path in the source root to unpack into (default ".").
     #[serde(default)]
     unpack_to: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawPatch {
+    /// Patch filename relative to `patches/`.
     file: String,
+    /// When to apply: one of "pre-probe", "build" (default), "post-build".
     #[serde(default)]
+    #[schemars(with = "String")]
     stage: autobuilder_patch::PatchStage,
+    /// `patch -p<N>` strip count (default 1).
     #[serde(default = "default_strip")]
     strip: u32,
 }
@@ -321,51 +362,63 @@ fn default_strip() -> u32 {
     1
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 struct RawBuildDeps {
+    /// Sibling packages required in the build/link closure.
     #[serde(default)]
     needed: Vec<String>,
+    /// Build-time-only tools, not part of the runtime closure.
     #[serde(default)]
     host_only: Vec<String>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 struct RawStage {
+    /// Lowest bootstrap stage this recipe may build in (stage0/stage1/stage2/native).
     #[serde(default)]
     min: Option<String>,
+    /// Highest bootstrap stage this recipe may build in (stage0/stage1/stage2/native).
     #[serde(default)]
     max: Option<String>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 struct RawAbi {
+    /// Rebuild every consumer when this recipe's ABI changes.
     #[serde(default)]
     force_rebuild_consumers: bool,
+    /// Why the ABI break / forced rebuild is needed.
     #[serde(default)]
     reason: Option<String>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 struct RawExtraDeps {
+    /// Extra runtime requires to add beyond auto-detection.
     #[serde(default)]
     extra_requires: Vec<String>,
+    /// Conflicts to declare on the built package.
     #[serde(default)]
     extra_conflicts: Vec<String>,
+    /// Per-subpackage extra requires, keyed by subpackage name.
     #[serde(default)]
     subpackage_requires: BTreeMap<String, Vec<String>>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 struct RawProbes {
+    /// Probe names to skip even when they apply.
     #[serde(default)]
     disabled: Vec<String>,
+    /// Probe to prefer when several apply.
     #[serde(default)]
     preferred: Option<String>,
+    /// Allow more than one probe to run instead of best-probe-wins.
     #[serde(default)]
     allow_multiple: bool,
 }
@@ -374,15 +427,19 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawBuild {
+    /// Omit -jN (serial build) when true.
     #[serde(default)]
     serial: bool,
+    /// Per-build timeout in seconds.
     #[serde(default)]
     timeout_secs: Option<u64>,
+    /// Apply FORTIFY / stack-protection hardening (default true).
     #[serde(default = "default_true")]
     hardening: bool,
+    /// Replacement Makefile body for recipes with no usable build system.
     #[serde(default)]
     makefile: Option<String>,
 }
@@ -398,19 +455,25 @@ impl Default for RawBuild {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawCheck {
+    /// Run the post-build test suite (default true).
     #[serde(default = "default_true")]
     enabled: bool,
+    /// Fail the build if the test suite fails.
     #[serde(default)]
     required: bool,
+    /// Override the test command (default is the probe's check command).
     #[serde(default)]
     command: Option<String>,
+    /// Extra arguments for the test command.
     #[serde(default)]
     args: Vec<String>,
+    /// Working directory for the test command.
     #[serde(default)]
     cwd: Option<String>,
+    /// Test runner to use instead of the probe default.
     #[serde(default)]
     runner: Option<String>,
 }
@@ -428,20 +491,32 @@ impl Default for RawCheck {
     }
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 struct RawClassify {
+    /// Routing rules prepended ahead of the default subpackage classifier.
     #[serde(default)]
     prepend: Vec<RawClassifyRule>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawClassifyRule {
+    /// Path glob the rule matches against.
     pattern: String,
+    /// Target subpackage the matched files route to.
     target: String,
+    /// Treat matches as locale data.
     #[serde(default)]
     locale: bool,
+}
+
+/// JSON Schema (draft 2019-09, schemars) of `recipe.toml`, derived from
+/// the same structs the parser uses, so the live editor glossary cannot
+/// drift from what the loader actually accepts.
+pub fn recipe_schema_json() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(RawRecipeToml))
+        .expect("recipe schema serializes to json")
 }
 
 /// Parse `<recipe_dir>/recipe.toml` end-to-end. `recipe_root` is
@@ -2567,5 +2642,67 @@ path = "source"
             parse_recipe(&root),
             Err(Error::IntreeSourceMissing { .. })
         ));
+    }
+
+    #[test]
+    fn schema_enumerates_every_section() {
+        let v = recipe_schema_json();
+        let sections: BTreeSet<&str> = v["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let expected: BTreeSet<&str> = [
+            "recipe",
+            "source",
+            "patch",
+            "build_deps",
+            "stage",
+            "abi",
+            "deps",
+            "probes",
+            "probe_args",
+            "build",
+            "check",
+            "classify",
+            "env",
+            "package",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(sections, expected, "schema sections drifted from recipe.toml");
+        assert_eq!(v["required"].as_array().unwrap(), &[json("recipe")]);
+        assert_eq!(v["additionalProperties"], json(false));
+    }
+
+    #[test]
+    fn schema_carries_key_docs_and_types() {
+        let v = recipe_schema_json();
+        let src = &v["definitions"]["RawSource"]["properties"];
+        assert!(
+            src["sha256"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("SHA-256")
+        );
+        let header = &v["definitions"]["RawRecipe"];
+        let required: BTreeSet<&str> = header["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap())
+            .collect();
+        assert!(required.contains("name") && required.contains("version"));
+        // PatchStage is contained as a plain string so autobuilder-patch
+        // needs no JsonSchema derive.
+        assert_eq!(
+            v["definitions"]["RawPatch"]["properties"]["stage"]["type"],
+            json("string")
+        );
+    }
+
+    fn json(s: impl serde::Serialize) -> serde_json::Value {
+        serde_json::to_value(s).unwrap()
     }
 }

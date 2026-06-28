@@ -48,6 +48,7 @@ pub use probe_policy::{PolicyError, ProbePolicy};
 pub use recipe::{
     Abi, BuildDeps, BuildSection, CheckSection, ExtraDeps, PatchEntryRaw, PatchSeriesRaw, Probes,
     RecipeHeader, RecipeToml, StageRange, parse_recipe, parse_recipe_text, patch_series_for_apply,
+    recipe_schema_json,
 };
 pub use result::{BuildResult, CheckPlanned, Warning};
 pub use sources::{Source, SourceOrigin, SourcesToml, intree_content_digest};
