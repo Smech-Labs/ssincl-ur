@@ -3905,6 +3905,7 @@
           h("th", null, "registry"),
           h("th", null, "recipe"),
           h("th", null, "version"),
+          h("th", null, "target"),
           h("th", null, "state"),
         ),
       ),
@@ -3944,6 +3945,17 @@
               ),
             ),
             h("td", null, nvr),
+            h(
+              "td",
+              null,
+              c.target_id
+                ? h(
+                    "a",
+                    { class: "id-target", href: targetHref(c.target_id) },
+                    nvr,
+                  )
+                : h("span", { class: "id-target" }, nvr),
+            ),
             c.state === "proposed"
               ? h(
                   "td",
