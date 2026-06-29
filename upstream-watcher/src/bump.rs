@@ -28,6 +28,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use crate::error::Error;
 use crate::version::{NewVersion, TagTemplate, normalize};
@@ -329,6 +330,94 @@ struct Rewrites {
     release: bool,
     url: bool,
     sha256: bool,
+}
+
+/// Hash of the canonical recipe BODY -- the content a version bump
+/// carries forward unchanged (`build_deps`, `[[patch]]`, `probe_args`,
+/// `[build]`, `classify`, ...). The fields a bump rewrites
+/// (`[recipe].version`, `[recipe].release`, and every `[[source]]`
+/// `url`/`sha256`) are blanked to a fixed placeholder, so the hash is
+/// version-independent: two releases of the same body hash equal, and an
+/// edit to any carried field flips it. Patch blobs are folded in (sorted
+/// by name) so a patch content edit also counts. Used to detect when an
+/// in-flight bump candidate has gone stale against a canonical recipe
+/// that moved under it.
+///
+/// Note: every source's `url`/`sha256` is blanked (the doc's stated
+/// exclusion set), so a *secondary* source's url/sha changing in
+/// isolation is not seen; in practice such a change rides along with a
+/// release bump or other body edit the hash does catch.
+pub fn recipe_body_hash(recipe_dir: &Path) -> Result<String, Error> {
+    let path = recipe_path(recipe_dir);
+    let text = fs::read_to_string(&path).map_err(|source| Error::Read {
+        path: path.clone(),
+        source,
+    })?;
+    let mut hasher = Sha256::new();
+    hasher.update(normalize_recipe_body(&text).as_bytes());
+    let patch_dir = recipe_dir.join("patches");
+    if let Ok(entries) = fs::read_dir(&patch_dir) {
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .collect();
+        files.sort();
+        for f in files {
+            let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            hasher.update(b"\0patch\0");
+            hasher.update(name.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(&fs::read(&f).unwrap_or_default());
+        }
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Blank the bump-rewritten field values (`[recipe]` version/release,
+/// every `[[source]]` url/sha256) to a fixed placeholder, leaving every
+/// other line verbatim. Mirrors `apply`'s line walk -- same section
+/// tracking and multiline-string handling -- so a `version =` inside a
+/// `summary = """..."""` block is never touched.
+fn normalize_recipe_body(recipe_text: &str) -> String {
+    const BLANK: &str = "<bump>";
+    let mut out: Vec<String> = Vec::new();
+    let mut section = Section::Other;
+    let mut sources_seen = 0usize;
+    let mut multiline: Option<&'static str> = None;
+    for line in recipe_text.lines() {
+        if let Some(delim) = multiline {
+            if line.matches(delim).count() % 2 == 1 {
+                multiline = None;
+            }
+            out.push(line.to_string());
+            continue;
+        }
+        let trimmed = line.trim_start();
+        let mut emitted = line.to_string();
+        if trimmed.starts_with('[') {
+            section = header_section(trimmed, &mut sources_seen);
+        } else if let Some(key) = key_of(line) {
+            let blanked = match (section, key) {
+                (Section::Recipe, "version") => replace_string_value(line, BLANK),
+                (Section::Recipe, "release") => replace_int_value(line, 0),
+                (Section::Source(_), "url") => replace_string_value(line, BLANK),
+                (Section::Source(_), "sha256") => replace_string_value(line, BLANK),
+                _ => None,
+            };
+            if let Some(b) = blanked {
+                emitted = b;
+            }
+        }
+        for delim in ["\"\"\"", "'''"] {
+            if line.matches(delim).count() % 2 == 1 {
+                multiline = Some(delim);
+                break;
+            }
+        }
+        out.push(emitted);
+    }
+    out.join("\n")
 }
 
 /// Derive the new url segment-wise.
@@ -1037,5 +1126,70 @@ needed = [
         assert_eq!(doc.recipe.release, 1);
         assert_eq!(doc.sources[0].url.as_deref(), Some(p.new_url.as_str()));
         assert_eq!(doc.sources[0].sha256.as_deref(), Some(SHA_NEW));
+    }
+
+    fn write_recipe(dir: &Path, text: &str) -> String {
+        std::fs::write(dir.join("recipe.toml"), text).unwrap();
+        recipe_body_hash(dir).unwrap()
+    }
+
+    #[test]
+    fn body_hash_is_invariant_to_version_release_url_sha() {
+        let a = tempdir().unwrap();
+        let h1 = write_recipe(a.path(), RHASH);
+        // Same body, different version/release/url/sha (incl. the literal
+        // `version = "9.9"` line living inside the summary block, which
+        // must not be blanked) -> identical hash.
+        let bumped = RHASH
+            .replace("version = \"1.4.6\"", "version = \"1.4.7\"")
+            .replace("release = 2", "release = 5")
+            .replace("v1.4.6.tar.gz", "v1.4.7.tar.gz")
+            .replace(
+                "9f6019cfeeae8ace7067ad22da4e4f857bb2cfa6c2deaa2258f55b2227ec937a",
+                SHA_NEW,
+            );
+        let b = tempdir().unwrap();
+        let h2 = write_recipe(b.path(), &bumped);
+        assert_eq!(h1, h2);
+    }
+
+    #[test]
+    fn body_hash_changes_when_a_carried_field_changes() {
+        let a = tempdir().unwrap();
+        let h1 = write_recipe(a.path(), RHASH);
+        // Add a build dep -- a carried-forward body change.
+        let with_dep = RHASH.replace(
+            "    \"filesystem\",\n",
+            "    \"filesystem\",\n    \"libffi\",\n",
+        );
+        let b = tempdir().unwrap();
+        let h2 = write_recipe(b.path(), &with_dep);
+        assert_ne!(h1, h2);
+    }
+
+    #[test]
+    fn body_hash_folds_in_patch_blobs() {
+        let a = tempdir().unwrap();
+        std::fs::write(a.path().join("recipe.toml"), RHASH).unwrap();
+        let bare = recipe_body_hash(a.path()).unwrap();
+        // Adding a patch blob changes the hash...
+        std::fs::create_dir(a.path().join("patches")).unwrap();
+        std::fs::write(a.path().join("patches/0001-x.patch"), "hunk\n").unwrap();
+        let with_patch = recipe_body_hash(a.path()).unwrap();
+        assert_ne!(bare, with_patch);
+        // ...and editing its content changes it again.
+        std::fs::write(a.path().join("patches/0001-x.patch"), "different\n").unwrap();
+        let edited = recipe_body_hash(a.path()).unwrap();
+        assert_ne!(with_patch, edited);
+    }
+
+    #[test]
+    fn body_hash_is_deterministic_across_calls() {
+        let a = tempdir().unwrap();
+        std::fs::write(a.path().join("recipe.toml"), RHASH).unwrap();
+        assert_eq!(
+            recipe_body_hash(a.path()).unwrap(),
+            recipe_body_hash(a.path()).unwrap()
+        );
     }
 }
