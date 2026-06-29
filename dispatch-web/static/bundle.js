@@ -3901,11 +3901,11 @@
         h(
           "tr",
           null,
+          h("th", null, "target"),
           h("th", null, "closure"),
           h("th", null, "registry"),
           h("th", null, "recipe"),
           h("th", null, "version"),
-          h("th", null, "target"),
           h("th", null, "state"),
         ),
       ),
@@ -3913,15 +3913,27 @@
         "tbody",
         null,
         rows.map((c) => {
-          const nvr =
+          const vr =
             c.version != null
               ? c.release != null
                 ? `${c.version}-${c.release}`
                 : c.version
               : "--";
+          const nvr = vr === "--" ? c.name : `${c.name}-${vr}`;
           return h(
             "tr",
             null,
+            h(
+              "td",
+              null,
+              c.target_id
+                ? h(
+                    "a",
+                    { class: "id-target", href: targetHref(c.target_id) },
+                    nvr,
+                  )
+                : h("span", { class: "id-target" }, nvr),
+            ),
             h(
               "td",
               null,
@@ -3944,18 +3956,7 @@
                 c.name,
               ),
             ),
-            h("td", null, nvr),
-            h(
-              "td",
-              null,
-              c.target_id
-                ? h(
-                    "a",
-                    { class: "id-target", href: targetHref(c.target_id) },
-                    nvr,
-                  )
-                : h("span", { class: "id-target" }, nvr),
-            ),
+            h("td", null, vr),
             c.state === "proposed"
               ? h(
                   "td",
