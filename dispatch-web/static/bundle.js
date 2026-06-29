@@ -3878,7 +3878,9 @@
         );
         return root;
       }
-      const rows = d.candidates || [];
+      const rows = (d.candidates || []).filter(
+        (c) => c.state !== "promoted" && c.state !== "abandoned",
+      );
       if (!rows.length) {
         slot.appendChild(h("p", { class: "empty" }, "no candidates"));
         return root;
