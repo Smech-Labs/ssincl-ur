@@ -1130,33 +1130,53 @@ fn assemble_sysroot_if_needed(
     if let Some(dev) = stage_dev {
         overlay_repos.push(dev.root.as_path());
     }
-    if !overlay_repos.is_empty() {
-        let cross_deps = with_strip_toolchain(collect_registry_closure(recipe), strip);
-        let dev_install = overlay_install_specs(&cross_deps, &overlay_repos)?;
-        if !dev_install.is_empty() {
-            let mut chain: Vec<&Path> = overlay_repos.clone();
-            chain.push(stage0.root.as_path());
-            let (summary1, pending1) = pkg_sysroot::assemble_deferred_dir_chmod(
-                &pkg_sysroot::AssembleRequest {
-                    stage_repos: &chain,
-                    install: &dev_install,
-                    sysroot: &sysroot_dir,
-                },
-            )
-            .map_err(|e| Error::Publish {
-                message: format!("sysroot assembly (cross-recipe pass) failed: {e}"),
-            })?;
-            all_pending.extend(pending1);
-            installed_pkgs.extend(
-                summary1
-                    .installed
-                    .iter()
-                    .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
-            );
-            total_pkgs += summary1.installed.len();
-            total_bytes += summary1.bytes_extracted;
-            closure_manifests.extend(collect_closure_manifests(&summary1.installed, &chain));
-        }
+    // Cross-recipe BUILD deps (`[build_deps].needed`, transitively): the
+    // recipe COMPILES against these, so the floor needs their lib+dev. The
+    // install chain is [overlay..., buildroot] (overlay shadows the prior
+    // stage). Enumerate the install set from that SAME chain for a curated
+    // native buildroot -- not the overlay alone. A needed dep the current
+    // stage has not rebuilt yet must still contribute its `dev` (headers +
+    // link stubs) from the buildroot, the same overlay-shadows-buildroot
+    // fallback `[floor].base` and the host_only pass below already use.
+    // Overlay-only enumeration made a needed dep's `dev` reach the floor IFF
+    // it happened to build before its consumer in the same stage, so an
+    // optional-feature probe (zstd autodetecting liblzma from xz/dev) flipped
+    // on intra-stage build order and broke byte-reproducibility across cycles
+    // (stage4 zstd built before xz -> no liblzma; stage5 after -> liblzma).
+    // The wholesale seed floor (pass 1, when the buildroot is `stage0`)
+    // already installs every seed dev, so the seed buildroot keeps the
+    // overlay-only enumeration -- widening it there would pull Fedora-named
+    // subpkgs against our names and resolve incompletely.
+    let cross_deps = with_strip_toolchain(collect_registry_closure(recipe), strip);
+    let mut chain: Vec<&Path> = overlay_repos.clone();
+    chain.push(stage0.root.as_path());
+    let enum_repos: Vec<&Path> = if buildroot_name == "stage0" {
+        overlay_repos.clone()
+    } else {
+        chain.clone()
+    };
+    let dev_install = build_dep_install_specs(&cross_deps, &enum_repos)?;
+    if !dev_install.is_empty() {
+        let (summary1, pending1) = pkg_sysroot::assemble_deferred_dir_chmod(
+            &pkg_sysroot::AssembleRequest {
+                stage_repos: &chain,
+                install: &dev_install,
+                sysroot: &sysroot_dir,
+            },
+        )
+        .map_err(|e| Error::Publish {
+            message: format!("sysroot assembly (cross-recipe pass) failed: {e}"),
+        })?;
+        all_pending.extend(pending1);
+        installed_pkgs.extend(
+            summary1
+                .installed
+                .iter()
+                .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
+        );
+        total_pkgs += summary1.installed.len();
+        total_bytes += summary1.bytes_extracted;
+        closure_manifests.extend(collect_closure_manifests(&summary1.installed, &chain));
     }
 
     // Provision `[build_deps].host_only` tools: a host-only dep is a build
@@ -1608,12 +1628,15 @@ fn install_specs_filtered(
 }
 
 /// Cross-recipe BUILD dependencies: the recipe compiles against these, so
-/// keep the full build-relevant set including `dev`.
-fn overlay_install_specs(
+/// keep the full build-relevant set including `dev`. `repos` is the
+/// enumeration domain -- the overlay(s) plus, for a curated native
+/// buildroot, the buildroot itself, so a needed dep's `dev` is in the floor
+/// whether or not the current stage has rebuilt that dep yet.
+fn build_dep_install_specs(
     cross_deps: &[String],
-    overlay_repos: &[&Path],
+    repos: &[&Path],
 ) -> Result<Vec<String>, Error> {
-    install_specs_filtered(cross_deps, overlay_repos, is_build_relevant_subpkg)
+    install_specs_filtered(cross_deps, repos, is_build_relevant_subpkg)
 }
 
 fn subpackages_of(stage_repo: &Path, name: &str) -> Result<Vec<String>, Error> {
@@ -2256,7 +2279,7 @@ mod tests {
     }
 
     #[test]
-    fn overlay_install_specs_unions_store_and_dev_and_dedups() {
+    fn build_dep_install_specs_unions_store_and_dev_and_dedups() {
         // The closure store carries gtk4 (a member not yet in
         // stage-dev); stage-dev carries glib. gtk4/lib lives in both.
         // The install list must include every needed subpackage from
@@ -2276,7 +2299,7 @@ mod tests {
 
         let cross_deps = vec!["gtk4".to_string(), "glib".to_string()];
         let overlay: Vec<&Path> = vec![store.as_path(), dev.as_path()];
-        let specs = overlay_install_specs(&cross_deps, &overlay).unwrap();
+        let specs = build_dep_install_specs(&cross_deps, &overlay).unwrap();
 
         // gtk4/lib appears once (store wins ordering), gtk4/dev from
         // the store, glib/lib from dev. No duplicate gtk4/lib.
@@ -2291,15 +2314,45 @@ mod tests {
     }
 
     #[test]
-    fn overlay_install_specs_empty_when_no_overlay_carries_dep() {
+    fn build_dep_install_specs_empty_when_no_repo_carries_dep() {
         let tmp = tempfile::tempdir().unwrap();
         let store = tmp.path().join("closure-store");
         std::fs::create_dir_all(store.join("pkgs")).unwrap();
         let cross_deps = vec!["absent".to_string()];
         let overlay: Vec<&Path> = vec![store.as_path()];
-        assert!(overlay_install_specs(&cross_deps, &overlay)
+        assert!(build_dep_install_specs(&cross_deps, &overlay)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn build_dep_install_specs_pulls_dev_from_buildroot_when_overlay_lacks_dep() {
+        // The zstd/xz reproducibility fix: zstd `needed`s xz, but the current
+        // stage has not rebuilt xz yet (empty overlay), so xz lives only in
+        // the buildroot (the prior stage). Enumerating the build-dep set over
+        // [overlay..., buildroot] must still pull xz/dev (lzma.h, the link
+        // stub) -- without it zstd's optional liblzma probe flips on whoever
+        // wins the intra-stage build race. `lib` and `dev` are build-relevant
+        // and kept; `bin`/`doc` are not part of a compile-against set here.
+        let tmp = tempfile::tempdir().unwrap();
+        let overlay = tmp.path().join("stage4");
+        let buildroot = tmp.path().join("stage3");
+        let seed = |root: &Path, name: &str, subpkg: &str| {
+            let meta = repo_layout::pkgs_path(root, name, subpkg, "5.8.3", 9, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        };
+        std::fs::create_dir_all(overlay.join("pkgs")).unwrap();
+        seed(&buildroot, "xz", "lib");
+        seed(&buildroot, "xz", "dev");
+        seed(&buildroot, "xz", "bin");
+
+        let cross_deps = vec!["xz".to_string()];
+        let chain: Vec<&Path> = vec![overlay.as_path(), buildroot.as_path()];
+        let specs = build_dep_install_specs(&cross_deps, &chain).unwrap();
+
+        assert!(specs.contains(&"xz/dev".to_string()), "got {specs:?}");
+        assert!(specs.contains(&"xz/lib".to_string()), "got {specs:?}");
     }
 
     #[test]
