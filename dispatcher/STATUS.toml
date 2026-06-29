@@ -2,8 +2,66 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-28"
+last_updated = "2026-06-29"
 notes = """
+2026-06-29: PERF FINDING (profiled, not yet fixed) -- the converge
+pass re-parses the entire stage repo's pkg-meta on every tick, and that
+is the daemon's steady-state CPU sink. Observed: the live `dispatch
+serve` process pinned at 117-127% CPU (its own threads, not the worker
+subprocesses or their build children, which are separate PIDs in the
+cgroup). A poor-man's sampling profile (eu-stack x40 against the live
+PID; ptrace_scope=0, no root needed) showed the only non-idle app stack
+is, repeatedly:
+
+  daemon::converge_once -> compute_pass_plan -> bootstrap_closed_preflight
+    -> closed_check::check_round_closed -> check_native_closed
+    -> RepoManifestResolver::from_repo_root (closed_check.rs:48)
+    -> read_repo_manifests (closed_check.rs:139)
+    -> pkg_format::parse -> toml::de::from_str / Deserialize
+
+Root cause: check_native_closed builds a fresh RepoManifestResolver per
+call (closed_check.rs:191-195), and from_repo_root unconditionally calls
+read_repo_manifests, which walks <root>/pkgs/ recursively and TOML-parses
+every pkg-meta file (closed_check.rs:146-172) with zero caching. This
+runs once per registry per converge pass via bootstrap_closed_preflight
+(daemon.rs:909, inside compute_pass_plan). Convergence is event-driven
+(it wakes on every build-completion event, not just the interval timer --
+see the 2026-06-01 event-driven note), so while a layer is building the
+preflight reparses the whole repo over and over. Cost scales with the
+pkg-meta count in the stage repo, so it grows as the distro grows. Same
+"cold reparse" theme as the earlier packages.rs scaling note, on the
+closed-check path. Aggravated by the daemon running as a DEBUG build
+(systemd unit uses `cargo run`), where toml/serde is ~2-5x slower.
+
+Proposed fix (dispatcher-local, in lane): memoize the parsed manifest
+index per (stage-repo root) and invalidate on a cheap freshness token,
+so an unchanged repo is not re-walked or re-parsed each pass. Preferred
+token: the stage repo's TUF metadata/timestamp.json (size+mtime, or its
+parsed version field) -- the FilesystemPublisher re-rolls timestamp.json
+on every publish, so it changes exactly when, and only when, pkgs/
+content changes. One stat() replaces an O(N) read+parse when nothing
+published since the last pass. Cache lives on the resolver's owner (an
+Arc<Mutex<HashMap<PathBuf, (Token, Arc<RepoIndex>)>>> on AppState, or a
+small cache struct check_native_closed/check_round_closed borrow); the
+existing best-effort/skip-malformed semantics of read_repo_manifests are
+preserved on a miss. Alternative token if timestamp.json proves unsuited:
+a directory-tree fingerprint (max mtime + entry count over pkgs/), which
+still walks the tree but skips the read+TOML-parse -- cheaper than today
+but not O(1). Recommendation: timestamp.json token; it is O(1) and the
+publisher already maintains it as the repo's change marker.
+
+Reproduce / re-profile: P=$(pgrep -f 'debug/dispatch serve' | head -1);
+for i in $(seq 1 40); do eu-stack -p $P 2>/dev/null; done | grep -oE
+'dispatcher::[a-zA-Z0-9_:]+|pkg_format::[a-zA-Z0-9_:]+'  | sort | uniq -c
+| sort -rn. perf record -g -p $P -- sleep 8 also captures, but perf
+report's DWARF symbolization on the debug binary is impractically slow;
+eu-stack folding is the fast path. The dispatcher has no built-in
+profiling (no /metrics, tokio-console, or pprof); a /debug or metrics
+surface for steady-state CPU attribution is a possible follow-up.
+
+Deploy of any fix = rebuild + restart (maintainer-gated; do not restart
+mid-build). No code changed in this note -- diagnosis only.
+
 2026-06-28: live phase-diagram fix. The build worker is a separate
 subprocess; it writes PhaseStart/PhaseEnd straight to job_events but cannot
 reach the daemon's in-process EventBus, so the /events SSE live-tail never
