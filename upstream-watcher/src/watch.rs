@@ -571,11 +571,14 @@ fn regenerate_reason(
     entry: &WatchEntry,
     prior: &crate::state::PriorStatus,
 ) -> Option<&'static str> {
-    // No recorded fork point -> nothing in flight to regenerate.
-    let base = prior.base_recipe_hash.as_deref()?;
-    if prior.regenerate_requested {
+    // A manual request is honored whenever there is a target to act on,
+    // even for a candidate filed before staleness tracking existed (no
+    // recorded fork point) -- the regenerate gate re-checks the target.
+    if prior.regenerate_requested && prior.target.is_some() {
         return Some("manual request");
     }
+    // Auto staleness needs a recorded fork point to compare against.
+    let base = prior.base_recipe_hash.as_deref()?;
     let current = bump::recipe_body_hash(&entry.config.recipe_dir).ok()?;
     (current != base).then_some("stale base recipe")
 }
@@ -610,15 +613,18 @@ fn regenerate(
         return Ok(Outcome::Unchanged);
     };
     // Only re-emit over a target still in review; never resurrect a
-    // promoted/terminal one or yank a building one.
-    let regenerable = match prior.target.as_deref() {
-        Some(tid) => matches!(
-            handoff.target_state(tid)?.as_deref(),
-            Some("proposed") | Some("blocked")
-        ),
-        None => false,
+    // promoted/terminal one or yank a building one. Read the live
+    // in-flight release from the target so the re-emit lands above it
+    // even for a candidate with no recorded base_release.
+    let info = match prior.target.as_deref() {
+        Some(tid) => handoff.target_info(tid)?,
+        None => None,
     };
-    if !regenerable {
+    let in_review = matches!(
+        info.as_ref().map(|i| i.state.as_str()),
+        Some("proposed") | Some("blocked")
+    );
+    if !in_review {
         progress(&format!(
             "regenerate skipped ({reason}): target {} not in review",
             prior.target.as_deref().unwrap_or("none"),
@@ -626,7 +632,13 @@ fn regenerate(
         clear_manual(store);
         return Ok(Outcome::Unchanged);
     }
-    let next_release = prior.base_release.unwrap_or(1).saturating_add(1);
+    // Prefer the live designer release; fall back to the recorded base.
+    let in_flight = info
+        .as_ref()
+        .and_then(|i| i.release)
+        .or(prior.base_release)
+        .unwrap_or(1);
+    let next_release = in_flight.saturating_add(1);
     progress(&format!(
         "regenerate ({reason}): re-emit {version} at release {next_release}"
     ));
@@ -1173,7 +1185,7 @@ mod tests {
     struct MockHandoff {
         submissions: Mutex<Vec<CandidateSubmission>>,
         refuse: bool,
-        target_state: Option<String>,
+        target_info: Option<crate::handoff::TargetInfo>,
     }
 
     impl MockHandoff {
@@ -1181,7 +1193,7 @@ mod tests {
             Self {
                 submissions: Mutex::new(Vec::new()),
                 refuse: false,
-                target_state: None,
+                target_info: None,
             }
         }
 
@@ -1189,13 +1201,26 @@ mod tests {
             Self {
                 submissions: Mutex::new(Vec::new()),
                 refuse: true,
-                target_state: None,
+                target_info: None,
             }
         }
 
         fn with_target_state(state: &str) -> Self {
             Self {
-                target_state: Some(state.to_string()),
+                target_info: Some(crate::handoff::TargetInfo {
+                    state: state.to_string(),
+                    release: None,
+                }),
+                ..Self::new()
+            }
+        }
+
+        fn with_target(state: &str, release: u32) -> Self {
+            Self {
+                target_info: Some(crate::handoff::TargetInfo {
+                    state: state.to_string(),
+                    release: Some(release),
+                }),
                 ..Self::new()
             }
         }
@@ -1225,8 +1250,11 @@ mod tests {
             })
         }
 
-        fn target_state(&self, _target_id: &str) -> Result<Option<String>, Error> {
-            Ok(self.target_state.clone())
+        fn target_info(
+            &self,
+            _target_id: &str,
+        ) -> Result<Option<crate::handoff::TargetInfo>, Error> {
+            Ok(self.target_info.clone())
         }
     }
 
@@ -1845,12 +1873,21 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     }
 
     #[test]
-    fn regenerate_reason_none_without_a_fork_point() {
+    fn regenerate_reason_manual_honored_without_fork_point() {
         let dir = tempdir().unwrap();
         let e = entry(dir.path());
+        // No fork point, no manual request -> nothing to do.
         assert_eq!(regenerate_reason(&e, &prior_with(None, None, false)), None);
-        // A manual request with nothing in flight is still nothing to do.
-        assert_eq!(regenerate_reason(&e, &prior_with(None, None, true)), None);
+        // A manual request with a target in flight fires even for a
+        // candidate filed before staleness tracking (no fork point).
+        assert_eq!(
+            regenerate_reason(&e, &prior_with(None, None, true)),
+            Some("manual request")
+        );
+        // ...but a manual request with no target has nothing to act on.
+        let mut no_target = prior_with(None, None, true);
+        no_target.target = None;
+        assert_eq!(regenerate_reason(&e, &no_target), None);
     }
 
     #[test]
@@ -1931,6 +1968,61 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         // The fork point advanced and the manual flag cleared.
         let row = db.get("repo").unwrap().unwrap();
         assert_eq!(row.base_release, Some(4));
+        assert!(!row.regenerate_requested);
+    }
+
+    #[test]
+    fn manual_regenerate_of_a_pre_tracking_candidate_uses_live_release() {
+        // The deploy case: an in-flight candidate filed before staleness
+        // tracking -- no base_recipe_hash, no base_release. A manual
+        // request must still fire, re-emitting at the live designer
+        // release + 1 (not a stale guess).
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let db = crate::db::Db::open_in_memory().unwrap();
+        db.insert_if_absent(&crate::db::UpstreamRow::discovered(
+            "repo",
+            e.config.recipe_dir.display().to_string(),
+            crate::db::WatchState::Watched,
+            "github",
+            Some("owner/repo".into()),
+            None,
+            "now",
+        ))
+        .unwrap();
+        db.set_last_seen("repo", "1.2.3").unwrap();
+        db.request_regenerate("repo").unwrap();
+        db.record_status(
+            "repo",
+            &crate::db::StatusUpdate {
+                last_poll: 1,
+                outcome: "submitted",
+                detail: "",
+                flagged: false,
+                consecutive_failures: 0,
+                available: Some("1.2.3"),
+                behind_since: Some(1),
+                target: Some("01TGT"),
+            },
+        )
+        .unwrap();
+        let store = crate::db::DbStore::new(&db);
+        let prior = store.prior_status("repo");
+        assert_eq!(prior.base_recipe_hash, None);
+        assert_eq!(prior.base_release, None);
+        // Designer reports the in-flight candidate at release 2.
+        let h = MockHandoff::with_target("proposed", 2);
+        let fetcher = SeqFetcher::new(&[(200, "[]")]);
+        let out = regenerate(
+            &e, &prior, "manual request", &store, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {},
+        )
+        .unwrap();
+        assert!(matches!(out, Outcome::Submitted { .. }));
+        let staged = std::fs::read_to_string(h.last().recipe_dir.join("recipe.toml")).unwrap();
+        // Re-emitted at live release (2) + 1, not the base_release default.
+        assert!(staged.contains("release = 3"), "{staged}");
+        let row = db.get("repo").unwrap().unwrap();
+        assert_eq!(row.base_release, Some(3));
         assert!(!row.regenerate_requested);
     }
 

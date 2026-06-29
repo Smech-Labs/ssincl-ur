@@ -46,14 +46,25 @@ pub struct SubmitReceipt {
     pub reopened: bool,
 }
 
+/// A designer target's state and the release its in-flight candidate is
+/// stamped with -- the regenerate gate's inputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetInfo {
+    /// e.g. "proposed", "building", "promoted", "abandoned".
+    pub state: String,
+    /// The in-flight candidate's `[recipe].release`, when readable.
+    pub release: Option<u32>,
+}
+
 pub trait DesignerHandoff {
     fn submit(&self, submission: &CandidateSubmission) -> Result<SubmitReceipt, Error>;
-    /// Current designer target state by id (e.g. "proposed", "building",
-    /// "promoted", "abandoned"), or `None` when the target is unknown.
-    /// Gates auto-regeneration: the watcher only re-emits over a target
-    /// still in review (`proposed`/`blocked`). The default returns `None`
-    /// so a handoff that cannot reach the designer never auto-regenerates.
-    fn target_state(&self, _target_id: &str) -> Result<Option<String>, Error> {
+    /// Current designer target state + in-flight release by id, or `None`
+    /// when the target is unknown. Gates regeneration: the watcher only
+    /// re-emits over a target still in review (`proposed`/`blocked`), and
+    /// re-stamps the live release + 1 so the designer rebuilds. The
+    /// default returns `None` so a handoff that cannot reach the designer
+    /// never regenerates.
+    fn target_info(&self, _target_id: &str) -> Result<Option<TargetInfo>, Error> {
         Ok(None)
     }
 }
@@ -110,7 +121,7 @@ impl DesignerHandoff for McpHandoff {
         parse_receipt(&receipt)
     }
 
-    fn target_state(&self, target_id: &str) -> Result<Option<String>, Error> {
+    fn target_info(&self, target_id: &str) -> Result<Option<TargetInfo>, Error> {
         let mut cmd = Command::new(&self.command[0]);
         cmd.args(&self.command[1..]);
         let mut server = mcp_stdio::SpawnedClient::spawn(&mut cmd)
@@ -122,13 +133,21 @@ impl DesignerHandoff for McpHandoff {
         let row = client
             .tool_call("target_inspect", json!({ "id": target_id }))
             .map_err(|e| handoff_err(format!("target_inspect: {e}")))?;
-        Ok(target_state_from(&row))
+        Ok(target_info_from(&row))
     }
 }
 
-/// Pull the `state` field out of a `target_inspect` response.
-fn target_state_from(v: &Value) -> Option<String> {
-    v.get("state").and_then(Value::as_str).map(str::to_string)
+/// Project a `target_inspect` response into a `TargetInfo`: the `state`
+/// plus the in-flight candidate's release, read from the `recipe_path`
+/// dir the designer reports (best-effort -- a release we cannot read is
+/// `None`, and the watcher falls back to its recorded base_release).
+fn target_info_from(v: &Value) -> Option<TargetInfo> {
+    let state = v.get("state").and_then(Value::as_str)?.to_string();
+    let release = v
+        .get("recipe_path")
+        .and_then(Value::as_str)
+        .and_then(|p| crate::bump::current_release(Path::new(p)).ok());
+    Some(TargetInfo { state, release })
 }
 
 fn parse_receipt(v: &Value) -> Result<SubmitReceipt, Error> {
@@ -278,24 +297,46 @@ mod tests {
     }
 
     #[test]
-    fn target_state_from_extracts_state_or_none() {
+    fn target_info_from_extracts_state_and_release() {
+        // state present, recipe_path absent -> release None.
         assert_eq!(
-            target_state_from(&json!({ "state": "proposed", "id": "01T" })).as_deref(),
-            Some("proposed")
+            target_info_from(&json!({ "state": "proposed", "id": "01T" })),
+            Some(TargetInfo {
+                state: "proposed".into(),
+                release: None
+            })
         );
-        assert_eq!(target_state_from(&json!({ "id": "01T" })), None);
-        assert_eq!(target_state_from(&json!({ "state": 7 })), None);
+        // no state -> None.
+        assert_eq!(target_info_from(&json!({ "id": "01T" })), None);
+        assert_eq!(target_info_from(&json!({ "state": 7 })), None);
     }
 
     #[test]
-    fn default_target_state_is_none() {
+    fn target_info_from_reads_release_off_recipe_path() {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("recipe.toml"),
+            "[recipe]\nname = \"x\"\nversion = \"1.0\"\nrelease = 5\n",
+        )
+        .unwrap();
+        let info = target_info_from(&json!({
+            "state": "proposed",
+            "recipe_path": dir.path().display().to_string(),
+        }))
+        .unwrap();
+        assert_eq!(info.state, "proposed");
+        assert_eq!(info.release, Some(5));
+    }
+
+    #[test]
+    fn default_target_info_is_none() {
         struct Bare;
         impl DesignerHandoff for Bare {
             fn submit(&self, _: &CandidateSubmission) -> Result<SubmitReceipt, Error> {
                 unreachable!()
             }
         }
-        assert_eq!(Bare.target_state("01T").unwrap(), None);
+        assert_eq!(Bare.target_info("01T").unwrap(), None);
     }
 
     #[test]

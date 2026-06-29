@@ -106,6 +106,19 @@ pub fn current_version(recipe_dir: &Path) -> Result<String, Error> {
     Ok(doc.recipe.version)
 }
 
+/// The recipe's current `[recipe].release`. Read off a designer
+/// candidate dir to learn the release an in-flight bump is stamped with,
+/// so a regenerate can re-emit at the next one up.
+pub fn current_release(recipe_dir: &Path) -> Result<u32, Error> {
+    let path = recipe_path(recipe_dir);
+    let text = std::fs::read_to_string(&path).map_err(|source| Error::Read {
+        path: path.clone(),
+        source,
+    })?;
+    let doc: RecipeDoc = toml::from_str(&text).map_err(|source| Error::Parse { path, source })?;
+    Ok(doc.recipe.release)
+}
+
 /// The primary source's filename and the recipe's current version --
 /// the inputs the directory-index backend needs to auto-derive a
 /// version_regex when the watch-config omits an explicit pattern.
