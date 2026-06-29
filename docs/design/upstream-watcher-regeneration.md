@@ -60,7 +60,12 @@ Given one upstream with a live in-flight candidate for version V:
 1. Re-read the **current** canonical recipe for that package.
 2. Re-apply the V bump (`version`/`url`/`sha256`) over it via the normal
    bump path, stamping `release = (in-flight candidate release) + 1`.
-   The release bump is what forces designer past N-V-R dedup.
+   The release bump is what forces designer past N-V-R dedup. The
+   in-flight release is read **live** from the designer target
+   (`target_inspect` -> `recipe_path` -> `[recipe].release`), falling
+   back to the recorded `base_release`; deriving it live keeps a
+   regenerate correct for candidates filed before staleness tracking
+   (no recorded `base_release`) and immune to out-of-band release bumps.
 3. Re-submit via `candidate_submit`. `reopen_target` supersedes the stale
    pending proposal; the target rebuilds and re-proposes from the fresh
    body.
@@ -114,9 +119,12 @@ the body. (A recorded `base_release` is an acceptable coarser v1.)
 
 ### Gating on designer target state
 
-Auto-regenerate must read the designer target's state (via designer-mcp
-`target_inspect`, over the MCP channel the watcher already uses for
-handoff) and fire **only** when the target is `proposed` or `blocked`.
+Regenerate reads the designer target's state + in-flight release (via
+designer-mcp `target_inspect`, over the MCP channel the watcher already
+uses for handoff) and fires **only** when the target is `proposed` or
+`blocked`. A manual request is honored whenever a target is in flight,
+even without a recorded fork point; auto staleness additionally requires
+the recorded `base_recipe_hash` to compare against.
 It must never:
 
 - reopen a `promoted` / terminal target (would resurrect a landed
