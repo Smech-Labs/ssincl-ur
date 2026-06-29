@@ -104,6 +104,21 @@ pub fn assign_upstream(db_path: &Path, name: &str, body: &AssignBody) -> Result<
     Ok(n > 0)
 }
 
+/// Curator request: re-emit `name`'s in-flight bump candidate. Sets the
+/// flag the watcher honors on its next poll (re-fork the canonical
+/// recipe, re-submit at a bumped release). `Ok(false)` when no such row
+/// (-> 404). Like disable/assign, a WAL-safe RW write.
+pub fn request_regenerate(db_path: &Path, name: &str) -> Result<bool, String> {
+    let conn = open_rw(db_path)?;
+    let n = conn
+        .execute(
+            "UPDATE upstreams SET regenerate_requested = 1 WHERE name = ?1",
+            params![name],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(n > 0)
+}
+
 fn open_rw(db_path: &Path) -> Result<Connection, String> {
     if !db_path.exists() {
         return Err("no watch DB under the data tree".into());
@@ -421,12 +436,16 @@ mod tests {
     use rusqlite::params;
 
     const SCHEMA: &str = include_str!("../../upstream-watcher/migrations/0001_initial.sql");
+    const SCHEMA3: &str = include_str!("../../upstream-watcher/migrations/0003_regeneration.sql");
+    const SCHEMA4: &str = include_str!("../../upstream-watcher/migrations/0004_base_release.sql");
 
     fn db(root: &Path) -> Connection {
         let path = root.join("state/upstream-watcher/upstreams.db");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(SCHEMA3).unwrap();
+        conn.execute_batch(SCHEMA4).unwrap();
         conn
     }
 
@@ -588,6 +607,37 @@ mod tests {
             track: None,
         };
         assert!(assign_upstream(&db_path, "filesystem", &bad).unwrap_err().contains("pattern"));
+    }
+
+    #[test]
+    fn request_regenerate_sets_the_flag_and_404s_on_unknown() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let conn = db(root);
+        insert(&conn, "json-c", "watched", "anitya", Some("json-c"), None, None,
+               Some("submitted"), Some(1), Some("0.19"), Some(1), Some("01TGT"));
+        let db_path = root.join("state/upstream-watcher/upstreams.db");
+
+        assert!(request_regenerate(&db_path, "json-c").unwrap());
+        assert!(
+            !request_regenerate(&db_path, "absent").unwrap(),
+            "unknown name -> false (404)"
+        );
+        let flag: i64 = conn
+            .query_row(
+                "SELECT regenerate_requested FROM upstreams WHERE name = 'json-c'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(flag, 1);
+    }
+
+    #[test]
+    fn request_regenerate_errs_without_a_db() {
+        let d = tempfile::tempdir().unwrap();
+        let missing = d.path().join("state/upstream-watcher/upstreams.db");
+        assert!(request_regenerate(&missing, "json-c").is_err());
     }
 
     #[test]

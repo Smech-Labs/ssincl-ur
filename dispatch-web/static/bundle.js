@@ -11722,6 +11722,23 @@
     await apiPost(`/local/upstreams/${encodeURIComponent(name)}/assign`, body);
   }
 
+  // Curator write: ask the watcher to re-emit this recipe's in-flight bump
+  // candidate -- re-fork the current canonical recipe and resubmit at a
+  // bumped release on the next poll. A single confirm, then the POST sets
+  // the flag the watcher honors.
+  async function regenerateUpstreamRun(name) {
+    const ok = await modalConfirm({
+      title: `regenerate ${name}`,
+      message:
+        `Re-emit the in-flight bump candidate for ${name}? The watcher will ` +
+        `re-fork the current canonical recipe and resubmit it on its next ` +
+        `poll, superseding the pending proposal.`,
+      confirmLabel: "regenerate",
+    });
+    if (!ok) return false;
+    await apiPost(`/local/upstreams/${encodeURIComponent(name)}/regenerate`, {});
+  }
+
   function upstreamEventClass(o) {
     if (o === "error") return "s-failed";
     if (o === "off-track") return "up-behind";
@@ -11779,6 +11796,12 @@
         "div",
         { class: "modal-foot" },
         h("button", { class: "act", onclick: act(() => assignUpstreamRun(u.name)) }, "assign"),
+        // Regenerate is meaningful only with a candidate in flight (a
+        // designer target on the row); the watcher gates the actual
+        // re-emit on that target still being in review.
+        u.target
+          ? h("button", { class: "act", onclick: act(() => regenerateUpstreamRun(u.name)) }, "regenerate")
+          : null,
         u.state === "disabled"
           ? null
           : h("button", { class: "act no", onclick: act(() => disableUpstreamRun(u.name)) }, "disable"),

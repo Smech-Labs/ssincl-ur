@@ -20,7 +20,7 @@ use crate::catalog::{LocalCatalog, load_view as load_catalog_view};
 use crate::config::Config;
 use crate::diskfree::{LocalDiskFree, load_diskfree};
 use crate::upstreams::{
-    AssignBody, DisableBody, LocalUpstreams, assign_upstream, disable_upstream,
+    AssignBody, DisableBody, LocalUpstreams, assign_upstream, disable_upstream, request_regenerate,
     load_upstream_events, load_upstreams, now_unix as upstreams_now,
 };
 use crate::designer::{
@@ -438,6 +438,10 @@ fn router(
         .route("/local/upstreams/{name}/events", get(serve_upstream_events))
         .route("/local/upstreams/{name}/disable", post(serve_upstream_disable))
         .route("/local/upstreams/{name}/assign", post(serve_upstream_assign))
+        .route(
+            "/local/upstreams/{name}/regenerate",
+            post(serve_upstream_regenerate),
+        )
         .with_state(local_upstreams);
     let local_srch = Router::new()
         .route("/local/search", get(serve_local_search))
@@ -649,6 +653,26 @@ async fn serve_upstream_assign(
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => json_error(StatusCode::NOT_FOUND, "not found", &format!("no upstream named {name:?}")),
         Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "assign", &e),
+    }
+}
+
+async fn serve_upstream_regenerate(
+    State(up): State<LocalUpstreams>,
+    headers: HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Response {
+    let db_path = match curate_guard(&up, &headers) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match request_regenerate(&db_path, &name) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => json_error(
+            StatusCode::NOT_FOUND,
+            "not found",
+            &format!("no upstream named {name:?}"),
+        ),
+        Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "regenerate", &e),
     }
 }
 
