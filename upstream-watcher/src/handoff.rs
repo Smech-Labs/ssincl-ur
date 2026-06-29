@@ -48,6 +48,14 @@ pub struct SubmitReceipt {
 
 pub trait DesignerHandoff {
     fn submit(&self, submission: &CandidateSubmission) -> Result<SubmitReceipt, Error>;
+    /// Current designer target state by id (e.g. "proposed", "building",
+    /// "promoted", "abandoned"), or `None` when the target is unknown.
+    /// Gates auto-regeneration: the watcher only re-emits over a target
+    /// still in review (`proposed`/`blocked`). The default returns `None`
+    /// so a handoff that cannot reach the designer never auto-regenerates.
+    fn target_state(&self, _target_id: &str) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
 }
 
 /// The real handoff: spawn `command` (e.g. `["designer-mcp",
@@ -101,6 +109,26 @@ impl DesignerHandoff for McpHandoff {
             .map_err(|e| handoff_err(format!("candidate_submit: {e}")))?;
         parse_receipt(&receipt)
     }
+
+    fn target_state(&self, target_id: &str) -> Result<Option<String>, Error> {
+        let mut cmd = Command::new(&self.command[0]);
+        cmd.args(&self.command[1..]);
+        let mut server = mcp_stdio::SpawnedClient::spawn(&mut cmd)
+            .map_err(|e| handoff_err(format!("spawn {:?}: {e}", self.command[0])))?;
+        let client = server.client();
+        client
+            .initialize("upstream-watcher", env!("CARGO_PKG_VERSION"))
+            .map_err(|e| handoff_err(format!("initialize: {e}")))?;
+        let row = client
+            .tool_call("target_inspect", json!({ "id": target_id }))
+            .map_err(|e| handoff_err(format!("target_inspect: {e}")))?;
+        Ok(target_state_from(&row))
+    }
+}
+
+/// Pull the `state` field out of a `target_inspect` response.
+fn target_state_from(v: &Value) -> Option<String> {
+    v.get("state").and_then(Value::as_str).map(str::to_string)
 }
 
 fn parse_receipt(v: &Value) -> Result<SubmitReceipt, Error> {
@@ -247,6 +275,27 @@ mod tests {
             let err = parse_receipt(&missing).unwrap_err();
             assert!(matches!(err, Error::Handoff { .. }), "{err:?}");
         }
+    }
+
+    #[test]
+    fn target_state_from_extracts_state_or_none() {
+        assert_eq!(
+            target_state_from(&json!({ "state": "proposed", "id": "01T" })).as_deref(),
+            Some("proposed")
+        );
+        assert_eq!(target_state_from(&json!({ "id": "01T" })), None);
+        assert_eq!(target_state_from(&json!({ "state": 7 })), None);
+    }
+
+    #[test]
+    fn default_target_state_is_none() {
+        struct Bare;
+        impl DesignerHandoff for Bare {
+            fn submit(&self, _: &CandidateSubmission) -> Result<SubmitReceipt, Error> {
+                unreachable!()
+            }
+        }
+        assert_eq!(Bare.target_state("01T").unwrap(), None);
     }
 
     #[test]
