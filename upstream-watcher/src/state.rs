@@ -36,6 +36,9 @@ pub struct PriorStatus {
     pub base_recipe_hash: Option<String>,
     /// A curator's pending manual regenerate request.
     pub regenerate_requested: bool,
+    /// Release the in-flight candidate was stamped with; a regenerate
+    /// re-submits at `base_release + 1`.
+    pub base_release: Option<u32>,
 }
 
 /// One poll's monitoring result to persist (the non-idempotency trail).
@@ -62,9 +65,15 @@ pub trait LastSeenStore {
     fn prior_status(&self, name: &str) -> PriorStatus;
     /// Persist this poll's monitoring result.
     fn write_status(&self, name: &str, w: &StatusWrite) -> Result<(), Error>;
-    /// Record the canonical body hash a freshly submitted candidate was
-    /// forked from. Stores that do not track regeneration no-op.
-    fn set_base_recipe_hash(&self, _name: &str, _hash: &str) -> Result<(), Error> {
+    /// Record the fork point of a freshly submitted candidate: the
+    /// canonical body hash it was forked from and the release it was
+    /// stamped with. Stores that do not track regeneration no-op.
+    fn record_candidate_base(
+        &self,
+        _name: &str,
+        _hash: &str,
+        _release: u32,
+    ) -> Result<(), Error> {
         Ok(())
     }
     /// Clear a manual regenerate request once honored. Stores that do
@@ -110,6 +119,7 @@ impl LastSeenStore for FileStore<'_> {
                 // regeneration; the service uses the DB-backed store.
                 base_recipe_hash: None,
                 regenerate_requested: false,
+                base_release: None,
             },
             None => PriorStatus::default(),
         }

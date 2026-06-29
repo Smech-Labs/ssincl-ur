@@ -368,10 +368,64 @@ pub fn recipe_body_hash(recipe_dir: &Path) -> Result<String, Error> {
             hasher.update(b"\0patch\0");
             hasher.update(name.as_bytes());
             hasher.update(b"\0");
-            hasher.update(&fs::read(&f).unwrap_or_default());
+            hasher.update(fs::read(&f).unwrap_or_default());
         }
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Stamp `[recipe].release` to `release` on the recipe at the root of
+/// `recipe_dir`, writing back via atomic rename. Used by a regenerate to
+/// push the re-forked candidate past the designer's N-V-R dedup. Mirrors
+/// `apply`'s section + multiline walk so only the real release line is
+/// touched.
+pub fn set_release(recipe_dir: &Path, release: u32) -> Result<(), Error> {
+    let path = recipe_path(recipe_dir);
+    let text = fs::read_to_string(&path).map_err(|source| Error::Read {
+        path: path.clone(),
+        source,
+    })?;
+    let mut out: Vec<String> = Vec::new();
+    let mut section = Section::Other;
+    let mut sources_seen = 0usize;
+    let mut multiline: Option<&'static str> = None;
+    let mut wrote = false;
+    for line in text.lines() {
+        if let Some(delim) = multiline {
+            if line.matches(delim).count() % 2 == 1 {
+                multiline = None;
+            }
+            out.push(line.to_string());
+            continue;
+        }
+        let trimmed = line.trim_start();
+        let mut emitted = line.to_string();
+        if trimmed.starts_with('[') {
+            section = header_section(trimmed, &mut sources_seen);
+        } else if let Some(key) = key_of(line) {
+            if section == Section::Recipe && key == "release" {
+                emitted = replace_int_value(line, release)
+                    .ok_or_else(|| bump_err(&path, "could not rewrite [recipe] release"))?;
+                wrote = true;
+            }
+        }
+        for delim in ["\"\"\"", "'''"] {
+            if line.matches(delim).count() % 2 == 1 {
+                multiline = Some(delim);
+                break;
+            }
+        }
+        out.push(emitted);
+    }
+    if !wrote {
+        return Err(bump_err(&path, "no [recipe] release line found"));
+    }
+    let mut result = out.join("\n");
+    if text.ends_with('\n') {
+        result.push('\n');
+    }
+    repo_layout::atomic_write(&path, result.as_bytes())
+        .map_err(|source| Error::Write { path, source })
 }
 
 /// Blank the bump-rewritten field values (`[recipe]` version/release,
@@ -1181,6 +1235,30 @@ needed = [
         std::fs::write(a.path().join("patches/0001-x.patch"), "different\n").unwrap();
         let edited = recipe_body_hash(a.path()).unwrap();
         assert_ne!(with_patch, edited);
+    }
+
+    #[test]
+    fn set_release_rewrites_only_the_recipe_release() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("recipe.toml"), RHASH).unwrap();
+        set_release(dir.path(), 7).unwrap();
+        let out = std::fs::read_to_string(dir.path().join("recipe.toml")).unwrap();
+        let doc: RecipeDoc = toml::from_str(&out).unwrap();
+        assert_eq!(doc.recipe.release, 7);
+        // Version and the body are untouched.
+        assert_eq!(doc.recipe.version, "1.4.6");
+        assert!(out.contains("version = \"9.9\" must never be rewritten"));
+    }
+
+    #[test]
+    fn set_release_errors_when_no_release_line() {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("recipe.toml"),
+            "[recipe]\nname = \"x\"\nversion = \"1\"\n",
+        )
+        .unwrap();
+        assert!(set_release(dir.path(), 2).is_err());
     }
 
     #[test]

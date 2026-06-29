@@ -127,7 +127,7 @@ pub fn submit_once_store(
     let Some(observed) = poll_once_store(&entry.config, fetcher, store)? else {
         return Ok(Outcome::Unchanged);
     };
-    submit_observed_store(entry, observed, store, fetcher, bytes, handoff_to, progress)
+    submit_observed_store(entry, observed, store, fetcher, bytes, handoff_to, None, progress)
 }
 
 /// Bump `entry`'s recipe to an explicit `version` rather than polling
@@ -198,13 +198,14 @@ pub fn bump_to_version_store(
         raw: version.to_string(),
         artifact_url: String::new(),
     };
-    submit_observed_store(entry, observed, store, fetcher, bytes, handoff_to, progress)
+    submit_observed_store(entry, observed, store, fetcher, bytes, handoff_to, None, progress)
 }
 
 /// The bump pipeline for an already-decided `observed` version: track
 /// check -> plan -> fetch + hash -> stage -> designer handoff ->
 /// advance last_seen. Shared by the poll-driven [`submit_once_with`]
 /// and the forced-version [`bump_to_version_with`].
+#[allow(clippy::too_many_arguments)]
 fn submit_observed_store(
     entry: &WatchEntry,
     observed: NewVersion,
@@ -212,6 +213,10 @@ fn submit_observed_store(
     fetcher: &dyn Fetcher,
     bytes: &dyn ByteSource,
     handoff_to: &dyn DesignerHandoff,
+    // When Some(r), stamp release r on the staged candidate instead of
+    // the bump's default 1 -- a regenerate re-emits at base_release + 1
+    // to clear the designer's N-V-R dedup.
+    release_override: Option<u32>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Outcome, Error> {
     let config = &entry.config;
@@ -270,6 +275,10 @@ fn submit_observed_store(
     let work = config.state_root.join("work").join(name);
     handoff::stage_candidate(&config.recipe_dir, &work)?;
     bump::bump_recipe(&work, &observed, &sha)?;
+    let release = release_override.unwrap_or(1);
+    if release != 1 {
+        bump::set_release(&work, release)?;
+    }
     let work_abs = std::path::absolute(&work).map_err(|source| Error::Write {
         path: work.clone(),
         source,
@@ -291,6 +300,14 @@ fn submit_observed_store(
         origin: entry.origin.clone(),
     })?;
     store.set_last_seen(name, &observed.raw)?;
+    // Record the fork point so a later poll can detect this candidate
+    // going stale against a canonical recipe that moved under it, and
+    // knows the release to bump past. Best-effort: the hand-off already
+    // succeeded, so a record failure must not unwind the submission --
+    // it only forgoes staleness tracking for this candidate.
+    if let Ok(hash) = bump::recipe_body_hash(&config.recipe_dir) {
+        let _ = store.record_candidate_base(name, &hash, release);
+    }
     Ok(Outcome::Submitted {
         observed: observed.raw,
         receipt,
@@ -493,9 +510,17 @@ impl Scheduler {
                 continue;
             }
             let name = slot.entry.name.clone();
+            let prior = store.prior_status(&name);
             let result = {
                 let mut progress = |line: &str| emit(&format!("{name}: {line}"));
-                submit_once_store(&slot.entry, store, fetcher, bytes, handoff, &mut progress)
+                match regenerate_reason(&slot.entry, &prior) {
+                    Some(reason) => regenerate(
+                        &slot.entry, &prior, reason, store, fetcher, bytes, handoff, &mut progress,
+                    ),
+                    None => {
+                        submit_once_store(&slot.entry, store, fetcher, bytes, handoff, &mut progress)
+                    }
+                }
             };
             match &result {
                 Ok(outcome) => {
@@ -517,7 +542,6 @@ impl Scheduler {
             }
             let stamp = status::now_unix();
             let last_seen = store.last_seen(&name).ok().flatten();
-            let prior = store.prior_status(&name);
             let behind = behind_state(&slot.entry, &result, last_seen.as_deref(), &prior, stamp);
             let (outcome, detail, flagged) = outcome_fields(&result);
             let w = crate::state::StatusWrite {
@@ -537,6 +561,93 @@ impl Scheduler {
         }
         reports
     }
+}
+
+/// Why the next action should be a regenerate rather than a normal
+/// poll, or `None` to poll as usual. Fires only when a candidate is in
+/// flight (a recorded fork point) and either the curator asked for it or
+/// the canonical recipe body has moved under the candidate.
+fn regenerate_reason(
+    entry: &WatchEntry,
+    prior: &crate::state::PriorStatus,
+) -> Option<&'static str> {
+    // No recorded fork point -> nothing in flight to regenerate.
+    let base = prior.base_recipe_hash.as_deref()?;
+    if prior.regenerate_requested {
+        return Some("manual request");
+    }
+    let current = bump::recipe_body_hash(&entry.config.recipe_dir).ok()?;
+    (current != base).then_some("stale base recipe")
+}
+
+/// Re-emit the in-flight candidate: re-fork the current canonical recipe,
+/// bump to the in-flight version at `base_release + 1`, and resubmit, so
+/// the designer rebuilds against the moved canonical body. Gated on the
+/// designer target still being in review (`proposed`/`blocked`); a
+/// promoted / building / abandoned / unknown target is left untouched. A
+/// manual request is cleared whether or not the regenerate fires.
+#[allow(clippy::too_many_arguments)]
+fn regenerate(
+    entry: &WatchEntry,
+    prior: &crate::state::PriorStatus,
+    reason: &str,
+    store: &dyn LastSeenStore,
+    fetcher: &dyn Fetcher,
+    bytes: &dyn ByteSource,
+    handoff: &dyn DesignerHandoff,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Outcome, Error> {
+    let name = upstream_name(&entry.config)?;
+    let manual = prior.regenerate_requested;
+    let clear_manual = |store: &dyn LastSeenStore| {
+        if manual {
+            let _ = store.clear_regenerate_requested(name);
+        }
+    };
+    // The version in flight is what the watcher last advanced to.
+    let Some(version) = store.last_seen(name)? else {
+        clear_manual(store);
+        return Ok(Outcome::Unchanged);
+    };
+    // Only re-emit over a target still in review; never resurrect a
+    // promoted/terminal one or yank a building one.
+    let regenerable = match prior.target.as_deref() {
+        Some(tid) => matches!(
+            handoff.target_state(tid)?.as_deref(),
+            Some("proposed") | Some("blocked")
+        ),
+        None => false,
+    };
+    if !regenerable {
+        progress(&format!(
+            "regenerate skipped ({reason}): target {} not in review",
+            prior.target.as_deref().unwrap_or("none"),
+        ));
+        clear_manual(store);
+        return Ok(Outcome::Unchanged);
+    }
+    let next_release = prior.base_release.unwrap_or(1).saturating_add(1);
+    progress(&format!(
+        "regenerate ({reason}): re-emit {version} at release {next_release}"
+    ));
+    let observed = NewVersion {
+        raw: version,
+        artifact_url: String::new(),
+    };
+    let result = submit_observed_store(
+        entry,
+        observed,
+        store,
+        fetcher,
+        bytes,
+        handoff,
+        Some(next_release),
+        progress,
+    );
+    // The request has been acted on; a transient submit failure re-
+    // detects staleness on the next poll if the body is still ahead.
+    clear_manual(store);
+    result
 }
 
 /// The (outcome, detail, flagged) projection of a just-finished poll.
@@ -1062,6 +1173,7 @@ mod tests {
     struct MockHandoff {
         submissions: Mutex<Vec<CandidateSubmission>>,
         refuse: bool,
+        target_state: Option<String>,
     }
 
     impl MockHandoff {
@@ -1069,6 +1181,7 @@ mod tests {
             Self {
                 submissions: Mutex::new(Vec::new()),
                 refuse: false,
+                target_state: None,
             }
         }
 
@@ -1076,11 +1189,23 @@ mod tests {
             Self {
                 submissions: Mutex::new(Vec::new()),
                 refuse: true,
+                target_state: None,
+            }
+        }
+
+        fn with_target_state(state: &str) -> Self {
+            Self {
+                target_state: Some(state.to_string()),
+                ..Self::new()
             }
         }
 
         fn count(&self) -> usize {
             self.submissions.lock().unwrap().len()
+        }
+
+        fn last(&self) -> CandidateSubmission {
+            self.submissions.lock().unwrap().last().unwrap().clone()
         }
     }
 
@@ -1098,6 +1223,10 @@ mod tests {
                 deduped: false,
                 reopened: false,
             })
+        }
+
+        fn target_state(&self, _target_id: &str) -> Result<Option<String>, Error> {
+            Ok(self.target_state.clone())
         }
     }
 
@@ -1701,5 +1830,149 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         assert_eq!(backoff(i, 2), Duration::from_secs(400));
         assert_eq!(backoff(i, 3), Duration::from_secs(800));
         assert_eq!(backoff(i, 9), Duration::from_secs(800));
+    }
+
+    // ---- regeneration ----
+
+    fn prior_with(base_hash: Option<&str>, base_release: Option<u32>, regen: bool) -> PriorStatus {
+        PriorStatus {
+            target: Some("01TGT".into()),
+            base_recipe_hash: base_hash.map(Into::into),
+            base_release,
+            regenerate_requested: regen,
+            ..PriorStatus::default()
+        }
+    }
+
+    #[test]
+    fn regenerate_reason_none_without_a_fork_point() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        assert_eq!(regenerate_reason(&e, &prior_with(None, None, false)), None);
+        // A manual request with nothing in flight is still nothing to do.
+        assert_eq!(regenerate_reason(&e, &prior_with(None, None, true)), None);
+    }
+
+    #[test]
+    fn regenerate_reason_manual_then_stale_then_clean() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let current = bump::recipe_body_hash(&e.config.recipe_dir).unwrap();
+        // Manual request wins regardless of body match.
+        assert_eq!(
+            regenerate_reason(&e, &prior_with(Some(&current), Some(1), true)),
+            Some("manual request")
+        );
+        // A moved canonical body is stale.
+        assert_eq!(
+            regenerate_reason(&e, &prior_with(Some("stale"), Some(1), false)),
+            Some("stale base recipe")
+        );
+        // Matching body, no manual request -> poll as usual.
+        assert_eq!(
+            regenerate_reason(&e, &prior_with(Some(&current), Some(1), false)),
+            None
+        );
+    }
+
+    fn inflight_db(e: &WatchEntry, base_release: u32) -> crate::db::Db {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        db.insert_if_absent(&crate::db::UpstreamRow::discovered(
+            "repo",
+            e.config.recipe_dir.display().to_string(),
+            crate::db::WatchState::Watched,
+            "github",
+            Some("owner/repo".into()),
+            None,
+            "now",
+        ))
+        .unwrap();
+        db.set_last_seen("repo", "1.2.3").unwrap();
+        let h = bump::recipe_body_hash(&e.config.recipe_dir).unwrap();
+        db.record_candidate_base("repo", &h, base_release).unwrap();
+        // The behind-tracking records the designer target the candidate
+        // lives at; the regenerate gate reads it back.
+        db.record_status(
+            "repo",
+            &crate::db::StatusUpdate {
+                last_poll: 1,
+                outcome: "submitted",
+                detail: "",
+                flagged: false,
+                consecutive_failures: 0,
+                available: Some("1.2.3"),
+                behind_since: Some(1),
+                target: Some("01TGT"),
+            },
+        )
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn regenerate_resubmits_at_next_release_when_target_in_review() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let db = inflight_db(&e, 3);
+        let store = crate::db::DbStore::new(&db);
+        db.request_regenerate("repo").unwrap();
+        let prior = store.prior_status("repo");
+        let h = MockHandoff::with_target_state("proposed");
+        let fetcher = SeqFetcher::new(&[(200, "[]")]);
+        let out = regenerate(
+            &e, &prior, "manual request", &store, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {},
+        )
+        .unwrap();
+        assert!(matches!(out, Outcome::Submitted { .. }));
+        // Re-emitted the in-flight version at base_release + 1.
+        let staged = std::fs::read_to_string(h.last().recipe_dir.join("recipe.toml")).unwrap();
+        assert!(staged.contains("version = \"1.2.3\""), "{staged}");
+        assert!(staged.contains("release = 4"), "{staged}");
+        // The fork point advanced and the manual flag cleared.
+        let row = db.get("repo").unwrap().unwrap();
+        assert_eq!(row.base_release, Some(4));
+        assert!(!row.regenerate_requested);
+    }
+
+    #[test]
+    fn regenerate_skips_and_clears_flag_when_target_not_in_review() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let db = inflight_db(&e, 3);
+        let store = crate::db::DbStore::new(&db);
+        db.request_regenerate("repo").unwrap();
+        let prior = store.prior_status("repo");
+        // A promoted target must never be re-emitted over.
+        let h = MockHandoff::with_target_state("promoted");
+        let fetcher = SeqFetcher::new(&[]);
+        let out = regenerate(
+            &e, &prior, "manual request", &store, &fetcher, &StaticBytes(b""), &h, &mut |_| {},
+        )
+        .unwrap();
+        assert!(matches!(out, Outcome::Unchanged));
+        assert_eq!(h.count(), 0, "no submission to a promoted target");
+        // The manual request is consumed so it does not loop forever.
+        assert!(!db.get("repo").unwrap().unwrap().regenerate_requested);
+        // base_release untouched (no new candidate filed).
+        assert_eq!(db.get("repo").unwrap().unwrap().base_release, Some(3));
+    }
+
+    #[test]
+    fn regenerate_skips_when_no_target_recorded() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let db = inflight_db(&e, 3);
+        let store = crate::db::DbStore::new(&db);
+        let mut prior = store.prior_status("repo");
+        prior.target = None;
+        prior.regenerate_requested = true;
+        let h = MockHandoff::with_target_state("proposed");
+        let fetcher = SeqFetcher::new(&[]);
+        let out = regenerate(
+            &e, &prior, "manual request", &store, &fetcher, &StaticBytes(b""), &h, &mut |_| {},
+        )
+        .unwrap();
+        assert!(matches!(out, Outcome::Unchanged));
+        assert_eq!(h.count(), 0);
     }
 }

@@ -18,12 +18,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::Error;
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
     (2, include_str!("../migrations/0002_events.sql")),
     (3, include_str!("../migrations/0003_regeneration.sql")),
+    (4, include_str!("../migrations/0004_base_release.sql")),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +124,9 @@ pub struct UpstreamRow {
     /// Curator's manual "re-emit this candidate" flag; honored and
     /// cleared by the watcher on its next poll.
     pub regenerate_requested: bool,
+    /// Release the in-flight candidate was stamped with; a regenerate
+    /// re-submits at `base_release + 1`. None when none is in flight.
+    pub base_release: Option<u32>,
 }
 
 impl UpstreamRow {
@@ -164,6 +168,7 @@ impl UpstreamRow {
             target: None,
             base_recipe_hash: None,
             regenerate_requested: false,
+            base_release: None,
         }
     }
 }
@@ -190,7 +195,7 @@ pub struct Db {
 const COLS: &str = "name, state, backend, backend_param, backend_extra, track, closure, \
      poll_interval, api_base, source, disable_reason, recipe_dir, added_at, last_seen, \
      last_poll, outcome, detail, flagged, consecutive_failures, available, behind_since, target, \
-     base_recipe_hash, regenerate_requested";
+     base_recipe_hash, regenerate_requested, base_release";
 
 impl Db {
     pub fn open_or_init(path: &Path) -> Result<Self, Error> {
@@ -261,7 +266,7 @@ impl Db {
             &format!(
                 "INSERT OR IGNORE INTO upstreams ({COLS}) VALUES \
                  (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,\
-                  ?23,?24)"
+                  ?23,?24,?25)"
             ),
             params![
                 row.name,
@@ -288,6 +293,7 @@ impl Db {
                 row.target,
                 row.base_recipe_hash,
                 row.regenerate_requested as i64,
+                row.base_release.map(|v| v as i64),
             ],
         )?;
         Ok(n > 0)
@@ -410,13 +416,20 @@ impl Db {
         Ok(())
     }
 
-    /// Record the canonical recipe-body hash the just-submitted candidate
-    /// was forked from. Read back on later polls to detect staleness.
-    /// Leaves last_seen and the monitoring trail alone.
-    pub fn set_base_recipe_hash(&self, name: &str, hash: &str) -> Result<(), Error> {
+    /// Record the fork point of the just-submitted candidate: the
+    /// canonical body hash it was forked from and the release it was
+    /// stamped with. Read back on later polls to detect staleness and to
+    /// compute the next regenerate's release. Leaves last_seen and the
+    /// monitoring trail alone.
+    pub fn record_candidate_base(
+        &self,
+        name: &str,
+        hash: &str,
+        release: u32,
+    ) -> Result<(), Error> {
         self.conn.execute(
-            "UPDATE upstreams SET base_recipe_hash = ?2 WHERE name = ?1",
-            params![name, hash],
+            "UPDATE upstreams SET base_recipe_hash = ?2, base_release = ?3 WHERE name = ?1",
+            params![name, hash, release as i64],
         )?;
         Ok(())
     }
@@ -469,6 +482,7 @@ impl crate::state::LastSeenStore for DbStore<'_> {
                 target: r.target,
                 base_recipe_hash: r.base_recipe_hash,
                 regenerate_requested: r.regenerate_requested,
+                base_release: r.base_release,
             },
             _ => crate::state::PriorStatus::default(),
         }
@@ -493,6 +507,14 @@ impl crate::state::LastSeenStore for DbStore<'_> {
         let _ = self.db.append_event(name, w.last_poll, w.outcome, w.detail);
         Ok(())
     }
+
+    fn record_candidate_base(&self, name: &str, hash: &str, release: u32) -> Result<(), Error> {
+        self.db.record_candidate_base(name, hash, release)
+    }
+
+    fn clear_regenerate_requested(&self, name: &str) -> Result<(), Error> {
+        self.db.clear_regenerate_requested(name)
+    }
 }
 
 fn row_from(r: &rusqlite::Row) -> rusqlite::Result<UpstreamRow> {
@@ -500,6 +522,7 @@ fn row_from(r: &rusqlite::Row) -> rusqlite::Result<UpstreamRow> {
     let last_poll: Option<i64> = r.get(14)?;
     let behind_since: Option<i64> = r.get(20)?;
     let regenerate_requested: i64 = r.get(23)?;
+    let base_release: Option<i64> = r.get(24)?;
     Ok(UpstreamRow {
         name: r.get(0)?,
         state: WatchState::parse(&r.get::<_, String>(1)?),
@@ -525,6 +548,7 @@ fn row_from(r: &rusqlite::Row) -> rusqlite::Result<UpstreamRow> {
         target: r.get(21)?,
         base_recipe_hash: r.get(22)?,
         regenerate_requested: regenerate_requested != 0,
+        base_release: base_release.map(|v| v as u32),
     })
 }
 
@@ -611,20 +635,20 @@ mod tests {
     }
 
     #[test]
-    fn base_recipe_hash_round_trips_without_touching_last_seen() {
+    fn candidate_base_round_trips_without_touching_last_seen() {
         let db = Db::open_in_memory().unwrap();
         db.insert_if_absent(&discovered("zlib")).unwrap();
         db.set_last_seen("zlib", "1.3.1").unwrap();
-        db.set_base_recipe_hash("zlib", "deadbeef").unwrap();
+        db.record_candidate_base("zlib", "deadbeef", 1).unwrap();
         let got = db.get("zlib").unwrap().unwrap();
         assert_eq!(got.base_recipe_hash.as_deref(), Some("deadbeef"));
+        assert_eq!(got.base_release, Some(1));
         assert_eq!(got.last_seen.as_deref(), Some("1.3.1"));
         // Overwriting replaces, never appends.
-        db.set_base_recipe_hash("zlib", "cafef00d").unwrap();
-        assert_eq!(
-            db.get("zlib").unwrap().unwrap().base_recipe_hash.as_deref(),
-            Some("cafef00d")
-        );
+        db.record_candidate_base("zlib", "cafef00d", 2).unwrap();
+        let got = db.get("zlib").unwrap().unwrap();
+        assert_eq!(got.base_recipe_hash.as_deref(), Some("cafef00d"));
+        assert_eq!(got.base_release, Some(2));
     }
 
     #[test]
@@ -644,7 +668,7 @@ mod tests {
     fn record_status_preserves_regeneration_columns() {
         let db = Db::open_in_memory().unwrap();
         db.insert_if_absent(&discovered("zlib")).unwrap();
-        db.set_base_recipe_hash("zlib", "deadbeef").unwrap();
+        db.record_candidate_base("zlib", "deadbeef", 1).unwrap();
         db.request_regenerate("zlib").unwrap();
         db.record_status(
             "zlib",
