@@ -1408,6 +1408,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             available: Some(available.into()),
             behind_since: Some(since),
             target: target.map(Into::into),
+            ..PriorStatus::default()
         }
     }
 

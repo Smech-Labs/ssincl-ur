@@ -30,6 +30,12 @@ pub struct PriorStatus {
     pub available: Option<String>,
     pub behind_since: Option<u64>,
     pub target: Option<String>,
+    /// Canonical body hash the in-flight candidate was forked from
+    /// (None when no candidate is in flight or the store does not track
+    /// it). Drives staleness detection.
+    pub base_recipe_hash: Option<String>,
+    /// A curator's pending manual regenerate request.
+    pub regenerate_requested: bool,
 }
 
 /// One poll's monitoring result to persist (the non-idempotency trail).
@@ -56,6 +62,16 @@ pub trait LastSeenStore {
     fn prior_status(&self, name: &str) -> PriorStatus;
     /// Persist this poll's monitoring result.
     fn write_status(&self, name: &str, w: &StatusWrite) -> Result<(), Error>;
+    /// Record the canonical body hash a freshly submitted candidate was
+    /// forked from. Stores that do not track regeneration no-op.
+    fn set_base_recipe_hash(&self, _name: &str, _hash: &str) -> Result<(), Error> {
+        Ok(())
+    }
+    /// Clear a manual regenerate request once honored. Stores that do
+    /// not track regeneration no-op.
+    fn clear_regenerate_requested(&self, _name: &str) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 /// The file-backed [`LastSeenStore`] over a watcher state root.
@@ -90,6 +106,10 @@ impl LastSeenStore for FileStore<'_> {
                 available: r.available,
                 behind_since: r.behind_since,
                 target: r.target,
+                // The file-backed store (one-shot CLI) does not track
+                // regeneration; the service uses the DB-backed store.
+                base_recipe_hash: None,
+                regenerate_requested: false,
             },
             None => PriorStatus::default(),
         }
