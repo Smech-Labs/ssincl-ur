@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use pkg_format::Manifest;
+use sha2::{Digest, Sha256};
 
 use crate::Error;
 
@@ -47,6 +48,15 @@ pub struct InstalledPackage {
     pub release: u32,
     pub arch: String,
     pub file_count: usize,
+    /// SHA-256 (hex) of the payload extracted into the sysroot -- the
+    /// content key under `data/`. The replay key for buildroot
+    /// attestation: two builds of the same N-V-R with different content
+    /// carry different `payload_sha256`, so a name/N-V-R list cannot
+    /// stand in for it.
+    pub payload_sha256: String,
+    /// SHA-256 (hex) of the source `pkg-meta` bytes this package resolved
+    /// from. Pins the input's signed metadata, not just its payload bytes.
+    pub manifest_sha256: String,
     /// Root of the stage repo in `AssembleRequest.stage_repos` this
     /// package actually resolved from (first repo in the priority
     /// chain that owned it). Callers map this back to a repo name.
@@ -184,7 +194,7 @@ fn extract_one(
     // (name, subpkg) wins. stage-dev typically comes first so
     // urlinux-built packages shadow the bootstrap seed.
     let (resolved_repo, manifest_path) = resolve_manifest(stage_repos, &name, &subpkg)?;
-    let manifest = load_manifest(&manifest_path)?;
+    let (manifest, manifest_sha256) = load_manifest(&manifest_path)?;
     let payload = repo_layout::data_path(resolved_repo, &manifest.payload.sha256)
         .map_err(|e| {
             Error::Io(std::io::Error::new(
@@ -200,6 +210,8 @@ fn extract_one(
         release: manifest.package.release,
         arch: manifest.package.arch.clone(),
         file_count: manifest.files.len(),
+        payload_sha256: manifest.payload.sha256.clone(),
+        manifest_sha256,
         origin: resolved_repo.to_path_buf(),
     };
     Ok((pkg, manifest.payload.size, pending))
@@ -368,15 +380,16 @@ fn walk_pkg_metas(root: &Path) -> Result<Vec<PathBuf>, Error> {
     Ok(out)
 }
 
-fn load_manifest(path: &Path) -> Result<Manifest, Error> {
+fn load_manifest(path: &Path) -> Result<(Manifest, String), Error> {
     let bytes = fs::read(path).map_err(|e| Error::Read {
         path: path.to_path_buf(),
         source: e,
     })?;
-    pkg_format::parse(&bytes).map_err(|e| Error::Parse {
+    let manifest = pkg_format::parse(&bytes).map_err(|e| Error::Parse {
         path: path.to_path_buf(),
         source: e,
-    })
+    })?;
+    Ok((manifest, hex::encode(Sha256::digest(&bytes))))
 }
 
 fn extract(
@@ -666,6 +679,13 @@ mod tests {
         assert_eq!(summary.installed.len(), 1);
         assert_eq!(summary.installed[0].name, "demo");
         assert_eq!(summary.installed[0].file_count, 1);
+        // The payload + manifest content hashes are surfaced, not dropped:
+        // both are valid 64-char sha256 hex, and payload_sha256 matches the
+        // blob the manifest points at.
+        assert_eq!(summary.installed[0].payload_sha256.len(), 64);
+        assert_eq!(summary.installed[0].manifest_sha256.len(), 64);
+        let blob = repo_layout::data_path(&repo, &summary.installed[0].payload_sha256).unwrap();
+        assert!(blob.is_file(), "payload_sha256 must address the extracted blob");
     }
 
     #[test]

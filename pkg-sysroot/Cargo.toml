@@ -15,8 +15,8 @@ pkg-resolve = { path = "../pkg-resolve" }
 pkg-payload = { path = "../pkg-payload" }
 repo-layout = { path = "../repo-layout" }
 thiserror = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-sha2 = { workspace = true }
-hex = { workspace = true }

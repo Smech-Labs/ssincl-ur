@@ -33,7 +33,7 @@ use crate::Error;
 /// changes for reasons not visible in the buildroot's `pkgs/` content
 /// (e.g. a change to which subpackages count as build-relevant). Folded
 /// into the cache key so such a change invalidates every prior template.
-const FORMAT_VERSION: &str = "floor-v3";
+const FORMAT_VERSION: &str = "floor-v4";
 
 /// A materialization-ready floor: a read-only template tree plus the
 /// metadata `assemble_sysroot_if_needed` needs to finish the sysroot.
@@ -63,6 +63,8 @@ struct FloorPkg {
     release: u32,
     arch: String,
     file_count: usize,
+    payload_sha256: String,
+    manifest_sha256: String,
     origin: PathBuf,
 }
 
@@ -319,6 +321,8 @@ fn to_floorpkg(p: &pkg_sysroot::InstalledPackage) -> FloorPkg {
         release: p.release,
         arch: p.arch.clone(),
         file_count: p.file_count,
+        payload_sha256: p.payload_sha256.clone(),
+        manifest_sha256: p.manifest_sha256.clone(),
         origin: p.origin.clone(),
     }
 }
@@ -331,6 +335,8 @@ fn from_floorpkg(p: &FloorPkg) -> pkg_sysroot::InstalledPackage {
         release: p.release,
         arch: p.arch.clone(),
         file_count: p.file_count,
+        payload_sha256: p.payload_sha256.clone(),
+        manifest_sha256: p.manifest_sha256.clone(),
         origin: p.origin.clone(),
     }
 }
@@ -589,6 +595,8 @@ mod tests {
                 release: 1,
                 arch: "x86_64".into(),
                 file_count: 7,
+                payload_sha256: "00".repeat(32),
+                manifest_sha256: "11".repeat(32),
                 origin: buildroot.clone(),
             }],
         };

@@ -2138,6 +2138,8 @@ mod tests {
             release,
             arch: "x86_64".to_string(),
             file_count: 0,
+            payload_sha256: String::new(),
+            manifest_sha256: String::new(),
             origin: std::path::PathBuf::from("/stage0"),
         }
     }
@@ -2842,6 +2844,8 @@ mod tests {
             release: 7,
             arch: "x86_64".into(),
             file_count: 12,
+            payload_sha256: String::new(),
+            manifest_sha256: String::new(),
             origin: std::path::PathBuf::from("/x"),
         };
         assert_eq!(

@@ -27,6 +27,8 @@ fn installed_package_is_pub() {
         release: 1,
         arch: "x86_64".into(),
         file_count: 7,
+        payload_sha256: "00".repeat(32),
+        manifest_sha256: "11".repeat(32),
         origin: PathBuf::from("/stage0"),
     };
     assert_eq!(p.name, "x");
