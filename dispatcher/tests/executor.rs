@@ -193,6 +193,7 @@ fn dispatch(fx: &Fixture, mode: BuildMode) -> dispatcher::RunId {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
+            release_override: None,
         },
         mode,
         trigger: Trigger::Scheduled,

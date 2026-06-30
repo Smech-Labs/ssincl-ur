@@ -130,6 +130,7 @@ impl Daemon {
             executor,
             registries: Arc::new(config.registries.clone()),
             stage_repos: Arc::new(config.stage_repos.clone()),
+            default_buildroot_repo: config.default_buildroot_repo.clone(),
             converge: config.converge.clone(),
             events: bus,
             state_dir: config.state_dir.clone(),
@@ -581,9 +582,17 @@ pub(crate) async fn converge_once(
     let registries = app.registries.clone();
     let stage_repos = app.stage_repos.clone();
     let cfg = app.converge.clone();
+    let default_buildroot_repo = app.default_buildroot_repo.clone();
     let only = only_registry.map(|s| s.to_string());
     let plan = tokio::task::spawn_blocking(move || {
-        compute_pass_plan(&*store, &registries, &stage_repos, &cfg, only.as_deref())
+        compute_pass_plan(
+            &*store,
+            &registries,
+            &stage_repos,
+            &cfg,
+            &default_buildroot_repo,
+            only.as_deref(),
+        )
     })
     .await;
     let plan = match plan {
@@ -600,11 +609,12 @@ pub(crate) async fn converge_once(
         suppressed: plan.suppressed,
         dispatched: Vec::new(),
     };
-    for (registry, recipe, mode, fingerprint) in plan.dispatch {
+    for (registry, recipe, mode, fingerprint, release_override) in plan.dispatch {
         let req = DispatchRequest {
             kind: DispatchKind::Registry {
                 registry: registry.clone(),
                 recipe: Some(recipe.clone()),
+                release_override,
             },
             mode,
             trigger: Trigger::Scheduled,
@@ -804,7 +814,7 @@ pub(crate) fn registry_backoff_guards(
 /// for it, so the caller can stamp it on the minted job for the failure
 /// backoff to compare against later.
 struct PassPlan {
-    dispatch: Vec<(RegistryName, RecipeName, BuildMode, String)>,
+    dispatch: Vec<(RegistryName, RecipeName, BuildMode, String, Option<u64>)>,
     buildable: usize,
     blocked: usize,
     built: usize,
@@ -852,6 +862,7 @@ fn compute_pass_plan(
     registries: &[RegistryConfig],
     stage_repos: &[StageRepoConfig],
     cfg: &ConvergeConfig,
+    default_buildroot_repo: &str,
     only: Option<&str>,
 ) -> PassPlan {
     let mut plan = PassPlan {
@@ -928,8 +939,12 @@ fn compute_pass_plan(
             .map(|run| run.id.as_str().to_string())
             .collect();
         let guards = registry_guards(&rows, &reg_run_ids);
+        // The floor this registry's builds are judged against: a present
+        // build floored on anything else is stale and re-floors.
+        let current_floor = reg.buildroot_repo.as_deref().unwrap_or(default_buildroot_repo);
         let plan_started = std::time::Instant::now();
-        let registry_plan = crate::convergence::plan_registry(&registry, &stage.root, &cfg.arch);
+        let registry_plan =
+            crate::convergence::plan_registry(&registry, &stage.root, &cfg.arch, Some(current_floor));
         deploy_env::perf_log(&format!(
             "dispatcher: [converge] {} recipes={} load={load_ms} ms plan={} ms",
             reg.name,
@@ -980,11 +995,26 @@ fn compute_pass_plan(
             // the dep state this build consumes.
             let fingerprint =
                 crate::convergence::dep_fingerprint(&registry, &recipe, &stage.root, &cfg.arch);
+            // The release this build must land at: the recipe's authored
+            // release, bumped past any present (stale) build so a re-floor
+            // lands flat. `None` when the recipe is unknown (can't happen
+            // for a recipe select_dispatch returned) -> authored fallback
+            // downstream.
+            let release_override = registry.recipes.get(&recipe).map(|rec| {
+                crate::convergence::effective_release(
+                    &stage.root,
+                    rec.name.as_str(),
+                    &rec.version,
+                    rec.release,
+                    &cfg.arch,
+                )
+            });
             plan.dispatch.push((
                 RegistryName::from(reg.name.as_str()),
                 RecipeName::from(recipe.as_str()),
                 reg.default_mode,
                 fingerprint,
+                release_override,
             ));
             budget -= 1;
         }

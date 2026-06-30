@@ -124,7 +124,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
                 .ok_or_else(|| Error::RegistryUnknown(run.registry.as_str().to_string()))?;
             let mut registry = autobuilder_deps::load(&registry_cfg.local_path)?;
             let recipe_name = autobuilder_deps::RecipeName::from(job.recipe.as_str());
-            registry.recipes.remove(&recipe_name).ok_or_else(|| {
+            let mut r = registry.recipes.remove(&recipe_name).ok_or_else(|| {
                 Error::Publish {
                     message: format!(
                         "recipe '{}' not in registry '{}'",
@@ -132,7 +132,14 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
                         run.registry.as_str()
                     ),
                 }
-            })?
+            })?;
+            // The job's release is authoritative for a registry build:
+            // it equals the recipe's authored release except when the
+            // convergence planner bumped it past a floor-stale build so a
+            // re-floor lands flat. Apply it before the build so manifest,
+            // signature, provenance, and source_date_epoch all agree.
+            r.release = job.release;
+            r
         }
         Some(recipe_path) => {
             build_scratch_recipe_ref(&std::path::PathBuf::from(recipe_path))?

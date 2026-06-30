@@ -54,6 +54,7 @@ fn dispatch_request_round_trips_via_json() {
         kind: DispatchKind::Registry {
             registry: "native".into(),
             recipe: Some("m4".into()),
+            release_override: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Manual {
@@ -342,6 +343,7 @@ fn stubs_satisfy_traits() {
             kind: DispatchKind::Registry {
                 registry: "x".into(),
                 recipe: None,
+                release_override: None,
             },
             mode: BuildMode::Release,
             trigger: Trigger::Scheduled,

@@ -212,6 +212,7 @@ async fn executor_publishes_state_change_events_to_bus() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
+            release_override: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -274,6 +275,7 @@ async fn refused_transition_does_not_publish() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
+            release_override: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,

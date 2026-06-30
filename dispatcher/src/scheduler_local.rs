@@ -112,11 +112,12 @@ impl LocalScheduler {
         &self,
         registry: RegistryName,
         recipe: Option<RecipeName>,
+        release_override: Option<u64>,
         mode: BuildMode,
         trigger: Trigger,
     ) -> Result<RunId, Error> {
         if let Some(name) = recipe {
-            return self.dispatch_single_recipe(registry, name, mode, trigger);
+            return self.dispatch_single_recipe(registry, name, release_override, mode, trigger);
         }
 
         let cfg = self.lookup_registry(&registry)?;
@@ -193,6 +194,7 @@ impl LocalScheduler {
         &self,
         registry: RegistryName,
         recipe: RecipeName,
+        release_override: Option<u64>,
         mode: BuildMode,
         trigger: Trigger,
     ) -> Result<RunId, Error> {
@@ -245,7 +247,7 @@ impl LocalScheduler {
             log_path: None,
             failure_kind: None,
             version: nvr.map(|r| r.version.clone()).unwrap_or_default(),
-            release: nvr.map(|r| r.release).unwrap_or(0),
+            release: release_override.or_else(|| nvr.map(|r| r.release)).unwrap_or(0),
             check: None,
         };
         self.state.create_job(&job)?;
@@ -371,9 +373,11 @@ impl Scheduler for LocalScheduler {
     fn dispatch_run(&self, req: DispatchRequest) -> Result<RunId, Error> {
         let DispatchRequest { kind, mode, trigger } = req;
         match kind {
-            DispatchKind::Registry { registry, recipe } => {
-                self.dispatch_registry(registry, recipe, mode, trigger)
-            }
+            DispatchKind::Registry {
+                registry,
+                recipe,
+                release_override,
+            } => self.dispatch_registry(registry, recipe, release_override, mode, trigger),
             DispatchKind::Scratch {
                 recipe_path,
                 stage_repo,

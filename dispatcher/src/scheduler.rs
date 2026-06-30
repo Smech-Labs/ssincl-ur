@@ -30,6 +30,14 @@ pub enum DispatchKind {
         registry: RegistryName,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recipe: Option<RecipeName>,
+        /// Release the minted job must build/sign/publish at, overriding
+        /// the recipe's authored `release`. Set by the convergence
+        /// planner to the next free release when a present build is
+        /// floor-stale, so the re-floor lands flat without a path-
+        /// immutability collision. `None` (the full-registry walk and
+        /// every non-convergence dispatch) keeps the authored release.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        release_override: Option<u64>,
     },
     /// Build one recipe rooted at `recipe_path` on the daemon host,
     /// publishing to `stage_repo`. No registry walk, no closure

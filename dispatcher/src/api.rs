@@ -65,6 +65,10 @@ pub struct AppState {
     /// (resolving a registry's `default_stage_repo` to an on-disk
     /// root).
     pub stage_repos: Arc<Vec<StageRepoConfig>>,
+    /// Default buildroot repo a registry floors on when it sets no
+    /// `buildroot_repo`. The convergence floor-staleness check judges a
+    /// registry's present builds against `reg.buildroot_repo` or this.
+    pub default_buildroot_repo: String,
     /// Convergence policy (arch + concurrency cap) shared by the
     /// daemon driver and the `POST /api/v1/converge` one-shot.
     pub converge: ConvergeConfig,
@@ -519,6 +523,7 @@ async fn submit_job(
                 crate::scheduler::DispatchKind::Registry {
                     registry: reg.clone(),
                     recipe: req.recipe.clone(),
+                    release_override: None,
                 },
             )
         }
@@ -745,6 +750,7 @@ async fn converge_status(
     let registries = app.registries.clone();
     let stage_repos = app.stage_repos.clone();
     let arch = app.converge.arch.clone();
+    let default_buildroot_repo = app.default_buildroot_repo.clone();
     let store = app.store.clone();
     let backoff = crate::convergence::BackoffCfg {
         retry_base_secs: app.converge.retry_base_secs,
@@ -773,11 +779,16 @@ async fn converge_status(
                             &reg.name,
                             &reg.default_stage_repo,
                         );
+                        let current_floor = reg
+                            .buildroot_repo
+                            .as_deref()
+                            .unwrap_or(default_buildroot_repo.as_str());
                         crate::convergence::convergence_status(
                             &reg.name,
                             &registry,
                             &stage.root,
                             &arch,
+                            Some(current_floor),
                             &guards,
                             now,
                             &backoff,
