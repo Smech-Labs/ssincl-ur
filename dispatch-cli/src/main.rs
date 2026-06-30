@@ -256,7 +256,8 @@ fn rebuild_world(args: &[String]) -> Result<(), Error> {
 fn converge(args: &[String]) -> Result<(), Error> {
     let registry = parse_flag(args, "--registry");
     let body = serde_json::to_vec(&serde_json::json!({ "registry": registry }))?;
-    let (status, resp) = call("POST", "/api/v1/converge", Some(&body), true)?;
+    let (status, resp) =
+        call_timeout("POST", "/api/v1/converge", Some(&body), true, HEAVY_CALL_TIMEOUT)?;
     check_status(status, &resp)?;
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
     let count = |k: &str| v.get(k).and_then(|n| n.as_u64()).unwrap_or(0);
@@ -291,7 +292,8 @@ fn round(args: &[String]) -> Result<(), Error> {
         "stage1": stage1,
         "stage2": stage2,
     }))?;
-    let (status, resp) = call("POST", "/api/v1/round", Some(&body), true)?;
+    let (status, resp) =
+        call_timeout("POST", "/api/v1/round", Some(&body), true, HEAVY_CALL_TIMEOUT)?;
     check_status(status, &resp)?;
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
     println!("round: {}", round_summary(&v));
@@ -313,7 +315,7 @@ fn closed_check(args: &[String]) -> Result<(), Error> {
         path.push_str(&format!("&repo={repo}"));
     }
     let (status, resp) =
-        call_timeout("GET", &path, true, std::time::Duration::from_secs(300))?;
+        call_timeout("GET", &path, None, true, HEAVY_CALL_TIMEOUT)?;
     check_status(status, &resp)?;
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
     let repo = v.get("repo").and_then(|x| x.as_str()).unwrap_or("?");
@@ -603,13 +605,20 @@ fn call(
     Ok((resp.status, resp.body))
 }
 
-/// `call` with a custom read timeout, for endpoints whose work can
-/// outlast the default (the closed-set check re-reads a whole stage
-/// repo and resolves every recipe's closure -- tens of seconds on the
-/// full dev registry).
+/// Read timeout for endpoints whose server-side work can outlast the
+/// default: `closed-check` re-reads a whole stage repo and resolves every
+/// recipe's closure; `round` re-reads two stage repos and diffs every
+/// target; `converge` resolves the full registry closure. The default
+/// timeout expires mid-work and the UDS read returns EAGAIN.
+const HEAVY_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// `call` with a custom read timeout, for the heavy endpoints above.
+/// Mirrors `call`'s body handling so POSTs (`round`, `converge`) can use
+/// it, not just GETs (`closed-check`).
 fn call_timeout(
     method: &str,
     path: &str,
+    body: Option<&[u8]>,
     need_auth: bool,
     timeout: std::time::Duration,
 ) -> Result<(u16, Vec<u8>), Error> {
@@ -619,13 +628,16 @@ fn call_timeout(
         let tok = resolve_token()?;
         headers.push(("authorization".into(), format!("Bearer {tok}")));
     }
+    if body.is_some() {
+        headers.push(("content-type".into(), "application/json".into()));
+    }
     let header_refs: Vec<(&str, &str)> = headers
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     let resp = uds_http::Client::new(&socket)
         .timeout(timeout)
-        .request(method, path, &header_refs, None)?;
+        .request(method, path, &header_refs, body)?;
     Ok((resp.status, resp.body))
 }
 
