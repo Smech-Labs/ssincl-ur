@@ -813,10 +813,10 @@ fn run_real_pipeline(
 
     // Buildroot attestation: record exactly which input artifacts (by
     // content hash) formed this build's sysroot, plus the assembly facts
-    // a third party needs to replay it. For now the canonical record is
-    // written to the job work dir for inspection; content-addressed
-    // storage into the repo + the pkg-meta stub + the stage-key signature
-    // land in later slices (docs/design/buildroot-attestation.md).
+    // a third party needs to replay it. The record is signed with the
+    // stage key, content-addressed into the repo's provenance/ store, and
+    // a stub is written beside each output's pkg-meta pointing at it
+    // (docs/design/buildroot-attestation.md).
     let outputs: Vec<crate::provenance::OutputRef> = result
         .manifests
         .iter()
@@ -830,7 +830,7 @@ fn run_real_pipeline(
         })
         .collect();
     let winning_probe = winning_probes.join("+");
-    let record = build_provenance_record(
+    let mut record = build_provenance_record(
         job_id,
         registry,
         registry_sha,
@@ -840,20 +840,27 @@ fn run_real_pipeline(
         buildroot_inputs,
         outputs,
     );
-    let prov_path = job_work.join("provenance.toml");
-    match std::fs::write(&prov_path, record.canonical_bytes()) {
-        Ok(()) => eprintln!(
-            "worker: buildroot provenance recorded ({} input(s), {} output(s), probe [{}]) -> {}",
-            record.input.len(),
-            record.output.len(),
-            winning_probe,
-            prov_path.display(),
-        ),
-        Err(e) => eprintln!(
-            "worker: failed to write provenance record {}: {e}",
-            prov_path.display()
-        ),
-    }
+    // Sign the canonical body with the stage key, then store body +
+    // [signature] content-addressed by the blob's own sha256.
+    let body = record.canonical_bytes();
+    let sig = pkg_sign::sign_bytes(&privkey, &body);
+    record.signature = Some(crate::provenance::Signature {
+        algorithm: "ed25519".to_string(),
+        public_key: pkg_sign::encode_pubkey(&privkey.public_key()),
+        value: sig.to_hex(),
+    });
+    let blob = record.signed_bytes();
+    let record_sha = sha256_hex(&blob);
+    let stub = crate::provenance::stub_bytes(job_id, &format!("sha256:{record_sha}"));
+    publisher.write_provenance_record(publish_target, &record_sha, &blob, &stub, &record.output)?;
+    eprintln!(
+        "worker: buildroot provenance recorded ({} input(s), {} output(s), probe [{}]) -> provenance/{} (+{} stub(s))",
+        record.input.len(),
+        record.output.len(),
+        winning_probe,
+        record_sha,
+        record.output.len(),
+    );
 
     // Package check (Part 1, docs/design/package-testing.md): run the
     // recipe's own test suite ONCE, against the retained build-1 tree --
@@ -1591,6 +1598,7 @@ fn build_provenance_record(
         },
         input: inputs,
         output: outputs,
+        signature: None,
     }
 }
 

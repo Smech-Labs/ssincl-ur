@@ -75,10 +75,20 @@ pub struct RecipeSection {
     pub source_sha256: String,
 }
 
-/// A full buildroot attestation, minus the `[signature]` block (added at
-/// sign time in a later slice). [`canonical_bytes`](Record::canonical_bytes)
-/// is exactly the byte form the signature will cover and the content
-/// address will hash.
+/// The `[signature]` block: the stage hot key over the record's
+/// [`canonical_bytes`](Record::canonical_bytes) (the body without this
+/// block). Same field shape as a pkg-meta signature.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signature {
+    pub algorithm: String,
+    pub public_key: String,
+    pub value: String,
+}
+
+/// A full buildroot attestation. [`canonical_bytes`](Record::canonical_bytes)
+/// is the body the stage key signs (and the verifier recomputes);
+/// [`signed_bytes`](Record::signed_bytes) is the stored blob (body +
+/// `[signature]`), whose sha256 is its content address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub buildroot: Header,
@@ -87,6 +97,38 @@ pub struct Record {
     pub input: Vec<InputRef>,
     #[serde(default, rename = "output")]
     pub output: Vec<OutputRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Signature>,
+}
+
+/// The unsigned discovery stub written beside each output's pkg-meta.
+/// A pointer at the content-addressed record, no trust of its own --
+/// trust flows through the record's signature and signed `[[output]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stub {
+    pub provenance: StubBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StubBody {
+    pub schema: u32,
+    pub build_id: String,
+    /// The record blob, as `sha256:<hex>`.
+    pub record: String,
+}
+
+/// Serialize a stub pointing at `record` (a `sha256:<hex>` string).
+pub fn stub_bytes(build_id: &str, record: &str) -> Vec<u8> {
+    let stub = Stub {
+        provenance: StubBody {
+            schema: SCHEMA,
+            build_id: build_id.to_string(),
+            record: record.to_string(),
+        },
+    };
+    toml::to_string(&stub)
+        .expect("provenance stub serializes to TOML")
+        .into_bytes()
 }
 
 fn input_key(i: &InputRef) -> (&str, &str, &str, &str, u32, &str) {
@@ -98,17 +140,36 @@ fn output_key(o: &OutputRef) -> (&str, &str, &str, u32, &str) {
 }
 
 impl Record {
-    /// Deterministic TOML: `input`/`output` sorted by their coordinate,
+    /// Deterministic copy: `input`/`output` sorted by their coordinate,
     /// struct field order fixed by declaration. Same logical record ->
     /// same bytes, regardless of the order passes assembled the inputs.
-    pub fn canonical_bytes(&self) -> Vec<u8> {
+    fn sorted(&self) -> Record {
         let mut c = self.clone();
         c.input.sort_by(|a, b| input_key(a).cmp(&input_key(b)));
         c.output.sort_by(|a, b| output_key(a).cmp(&output_key(b)));
-        // The record is all tables/arrays at the top level (no root
-        // scalars), so the serializer cannot hit toml's "scalar after
-        // table" ordering hazard; this never errors.
+        c
+    }
+
+    /// The canonical body WITHOUT the `[signature]` block: what the
+    /// stage key signs, and what a verifier recomputes from the parsed
+    /// record to check the signature. Independent of whether a signature
+    /// is currently attached.
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        let mut c = self.sorted();
+        c.signature = None;
+        // All tables/arrays at the top level (no root scalars), so the
+        // serializer cannot hit toml's "scalar after table" hazard.
         toml::to_string(&c)
+            .expect("buildroot record serializes to TOML")
+            .into_bytes()
+    }
+
+    /// The stored blob: the canonical body WITH the `[signature]` block
+    /// appended. sha256 of these bytes is the record's content address.
+    /// `signature` must be set; an unsigned record serializes the body
+    /// only (callers sign before storing).
+    pub fn signed_bytes(&self) -> Vec<u8> {
+        toml::to_string(&self.sorted())
             .expect("buildroot record serializes to TOML")
             .into_bytes()
     }
@@ -165,6 +226,15 @@ mod tests {
             },
             input: inputs,
             output: outputs,
+            signature: None,
+        }
+    }
+
+    fn sig() -> Signature {
+        Signature {
+            algorithm: "ed25519".into(),
+            public_key: "ab".repeat(32),
+            value: "cd".repeat(64),
         }
     }
 
@@ -216,6 +286,91 @@ mod tests {
         assert_eq!(parsed.buildroot.kind, KIND);
         assert_eq!(parsed.input.len(), 2);
         assert_eq!(parsed.output.len(), 2);
+    }
+
+    #[test]
+    fn canonical_body_is_signature_independent_and_signed_blob_adds_it() {
+        let mut r = record(
+            vec![input("bootstrap-stage4", "gcc", "bin", "floor")],
+            vec![output("bin")],
+        );
+        let body = r.canonical_bytes();
+        r.signature = Some(sig());
+        // The body the stage key signs never changes when a signature is
+        // attached; the stored blob is the body plus the [signature].
+        assert_eq!(r.canonical_bytes(), body);
+        let blob = r.signed_bytes();
+        assert_ne!(blob, body);
+        let s = String::from_utf8(blob).unwrap();
+        assert!(s.contains("[signature]"), "{s}");
+        assert!(s.starts_with(std::str::from_utf8(&body).unwrap()), "body is a prefix of the blob");
+    }
+
+    #[test]
+    fn signed_blob_round_trips_and_a_verifier_recomputes_the_body() {
+        let mut r = record(
+            vec![
+                input("bootstrap-stage4", "xz", "dev", "build_dep"),
+                input("bootstrap-stage4", "gcc", "bin", "floor"),
+            ],
+            vec![output("bin"), output("lib")],
+        );
+        let body = r.canonical_bytes();
+        r.signature = Some(sig());
+        let blob = r.signed_bytes();
+        let parsed: Record = toml::from_str(std::str::from_utf8(&blob).unwrap()).unwrap();
+        assert_eq!(parsed.signature.as_ref().unwrap().value, sig().value);
+        // A verifier strips the signature and recomputes the signed body.
+        assert_eq!(parsed.canonical_bytes(), body);
+    }
+
+    #[test]
+    fn signed_record_verifies_the_way_a_consumer_would() {
+        // The exact path the worker + a future `pkg build` verifier take:
+        // sign canonical_bytes with the stage key, store body+[signature],
+        // then parse the blob, recompute the body, and verify.
+        let mut r = record(
+            vec![input("bootstrap-stage4", "gcc", "bin", "floor")],
+            vec![output("bin")],
+        );
+        let body = r.canonical_bytes();
+        let (pubk, privk) = pkg_sign::generate();
+        let sig = pkg_sign::sign_bytes(&privk, &body);
+        r.signature = Some(Signature {
+            algorithm: "ed25519".into(),
+            public_key: pkg_sign::encode_pubkey(&pubk),
+            value: sig.to_hex(),
+        });
+        let blob = r.signed_bytes();
+
+        let parsed: Record = toml::from_str(std::str::from_utf8(&blob).unwrap()).unwrap();
+        let recomputed = parsed.canonical_bytes();
+        let recovered =
+            pkg_sign::Signature::from_hex(&parsed.signature.unwrap().value).unwrap();
+        pkg_sign::verify_bytes(&pubk, &recomputed, &recovered).expect("signature verifies");
+
+        // A tampered input must break verification.
+        let mut tampered = parsed_again(&blob);
+        tampered.input[0].payload_sha256 = "TAMPERED".into();
+        assert!(
+            pkg_sign::verify_bytes(&pubk, &tampered.canonical_bytes(), &recovered).is_err(),
+            "tampering with an input must invalidate the signature"
+        );
+    }
+
+    fn parsed_again(blob: &[u8]) -> Record {
+        toml::from_str(std::str::from_utf8(blob).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn stub_bytes_shape_and_round_trip() {
+        let s = String::from_utf8(stub_bytes("01BUILD", "sha256:deadbeef")).unwrap();
+        assert!(s.contains("[provenance]"), "{s}");
+        assert!(s.contains("record = \"sha256:deadbeef\""), "{s}");
+        let parsed: Stub = toml::from_str(&s).unwrap();
+        assert_eq!(parsed.provenance.schema, SCHEMA);
+        assert_eq!(parsed.provenance.build_id, "01BUILD");
+        assert_eq!(parsed.provenance.record, "sha256:deadbeef");
     }
 
     #[test]

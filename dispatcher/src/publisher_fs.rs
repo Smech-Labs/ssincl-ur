@@ -102,6 +102,50 @@ impl FilesystemPublisher {
             message: format!("publisher mutex poisoned: {e}"),
         })
     }
+
+    /// Write a build's buildroot attestation: the signed, content-
+    /// addressed record blob under `provenance/<record_sha>`, plus a stub
+    /// beside each output's pkg-meta pointing at it. Operational
+    /// provenance (stage-key signed, not a TUF target) like run records,
+    /// so it writes directly via `repo_layout::atomic_write` rather than
+    /// through `repo_server`. The blob write is idempotent: a re-publish
+    /// of the same content-addressed record overwrites identical bytes.
+    pub fn write_provenance_record(
+        &self,
+        stage_repo: &StageRepoName,
+        record_sha: &str,
+        record_blob: &[u8],
+        stub_bytes: &[u8],
+        targets: &[crate::provenance::OutputRef],
+    ) -> Result<(), Error> {
+        let _g = self.lock()?;
+        let root = self.root(stage_repo)?;
+        ensure_root_dir(root)?;
+
+        let blob_path = repo_layout::provenance_path(root, record_sha).map_err(|e| {
+            Error::Publish {
+                message: format!("provenance_path({record_sha}): {e}"),
+            }
+        })?;
+        repo_layout::atomic_write(&blob_path, record_blob).map_err(|e| Error::Publish {
+            message: format!("atomic_write {}: {e}", blob_path.display()),
+        })?;
+
+        for t in targets {
+            let stub_path = repo_layout::provenance_stub_path(
+                root,
+                &t.name,
+                &t.subpkg,
+                &t.version,
+                t.release as u64,
+                &t.arch,
+            );
+            repo_layout::atomic_write(&stub_path, stub_bytes).map_err(|e| Error::Publish {
+                message: format!("atomic_write {}: {e}", stub_path.display()),
+            })?;
+        }
+        Ok(())
+    }
 }
 
 impl StageRepoPublisher for FilesystemPublisher {
@@ -232,5 +276,70 @@ mod tests {
     fn debug_names_the_publisher() {
         let p = FilesystemPublisher::new(std::iter::empty::<(String, PathBuf)>());
         assert!(format!("{p:?}").contains("FilesystemPublisher"));
+    }
+
+    #[test]
+    fn write_provenance_record_lands_blob_and_per_output_stubs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("stage");
+        let publisher =
+            FilesystemPublisher::new([("stage".to_string(), root.clone())]);
+        let name = StageRepoName::from("stage");
+
+        let record_sha = "ab".repeat(32); // valid 64-char lowercase hex
+        let blob = b"[buildroot]\nkind = \"buildroot-attestation\"\n";
+        let stub = b"[provenance]\nschema = 1\n";
+        let targets = vec![
+            crate::provenance::OutputRef {
+                name: "zstd".into(),
+                subpkg: "bin".into(),
+                version: "1.5.7".into(),
+                release: 13,
+                arch: "x86_64".into(),
+                payload_sha256: "00".into(),
+            },
+            crate::provenance::OutputRef {
+                name: "zstd".into(),
+                subpkg: "lib".into(),
+                version: "1.5.7".into(),
+                release: 13,
+                arch: "x86_64".into(),
+                payload_sha256: "11".into(),
+            },
+        ];
+
+        publisher
+            .write_provenance_record(&name, &record_sha, blob, stub, &targets)
+            .unwrap();
+
+        // The content-addressed blob landed at the sharded provenance path.
+        let blob_path = repo_layout::provenance_path(&root, &record_sha).unwrap();
+        assert_eq!(std::fs::read(&blob_path).unwrap(), blob);
+
+        // A stub landed beside each output's pkg-meta, pointing at the blob.
+        for (sub, _) in [("bin", ()), ("lib", ())] {
+            let stub_path =
+                repo_layout::provenance_stub_path(&root, "zstd", sub, "1.5.7", 13, "x86_64");
+            assert_eq!(std::fs::read(&stub_path).unwrap(), stub, "stub for {sub}");
+            // It sits in the same dir the pkg-meta would.
+            assert_eq!(
+                stub_path.parent().unwrap(),
+                repo_layout::pkgs_path(&root, "zstd", sub, "1.5.7", 13, "x86_64")
+                    .parent()
+                    .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn write_provenance_record_rejects_a_malformed_sha() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("stage");
+        let publisher = FilesystemPublisher::new([("stage".to_string(), root)]);
+        let name = StageRepoName::from("stage");
+        let err = publisher
+            .write_provenance_record(&name, "not-a-sha", b"x", b"y", &[])
+            .unwrap_err();
+        assert!(matches!(err, Error::Publish { .. }));
     }
 }
