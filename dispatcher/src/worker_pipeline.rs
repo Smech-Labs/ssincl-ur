@@ -208,6 +208,8 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             stage_cfg,
             &cfg.stage_repos,
             &buildroot_repo_name,
+            run.registry.as_str(),
+            &run.registry_sha,
             &publisher,
             &publish_target,
             &job.run_id,
@@ -537,6 +539,8 @@ fn run_real_pipeline(
     stage_cfg: &StageRepoConfig,
     stage_repos: &[StageRepoConfig],
     buildroot_name: &str,
+    registry: &str,
+    registry_sha: &str,
     publisher: &FilesystemPublisher,
     publish_target: &autobuilder_api::StageRepoName,
     run_id: &autobuilder_api::RunId,
@@ -596,13 +600,14 @@ fn run_real_pipeline(
     // Detect the winning probe up front so the buildroot can provision
     // its build-system tool (cmake, meson, ...) into the sysroot. Inert
     // (no fetch/unpack) unless buildroot.toml maps probes to tools.
-    let probe_tools = detect_probe_tools(&recipe.tree, &probes, &job_work, &cache_root, buildroot_cfg);
+    let (winning_probes, probe_tools) =
+        detect_probe_tools(&recipe.tree, &probes, &job_work, &cache_root, buildroot_cfg);
 
     phase_start("sysroot");
     let sysroot_started = Instant::now();
-    let (sysroot, closure_manifests) = match assemble_sysroot_if_needed(&job_work, &cache_root, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY, &probe_tools, &buildroot_cfg.floor.base)? {
-        Some((dir, manifests)) => (Some(dir), manifests),
-        None => (None, Vec::new()),
+    let (sysroot, closure_manifests, buildroot_inputs) = match assemble_sysroot_if_needed(&job_work, &cache_root, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY, &probe_tools, &buildroot_cfg.floor.base)? {
+        Some((dir, manifests, inputs)) => (Some(dir), manifests, inputs),
+        None => (None, Vec::new(), Vec::new()),
     };
     phase_end("sysroot", sysroot_started.elapsed().as_secs());
     let eu_strip_present = sysroot
@@ -806,6 +811,50 @@ fn run_real_pipeline(
     publish_outcome_to_count("real-pipeline", outcome, count)?;
     phase_end("publish", publish_started.elapsed().as_secs());
 
+    // Buildroot attestation: record exactly which input artifacts (by
+    // content hash) formed this build's sysroot, plus the assembly facts
+    // a third party needs to replay it. For now the canonical record is
+    // written to the job work dir for inspection; content-addressed
+    // storage into the repo + the pkg-meta stub + the stage-key signature
+    // land in later slices (docs/design/buildroot-attestation.md).
+    let outputs: Vec<crate::provenance::OutputRef> = result
+        .manifests
+        .iter()
+        .map(|m| crate::provenance::OutputRef {
+            name: m.package.name.clone(),
+            subpkg: m.package.subpkg.clone(),
+            version: m.package.version.clone(),
+            release: m.package.release,
+            arch: m.package.arch.clone(),
+            payload_sha256: m.payload.sha256.clone(),
+        })
+        .collect();
+    let winning_probe = winning_probes.join("+");
+    let record = build_provenance_record(
+        job_id,
+        registry,
+        registry_sha,
+        buildroot_name,
+        &winning_probe,
+        recipe,
+        buildroot_inputs,
+        outputs,
+    );
+    let prov_path = job_work.join("provenance.toml");
+    match std::fs::write(&prov_path, record.canonical_bytes()) {
+        Ok(()) => eprintln!(
+            "worker: buildroot provenance recorded ({} input(s), {} output(s), probe [{}]) -> {}",
+            record.input.len(),
+            record.output.len(),
+            winning_probe,
+            prov_path.display(),
+        ),
+        Err(e) => eprintln!(
+            "worker: failed to write provenance record {}: {e}",
+            prov_path.display()
+        ),
+    }
+
     // Package check (Part 1, docs/design/package-testing.md): run the
     // recipe's own test suite ONCE, against the retained build-1 tree --
     // AFTER publish, so a slow, hung, or timed-out suite never blocks the
@@ -998,7 +1047,7 @@ fn assemble_sysroot_if_needed(
     strip: autobuilder_core::StripPolicy,
     probe_tools: &[String],
     floor_base: &[String],
-) -> Result<Option<(PathBuf, Vec<pkg_format::Manifest>)>, Error> {
+) -> Result<Option<(PathBuf, Vec<pkg_format::Manifest>, Vec<crate::provenance::InputRef>)>, Error> {
     // The buildroot is installed wholesale: every build's sysroot
     // starts as the full prior-stage set (all of stage0's
     // bootstrap-assets for stage1, all of bootstrap-stage1 for
@@ -1102,6 +1151,13 @@ fn assemble_sysroot_if_needed(
         .iter()
         .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels)))
         .collect();
+    // Structured input set for the buildroot-attestation record, tagged
+    // by provisioning pass. Built alongside the human-readable listing.
+    let mut inputs: Vec<crate::provenance::InputRef> = floor
+        .installed
+        .iter()
+        .map(|p| input_ref(p, repo_label(&p.origin, &repo_labels), "floor"))
+        .collect();
     let mut total_pkgs = floor.installed.len();
     let mut total_bytes = floor.bytes;
 
@@ -1174,6 +1230,12 @@ fn assemble_sysroot_if_needed(
                 .iter()
                 .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
         );
+        inputs.extend(
+            summary1
+                .installed
+                .iter()
+                .map(|p| input_ref(p, repo_label(&p.origin, &repo_labels), "build_dep")),
+        );
         total_pkgs += summary1.installed.len();
         total_bytes += summary1.bytes_extracted;
         closure_manifests.extend(collect_closure_manifests(&summary1.installed, &chain));
@@ -1223,6 +1285,12 @@ fn assemble_sysroot_if_needed(
                     .iter()
                     .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
             );
+            inputs.extend(
+                summary_host
+                    .installed
+                    .iter()
+                    .map(|p| input_ref(p, repo_label(&p.origin, &repo_labels), "host_only")),
+            );
             total_pkgs += summary_host.installed.len();
             total_bytes += summary_host.bytes_extracted;
             closure_manifests
@@ -1261,6 +1329,12 @@ fn assemble_sysroot_if_needed(
                     .installed
                     .iter()
                     .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
+            );
+            inputs.extend(
+                summary_tools
+                    .installed
+                    .iter()
+                    .map(|p| input_ref(p, repo_label(&p.origin, &repo_labels), "probe_tool")),
             );
             total_pkgs += summary_tools.installed.len();
             total_bytes += summary_tools.bytes_extracted;
@@ -1314,7 +1388,7 @@ fn assemble_sysroot_if_needed(
     for line in &installed_pkgs {
         eprintln!("  {line}");
     }
-    Ok(Some((sysroot_dir, closure_manifests)))
+    Ok(Some((sysroot_dir, closure_manifests, inputs)))
 }
 
 /// Run `systemd-sysusers --root=<sysroot>` so the assembled floor gets
@@ -1375,16 +1449,19 @@ fn run_sysusers(bin: &str, sysroot: &Path) -> Result<(), Error> {
 /// matches the probe the build then runs. Fetch/unpack happen into a
 /// throwaway `<job>/detect` tree, removed afterward; a detection failure
 /// is non-fatal (the wholesale floor still carries the tool today).
+/// Detect the winning probe(s) for `tree` and the build-system tool
+/// packages they require in the floor. Returns `(winners, tools)`: the
+/// winning probe name(s) (for the buildroot-attestation record's
+/// `winning_probe`) and the tool packages to provision (`probe_tools`
+/// in buildroot.toml). When buildroot.toml carries no probe-tool policy
+/// the tool list is empty, but the winners are still reported.
 fn detect_probe_tools(
     tree: &autobuilder_core::UpstreamTree,
     probes: &[Box<dyn autobuilder_core::Probe>],
     job_work: &Path,
     cache_root: &Path,
     buildroot_cfg: &crate::buildroot_config::BuildrootConfig,
-) -> Vec<String> {
-    if buildroot_cfg.is_empty() {
-        return Vec::new();
-    }
+) -> (Vec<String>, Vec<String>) {
     let detect_work = job_work.join("detect");
     let cfg = autobuilder_core::RunConfig {
         work_root: detect_work.clone(),
@@ -1396,23 +1473,29 @@ fn detect_probe_tools(
         license_reference_dir: None,
         cve_journal_path: None,
     };
-    let tools = match autobuilder_core::detect(tree, probes, &cfg) {
+    let (winners, tools) = match autobuilder_core::detect(tree, probes, &cfg) {
         Ok(winners) => {
-            let tools = buildroot_cfg.tools_for(&winners);
+            // tools_for needs the policy; with no policy it is empty, but
+            // the winners still feed the provenance record.
+            let tools = if buildroot_cfg.is_empty() {
+                Vec::new()
+            } else {
+                buildroot_cfg.tools_for(&winners)
+            };
             eprintln!(
                 "worker: probe detect -> [{}]; injecting build tool(s) [{}]",
                 winners.join(", "),
                 tools.join(", ")
             );
-            tools
+            (winners, tools)
         }
         Err(e) => {
             eprintln!("worker: probe detection failed ({e}); skipping build-tool injection");
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
     };
     let _ = std::fs::remove_dir_all(&detect_work);
-    tools
+    (winners, tools)
 }
 
 /// Read and parse the pkg-meta of each installed package, searching
@@ -1460,6 +1543,77 @@ fn format_installed(p: &pkg_sysroot::InstalledPackage, repo: &str) -> String {
         "+ {}:{}/{}-{}-{}.{} ({} files)",
         repo, p.name, p.subpkg, p.version, p.release, p.arch, p.file_count
     )
+}
+
+/// Assemble a buildroot-attestation record from the build's hashed
+/// input set, its outputs, and the assembly facts. `source_date_epoch`
+/// and `env_fingerprint` are derived from `pkg-build`'s canonical
+/// scheme (the same one the build used), so a verifier need not
+/// re-implement them.
+#[allow(clippy::too_many_arguments)]
+fn build_provenance_record(
+    build_id: &str,
+    registry: &str,
+    registry_sha: &str,
+    buildroot_repo: &str,
+    winning_probe: &str,
+    recipe: &autobuilder_deps::RecipeRef,
+    inputs: Vec<crate::provenance::InputRef>,
+    outputs: Vec<crate::provenance::OutputRef>,
+) -> crate::provenance::Record {
+    let release = u32::try_from(recipe.release).unwrap_or(u32::MAX);
+    let epoch = pkg_build::canonical_source_date_epoch(
+        recipe.name.as_str(),
+        &recipe.version,
+        &recipe.release.to_string(),
+    );
+    let env_fingerprint = format!(
+        "sha256:{}",
+        hex::encode(pkg_build::env_hash(&pkg_build::canonical_base_env()))
+    );
+    crate::provenance::Record {
+        buildroot: crate::provenance::Header {
+            kind: crate::provenance::KIND.to_string(),
+            schema: crate::provenance::SCHEMA,
+            build_id: build_id.to_string(),
+            registry: registry.to_string(),
+            registry_sha: registry_sha.to_string(),
+            buildroot_repo: buildroot_repo.to_string(),
+            source_date_epoch: epoch,
+            env_fingerprint,
+            winning_probe: winning_probe.to_string(),
+        },
+        recipe: crate::provenance::RecipeSection {
+            name: recipe.name.as_str().to_string(),
+            version: recipe.version.clone(),
+            release,
+            source_sha256: recipe.sha256.clone(),
+        },
+        input: inputs,
+        output: outputs,
+    }
+}
+
+/// Convert an assembled-sysroot package into a buildroot-attestation
+/// input, tagged with the provisioning pass (`origin`) that installed
+/// it and the stage repo (`repo`) it resolved from.
+fn input_ref(
+    p: &pkg_sysroot::InstalledPackage,
+    repo: &str,
+    origin: &str,
+) -> crate::provenance::InputRef {
+    crate::provenance::InputRef {
+        repo: repo.to_string(),
+        name: p.name.clone(),
+        subpkg: p.subpkg.clone(),
+        version: p.version.clone(),
+        release: p.release,
+        arch: p.arch.clone(),
+        payload_sha256: p.payload_sha256.clone(),
+        manifest_sha256: p.manifest_sha256.clone(),
+        file_count: p.file_count,
+        origin: origin.to_string(),
+    }
 }
 
 /// Map an installed package's resolved origin path back to its repo
