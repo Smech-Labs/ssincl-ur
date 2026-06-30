@@ -116,7 +116,7 @@ impl FilesystemPublisher {
         record_sha: &str,
         record_blob: &[u8],
         stub_bytes: &[u8],
-        targets: &[crate::provenance::OutputRef],
+        targets: &[pkg_format::provenance::OutputRef],
     ) -> Result<(), Error> {
         let _g = self.lock()?;
         let root = self.root(stage_repo)?;
@@ -290,7 +290,7 @@ mod tests {
         let blob = b"[buildroot]\nkind = \"buildroot-attestation\"\n";
         let stub = b"[provenance]\nschema = 1\n";
         let targets = vec![
-            crate::provenance::OutputRef {
+            pkg_format::provenance::OutputRef {
                 name: "zstd".into(),
                 subpkg: "bin".into(),
                 version: "1.5.7".into(),
@@ -298,7 +298,7 @@ mod tests {
                 arch: "x86_64".into(),
                 payload_sha256: "00".into(),
             },
-            crate::provenance::OutputRef {
+            pkg_format::provenance::OutputRef {
                 name: "zstd".into(),
                 subpkg: "lib".into(),
                 version: "1.5.7".into(),

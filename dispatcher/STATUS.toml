@@ -4,6 +4,15 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-06-30"
 notes = """
+2026-06-30 (WS2 slice 2a): provenance record types MOVED out of the
+dispatcher to pkg_format::provenance -- repo-server needs them for
+GC-rooting + validate and cannot depend on the dispatcher (cycle).
+dispatcher/src/provenance.rs deleted; worker_pipeline + publisher_fs now use
+pkg_format::provenance::*. The end-to-end crypto round-trip test stays here
+(worker_pipeline tests) since pkg-sign depends on pkg-format. Verbatim move,
+no behaviour change, serialization byte-identical. See the buildroot-
+attestation capture entry below for the rest of the subsystem.
+
 2026-06-30: buildroot-attestation capture LANDED (workstream 1, see
 docs/design/buildroot-attestation.md). New `provenance` module: the per-build
 record types (Header/RecipeSection/InputRef/OutputRef/Record + Signature/Stub)

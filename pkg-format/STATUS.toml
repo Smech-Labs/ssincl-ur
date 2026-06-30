@@ -2,8 +2,23 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-06-19"
+last_updated = "2026-06-30"
 notes = """
+2026-06-30: new `pkg_format::provenance` module -- the buildroot-attestation
+record wire types (Header/RecipeSection/InputRef/OutputRef/Record + Signature/
+Stub/StubBody) with canonical_bytes() (signed body), signed_bytes() (stored
+blob = body + [signature]) and stub_bytes(). Moved here from
+dispatcher/src/provenance.rs so repo-server -- which sits BELOW the dispatcher
+and cannot depend on it -- can read records during GC-rooting + validate
+(docs/design/buildroot-attestation.md). Unlike the Manifest wire format
+(hand-rolled strict parse + canonical writer), this schema=1 record is serde +
+toml::to_string: deterministic via sorted input/output + fixed field order
+under the workspace-pinned toml. Hand-rolled canonical bytes is the migration
+path if/when the format stabilizes (or folds into the pkg-meta embed). Verbatim
+move -- byte-identical serialization, so records signed before the move still
+verify; the crypto round-trip test stays dispatcher-side (pkg-sign deps
+pkg-format -> would cycle here). Additive module, api_stable unaffected.
+
 2026-06-19: new pub fn provided_abi_token(manifest, soname) -> Option<String>.
 The shared reader for a soname's libtool interface token: prefers the `abi`
 provide attribute, else recovers the realname suffix from the manifest's

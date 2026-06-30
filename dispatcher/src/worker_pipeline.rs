@@ -817,10 +817,10 @@ fn run_real_pipeline(
     // stage key, content-addressed into the repo's provenance/ store, and
     // a stub is written beside each output's pkg-meta pointing at it
     // (docs/design/buildroot-attestation.md).
-    let outputs: Vec<crate::provenance::OutputRef> = result
+    let outputs: Vec<pkg_format::provenance::OutputRef> = result
         .manifests
         .iter()
-        .map(|m| crate::provenance::OutputRef {
+        .map(|m| pkg_format::provenance::OutputRef {
             name: m.package.name.clone(),
             subpkg: m.package.subpkg.clone(),
             version: m.package.version.clone(),
@@ -844,14 +844,14 @@ fn run_real_pipeline(
     // [signature] content-addressed by the blob's own sha256.
     let body = record.canonical_bytes();
     let sig = pkg_sign::sign_bytes(&privkey, &body);
-    record.signature = Some(crate::provenance::Signature {
+    record.signature = Some(pkg_format::provenance::Signature {
         algorithm: "ed25519".to_string(),
         public_key: pkg_sign::encode_pubkey(&privkey.public_key()),
         value: sig.to_hex(),
     });
     let blob = record.signed_bytes();
     let record_sha = sha256_hex(&blob);
-    let stub = crate::provenance::stub_bytes(job_id, &format!("sha256:{record_sha}"));
+    let stub = pkg_format::provenance::stub_bytes(job_id, &format!("sha256:{record_sha}"));
     publisher.write_provenance_record(publish_target, &record_sha, &blob, &stub, &record.output)?;
     eprintln!(
         "worker: buildroot provenance recorded ({} input(s), {} output(s), probe [{}]) -> provenance/{} (+{} stub(s))",
@@ -1054,7 +1054,7 @@ fn assemble_sysroot_if_needed(
     strip: autobuilder_core::StripPolicy,
     probe_tools: &[String],
     floor_base: &[String],
-) -> Result<Option<(PathBuf, Vec<pkg_format::Manifest>, Vec<crate::provenance::InputRef>)>, Error> {
+) -> Result<Option<(PathBuf, Vec<pkg_format::Manifest>, Vec<pkg_format::provenance::InputRef>)>, Error> {
     // The buildroot is installed wholesale: every build's sysroot
     // starts as the full prior-stage set (all of stage0's
     // bootstrap-assets for stage1, all of bootstrap-stage1 for
@@ -1160,7 +1160,7 @@ fn assemble_sysroot_if_needed(
         .collect();
     // Structured input set for the buildroot-attestation record, tagged
     // by provisioning pass. Built alongside the human-readable listing.
-    let mut inputs: Vec<crate::provenance::InputRef> = floor
+    let mut inputs: Vec<pkg_format::provenance::InputRef> = floor
         .installed
         .iter()
         .map(|p| input_ref(p, repo_label(&p.origin, &repo_labels), "floor"))
@@ -1565,9 +1565,9 @@ fn build_provenance_record(
     buildroot_repo: &str,
     winning_probe: &str,
     recipe: &autobuilder_deps::RecipeRef,
-    inputs: Vec<crate::provenance::InputRef>,
-    outputs: Vec<crate::provenance::OutputRef>,
-) -> crate::provenance::Record {
+    inputs: Vec<pkg_format::provenance::InputRef>,
+    outputs: Vec<pkg_format::provenance::OutputRef>,
+) -> pkg_format::provenance::Record {
     let release = u32::try_from(recipe.release).unwrap_or(u32::MAX);
     let epoch = pkg_build::canonical_source_date_epoch(
         recipe.name.as_str(),
@@ -1578,10 +1578,10 @@ fn build_provenance_record(
         "sha256:{}",
         hex::encode(pkg_build::env_hash(&pkg_build::canonical_base_env()))
     );
-    crate::provenance::Record {
-        buildroot: crate::provenance::Header {
-            kind: crate::provenance::KIND.to_string(),
-            schema: crate::provenance::SCHEMA,
+    pkg_format::provenance::Record {
+        buildroot: pkg_format::provenance::Header {
+            kind: pkg_format::provenance::KIND.to_string(),
+            schema: pkg_format::provenance::SCHEMA,
             build_id: build_id.to_string(),
             registry: registry.to_string(),
             registry_sha: registry_sha.to_string(),
@@ -1590,7 +1590,7 @@ fn build_provenance_record(
             env_fingerprint,
             winning_probe: winning_probe.to_string(),
         },
-        recipe: crate::provenance::RecipeSection {
+        recipe: pkg_format::provenance::RecipeSection {
             name: recipe.name.as_str().to_string(),
             version: recipe.version.clone(),
             release,
@@ -1609,8 +1609,8 @@ fn input_ref(
     p: &pkg_sysroot::InstalledPackage,
     repo: &str,
     origin: &str,
-) -> crate::provenance::InputRef {
-    crate::provenance::InputRef {
+) -> pkg_format::provenance::InputRef {
+    pkg_format::provenance::InputRef {
         repo: repo.to_string(),
         name: p.name.clone(),
         subpkg: p.subpkg.clone(),
@@ -3013,6 +3013,81 @@ mod tests {
         assert_eq!(
             format_installed(&p, "stage0"),
             "+ stage0:m4/bin-1.4.21-7.x86_64 (12 files)"
+        );
+    }
+
+    #[test]
+    fn provenance_record_signed_the_worker_way_verifies_and_tamper_breaks_it() {
+        use pkg_format::provenance::{
+            Header, InputRef, OutputRef, RecipeSection, Record, Signature, KIND, SCHEMA,
+        };
+        // Lives here (not in pkg-format) because pkg-sign depends on
+        // pkg-format -- exercising the crypto round-trip there would cycle.
+        let mut r = Record {
+            buildroot: Header {
+                kind: KIND.to_string(),
+                schema: SCHEMA,
+                build_id: "01BUILD".into(),
+                registry: "bootstrap".into(),
+                registry_sha: "260bac0".into(),
+                buildroot_repo: "bootstrap-stage4".into(),
+                source_date_epoch: 1751155200,
+                env_fingerprint: "sha256:e".into(),
+                winning_probe: "make".into(),
+            },
+            recipe: RecipeSection {
+                name: "zstd".into(),
+                version: "1.5.7".into(),
+                release: 13,
+                source_sha256: "src".into(),
+            },
+            input: vec![InputRef {
+                repo: "bootstrap-stage4".into(),
+                name: "gcc".into(),
+                subpkg: "bin".into(),
+                version: "15.1.0".into(),
+                release: 12,
+                arch: "x86_64".into(),
+                payload_sha256: "aa".into(),
+                manifest_sha256: "bb".into(),
+                file_count: 3,
+                origin: "floor".into(),
+            }],
+            output: vec![OutputRef {
+                name: "zstd".into(),
+                subpkg: "bin".into(),
+                version: "1.5.7".into(),
+                release: 13,
+                arch: "x86_64".into(),
+                payload_sha256: "cc".into(),
+            }],
+            signature: None,
+        };
+        // Sign the canonical body the way run_real_pipeline does.
+        let body = r.canonical_bytes();
+        let (pubk, privk) = pkg_sign::generate();
+        let sig = pkg_sign::sign_bytes(&privk, &body);
+        r.signature = Some(Signature {
+            algorithm: "ed25519".into(),
+            public_key: pkg_sign::encode_pubkey(&pubk),
+            value: sig.to_hex(),
+        });
+        let blob = r.signed_bytes();
+        assert_eq!(sha256_hex(&blob).len(), 64, "content address is the blob sha");
+
+        // A verifier recomputes the body from the parsed blob and verifies.
+        let parsed: Record = toml::from_str(std::str::from_utf8(&blob).unwrap()).unwrap();
+        let recovered =
+            pkg_sign::Signature::from_hex(&parsed.signature.as_ref().unwrap().value).unwrap();
+        pkg_sign::verify_bytes(&pubk, &parsed.canonical_bytes(), &recovered)
+            .expect("signature verifies");
+
+        // Tampering with an input must invalidate the signature.
+        let mut tampered = parsed;
+        tampered.input[0].payload_sha256 = "TAMPERED".into();
+        assert!(
+            pkg_sign::verify_bytes(&pubk, &tampered.canonical_bytes(), &recovered).is_err(),
+            "tampering with an input must break verification"
         );
     }
 
