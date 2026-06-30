@@ -19,6 +19,11 @@ Adjacent documents:
   publishes to.
 - [`testing.md`](testing.md) -- N-times-byte-identical reproducibility
   gate (within a single stage).
+- [`buildroot-attestation.md`](buildroot-attestation.md) -- the
+  per-build analogue: provenance of one build's inputs (by content
+  hash), letting a third party reproduce a single package offline. This
+  doc proves the whole distro self-hosts; that one lets anyone re-derive
+  one artifact.
 
 ## What the bootstrap rebuild proves
 

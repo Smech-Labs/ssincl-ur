@@ -124,6 +124,7 @@ This split keeps `pkg-build` shippable as a unit and prevents the build path fro
 
 - [`build.md`](build.md) -- build phases and sandbox model.
 - [`build-assets.md`](build-assets.md) -- generic build-asset component lifecycle.
+- [`buildroot-attestation.md`](buildroot-attestation.md) -- the signed, content-addressed per-build record of exactly which buildroot inputs went into an artifact.
 - [`testing.md`](testing.md) -- reproducibility-as-CI-gate, real-kernel escape tests.
 - [`../components/pkg-build.md`](../components/pkg-build.md) -- buildroot orchestration role.
 - [`../components/pkg-sandbox.md`](../components/pkg-sandbox.md) -- `sysroot`/`work_dir` fields and filesystem setup order.

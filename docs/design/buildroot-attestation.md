@@ -68,15 +68,12 @@ buildroot is described once and the outputs it produced are listed.
 [buildroot]
 kind          = "buildroot-attestation"
 schema        = 1
-build_id      = "01J6XYZ..."                 # ULID, one per pkg-build invocation
-finished_at   = "2026-06-30T14:23:11Z"
+build_id      = "01J6XYZ..."                 # the job id, one per pkg-build invocation
 registry      = "bootstrap"
 registry_sha  = "260bac0..."                 # recipe registry git sha
 buildroot_repo = "bootstrap-stage4"          # the floor's stage repo
 source_date_epoch = 1751212800               # canonical epoch for this N-V-R
-env_fingerprint   = "sha256:..."             # hash of pkg-build's canonical env contract
-sandbox_profile   = "build"                  # SyscallProfile identity
-floor_policy_sha  = "sha256:..."             # hash of the resolved buildroot.toml policy (audit only)
+env_fingerprint   = "sha256:..."             # sha256 of pkg-build's canonical base env
 winning_probe     = "make"                   # the probe that drove the build
 
 [recipe]
@@ -86,17 +83,18 @@ release       = 13
 source_sha256 = "..."                        # upstream tarball, from recipe.toml
 
 # Every artifact installed into the sysroot, pinned by content hash.
-# payload_sha is the replay key; manifest_sha pins the metadata too.
+# payload_sha256 is the replay key; manifest_sha256 pins the source pkg-meta.
 [[input]]
-repo          = "bootstrap-stage4"
+repo          = "bootstrap-stage4"           # the stage repo the bytes resolved from
 name          = "xz"
 subpkg        = "dev"
 version       = "5.6.4"
 release       = 7
 arch          = "x86_64"
-payload_sha   = "sha256:..."
-manifest_sha  = "sha256:..."
-origin        = "overlay"                     # overlay | buildroot | floor | probe_tool | host_only
+payload_sha256  = "..."
+manifest_sha256 = "..."
+file_count    = 12
+origin        = "build_dep"                  # provisioning pass: floor | build_dep | host_only | probe_tool
 # ... one entry per installed artifact, sorted canonically
 
 # The outputs this build produced. Binds inputs -> outputs.
@@ -106,18 +104,30 @@ subpkg        = "lib"
 version       = "1.5.7"
 release       = 13
 arch          = "x86_64"
-payload_sha   = "sha256:..."
+payload_sha256 = "..."
 
 [signature]
-# stage hot key, over the canonical-bytes form (see below)
-public_key    = "..."
-sig           = "..."
+algorithm     = "ed25519"
+public_key    = "..."                        # stage hot key
+value         = "..."                        # over the canonical body (see below)
 ```
 
+`origin` is the *provisioning pass* (`floor` / `build_dep` / `host_only` /
+`probe_tool`), not the source repo -- `repo` already carries that, and the
+two are independent: a cross-recipe dep the current stage has already
+rebuilt is installed by the `build_dep` pass (`origin = "build_dep"`) but
+resolves from the overlay (`repo = "bootstrap-stage5"`).
+
 Canonical-bytes form: the `[signature]` block is excluded, `[[input]]`
-and `[[output]]` rows are sorted by `(repo, name, subpkg, version,
-release, arch)`, keys are emitted in a fixed order. The same scheme the
-existing attestation and `pkg-sign` already use.
+rows are sorted by `(repo, name, subpkg, version, release, arch)` and
+`[[output]]` rows by `(name, subpkg, version, release, arch)`, struct
+field order fixed. The same scheme `pkg-sign` already uses.
+
+`schema = 1` is the landed shape above. A few fields the design reserves
+-- `finished_at`, `sandbox_profile`, and `floor_policy_sha` (a hash of the
+resolved floor policy, audit-only) -- are deferred to a later schema bump,
+added when a consumer needs them; none are load-bearing for replay, which
+uses the pinned `[[input]]` set.
 
 ### Replay uses the input list, not the policy
 
@@ -328,12 +338,15 @@ and one from a pinned list.
 
 ## Workstream ordering
 
-1. **Capture + sign the record (dispatcher lane).** Surface the payload
-   SHA-256 from `pkg-sysroot` extraction up to the worker, assemble the
-   record, write it content-addressed into `provenance/` signed by the
-   stage key, and drop a stub next to each `pkg-meta`. This alone turns
-   "lost entirely" into "recorded and signed" and is the prerequisite for
-   everything below.
+1. **Capture + sign the record (dispatcher lane). LANDED.** Surface the
+   payload SHA-256 from `pkg-sysroot` extraction up to the worker, assemble
+   the record, write it content-addressed into `provenance/` signed by the
+   stage key, and drop a stub next to each `pkg-meta`. This turns "lost
+   entirely" into "recorded and signed" and is the prerequisite for
+   everything below. Done across `pkg-sysroot` (payload+manifest sha on
+   `InstalledPackage`), `repo-layout` (`provenance_path`/`provenance_stub_path`),
+   and the dispatcher (`provenance` module, `worker_pipeline` assembly +
+   sign, `publisher_fs::write_provenance_record`).
 2. **Retention + `repo-server validate` completeness.** Make the
    attestation a GC root; add the reproduction-completeness check.
 3. **Seed transition.** Publish a native seed with a real trust root;
@@ -384,8 +397,8 @@ and one from a pinned list.
   recurs across builds in a stage. A shared `floor-<sha>` record + a
   per-build `floor = "sha:..."` pointer plus a substitution delta would
   shrink each record to ~5-10 entries. Deferred: the overlay makes the
-  floor vary build-to-build (late builds substitute many `origin =
-  "overlay"` entries), so it is a substitution-delta not a clean shared
+  floor vary build-to-build (late builds substitute many entries whose
+  `repo` is the overlay), so it is a substitution-delta not a clean shared
   base, and delta-reconstruction complicates the verifier. Content
   -addressing already removes the per-subpackage duplication that
   actually hurts; revisit only if record volume becomes a problem.

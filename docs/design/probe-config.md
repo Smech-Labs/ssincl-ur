@@ -495,7 +495,11 @@ Two levels, by cost:
   provenance section in the `pkg-format` wire format (`format.md` is
   authoritative; the struct/parser/writer/canonical-bytes/conformance
   vectors all follow). That is a foundation-crate format change, out
-  of scope for the probe work and tracked separately.
+  of scope for the probe work and tracked separately. The per-build
+  buildroot attestation ([`buildroot-attestation.md`](buildroot-attestation.md))
+  is the concrete home for this: its content-addressed record already
+  carries the policy hash (`floor_policy_sha`, deferred), and the
+  canonical embed is a one-line `provenance =` pointer in pkg-meta.
 
 A build is only reproducible *relative to* the policy it was built
 under; the audit trail must name which one.
