@@ -2,8 +2,24 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/repo-layout.md"
 progress_pct = 95
-last_updated = "2026-06-24"
+last_updated = "2026-06-30"
 notes = """
+2026-06-30: buildroot-attestation path helpers (additive, see
+docs/design/buildroot-attestation.md). Three new pub fns:
+  - provenance_path(root, sha256)        -> Result<PathBuf, LayoutError>
+    `<root>/provenance/<sha[:2]>/<sha[2:4]>/<sha>` -- the content-addressed
+    record blob, a sibling of data/ in a SEPARATE namespace (payloads
+    refcount against manifest file lists, records against stubs, so the
+    two stores keep distinct GC semantics). Fails closed like data_path.
+  - provenance_path_for(root, &[u8;32])  -> PathBuf (infallible)
+  - provenance_stub_path(root, n, sub, v, r, arch) -> PathBuf
+    `pkgs/<...>/provenance.toml` beside the target's pkg-meta. Derived
+    from pkgs_path via with_file_name so subpkg encoding + dir shape can
+    never drift from the manifest's.
+Additive only; api_stable already true, no ripple. Zero-dep invariant
+holds. 6 new tests (shard shape, fail-closed, sibling-not-under-data,
+stub-beside-pkg-meta, unsafe-subpkg encoding). 34 unit tests total.
+
 2026-06-24: new owned primitive pkg_meta_paths -- the canonical
 pkgs-tree walk. repo-layout now exports the single helper that walks
 <root>/pkgs/<name>/<subpkg>/<v>/<r>/<arch>/pkg-meta and yields each
@@ -26,6 +42,7 @@ Surface:
   - data_target_key(sha256)     -> Result<String, LayoutError>
   - data_path_for(root, &[u8;32])      -> PathBuf (infallible)
   - data_target_key_for(&[u8;32])      -> String  (infallible)
+  - provenance_path / provenance_path_for / provenance_stub_path
   - is_valid_sha256_hex(s)             -> bool
   - is_safe_path_component(s)          -> bool (the single
     workspace traversal predicate)

@@ -73,6 +73,31 @@ fn hex_lower(digest: &[u8; 32]) -> String {
     out
 }
 
+/// Compute `<root>/provenance/<sha[:2]>/<sha[2:4]>/<sha>` -- the
+/// content-addressed buildroot-attestation record blob (see
+/// `docs/design/buildroot-attestation.md`). A sibling of the `data/`
+/// payload store in a separate namespace: payloads refcount against
+/// manifest file lists, records against stubs, so the two stores keep
+/// distinct GC semantics. Validates the sha spelling and fails closed,
+/// exactly like [`data_path`]; raw-digest callers use
+/// [`provenance_path_for`].
+pub fn provenance_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError> {
+    if !is_valid_sha256_hex(sha256) {
+        return Err(LayoutError::InvalidSha256(sha256.to_string()));
+    }
+    Ok(root.join("provenance")
+        .join(&sha256[..2])
+        .join(&sha256[2..4])
+        .join(sha256))
+}
+
+/// Infallible [`provenance_path`] from a raw 32-byte digest: the hex
+/// spelling is produced here, so it is valid by construction.
+pub fn provenance_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
+    let sha = hex_lower(digest);
+    provenance_path(root, &sha).expect("hex of a 32-byte digest is always valid")
+}
+
 /// Compute `<root>/pkgs/<name>/<encoded subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
 ///
 /// Independent of any specific `ArtifactRef` shape -- callers
@@ -101,6 +126,25 @@ pub fn pkgs_path(
         .join(release.to_string())
         .join(arch)
         .join("pkg-meta")
+}
+
+/// Compute the buildroot-attestation stub path beside a target's
+/// pkg-meta: `<root>/pkgs/<name>/<encoded subpkg>/<ver>/<rel>/<arch>/provenance.toml`.
+///
+/// The stub is a tiny unsigned pointer at the content-addressed record
+/// blob ([`provenance_path`]); it shares the pkg-meta's directory so it
+/// inherits the package's lifetime and is discoverable from the target
+/// with no index. Derived from [`pkgs_path`] so the subpkg encoding and
+/// directory shape can never drift from the manifest's.
+pub fn provenance_stub_path(
+    root: &Path,
+    name: &str,
+    subpkg: &str,
+    version: &str,
+    release: u64,
+    arch: &str,
+) -> PathBuf {
+    pkgs_path(root, name, subpkg, version, release, arch).with_file_name("provenance.toml")
 }
 
 /// Compute the URL-path / `targets.json`-key form of the same
@@ -499,6 +543,78 @@ mod tests {
         // SHA is digits-only, so uppercase it via a letterful sha.
         let upper = LETTER_SHA.to_uppercase();
         assert!(data_path(Path::new("/srv/repo"), &upper).is_err());
+    }
+
+    #[test]
+    fn provenance_path_uses_two_level_shard_prefix() {
+        let p = provenance_path(Path::new("/srv/repo"), SHA).unwrap();
+        assert_eq!(
+            p,
+            PathBuf::from(format!("/srv/repo/provenance/00/11/{}", SHA))
+        );
+    }
+
+    #[test]
+    fn provenance_path_rejects_malformed_sha_fail_closed() {
+        for bad in ["", "00", "zz", &SHA[..63], &format!("{}A", &SHA[..63])] {
+            assert_eq!(
+                provenance_path(Path::new("/srv/repo"), bad),
+                Err(LayoutError::InvalidSha256(bad.to_string())),
+                "expected rejection for {bad:?}"
+            );
+        }
+        assert!(provenance_path(Path::new("/srv/repo"), &LETTER_SHA.to_uppercase()).is_err());
+    }
+
+    #[test]
+    fn provenance_path_for_matches_string_form() {
+        let mut digest = [0u8; 32];
+        for (i, chunk) in SHA.as_bytes().chunks(2).enumerate() {
+            digest[i] = u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap();
+        }
+        assert_eq!(
+            provenance_path_for(Path::new("/srv/repo"), &digest),
+            provenance_path(Path::new("/srv/repo"), SHA).unwrap()
+        );
+    }
+
+    #[test]
+    fn provenance_path_is_a_sibling_of_data_not_under_it() {
+        // Separate namespace: the record store must not land inside the
+        // payload store (distinct refcount/GC).
+        let prov = provenance_path(Path::new("/srv/repo"), SHA).unwrap();
+        assert!(prov.starts_with("/srv/repo/provenance"));
+        assert!(!prov.starts_with("/srv/repo/data"));
+    }
+
+    #[test]
+    fn provenance_stub_sits_beside_pkg_meta() {
+        let meta = pkgs_path(Path::new("/srv/repo"), "gcc", "lib", "14.2.0", 3, "x86_64");
+        let stub = provenance_stub_path(Path::new("/srv/repo"), "gcc", "lib", "14.2.0", 3, "x86_64");
+        assert_eq!(stub, meta.with_file_name("provenance.toml"));
+        assert_eq!(stub.parent(), meta.parent());
+        assert_eq!(
+            stub,
+            PathBuf::from("/srv/repo/pkgs/gcc/lib/14.2.0/3/x86_64/provenance.toml")
+        );
+    }
+
+    #[test]
+    fn provenance_stub_encodes_unsafe_subpkg_like_pkg_meta() {
+        let stub = provenance_stub_path(
+            Path::new("/srv/repo"),
+            "attr",
+            "lang/en@boldquot",
+            "2.5.2",
+            1,
+            "noarch",
+        );
+        assert_eq!(
+            stub,
+            PathBuf::from(
+                "/srv/repo/pkgs/attr/lang/en\\x40boldquot/2.5.2/1/noarch/provenance.toml"
+            )
+        );
     }
 
     #[test]
