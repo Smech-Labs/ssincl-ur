@@ -11,31 +11,19 @@ rebuild round, and what artefact a successful round produces.
 
 Adjacent documents:
 
-- [`buildroot.md`](buildroot.md) -- where `bootstrap-assets` (stage0)
+- [`buildroot.md`](buildroot.md) -- where `bootstrap-assets` (`Seed`)
   comes from and why it exists.
 - [`autobuilder-pipeline.md`](autobuilder-pipeline.md) -- the
-  orchestrator that drives each stage's rebuild.
-- [`stage-repo.md`](stage-repo.md) -- the artifact store each stage
+  orchestrator that drives each round's rebuild.
+- [`stage-repo.md`](stage-repo.md) -- the artifact store each round
   publishes to.
 - [`testing.md`](testing.md) -- N-times-byte-identical reproducibility
-  gate (within a single stage).
+  gate (within a single round).
 - [`buildroot-attestation.md`](buildroot-attestation.md) -- the
   per-build analogue: provenance of one build's inputs (by content
   hash), letting a third party reproduce a single package offline. This
   doc proves the whole distro self-hosts; that one lets anyone re-derive
   one artifact.
-
-> **Naming note.** The model + names are current in the glossary and in
-> the [Stages](#stages-the-buildroot-generations),
-> [fixed-point check](#the-fixed-point-check), and
-> [Seed retirement](#seed-retirement-to-cold-start-only) sections:
-> `Seed -> buildroot -> Buildroot-N.5 -> base`, `kind = seed | native`.
-> Some lower mechanics sections (orchestration dispatch, stage-repos
-> table, attestation example, diagnostics, cadence) still use the legacy
-> `stage0`/`stageN`/`bootstrap-stageN` labels; read them as `stage0 =
-> Seed`, the `stageN` rounds = a generation's `Buildroot-N.M` wave, and
-> `stage2 == stage1` = the triple-double `Buildroot-N.3 == .4 == .5`. A
-> full prose sweep of those sections is a pending follow-up.
 
 ## What the bootstrap rebuild proves
 
@@ -46,9 +34,9 @@ A successful rebuild round proves two things at once:
    [reproducibility gate](autobuilder-pipeline.md#reproducibility-gate)
    inside the pipeline; the bootstrap rebuild lifts this to the whole
    distro at once.
-2. **Self-hosting (no seed leakage).** Whatever residues of the
-   `bootstrap-assets` seed (Fedora-derived stage0) might have leaked
-   into the first native build are gone by the second native build. The
+2. **Self-hosting (no seed leakage).** Whatever residues of `Seed` (the
+   Fedora-derived cold-start) might have leaked into the wave's early
+   rounds are gone by the time it converges (the triple-double). The
    distro is producing itself from itself.
 
 Reproducibility is necessary but not sufficient for self-hosting. A
@@ -156,8 +144,8 @@ of "acceptable drift". Either the round is a fixed point or it is not.
 
 ## Why content hashes, not manifest bytes
 
-Stage1 and stage2 manifests will differ byte-for-byte even at a fixed
-point because:
+Two rounds' manifests will differ byte-for-byte even at a fixed point
+because:
 
 - They were signed with different keys (`[signature].public_key`
   differs).
@@ -166,29 +154,29 @@ point because:
 - They were published to different stage repos.
 
 Content-hash equivalence is the right level of "same". The reproducibility
-gate inside a single stage already uses the same approach -- it does not
+gate inside a single round already uses the same approach -- it does not
 re-sign and re-compare manifest bytes between the two runs of the gate,
 it compares payload bytes and per-file hashes.
 
-## Stage3 and beyond
+## Rounds beyond .5
 
-If stage2 = stage1, then by induction every subsequent rebuild against
-the prior stage's outputs will also be equal. Stage3 against stage2's
-outputs would equal stage2. Running stage3 in the happy path is
-diagnostic noise, not a stronger proof; the rebuild round stops at
-stage2.
+The triple-double `Buildroot-N.3 == .4 == .5` is the convergence proof:
+two consecutive equalities mean the output no longer depends on which
+buildroot produced it, so by induction every later round equals it too.
+Running `.6` in the happy path is diagnostic noise, not a stronger proof;
+the wave stops at the first converged round (normally `.5`).
 
-If stage2 != stage1, the divergence is either reproducibility or seed
-leakage. Stage3 against stage2 is a useful diagnostic:
+When the wave has *not* converged by `.5` (e.g. `.5 != .4`), the
+divergence is either reproducibility or seed leakage, and extra rounds
+diagnose it:
 
-- **stage3 = stage2 (but stage2 != stage1)** indicates the seed
-  influence died off after one rebuild. The system is converging; the
-  fix is to declare stage2's outputs the new seed and run another round.
-- **stage3 != stage2** indicates ongoing non-determinism or persistent
-  seed influence. Block on the diagnostic flow below.
+- **`.4 == .5 == .6` (but `.3 != .4`)** indicates the perturbation died
+  off after another round -- the wave is converging; bless `.6`.
+- **still diverging at `.6`** indicates ongoing non-determinism or
+  persistent seed leakage. Block on the diagnostic flow below.
 
-Stage3 is run only on failure. The pipeline's default scheduled cadence
-walks stage0 -> stage1 -> stage2 and stops.
+Extra rounds run only when `.5` has not converged. A healthy scheduled
+wave runs `Buildroot-N.1 .. .5` and stops at the triple-double.
 
 ## The buildroot subset
 
@@ -263,97 +251,92 @@ the floor differs round to round. Rounds/generations are orchestration,
 never a recipe attribute (see [Anti-patterns](#anti-patterns-to-avoid)).
 
 The autobuilder pipeline's "scheduled rebuild" trigger drives a full
-round:
+wave, forging generation `N`:
 
 ```
-1. Refresh the bootstrap recipe registry to the current pinned git sha.
+1. Refresh the `buildroot` recipe registry to the current pinned git sha.
 
-2. Run stage0:
+2. Seed (first generation only):
      [conditional] if bootstrap-assets output is missing or stale,
-     re-run its conversion recipe(s) and publish to
-     stage-repo("bootstrap-stage0").
-     [usual case] reuse the existing stage0 stage repo unchanged.
+     re-run its conversion recipe(s) and publish to `Seed`.
+     [usual case] reuse the existing `Seed` unchanged. A re-bless wave
+     (N > 1) skips this -- round 1 floors on Buildroot-(N-1).5.
 
-3. Run stage1:
+3. Run round 1:
      dispatch_run(
-       registry  = bootstrap,
-       stage     = Native,
-       buildroot = stage-repo("bootstrap-stage0"),
-       output    = stage-repo("bootstrap-stage1"),
+       registry  = buildroot,
+       buildroot = Seed (gen 1) | Buildroot-(N-1).5 (re-bless),
+       output    = Buildroot-N.1,
        mode      = "bootstrap",
      )
 
-4. Run stage2:
+4. Run rounds 2..5 (each floors on its predecessor):
      dispatch_run(
-       registry  = bootstrap,
-       stage     = Native,
-       buildroot = stage-repo("bootstrap-stage1"),
-       output    = stage-repo("bootstrap-stage2"),
+       registry  = buildroot,
+       buildroot = Buildroot-N.(M-1),
+       output    = Buildroot-N.M,
        mode      = "bootstrap",
      )
 
-5. Fixed-point check:
-     compare(stage-repo("bootstrap-stage1"),
-             stage-repo("bootstrap-stage2"),
-             over targets in the bootstrap subset)
+5. Triple-double check:
+     compare Buildroot-N.3 == Buildroot-N.4 == Buildroot-N.5
+     over targets in the buildroot subset.
 
-6. On pass:
-     emit a bootstrap attestation (see below); update the
-     "last-known-good" pointer.
+6. On convergence:
+     emit the attestation (see below); `base` repoints its
+     buildroot_repo at the blessed Buildroot-N.5.
 
-7. On fail:
-     leave both stage repos intact for forensics; emit a divergence
-     report; alert the operator; do not promote anything.
+7. On divergence at .5:
+     run .6/.7 (and check the new triple-double); leave the rounds
+     intact for forensics; emit a divergence report; do not bless.
 ```
 
-`stage` is `Native` for both stage1 and stage2 builds because the
-recipes are the same; what changes is the buildroot the worker
-materialises. The bootstrap distinction is *orchestration*
-(which-stage-repo-is-the-buildroot, which-stage-repo-is-the-output),
-not recipe-side metadata. Recipes never declare "I am for stage1".
+Every round builds the same `buildroot` registry at the same git sha;
+what changes is the buildroot the worker materialises. The round /
+generation distinction is *orchestration* (which repo is the buildroot,
+which is the output), not recipe-side metadata. Recipes never declare "I
+am for round 2".
 
-Bootstrap mode (`mode = "bootstrap"`) means failures within a stage do
+Bootstrap mode (`mode = "bootstrap"`) means failures within a round do
 not halt the layer (per
 [`autobuilder-pipeline.md#failure-semantics`](autobuilder-pipeline.md#failure-semantics)).
-The fixed-point check itself is post-dispatch and is binary: any
-divergence fails the round.
+The triple-double check itself is post-dispatch and binary: any
+divergence across `.3`/`.4`/`.5` means the wave has not converged.
 
 ## Stage repos involved
 
-Three persistent stage repos plus one per-round transient namespace:
+`Seed` plus a generation's wave of `Buildroot-N.M` repos:
 
-| Repo name             | Source            | Retention        | Purpose                          |
-| --------------------- | ----------------- | ---------------- | -------------------------------- |
-| `bootstrap-stage0`    | `bootstrap-assets` | indefinite (small) | seed buildroot                 |
-| `bootstrap-stage1`    | stage1 builds     | last 4 rounds    | first native, witness candidate  |
-| `bootstrap-stage2`    | stage2 builds     | last 4 rounds    | fixed-point witness              |
-| `bootstrap-stage3-*`  | stage3 diagnostic | last 2 rounds (only on failure) | divergence forensics |
+| Repo               | Source             | Retention                          | Purpose                              |
+| ------------------ | ------------------ | ---------------------------------- | ------------------------------------ |
+| `Seed`             | `bootstrap-assets` | indefinite (small)                 | cold-start buildroot (gen 1 round 1) |
+| `Buildroot-N.1..4` | `buildroot` rounds | until the next wave, then GC       | wave rounds; divergence forensics    |
+| `Buildroot-N.5`    | the converged round | long (a `Base` package's provenance roots here) | the blessed native base |
 
-`bootstrap-stage1` and `bootstrap-stage2` are *not* the same repo
-overwritten round over round; older rounds are retained per the stage
-repo's retention policy so a future round can compare against a prior
-fixed point.
+Each `Buildroot-N.M` is its own repo, not one overwritten round over
+round, so the triple-double can compare them; the blessed `Buildroot-N.5`
+is retained as long as any live `Base` package's provenance references it.
 
 ## Bootstrap attestation
 
-On a passing round, the orchestrator writes a signed attestation:
+On a converged wave, the orchestrator writes a signed attestation:
 
 ```toml
 [attestation]
 kind          = "bootstrap-fixed-point"
 round_id      = "01J6XYZ..."             # ULID
 finished_at   = "2026-05-15T14:23:11Z"
-registry      = "bootstrap"
+registry      = "buildroot"
 registry_sha  = "..."
-recipes_total = 198
-recipes_pass  = 198
+recipes_total = 120
+recipes_pass  = 120
 recipes_fail  = 0
 
 [verifier]
-stage1_repo   = "bootstrap-stage1"
-stage2_repo   = "bootstrap-stage2"
-stage1_root   = "<TUF root.json hash>"
-stage2_root   = "<TUF root.json hash>"
+witness_repo  = "Buildroot-1.5"          # the converged round
+prior_repo    = "Buildroot-1.4"          # a proven-equal predecessor
+witness_root  = "<TUF root.json hash>"
+prior_root    = "<TUF root.json hash>"
 
 [[targets]]
 name          = "gcc"
@@ -364,12 +347,12 @@ arch          = "x86_64"
 payload_sha   = "..."
 files_root    = "<merkle of files map>"
 
-# ... one entry per target in the bootstrap subset
+# ... one entry per target in the buildroot subset
 ```
 
 Signed by a dedicated attestation key (separate from any stage hot
 key), with the signature covering the canonical-bytes form. Stored at
-`stage-repo("bootstrap-stage2"):attestations/<round-id>.toml`.
+`Buildroot-N.5:attestations/<round-id>.toml`.
 
 Attestations are queryable through the orchestrator API and listed in
 the run record. They are the "this distro was self-hosting on date X
@@ -385,15 +368,15 @@ map remains in each stage's pkg-meta.
 When the fixed-point check fails:
 
 1. The orchestrator emits a **divergence report** for each diverging
-   target: which file paths differ, what their stage1 and stage2 SHAs
+   target: which file paths differ, what their two compared rounds' SHAs
    are, what the parent recipe is, which run-id produced each.
 
-2. The orchestrator marks the round failed but leaves both stage repos
+2. The orchestrator marks the wave unconverged but leaves the rounds
    intact. No automated cleanup; forensic state survives.
 
-3. The operator runs (or the orchestrator schedules) a stage3
-   diagnostic round against stage2's outputs. See
-   [Stage3 and beyond](#stage3-and-beyond).
+3. The operator runs (or the orchestrator schedules) an extra round
+   (`.6`) against the last round's outputs. See
+   [Rounds beyond .5](#rounds-beyond-5).
 
 4. For each diverging target, the diagnostic protocol descends:
    - **All targets diverge.** Likely a global non-determinism source
@@ -410,7 +393,7 @@ When the fixed-point check fails:
    - **Different targets diverge each round.** Active non-determinism
      somewhere in the toolchain. Treat as the higher-priority class.
 
-5. After fix, re-run a full round (stage0 -> stage1 -> stage2) against
+5. After fix, re-run a full wave (`Buildroot-N.1 .. .5`) against
    the updated registry.
 
 The diagnostic flow does not require manual `diffoscope` invocation;
@@ -425,8 +408,8 @@ themselves.
 - **Weekly scheduled rebuild** is the default. Runs in the early hours,
   takes hours (8-24h walltime for the full subset). Owned by the
   orchestrator's scheduled-trigger machinery.
-- **On-demand rebuild** when any recipe in the bootstrap subset
-  changes, when the seed (`bootstrap-assets`) changes, or when the
+- **On-demand rebuild** when any recipe in the buildroot subset
+  changes, when `Seed` changes, or when the
   Rust toolchain version is bumped.
 - **Manual rebuild** via the orchestrator API for verification before
   a release, after a security-sensitive toolchain bump, or as part of
@@ -435,9 +418,10 @@ themselves.
 The fixed-point check's pass/fail status is a first-class metric in
 the orchestrator's API and a prominent banner in the web UI. A failing
 fixed point is the highest-severity operational state the system has;
-release-mode dispatches against `native` should be soft-gated on the
-last-known-good attestation being recent (configurable; default = the
-last attestation must be no older than 2 weeks).
+release-mode dispatches against the native base (`Buildroot-N.5`) should
+be soft-gated on the last-known-good attestation being recent
+(configurable; default = the last attestation must be no older than 2
+weeks).
 
 ## Seed retirement (to cold-start only)
 
@@ -464,28 +448,29 @@ What changes once the first generation (`Buildroot-1.5`) is blessed and
 never seen urlinux requires *some* trusted byte-stream. Pinning it to a
 small, audited, deterministic RPM-conversion is the minimum-trust answer.
 
-## Distro stages vs intra-package multi-stage
+## Distro rounds vs the recipe pin vs intra-package multi-stage
 
-Distinct concepts that share the word "stage". Do not confuse them:
+Three distinct concepts brush up against the word "stage". Do not confuse
+them:
 
 | Concept                | What it is                                           |
 | ---------------------- | ---------------------------------------------------- |
-| Distro stages (here)   | Whole-distro bootstrap levels: stage0/1/2/native     |
+| Distro rounds (here)   | Whole-distro buildroot rounds: `Seed`, `Buildroot-N.M`, `base` -- orchestration |
+| Recipe `[stage]` pin   | A per-recipe `stage0`/`stage1`/`stage2`/`native` pin gating which step of the chain a toolchain-core recipe joins (`glossary.md`) -- unchanged by the rename |
 | GCC's stage1/2/3       | Internal to one recipe -- gcc compiles itself three times during its own build (xgcc, gcc-against-newlibc, gcc-against-glibc) |
 | Cargo's bootstrap      | Internal to the Rust recipe -- rustc rebuilds itself with each new compiler in a chain |
 
-The autobuilder pipeline only knows about distro stages.
-Intra-package multi-stage is the recipe's own affair: `gcc`'s
-`pkg-build` invocation in stage1 internally goes through GCC's xgcc
-bootstrap, lands a binary, and produces stage1's `gcc/bin` package as
-a single artefact from the pipeline's POV. Same for stage2; same for
-native.
+The autobuilder pipeline orchestrates distro rounds; intra-package
+multi-stage is the recipe's own affair. `gcc`'s `pkg-build` invocation in
+a round internally goes through GCC's xgcc bootstrap, lands a binary, and
+produces that round's `gcc/bin` package as a single artefact from the
+pipeline's POV -- the same in every round.
 
 ## Anti-patterns to avoid
 
 - **Treating "reproducible" and "self-hosting" as the same property.**
-  They are not. Reproducibility lives inside a stage; self-hosting is
-  proved between stages.
+  They are not. Reproducibility lives inside a round; self-hosting is
+  proved between rounds (the triple-double).
 - **Allow-listing "acceptable divergence".** Any divergence in the
   fixed-point check fails the round. Allow-lists at the bootstrap
   level rot into "no one knows why this drifts and now no one can
@@ -495,33 +480,34 @@ native.
   before the first attestation, but they must not be promoted to the
   release repo. The first valid release is gated on the first valid
   attestation.
-- **Recipes declaring per-stage variants.** Recipes are stage-agnostic.
-  Stage selection is orchestration; the recipe sees a buildroot, not a
-  stage number.
-- **Conflating distro stages with intra-package multi-stage builds.**
+- **Recipes declaring per-round variants.** Recipes are round-agnostic.
+  Round selection is orchestration; the recipe sees a buildroot, not a
+  round number. (The `[stage]` pin is a separate, coarser concept --
+  which chain step a recipe joins, not which round produced it.)
+- **Conflating distro rounds with intra-package multi-stage builds.**
   Whether GCC bootstraps itself three times during its own build is
   orthogonal to whether the distro is at a fixed point. The pipeline
-  only counts distro stages.
-- **Running stage3 routinely.** Stage3 is a diagnostic; running it in
-  the happy path wastes hours and provides no information stage1 =
-  stage2 doesn't already establish.
-- **Letting stage0 rot.** The Fedora pin must be reviewed at least
+  only counts distro rounds.
+- **Running rounds past convergence routinely.** A round beyond the
+  triple-double is a diagnostic; running it in the happy path wastes
+  hours and proves nothing `Buildroot-N.3 == .4 == .5` doesn't already.
+- **Letting `Seed` rot.** The Fedora pin must be reviewed at least
   yearly; an EOL upstream release is a trust-root liability. Pin bumps
   are routine, not exceptional.
 
 ## Open questions (deferred, tracked here)
 
 - **Cross-architecture bootstrap.** When aarch64 lands, does each arch
-  have its own stage1/stage2 chain, or does one arch's stage2 cross-seed
-  another arch's stage1? The cross-seeding answer is faster but
-  introduces a different seed-leakage axis. Deferred per
+  forge its own `Buildroot` wave, or does one arch's converged base
+  cross-seed another arch's first round? The cross-seeding answer is
+  faster but introduces a different seed-leakage axis. Deferred per
   [project_aarch64_deferred].
 - **Diverse double-compilation (DDC).** Mitigates Thompson-style
-  trusting-trust by rebuilding stage1 with an independent compiler
+  trusting-trust by rebuilding a round with an independent compiler
   toolchain and comparing. Hugely valuable but expensive to set up;
   deferred until the basic fixed-point check is stable for some months.
-- **External rebuilders.** Letting third parties run their own
-  stage1->stage2 rounds and publish their own attestations. The
+- **External rebuilders.** Letting third parties run their own waves
+  and publish their own attestations. The
   attestation format above is already structured to accept multiple
   signatures (different verifiers); the open question is the social
   protocol around it.
@@ -529,9 +515,9 @@ native.
   `diffoscope --json` output into the divergence report as a structured
   artefact (rather than just file-path + SHA-pair). v0 leaves this for
   the operator; later versions can bundle it.
-- **Closed-set check enforcement.** "The bootstrap subset must be
+- **Closed-set check enforcement.** "The buildroot subset must be
   closed under its own build-time closure" is the rule above;
-  `autobuilder-deps` should refuse to load a `bootstrap` registry that
+  `autobuilder-deps` should refuse to load a `buildroot` registry that
   violates it. Implementation deferred to the implementing-phase of
   `autobuilder-deps`.
 - **Attestation key custody.** The bootstrap attestation key is a
