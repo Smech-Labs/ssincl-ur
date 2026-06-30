@@ -1,0 +1,396 @@
+# Buildroot attestation
+
+A buildroot attestation is a signed, per-build record of *exactly which
+bits went into the buildroot* of one `pkg-build` invocation: every input
+artifact pinned by content hash, plus the assembly facts (probe, epoch,
+canonical env, registry sha) needed to reproduce the build. It is the
+missing link between "*our* rebuild is a fixed point" and "*anyone* can
+rebuild this one package offline and check it byte-for-byte."
+
+Today this record does not exist. The dispatcher assembles a sysroot
+(`worker_pipeline.rs` floor + overlay + cross-recipe deps + probe tools),
+`eprintln!`s a list of `name/N-V-R/arch/file-count` lines to the build
+log, and discards everything else -- including the payload SHA-256 that
+`pkg-sysroot` already verified during extraction. The log is unstructured
+text, GC'd with the work dir, and not even hash-pinned, so it cannot
+distinguish two builds of the same N-V-R with different content. This
+document specifies the record that closes that gap, the content-hash DAG
+it forms, where it is stored and signed, how the seed transition retires
+the Fedora floor from steady-state builds, and how `pkg build` consumes
+the record to verify an offline reproduction.
+
+Adjacent documents:
+
+- [`buildroot.md`](buildroot.md) -- what a buildroot is and how it is
+  materialized; stage0 RPM conversion.
+- [`bootstrap-rebuild.md`](bootstrap-rebuild.md) -- the whole-distro
+  fixed-point proof. This document is the *per-build* analogue: that doc
+  proves the distro reproduces itself; this one lets a third party
+  reproduce a single package.
+- [`stage-repo.md`](stage-repo.md) -- the artifact store; run records
+  (provenance of a whole run) live there. A buildroot attestation is
+  finer-grained: provenance of one build's *inputs*.
+- [`repo.md`](repo.md) -- the published release repo and TUF trust.
+- [`probe-config.md`](probe-config.md) -- the deferred `[provenance]`
+  manifest section this record concretizes.
+
+## Goal: verifiable offline reproduction
+
+The end state is: a user runs `pkg build <recipe>` on their own machine,
+offline except for fetching signed bytes from a published repo, and gets
+a payload byte-identical to the one we published. For that to be
+possible, four things must be obtainable and pinned:
+
+1. **The recipe** -- already pinned by registry git sha + source tarball
+   SHA-256 in `recipe.toml`.
+2. **The canonical build environment** -- already pinned by `pkg-build`
+   (`SOURCE_DATE_EPOCH`, `/build` pivot, `HOME=/build`, `RANLIB -D`, the
+   reserved-key guard).
+3. **The exact buildroot** -- the precise set of input artifacts that
+   formed the sysroot, *by content hash*, and the assembly facts that
+   shaped the build (winning probe, epoch, env fingerprint). **This is
+   the gap.**
+4. **The ability to fetch those inputs** -- every referenced artifact
+   must be retained in, and served from, a signed published repo.
+
+(3) is the buildroot attestation. (4) is a retention + publish-completeness
+property the attestation enables, covered under
+[Retention and publishing](#retention-and-publishing).
+
+## The record
+
+One record per *build* -- per `pkg-build` invocation, keyed by the recipe
+N-V-R, not per output subpackage. A single build produces several
+subpackages (`bin`/`lib`/`dev`/...) from one shared buildroot, so the
+buildroot is described once and the outputs it produced are listed.
+
+```toml
+[buildroot]
+kind          = "buildroot-attestation"
+schema        = 1
+build_id      = "01J6XYZ..."                 # ULID, one per pkg-build invocation
+finished_at   = "2026-06-30T14:23:11Z"
+registry      = "bootstrap"
+registry_sha  = "260bac0..."                 # recipe registry git sha
+buildroot_repo = "bootstrap-stage4"          # the floor's stage repo
+source_date_epoch = 1751212800               # canonical epoch for this N-V-R
+env_fingerprint   = "sha256:..."             # hash of pkg-build's canonical env contract
+sandbox_profile   = "build"                  # SyscallProfile identity
+floor_policy_sha  = "sha256:..."             # hash of the resolved buildroot.toml policy (audit only)
+winning_probe     = "make"                   # the probe that drove the build
+
+[recipe]
+name          = "zstd"
+version       = "1.5.7"
+release       = 13
+source_sha256 = "..."                        # upstream tarball, from recipe.toml
+
+# Every artifact installed into the sysroot, pinned by content hash.
+# payload_sha is the replay key; manifest_sha pins the metadata too.
+[[input]]
+repo          = "bootstrap-stage4"
+name          = "xz"
+subpkg        = "dev"
+version       = "5.6.4"
+release       = 7
+arch          = "x86_64"
+payload_sha   = "sha256:..."
+manifest_sha  = "sha256:..."
+origin        = "overlay"                     # overlay | buildroot | floor | probe_tool | host_only
+# ... one entry per installed artifact, sorted canonically
+
+# The outputs this build produced. Binds inputs -> outputs.
+[[output]]
+name          = "zstd"
+subpkg        = "lib"
+version       = "1.5.7"
+release       = 13
+arch          = "x86_64"
+payload_sha   = "sha256:..."
+
+[signature]
+# stage hot key, over the canonical-bytes form (see below)
+public_key    = "..."
+sig           = "..."
+```
+
+Canonical-bytes form: the `[signature]` block is excluded, `[[input]]`
+and `[[output]]` rows are sorted by `(repo, name, subpkg, version,
+release, arch)`, keys are emitted in a fixed order. The same scheme the
+existing attestation and `pkg-sign` already use.
+
+### Replay uses the input list, not the policy
+
+The load-bearing design choice: a verifier reproduces our **result**, not
+our **policy**. To rebuild, `pkg build` installs exactly the artifacts in
+`[[input]]` (fetched by `payload_sha`), it does **not** re-run our floor
+resolution (`buildroot.toml` `[floor].base`, `[probe_tools]`, cross-recipe
+`needed` enumeration). `floor_policy_sha`, `winning_probe`, and the
+`origin` tags are recorded for audit and debugging, never for replay.
+
+This decouples offline reproduction from the dispatcher's assembly
+heuristics. Those heuristics are allowed to evolve -- a `buildroot.toml`
+change, a `[probe_tools]` tweak, a fix like the zstd floor-ordering
+patch -- without invalidating any prior attestation, because each
+attestation is a frozen snapshot of what was actually installed. It also
+means the consumer is far simpler than the producer: "fetch these hashes,
+install them, run the canonical phases, diff the output."
+
+## The content-hash DAG
+
+Each `[[input]]` artifact is itself the output of another build, which has
+its own buildroot attestation listing *its* inputs, recursively. The
+chain bottoms out at the seed, whose "inputs" are the Fedora RPM SHA-256s
+pinned in `bootstrap-assets/scripts/regen-closure.sh` against a named
+Fedora release key fingerprint.
+
+```
+zstd build provenance
+  -> input xz/dev  @payload_sha  --> xz build provenance
+       -> input gcc/lib @payload_sha --> gcc build provenance
+            -> ... -> seed glibc @payload_sha --> stage0 (Fedora RPM sha256, pinned)
+  -> input gcc/bin @payload_sha  --> gcc build provenance
+  -> ...
+```
+
+This is a content-addressed Merkle DAG rooted at pinned Fedora bytes. It
+*is* verifiable offline reproduction. A verifier chooses a depth:
+
+- **Shallow.** Trust the published input artifacts by hash + the repo's
+  TUF signature; rebuild only the target. Cheap; trusts our published
+  inputs.
+- **Deep.** Recursively rebuild every input from its own attestation and
+  compare. Expensive; trusts only the recipes and the pinned seed.
+- **Genesis.** Additionally re-derive the seed via `bootstrap-assets`
+  from the pinned Fedora RPMs. The deepest root of trust.
+
+The fixed-point check ([`bootstrap-rebuild.md`](bootstrap-rebuild.md))
+proves the recipes are seed-independent by stage3, so a Deep verification
+that stops at any published native stage is sound -- it need not descend
+to fc43 to trust the result.
+
+### Attestations differ between stages by design
+
+A stage4 build and a stage5 build of the same recipe carry *different*
+buildroot attestations -- different `buildroot_repo`, different input
+`repo` fields, different `build_id` -- even when every `payload_sha`
+matches. This is the same reason the fixed-point check ignores the
+`[provenance]` block (`bootstrap-rebuild.md` "Why content hashes"): the
+attestation is operational metadata, not part of the content identity. It
+is never compared in a fixed-point round.
+
+## Storage and signing
+
+The record is large (~150 inputs) and identical across a build's
+subpackages, so it is **content-addressed**, not copied per target. A
+record blob in a content store plus a tiny pointer next to each
+`pkg-meta`.
+
+**The record blob.** Written once per build into a content-addressed
+shard, `provenance/<sha[:2]>/<sha[2:4]>/<sha>`, addressed by its own
+SHA-256 -- a sibling of the `data/` payload store, reusing the same
+`repo-layout` sharding + atomic-write helper. A separate namespace
+(rather than reusing `data/`) keeps the payload store's "installable
+bytes, refcounted against manifest file lists" semantics unmuddied; the
+record refcounts against stubs instead. The blob carries its own
+`[signature]` (stage hot key, via `pkg-sign`) over the canonical body, so
+all of a build's subpackages reference the same deduplicated, signed
+blob. One signature per build, not one per subpackage.
+
+**The stub.** Next to each `pkg-meta`,
+`pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/provenance.toml` is ~4 lines:
+
+```toml
+[provenance]
+schema   = 1
+build_id = "01KWB9B5GZ2AWAHTA951S4ESX4"
+record   = "sha256:9c1a4e0b...d05c2"   # the record blob, in the content store
+```
+
+The stub is an **unsigned discovery hint, not a trust anchor.** Trust
+flows through the record's signature and its signed `[[output]]` list,
+not through the pointer. To verify a target's provenance:
+
+1. Read the stub; fetch the record blob by `record` SHA.
+2. Verify the record `[signature]` against the stage key.
+3. Check that the package payload in hand (this target's `pkg-meta`
+   `payload_sha`) appears in the record's signed `[[output]]`.
+
+A tampered stub pointing at a valid-but-wrong record fails step 3 -- the
+wrong record does not list this target's payload -- so the confusion
+attack (binding package A's manifest to package B's provenance) is closed
+*without* signing the stub. Like run records, neither stub nor record is a
+TUF target in the interim; both are stage-key-signed operational
+provenance verified through the stage key directly. This keeps the change
+inside the dispatcher + `repo-server` lane with no `pkg-format`
+wire-format change.
+
+**Canonical (deferred, gated): a one-line pointer in `pkg-meta`.** The end
+state drops the stub entirely and adds a single field to `pkg-meta`:
+
+```toml
+provenance = "sha256:9c1a4e0b...d05c2"
+```
+
+This roots the record in TUF for free (`targets.json` -> `pkg-meta` ->
+record SHA), travels under `pkg-meta`'s existing `pkg-sign` signature, and
+cannot desync from the package. Because the record is content-addressed,
+the wire change is a *single field* -- not the fat `[provenance]` section
+([`probe-config.md`](probe-config.md) "Manifest embed (deferred)"
+reserves the name); the wire never carries the bulk. Shared `pkg-format`
++ shared-doc change, maintainer-gated, doc-first; it follows the stub once
+the schema (`schema = 1`) has settled against real builds.
+
+## Retention and publishing
+
+"Publish the buildroot assets" becomes a retention + completeness
+property rather than new bytes, because payloads are already content
+-addressed and deduplicated in `data/`, and the native stages are already
+TUF-signed:
+
+- **Records and inputs are GC roots.** A record blob is retained while
+  any stub points at it; an `[[input]]` payload is retained while any
+  retained record references it (alongside the existing "referenced by a
+  manifest file list" rule). The dispatcher's GC (`gc.rs`) reaps work
+  dirs and logs today; repo retention ([`stage-repo.md`](stage-repo.md))
+  must additionally walk stub -> record -> `[[input]]` and pin those
+  payloads. A payload is removable only when no retained manifest *and*
+  no retained record references it.
+- **Publish completeness.** A published repo is *reproduction-complete*
+  for a target when its stub, the referenced record blob, and the
+  transitive closure of the record's `[[input]]` payloads are all present
+  and signature-checks pass. `repo-server validate` gains a check: every
+  stub's `record` resolves in `provenance/`, every record's `payload_sha`
+  resolves in `data/`, and every `manifest_sha` resolves in `pkgs/`.
+- **The seed is published too.** The chosen seed repo (see below) must be
+  a published, signed repo -- not the current local-only, unsigned
+  `stage0`. Its payloads are the DAG's floor.
+
+## Seed transition: retire fc43 from steady state
+
+Today the `dev` registry sets no `buildroot_repo`, so `resolve_buildroot`
+falls back to `DEFAULT_BUILDROOT = "stage0"` -- the ~214 converted,
+unsigned, never-published Fedora 43 RPMs. For offline reproduction the
+floor a build stands on must itself be published and signed. The
+fixed-point chain already produced exactly such a floor: the attested,
+byte-identical native stage (`bootstrap-stage5`, == stage4 == stage3).
+
+The transition:
+
+1. **Bless a native stage as the published seed.** Promote the attested
+   stage to a published, signed repo with a *materialized* trust root
+   (today even `bootstrap-stage5`'s `root.json` is not materialized; only
+   its signing key and attestation exist). Conceptually this is the
+   `native` / "new seed" row of the `bootstrap-rebuild.md` stage table
+   becoming real.
+2. **Point `dev` at it.** Add `buildroot_repo = "<published-native-seed>"`
+   to the `dev` registry. `resolve_buildroot` already honors any
+   registry `buildroot_repo`; the bootstrap legs prove the code path.
+3. **fc43 is not deleted -- it is demoted to genesis.** stage0 stays the
+   cold-start answer (`bootstrap-rebuild.md` "Stage0 retirement"): the
+   thing you need only to regenerate the seed from absolute zero, pinned
+   by RPM SHA-256, reviewed on the Fedora cadence. It leaves the
+   day-to-day floor; it does not leave the trust story.
+
+After the transition, every `dev` build's buildroot attestation roots in
+a published signed native seed, and the "we secretly depend on Fedora for
+routine builds" property is gone.
+
+## The consumer: `pkg build`
+
+`pkg-cli` today has no `build` subcommand and no `pkg-build` dependency;
+the hermetic local-build path (`pkg-build::build_hermetic`) is specced in
+[`buildroot.md`](buildroot.md) but unimplemented. The buildroot
+attestation is what makes a *verifying* local build tractable, because
+the consumer replays a pinned input set instead of re-deriving a floor:
+
+```
+pkg build <recipe> --repo-url <signed-repo> --tuf-root <root.json>
+  1. Resolve the recipe N-V-R; read its provenance stub, fetch the record
+     blob by SHA, verify its signature, confirm the target payload is in
+     the record's [[output]].
+  2. For each [[input]]: fetch data/<payload_sha> by hash, verify SHA,
+     verify the source manifest against TUF. (No floor resolution.)
+  3. Materialize the sysroot from exactly those payloads (compose-fhs /
+     pkg-sysroot at a target_root) -- the same assembly the dispatcher
+     used, driven by the pinned list rather than the policy.
+  4. Run the canonical pkg-build phases at /build with the recorded
+     source_date_epoch and env_fingerprint.
+  5. Diff the produced payload_sha against the published [[output]].
+     Match -> verified reproduction. Mismatch -> a divergence report.
+```
+
+This reuses the dispatcher's materialization primitives
+(`pkg-sysroot`/`compose-fhs`), not a parallel implementation -- the
+"almost the same" cross-crate anti-pattern is avoided by having both the
+dispatcher and `pkg build` drive the *same* assembler, one from policy
+and one from a pinned list.
+
+## Workstream ordering
+
+1. **Capture + sign the record (dispatcher lane).** Surface the payload
+   SHA-256 from `pkg-sysroot` extraction up to the worker, assemble the
+   record, write it content-addressed into `provenance/` signed by the
+   stage key, and drop a stub next to each `pkg-meta`. This alone turns
+   "lost entirely" into "recorded and signed" and is the prerequisite for
+   everything below.
+2. **Retention + `repo-server validate` completeness.** Make the
+   attestation a GC root; add the reproduction-completeness check.
+3. **Seed transition.** Publish a native seed with a real trust root;
+   point `dev` at it; document the demotion of fc43 to genesis.
+4. **`pkg build` consumer.** Fetch-by-hash replay + verify. Depends on
+   1--3.
+
+## Anti-patterns to avoid
+
+- **Replaying the policy instead of the pinned list.** If `pkg build`
+  re-ran floor resolution, every `buildroot.toml`/`probe_tools` change
+  would silently invalidate old attestations. Replay the recorded
+  inputs; treat policy fields as audit-only.
+- **Recording names without hashes.** The existing build-log lines are
+  N-V-R only and cannot distinguish two builds of the same N-V-R. A
+  record without `payload_sha` is not provenance.
+- **Comparing attestations in a fixed-point round.** They differ by
+  design (stage repo, build_id). Content identity is payload + file map,
+  per [`bootstrap-rebuild.md`](bootstrap-rebuild.md).
+- **A parallel buildroot assembler in `pkg-cli`.** Both producer and
+  consumer drive `pkg-sysroot`/`compose-fhs`. Duplicating the
+  materializer is the workspace "almost the same" anti-pattern.
+- **GC'ing a referenced input.** An input payload reachable from a
+  retained record is reproduction-load-bearing; reaping it breaks offline
+  repro silently. Retention must follow the DAG.
+- **Trusting the stub pointer.** The stub is an unsigned hint. A verifier
+  must check the record's signature *and* that the target payload appears
+  in its signed `[[output]]`; trusting the pointer alone admits a
+  manifest -> wrong-provenance confusion attack.
+- **Welding `schema = 1` into `pkg-format` prematurely.** The stub +
+  content-addressed record exist so the schema can change cheaply before
+  the one-line wire-format pointer lands.
+
+## Open questions (deferred, tracked here)
+
+- **Depth policy for `pkg build --verify`.** Default to Shallow (trust
+  published inputs) with `--deep` to recurse, or default Deep? Shallow is
+  the usable default; Deep is the audit mode.
+- **TUF rooting of the interim record.** Stub and record are stage-key
+  signed, not TUF targets (mirroring run records); the canonical
+  `pkg-meta` one-line pointer roots them in TUF. Whether the interim
+  record should also be TUF-listed is open; leaning no, to match run
+  records.
+- **Floor-policy hash provenance.** `floor_policy_sha` pins the resolved
+  policy for audit. Whether to also archive the policy *text* (so an
+  auditor can read what produced an old build) or just the hash is open.
+- **Floor-factoring (deferred optimization).** The floor (~150 entries)
+  recurs across builds in a stage. A shared `floor-<sha>` record + a
+  per-build `floor = "sha:..."` pointer plus a substitution delta would
+  shrink each record to ~5-10 entries. Deferred: the overlay makes the
+  floor vary build-to-build (late builds substitute many `origin =
+  "overlay"` entries), so it is a substitution-delta not a clean shared
+  base, and delta-reconstruction complicates the verifier. Content
+  -addressing already removes the per-subpackage duplication that
+  actually hurts; revisit only if record volume becomes a problem.
+- **Cross-stage record dedup.** Within a build, content-addressing dedups
+  the record across subpackages automatically. Across stages the records
+  differ (`buildroot_repo`/`build_id`/input repos) even when the
+  referenced payloads match, so they do not dedup; revisit only if volume
+  matters.
