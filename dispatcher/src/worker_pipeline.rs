@@ -1077,18 +1077,10 @@ fn assemble_sysroot_if_needed(
     let stage_dev = stage_repos.iter().find(|s| s.name == overlay_name);
 
     // Wholesale (seed) vs curated (native) floor -- keyed on the buildroot
-    // repo's configured `kind`, not its name. The imported Fedora seed
+    // repo's configured `kind`, not its name. The imported Fedora `Seed`
     // floors WHOLESALE (its Fedora package names don't match our
     // `[floor].base`); a native repo floors on the curated `[floor].base`.
-    //
-    // The `"stage0"` name fallback is transition-only: the current
-    // pre-rename config carries no `kind`, so without it `stage0` would
-    // default to `native` and flood-curate -- breaking the seed floor. It
-    // keeps the new code behavior-identical to the old `buildroot_name ==
-    // "stage0"` check until the seed transition sets `kind = "seed"` on
-    // the renamed `Seed` repo, after which it is dead and can be dropped.
-    let wholesale_floor = matches!(stage0.kind, crate::config::StageRepoKind::Seed)
-        || buildroot_name == "stage0";
+    let wholesale_floor = matches!(stage0.kind, crate::config::StageRepoKind::Seed);
 
     let started = Instant::now();
     eprintln!(
