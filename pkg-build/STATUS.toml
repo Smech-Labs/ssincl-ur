@@ -2,8 +2,15 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-06-25"
+last_updated = "2026-06-30"
 notes = """
+2026-06-30: re-export canonical_base_env + env_hash (already pub in the
+canonical module) alongside canonical_source_date_epoch, for the dispatcher's
+buildroot-attestation record (docs/design/buildroot-attestation.md). The
+per-build env_fingerprint = sha256(env_hash(canonical_base_env())), reusing the
+build's own canonical env contract rather than duplicating it in the
+dispatcher. Pure re-export -- no behaviour change, no new surface.
+
 2026-06-25: run_check added -- the non-fatal package-check entry point
 (docs/design/package-testing.md). A package's own test suite (make check
 et al.) is no longer an inline build phase: run(plan) still runs

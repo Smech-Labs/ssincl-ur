@@ -2,8 +2,27 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-29"
+last_updated = "2026-06-30"
 notes = """
+2026-06-30: buildroot-attestation capture LANDED (workstream 1, see
+docs/design/buildroot-attestation.md). New `provenance` module: the per-build
+record types (Header/RecipeSection/InputRef/OutputRef/Record + Signature/Stub)
+with canonical_bytes() (signed body) and signed_bytes() (stored blob).
+worker_pipeline (run_real_pipeline) assembles a signed, content-addressed
+record per build -- the exact input artifacts (by payload + manifest sha256,
+tagged by provisioning pass floor/build_dep/host_only/probe_tool, with source
+repo) that formed the sysroot, plus buildroot_repo / registry_sha /
+source_date_epoch / env_fingerprint / winning_probe and the build's outputs.
+publisher_fs::write_provenance_record writes the stage-key-signed blob to
+provenance/<sha> and a stub beside each output pkg-meta (direct atomic_write,
+operational/not-TUF, mirrors write_run_record). assemble_sysroot_if_needed now
+returns the structured input set; detect_probe_tools returns the winning probe;
+the floor cache carries the shas (FORMAT_VERSION v3->v4 -> one-time floor
+re-extract on deploy). pkg-build added as a direct dep (canonical epoch + env
+hash). Remaining workstreams: WS2 retention (record + inputs as GC roots,
+repo-server validate completeness), WS3 fc43 seed transition, WS4 `pkg build`
+verifier.
+
 2026-06-29: PERF FINDING (profiled, not yet fixed) -- the converge
 pass re-parses the entire stage repo's pkg-meta on every tick, and that
 is the daemon's steady-state CPU sink. Observed: the live `dispatch
