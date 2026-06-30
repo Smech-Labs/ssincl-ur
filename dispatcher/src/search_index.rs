@@ -97,6 +97,7 @@ mod tests {
             root,
             trust_root_path: PathBuf::from("/tmp/trust"),
             retention_days: 30,
+            kind: crate::config::StageRepoKind::Native,
             signing_key_seed_hex: None,
         }
     }

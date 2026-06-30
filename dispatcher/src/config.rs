@@ -85,6 +85,12 @@ pub struct Config {
     /// [`RegistryConfig::default_stage_repo`] must resolve here.
     #[serde(default)]
     pub stage_repos: Vec<StageRepoConfig>,
+    /// Buildroot stage repo for builds that don't name one: scratch /
+    /// closure designer attempts, and registries without an explicit
+    /// `buildroot_repo`. Defaults to `stage0` (the seed) for back-compat;
+    /// after the seed transition this is set to the native base.
+    #[serde(default = "default_buildroot_repo")]
+    pub default_buildroot_repo: String,
     /// Hex-encoded 32-byte Ed25519 seed for the bootstrap fixed-point
     /// attestation key (`SigningKeyRole::Attestation`). Distinct from
     /// any per-stage hot key. Consumed only by `POST /api/v1/round` to
@@ -363,6 +369,21 @@ fn default_mode() -> BuildMode {
     BuildMode::Release
 }
 
+/// How a stage repo is floored against when used as a build's buildroot.
+/// Replaces the historical magic on the name `"stage0"`.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StageRepoKind {
+    /// Externally-imported seed (Fedora-named): floored WHOLESALE -- the
+    /// entire repo becomes the floor, because an our-named `[floor].base`
+    /// resolves incompletely against Fedora package names.
+    Seed,
+    /// Our-built native repo: floored CURATED -- the floor is the
+    /// `[floor].base` set, resolved against our package names.
+    #[default]
+    Native,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StageRepoConfig {
     pub name: String,
@@ -370,6 +391,11 @@ pub struct StageRepoConfig {
     pub trust_root_path: PathBuf,
     #[serde(default = "default_retention_days")]
     pub retention_days: u32,
+    /// Floor discipline when this repo is the buildroot: `seed`
+    /// (wholesale) or `native` (curated `[floor].base`). Defaults to
+    /// `native`; only the imported Fedora seed sets `seed`.
+    #[serde(default)]
+    pub kind: StageRepoKind,
     /// Hex-encoded 32-byte Ed25519 seed for the stage-hot signing key.
     ///
     /// When present, the publisher rolls TUF metadata
@@ -392,6 +418,10 @@ pub struct StageRepoConfig {
 
 fn default_retention_days() -> u32 {
     30
+}
+
+fn default_buildroot_repo() -> String {
+    "stage0".to_string()
 }
 
 /// Read and parse a runner TOML config from disk.
@@ -429,6 +459,7 @@ mod tests {
             worker_run_pipeline: false,
             registries: vec![],
             stage_repos: vec![],
+            default_buildroot_repo: "stage0".into(),
             attestation_key_seed_hex: None,
             scratch_repo_root: scratch,
             license_reference_dir: None,

@@ -175,7 +175,8 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     } else {
         cfg.registries.iter().find(|r| r.name == run.registry.as_str())
     };
-    let buildroot_repo_name = resolve_buildroot(scratch, registry_cfg_for_buildroot);
+    let buildroot_repo_name =
+        resolve_buildroot(scratch, registry_cfg_for_buildroot, &cfg.default_buildroot_repo);
 
     // A per-closure store (designer building one closure member against
     // earlier members not yet in stage-dev). When set, the build both
@@ -949,11 +950,6 @@ fn publish_outcome_to_count(
 const WORKER_STRIP_POLICY: autobuilder_core::StripPolicy =
     autobuilder_core::StripPolicy::Separate;
 
-/// Default sysroot buildroot repo: the stage0 seed. Used when a
-/// registry declares no `buildroot_repo` and for all scratch/closure
-/// designer attempts.
-const DEFAULT_BUILDROOT: &str = "stage0";
-
 /// Wall-clock cap for the advisory package-check run. The check is not the
 /// build's 2h phase budget: a test suite that hangs (interactive pager,
 /// blocked socket) must be killed quickly and recorded as timed-out, never
@@ -962,17 +958,22 @@ const DEFAULT_BUILDROOT: &str = "stage0";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Resolve the buildroot stage repo name for a build. Scratch/closure
-/// designer attempts always floor on the seed; a registry build takes
-/// its registry's `buildroot_repo`, falling back to the seed when
-/// unset. The stage2 leg of a bootstrap round is exactly a registry
-/// whose `buildroot_repo` is `bootstrap-stage1`.
-fn resolve_buildroot(scratch: bool, registry_cfg: Option<&RegistryConfig>) -> String {
+/// designer attempts floor on `default_buildroot` (the config's
+/// `default_buildroot_repo`); a registry build takes its registry's
+/// `buildroot_repo`, falling back to `default_buildroot` when unset. A
+/// bootstrap round's later legs are exactly registries whose
+/// `buildroot_repo` names the prior round.
+fn resolve_buildroot(
+    scratch: bool,
+    registry_cfg: Option<&RegistryConfig>,
+    default_buildroot: &str,
+) -> String {
     if scratch {
-        return DEFAULT_BUILDROOT.to_string();
+        return default_buildroot.to_string();
     }
     registry_cfg
         .and_then(|r| r.buildroot_repo.clone())
-        .unwrap_or_else(|| DEFAULT_BUILDROOT.to_string())
+        .unwrap_or_else(|| default_buildroot.to_string())
 }
 
 /// Package that provides the strip toolchain (`/usr/bin/eu-strip`).
@@ -1075,6 +1076,20 @@ fn assemble_sysroot_if_needed(
     };
     let stage_dev = stage_repos.iter().find(|s| s.name == overlay_name);
 
+    // Wholesale (seed) vs curated (native) floor -- keyed on the buildroot
+    // repo's configured `kind`, not its name. The imported Fedora seed
+    // floors WHOLESALE (its Fedora package names don't match our
+    // `[floor].base`); a native repo floors on the curated `[floor].base`.
+    //
+    // The `"stage0"` name fallback is transition-only: the current
+    // pre-rename config carries no `kind`, so without it `stage0` would
+    // default to `native` and flood-curate -- breaking the seed floor. It
+    // keeps the new code behavior-identical to the old `buildroot_name ==
+    // "stage0"` check until the seed transition sets `kind = "seed"` on
+    // the renamed `Seed` repo, after which it is dead and can be dropped.
+    let wholesale_floor = matches!(stage0.kind, crate::config::StageRepoKind::Seed)
+        || buildroot_name == "stage0";
+
     let started = Instant::now();
     eprintln!(
         "worker: assembling sysroot from {} ({})",
@@ -1143,7 +1158,7 @@ fn assemble_sysroot_if_needed(
     // /bin/sh. Leave the seed wholesale; curation targets the huge native
     // floors (bootstrap-stage1's wholesale set was 27GB of unstripped
     // llvm + kernel source).
-    let effective_base: &[String] = if buildroot_name == "stage0" { &[] } else { floor_base };
+    let effective_base: &[String] = if wholesale_floor { &[] } else { floor_base };
     let stage0_install = resolve_floor_install(&stage0.root, effective_base)?;
     let floor = crate::floor_cache::ensure_floor(cache_root, &stage0.root, &stage0_install)?;
     crate::floor_cache::clone_tree(&floor.tree, &sysroot_dir)?;
@@ -1206,14 +1221,14 @@ fn assemble_sysroot_if_needed(
     // optional-feature probe (zstd autodetecting liblzma from xz/dev) flipped
     // on intra-stage build order and broke byte-reproducibility across cycles
     // (stage4 zstd built before xz -> no liblzma; stage5 after -> liblzma).
-    // The wholesale seed floor (pass 1, when the buildroot is `stage0`)
+    // The wholesale seed floor (pass 1, when the buildroot kind is `seed`)
     // already installs every seed dev, so the seed buildroot keeps the
     // overlay-only enumeration -- widening it there would pull Fedora-named
     // subpkgs against our names and resolve incompletely.
     let cross_deps = with_strip_toolchain(collect_registry_closure(recipe), strip);
     let mut chain: Vec<&Path> = overlay_repos.clone();
     chain.push(stage0.root.as_path());
-    let enum_repos: Vec<&Path> = if buildroot_name == "stage0" {
+    let enum_repos: Vec<&Path> = if wholesale_floor {
         overlay_repos.clone()
     } else {
         chain.clone()
@@ -2253,30 +2268,34 @@ mod tests {
         toml::from_str(&toml).unwrap()
     }
 
+    // The configured default buildroot (config `default_buildroot_repo`)
+    // a scratch / unconfigured build falls back to.
+    const DEF_BUILDROOT: &str = "the-default";
+
     #[test]
-    fn scratch_build_always_floors_on_the_seed() {
+    fn scratch_build_always_floors_on_the_default() {
         // Even handed a registry with an explicit buildroot, a scratch
-        // attempt floors on stage0.
+        // attempt floors on the configured default.
         let reg = test_registry("buildroot_repo = \"bootstrap-stage1\"");
-        assert_eq!(resolve_buildroot(true, Some(&reg)), DEFAULT_BUILDROOT);
-        assert_eq!(resolve_buildroot(true, None), DEFAULT_BUILDROOT);
+        assert_eq!(resolve_buildroot(true, Some(&reg), DEF_BUILDROOT), DEF_BUILDROOT);
+        assert_eq!(resolve_buildroot(true, None, DEF_BUILDROOT), DEF_BUILDROOT);
     }
 
     #[test]
     fn registry_buildroot_repo_is_honored() {
         let reg = test_registry("buildroot_repo = \"bootstrap-stage1\"");
-        assert_eq!(resolve_buildroot(false, Some(&reg)), "bootstrap-stage1");
+        assert_eq!(resolve_buildroot(false, Some(&reg), DEF_BUILDROOT), "bootstrap-stage1");
     }
 
     #[test]
-    fn registry_without_buildroot_repo_defaults_to_seed() {
+    fn registry_without_buildroot_repo_defaults() {
         let reg = test_registry("");
-        assert_eq!(resolve_buildroot(false, Some(&reg)), DEFAULT_BUILDROOT);
+        assert_eq!(resolve_buildroot(false, Some(&reg), DEF_BUILDROOT), DEF_BUILDROOT);
     }
 
     #[test]
-    fn unknown_registry_defaults_to_seed() {
-        assert_eq!(resolve_buildroot(false, None), DEFAULT_BUILDROOT);
+    fn unknown_registry_defaults() {
+        assert_eq!(resolve_buildroot(false, None, DEF_BUILDROOT), DEF_BUILDROOT);
     }
 
     fn test_stage_cfg(seed: &str) -> StageRepoConfig {
@@ -2285,6 +2304,7 @@ mod tests {
             root: PathBuf::from("/tmp/stub"),
             trust_root_path: PathBuf::from("/tmp/stub/metadata/1.root.json"),
             retention_days: 30,
+            kind: crate::config::StageRepoKind::Native,
             signing_key_seed_hex: Some(seed.to_string()),
         }
     }

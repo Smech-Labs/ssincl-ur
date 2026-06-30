@@ -449,6 +449,7 @@ mod tests {
             root,
             trust_root_path: PathBuf::from("/dev/null"),
             retention_days: 7,
+            kind: crate::config::StageRepoKind::Native,
             signing_key_seed_hex: None,
         }
     }

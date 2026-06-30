@@ -189,6 +189,7 @@ fn stage_cfg(name: &str, root: PathBuf) -> dispatcher::StageRepoConfig {
         root,
         trust_root_path: PathBuf::from("/tmp/trust"),
         retention_days: 30,
+        kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: None,
     }
 }

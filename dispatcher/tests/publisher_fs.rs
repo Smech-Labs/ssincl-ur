@@ -254,6 +254,7 @@ fn from_stage_repo_configs_builds_publisher() {
         root: dir.path().join("alpha"),
         trust_root_path: dir.path().join("alpha/metadata/1.root.json"),
         retention_days: 30,
+        kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: None,
     }];
     let p = FilesystemPublisher::from_stage_repo_configs(&cfg);
@@ -658,6 +659,7 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
             root: root.join("with-key"),
             trust_root_path: root.join("with-key/metadata/1.root.json"),
             retention_days: 30,
+            kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("11".repeat(32)),
         },
         StageRepoConfig {
@@ -665,6 +667,7 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
             root: root.join("without-key"),
             trust_root_path: root.join("without-key/metadata/1.root.json"),
             retention_days: 30,
+            kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: None,
         },
     ];
@@ -708,6 +711,7 @@ fn with_tuf_signers_from_configs_rejects_invalid_seed() {
         root: dir.path().to_path_buf(),
         trust_root_path: dir.path().join("metadata/1.root.json"),
         retention_days: 30,
+        kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: Some("not-hex".into()),
     }];
     let err = FilesystemPublisher::new([("bad".to_string(), dir.path().to_path_buf())])

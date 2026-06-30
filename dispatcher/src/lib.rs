@@ -64,7 +64,9 @@ pub use attestation::{AttestationInput, emit as emit_attestation};
 pub use closed_check::{ClosedReport, check_native_closed, check_round_closed, report_round_closed};
 pub use fixed_point::{Coord, Divergence, FixedPoint, compare, files_root};
 pub use round::{DispatcherRoundEnv, RoundEnv, RoundOutcome, StageProgress, run_round};
-pub use config::{Config, GcConfig, RegistryConfig, StageRepoConfig, WorkerMode, load_config};
+pub use config::{
+    Config, GcConfig, RegistryConfig, StageRepoConfig, StageRepoKind, WorkerMode, load_config,
+};
 pub use gc::{
     GcPlan, GcReport, JobMeta, apply_plan, build_sweep_plan, estimate_bytes, fmt_bytes, plan_sweep,
     reap_work_dir_now, run_sweep,
