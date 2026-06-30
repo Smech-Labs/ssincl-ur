@@ -1154,6 +1154,11 @@ fn assemble_sysroot_if_needed(
     let stage0_install = resolve_floor_install(&stage0.root, effective_base)?;
     let floor = crate::floor_cache::ensure_floor(cache_root, &stage0.root, &stage0_install)?;
     crate::floor_cache::clone_tree(&floor.tree, &sysroot_dir)?;
+    // A lib-only native floor clones `/usr/lib64` as a symlink into `lib`;
+    // reopen it as a real dir so the overlay passes below can extract a
+    // still-lib64-split dep's `/usr/lib64/*` content. usrmerge_lib64 (after
+    // all passes) re-collapses it into the canonical `/usr/lib64 -> lib`.
+    crate::floor_cache::desymlink_lib64(&sysroot_dir)?;
     all_pending.extend(
         floor
             .pending

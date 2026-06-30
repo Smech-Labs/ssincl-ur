@@ -354,9 +354,40 @@ fn publish(message: String) -> Error {
     Error::Publish { message }
 }
 
+/// Open a lib-only floor's `/usr/lib64` for extraction. When the cloned
+/// floor carries `/usr/lib64` as a SYMLINK into `lib` (any native, lib-only
+/// stage repo's `filesystem`), replace it with an empty real directory so
+/// the cross-recipe / host / probe extraction passes can write
+/// `/usr/lib64/*` content -- e.g. an old, still-lib64-split dependency
+/// pulled from the overlay -- without pkg-payload refusing to traverse the
+/// symlink. [`usrmerge_lib64`], run after all passes, re-collapses the
+/// directory back into `/usr/lib` + a `lib` symlink, so the sandbox sees
+/// the canonical single-libdir layout. This makes a lib-only floor behave
+/// like the Fedora-seed floor (real `/usr/lib64` dir) during extraction.
+/// No-op when `/usr/lib64` is absent or already a real directory.
+///
+/// Removing the symlink loses nothing: a lib-only floor's actual library
+/// content lives in the real `/usr/lib` (writes through the symlink landed
+/// there); the emptied `/usr/lib64` only receives this job's overlay
+/// extractions, which `usrmerge_lib64` then folds back into `/usr/lib`.
+pub fn desymlink_lib64(tree: &Path) -> Result<(), Error> {
+    let lib64 = tree.join("usr/lib64");
+    match fs::symlink_metadata(&lib64) {
+        Ok(m) if m.file_type().is_symlink() => {
+            fs::remove_file(&lib64)
+                .map_err(|e| publish(format!("desymlink rm {}: {e}", lib64.display())))?;
+            fs::create_dir(&lib64)
+                .map_err(|e| publish(format!("desymlink mkdir {}: {e}", lib64.display())))?;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Collapse a lib64 build sysroot into single-libdir. When the assembled
 /// sysroot carries `/usr/lib64` as a real directory (the Fedora-derived
-/// stage0 seed), merge its tree into `/usr/lib` and replace `/usr/lib64`
+/// stage0 seed, OR a lib-only floor reopened by [`desymlink_lib64`]),
+/// merge its tree into `/usr/lib` and replace `/usr/lib64`
 /// with a `lib` symlink. `detect_libdir` then reads the sysroot as
 /// lib-only and every probe threads `--libdir=/usr/lib`; the seed's
 /// lib64-configured gcc still resolves its libraries through the
@@ -490,6 +521,42 @@ mod tests {
             fs::symlink_metadata(tree.join("usr/lib64")).unwrap().file_type().is_symlink(),
             "already-symlinked lib64 left untouched"
         );
+    }
+
+    #[test]
+    fn desymlink_lib64_reopens_then_usrmerge_recollapses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = tmp.path();
+        // lib-only floor: real content in /usr/lib, /usr/lib64 -> lib.
+        write(&tree.join("usr/lib/libc.so.6"), b"c");
+        symlink("lib", tree.join("usr/lib64")).unwrap();
+
+        desymlink_lib64(tree).unwrap();
+        let md = fs::symlink_metadata(tree.join("usr/lib64")).unwrap();
+        assert!(md.is_dir() && !md.file_type().is_symlink(), "lib64 reopened as a real dir");
+        assert!(tree.join("usr/lib/libc.so.6").is_file(), "lib content preserved");
+
+        // An extraction pass writes a still-lib64-split dep into the reopened
+        // dir; usrmerge then folds it back into the canonical layout.
+        write(&tree.join("usr/lib64/libelf.so"), b"e");
+        usrmerge_lib64(tree).unwrap();
+        assert!(
+            fs::symlink_metadata(tree.join("usr/lib64")).unwrap().file_type().is_symlink(),
+            "re-collapsed to /usr/lib64 -> lib"
+        );
+        assert!(tree.join("usr/lib/libelf.so").is_file(), "extracted lib64 content folded into lib");
+        assert!(tree.join("usr/lib/libc.so.6").is_file(), "original lib content kept");
+    }
+
+    #[test]
+    fn desymlink_lib64_noop_on_absent_or_real_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = tmp.path();
+        desymlink_lib64(tree).unwrap(); // absent -> ok
+        fs::create_dir_all(tree.join("usr/lib64")).unwrap();
+        write(&tree.join("usr/lib64/keep"), b"x");
+        desymlink_lib64(tree).unwrap(); // real dir -> untouched
+        assert!(tree.join("usr/lib64/keep").is_file(), "real lib64 dir left as-is");
     }
 
     #[test]
