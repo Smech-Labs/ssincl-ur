@@ -39,6 +39,19 @@ pub struct ValidateReport {
     /// referenced it (more may exist; one is enough to surface
     /// the issue).
     pub missing_blobs: Vec<MissingBlob>,
+    /// Number of buildroot-attestation record blobs under
+    /// `provenance/` that parsed successfully.
+    pub provenance_records: usize,
+    /// Number of distinct record shas pointed at by a `provenance.toml`
+    /// stub (the GC roots for the record store).
+    pub referenced_records: usize,
+    /// Record blobs in `provenance/` that no stub points at -- reapable
+    /// by gc like an orphan payload blob.
+    pub orphan_records: Vec<OrphanBlob>,
+    /// Record blobs that could not be read or parsed. Non-fatal (their
+    /// input shas can't be folded into the payload roots, so they are
+    /// surfaced rather than silently trusted).
+    pub malformed_records: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -57,7 +70,8 @@ pub struct MissingBlob {
 
 #[derive(Debug, Clone, Default)]
 pub struct GcStats {
-    /// Number of `data/` blobs deleted.
+    /// Number of orphan blobs deleted (payloads under `data/` plus
+    /// buildroot-attestation records under `provenance/`).
     pub deleted: usize,
     /// Number of orphan blobs kept because their mtime was newer
     /// than the retention window.
@@ -153,6 +167,11 @@ impl Repo {
         let on_disk_set: BTreeSet<&String> =
             blobs_on_disk.iter().map(|b| &b.sha256).collect();
 
+        // missing_blobs is a MANIFEST-only property: a published pkg-meta
+        // must have its payload on disk. Record inputs are deliberately
+        // excluded -- a record's inputs mostly live in OTHER (buildroot)
+        // repos, so treating an absent cross-repo input as "missing" here
+        // would be a flood of false positives.
         let mut missing_blobs = Vec::new();
         for (sha, ref_path) in &referenced {
             if !on_disk_set.contains(sha) {
@@ -163,10 +182,67 @@ impl Repo {
             }
         }
 
+        // Buildroot-attestation record store. Two roles:
+        //   (a) every record's input payload_sha256 is an additional GC
+        //       root for the PAYLOAD store, so a `data/` blob some local
+        //       record needs (an overlay / same-stage input) is not reaped.
+        //       Cross-repo inputs whose payloads live elsewhere are simply
+        //       absent from this repo's data/, so this is a no-op for them;
+        //       their retention is the buildroot repo's concern -- a chain
+        //       property single-repo gc cannot enforce.
+        //   (b) record blobs are themselves rooted on the per-output stubs;
+        //       a record no stub points at is a provenance-orphan.
+        let provenance_blobs = walk_provenance_blobs(&self.root)?;
+        let mut record_input_shas: BTreeSet<String> = BTreeSet::new();
+        let mut malformed_records = Vec::new();
+        for blob in &provenance_blobs {
+            match std::fs::read_to_string(&blob.path)
+                .ok()
+                .and_then(|s| pkg_format::provenance::parse_record(&s).ok())
+            {
+                Some(rec) => {
+                    for inp in &rec.input {
+                        record_input_shas.insert(inp.payload_sha256.clone());
+                    }
+                }
+                None => malformed_records.push(blob.path.clone()),
+            }
+        }
+
+        // A payload is an orphan only if NO manifest and NO local record
+        // input references it.
         let mut orphan_blobs = Vec::new();
         for blob in &blobs_on_disk {
-            if !referenced.contains_key(&blob.sha256) {
+            if !referenced.contains_key(&blob.sha256)
+                && !record_input_shas.contains(&blob.sha256)
+            {
                 orphan_blobs.push(OrphanBlob {
+                    sha256: blob.sha256.clone(),
+                    path: blob.path.clone(),
+                    mtime: blob.mtime,
+                    size: blob.size,
+                });
+            }
+        }
+
+        // Record-store roots: the record sha each output's provenance.toml
+        // stub points at. Stubs sit beside pkg-meta, so derive their paths
+        // from the manifests already walked.
+        let mut referenced_records: BTreeSet<String> = BTreeSet::new();
+        for (mpath, _) in &manifests {
+            let stub_path = mpath.with_file_name("provenance.toml");
+            if let Ok(s) = std::fs::read_to_string(&stub_path) {
+                if let Ok(stub) = pkg_format::provenance::parse_stub(&s) {
+                    if let Some(sha) = stub.provenance.record_sha() {
+                        referenced_records.insert(sha.to_string());
+                    }
+                }
+            }
+        }
+        let mut orphan_records = Vec::new();
+        for blob in &provenance_blobs {
+            if !referenced_records.contains(&blob.sha256) {
+                orphan_records.push(OrphanBlob {
                     sha256: blob.sha256.clone(),
                     path: blob.path.clone(),
                     mtime: blob.mtime,
@@ -181,6 +257,10 @@ impl Repo {
             blobs_on_disk: blobs_on_disk.len(),
             orphan_blobs,
             missing_blobs,
+            provenance_records: provenance_blobs.len().saturating_sub(malformed_records.len()),
+            referenced_records: referenced_records.len(),
+            orphan_records,
+            malformed_records,
         })
     }
 
@@ -398,15 +478,16 @@ impl Repo {
         })
     }
 
-    /// Sweep `data/` blobs not referenced by any pkg-meta in
-    /// `pkgs/**`. `min_age` is a retention window: an orphan blob
-    /// whose mtime is younger than `now - min_age` is left alone
-    /// so an in-flight client can finish a download started just
-    /// before retraction.
+    /// Sweep orphan blobs: `data/` payloads referenced by no pkg-meta
+    /// (and no local buildroot-attestation record's input) and
+    /// `provenance/` records pointed at by no stub. `min_age` is a
+    /// retention window: an orphan whose mtime is younger than `now -
+    /// min_age` is left alone so an in-flight client can finish a
+    /// download started just before retraction.
     ///
-    /// Idempotent. Never touches a referenced blob. Walks `pkgs/`
-    /// fresh on every call -- refcount drift is impossible because
-    /// there is no persistent refcount file.
+    /// Idempotent. Never touches a referenced blob. Walks `pkgs/` +
+    /// `provenance/` fresh on every call -- refcount drift is impossible
+    /// because there is no persistent refcount file.
     pub fn gc(&self, min_age: Duration) -> Result<GcStats, Error> {
         // Share the publish advisory lock: an orphan blob seen by
         // validate() could belong to a publish in flight (pass 2 wrote
@@ -416,7 +497,12 @@ impl Repo {
         let report = self.validate()?;
         let now = SystemTime::now();
         let mut stats = GcStats::default();
-        for orphan in report.orphan_blobs {
+        // Payload orphans (data/) and record orphans (provenance/) reap
+        // under the same retention window. An orphan-payload's roots now
+        // include local records' input shas (validate), so a payload a
+        // record still needs is never an orphan here.
+        let orphans = report.orphan_blobs.iter().chain(report.orphan_records.iter());
+        for orphan in orphans {
             let age = now
                 .duration_since(orphan.mtime)
                 .unwrap_or(Duration::from_secs(0));
@@ -585,13 +671,24 @@ struct DataBlob {
     size: u64,
 }
 
-/// Walk `<root>/data/<aa>/<bb>/<sha>`, returning every blob found.
-/// Missing `data/` -> empty vec. Entries that don't fit the
-/// `data/<2hex>/<2hex>/<64hex>` shape are skipped (the canonical
-/// layout writers never emit them, but we don't crash if a
-/// maintenance tool leaves a stray file behind).
+/// Walk `<root>/data/<aa>/<bb>/<sha>` (the payload blob store).
 fn walk_data_blobs(root: &Path) -> Result<Vec<DataBlob>, Error> {
-    let data_root = root.join("data");
+    walk_sharded_blobs(root, "data")
+}
+
+/// Walk `<root>/provenance/<aa>/<bb>/<sha>` -- the content-addressed
+/// buildroot-attestation record store, a sibling of `data/` with the
+/// identical shard shape.
+fn walk_provenance_blobs(root: &Path) -> Result<Vec<DataBlob>, Error> {
+    walk_sharded_blobs(root, "provenance")
+}
+
+/// Walk `<root>/<subdir>/<aa>/<bb>/<sha>`, returning every blob found.
+/// Missing `<subdir>/` -> empty vec. Entries that don't fit the
+/// `<2hex>/<2hex>/<64hex>` shape are skipped (the canonical layout
+/// writers never emit them, but we don't crash on a stray file).
+fn walk_sharded_blobs(root: &Path, subdir: &str) -> Result<Vec<DataBlob>, Error> {
+    let data_root = root.join(subdir);
     if !data_root.is_dir() {
         return Ok(Vec::new());
     }

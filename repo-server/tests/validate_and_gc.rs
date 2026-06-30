@@ -85,6 +85,143 @@ fn set_mtime_seconds_ago(path: &Path, secs: u64) {
     filetime::set_file_mtime(path, FileTime::from_system_time(target)).unwrap();
 }
 
+fn write_provenance_blob(root: &Path, bytes: &[u8]) -> (String, PathBuf) {
+    let sha = sha256_hex(bytes);
+    let dir = root.join("provenance").join(&sha[..2]).join(&sha[2..4]);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(&sha);
+    std::fs::write(&p, bytes).unwrap();
+    (sha, p)
+}
+
+fn fixture_record(input_payload_sha: &str) -> pkg_format::provenance::Record {
+    use pkg_format::provenance::*;
+    Record {
+        buildroot: Header {
+            kind: KIND.into(),
+            schema: SCHEMA,
+            build_id: "b".into(),
+            registry: "r".into(),
+            registry_sha: "s".into(),
+            buildroot_repo: "br".into(),
+            source_date_epoch: 1,
+            env_fingerprint: "e".into(),
+            winning_probe: "make".into(),
+        },
+        recipe: RecipeSection {
+            name: "z".into(),
+            version: "1".into(),
+            release: 1,
+            source_sha256: "x".into(),
+        },
+        input: vec![InputRef {
+            repo: "br".into(),
+            name: "gcc".into(),
+            subpkg: "bin".into(),
+            version: "1".into(),
+            release: 1,
+            arch: "x86_64".into(),
+            payload_sha256: input_payload_sha.into(),
+            manifest_sha256: "m".into(),
+            file_count: 1,
+            origin: "build_dep".into(),
+        }],
+        output: vec![OutputRef {
+            name: "z".into(),
+            subpkg: "bin".into(),
+            version: "1".into(),
+            release: 1,
+            arch: "x86_64".into(),
+            payload_sha256: "out".into(),
+        }],
+        signature: None,
+    }
+}
+
+#[test]
+fn record_input_roots_a_local_payload_so_gc_keeps_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    // A published package + its payload.
+    let payload = b"pkg-payload";
+    let psha = sha256_hex(payload);
+    let meta = write_pkg_meta(root, &fixture_manifest("libz", "1.0.0", &psha, payload.len() as u64));
+    write_data_blob(root, &psha, payload);
+
+    // A second data blob referenced by NO manifest -- a build input (overlay
+    // dep) that only a provenance record points at. Old enough to reap.
+    let input_payload = b"input-payload";
+    let isha = sha256_hex(input_payload);
+    let input_blob = write_data_blob(root, &isha, input_payload);
+    set_mtime_seconds_ago(&input_blob, 100_000);
+
+    // The record (rooting the input payload) + its stub beside the pkg-meta.
+    let (rsha, rec_blob) = write_provenance_blob(root, &fixture_record(&isha).signed_bytes());
+    set_mtime_seconds_ago(&rec_blob, 100_000);
+    std::fs::write(
+        meta.with_file_name("provenance.toml"),
+        pkg_format::provenance::stub_bytes("b", &format!("sha256:{rsha}")),
+    )
+    .unwrap();
+
+    let repo = Repo::open(root).unwrap();
+    let report = repo.validate().unwrap();
+    assert!(
+        report.orphan_blobs.iter().all(|o| o.sha256 != isha),
+        "the input payload must be rooted by the record, not orphaned: {:?}",
+        report.orphan_blobs
+    );
+    assert_eq!(report.provenance_records, 1);
+    assert_eq!(report.referenced_records, 1);
+    assert!(report.orphan_records.is_empty(), "{:?}", report.orphan_records);
+
+    // gc with a zero window: nothing reproduction-load-bearing is reaped.
+    let stats = repo.gc(Duration::from_secs(0)).unwrap();
+    assert_eq!(stats.deleted, 0, "record + rooted input must survive gc");
+    assert!(input_blob.is_file(), "input payload survived gc");
+    assert!(rec_blob.is_file(), "record blob survived gc");
+}
+
+#[test]
+fn record_without_a_stub_is_a_provenance_orphan_and_gc_reaps_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let payload = b"p";
+    let psha = sha256_hex(payload);
+    write_pkg_meta(root, &fixture_manifest("libz", "1.0.0", &psha, payload.len() as u64));
+    write_data_blob(root, &psha, payload);
+
+    // A record blob with NO stub pointing at it.
+    let (rsha, rec_blob) = write_provenance_blob(root, &fixture_record("deadbeef").signed_bytes());
+    set_mtime_seconds_ago(&rec_blob, 100_000);
+
+    let repo = Repo::open(root).unwrap();
+    let report = repo.validate().unwrap();
+    assert_eq!(report.orphan_records.len(), 1, "an unreferenced record is an orphan");
+    assert_eq!(report.orphan_records[0].sha256, rsha);
+
+    let stats = repo.gc(Duration::from_secs(0)).unwrap();
+    assert!(stats.deleted >= 1);
+    assert!(!rec_blob.exists(), "orphan record reaped by gc");
+}
+
+#[test]
+fn malformed_record_is_reported_not_fatal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let psha = sha256_hex(b"p");
+    write_pkg_meta(root, &fixture_manifest("libz", "1.0.0", &psha, 1));
+    write_data_blob(root, &psha, b"p");
+    // Syntactically invalid TOML at a valid sharded provenance path.
+    let (_sha, _p) = write_provenance_blob(root, b"[unterminated table");
+
+    let repo = Repo::open(root).unwrap();
+    // validate must NOT fail on a malformed record (unlike a bad pkg-meta).
+    let report = repo.validate().unwrap();
+    assert_eq!(report.malformed_records.len(), 1);
+    assert_eq!(report.provenance_records, 0, "a malformed record is not counted as parsed");
+}
+
 #[test]
 fn validate_clean_repo_reports_no_issues() {
     let tmp = tempfile::tempdir().unwrap();

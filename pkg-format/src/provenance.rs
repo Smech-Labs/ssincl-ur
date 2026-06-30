@@ -140,6 +140,26 @@ pub fn stub_bytes(build_id: &str, record: &str) -> Vec<u8> {
         .into_bytes()
 }
 
+impl StubBody {
+    /// The bare 64-hex record sha the stub points at, with the
+    /// `sha256:` prefix stripped. `None` if the prefix is absent.
+    pub fn record_sha(&self) -> Option<&str> {
+        self.record.strip_prefix("sha256:")
+    }
+}
+
+/// Parse a stored record blob (canonical body + optional `[signature]`).
+/// Lenient by design: consumers (repo-server GC/validate) treat a parse
+/// failure as a malformed-record anomaly, not a hard error.
+pub fn parse_record(s: &str) -> Result<Record, toml::de::Error> {
+    toml::from_str(s)
+}
+
+/// Parse a provenance stub.
+pub fn parse_stub(s: &str) -> Result<Stub, toml::de::Error> {
+    toml::from_str(s)
+}
+
 fn input_key(i: &InputRef) -> (&str, &str, &str, &str, u32, &str) {
     (&i.repo, &i.name, &i.subpkg, &i.version, i.release, &i.arch)
 }
@@ -346,6 +366,25 @@ mod tests {
         assert_eq!(parsed.provenance.schema, SCHEMA);
         assert_eq!(parsed.provenance.build_id, "01BUILD");
         assert_eq!(parsed.provenance.record, "sha256:deadbeef");
+    }
+
+    #[test]
+    fn parse_helpers_and_record_sha() {
+        // parse_stub + record_sha strips the sha256: prefix.
+        let stub = parse_stub(std::str::from_utf8(&stub_bytes("b", "sha256:abc123")).unwrap()).unwrap();
+        assert_eq!(stub.provenance.record_sha(), Some("abc123"));
+        let bare = StubBody { schema: SCHEMA, build_id: "b".into(), record: "abc123".into() };
+        assert_eq!(bare.record_sha(), None, "no sha256: prefix -> None");
+
+        // parse_record reads a signed blob and exposes its input shas.
+        let mut r = record(
+            vec![input("bootstrap-stage4", "gcc", "bin", "floor")],
+            vec![output("bin")],
+        );
+        r.signature = Some(sig());
+        let parsed = parse_record(std::str::from_utf8(&r.signed_bytes()).unwrap()).unwrap();
+        assert_eq!(parsed.input[0].payload_sha256, "gcc-bin-payload");
+        assert!(parse_record("not = valid = toml").is_err());
     }
 
     #[test]

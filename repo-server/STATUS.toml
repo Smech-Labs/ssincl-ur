@@ -2,8 +2,28 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
 progress_pct = 72
-last_updated = "2026-06-24"
+last_updated = "2026-06-30"
 notes = """
+2026-06-30: buildroot-attestation GC-rooting (WS2 slice 2b, see
+docs/design/buildroot-attestation.md). validate now also walks the
+content-addressed record store (provenance/<sha>, same shard shape as
+data/ -- walk_data_blobs generalized to walk_sharded_blobs +
+walk_provenance_blobs) and (a) folds every record's input payload_sha256
+into the payload GC roots so a data/ blob a LOCAL record needs (overlay /
+same-stage input) is never an orphan, and (b) roots each record blob on its
+per-output provenance.toml stub -- a record no stub points at is a
+provenance-orphan. gc reaps orphan records under the same min_age window as
+orphan payloads. ValidateReport gained provenance_records / referenced_records
+/ orphan_records / malformed_records. Record/stub parsing routes through
+pkg_format::provenance::{parse_record,parse_stub} (repo-server has no toml
+dep; pkg-format owns the wire format) and is LENIENT -- a malformed record is
+reported, never fatal (unlike a bad pkg-meta). CAVEAT: input rooting is
+single-repo; a payload referenced only by a SIBLING repo's record (the
+cross-repo buildroot chain, e.g. stage4 payloads a stage5 record needs) is
+not protected by this repo's gc -- those live in long-retained buildroot/seed
+repos. Still NOT wired live (no caller of gc/validate in production; that is a
+separate deliberate decision). 3 new integration tests.
+
 2026-06-24: two shared-primitive migrations plus the payload-size
 backfill landed. walk_pkg_metas now routes through the new
 repo_layout::pkg_meta_paths (the canonical pkgs-tree walk now owned by
