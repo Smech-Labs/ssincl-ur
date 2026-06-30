@@ -223,6 +223,82 @@ fn malformed_record_is_reported_not_fatal() {
 }
 
 #[test]
+fn dangling_stub_reports_a_missing_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let psha = sha256_hex(b"p");
+    let meta = write_pkg_meta(root, &fixture_manifest("libz", "1.0.0", &psha, 1));
+    write_data_blob(root, &psha, b"p");
+    // Stub points at a record sha with no blob in provenance/.
+    let ghost = "ab".repeat(32);
+    std::fs::write(
+        meta.with_file_name("provenance.toml"),
+        pkg_format::provenance::stub_bytes("b", &format!("sha256:{ghost}")),
+    )
+    .unwrap();
+
+    let report = Repo::open(root).unwrap().validate().unwrap();
+    assert_eq!(report.missing_records.len(), 1, "dangling stub -> missing record");
+    assert_eq!(report.missing_records[0].record_sha, ghost);
+}
+
+#[test]
+fn record_output_with_no_pkg_meta_is_a_missing_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let psha = sha256_hex(b"p");
+    let meta = write_pkg_meta(root, &fixture_manifest("libz", "1.0.0", &psha, 1));
+    write_data_blob(root, &psha, b"p");
+    // fixture_record claims output "z/bin/1/1/x86_64"; the only published
+    // pkg-meta is "libz/bin/1.0.0/1/x86_64" -> the output is unmatched.
+    let (rsha, _) = write_provenance_blob(root, &fixture_record("deadbeef").signed_bytes());
+    std::fs::write(
+        meta.with_file_name("provenance.toml"),
+        pkg_format::provenance::stub_bytes("b", &format!("sha256:{rsha}")),
+    )
+    .unwrap();
+
+    let report = Repo::open(root).unwrap().validate().unwrap();
+    assert_eq!(report.missing_outputs.len(), 1, "record output has no matching pkg-meta");
+    assert_eq!(report.missing_outputs[0].output, "z/bin/1/1/x86_64");
+}
+
+#[test]
+fn input_locality_breakdown_counts_local_vs_external() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let psha = sha256_hex(b"p");
+    write_pkg_meta(root, &fixture_manifest("libz", "1.0.0", &psha, 1));
+    write_data_blob(root, &psha, b"p");
+
+    // A local input payload present in data/, plus a cross-repo input absent.
+    let local_input = b"local-input";
+    let lsha = sha256_hex(local_input);
+    write_data_blob(root, &lsha, local_input);
+    let mut rec = fixture_record(&lsha); // input[0] resolves locally
+    rec.input.push(pkg_format::provenance::InputRef {
+        repo: "bootstrap-stage3".into(),
+        name: "glibc".into(),
+        subpkg: "lib".into(),
+        version: "2".into(),
+        release: 1,
+        arch: "x86_64".into(),
+        payload_sha256: "cafebabe".into(), // not in this repo's data/
+        manifest_sha256: "m".into(),
+        file_count: 1,
+        origin: "floor".into(),
+    });
+    write_provenance_blob(root, &rec.signed_bytes());
+
+    let report = Repo::open(root).unwrap().validate().unwrap();
+    assert_eq!(report.record_inputs_total, 2);
+    assert_eq!(
+        report.record_inputs_present_locally, 1,
+        "one input local, one cross-repo"
+    );
+}
+
+#[test]
 fn validate_clean_repo_reports_no_issues() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

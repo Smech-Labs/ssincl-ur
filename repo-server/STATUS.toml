@@ -4,6 +4,15 @@ spec = "docs/components/repo-server.md"
 progress_pct = 72
 last_updated = "2026-06-30"
 notes = """
+2026-06-30: buildroot-attestation completeness reporting (WS2 slice 2c).
+validate now also surfaces reproduction-completeness gaps alongside the 2b
+GC-rooting: missing_records (a provenance.toml stub pointing at a record sha
+with no blob in provenance/), missing_outputs (a record [[output]] with no
+matching pkg-meta in pkgs/), and the input-locality breakdown
+record_inputs_total / record_inputs_present_locally (cross-repo buildroot-
+chain inputs are external -- reported, not failed). All non-fatal report
+fields; validate stays an audit tool, not a gate. 3 more integration tests.
+
 2026-06-30: buildroot-attestation GC-rooting (WS2 slice 2b, see
 docs/design/buildroot-attestation.md). validate now also walks the
 content-addressed record store (provenance/<sha>, same shard shape as

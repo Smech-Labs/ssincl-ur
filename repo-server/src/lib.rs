@@ -52,6 +52,31 @@ pub struct ValidateReport {
     /// input shas can't be folded into the payload roots, so they are
     /// surfaced rather than silently trusted).
     pub malformed_records: Vec<PathBuf>,
+    /// Stubs that point at a record sha with no blob in `provenance/` --
+    /// a dangling pointer, the package's provenance is unreadable.
+    pub missing_records: Vec<MissingRecord>,
+    /// Record `[[output]]` entries with no matching pkg-meta in `pkgs/`
+    /// -- the record claims an output this repo did not publish.
+    pub missing_outputs: Vec<MissingOutput>,
+    /// Total `[[input]]` entries across all parsed records.
+    pub record_inputs_total: usize,
+    /// Of `record_inputs_total`, how many resolve to a `data/` payload in
+    /// THIS repo. The remainder are cross-repo (buildroot-chain) inputs,
+    /// fetchable from sibling repos -- reported, not a failure.
+    pub record_inputs_present_locally: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct MissingRecord {
+    pub record_sha: String,
+    pub stub_path: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct MissingOutput {
+    pub record_path: PathBuf,
+    /// `name/subpkg/version/release/arch` of the unmatched output.
+    pub output: String,
 }
 
 #[derive(Debug, Clone)]
@@ -193,8 +218,14 @@ impl Repo {
         //   (b) record blobs are themselves rooted on the per-output stubs;
         //       a record no stub points at is a provenance-orphan.
         let provenance_blobs = walk_provenance_blobs(&self.root)?;
+        let provenance_shas: BTreeSet<String> =
+            provenance_blobs.iter().map(|b| b.sha256.clone()).collect();
+
+        // Parse each record once: fold its input shas into the GC roots
+        // (role (a)) and keep the parsed record for the completeness checks.
         let mut record_input_shas: BTreeSet<String> = BTreeSet::new();
         let mut malformed_records = Vec::new();
+        let mut parsed: Vec<(PathBuf, pkg_format::provenance::Record)> = Vec::new();
         for blob in &provenance_blobs {
             match std::fs::read_to_string(&blob.path)
                 .ok()
@@ -204,6 +235,7 @@ impl Repo {
                     for inp in &rec.input {
                         record_input_shas.insert(inp.payload_sha256.clone());
                     }
+                    parsed.push((blob.path.clone(), rec));
                 }
                 None => malformed_records.push(blob.path.clone()),
             }
@@ -225,16 +257,60 @@ impl Repo {
             }
         }
 
-        // Record-store roots: the record sha each output's provenance.toml
-        // stub points at. Stubs sit beside pkg-meta, so derive their paths
-        // from the manifests already walked.
+        // Completeness: each record's claimed outputs must resolve to a
+        // pkg-meta in this repo, and we report how much of its input set is
+        // present locally (cross-repo inputs are external, not failures).
+        let present_outputs: BTreeSet<String> = manifests
+            .iter()
+            .map(|(_, m)| {
+                pkg_coord(
+                    &m.package.name,
+                    &m.package.subpkg,
+                    &m.package.version,
+                    m.package.release,
+                    &m.package.arch,
+                )
+            })
+            .collect();
+        let mut missing_outputs = Vec::new();
+        let mut record_inputs_total = 0usize;
+        let mut record_inputs_present_locally = 0usize;
+        for (rpath, rec) in &parsed {
+            for out in &rec.output {
+                let coord = pkg_coord(&out.name, &out.subpkg, &out.version, out.release, &out.arch);
+                if !present_outputs.contains(&coord) {
+                    missing_outputs.push(MissingOutput {
+                        record_path: rpath.clone(),
+                        output: coord,
+                    });
+                }
+            }
+            for inp in &rec.input {
+                record_inputs_total += 1;
+                if on_disk_set.contains(&inp.payload_sha256) {
+                    record_inputs_present_locally += 1;
+                }
+            }
+        }
+
+        // Record-store roots + dangling-stub detection. The record sha each
+        // output's provenance.toml stub points at; stubs sit beside pkg-meta,
+        // so derive their paths from the manifests already walked. A stub
+        // pointing at a sha with no record blob is a missing-record gap.
         let mut referenced_records: BTreeSet<String> = BTreeSet::new();
+        let mut missing_records = Vec::new();
         for (mpath, _) in &manifests {
             let stub_path = mpath.with_file_name("provenance.toml");
             if let Ok(s) = std::fs::read_to_string(&stub_path) {
                 if let Ok(stub) = pkg_format::provenance::parse_stub(&s) {
                     if let Some(sha) = stub.provenance.record_sha() {
                         referenced_records.insert(sha.to_string());
+                        if !provenance_shas.contains(sha) {
+                            missing_records.push(MissingRecord {
+                                record_sha: sha.to_string(),
+                                stub_path: stub_path.clone(),
+                            });
+                        }
                     }
                 }
             }
@@ -257,10 +333,14 @@ impl Repo {
             blobs_on_disk: blobs_on_disk.len(),
             orphan_blobs,
             missing_blobs,
-            provenance_records: provenance_blobs.len().saturating_sub(malformed_records.len()),
+            provenance_records: parsed.len(),
             referenced_records: referenced_records.len(),
             orphan_records,
             malformed_records,
+            missing_records,
+            missing_outputs,
+            record_inputs_total,
+            record_inputs_present_locally,
         })
     }
 
@@ -636,6 +716,12 @@ fn ensure_signer_enrolled(meta_dir: &Path, signer: &pkg_tuf::Signer) -> Result<(
         });
     }
     Ok(())
+}
+
+/// `name/subpkg/version/release/arch` -- the coordinate used to match a
+/// record `[[output]]` against a published pkg-meta.
+fn pkg_coord(name: &str, subpkg: &str, version: &str, release: u32, arch: &str) -> String {
+    format!("{name}/{subpkg}/{version}/{release}/{arch}")
 }
 
 fn walk_pkg_metas(root: &Path) -> Result<Vec<(PathBuf, Manifest)>, Error> {
