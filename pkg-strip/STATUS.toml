@@ -1,9 +1,31 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/design/debuginfo.md"
-progress_pct = 75
-last_updated = "2026-06-27"
+progress_pct = 90
+last_updated = "2026-06-30"
 notes = """
+2026-06-30: debugsrc generation core landed (this crate's lane).
+generate_debugsrc(staging, &[StrippedBinary], &dyn DebugEditor,
+&DebugsrcConfig): for each stripped binary it runs the editor on the
+separated .debug to rewrite DW_AT_comp_dir/DW_AT_name (base_dir ->
+/usr/src/debug/<N>-<V>) and emit the DWARF source list, then copies each
+listed source out of the build tree into staging under that dir. Sources
+shared across binaries are copied once; a source outside base_dir, absent
+on disk, or not a regular file is skipped with a StripWarning rather than
+failing the pass; an unexpected stat error (e.g. ENOTDIR) aborts. New
+pure helpers in layout.rs: debugsrc_dir, debugedit_argv (-b/-d/-l; -i
+deliberately omitted so the .debug build-id stays equal to the binary's),
+debugsrc_dest_path (path-boundary safe -- rejects non-child / .. / empty
+components, result stays under dest). DebugeditEditor is the default
+process-backed DebugEditor (pkg-build supplies the sandboxed impl,
+symmetric to EuStripSeparator); MockDebugEditor drives the orchestration
+tests. tests/units.rs now 32 tests, 100% mutation kill (68 mutants, 0
+missed, 1 unviable; lib.rs + layout.rs swept). Remaining, all in other
+lanes: pkg-build wiring (a SandboxDebugedit + call generate_debugsrc after
+strip_entries), the autobuilder-classify /usr/src/debug/** -> debugsrc
+rule (spec has it, code does not), and confirming debugedit is provisioned
+in the buildroot/floor (external blocker still open).
+
 2026-06-27: debugsrc generation assigned to this crate. Validation of
 the bc 1.08.2 debug subpackage (gdb steps main.c by line, resolves
 symbols/locals via the build-id .debug, but shows "No such file or

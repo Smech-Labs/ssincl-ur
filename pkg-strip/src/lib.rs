@@ -12,20 +12,27 @@
 //!
 //! The debug-tree orchestration ([`scan`], [`strip_entries`],
 //! [`strip_tree`]) and pure helpers are implemented; the actual
-//! debug-section split is delegated to a [`Separator`]. The wiring into
+//! debug-section split is delegated to a [`Separator`]. The `debugsrc`
+//! subpackage ([`generate_debugsrc`]) mirrors that shape: it copies the
+//! DWARF-referenced sources into `/usr/src/debug/<name>-<version>/` and
+//! delegates the comp-dir rewrite + source-list extraction to a
+//! [`DebugEditor`] (backed by `debugedit`). The wiring of both into
 //! pkg-build's build phase is the remaining step.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 mod error;
 mod layout;
 
 pub use elf_read::is_elf;
 pub use error::Error;
-pub use layout::{build_id_link_path, build_id_link_target, debug_file_path, eu_strip_argv};
+pub use layout::{
+    build_id_link_path, build_id_link_target, debug_file_path, debugedit_argv, debugsrc_dest_path,
+    debugsrc_dir, eu_strip_argv,
+};
 
 /// Read the GNU build-id from `.note.gnu.build-id`, lowercase-hex encoded.
 ///
@@ -307,6 +314,178 @@ impl Separator for EuStripSeparator {
             return Err(Error::Separator {
                 input: input.to_path_buf(),
                 message: format!("eu-strip exited with {status}"),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Identity and locations needed to generate the `debugsrc` subpackage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebugsrcConfig {
+    /// Package name; with `version` it names `/usr/src/debug/<name>-<version>`.
+    pub name: String,
+    pub version: String,
+    /// The DWARF comp-dir prefix (the `/build` pivot) debugedit rewrites away.
+    /// Recorded source paths are read from disk at, and made relative to, this
+    /// prefix, so it doubles as the on-disk root of the build tree.
+    pub base_dir: String,
+}
+
+/// Result of a debugsrc pass over a staging tree.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebugsrcOutcome {
+    /// Install paths under `/usr/src/debug/<name>-<version>/` copied into
+    /// staging, sorted and de-duplicated.
+    pub sources: Vec<String>,
+    pub warnings: Vec<StripWarning>,
+}
+
+/// Rewrites `DW_AT_comp_dir`/`DW_AT_name` in `debug_file` from `base_dir` to
+/// `dest_dir` and writes the list of DWARF-referenced source files to
+/// `list_out`. Implemented by the caller so the actual `debugedit` process
+/// runs inside pkg-build's sandbox. Symmetric to [`Separator`].
+pub trait DebugEditor {
+    fn rewrite_and_list(
+        &self,
+        debug_file: &Path,
+        base_dir: &str,
+        dest_dir: &str,
+        list_out: &Path,
+    ) -> Result<(), Error>;
+}
+
+/// Copy the DWARF-referenced sources of every stripped binary into staging
+/// under `/usr/src/debug/<name>-<version>/`, and rewrite the comp-dir in each
+/// separated `.debug` file so the recorded paths resolve there.
+///
+/// Runs after [`strip_entries`] -- it consumes the very `.debug` files the
+/// strip pass separated. `stripped` is that pass's [`StripOutcome::stripped`].
+/// A binary whose `.debug` file is absent is skipped (nothing to mine). A
+/// referenced source that is not under `base_dir`, or that is absent on disk
+/// (generated or temporary), is skipped with a warning rather than failing the
+/// pass. Sources shared across binaries are copied once.
+pub fn generate_debugsrc(
+    staging: &Path,
+    stripped: &[StrippedBinary],
+    editor: &dyn DebugEditor,
+    config: &DebugsrcConfig,
+) -> Result<DebugsrcOutcome, Error> {
+    let dest_dir = debugsrc_dir(&config.name, &config.version);
+    let mut outcome = DebugsrcOutcome::default();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+
+    for b in stripped {
+        let debug_abs = under(staging, &debug_file_path(&b.install_path));
+        if !debug_abs.is_file() {
+            continue;
+        }
+        let list_abs = srclist_path(&debug_abs);
+        editor.rewrite_and_list(&debug_abs, &config.base_dir, &dest_dir, &list_abs)?;
+        let sources = read_source_list(&list_abs)?;
+        let _ = fs::remove_file(&list_abs);
+
+        for source_abs in sources {
+            let Some(dest_rel) = debugsrc_dest_path(&dest_dir, &config.base_dir, &source_abs) else {
+                outcome.warnings.push(StripWarning {
+                    install_path: source_abs,
+                    message: format!("source not under base-dir {:?}; debugsrc skipped", config.base_dir),
+                });
+                continue;
+            };
+            if !seen.insert(dest_rel.clone()) {
+                continue;
+            }
+            if copy_source(Path::new(&source_abs), &under(staging, &dest_rel))? {
+                outcome.sources.push(dest_rel);
+            } else {
+                outcome.warnings.push(StripWarning {
+                    install_path: source_abs,
+                    message: "DWARF-referenced source absent on disk; debugsrc copy skipped".into(),
+                });
+            }
+        }
+    }
+    outcome.sources.sort();
+    Ok(outcome)
+}
+
+/// The scratch list-file path debugedit writes the source list to, beside the
+/// `.debug` file it mines. Removed after the list is read; never ships.
+fn srclist_path(debug_abs: &Path) -> PathBuf {
+    let mut name = debug_abs.as_os_str().to_owned();
+    name.push(".srclist");
+    PathBuf::from(name)
+}
+
+/// Read a debugedit source list: entries separated by NUL (debugedit's `-l`
+/// format) or newline, with empties dropped.
+fn read_source_list(path: &Path) -> Result<Vec<String>, Error> {
+    let bytes = fs::read(path).map_err(|source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let text = String::from_utf8(bytes).map_err(|_| Error::NonUtf8Path(path.to_path_buf()))?;
+    Ok(text
+        .split(['\0', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// Copy one source file into staging. `Ok(false)` when the source is absent or
+/// is not a regular file (generated, temporary, or a symlink) -- the caller
+/// turns that into a warning, not a failure.
+fn copy_source(src: &Path, dest: &Path) -> Result<bool, Error> {
+    let meta = match fs::symlink_metadata(src) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => {
+            return Err(Error::Io {
+                path: src.to_path_buf(),
+                source,
+            })
+        }
+    };
+    if !meta.is_file() {
+        return Ok(false);
+    }
+    create_parent(dest)?;
+    fs::copy(src, dest).map_err(|source| Error::Io {
+        path: src.to_path_buf(),
+        source,
+    })?;
+    Ok(true)
+}
+
+/// Default [`DebugEditor`] that shells out to `debugedit`. pkg-build supplies
+/// its own sandboxed implementation; this one is for use outside the sandbox.
+pub struct DebugeditEditor;
+
+impl DebugEditor for DebugeditEditor {
+    fn rewrite_and_list(
+        &self,
+        debug_file: &Path,
+        base_dir: &str,
+        dest_dir: &str,
+        list_out: &Path,
+    ) -> Result<(), Error> {
+        let (Some(debug_s), Some(list_s)) = (debug_file.to_str(), list_out.to_str()) else {
+            return Err(Error::NonUtf8Path(debug_file.to_path_buf()));
+        };
+        let argv = debugedit_argv(debug_s, base_dir, dest_dir, list_s);
+        let status = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .status()
+            .map_err(|source| Error::DebugEdit {
+                input: debug_file.to_path_buf(),
+                message: format!("spawning debugedit: {source}"),
+            })?;
+        if !status.success() {
+            return Err(Error::DebugEdit {
+                input: debug_file.to_path_buf(),
+                message: format!("debugedit exited with {status}"),
             });
         }
         Ok(())

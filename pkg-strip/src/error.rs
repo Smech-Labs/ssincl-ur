@@ -15,6 +15,9 @@ pub enum Error {
     #[error("debug separation failed for {input:?}: {message}")]
     Separator { input: PathBuf, message: String },
 
+    #[error("debugedit failed for {input:?}: {message}")]
+    DebugEdit { input: PathBuf, message: String },
+
     #[error("not yet implemented: {0}")]
     NotImplemented(&'static str),
 }

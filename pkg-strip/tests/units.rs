@@ -2,9 +2,10 @@ use std::fs;
 use std::path::Path;
 
 use pkg_strip::{
-    build_id_link_path, build_id_link_target, debug_file_path, eu_strip_argv, is_elf,
-    read_build_id, scan, strip_entries, strip_tree, ElfScan, EuStripSeparator, Separator,
-    StripConfig,
+    build_id_link_path, build_id_link_target, debug_file_path, debugedit_argv, debugsrc_dest_path,
+    debugsrc_dir, eu_strip_argv, generate_debugsrc, is_elf, read_build_id, scan, strip_entries,
+    strip_tree, DebugEditor, DebugeditEditor, DebugsrcConfig, ElfScan, EuStripSeparator, Separator,
+    StripConfig, StrippedBinary,
 };
 
 /// Records the inputs it was handed and writes a placeholder debug file,
@@ -334,4 +335,279 @@ fn strip_config_can_silence_missing_build_id_warning() {
     let outcome =
         strip_entries(root.path(), &entries, &MockSeparator::new(), &cfg).unwrap();
     assert!(outcome.warnings.is_empty());
+}
+
+/// Stands in for debugedit: records the `.debug` files it was handed and writes
+/// a fixed source list to `list_out`, joined by `sep` with a trailing
+/// separator -- exercising the empty-entry filter and the chosen split arm.
+struct MockDebugEditor {
+    sources: Vec<String>,
+    sep: &'static str,
+    calls: std::cell::RefCell<Vec<std::path::PathBuf>>,
+}
+
+impl MockDebugEditor {
+    /// NUL-separated, as real debugedit `-l` writes.
+    fn new(sources: Vec<String>) -> Self {
+        Self::with_sep(sources, "\0")
+    }
+
+    fn with_sep(sources: Vec<String>, sep: &'static str) -> Self {
+        Self { sources, sep, calls: std::cell::RefCell::new(Vec::new()) }
+    }
+}
+
+impl DebugEditor for MockDebugEditor {
+    fn rewrite_and_list(
+        &self,
+        debug_file: &Path,
+        _base_dir: &str,
+        _dest_dir: &str,
+        list_out: &Path,
+    ) -> Result<(), pkg_strip::Error> {
+        self.calls.borrow_mut().push(debug_file.to_path_buf());
+        let body = format!("{}{}", self.sources.join(self.sep), self.sep);
+        fs::write(list_out, body).unwrap();
+        Ok(())
+    }
+}
+
+fn touch_debug(staging: &Path, install_path: &str) {
+    let dbg = staging.join(debug_file_path(install_path).trim_start_matches('/'));
+    fs::create_dir_all(dbg.parent().unwrap()).unwrap();
+    fs::write(&dbg, b"debug").unwrap();
+}
+
+#[test]
+fn debugsrc_dir_shape() {
+    assert_eq!(debugsrc_dir("bc", "1.08.2"), "/usr/src/debug/bc-1.08.2");
+}
+
+#[test]
+fn debugedit_argv_shape() {
+    assert_eq!(
+        debugedit_argv(
+            "/usr/lib/debug/usr/bin/foo.debug",
+            "/build",
+            "/usr/src/debug/bc-1.08.2",
+            "/tmp/foo.srclist",
+        ),
+        vec![
+            "debugedit",
+            "-b",
+            "/build",
+            "-d",
+            "/usr/src/debug/bc-1.08.2",
+            "-l",
+            "/tmp/foo.srclist",
+            "/usr/lib/debug/usr/bin/foo.debug",
+        ]
+    );
+}
+
+#[test]
+fn debugsrc_dest_path_maps_child_under_base() {
+    assert_eq!(
+        debugsrc_dest_path("/usr/src/debug/bc-1.08.2", "/build", "/build/bc/main.c").as_deref(),
+        Some("/usr/src/debug/bc-1.08.2/bc/main.c")
+    );
+    // A trailing slash on base-dir is tolerated.
+    assert_eq!(
+        debugsrc_dest_path("/dst", "/build/", "/build/a.c").as_deref(),
+        Some("/dst/a.c")
+    );
+}
+
+#[test]
+fn debugsrc_dest_path_rejects_non_child_and_traversal() {
+    // Raw string prefix that is not a path-boundary child.
+    assert_eq!(debugsrc_dest_path("/dst", "/build", "/buildx/foo"), None);
+    // base-dir itself maps to nothing.
+    assert_eq!(debugsrc_dest_path("/dst", "/build", "/build"), None);
+    // `..` and empty components are rejected so the result stays under dest.
+    assert_eq!(debugsrc_dest_path("/dst", "/build", "/build/../etc/passwd"), None);
+    assert_eq!(debugsrc_dest_path("/dst", "/build", "/build//x"), None);
+}
+
+#[test]
+fn generate_debugsrc_copies_listed_sources() {
+    let staging = tempfile::tempdir().unwrap();
+    let build = tempfile::tempdir().unwrap();
+    touch_debug(staging.path(), "/usr/bin/foo");
+
+    fs::create_dir_all(build.path().join("bc")).unwrap();
+    fs::write(build.path().join("bc/main.c"), b"int main(){}\n").unwrap();
+    fs::write(build.path().join("bc/util.c"), b"void u(){}\n").unwrap();
+
+    // Listed out of sorted order: the outcome must come back sorted.
+    let editor = MockDebugEditor::new(vec![
+        build.path().join("bc/util.c").to_str().unwrap().into(),
+        build.path().join("bc/main.c").to_str().unwrap().into(),
+    ]);
+    let cfg = DebugsrcConfig {
+        name: "bc".into(),
+        version: "1.08.2".into(),
+        base_dir: build.path().to_str().unwrap().into(),
+    };
+    let stripped = vec![StrippedBinary {
+        install_path: "/usr/bin/foo".into(),
+        build_id: Some("abcd".into()),
+    }];
+
+    let out = generate_debugsrc(staging.path(), &stripped, &editor, &cfg).unwrap();
+
+    assert_eq!(out.warnings, vec![]);
+    assert_eq!(
+        out.sources,
+        vec![
+            "/usr/src/debug/bc-1.08.2/bc/main.c".to_string(),
+            "/usr/src/debug/bc-1.08.2/bc/util.c".to_string(),
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(staging.path().join("usr/src/debug/bc-1.08.2/bc/main.c")).unwrap(),
+        "int main(){}\n"
+    );
+    // The editor saw the separated .debug file, and the scratch list was reaped.
+    assert_eq!(out.sources.len(), 2);
+    assert_eq!(editor.calls.borrow().len(), 1);
+    let srclist = staging.path().join("usr/lib/debug/usr/bin/foo.debug.srclist");
+    assert!(!srclist.exists(), "scratch list file removed");
+}
+
+#[test]
+fn generate_debugsrc_warns_on_absent_source() {
+    let staging = tempfile::tempdir().unwrap();
+    let build = tempfile::tempdir().unwrap();
+    touch_debug(staging.path(), "/usr/bin/foo");
+
+    // One never created on disk (a generated/temporary source), and one that
+    // resolves to a directory rather than a regular file. Both are skipped
+    // with a warning, not a hard failure.
+    fs::create_dir_all(build.path().join("subdir")).unwrap();
+    let editor = MockDebugEditor::new(vec![
+        build.path().join("gen/parser.c").to_str().unwrap().into(),
+        build.path().join("subdir").to_str().unwrap().into(),
+    ]);
+    let cfg = DebugsrcConfig {
+        name: "p".into(),
+        version: "1".into(),
+        base_dir: build.path().to_str().unwrap().into(),
+    };
+    let stripped = vec![StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None }];
+
+    let out = generate_debugsrc(staging.path(), &stripped, &editor, &cfg).unwrap();
+    assert!(out.sources.is_empty());
+    assert_eq!(out.warnings.len(), 2);
+    assert!(out.warnings.iter().all(|w| w.message.contains("absent on disk")));
+}
+
+#[test]
+fn generate_debugsrc_propagates_unexpected_io_error() {
+    // A source path whose parent is a regular file yields ENOTDIR (not
+    // NotFound) when stat'd. That is a real failure, not a missing source --
+    // it must abort the pass, not degrade to a warning.
+    let staging = tempfile::tempdir().unwrap();
+    let build = tempfile::tempdir().unwrap();
+    touch_debug(staging.path(), "/usr/bin/foo");
+
+    fs::write(build.path().join("notadir"), b"i am a file\n").unwrap();
+    let editor = MockDebugEditor::new(vec![build
+        .path()
+        .join("notadir/child.c")
+        .to_str()
+        .unwrap()
+        .into()]);
+    let cfg = DebugsrcConfig {
+        name: "p".into(),
+        version: "1".into(),
+        base_dir: build.path().to_str().unwrap().into(),
+    };
+    let stripped = vec![StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None }];
+
+    assert!(generate_debugsrc(staging.path(), &stripped, &editor, &cfg).is_err());
+}
+
+#[test]
+fn generate_debugsrc_warns_on_source_outside_base() {
+    let staging = tempfile::tempdir().unwrap();
+    let build = tempfile::tempdir().unwrap();
+    touch_debug(staging.path(), "/usr/bin/foo");
+
+    let editor = MockDebugEditor::new(vec!["/usr/include/stdio.h".into()]);
+    let cfg = DebugsrcConfig {
+        name: "p".into(),
+        version: "1".into(),
+        base_dir: build.path().to_str().unwrap().into(),
+    };
+    let stripped = vec![StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None }];
+
+    let out = generate_debugsrc(staging.path(), &stripped, &editor, &cfg).unwrap();
+    assert!(out.sources.is_empty());
+    assert_eq!(out.warnings.len(), 1);
+    assert!(out.warnings[0].message.contains("not under base-dir"));
+}
+
+#[test]
+fn generate_debugsrc_dedupes_sources_shared_across_binaries() {
+    let staging = tempfile::tempdir().unwrap();
+    let build = tempfile::tempdir().unwrap();
+    touch_debug(staging.path(), "/usr/bin/foo");
+    touch_debug(staging.path(), "/usr/bin/bar");
+
+    fs::write(build.path().join("common.c"), b"shared\n").unwrap();
+
+    // Both binaries reference the same source file. Newline-separated list
+    // here exercises read_source_list's other split arm.
+    let editor = MockDebugEditor::with_sep(
+        vec![build.path().join("common.c").to_str().unwrap().into()],
+        "\n",
+    );
+    let cfg = DebugsrcConfig {
+        name: "x".into(),
+        version: "9".into(),
+        base_dir: build.path().to_str().unwrap().into(),
+    };
+    let stripped = vec![
+        StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None },
+        StrippedBinary { install_path: "/usr/bin/bar".into(), build_id: None },
+    ];
+
+    let out = generate_debugsrc(staging.path(), &stripped, &editor, &cfg).unwrap();
+    assert_eq!(out.warnings, vec![]);
+    assert_eq!(out.sources, vec!["/usr/src/debug/x-9/common.c".to_string()]);
+    assert_eq!(editor.calls.borrow().len(), 2, "both binaries mined");
+}
+
+#[test]
+fn generate_debugsrc_skips_binary_without_debug_file() {
+    let staging = tempfile::tempdir().unwrap();
+    let build = tempfile::tempdir().unwrap();
+    // No .debug file created for this binary -> nothing to mine.
+
+    let editor = MockDebugEditor::new(vec![]);
+    let cfg = DebugsrcConfig {
+        name: "x".into(),
+        version: "1".into(),
+        base_dir: build.path().to_str().unwrap().into(),
+    };
+    let stripped = vec![StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None }];
+
+    let out = generate_debugsrc(staging.path(), &stripped, &editor, &cfg).unwrap();
+    assert!(out.sources.is_empty());
+    assert!(out.warnings.is_empty());
+    assert!(editor.calls.borrow().is_empty(), "editor not invoked without a .debug");
+}
+
+#[test]
+fn debugedit_editor_errors_on_failure() {
+    // DebugeditEditor shells out to debugedit. A missing/garbage .debug makes
+    // the real tool exit non-zero (or fail to spawn when absent); either way
+    // rewrite_and_list must surface an Err, not the Ok(()) of a stub.
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("nope.debug");
+    let list_out = dir.path().join("out.srclist");
+    assert!(DebugeditEditor
+        .rewrite_and_list(&missing, "/build", "/usr/src/debug/x-1", &list_out)
+        .is_err());
 }
