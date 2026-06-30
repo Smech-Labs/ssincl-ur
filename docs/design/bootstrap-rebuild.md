@@ -25,6 +25,18 @@ Adjacent documents:
   doc proves the whole distro self-hosts; that one lets anyone re-derive
   one artifact.
 
+> **Naming note.** The model + names are current in the glossary and in
+> the [Stages](#stages-the-buildroot-generations),
+> [fixed-point check](#the-fixed-point-check), and
+> [Seed retirement](#seed-retirement-to-cold-start-only) sections:
+> `Seed -> buildroot -> Buildroot-N.5 -> base`, `kind = seed | native`.
+> Some lower mechanics sections (orchestration dispatch, stage-repos
+> table, attestation example, diagnostics, cadence) still use the legacy
+> `stage0`/`stageN`/`bootstrap-stageN` labels; read them as `stage0 =
+> Seed`, the `stageN` rounds = a generation's `Buildroot-N.M` wave, and
+> `stage2 == stage1` = the triple-double `Buildroot-N.3 == .4 == .5`. A
+> full prose sweep of those sections is a pending follow-up.
+
 ## What the bootstrap rebuild proves
 
 A successful rebuild round proves two things at once:
@@ -55,71 +67,92 @@ What the bootstrap rebuild **does not** prove:
 - Cross-architecture parity (x86_64-only in v0; aarch64 deferred per
   project memory).
 
-## Stages
+## Stages: the buildroot generations
 
-Four named build levels, ordered:
+The chain forges a *native base* -- the self-hosting buildroot everything
+compiles against -- and proves it reaches a byte-identical fixed point.
+Names follow the project convention: registries lowercase, repos
+capitalized; an imported-not-built repo has no registry.
 
-| Stage    | Built by                         | Buildroot source                  | Trust root        | Purpose                          |
-| -------- | -------------------------------- | --------------------------------- | ----------------- | -------------------------------- |
-| stage0   | `bootstrap-assets` (no compile)  | upstream Fedora RPMs (converted)  | stage0 hot key    | seed only; never published live  |
-| stage1   | `pkg-build` (native)             | stage0 closure                    | stage1 hot key    | first native build               |
-| stage2   | `pkg-build` (native)             | stage1 closure                    | stage2 hot key    | fixed-point witness              |
-| native   | `pkg-build` (native)             | stage2 closure (or prior native)  | release key       | routine builds; promoted to release |
+| Repo            | Built by                            | Buildroot (floor)                  | kind   | Role                                                   |
+| --------------- | ----------------------------------- | ---------------------------------- | ------ | ------------------------------------------------------ |
+| `Seed`          | `bootstrap-assets` (no compile)     | --                                 | seed   | cold-start: converted Fedora RPMs; one external trust root; never published live |
+| `Buildroot-N.M` | `buildroot` registry (`pkg-build`)  | prior round (or `Seed` for `1.1`)  | native | round M of generation N of the self-hosting buildroot  |
+| `Buildroot-N.5` | (the converged round of the wave)   | --                                 | native | the blessed native base; what `base` builds against    |
+| `Base`          | `base` registry (`pkg-build`)       | `Buildroot-N.5`                    | native | the whole distro (the base OS); routine builds         |
+
+**Generations and rounds.** A *generation* `N` of the native base is
+forged by a *wave* of rounds `Buildroot-N.1 .. Buildroot-N.5`: round `M`
+floors on round `M-1` (round `1` floors on the prior generation's
+`Buildroot-(N-1).5`, or on `Seed` for the very first generation). The wave
+runs until the *triple-double* fixed point `Buildroot-N.3 == Buildroot-N.4
+== Buildroot-N.5` (byte-identical), normally at round `.5`; a heavy
+toolchain change not yet converged by `.5` runs `.6`/`.7` until `N-2 ==
+N-1 == N`. The converged round is the blessed native base -- kept under
+its own name, no rename, no promotion -- and `base` points its
+`buildroot_repo` at it.
+
+**`kind`: seed vs native.** A repo's `kind` is its floor discipline as a
+buildroot. `Seed` is `kind = seed`: floored *wholesale* (the whole repo is
+the build floor), because its Fedora package names (`ncurses-libs`, not
+our `ncurses`) don't resolve against our `[floor].base`. Every
+`Buildroot-N.M` and `Base` is `kind = native`: floored on the curated
+`[floor].base`. Only the very first wave (`Buildroot-1.1`) floors on
+`Seed`; every re-bless wave is native-on-native and never touches the
+seed.
 
 Mechanics:
 
-- **stage0** is pure transformation: `rpm2cpio` + tar repack + manifest
-  synthesis, no compilation. Produced by the `bootstrap-assets`
-  component per [`buildroot.md`](buildroot.md). The output is a
-  directory of urlinux-format packages signed by a per-host stage0
-  key. Sufficient to build a Rust toolchain + glibc + binutils +
-  autotools/cmake/meson + the bootstrap subset.
+- **`Seed`** is pure transformation: `rpm2cpio` + tar repack + manifest
+  synthesis, no compilation. Produced by `bootstrap-assets` per
+  [`buildroot.md`](buildroot.md); a directory of urlinux-format packages
+  signed by a per-host seed key. Sufficient to build a Rust toolchain +
+  glibc + binutils + autotools/cmake/meson + the buildroot subset.
 
-- **stage1** uses the stage0 closure as the buildroot for every recipe
-  in the bootstrap subset (~120 packages). Each recipe is built by
-  `pkg-build` hermetically with stage0 as `BuildPlan.buildroot`. The
-  result is the first native urlinux build.
+- **`buildroot`** is the recipe registry of the self-hosting subset (~120
+  recipes): the closure that must rebuild itself from its own outputs.
+  Each round builds every recipe by `pkg-build` hermetically against the
+  prior round; same registry git sha, same patches, same flags -- only
+  the buildroot differs round to round.
 
-- **stage2** uses stage1's *outputs* as the buildroot for the same
-  recipes. Same recipe registry git sha, same patch series, same
-  configure flags -- only the buildroot differs from stage1.
+- **`base`** is the full-distro registry built on the blessed
+  `Buildroot-N.5`. It need not be closed; it carries packages with no
+  business in the build floor. The `buildroot` subset is *hard-split*
+  from `base` (see [Anti-patterns](#anti-patterns-to-avoid)).
 
-- **native** is what runs after stage2 = stage1. Each routine build
-  uses the most recently blessed native buildroot. Once the
-  fixed-point is achieved and held, "native" and "stage2-style"
-  describe the same builds; the distinction stops mattering.
-
-Each stage has its own stage repo (per
-[`stage-repo.md`](stage-repo.md)), its own TUF root, and its own
-weekly-rotated hot signing key. A compromised stageN key cannot sign
-stageN+1 or release artifacts.
+Each repo has its own stage repo ([`stage-repo.md`](stage-repo.md)), its
+own TUF root, and its own weekly-rotated hot signing key. A compromised
+generation's key cannot sign another generation's or release artifacts.
 
 ## The fixed-point check
 
-For each (name, subpkg, ver, rel, arch) tuple in the bootstrap subset,
-compare stage1's published manifest against stage2's:
+For each (name, subpkg, ver, rel, arch) tuple in the buildroot subset,
+compare consecutive rounds of a generation's wave -- the *triple-double*
+`Buildroot-N.3 == Buildroot-N.4 == Buildroot-N.5`:
 
 ```
-stage1_meta = stage_repo("bootstrap-stage1").get(target)
-stage2_meta = stage_repo("bootstrap-stage2").get(target)
+r4 = stage_repo("Buildroot-N.4").get(target)
+r5 = stage_repo("Buildroot-N.5").get(target)
 
-# Equal if and only if:
-stage1_meta.payload.sha256 == stage2_meta.payload.sha256
+# A pair is equal iff:
+r4.payload.sha256 == r5.payload.sha256
 &&
-stage1_meta.files == stage2_meta.files
+r4.files == r5.files
 ```
 
-The check operates on *content hashes*, not raw manifest bytes. The
-`[signature]` block, the `[provenance]` block (if present), and any
-other operational metadata differ between stages by design (different
-signing keys, different run-ids); ignore them. What must match is the
-package bytes the consumer would install -- payload SHA-256 and the
-per-file SHA-256 map.
+Two consecutive equalities (`.3 == .4` and `.4 == .5`) confirm
+convergence: the round's output no longer depends on which buildroot
+produced it. The check operates on *content hashes*, not raw manifest
+bytes. The `[signature]` block, the `[provenance]` block, and any other
+operational metadata differ between rounds by design (different signing
+keys, different run-ids, different `buildroot_repo`); ignore them. What
+must match is the package bytes the consumer would install -- payload
+SHA-256 and the per-file SHA-256 map.
 
-A round **passes** when every target in the bootstrap subset matches.
-A round **fails** if any target diverges. There is no soft-fail
-threshold and no allow-list of "acceptable drift". Either the distro
-is at a fixed point or it is not.
+A wave **converges** when every target in the buildroot subset matches
+across the triple-double. It **fails** if any target still diverges at
+`.5` (run `.6`/`.7`). There is no soft-fail threshold and no allow-list
+of "acceptable drift". Either the round is a fixed point or it is not.
 
 ## Why content hashes, not manifest bytes
 
@@ -157,9 +190,9 @@ leakage. Stage3 against stage2 is a useful diagnostic:
 Stage3 is run only on failure. The pipeline's default scheduled cadence
 walks stage0 -> stage1 -> stage2 and stops.
 
-## Bootstrap subset
+## The buildroot subset
 
-The bootstrap subset is the closure required to rebuild urlinux from
+The buildroot subset is the closure required to rebuild urlinux from
 source on a urlinux system. Roughly: `gcc`, `glibc`, `binutils`, `bash`,
 `coreutils`, `util-linux`, `findutils`, `grep`, `sed`, `gawk`,
 `tar`/`gzip`/`xz`/`zstd`, `make`, `m4`, `autoconf`, `automake`,
@@ -167,68 +200,67 @@ source on a urlinux system. Roughly: `gcc`, `glibc`, `binutils`, `bash`,
 the Rust toolchain (rustc + cargo), `git`, OpenSSL, and the urlinux
 toolchain itself (`pkg-*`, `compose-*`, `autobuilder-*`, etc.).
 
-~120 packages (the bootstrap subset closed at 119). The exact list lives in a dedicated recipe registry
-(call it `bootstrap`) -- `autobuilder-deps::order(bootstrap, ...)`
-yields the build order.
+~120 packages (the subset closed at 119). The exact list lives in the
+`buildroot` recipe registry -- `autobuilder-deps::order(buildroot, ...)`
+yields the build order. (`base`, the full distro built on top, is a
+separate, non-closed registry.)
 
-The bootstrap subset is **closed**: the rebuild of every recipe in the
+The buildroot subset is **closed**: the rebuild of every recipe in the
 subset must be possible using only artifacts produced by recipes in the
-subset (plus the seed for stage1). A new recipe wanting to enter the
-subset must have its full build-time closure already in the subset.
-This is checked by `autobuilder-deps`; a recipe whose closure escapes
-the registry is a registry error.
+subset (plus `Seed` for the first round of the first generation). A new
+recipe wanting to enter the subset must have its full build-time closure
+already in the subset. This is checked by `autobuilder-deps`; a recipe
+whose closure escapes the registry is a registry error.
 
 ## Orchestration
 
-At a glance, one round walks the seed forward twice and compares:
+At a glance, a wave forges one generation `N` of the native base by
+re-building the subset round over round until convergence:
 
 ```
   +----------------------+
   | bootstrap-assets     |   rpm2cpio + repack, NO compile
   | (Fedora pin, frozen) |   reviewed >= yearly; bumped on EOL
   +----------+-----------+
-             | publishes (seed only, never live)
+             | publishes (cold-start only, never live)
              v
   +----------------------+
-  | stage-repo: stage0   |  trust: stage0 hot key
+  | repo: Seed           |  kind=seed (wholesale floor)
   +----------+-----------+
-             | buildroot
-             v
-  +----------------------+   registry=bootstrap (pinned sha)
-  | pkg-build  -> stage1 |   mode=bootstrap
+             | floor for generation 1 round 1 ONLY; a re-bless
+             v   wave floors round 1 on Buildroot-(N-1).5 instead
+  +----------------------+   registry=buildroot (pinned sha)
+  | pkg-build -> N.1     |   mode=bootstrap, kind=native
   +----------+-----------+
-             | stage1 OUTPUTS become next buildroot
-             v
-  +----------------------+   registry=bootstrap (SAME sha,
-  | pkg-build  -> stage2 |   SAME recipes, SAME flags)
-  +----------+-----------+
+             | each round's OUTPUTS are the next round's floor
+             v   (same sha, same recipes, same flags)
+   N.2  ->  N.3  ->  N.4  ->  N.5
              |
              v
   +-------------------------------------------+
-  | FIXED-POINT CHECK                         |
-  | for each (name,subpkg,ver,rel,arch):      |
-  |   stage1.payload_sha == stage2.payload_sha|
-  |   && stage1.files == stage2.files         |
-  | binary: any divergence fails the round    |
-  +----------+--------------------+-----------+
-             | PASS               | FAIL
+  | TRIPLE-DOUBLE CHECK                        |
+  | for each (name,subpkg,ver,rel,arch):       |
+  |   N.3 == N.4 == N.5  (payload_sha + files) |
+  | converged at .5 (else run .6/.7)           |
+  +----------+--------------------+------------+
+             | CONVERGED          | DIVERGED at .5
              v                    v
   +--------------------+   +--------------------------+
-  | bootstrap          |   | divergence report;       |
-  | attestation        |   | keep both repos for      |
-  | (own key);         |   | forensics; stage3        |
-  | update last-known- |   | diagnostic; no promotion |
-  | good pointer       |   +--------------------------+
+  | attestation        |   | divergence report;       |
+  | (own key);         |   | keep rounds for          |
+  | base repoints      |   | forensics; run .6/.7;    |
+  | buildroot_repo ->  |   | no bless                 |
+  | Buildroot-N.5      |   +--------------------------+
   +---------+----------+
             |
-            | gates promotion of "native" -> release
+            | gates promotion -> release
             v
        (release allowed)
 ```
 
-The same recipe registry at the same git sha feeds both stage1 and
-stage2; only the buildroot differs. Stages are orchestration, never a
-recipe attribute (see [Anti-patterns](#anti-patterns-to-avoid)).
+The same `buildroot` registry at the same git sha feeds every round; only
+the floor differs round to round. Rounds/generations are orchestration,
+never a recipe attribute (see [Anti-patterns](#anti-patterns-to-avoid)).
 
 The autobuilder pipeline's "scheduled rebuild" trigger drives a full
 round:
@@ -407,26 +439,30 @@ release-mode dispatches against `native` should be soft-gated on the
 last-known-good attestation being recent (configurable; default = the
 last attestation must be no older than 2 weeks).
 
-## Stage0 retirement
+## Seed retirement (to cold-start only)
 
-`bootstrap-assets` is not retired wholesale; it remains the answer to
-the "fresh installation has no urlinux artifacts" cold-start problem.
-What changes after the first sustained fixed point:
+`bootstrap-assets` / `Seed` is not retired wholesale; it remains the
+answer to the "fresh host has no urlinux artifacts" cold-start problem.
+What changes once the first generation (`Buildroot-1.5`) is blessed and
+`base` builds against it:
 
-- `bootstrap-stage0` becomes a frozen artefact pinned to a specific
-  Fedora release. It rebuilds only when the maintainer deliberately
-  bumps the Fedora pin (e.g., the chosen Fedora release goes EOL).
-- The Fedora pin upgrade is a discrete event: re-run `bootstrap-assets`
-  against the new release, run a full bootstrap round, expect stage2
-  to equal stage1 against the new seed. If not, the new seed has
-  drifted in a way the recipes didn't anticipate; fix and re-run.
-- Outside of pin upgrades, stage0 is read-only and the rebuild round
-  reuses it.
+- `Seed` is demoted to *genesis*: it is the floor for `Buildroot-1.1`
+  only, never for steady-state builds. `base` and every re-bless wave
+  (`Buildroot-2.x`, ...) floor on a native `Buildroot-N.5`, never on
+  `Seed`. So a routine build's provenance DAG roots in signed native
+  bytes; only the deepest genesis descends to `Seed`.
+- `Seed` is a frozen artefact pinned to a specific Fedora release. It is
+  rebuilt only when the maintainer deliberately bumps the Fedora pin
+  (e.g. the release goes EOL).
+- A pin bump is a discrete event: re-run `bootstrap-assets` against the
+  new release, forge a fresh first generation (`Buildroot-1.x` wave) from
+  the new `Seed`, and expect it to converge. If not, the new seed drifted
+  in a way the recipes didn't anticipate; fix and re-run.
+- Outside pin bumps, `Seed` is read-only.
 
-The seed never goes away because cold-starting urlinux on a host that
-has never seen urlinux requires *some* trusted byte-stream. Pinning the
-seed to a small, audited, deterministic RPM-conversion is the
-minimum-trust answer.
+`Seed` never goes away because cold-starting urlinux on a host that has
+never seen urlinux requires *some* trusted byte-stream. Pinning it to a
+small, audited, deterministic RPM-conversion is the minimum-trust answer.
 
 ## Distro stages vs intra-package multi-stage
 

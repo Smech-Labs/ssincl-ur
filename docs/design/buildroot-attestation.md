@@ -278,33 +278,34 @@ TUF-signed:
 
 ## Seed transition: retire fc43 from steady state
 
-Today the `dev` registry sets no `buildroot_repo`, so `resolve_buildroot`
-falls back to `DEFAULT_BUILDROOT = "stage0"` -- the ~214 converted,
-unsigned, never-published Fedora 43 RPMs. For offline reproduction the
-floor a build stands on must itself be published and signed. The
-fixed-point chain already produced exactly such a floor: the attested,
-byte-identical native stage (`bootstrap-stage5`, == stage4 == stage3).
+Historically the full-distro registry floored on the unsigned,
+never-published Fedora seed (`stage0`). For offline reproduction the floor
+a build stands on must itself be published and signed. The bootstrap chain
+already produced exactly such a floor: the attested, byte-identical native
+base (`Buildroot-1.5`, the converged round of generation 1).
 
-The transition:
+The transition (the `seed -> buildroot -> Buildroot-N.5 -> base` rename;
+see [`bootstrap-rebuild.md`](bootstrap-rebuild.md)):
 
-1. **Bless a native stage as the published seed.** Promote the attested
-   stage to a published, signed repo with a *materialized* trust root
-   (today even `bootstrap-stage5`'s `root.json` is not materialized; only
-   its signing key and attestation exist). Conceptually this is the
-   `native` / "new seed" row of the `bootstrap-rebuild.md` stage table
-   becoming real.
-2. **Point `dev` at it.** Add `buildroot_repo = "<published-native-seed>"`
-   to the `dev` registry. `resolve_buildroot` already honors any
-   registry `buildroot_repo`; the bootstrap legs prove the code path.
-3. **fc43 is not deleted -- it is demoted to genesis.** stage0 stays the
-   cold-start answer (`bootstrap-rebuild.md` "Stage0 retirement"): the
-   thing you need only to regenerate the seed from absolute zero, pinned
-   by RPM SHA-256, reviewed on the Fedora cadence. It leaves the
-   day-to-day floor; it does not leave the trust story.
+1. **Name-agnostic floor (landed).** The wholesale-vs-curated floor keys
+   on a stage repo's `kind` (`seed` | `native`), not the magic string
+   `"stage0"`; the scratch/default buildroot is config-driven
+   (`default_buildroot_repo`). So the live rename is just config + dirs.
+2. **Bless `Buildroot-1.5` as the published native base.** Materialize its
+   catalog trust root (its repo already carries a signed
+   `metadata/1.root.json`; the catalog anchor is still a stub).
+3. **Point `base` at it.** `base.buildroot_repo = "Buildroot-1.5"`, and
+   `default_buildroot_repo = "Buildroot-1.5"` so scratch/designer builds
+   floor there too. `resolve_buildroot` already honors any registry
+   `buildroot_repo`; the bootstrap rounds prove the code path.
+4. **`Seed` is not deleted -- demoted to cold-start.** It stays the
+   genesis floor for `Buildroot-1.1` only (`bootstrap-rebuild.md` "Seed
+   retirement"): pinned by RPM SHA-256, reviewed on the Fedora cadence. It
+   leaves the day-to-day floor, not the trust story.
 
-After the transition, every `dev` build's buildroot attestation roots in
-a published signed native seed, and the "we secretly depend on Fedora for
-routine builds" property is gone.
+After the transition, every `Base` build's buildroot attestation roots in
+the published, signed `Buildroot-N.5`, and the "we secretly depend on
+Fedora for routine builds" property is gone.
 
 ## The consumer: `pkg build`
 

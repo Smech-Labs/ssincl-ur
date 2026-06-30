@@ -78,23 +78,23 @@ A buildroot materialized from a fixed closure of reproducible packages is itself
 
 If the closure resolves differently across runs (version drift), the buildroot drifts. Closures are pinned by `pkg-resolve` against the same repository snapshot used by the recipe -- not against "latest available."
 
-## Stage0 bootstrap: literal RPMs
+## The `Seed`: literal RPMs (cold-start)
 
-The first urlinux-native buildroot cannot be built by `pkg-build` because `pkg-build` needs a buildroot to run. This is the standard distro bootstrap problem. The solution is a build-asset component, `bootstrap-assets/`, that produces a set of urlinux-format packages by **converting upstream RPMs** from a pinned Fedora release.
+The first urlinux-native buildroot cannot be built by `pkg-build` because `pkg-build` needs a buildroot to run. This is the standard distro bootstrap problem. The solution is a build-asset component, `bootstrap-assets/`, that produces the `Seed` repo: a set of urlinux-format packages by **converting upstream RPMs** from a pinned Fedora release.
 
 Why RPMs specifically:
 
 - The conversion is purely transformational. `rpm2cpio` is deterministic; the cpio stream is repacked into a urlinux `tar.zst` and a manifest is synthesized from the rpm's file list and content hashes. No build is performed.
-- Fedora RPMs are signed by a well-known Fedora release key. Trust is rooted by the human who runs the conversion verifying that signature once, then signing the converted urlinux package with a stage0 key.
+- Fedora RPMs are signed by a well-known Fedora release key. Trust is rooted by the human who runs the conversion verifying that signature once, then signing the converted urlinux package with the `Seed` hot key.
 - The set required to bootstrap a Rust toolchain + glibc + binutils + autotools + cmake + meson is small enough (~50-100 packages) to enumerate by hand.
 
-The output of `bootstrap-assets` is a directory of urlinux-format packages that `compose-fhs` can materialize like any other closure. From that point onward, `pkg-build` runs hermetically; the rebuilt versions of those same packages (now urlinux-native, built from upstream source by `pkg-build` itself) replace the stage0 set, and the stage0 imports are retired.
+The output of `bootstrap-assets` is the `Seed` repo (`kind = seed`): a directory of urlinux-format packages that `compose-fhs` can materialize like any other closure. Because its package names are Fedora-named (`ncurses-libs`, not our `ncurses`), `Seed` is floored *wholesale* -- the whole repo becomes the build floor -- whereas a native repo floors on the curated `[floor].base`. From `Seed`, `pkg-build` forges the first native base (`Buildroot-1.x` wave); the rebuilt, urlinux-native versions of those same packages then *are* the native base, and `Seed` is demoted to cold-start only.
 
-The conversion pipeline is reproducible (`rpm2cpio` + `tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@$SOURCE_DATE_EPOCH | zstd --long`). It is gated by the same N-times-byte-identical CI check as every other build-asset recipe per [`testing.md`](testing.md) -- no carve-out for stage0.
+The conversion pipeline is reproducible (`rpm2cpio` + `tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@$SOURCE_DATE_EPOCH | zstd --long`). It is gated by the same N-times-byte-identical CI check as every other build-asset recipe per [`testing.md`](testing.md) -- no carve-out for the seed.
 
-`bootstrap-assets/` follows the standard build-asset shape from [`build-assets.md`](build-assets.md): `STATUS.toml`, `hashes.toml`, `recipes/<pkg>.toml` per converted RPM, `scripts/build.sh` and `scripts/verify.sh`, `keys/` for the stage0 signing key, `out/` gitignored.
+`bootstrap-assets/` follows the standard build-asset shape from [`build-assets.md`](build-assets.md): `STATUS.toml`, `hashes.toml`, `recipes/<pkg>.toml` per converted RPM, `scripts/build.sh` and `scripts/verify.sh`, `keys/` for the `Seed` signing key, `out/` gitignored.
 
-The full stage0 -> stage1 -> stage2 -> native progression and the fixed-point check that proves urlinux is self-hosting live in [`bootstrap-rebuild.md`](bootstrap-rebuild.md). This document only specifies the seed (stage0) and the buildroot mechanics; how the autobuilder pipeline chains the stages and proves convergence is specified there.
+The full `Seed -> Buildroot-N.M -> base` progression and the fixed-point check that proves urlinux is self-hosting live in [`bootstrap-rebuild.md`](bootstrap-rebuild.md). This document only specifies the seed and the buildroot mechanics; how the autobuilder pipeline chains the rounds and proves convergence is specified there.
 
 ## Dependency-graph impact
 
