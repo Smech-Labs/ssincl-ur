@@ -339,7 +339,7 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     let built = autobuilder_core::run(&tree, &autobuilder_probes::default_probes(), &config, Some(&sk))
         .map_err(|e| prov(format!("rebuild failed: {e}")))?;
 
-    let report = diff_outputs(&record, &built.manifests);
+    let report = assess(root, &record, &built.manifests);
 
     if !args.keep {
         let _ = std::fs::remove_dir_all(&work);
@@ -347,48 +347,118 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
         eprintln!("rebuild: kept scratch tree at {}", work.display());
     }
 
-    emit_rebuild_report(
-        ctx,
-        meta_path,
-        &record,
-        &record_sha,
-        &signed_by,
-        report,
-        &built.manifests,
-        root,
-    )
+    emit_rebuild_report(ctx, meta_path, &record, &record_sha, &signed_by, report)
 }
 
-/// Result of comparing rebuilt manifests against a record's `[[output]]`.
-struct DiffReport {
+/// Per-output outcome of a rebuild. The verdict is FULL-MANIFEST: an output
+/// counts as reproduced only when its whole pkg-meta reproduces (files, deps,
+/// meta, license, payload, ...), not merely its payload sha. The payload sha
+/// is still the signed anchor -- it is checked against the record's
+/// `[[output]]` (the thing the stage key signed), while the rest of the
+/// manifest is compared against the TUF-signed published pkg-meta on disk.
+#[derive(Default)]
+struct Outcome {
+    /// coord -- whole manifest reproduced (payload anchor + published pkg-meta).
     matched: Vec<String>,
-    mismatched: Vec<(String, String, String)>,
+    /// coord + the content delta (payload and/or metadata diverged).
+    diverged: Vec<(String, String)>,
+    /// coord -- the record's output was not re-emitted by the rebuild.
     missing: Vec<String>,
+    /// coord -- the rebuild emitted a subpackage the record never attested.
+    extra: Vec<String>,
+    /// coord -- payload anchor matched but the published pkg-meta was absent,
+    /// so the full manifest could not be compared (repo anomaly, not a pass).
+    unverified: Vec<String>,
 }
 
-fn diff_outputs(
+fn coord_of(name: &str, subpkg: &str, version: &str, release: u32, arch: &str) -> String {
+    format!("{name}/{subpkg} {version}-{release}.{arch}")
+}
+
+fn assess(
+    root: &Path,
     record: &pkg_format::provenance::Record,
     rebuilt: &[pkg_format::Manifest],
-) -> DiffReport {
-    let mut matched = Vec::new();
-    let mut mismatched = Vec::new();
-    let mut missing = Vec::new();
-    for o in &record.output {
-        let found = rebuilt.iter().find(|m| {
-            m.package.name == o.name
-                && m.package.subpkg == o.subpkg
-                && m.package.version == o.version
-                && m.package.release == o.release
-                && m.package.arch == o.arch
+) -> Outcome {
+    let mut o = Outcome::default();
+
+    for out in &record.output {
+        let coord = coord_of(&out.name, &out.subpkg, &out.version, out.release, &out.arch);
+        let rb = rebuilt.iter().find(|m| {
+            m.package.name == out.name
+                && m.package.subpkg == out.subpkg
+                && m.package.version == out.version
+                && m.package.release == out.release
+                && m.package.arch == out.arch
         });
-        let coord = format!("{}/{} {}-{}.{}", o.name, o.subpkg, o.version, o.release, o.arch);
-        match found {
-            Some(m) if m.payload.sha256 == o.payload_sha256 => matched.push(coord),
-            Some(m) => mismatched.push((coord, o.payload_sha256.clone(), m.payload.sha256.clone())),
-            None => missing.push(coord),
+        let Some(rb) = rb else {
+            o.missing.push(coord);
+            continue;
+        };
+        let payload_ok = rb.payload.sha256 == out.payload_sha256;
+        match load_published_manifest(root, out) {
+            Some(published) => match manifest_content_delta(&published, rb) {
+                None if payload_ok => o.matched.push(coord),
+                None => o.diverged.push((
+                    coord,
+                    format!(
+                        "payload sha differs from the signed record: want {} got {}",
+                        abbrev(&out.payload_sha256),
+                        abbrev(&rb.payload.sha256)
+                    ),
+                )),
+                Some(delta) => o.diverged.push((coord, delta)),
+            },
+            None if payload_ok => o.unverified.push(coord),
+            None => o.diverged.push((
+                coord,
+                format!(
+                    "payload sha differs and published pkg-meta absent: want {} got {}",
+                    abbrev(&out.payload_sha256),
+                    abbrev(&rb.payload.sha256)
+                ),
+            )),
         }
     }
-    DiffReport { matched, mismatched, missing }
+
+    for m in rebuilt {
+        let p = &m.package;
+        let attested = record.output.iter().any(|out| {
+            out.name == p.name
+                && out.subpkg == p.subpkg
+                && out.version == p.version
+                && out.release == p.release
+                && out.arch == p.arch
+        });
+        if !attested {
+            o.extra
+                .push(coord_of(&p.name, &p.subpkg, &p.version, p.release, &p.arch));
+        }
+    }
+
+    o
+}
+
+/// Full-manifest content delta between the published pkg-meta and the rebuilt
+/// one, ignoring the signature. The rebuild signs with an ephemeral key, so
+/// the signatures always differ; we verify reproducible CONTENT, not the key.
+/// Neutralizing both signatures to the same value makes `repro_delta` return
+/// `None` iff every signed section (files, deps, meta, license, payload, ...)
+/// is byte-identical. `None` == reproduced.
+fn manifest_content_delta(
+    published: &pkg_format::Manifest,
+    rebuilt: &pkg_format::Manifest,
+) -> Option<String> {
+    let mut a = published.clone();
+    let mut b = rebuilt.clone();
+    let neutral = pkg_format::Signature {
+        algorithm: String::new(),
+        public_key: String::new(),
+        value: String::new(),
+    };
+    a.signature = neutral.clone();
+    b.signature = neutral;
+    autobuilder_core::repro_delta(std::slice::from_ref(&a), std::slice::from_ref(&b))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -398,41 +468,33 @@ fn emit_rebuild_report(
     record: &pkg_format::provenance::Record,
     record_sha: &str,
     signed_by: &str,
-    report: DiffReport,
-    rebuilt: &[pkg_format::Manifest],
-    root: &Path,
+    report: Outcome,
 ) -> Result<(), Error> {
-    let reproduced = report.mismatched.is_empty() && report.missing.is_empty();
-
-    // A richer file-level delta only when a payload sha diverged and every
-    // published output manifest loads -- otherwise the sha lines already say
-    // enough. repro_delta compares the published output manifests against the
-    // rebuilt ones and names the first file/metadata that differs.
-    let delta = if reproduced {
-        None
-    } else {
-        load_published_manifests(root, record)
-            .and_then(|published| autobuilder_core::repro_delta(&published, rebuilt))
-    };
+    let reproduced = report.diverged.is_empty()
+        && report.missing.is_empty()
+        && report.extra.is_empty()
+        && report.unverified.is_empty();
 
     if ctx.json {
         let v = serde_json::json!({
             "reproduced": reproduced,
+            "verdict": "full-manifest",
             "meta": meta_path.display().to_string(),
             "record": record_sha,
             "signed_by": signed_by,
             "outputs_total": record.output.len(),
             "matched": report.matched,
-            "mismatched": report.mismatched.iter()
-                .map(|(c, want, got)| serde_json::json!({"output": c, "want": want, "got": got}))
+            "diverged": report.diverged.iter()
+                .map(|(c, d)| serde_json::json!({"output": c, "delta": d}))
                 .collect::<Vec<_>>(),
             "missing": report.missing,
-            "delta": delta,
+            "extra": report.extra,
+            "unverified": report.unverified,
         });
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
     } else {
         println!(
-            "rebuild {} {}-{} rel {}",
+            "rebuild {} {}-{} rel {}  (full-manifest)",
             if reproduced { "REPRODUCED" } else { "DIVERGED" },
             record.recipe.name,
             record.recipe.version,
@@ -442,28 +504,33 @@ fn emit_rebuild_report(
         println!("  signed_by      {signed_by}");
         println!("  buildroot      {}", record.buildroot.buildroot_repo);
         println!(
-            "  outputs        {} matched, {} mismatched, {} missing (of {})",
+            "  outputs        {} matched, {} diverged, {} missing, {} extra, {} unverified (of {})",
             report.matched.len(),
-            report.mismatched.len(),
+            report.diverged.len(),
             report.missing.len(),
+            report.extra.len(),
+            report.unverified.len(),
             record.output.len()
         );
         for c in &report.matched {
-            println!("    ok       {c}");
-        }
-        for (c, want, got) in &report.mismatched {
-            println!("    DIFFER   {c}: want {} got {}", abbrev(want), abbrev(got));
+            println!("    ok         {c}");
         }
         for c in &report.missing {
-            println!("    MISSING  {c}: recipe did not re-emit this subpackage");
+            println!("    MISSING    {c}: recipe did not re-emit this subpackage");
         }
-        if let Some(d) = &delta {
+        for c in &report.extra {
+            println!("    EXTRA      {c}: rebuilt but not in the attested [[output]]");
+        }
+        for c in &report.unverified {
+            println!("    UNVERIFIED {c}: payload matched but published pkg-meta absent");
+        }
+        for (c, delta) in &report.diverged {
             // repro_delta labels its two sides "first"/"second" (and -/+),
             // written for the worker's two-pass gate; here first/- is the
             // attested artifact and second/+ is this rebuild.
-            println!("  content delta [ first / - = attested,  second / + = rebuilt ]");
-            for line in d.lines() {
-                println!("    {line}");
+            println!("    DIVERGED   {c}  [ - = attested,  + = rebuilt ]");
+            for line in delta.lines() {
+                println!("      {line}");
             }
         }
     }
@@ -472,29 +539,25 @@ fn emit_rebuild_report(
         Ok(())
     } else {
         Err(prov(format!(
-            "rebuild DIVERGED: {} mismatched, {} missing of {} output(s) -- \
-             a real non-repro, or the sysusers (/etc/passwd,group) fidelity gap",
-            report.mismatched.len(),
+            "rebuild DIVERGED: {} diverged, {} missing, {} extra, {} unverified of {} output(s)",
+            report.diverged.len(),
             report.missing.len(),
+            report.extra.len(),
+            report.unverified.len(),
             record.output.len()
         )))
     }
 }
 
-/// Load every published output pkg-meta named in the record (for a
-/// file-level delta on divergence). `None` if any is absent -- the sha-line
-/// report already stands on its own.
-fn load_published_manifests(
+/// Load one published output pkg-meta from the repo. `None` if absent -- the
+/// caller downgrades that output to payload-only (`unverified`).
+fn load_published_manifest(
     root: &Path,
-    record: &pkg_format::provenance::Record,
-) -> Option<Vec<pkg_format::Manifest>> {
-    let mut out = Vec::with_capacity(record.output.len());
-    for o in &record.output {
-        let mp = repo_layout::pkgs_path(root, &o.name, &o.subpkg, &o.version, o.release as u64, &o.arch);
-        let bytes = std::fs::read(&mp).ok()?;
-        out.push(pkg_format::parse(&bytes).ok()?);
-    }
-    Some(out)
+    out: &pkg_format::provenance::OutputRef,
+) -> Option<pkg_format::Manifest> {
+    let mp = repo_layout::pkgs_path(root, &out.name, &out.subpkg, &out.version, out.release as u64, &out.arch);
+    let bytes = std::fs::read(&mp).ok()?;
+    pkg_format::parse(&bytes).ok()
 }
 
 /// Materialize a build sysroot from a record's pinned inputs, content-
@@ -936,38 +999,79 @@ mod tests {
         }
     }
 
-    #[test]
-    fn diff_outputs_classifies_match_mismatch_and_missing() {
-        let record = record_with_outputs(vec![
-            out("lib", "aa"),
-            out("bin", "bb"),
-            out("dev", "cc"),
-        ]);
-        // lib matches, bin diverges, dev never re-emitted.
-        let rebuilt = vec![
-            mani("acl", "lib", "2.3.2", 7, "x86_64", "aa"),
-            mani("acl", "bin", "2.3.2", 7, "x86_64", "zz"),
-        ];
-        let r = diff_outputs(&record, &rebuilt);
-        assert_eq!(r.matched, vec!["acl/lib 2.3.2-7.x86_64"]);
-        assert_eq!(r.missing, vec!["acl/dev 2.3.2-7.x86_64"]);
-        assert_eq!(r.mismatched.len(), 1);
-        let (coord, want, got) = &r.mismatched[0];
-        assert_eq!(coord, "acl/bin 2.3.2-7.x86_64");
-        assert_eq!(want, "bb");
-        assert_eq!(got, "zz");
+    // 64-hex payload shas -- pkg_format::parse validates payload.sha256 length,
+    // so the published pkg-metas assess loads must carry real-shaped hashes.
+    fn hx(c: char) -> String {
+        std::iter::repeat(c).take(64).collect()
     }
 
     #[test]
-    fn diff_outputs_all_reproduced() {
-        let record = record_with_outputs(vec![out("lib", "aa"), out("bin", "bb")]);
+    fn assess_full_manifest_matches_and_flags_divergence() {
+        let (a, b, z) = (hx('a'), hx('b'), hx('c'));
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_pkgmeta(root, "acl", "lib", "2.3.2", 7, "x86_64", &a);
+        write_pkgmeta(root, "acl", "bin", "2.3.2", 7, "x86_64", &b);
+        let record = record_with_outputs(vec![out("lib", &a), out("bin", &b)]);
+        // lib reproduces exactly; bin's payload (hence manifest) diverges.
         let rebuilt = vec![
-            mani("acl", "bin", "2.3.2", 7, "x86_64", "bb"),
-            mani("acl", "lib", "2.3.2", 7, "x86_64", "aa"),
+            mani("acl", "lib", "2.3.2", 7, "x86_64", &a),
+            mani("acl", "bin", "2.3.2", 7, "x86_64", &z),
         ];
-        let r = diff_outputs(&record, &rebuilt);
-        assert_eq!(r.matched.len(), 2);
-        assert!(r.mismatched.is_empty() && r.missing.is_empty());
+        let o = assess(root, &record, &rebuilt);
+        assert_eq!(o.matched, vec!["acl/lib 2.3.2-7.x86_64"]);
+        assert_eq!(o.diverged.len(), 1);
+        assert_eq!(o.diverged[0].0, "acl/bin 2.3.2-7.x86_64");
+        assert!(o.missing.is_empty() && o.extra.is_empty() && o.unverified.is_empty());
+    }
+
+    #[test]
+    fn assess_signature_difference_alone_reproduces() {
+        // The rebuild signs with an ephemeral key; a signature-only delta must
+        // NOT count as a divergence under the full-manifest verdict.
+        let a = hx('a');
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_pkgmeta(root, "acl", "lib", "2.3.2", 7, "x86_64", &a);
+        let record = record_with_outputs(vec![out("lib", &a)]);
+        let mut rb = mani("acl", "lib", "2.3.2", 7, "x86_64", &a);
+        rb.signature = pkg_format::Signature {
+            algorithm: "ed25519".into(),
+            public_key: "11".repeat(32),
+            value: "22".repeat(64),
+        };
+        let o = assess(root, &record, &[rb]);
+        assert_eq!(o.matched, vec!["acl/lib 2.3.2-7.x86_64"]);
+        assert!(o.diverged.is_empty());
+    }
+
+    #[test]
+    fn assess_reports_missing_and_extra() {
+        let a = hx('a');
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_pkgmeta(root, "acl", "lib", "2.3.2", 7, "x86_64", &a);
+        let record = record_with_outputs(vec![out("lib", &a)]);
+        // Rebuild emitted bin instead of the attested lib.
+        let rebuilt = vec![mani("acl", "bin", "2.3.2", 7, "x86_64", &a)];
+        let o = assess(root, &record, &rebuilt);
+        assert_eq!(o.missing, vec!["acl/lib 2.3.2-7.x86_64"]);
+        assert_eq!(o.extra, vec!["acl/bin 2.3.2-7.x86_64"]);
+        assert!(o.matched.is_empty());
+    }
+
+    #[test]
+    fn assess_unverified_when_published_pkgmeta_absent() {
+        // Payload matches the signed record but the published pkg-meta is gone,
+        // so the full manifest cannot be compared -- not a clean pass.
+        let a = hx('a');
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let record = record_with_outputs(vec![out("lib", &a)]);
+        let rebuilt = vec![mani("acl", "lib", "2.3.2", 7, "x86_64", &a)];
+        let o = assess(root, &record, &rebuilt);
+        assert_eq!(o.unverified, vec!["acl/lib 2.3.2-7.x86_64"]);
+        assert!(o.matched.is_empty() && o.diverged.is_empty());
     }
 
     fn write_file(path: &Path, bytes: &[u8]) {
