@@ -2065,38 +2065,11 @@ fn assert_reproducible(
 
 /// The probe set the runner hands to
 /// [`autobuilder_core::pipeline::run`] when `worker_run_pipeline` is
-/// enabled. Each probe constructor returns a value; the runner boxes
-/// it at composition time.
-///
-/// All 11 build-system probes are wired:
-///   autotools, cmake, meson, cargo, go, setuptools, pep517,
-///   npm, yarn, maven, gradle.
-///
-/// autobuilder-core's overlap check (`Error::ProbeOverlap`) catches
-/// any cross-probe `owned_files()` collision at run time, so growing
-/// the list is safe even if a specific upstream happens to look
-/// detectable to two probes. Detection precedence is handled by each
-/// probe's `applies()`; the order here is presentation-only.
+/// enabled. Delegates to the shared [`autobuilder_probes::default_probes`]
+/// so the worker and the `pkg build` verifier detect with the identical
+/// set (re-exported here for existing callers).
 pub fn default_probes() -> Vec<Box<dyn autobuilder_core::Probe>> {
-    vec![
-        Box::new(autobuilder_probe_autotools::probe()),
-        Box::new(autobuilder_probe_cmake::probe()),
-        Box::new(autobuilder_probe_meson::probe()),
-        Box::new(autobuilder_probe_cargo::probe()),
-        Box::new(autobuilder_probe_go::probe()),
-        Box::new(autobuilder_probe_setuptools::probe()),
-        Box::new(autobuilder_probe_pep517::probe()),
-        Box::new(autobuilder_probe_npm::probe()),
-        Box::new(autobuilder_probe_yarn::probe()),
-        Box::new(autobuilder_probe_maven::probe()),
-        Box::new(autobuilder_probe_gradle::probe()),
-        // make-probe is intentionally last: it backs off whenever
-        // a more specific marker (configure / CMakeLists.txt /
-        // meson.build / etc.) is present, so its absolute position
-        // doesn't affect detection, but listing it after the
-        // build-system-specific probes is the right mental model.
-        Box::new(autobuilder_probe_make::probe()),
-    ]
+    autobuilder_probes::default_probes()
 }
 
 /// Classify a worker-pipeline error into a `JobFailureKind` so
