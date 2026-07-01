@@ -2,8 +2,22 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 80
-last_updated = "2026-06-14"
+last_updated = "2026-07-01"
 notes = """
+
+2026-07-01: `pkg provenance` -- buildroot-attestation consumer.
+  verify (3ca58ad3): stub->record, sig over canonical body, output
+    binding, and every pinned input present + hash-intact.
+  rebuild (67d30921): materialize the record's pinned inputs content-
+    addressed into a fresh sysroot, re-run the recipe build in the
+    sandbox (autobuilder_core::run + shared autobuilder_probes::
+    default_probes), diff each rebuilt payload sha256 vs the signed
+    [[output]]; repro_delta names the first differing file on divergence.
+    Fidelity gap (documented): worker's lib64-symlink + sysusers sysroot
+    passes not yet replicated. Not yet smoke-tested e2e on a live build.
+  Added deps: autobuilder-core, autobuilder-probes.
+
+---
 2026-06-14 (mutation pass): cargo mutants -p pkg-cli, initial run 67
 mutants -> 47 caught / 12 missed / 8 unviable (79.7%). The survivors
 were all in the command-dispatch + output + discovery paths, which the
