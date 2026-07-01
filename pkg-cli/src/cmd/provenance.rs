@@ -237,13 +237,12 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
 /// anchored in the signature; a mismatch is either a genuine non-repro or a
 /// sysroot-assembly-fidelity gap (see the caveat printed on divergence).
 ///
-/// Fidelity boundary: the worker applies a few post-extraction sysroot
-/// passes (the `/usr/lib64` symlink reconciliation and `systemd-sysusers
-/// --root`) that this content-addressed materializer does not replicate.
-/// For a fully self-hosted floor those are near no-ops, so a divergence is
-/// far more likely a real finding -- but a rebuild that diverges on
-/// `/etc/passwd`-reading or lib64-path-sensitive output should be read with
-/// that gap in mind rather than trusted as a definitive non-repro.
+/// Fidelity boundary: the materializer mirrors the worker's `/usr/lib64`
+/// symlink reconciliation (see [`materialize_sysroot`]) but not its
+/// `systemd-sysusers --root` pass, so `/etc/passwd` + `/etc/group` are not
+/// synthesized here. A rebuild that diverges only on passwd/group-reading
+/// output should be read with that one gap in mind rather than trusted as a
+/// definitive non-repro.
 pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     let root = &ctx.repo_dir;
     let meta_path = &args.meta;
@@ -471,7 +470,7 @@ fn emit_rebuild_report(
     } else {
         Err(prov(format!(
             "rebuild DIVERGED: {} mismatched, {} missing of {} output(s) -- \
-             a real non-repro, or the lib64/sysusers sysroot-assembly gap",
+             a real non-repro, or the sysusers (/etc/passwd,group) fidelity gap",
             report.mismatched.len(),
             report.missing.len(),
             record.output.len()
@@ -499,75 +498,187 @@ fn load_published_manifests(
 /// addressed. Unlike `pkg_sysroot::assemble` (name-resolution: "the newest
 /// matching manifest"), every package is pinned to an exact payload sha and
 /// pkg-meta sha, so a repo holding several releases of the same name yields
-/// the exact bytes the attested build saw. `floor` inputs extract first so
-/// overlay packages shadow any co-owned leaf, mirroring the worker's pass
-/// order; extraction is serial (a verifier is not the hot path) and
-/// deterministic. Payload integrity comes from pkg-payload's verifying
-/// reader (per-file sha vs the manifest) plus the pinned pkg-meta sha check.
+/// the exact bytes the attested build saw. Payload integrity comes from
+/// pkg-payload's verifying reader (per-file sha vs the manifest) plus the
+/// pinned pkg-meta sha check.
+///
+/// The pass structure mirrors the dispatcher worker's sysroot assembly so
+/// the build sees the identical tree: `floor` inputs first (the lib-only
+/// floor's `filesystem` lays down `/usr/lib64` as a symlink into `lib`),
+/// then [`desymlink_lib64`] reopens that symlink as a real directory so the
+/// overlay inputs can extract `/usr/lib64/*` (pkg-payload refuses to
+/// traverse a symlink component), then [`usrmerge_lib64`] re-collapses it to
+/// the canonical single-libdir layout. This whole dance is transitional --
+/// it disappears when the lib-only libdir flag-day drops the `/usr/lib64`
+/// split -- and is a deliberate mirror of `dispatcher::floor_cache`.
 fn materialize_sysroot(
     root: &Path,
     record: &pkg_format::provenance::Record,
     sysroot: &Path,
 ) -> Result<(), Error> {
-    let mut inputs: Vec<&pkg_format::provenance::InputRef> = record.input.iter().collect();
-    inputs.sort_by_key(|i| if i.origin == "floor" { 0u8 } else { 1u8 });
+    let (floor, overlay): (Vec<_>, Vec<_>) =
+        record.input.iter().partition(|i| i.origin == "floor");
 
     let mut pending: Vec<(PathBuf, u32)> = Vec::new();
-    for input in inputs {
-        let input_root = repo_root_for(root, &input.repo);
+    for input in &floor {
+        extract_input(root, input, sysroot, &mut pending)?;
+    }
+    desymlink_lib64(sysroot)?;
+    for input in &overlay {
+        extract_input(root, input, sysroot, &mut pending)?;
+    }
+    usrmerge_lib64(sysroot)?;
 
-        // Pinned source pkg-meta (sha-checked), which drives extraction.
-        let mp = repo_layout::pkgs_path(
-            &input_root,
-            &input.name,
-            &input.subpkg,
-            &input.version,
-            input.release as u64,
-            &input.arch,
-        );
-        let mbytes = read(&mp)?;
-        if sha256_hex(&mbytes) != input.manifest_sha256 {
-            return Err(prov(format!(
-                "{}:{}/{} pkg-meta sha mismatch: want {} got {}",
-                input.repo,
-                input.name,
-                input.subpkg,
-                abbrev(&input.manifest_sha256),
-                abbrev(&sha256_hex(&mbytes))
-            )));
-        }
-        let imani = pkg_format::parse(&mbytes)
-            .map_err(|e| prov(format!("{}:{}/{} parse pkg-meta: {e}", input.repo, input.name, input.subpkg)))?;
-        if imani.payload.sha256 != input.payload_sha256 {
-            return Err(prov(format!(
-                "{}:{}/{} pkg-meta names payload {} but record pins {}",
-                input.repo,
-                input.name,
-                input.subpkg,
-                abbrev(&imani.payload.sha256),
-                abbrev(&input.payload_sha256)
-            )));
-        }
+    // usrmerge moved any `/usr/lib64/*` dir the overlay pass created into
+    // `/usr/lib`; rebase the deferred chmod targets the same way before
+    // applying them, matching the worker's post-usrmerge remap.
+    let lib64 = sysroot.join("usr/lib64");
+    let lib = sysroot.join("usr/lib");
+    let remapped: Vec<(PathBuf, u32)> = pending
+        .into_iter()
+        .map(|(p, m)| match p.strip_prefix(&lib64) {
+            Ok(rest) => (lib.join(rest), m),
+            Err(_) => (p, m),
+        })
+        .collect();
+    pkg_payload::apply_pending_dir_chmods(&remapped)
+        .map_err(|e| prov(format!("sysroot dir-chmod pass: {e}")))?;
+    Ok(())
+}
 
-        // Content-addressed payload blob.
-        let dp = repo_layout::data_path(&input_root, &input.payload_sha256)
-            .map_err(|e| prov(format!("{}:{}/{} payload path: {e}", input.repo, input.name, input.subpkg)))?;
-        let f = std::fs::File::open(&dp).map_err(|source| Error::Io {
-            path: dp.clone(),
-            source,
-        })?;
-        let pend = pkg_payload::open(f, &imani)
-            .extract_to_deferred_dir_chmod(
-                sysroot,
-                pkg_payload::Fsync::Skip,
-                pkg_payload::SymlinkDirConflict::KeepDir,
-            )
-            .map_err(|e| prov(format!("{}:{}/{} extract into sysroot: {e}", input.repo, input.name, input.subpkg)))?;
-        pending.extend(pend);
+/// Extract one pinned input into `sysroot`, sha-checking its pkg-meta and
+/// payload against the record before pkg-payload's verifying reader runs.
+fn extract_input(
+    root: &Path,
+    input: &pkg_format::provenance::InputRef,
+    sysroot: &Path,
+    pending: &mut Vec<(PathBuf, u32)>,
+) -> Result<(), Error> {
+    let input_root = repo_root_for(root, &input.repo);
+
+    // Pinned source pkg-meta (sha-checked), which drives extraction.
+    let mp = repo_layout::pkgs_path(
+        &input_root,
+        &input.name,
+        &input.subpkg,
+        &input.version,
+        input.release as u64,
+        &input.arch,
+    );
+    let mbytes = read(&mp)?;
+    if sha256_hex(&mbytes) != input.manifest_sha256 {
+        return Err(prov(format!(
+            "{}:{}/{} pkg-meta sha mismatch: want {} got {}",
+            input.repo,
+            input.name,
+            input.subpkg,
+            abbrev(&input.manifest_sha256),
+            abbrev(&sha256_hex(&mbytes))
+        )));
+    }
+    let imani = pkg_format::parse(&mbytes)
+        .map_err(|e| prov(format!("{}:{}/{} parse pkg-meta: {e}", input.repo, input.name, input.subpkg)))?;
+    if imani.payload.sha256 != input.payload_sha256 {
+        return Err(prov(format!(
+            "{}:{}/{} pkg-meta names payload {} but record pins {}",
+            input.repo,
+            input.name,
+            input.subpkg,
+            abbrev(&imani.payload.sha256),
+            abbrev(&input.payload_sha256)
+        )));
     }
 
-    pkg_payload::apply_pending_dir_chmods(&pending)
-        .map_err(|e| prov(format!("sysroot dir-chmod pass: {e}")))?;
+    // Content-addressed payload blob.
+    let dp = repo_layout::data_path(&input_root, &input.payload_sha256)
+        .map_err(|e| prov(format!("{}:{}/{} payload path: {e}", input.repo, input.name, input.subpkg)))?;
+    let f = std::fs::File::open(&dp).map_err(|source| Error::Io {
+        path: dp.clone(),
+        source,
+    })?;
+    let pend = pkg_payload::open(f, &imani)
+        .extract_to_deferred_dir_chmod(
+            sysroot,
+            pkg_payload::Fsync::Skip,
+            pkg_payload::SymlinkDirConflict::KeepDir,
+        )
+        .map_err(|e| prov(format!("{}:{}/{} extract into sysroot: {e}", input.repo, input.name, input.subpkg)))?;
+    pending.extend(pend);
+    Ok(())
+}
+
+/// Reopen a lib-only floor's `/usr/lib64` symlink as an empty real directory
+/// so overlay inputs can extract `/usr/lib64/*` without pkg-payload refusing
+/// to traverse the symlink. No-op when absent or already a real dir. A mirror
+/// of `dispatcher::floor_cache::desymlink_lib64`; transitional (removed at the
+/// lib-only libdir flag-day).
+fn desymlink_lib64(sysroot: &Path) -> Result<(), Error> {
+    let lib64 = sysroot.join("usr/lib64");
+    match std::fs::symlink_metadata(&lib64) {
+        Ok(m) if m.file_type().is_symlink() => {
+            std::fs::remove_file(&lib64)
+                .map_err(|e| prov(format!("desymlink rm {}: {e}", lib64.display())))?;
+            std::fs::create_dir(&lib64)
+                .map_err(|e| prov(format!("desymlink mkdir {}: {e}", lib64.display())))?;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Collapse a real `/usr/lib64` directory back into `/usr/lib` + a `lib`
+/// symlink, so the build sees the canonical single-libdir layout. No-op when
+/// `/usr/lib64` is already a symlink or absent. A mirror of
+/// `dispatcher::floor_cache::usrmerge_lib64`; transitional.
+fn usrmerge_lib64(sysroot: &Path) -> Result<(), Error> {
+    let usr = sysroot.join("usr");
+    let lib = usr.join("lib");
+    let lib64 = usr.join("lib64");
+    let md = match std::fs::symlink_metadata(&lib64) {
+        Ok(m) => m,
+        Err(_) => return Ok(()),
+    };
+    if md.file_type().is_symlink() || !md.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&lib).map_err(|e| prov(format!("usrmerge mkdir {}: {e}", lib.display())))?;
+    merge_dir(&lib64, &lib)?;
+    std::fs::remove_dir_all(&lib64).map_err(|e| prov(format!("usrmerge rm {}: {e}", lib64.display())))?;
+    std::os::unix::fs::symlink("lib", &lib64)
+        .map_err(|e| prov(format!("usrmerge symlink {}: {e}", lib64.display())))
+}
+
+/// Recursively move every entry of `src` (lib64) into `dst` (lib), merging
+/// shared directories. On a file/file collision the `dst` (overlay) copy
+/// wins and the `src` duplicate is dropped; a dir/non-dir disagreement is a
+/// hard error. Mirror of `dispatcher::floor_cache::merge_dir`.
+fn merge_dir(src: &Path, dst: &Path) -> Result<(), Error> {
+    let entries =
+        std::fs::read_dir(src).map_err(|e| prov(format!("usrmerge read {}: {e}", src.display())))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| prov(format!("usrmerge entry: {e}")))?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let from_is_dir = entry
+            .file_type()
+            .map_err(|e| prov(format!("usrmerge stat {}: {e}", from.display())))?
+            .is_dir();
+        match std::fs::symlink_metadata(&to) {
+            Err(_) => std::fs::rename(&from, &to)
+                .map_err(|e| prov(format!("usrmerge mv {} -> {}: {e}", from.display(), to.display())))?,
+            Ok(dm) if from_is_dir && dm.is_dir() => merge_dir(&from, &to)?,
+            Ok(dm) if !from_is_dir && !dm.is_dir() => {
+                std::fs::remove_file(&from)
+                    .map_err(|e| prov(format!("usrmerge drop lib64 dup {}: {e}", from.display())))?;
+            }
+            Ok(_) => {
+                return Err(prov(format!(
+                    "usrmerge dir/non-dir mismatch at {}: lib and lib64 disagree on type",
+                    to.display()
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -849,5 +960,56 @@ mod tests {
         let r = diff_outputs(&record, &rebuilt);
         assert_eq!(r.matched.len(), 2);
         assert!(r.mismatched.is_empty() && r.missing.is_empty());
+    }
+
+    fn write_file(path: &Path, bytes: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn desymlink_then_usrmerge_round_trips_lib64() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = tmp.path();
+        // A lib-only floor: real /usr/lib, /usr/lib64 -> lib symlink.
+        write_file(&tree.join("usr/lib/libc.so.6"), b"c");
+        symlink("lib", tree.join("usr/lib64")).unwrap();
+
+        // Reopen so an overlay can write /usr/lib64/*.
+        desymlink_lib64(tree).unwrap();
+        assert!(tree.join("usr/lib64").is_dir());
+        assert!(!std::fs::symlink_metadata(tree.join("usr/lib64")).unwrap().file_type().is_symlink());
+        write_file(&tree.join("usr/lib64/liboverlay.so"), b"o");
+
+        // Re-collapse to the canonical single-libdir layout.
+        usrmerge_lib64(tree).unwrap();
+        let l64 = std::fs::symlink_metadata(tree.join("usr/lib64")).unwrap();
+        assert!(l64.file_type().is_symlink());
+        assert_eq!(std::fs::read_link(tree.join("usr/lib64")).unwrap(), Path::new("lib"));
+        assert!(tree.join("usr/lib/liboverlay.so").is_file(), "overlay file merged into lib");
+        assert!(tree.join("usr/lib/libc.so.6").is_file(), "pre-existing lib kept");
+    }
+
+    #[test]
+    fn merge_dir_file_collision_keeps_dst_drops_src() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = tmp.path();
+        write_file(&tree.join("usr/lib/libLTO.so"), b"overlay-wins");
+        write_file(&tree.join("usr/lib64/libLTO.so"), b"seed-dropped");
+        write_file(&tree.join("usr/lib64/liba.so"), b"a");
+        usrmerge_lib64(tree).unwrap();
+        assert_eq!(std::fs::read(tree.join("usr/lib/libLTO.so")).unwrap(), b"overlay-wins");
+        assert!(tree.join("usr/lib/liba.so").is_file(), "lib64-only file still merged");
+    }
+
+    #[test]
+    fn desymlink_and_usrmerge_are_noops_without_lib64() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = tmp.path();
+        std::fs::create_dir_all(tree.join("usr")).unwrap();
+        desymlink_lib64(tree).unwrap();
+        usrmerge_lib64(tree).unwrap();
+        assert!(!tree.join("usr/lib64").exists());
     }
 }
