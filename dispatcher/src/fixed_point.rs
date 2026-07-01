@@ -3,7 +3,7 @@
 //! `bootstrap-rebuild.md` defines self-hosting as stage1 == stage2 over
 //! the bootstrap subset, where two builds of a target are equal iff
 //! their `payload.sha256` and per-file map match. This is NOT the
-//! within-stage reproducibility check ([`crate::repro_delta`]): that one
+//! within-stage reproducibility check ([`autobuilder_core::repro_delta`]): that one
 //! compares `canonical_bytes`, which embeds the `[signature]` block, and
 //! stage1 / stage2 are signed by different keys by design (and ship
 //! different `run-id` provenance). The fixed-point comparison is

@@ -25,6 +25,7 @@ mod pipeline;
 mod probe;
 mod probe_policy;
 mod recipe;
+mod repro_delta;
 mod result;
 mod sources;
 mod tree;
@@ -50,6 +51,7 @@ pub use recipe::{
     RecipeHeader, RecipeToml, StageRange, parse_recipe, parse_recipe_text, patch_series_for_apply,
     recipe_schema_json,
 };
+pub use repro_delta::repro_delta;
 pub use result::{BuildResult, CheckPlanned, Warning};
 pub use sources::{Source, SourceOrigin, SourcesToml, intree_content_digest};
 pub use tree::{LuaScript, UpstreamTree};

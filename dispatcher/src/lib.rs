@@ -43,7 +43,6 @@ mod floor_cache;
 mod gc;
 mod publisher;
 mod publisher_fs;
-mod repro_delta;
 mod round;
 mod scheduler;
 mod scheduler_local;

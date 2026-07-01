@@ -2057,7 +2057,7 @@ fn assert_reproducible(
     first: &autobuilder_core::BuildResult,
     second: &autobuilder_core::BuildResult,
 ) -> Result<(), Error> {
-    match crate::repro_delta::repro_delta(&first.manifests, &second.manifests) {
+    match autobuilder_core::repro_delta(&first.manifests, &second.manifests) {
         None => Ok(()),
         Some(report) => Err(Error::ReproGate { message: report }),
     }
