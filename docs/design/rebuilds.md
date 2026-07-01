@@ -98,17 +98,58 @@ lands.
 ### The primitive: built-state check
 
 "Recipe R is built" means the stage repo already holds a build at R's
-*current* N-V-R: at least one of R's subpackages exists at
+*current* N-V-R that was floored on the registry's *current* buildroot.
+Concretely: at least one of R's subpackages exists at
 `pkgs/<R>/<subpkg>/<version>/<release>/<arch>/pkg-meta`
-(see [`repo-layout`](../components/repo-layout.md)). Version + release
-come from R's `recipe.toml`; arch is the target arch. This is exactly
-the "already built at current N-V-R cache check" that `rebuild`
-bypasses -- convergence is its first real consumer.
+(see [`repo-layout`](../components/repo-layout.md)), the highest such
+release is at least R's authored release, and that build's
+buildroot-attestation record cites the buildroot the registry floors on
+now. Version + release come from R's `recipe.toml`; arch is the target
+arch; the floor is the registry's `buildroot_repo` (or the dispatcher's
+`default_buildroot_repo` when the registry sets none).
 
-N-V-R presence, not input-hash equality, is the first slice. Skipping
-on byte-identical inputs + rules (rebuild-on-change) is the same
-deferred refinement noted for `rebuild-world`; it layers on later
-without changing the loop's shape.
+Two axes, both derived from on-disk state and neither an input-hash:
+
+- **N-V-R presence.** A missing build, or a build only at a lower
+  release, is not built -- the ordinary "fill the gap" case, and exactly
+  the "already built at current N-V-R cache check" that `rebuild`
+  bypasses. Convergence is its first real consumer.
+- **Floor identity.** A build present at the right N-V-R but floored on
+  an *older* buildroot -- or carrying no attestation record at all (a
+  pre-attestation artifact) -- is *stale*, not built. This is what lets a
+  floor change re-floor a whole registry: when a registry repoints its
+  `buildroot_repo` at a newly blessed `Buildroot-N.M`, every package not
+  yet built against that floor reads as not-built and rebuilds. The floor
+  is read from the signed provenance record's `buildroot_repo`
+  (see [`buildroot-attestation.md`](buildroot-attestation.md)), so
+  staleness is a function of the build's *recorded inputs*, not a manual
+  epoch or a config flag.
+
+Content/input-hash equality is deliberately *not* a third axis. A recipe
+edit at a stable N-V-R stays inert; a rebuild is signalled only by a
+release bump (manual) or a floor change (the re-floor above).
+Rebuild-on-changed-content is out of scope, not a deferred refinement.
+
+### Re-flooring and the effective release
+
+A stale build must rebuild, but republishing at the same N-V-R would
+collide with path-immutability -- the repo refuses a byte-different write
+at an existing `pkgs/.../pkg-meta`. So a re-floor lands at the
+**effective release**: `max(authored_release, highest_present_release +
+1)`. The rebuilt artifact lands flat at a fresh release, the prior one
+stays addressable, and the built-state check -- which reads the *highest*
+release -- then sees R as built against the current floor and stops
+re-dispatching. The bump is taken even when the rebuilt bytes are
+identical: the old release's record still cites the old floor, so only a
+new release lets the check observe convergence. The effective release is
+carried on the dispatch and applied before the build runs, so the
+manifest, its signature, the provenance record, and `SOURCE_DATE_EPOCH`
+all agree on it.
+
+Because staleness is targeted (only packages off the current floor
+rebuild) and the pass is concurrency-capped, re-flooring an entire
+registry is just convergence left to run -- no bespoke `rebuild-world`
+sweep, no registry-wide version knob.
 
 ### The planner
 
@@ -117,6 +158,8 @@ A pass over registry REG:
 1. Load the registry and compute the dependency DAG
    (`autobuilder-deps::load` + `order`), same as `rebuild-world`.
 2. Partition recipes by the built-state check into built / not-built.
+   A stale build (present but off the current floor) partitions as
+   not-built and re-dispatches at its effective release.
 3. A not-built recipe is *buildable now* when every one of its
    build-deps (needed + host-only) is built. Dispatch the buildable
    set; leave the rest for a later pass.
@@ -143,8 +186,9 @@ Two callers share that planner:
 
 Bounds the loop must respect:
 
-- **Idempotency.** A recipe already built at current N-V-R is never
-  re-dispatched. A pass with nothing to do is a no-op.
+- **Idempotency.** A recipe already built at its current N-V-R against
+  the current floor is never re-dispatched. A pass with nothing to do is
+  a no-op.
 - **Concurrency cap.** A pass dispatches at most a bounded number of
   recipes; it does not fire the whole buildable frontier at once.
 - **Failure does not spin.** A recipe whose build failed at its
