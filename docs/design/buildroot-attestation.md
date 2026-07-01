@@ -127,7 +127,10 @@ field order fixed. The same scheme `pkg-sign` already uses.
 -- `finished_at`, `sandbox_profile`, and `floor_policy_sha` (a hash of the
 resolved floor policy, audit-only) -- are deferred to a later schema bump,
 added when a consumer needs them; none are load-bearing for replay, which
-uses the pinned `[[input]]` set.
+uses the pinned `[[input]]` set. `schema = 2` adds `[[license_ref]]` (see
+"License references" below) -- the first consumer-driven bump, surfaced when
+`pkg build` reproduction showed the license-reference corpus is an
+unpinned input that perturbs output.
 
 ### Replay uses the input list, not the policy
 
@@ -145,6 +148,66 @@ patch -- without invalidating any prior attestation, because each
 attestation is a frozen snapshot of what was actually installed. It also
 means the consumer is far simpler than the producer: "fetch these hashes,
 install them, run the canonical phases, diff the output."
+
+### License references (schema 2)
+
+The `[[input]]` set pins every *package* the build installed, but a build
+has one more content input that perturbs its output and was not captured:
+the **license-reference corpus**. License discovery (`autobuilder-license`)
+matches each license file in the source tree against a store of SPDX
+reference texts to assign an id. That id lands in the emitted `[license]`
+section, and -- because the pkg-licenses file injection is gated on a
+successful identification -- so does the actual
+`/usr/share/pkg-licenses/<pkg>/` license file on the anchor subpackage. So
+a reference text that identifies one of this build's licenses is a build
+input: change it, or withhold it, and the output changes.
+
+Most ids are compiled into the `autobuilder-license` binary (the ~14
+bundled templates) and are therefore already pinned by the toolchain
+version behind `env_fingerprint`. The long tail comes from the operator
+corpus (`make license-corpus`, ~800 `<id>.txt` files), which is mutable
+and unpinned. A schema-1 record says nothing about it, so a rebuild can
+diverge purely because the verifier's corpus differs from the builder's --
+observed first on `curl`, whose `curl` license text lives only in the
+operator corpus: without it, discovery drops the license id from every
+subpackage's `[license]` and the COPYING file from the anchor.
+
+Schema 2 adds one row per operator reference text the build **used**,
+between `[[output]]` and `[signature]`:
+
+```toml
+[[license_ref]]
+spdx   = "curl"          # SPDX id; the verifier writes it to <spdx>.txt
+sha256 = "..."           # content hash of the reference text
+```
+
+**Pin the used subset, never the whole corpus.** Only the texts that
+identified one of *this* build's licenses are pinned -- typically one or
+zero. This is load-bearing, for the same reason replay uses the pinned
+input list and not the policy: hashing the corpus wholesale (or pinning
+every text present) would invalidate every prior attestation the moment an
+unrelated license is added to the corpus, which is precisely the
+policy-evolution trap this design avoids elsewhere. Texts bundled into the
+binary are excluded -- already covered by `env_fingerprint` -- so the set
+is exactly `(per-file SPDX ids discovered) minus (bundled ids)`.
+
+**Storage and replay.** Each referenced text is stored content-addressed
+in a `license-refs/<sha[:2]>/<sha[2:4]>/<sha>` shard (a sibling of `data/`
+and `provenance/`, same `repo-layout` sharding), refcounted by records
+like payloads and reaped on the same DAG-following retention. To rebuild,
+the consumer fetches each `[[license_ref]]` by SHA, verifies it, writes it
+to `<spdx>.txt` in a scratch corpus directory, and passes that directory
+as the build's license-reference corpus. These texts are DAG *leaves* --
+plain data, not the output of another build -- like the pinned seed bytes.
+`[[license_ref]]` rows sort by `spdx` in the canonical (signed) body.
+
+**Back-compat.** Schema-1 records carry no `[[license_ref]]`. Their
+payloads still reproduce from the pinned `[[input]]` set; only the
+`[license]` metadata section (and any identification-gated license file)
+needs a matching corpus supplied out-of-band. Schema-2 records are
+self-contained. (An alternative that would shrink what needs pinning --
+decoupling pkg-licenses *emission* from *identification* so a package's
+own COPYING always ships -- is tracked under open questions.)
 
 ## The content-hash DAG
 
@@ -206,6 +269,16 @@ record refcounts against stubs instead. The blob carries its own
 `[signature]` (stage hot key, via `pkg-sign`) over the canonical body, so
 all of a build's subpackages reference the same deduplicated, signed
 blob. One signature per build, not one per subpackage.
+
+**License-reference blobs (schema 2).** Each operator reference text a
+record cites in `[[license_ref]]` is stored content-addressed in a
+`license-refs/<sha[:2]>/<sha[2:4]>/<sha>` shard -- a third sibling of
+`data/` and `provenance/`, same sharding + atomic-write. Kept separate
+from `data/` because these are not installable payloads and from
+`provenance/` because they are shared inputs, not per-build records; many
+records reference the same handful of texts, so content-addressing dedups
+them across the whole repo. Refcounted by the citing records and reaped on
+the same DAG-following retention that protects input payloads.
 
 **The stub.** Next to each `pkg-meta`,
 `pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/provenance.toml` is ~4 lines:
@@ -322,6 +395,10 @@ pkg build <recipe> --repo-url <signed-repo> --tuf-root <root.json>
      the record's [[output]].
   2. For each [[input]]: fetch data/<payload_sha> by hash, verify SHA,
      verify the source manifest against TUF. (No floor resolution.)
+  2b. For each [[license_ref]] (schema 2): fetch license-refs/<sha> by
+     hash, verify SHA, write it to <spdx>.txt in a scratch corpus dir.
+     Pass that dir as the build's license-reference corpus so discovery
+     identifies the same texts the builder did.
   3. Materialize the sysroot from exactly those payloads (compose-fhs /
      pkg-sysroot at a target_root) -- the same assembly the dispatcher
      used, driven by the pinned list rather than the policy.
@@ -354,6 +431,13 @@ and one from a pinned list.
    point `dev` at it; document the demotion of fc43 to genesis.
 4. **`pkg build` consumer.** Fetch-by-hash replay + verify. Depends on
    1--3.
+5. **License-reference pinning (schema 2).** Surface the operator
+   reference texts a build used (`autobuilder-core`/`autobuilder-license`
+   report them from the `LicenseReport`), emit them as `[[license_ref]]`,
+   publish the text blobs into `license-refs/`, and have the consumer
+   assemble the corpus from the record instead of a supplied
+   `--license-corpus`. Makes the `[license]` section (and any
+   identification-gated license file) reproduce offline. Follows 4.
 
 ## Anti-patterns to avoid
 
@@ -364,6 +448,12 @@ and one from a pinned list.
 - **Recording names without hashes.** The existing build-log lines are
   N-V-R only and cannot distinguish two builds of the same N-V-R. A
   record without `payload_sha` is not provenance.
+- **Pinning the whole license corpus.** `[[license_ref]]` pins only the
+  reference texts that identified *this* build's licenses, not the
+  operator corpus wholesale and not a hash of it. Pinning the corpus as a
+  unit would invalidate every attestation on any unrelated license
+  addition -- the same policy-evolution trap as replaying floor
+  resolution. Pin the used result, not the policy input.
 - **Comparing attestations in a fixed-point round.** They differ by
   design (stage repo, build_id). Content identity is payload + file map,
   per [`bootstrap-rebuild.md`](bootstrap-rebuild.md).
@@ -408,3 +498,13 @@ and one from a pinned list.
   differ (`buildroot_repo`/`build_id`/input repos) even when the
   referenced payloads match, so they do not dedup; revisit only if volume
   matters.
+- **Decoupling license emission from identification.** Injecting a
+  package's own COPYING into `/usr/share/pkg-licenses/<pkg>/` is a
+  deterministic copy; only the SPDX *label* needs the corpus. If
+  `autobuilder-license` stopped gating the file injection on a successful
+  identification, the emitted payload would be corpus-independent, and
+  `[[license_ref]]` would matter only for reproducing the `[license]`
+  metadata section (i.e. only under a full-manifest verdict, not a
+  payload-only one). Whether to decouple there or keep the gate and lean
+  on `[[license_ref]]` for full fidelity is open; the two are
+  complementary, not exclusive.
