@@ -20,6 +20,7 @@ members = [
     "autobuilder-probe-pep517",
     "autobuilder-probe-setuptools",
     "autobuilder-probe-yarn",
+    "autobuilder-probes",
     "autobuilder-rebuild",
     "catalog",
     "compose-core",
