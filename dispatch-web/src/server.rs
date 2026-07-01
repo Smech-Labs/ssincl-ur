@@ -923,6 +923,61 @@ fn enumerate_repo_metadata_dirs(
     Ok(out)
 }
 
+/// Resolve which stage repo under `repo_root` the `/contents` view
+/// should read. A usable `repo_filter` (matched against the real
+/// on-disk repo names, exact then case-insensitive) wins; otherwise --
+/// or when the filter names nothing that exists -- pick whichever repo
+/// holds `<name>-<version>-<release>`. Matching against enumerated names
+/// (never a raw path join) neutralises traversal in `?repo=` and papers
+/// over the `base` vs `Base` case drift left by the Seed/Buildroot/Base
+/// rename. The same N-V-R is reproducible across repos, so any copy
+/// renders identically.
+fn resolve_contents_stage_root(
+    repo_root: &Path,
+    repo_filter: Option<&str>,
+    name: &str,
+    version: &str,
+    release: u32,
+) -> Option<PathBuf> {
+    let repos = enumerate_repo_metadata_dirs(repo_root, None).ok()?;
+    if let Some(want) = repo_filter {
+        if let Some((_n, md)) = repos
+            .iter()
+            .find(|(n, _)| n == want)
+            .or_else(|| repos.iter().find(|(n, _)| n.eq_ignore_ascii_case(want)))
+        {
+            if let Some(p) = md.parent() {
+                return Some(p.to_path_buf());
+            }
+        }
+    }
+    for (_n, md) in &repos {
+        if let Some(sr) = md.parent() {
+            if stage_root_holds_nvr(sr, name, version, release) {
+                return Some(sr.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
+/// True when `<stage_root>/pkgs/<name>/<subpkg>/<version>/<release>`
+/// exists for at least one subpkg. Cheap presence probe over the repo
+/// tree; no pkg-meta parse.
+fn stage_root_holds_nvr(stage_root: &Path, name: &str, version: &str, release: u32) -> bool {
+    let pkg_dir = stage_root.join("pkgs").join(name);
+    let Ok(rd) = std::fs::read_dir(&pkg_dir) else {
+        return false;
+    };
+    let rel = release.to_string();
+    for ent in rd.flatten() {
+        if ent.path().join(version).join(&rel).is_dir() {
+            return true;
+        }
+    }
+    false
+}
+
 #[derive(Debug, Deserialize)]
 struct ContentsQuery {
     /// Pick which repo to read the pkg-meta from. Falls back to the
@@ -995,37 +1050,44 @@ async fn serve_local_package_contents(
         };
         stage_root_owned = root;
         stage_root_owned.as_path()
+    } else if let Some(repo_root) = lp.repo_root.as_deref() {
+        // Multi-repo tree. Resolve `?repo=` against the real on-disk repo
+        // names (exact then case-insensitive -- the dispatcher records
+        // some stage names in a different case than the repo dir after
+        // the Seed/Buildroot/Base rename, e.g. `base` vs `Base`). With no
+        // usable `?repo=` (the job-detail view carries none), fall back to
+        // whichever repo holds this N-V-R. The legacy stage-dev pin was
+        // retired, so metadata_dir no longer resolves here.
+        let Some(dir) =
+            resolve_contents_stage_root(repo_root, q.repo.as_deref(), &name, &version, release_n)
+        else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "package-contents",
+                &format!(
+                    "not found: no stage repo under {} holds {name}-{version}-{release_n}",
+                    repo_root.display()
+                ),
+            );
+        };
+        stage_root_owned = dir;
+        stage_root_owned.as_path()
+    } else if let Some(metadata_dir) = lp.metadata_dir.as_deref() {
+        // Legacy single-repo pin.
+        let Some(p) = metadata_dir.parent() else {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "package-contents",
+                &format!("metadata dir {} has no parent", metadata_dir.display()),
+            );
+        };
+        p
     } else {
-        match (q.repo.as_deref(), lp.repo_root.as_deref(), lp.metadata_dir.as_deref()) {
-            (Some(repo_name), Some(repo_root), _) => {
-                if !is_safe_repo_name(repo_name) {
-                    return json_error(
-                        StatusCode::NOT_FOUND,
-                        "package-contents",
-                        &format!("not found: invalid repo name '{repo_name}'"),
-                    );
-                }
-                stage_root_owned = repo_root.join(repo_name);
-                stage_root_owned.as_path()
-            }
-            (None, _, Some(metadata_dir)) => {
-                let Some(p) = metadata_dir.parent() else {
-                    return json_error(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "package-contents",
-                        &format!("metadata dir {} has no parent", metadata_dir.display()),
-                    );
-                };
-                p
-            }
-            _ => {
-                return json_error_static(
-                    StatusCode::NOT_FOUND,
-                    "local packages not configured",
-                    "dispatch-web was launched without a data-dir and no --stage-repo override, or the requested repo was not found",
-                );
-            }
-        }
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local packages not configured",
+            "dispatch-web was launched without a data-dir and no --stage-repo override, or the requested repo was not found",
+        );
     };
     let body = match q.subpkg.as_deref() {
         Some(sub) => {
@@ -1089,13 +1151,6 @@ fn is_safe_job_id(s: &str) -> bool {
     repo_layout::is_safe_path_component(s)
         && s.len() <= 64
         && s.chars().all(|c| c.is_ascii_alphanumeric())
-}
-
-/// Server-side guard for the `?repo=` query param. Thin wrapper
-/// over the shared traversal predicate (same rule as
-/// repos::is_valid_repo_name).
-fn is_safe_repo_name(name: &str) -> bool {
-    repo_layout::is_safe_path_component(name)
 }
 
 /// Server-side guard for the `{name}` / `{version}` URL path
@@ -1444,19 +1499,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn safe_repo_name_delegates_to_shared_predicate() {
-        // Full contract matrix lives in repo-layout; pin the
-        // delegation with representative accepts + rejects.
-        assert!(is_safe_repo_name("repo-1"));
-        assert!(is_safe_repo_name("foo.bar")); // dot allowed mid-name
-        assert!(!is_safe_repo_name(""));
-        assert!(!is_safe_repo_name("a/b"));
-        assert!(!is_safe_repo_name("a\\b"));
-        assert!(!is_safe_repo_name(".."));
-        assert!(!is_safe_repo_name(".hidden"));
-    }
-
-    #[test]
     fn safe_pkg_component_delegates_to_shared_predicate() {
         assert!(is_safe_pkg_component("gawk"));
         assert!(is_safe_pkg_component("4.5.2-1+git")); // typical version forms
@@ -1704,9 +1746,31 @@ mod tests {
         assert_eq!(r.status(), StatusCode::OK);
     }
 
+    // Write an enumerable repo carrying one N-V-R subpkg dir, so the
+    // multi-repo resolver's presence probe and enumeration both see it.
+    fn write_repo_with_nvr(
+        root: &Path,
+        repo: &str,
+        name: &str,
+        subpkg: &str,
+        version: &str,
+        release: u32,
+    ) {
+        write_empty_repo(root, repo);
+        let vr = root
+            .join(repo)
+            .join("pkgs")
+            .join(name)
+            .join(subpkg)
+            .join(version)
+            .join(release.to_string());
+        std::fs::create_dir_all(&vr).unwrap();
+    }
+
     #[tokio::test]
     async fn package_contents_with_repo_root_proceeds() {
         let d = tempfile::tempdir().unwrap();
+        write_empty_repo(d.path(), "bootstrap-stage0");
         let r = serve_local_package_contents(
             State(lp_with_root(arc(d.path()))),
             path3("gawk", "5.3", "1"),
@@ -1719,6 +1783,7 @@ mod tests {
     #[tokio::test]
     async fn package_contents_valid_subpkg_proceeds() {
         let d = tempfile::tempdir().unwrap();
+        write_empty_repo(d.path(), "bootstrap-stage0");
         let r = serve_local_package_contents(
             State(lp_with_root(arc(d.path()))),
             path3("gawk", "5.3", "1"),
@@ -1726,6 +1791,70 @@ mod tests {
         )
         .await;
         assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    // Jobs-view path: no ?repo=, no ?scratch=. The resolver must scan the
+    // multi-repo tree and find whichever repo holds the N-V-R.
+    #[tokio::test]
+    async fn package_contents_no_repo_scans_for_nvr() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo_with_nvr(d.path(), "Base", "libpsl", "lib", "0.22.0", 2);
+        let r = serve_local_package_contents(
+            State(lp_with_root(arc(d.path()))),
+            path3("libpsl", "0.22.0", "2"),
+            Query(contents_query(None, None, Some("lib"))),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    // No ?repo= and the N-V-R is nowhere in the tree -> 404.
+    #[tokio::test]
+    async fn package_contents_no_repo_missing_nvr_is_404() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo_with_nvr(d.path(), "Base", "libpsl", "lib", "0.22.0", 2);
+        let r = serve_local_package_contents(
+            State(lp_with_root(arc(d.path()))),
+            path3("ghost", "9.9", "9"),
+            Query(contents_query(None, None, None)),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    // The dispatcher records `base` but the repo dir is `Base`: the
+    // resolver matches case-insensitively rather than 404ing.
+    #[tokio::test]
+    async fn package_contents_repo_filter_matches_case_insensitively() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo_with_nvr(d.path(), "Base", "libpsl", "lib", "0.22.0", 2);
+        let r = serve_local_package_contents(
+            State(lp_with_root(arc(d.path()))),
+            path3("libpsl", "0.22.0", "2"),
+            Query(contents_query(None, Some("base"), Some("lib"))),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn resolve_stage_root_prefers_exact_over_case_insensitive() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo_with_nvr(d.path(), "base", "libpsl", "lib", "0.22.0", 2);
+        write_repo_with_nvr(d.path(), "Base", "libpsl", "lib", "0.22.0", 2);
+        let got = resolve_contents_stage_root(d.path(), Some("base"), "libpsl", "0.22.0", 2)
+            .expect("resolves");
+        assert!(got.ends_with("base"), "exact match wins, got {got:?}");
+    }
+
+    #[test]
+    fn stage_root_holds_nvr_detects_presence() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo_with_nvr(d.path(), "Base", "libpsl", "lib", "0.22.0", 2);
+        let sr = d.path().join("Base");
+        assert!(stage_root_holds_nvr(&sr, "libpsl", "0.22.0", 2));
+        assert!(!stage_root_holds_nvr(&sr, "libpsl", "0.22.0", 3));
+        assert!(!stage_root_holds_nvr(&sr, "nope", "0.22.0", 2));
     }
 
     fn designer_journal_with_empty_targets(dir: &Path) -> PathBuf {
