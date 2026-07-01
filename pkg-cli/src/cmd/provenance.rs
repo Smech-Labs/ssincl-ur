@@ -458,7 +458,10 @@ fn emit_rebuild_report(
             println!("    MISSING  {c}: recipe did not re-emit this subpackage");
         }
         if let Some(d) = &delta {
-            println!("  first delta");
+            // repro_delta labels its two sides "first"/"second" (and -/+),
+            // written for the worker's two-pass gate; here first/- is the
+            // attested artifact and second/+ is this rebuild.
+            println!("  content delta [ first / - = attested,  second / + = rebuilt ]");
             for line in d.lines() {
                 println!("    {line}");
             }
