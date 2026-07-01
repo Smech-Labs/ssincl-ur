@@ -95,6 +95,36 @@ pub enum Command {
     Sign(SignArgs),
     #[command(about = "Verify the signature on a pkg-meta manifest")]
     VerifySig(VerifySigArgs),
+
+    #[command(about = "Buildroot-attestation provenance")]
+    Provenance(ProvenanceArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct ProvenanceArgs {
+    #[command(subcommand)]
+    pub cmd: ProvenanceCmd,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProvenanceCmd {
+    #[command(
+        about = "Verify a published package's provenance record: signature + \
+                 output binding, and that every pinned input is present and \
+                 hash-intact in the repo (reproduction-completeness)."
+    )]
+    Verify(ProvVerifyArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct ProvVerifyArgs {
+    #[arg(
+        required = true,
+        help = "Path to a published pkg-meta; its sibling provenance.toml stub \
+                points at the signed record. Input repos are resolved as \
+                siblings of the global --repo root."
+    )]
+    pub meta: PathBuf,
 }
 
 #[derive(Args, Debug)]
