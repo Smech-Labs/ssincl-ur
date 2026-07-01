@@ -167,6 +167,17 @@ pub struct ProvRebuildArgs {
                 inspection instead of removing it."
     )]
     pub keep: bool,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Operator SPDX reference-text corpus (the `make license-corpus` \
+                set the dispatcher feeds its builds). License discovery needs it \
+                to identify upstream license files; omitting it drops the \
+                /usr/share/pkg-licenses/* tree and diverges from the attested \
+                build."
+    )]
+    pub license_corpus: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]

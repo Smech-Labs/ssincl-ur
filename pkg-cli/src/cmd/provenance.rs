@@ -303,7 +303,7 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
         record.input.len(),
         sysroot.display()
     );
-    materialize_sysroot(root, &record, &sysroot)?;
+    let closure_manifests = materialize_sysroot(root, &record, &sysroot)?;
 
     let eu_strip_present = sysroot.join("usr/bin/eu-strip").exists();
     let strip = if eu_strip_present {
@@ -326,12 +326,12 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
             release: record.recipe.release,
             arch,
         }),
-        closure_manifests: Vec::new(),
+        closure_manifests,
         strip,
         // Deny action never perturbs successful-build output bytes; match
         // the fleet default to keep any denied syscall behaving as it did.
         seccomp: autobuilder_core::SeccompDenyAction::SoftGap,
-        license_reference_dir: None,
+        license_reference_dir: args.license_corpus.clone(),
         cve_journal_path: None,
     };
 
@@ -515,17 +515,21 @@ fn materialize_sysroot(
     root: &Path,
     record: &pkg_format::provenance::Record,
     sysroot: &Path,
-) -> Result<(), Error> {
+) -> Result<Vec<pkg_format::Manifest>, Error> {
     let (floor, overlay): (Vec<_>, Vec<_>) =
         record.input.iter().partition(|i| i.origin == "floor");
 
+    // The parsed input manifests double as the build closure the pipeline's
+    // skeleton / license-anchor selection reads (RunConfig.closure_manifests);
+    // the worker populates it from the assembled sysroot, so we must too.
+    let mut closure: Vec<pkg_format::Manifest> = Vec::with_capacity(record.input.len());
     let mut pending: Vec<(PathBuf, u32)> = Vec::new();
     for input in &floor {
-        extract_input(root, input, sysroot, &mut pending)?;
+        closure.push(extract_input(root, input, sysroot, &mut pending)?);
     }
     desymlink_lib64(sysroot)?;
     for input in &overlay {
-        extract_input(root, input, sysroot, &mut pending)?;
+        closure.push(extract_input(root, input, sysroot, &mut pending)?);
     }
     usrmerge_lib64(sysroot)?;
 
@@ -543,17 +547,18 @@ fn materialize_sysroot(
         .collect();
     pkg_payload::apply_pending_dir_chmods(&remapped)
         .map_err(|e| prov(format!("sysroot dir-chmod pass: {e}")))?;
-    Ok(())
+    Ok(closure)
 }
 
 /// Extract one pinned input into `sysroot`, sha-checking its pkg-meta and
 /// payload against the record before pkg-payload's verifying reader runs.
+/// Returns the parsed pkg-meta so the caller can assemble the build closure.
 fn extract_input(
     root: &Path,
     input: &pkg_format::provenance::InputRef,
     sysroot: &Path,
     pending: &mut Vec<(PathBuf, u32)>,
-) -> Result<(), Error> {
+) -> Result<pkg_format::Manifest, Error> {
     let input_root = repo_root_for(root, &input.repo);
 
     // Pinned source pkg-meta (sha-checked), which drives extraction.
@@ -604,7 +609,7 @@ fn extract_input(
         )
         .map_err(|e| prov(format!("{}:{}/{} extract into sysroot: {e}", input.repo, input.name, input.subpkg)))?;
     pending.extend(pend);
-    Ok(())
+    Ok(imani)
 }
 
 /// Reopen a lib-only floor's `/usr/lib64` symlink as an empty real directory
