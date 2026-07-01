@@ -221,154 +221,14 @@ pub fn recipe_built_at_nvr(
     false
 }
 
-/// The floor-aware built state of recipe `name` at `version` in
-/// `stage_root`: the highest release with a pkg-meta present, plus the
-/// buildroot that build floored on -- read from the provenance stub
-/// beside its pkg-meta. `floor` is `None` when the highest build carries
-/// no provenance stub (a pre-attestation artifact), which reads as floor-
-/// stale against any current floor and so forces a re-floor rebuild. The
-/// whole result is `None` when no build of `version` is present.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BuiltFloor {
-    pub highest_release: u64,
-    pub floor: Option<String>,
-}
-
-pub fn built_floor_state(
-    stage_root: &Path,
-    name: &str,
-    version: &str,
-    arch: &str,
-) -> Option<BuiltFloor> {
-    let pkgs_dir = stage_root.join("pkgs").join(name);
-    // (release, pkg-meta path) of the highest release seen so far. The
-    // on-disk subpkg dir name is the encoded form already, so paths are
-    // built from it directly rather than through `pkgs_path` (which
-    // re-encodes); the provenance stub shares the pkg-meta's directory.
-    let mut best: Option<(u64, std::path::PathBuf)> = None;
-    for entry in std::fs::read_dir(&pkgs_dir).ok()?.flatten() {
-        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let ver_dir = entry.path().join(version);
-        let Ok(rels) = std::fs::read_dir(&ver_dir) else {
-            continue;
-        };
-        for rel in rels.flatten() {
-            let Some(release) = rel
-                .file_name()
-                .to_str()
-                .and_then(|s| s.parse::<u64>().ok())
-            else {
-                continue;
-            };
-            for a in [arch, "noarch"] {
-                let meta = rel.path().join(a).join("pkg-meta");
-                if meta.is_file() && best.as_ref().is_none_or(|(r, _)| release > *r) {
-                    best = Some((release, meta));
-                }
-            }
-        }
-    }
-    let (highest_release, meta) = best?;
-    Some(BuiltFloor {
-        highest_release,
-        floor: floor_of_built(stage_root, &meta),
-    })
-}
-
-/// Read the buildroot a published target floored on, via its provenance
-/// stub -> content-addressed record. `None` on any gap (no stub, dangling
-/// record, parse failure) -- callers treat an unreadable floor as stale.
-fn floor_of_built(stage_root: &Path, meta_path: &Path) -> Option<String> {
-    let stub_path = meta_path.with_file_name("provenance.toml");
-    let stub = pkg_format::provenance::parse_stub(&std::fs::read_to_string(stub_path).ok()?).ok()?;
-    let sha = stub.provenance.record_sha()?;
-    let blob = repo_layout::provenance_path(stage_root, sha).ok()?;
-    let record =
-        pkg_format::provenance::parse_record(&std::fs::read_to_string(blob).ok()?).ok()?;
-    Some(record.buildroot.buildroot_repo)
-}
-
-/// Floor-aware built predicate: recipe `name` is converged at
-/// `version`/`release` against `current_floor` when a build is present
-/// whose highest release is at least the authored `release` AND which
-/// floored on `current_floor`. A present build at an older floor (or with
-/// no recorded floor) is stale and must be re-floored. Strictly subsumes
-/// [`recipe_built_at_nvr`]: with a matching floor it reduces to the
-/// release-presence check.
-pub fn recipe_built_against_floor(
-    stage_root: &Path,
-    name: &str,
-    version: &str,
-    release: u64,
-    arch: &str,
-    current_floor: &str,
-) -> bool {
-    match built_floor_state(stage_root, name, version, arch) {
-        Some(b) => b.highest_release >= release && b.floor.as_deref() == Some(current_floor),
-        None => false,
-    }
-}
-
-/// The release a re-floor/rebuild of `name`@`version` must publish at to
-/// land flat without a path-immutability collision: one past the highest
-/// release already present, never below the authored `release`. With no
-/// build present it is just the authored `release`. Bumping even when the
-/// rebuilt bytes are identical is required -- the old release's pkg-meta
-/// keeps citing the old floor, so only a new release lets the predicate
-/// observe the recipe as converged.
-pub fn effective_release(
-    stage_root: &Path,
-    name: &str,
-    version: &str,
-    release: u64,
-    arch: &str,
-) -> u64 {
-    match built_floor_state(stage_root, name, version, arch) {
-        Some(b) => release.max(b.highest_release + 1),
-        None => release,
-    }
-}
-
-/// Built-state predicate over a registry recipe: floor-aware when
-/// `current_floor` is `Some` (the production convergence driver), else
-/// the floor-agnostic release-presence check (round progress reporting,
-/// which has no single floor to judge against).
-fn recipe_is_built(
-    stage_root: &Path,
-    r: &autobuilder_deps::RecipeRef,
-    arch: &str,
-    current_floor: Option<&str>,
-) -> bool {
-    match current_floor {
-        Some(floor) => recipe_built_against_floor(
-            stage_root,
-            r.name.as_str(),
-            &r.version,
-            r.release,
-            arch,
-            floor,
-        ),
-        None => recipe_built_at_nvr(stage_root, r.name.as_str(), &r.version, r.release, arch),
-    }
-}
-
 /// Adapter the driver calls: build the planner inputs + built-state
 /// set from a loaded `Registry` and the on-disk stage repo, then run
 /// [`plan`]. `arch` is the target architecture (e.g. "x86_64").
-/// `current_floor` makes the built check floor-aware (see
-/// [`recipe_is_built`]).
-pub fn plan_registry(
-    registry: &Registry,
-    stage_root: &Path,
-    arch: &str,
-    current_floor: Option<&str>,
-) -> ConvergencePlan {
+pub fn plan_registry(registry: &Registry, stage_root: &Path, arch: &str) -> ConvergencePlan {
     let built: BTreeSet<&RecipeName> = registry
         .recipes
         .values()
-        .filter(|r| recipe_is_built(stage_root, r, arch, current_floor))
+        .filter(|r| recipe_built_at_nvr(stage_root, r.name.as_str(), &r.version, r.release, arch))
         .map(|r| &r.name)
         .collect();
     let inputs: Vec<PlanInput<'_>> = registry
@@ -423,13 +283,11 @@ pub struct ConvergenceStatus {
 /// `guards` / `now` / `backoff` drive the `suppressed` set (the same
 /// inputs the driver's [`select_dispatch`] uses, so the read view never
 /// disagrees with what the daemon dispatches).
-#[allow(clippy::too_many_arguments)]
 pub fn convergence_status(
     registry_name: &str,
     registry: &Registry,
     stage_root: &Path,
     arch: &str,
-    current_floor: Option<&str>,
     guards: &JobGuards,
     now: i64,
     backoff: &BackoffCfg,
@@ -437,7 +295,7 @@ pub fn convergence_status(
     let built: BTreeSet<&RecipeName> = registry
         .recipes
         .values()
-        .filter(|r| recipe_is_built(stage_root, r, arch, current_floor))
+        .filter(|r| recipe_built_at_nvr(stage_root, r.name.as_str(), &r.version, r.release, arch))
         .map(|r| &r.name)
         .collect();
     let inputs: Vec<PlanInput<'_>> = registry
@@ -1075,125 +933,6 @@ mod tests {
         std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
         std::fs::write(&meta, b"x").unwrap();
         assert!(recipe_built_at_nvr(root, "filesystem", "0.1.0", 2, "x86_64"));
-    }
-
-    fn sample_record(floor: &str) -> pkg_format::provenance::Record {
-        use pkg_format::provenance::*;
-        Record {
-            buildroot: Header {
-                kind: KIND.to_string(),
-                schema: SCHEMA,
-                build_id: "job-x".into(),
-                registry: "base".into(),
-                registry_sha: "deadbeef".into(),
-                buildroot_repo: floor.to_string(),
-                source_date_epoch: 0,
-                env_fingerprint: "sha256:0".into(),
-                winning_probe: "make".into(),
-            },
-            recipe: RecipeSection {
-                name: "n".into(),
-                version: "1".into(),
-                release: 1,
-                source_sha256: "0".repeat(64),
-            },
-            input: vec![],
-            output: vec![],
-            signature: None,
-        }
-    }
-
-    /// Write a built target's pkg-meta and, when `floor` is `Some`, its
-    /// provenance stub + content-addressed record citing that buildroot.
-    fn write_built(root: &Path, name: &str, ver: &str, rel: u64, arch: &str, floor: Option<&str>) {
-        let meta = pkgs_path(root, name, "bin", ver, rel, arch);
-        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-        std::fs::write(&meta, b"x").unwrap();
-        if let Some(fl) = floor {
-            let sha = format!("{rel:064x}");
-            let blob = repo_layout::provenance_path(root, &sha).unwrap();
-            std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
-            std::fs::write(&blob, toml::to_string(&sample_record(fl)).unwrap()).unwrap();
-            let stub = pkg_format::provenance::stub_bytes("job-x", &format!("sha256:{sha}"));
-            std::fs::write(
-                repo_layout::provenance_stub_path(root, name, "bin", ver, rel, arch),
-                stub,
-            )
-            .unwrap();
-        }
-    }
-
-    #[test]
-    fn floor_state_none_when_unbuilt() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(built_floor_state(tmp.path(), "z", "1", "x86_64"), None);
-    }
-
-    #[test]
-    fn floor_state_reads_highest_release_and_buildroot() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        write_built(root, "z", "1.0", 1, "x86_64", Some("Buildroot-1.4"));
-        write_built(root, "z", "1.0", 3, "x86_64", Some("Buildroot-1.5"));
-        let st = built_floor_state(root, "z", "1.0", "x86_64").unwrap();
-        assert_eq!(st.highest_release, 3);
-        assert_eq!(st.floor.as_deref(), Some("Buildroot-1.5"));
-    }
-
-    #[test]
-    fn floor_state_none_floor_for_stubless_build() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        write_built(root, "z", "1.0", 2, "x86_64", None);
-        let st = built_floor_state(root, "z", "1.0", "x86_64").unwrap();
-        assert_eq!(st.highest_release, 2);
-        assert_eq!(st.floor, None);
-    }
-
-    #[test]
-    fn built_against_floor_matches_only_current_floor() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        write_built(root, "z", "1.0", 1, "x86_64", Some("Buildroot-1.5"));
-        assert!(recipe_built_against_floor(root, "z", "1.0", 1, "x86_64", "Buildroot-1.5"));
-        // Same build is stale against a newer floor.
-        assert!(!recipe_built_against_floor(root, "z", "1.0", 1, "x86_64", "Buildroot-2.5"));
-    }
-
-    #[test]
-    fn built_against_floor_stale_when_no_provenance() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        write_built(root, "z", "1.0", 1, "x86_64", None);
-        // Floor-agnostic check sees it built; floor-aware sees it stale.
-        assert!(recipe_built_at_nvr(root, "z", "1.0", 1, "x86_64"));
-        assert!(!recipe_built_against_floor(root, "z", "1.0", 1, "x86_64", "Buildroot-1.5"));
-    }
-
-    #[test]
-    fn built_against_floor_stale_when_authored_release_higher() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        write_built(root, "z", "1.0", 2, "x86_64", Some("Buildroot-1.5"));
-        // Designer bumped the recipe to release 3; the on-disk 2 is behind.
-        assert!(!recipe_built_against_floor(root, "z", "1.0", 3, "x86_64", "Buildroot-1.5"));
-    }
-
-    #[test]
-    fn effective_release_authored_when_unbuilt() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(effective_release(tmp.path(), "z", "1.0", 4, "x86_64"), 4);
-    }
-
-    #[test]
-    fn effective_release_bumps_past_present_build() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        write_built(root, "z", "1.0", 5, "x86_64", Some("Buildroot-1.4"));
-        // Stale at release 5, authored 1 -> land flat at 6.
-        assert_eq!(effective_release(root, "z", "1.0", 1, "x86_64"), 6);
-        // Authored bump above the bump still wins.
-        assert_eq!(effective_release(root, "z", "1.0", 9, "x86_64"), 9);
     }
 
     #[test]

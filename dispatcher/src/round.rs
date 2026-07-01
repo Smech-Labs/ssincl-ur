@@ -172,7 +172,7 @@ impl<'a> DispatcherRoundEnv<'a> {
 
     fn progress(&self, repo: &str) -> Result<StageProgress, Error> {
         let root = self.repo_root(repo)?;
-        let plan = crate::convergence::plan_registry(self.registry, root, self.arch, None);
+        let plan = crate::convergence::plan_registry(self.registry, root, self.arch);
         Ok(StageProgress {
             built: plan.built.len(),
             remaining: plan.buildable.len() + plan.blocked.len(),

@@ -132,7 +132,6 @@ fn dispatch_full_registry_persists_run_and_jobs() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
-            release_override: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Manual {
@@ -185,7 +184,6 @@ fn dispatch_unknown_registry_errors() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("not-there"),
             recipe: None,
-            release_override: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -204,7 +202,6 @@ fn dispatch_single_recipe_persists_one_pending_job() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: Some(RecipeName::from("m4")),
-            release_override: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Manual {
@@ -249,7 +246,6 @@ fn dispatch_single_recipe_unknown_recipe_errors_config_invalid() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: Some(RecipeName::from("not-a-real-recipe")),
-            release_override: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -270,7 +266,6 @@ fn dispatch_single_recipe_unknown_registry_errors() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("not-there"),
             recipe: Some(RecipeName::from("m4")),
-            release_override: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -289,7 +284,6 @@ fn cancel_run_marks_pending_jobs_cancelled() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
-            release_override: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -336,7 +330,6 @@ fn cancel_run_already_finished_is_conflict() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
-            release_override: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -358,7 +351,6 @@ fn cancel_run_emits_state_change_events() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
-            release_override: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -425,7 +417,6 @@ fn dispatch_then_running(
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
-            release_override: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -511,7 +502,6 @@ fn dispatch_with_missing_registry_path_errors_via_deps() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("ghost"),
             recipe: None,
-            release_override: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -536,7 +526,6 @@ fn dispatch_round_trips_each_trigger_variant() {
             kind: DispatchKind::Registry {
                 registry: RegistryName::from("test"),
                 recipe: None,
-                release_override: None,
             },
             mode: BuildMode::Release,
             trigger: trigger.clone(),
@@ -555,7 +544,6 @@ fn dispatch_round_trips_both_modes() {
             kind: DispatchKind::Registry {
                 registry: RegistryName::from("test"),
                 recipe: None,
-                release_override: None,
             },
             mode,
             trigger: Trigger::Scheduled,
@@ -573,7 +561,6 @@ fn two_dispatches_get_distinct_run_ids() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
-            release_override: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
