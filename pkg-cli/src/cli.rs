@@ -114,6 +114,14 @@ pub enum ProvenanceCmd {
                  hash-intact in the repo (reproduction-completeness)."
     )]
     Verify(ProvVerifyArgs),
+
+    #[command(
+        about = "Reproduce a published package offline from its provenance \
+                 record: materialize the pinned input sysroot content-addressed, \
+                 re-run the recipe build in the sandbox, and compare the rebuilt \
+                 payload hashes against the record's signed [[output]]."
+    )]
+    Rebuild(ProvRebuildArgs),
 }
 
 #[derive(Args, Debug)]
@@ -125,6 +133,40 @@ pub struct ProvVerifyArgs {
                 siblings of the global --repo root."
     )]
     pub meta: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub struct ProvRebuildArgs {
+    #[arg(
+        required = true,
+        help = "Path to a published pkg-meta; its sibling provenance.toml stub \
+                points at the signed record. Input repos are resolved as \
+                siblings of the global --repo root."
+    )]
+    pub meta: PathBuf,
+
+    #[arg(
+        long,
+        required = true,
+        help = "Recipe tree (dir holding recipe.toml + sidecars) whose n-v-r \
+                matches the record's [recipe]. Supplies the source archive \
+                pins the build fetches and verifies."
+    )]
+    pub recipe: PathBuf,
+
+    #[arg(
+        long,
+        help = "Scratch dir for the materialized sysroot, source cache, and \
+                build tree. Defaults to a fresh temp dir removed on exit."
+    )]
+    pub work: Option<PathBuf>,
+
+    #[arg(
+        long,
+        help = "Keep the scratch dir (sysroot + build tree) after the run for \
+                inspection instead of removing it."
+    )]
+    pub keep: bool,
 }
 
 #[derive(Args, Debug)]

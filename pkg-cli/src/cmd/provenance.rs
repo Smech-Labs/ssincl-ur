@@ -16,15 +16,25 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::cli::ProvVerifyArgs;
+use crate::cli::{ProvRebuildArgs, ProvVerifyArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::repo;
 
-pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
-    let root = &ctx.repo_dir;
-    let meta_path = &args.meta;
+/// A provenance record whose signature and output-binding to a specific
+/// pkg-meta have already been checked. The shared trust prologue of
+/// [`verify`] and [`rebuild`]: neither may act on a record until the
+/// signature holds over the canonical body AND the target pkg-meta appears
+/// in the signed `[[output]]` (trusting the stub pointer alone admits a
+/// manifest -> wrong-provenance confusion).
+struct VerifiedRecord {
+    manifest: pkg_format::Manifest,
+    record: pkg_format::provenance::Record,
+    record_sha: String,
+    signed_by: String,
+}
 
-    // The target we are verifying provenance for.
+fn load_verified_record(root: &Path, meta_path: &Path) -> Result<VerifiedRecord, Error> {
+    // The target whose provenance we are anchoring on.
     let manifest = repo::read_manifest(meta_path)?;
     let p = &manifest.package;
 
@@ -33,15 +43,19 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
     let stub_text = read_to_string(&stub_path)?;
     let stub = pkg_format::provenance::parse_stub(&stub_text)
         .map_err(|e| prov(format!("parse stub {}: {e}", stub_path.display())))?;
-    let record_sha = stub.provenance.record_sha().ok_or_else(|| {
-        prov(format!(
-            "stub {} record pointer is not `sha256:<hex>`",
-            stub_path.display()
-        ))
-    })?;
+    let record_sha = stub
+        .provenance
+        .record_sha()
+        .ok_or_else(|| {
+            prov(format!(
+                "stub {} record pointer is not `sha256:<hex>`",
+                stub_path.display()
+            ))
+        })?
+        .to_string();
 
     // 2. Record blob + integrity: the blob must hash to the sha the stub names.
-    let blob_path = repo_layout::provenance_path(root, record_sha)
+    let blob_path = repo_layout::provenance_path(root, &record_sha)
         .map_err(|e| prov(format!("record path for {record_sha}: {e}")))?;
     let blob = read(&blob_path)?;
     let blob_sha = sha256_hex(&blob);
@@ -66,8 +80,7 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
         .map_err(|e| prov(format!("record signature INVALID: {e}")))?;
 
     // 4. Output binding: the target pkg-meta must appear in the SIGNED
-    // [[output]], by coordinate AND payload hash. Trusting the stub pointer
-    // alone admits a manifest -> wrong-provenance confusion attack.
+    // [[output]], by coordinate AND payload hash.
     let bound = record.output.iter().any(|o| {
         o.name == p.name
             && o.subpkg == p.subpkg
@@ -82,6 +95,27 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
             p.name, p.subpkg, p.version, p.release, p.arch, abbrev(&manifest.payload.sha256)
         )));
     }
+
+    let signed_by = sig.public_key.clone();
+    Ok(VerifiedRecord {
+        manifest,
+        record,
+        record_sha,
+        signed_by,
+    })
+}
+
+pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
+    let root = &ctx.repo_dir;
+    let meta_path = &args.meta;
+
+    let VerifiedRecord {
+        manifest,
+        record,
+        record_sha,
+        signed_by,
+    } = load_verified_record(root, meta_path)?;
+    let p = &manifest.package;
 
     // 5. Every pinned input present + hash-intact, resolved against its repo.
     let total = record.input.len();
@@ -173,7 +207,7 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
             "ok": true,
             "meta": meta_path.display().to_string(),
             "record": record_sha,
-            "signed_by": sig.public_key,
+            "signed_by": signed_by,
             "output_bound": true,
             "inputs_total": total,
             "inputs_verified": total,
@@ -186,11 +220,354 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
             p.name, p.subpkg, p.version, p.release, p.arch
         );
         println!("  record         {record_sha}");
-        println!("  signed_by      {}", sig.public_key);
+        println!("  signed_by      {signed_by}");
         println!("  buildroot      {}", record.buildroot.buildroot_repo);
         println!("  output bound   yes");
         println!("  inputs         {total} present + hash-intact");
     }
+    Ok(())
+}
+
+/// `pkg provenance rebuild` -- the rebuild-and-diff half of the
+/// offline-repro verifier. Anchors on the same signed record [`verify`]
+/// does, then goes further: it materializes the record's pinned `[[input]]`
+/// set content-addressed into a fresh sysroot, re-runs the recipe build in
+/// the sandbox, and compares each rebuilt payload's sha256 against the
+/// record's signed `[[output]]`. A match is a byte-reproduction proof
+/// anchored in the signature; a mismatch is either a genuine non-repro or a
+/// sysroot-assembly-fidelity gap (see the caveat printed on divergence).
+///
+/// Fidelity boundary: the worker applies a few post-extraction sysroot
+/// passes (the `/usr/lib64` symlink reconciliation and `systemd-sysusers
+/// --root`) that this content-addressed materializer does not replicate.
+/// For a fully self-hosted floor those are near no-ops, so a divergence is
+/// far more likely a real finding -- but a rebuild that diverges on
+/// `/etc/passwd`-reading or lib64-path-sensitive output should be read with
+/// that gap in mind rather than trusted as a definitive non-repro.
+pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
+    let root = &ctx.repo_dir;
+    let meta_path = &args.meta;
+
+    let VerifiedRecord {
+        manifest: _,
+        record,
+        record_sha,
+        signed_by,
+    } = load_verified_record(root, meta_path)?;
+
+    // The recipe tree supplies the source-archive pins the build fetches
+    // and verifies. Guard its identity against the signed [recipe] so a
+    // rebuild can't silently swap in a different recipe than the one the
+    // record attests.
+    let tree = autobuilder_core::UpstreamTree::load(&args.recipe)
+        .map_err(|e| prov(format!("load recipe tree {}: {e}", args.recipe.display())))?;
+    let rh = &tree.recipe.recipe;
+    if rh.name != record.recipe.name
+        || rh.version != record.recipe.version
+        || rh.release != record.recipe.release
+    {
+        return Err(prov(format!(
+            "recipe tree {}-{} rel {} does not match record [recipe] {}-{} rel {}",
+            rh.name,
+            rh.version,
+            rh.release,
+            record.recipe.name,
+            record.recipe.version,
+            record.recipe.release
+        )));
+    }
+
+    let arch = record
+        .output
+        .first()
+        .map(|o| o.arch.clone())
+        .unwrap_or_else(|| "x86_64".to_string());
+
+    // Scratch layout: sysroot / cache / build all under one work dir, so
+    // --keep or the temp cleanup is a single subtree.
+    let work = match &args.work {
+        Some(w) => w.clone(),
+        None => std::env::temp_dir().join(format!("pkg-prov-rebuild-{}", &record_sha[..16])),
+    };
+    let sysroot = work.join("sysroot");
+    let cache_root = work.join("cache");
+    let build_root = work.join("build");
+    for d in [&sysroot, &cache_root, &build_root] {
+        std::fs::create_dir_all(d).map_err(|source| Error::Io {
+            path: d.clone(),
+            source,
+        })?;
+    }
+
+    eprintln!(
+        "rebuild: materializing {} pinned input(s) into {}",
+        record.input.len(),
+        sysroot.display()
+    );
+    materialize_sysroot(root, &record, &sysroot)?;
+
+    let eu_strip_present = sysroot.join("usr/bin/eu-strip").exists();
+    let strip = if eu_strip_present {
+        autobuilder_core::StripPolicy::SeparateRequired
+    } else {
+        autobuilder_core::StripPolicy::Separate
+    };
+
+    // Ephemeral signing key: manifest signatures do not enter the payload
+    // sha256 (the reproduction key), so a throwaway key keeps the rebuild
+    // self-contained without touching any real trust root.
+    let (_pk, sk) = pkg_sign::generate();
+    let config = autobuilder_core::RunConfig {
+        work_root: build_root.clone(),
+        cache_root,
+        sysroot: Some(sysroot.clone()),
+        identity_hint: Some(autobuilder_core::PackageIdentity {
+            name: record.recipe.name.clone(),
+            version: record.recipe.version.clone(),
+            release: record.recipe.release,
+            arch,
+        }),
+        closure_manifests: Vec::new(),
+        strip,
+        // Deny action never perturbs successful-build output bytes; match
+        // the fleet default to keep any denied syscall behaving as it did.
+        seccomp: autobuilder_core::SeccompDenyAction::SoftGap,
+        license_reference_dir: None,
+        cve_journal_path: None,
+    };
+
+    eprintln!("rebuild: re-running {} build in sandbox", record.recipe.name);
+    let built = autobuilder_core::run(&tree, &autobuilder_probes::default_probes(), &config, Some(&sk))
+        .map_err(|e| prov(format!("rebuild failed: {e}")))?;
+
+    let report = diff_outputs(&record, &built.manifests);
+
+    if !args.keep {
+        let _ = std::fs::remove_dir_all(&work);
+    } else {
+        eprintln!("rebuild: kept scratch tree at {}", work.display());
+    }
+
+    emit_rebuild_report(
+        ctx,
+        meta_path,
+        &record,
+        &record_sha,
+        &signed_by,
+        report,
+        &built.manifests,
+        root,
+    )
+}
+
+/// Result of comparing rebuilt manifests against a record's `[[output]]`.
+struct DiffReport {
+    matched: Vec<String>,
+    mismatched: Vec<(String, String, String)>,
+    missing: Vec<String>,
+}
+
+fn diff_outputs(
+    record: &pkg_format::provenance::Record,
+    rebuilt: &[pkg_format::Manifest],
+) -> DiffReport {
+    let mut matched = Vec::new();
+    let mut mismatched = Vec::new();
+    let mut missing = Vec::new();
+    for o in &record.output {
+        let found = rebuilt.iter().find(|m| {
+            m.package.name == o.name
+                && m.package.subpkg == o.subpkg
+                && m.package.version == o.version
+                && m.package.release == o.release
+                && m.package.arch == o.arch
+        });
+        let coord = format!("{}/{} {}-{}.{}", o.name, o.subpkg, o.version, o.release, o.arch);
+        match found {
+            Some(m) if m.payload.sha256 == o.payload_sha256 => matched.push(coord),
+            Some(m) => mismatched.push((coord, o.payload_sha256.clone(), m.payload.sha256.clone())),
+            None => missing.push(coord),
+        }
+    }
+    DiffReport { matched, mismatched, missing }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_rebuild_report(
+    ctx: &Ctx,
+    meta_path: &Path,
+    record: &pkg_format::provenance::Record,
+    record_sha: &str,
+    signed_by: &str,
+    report: DiffReport,
+    rebuilt: &[pkg_format::Manifest],
+    root: &Path,
+) -> Result<(), Error> {
+    let reproduced = report.mismatched.is_empty() && report.missing.is_empty();
+
+    // A richer file-level delta only when a payload sha diverged and every
+    // published output manifest loads -- otherwise the sha lines already say
+    // enough. repro_delta compares the published output manifests against the
+    // rebuilt ones and names the first file/metadata that differs.
+    let delta = if reproduced {
+        None
+    } else {
+        load_published_manifests(root, record)
+            .and_then(|published| autobuilder_core::repro_delta(&published, rebuilt))
+    };
+
+    if ctx.json {
+        let v = serde_json::json!({
+            "reproduced": reproduced,
+            "meta": meta_path.display().to_string(),
+            "record": record_sha,
+            "signed_by": signed_by,
+            "outputs_total": record.output.len(),
+            "matched": report.matched,
+            "mismatched": report.mismatched.iter()
+                .map(|(c, want, got)| serde_json::json!({"output": c, "want": want, "got": got}))
+                .collect::<Vec<_>>(),
+            "missing": report.missing,
+            "delta": delta,
+        });
+        println!("{}", serde_json::to_string_pretty(&v).unwrap());
+    } else {
+        println!(
+            "rebuild {} {}-{} rel {}",
+            if reproduced { "REPRODUCED" } else { "DIVERGED" },
+            record.recipe.name,
+            record.recipe.version,
+            record.recipe.release
+        );
+        println!("  record         {record_sha}");
+        println!("  signed_by      {signed_by}");
+        println!("  buildroot      {}", record.buildroot.buildroot_repo);
+        println!(
+            "  outputs        {} matched, {} mismatched, {} missing (of {})",
+            report.matched.len(),
+            report.mismatched.len(),
+            report.missing.len(),
+            record.output.len()
+        );
+        for c in &report.matched {
+            println!("    ok       {c}");
+        }
+        for (c, want, got) in &report.mismatched {
+            println!("    DIFFER   {c}: want {} got {}", abbrev(want), abbrev(got));
+        }
+        for c in &report.missing {
+            println!("    MISSING  {c}: recipe did not re-emit this subpackage");
+        }
+        if let Some(d) = &delta {
+            println!("  first delta");
+            for line in d.lines() {
+                println!("    {line}");
+            }
+        }
+    }
+
+    if reproduced {
+        Ok(())
+    } else {
+        Err(prov(format!(
+            "rebuild DIVERGED: {} mismatched, {} missing of {} output(s) -- \
+             a real non-repro, or the lib64/sysusers sysroot-assembly gap",
+            report.mismatched.len(),
+            report.missing.len(),
+            record.output.len()
+        )))
+    }
+}
+
+/// Load every published output pkg-meta named in the record (for a
+/// file-level delta on divergence). `None` if any is absent -- the sha-line
+/// report already stands on its own.
+fn load_published_manifests(
+    root: &Path,
+    record: &pkg_format::provenance::Record,
+) -> Option<Vec<pkg_format::Manifest>> {
+    let mut out = Vec::with_capacity(record.output.len());
+    for o in &record.output {
+        let mp = repo_layout::pkgs_path(root, &o.name, &o.subpkg, &o.version, o.release as u64, &o.arch);
+        let bytes = std::fs::read(&mp).ok()?;
+        out.push(pkg_format::parse(&bytes).ok()?);
+    }
+    Some(out)
+}
+
+/// Materialize a build sysroot from a record's pinned inputs, content-
+/// addressed. Unlike `pkg_sysroot::assemble` (name-resolution: "the newest
+/// matching manifest"), every package is pinned to an exact payload sha and
+/// pkg-meta sha, so a repo holding several releases of the same name yields
+/// the exact bytes the attested build saw. `floor` inputs extract first so
+/// overlay packages shadow any co-owned leaf, mirroring the worker's pass
+/// order; extraction is serial (a verifier is not the hot path) and
+/// deterministic. Payload integrity comes from pkg-payload's verifying
+/// reader (per-file sha vs the manifest) plus the pinned pkg-meta sha check.
+fn materialize_sysroot(
+    root: &Path,
+    record: &pkg_format::provenance::Record,
+    sysroot: &Path,
+) -> Result<(), Error> {
+    let mut inputs: Vec<&pkg_format::provenance::InputRef> = record.input.iter().collect();
+    inputs.sort_by_key(|i| if i.origin == "floor" { 0u8 } else { 1u8 });
+
+    let mut pending: Vec<(PathBuf, u32)> = Vec::new();
+    for input in inputs {
+        let input_root = repo_root_for(root, &input.repo);
+
+        // Pinned source pkg-meta (sha-checked), which drives extraction.
+        let mp = repo_layout::pkgs_path(
+            &input_root,
+            &input.name,
+            &input.subpkg,
+            &input.version,
+            input.release as u64,
+            &input.arch,
+        );
+        let mbytes = read(&mp)?;
+        if sha256_hex(&mbytes) != input.manifest_sha256 {
+            return Err(prov(format!(
+                "{}:{}/{} pkg-meta sha mismatch: want {} got {}",
+                input.repo,
+                input.name,
+                input.subpkg,
+                abbrev(&input.manifest_sha256),
+                abbrev(&sha256_hex(&mbytes))
+            )));
+        }
+        let imani = pkg_format::parse(&mbytes)
+            .map_err(|e| prov(format!("{}:{}/{} parse pkg-meta: {e}", input.repo, input.name, input.subpkg)))?;
+        if imani.payload.sha256 != input.payload_sha256 {
+            return Err(prov(format!(
+                "{}:{}/{} pkg-meta names payload {} but record pins {}",
+                input.repo,
+                input.name,
+                input.subpkg,
+                abbrev(&imani.payload.sha256),
+                abbrev(&input.payload_sha256)
+            )));
+        }
+
+        // Content-addressed payload blob.
+        let dp = repo_layout::data_path(&input_root, &input.payload_sha256)
+            .map_err(|e| prov(format!("{}:{}/{} payload path: {e}", input.repo, input.name, input.subpkg)))?;
+        let f = std::fs::File::open(&dp).map_err(|source| Error::Io {
+            path: dp.clone(),
+            source,
+        })?;
+        let pend = pkg_payload::open(f, &imani)
+            .extract_to_deferred_dir_chmod(
+                sysroot,
+                pkg_payload::Fsync::Skip,
+                pkg_payload::SymlinkDirConflict::KeepDir,
+            )
+            .map_err(|e| prov(format!("{}:{}/{} extract into sysroot: {e}", input.repo, input.name, input.subpkg)))?;
+        pending.extend(pend);
+    }
+
+    pkg_payload::apply_pending_dir_chmods(&pending)
+        .map_err(|e| prov(format!("sysroot dir-chmod pass: {e}")))?;
     Ok(())
 }
 
@@ -402,5 +779,75 @@ mod tests {
             repo_root_for(base, "Buildroot-1.5"),
             PathBuf::from("/data/repo/Buildroot-1.5")
         );
+    }
+
+    fn out(subpkg: &str, payload: &str) -> OutputRef {
+        OutputRef {
+            name: "acl".into(),
+            subpkg: subpkg.into(),
+            version: "2.3.2".into(),
+            release: 7,
+            arch: "x86_64".into(),
+            payload_sha256: payload.into(),
+        }
+    }
+
+    fn record_with_outputs(outputs: Vec<OutputRef>) -> Record {
+        Record {
+            buildroot: Header {
+                kind: KIND.into(),
+                schema: SCHEMA,
+                build_id: "job-x".into(),
+                registry: "base".into(),
+                registry_sha: "0".into(),
+                buildroot_repo: "Buildroot-1.5".into(),
+                source_date_epoch: 0,
+                env_fingerprint: "sha256:0".into(),
+                winning_probe: "make".into(),
+            },
+            recipe: RecipeSection {
+                name: "acl".into(),
+                version: "2.3.2".into(),
+                release: 7,
+                source_sha256: "0".repeat(64),
+            },
+            input: vec![],
+            output: outputs,
+            signature: None,
+        }
+    }
+
+    #[test]
+    fn diff_outputs_classifies_match_mismatch_and_missing() {
+        let record = record_with_outputs(vec![
+            out("lib", "aa"),
+            out("bin", "bb"),
+            out("dev", "cc"),
+        ]);
+        // lib matches, bin diverges, dev never re-emitted.
+        let rebuilt = vec![
+            mani("acl", "lib", "2.3.2", 7, "x86_64", "aa"),
+            mani("acl", "bin", "2.3.2", 7, "x86_64", "zz"),
+        ];
+        let r = diff_outputs(&record, &rebuilt);
+        assert_eq!(r.matched, vec!["acl/lib 2.3.2-7.x86_64"]);
+        assert_eq!(r.missing, vec!["acl/dev 2.3.2-7.x86_64"]);
+        assert_eq!(r.mismatched.len(), 1);
+        let (coord, want, got) = &r.mismatched[0];
+        assert_eq!(coord, "acl/bin 2.3.2-7.x86_64");
+        assert_eq!(want, "bb");
+        assert_eq!(got, "zz");
+    }
+
+    #[test]
+    fn diff_outputs_all_reproduced() {
+        let record = record_with_outputs(vec![out("lib", "aa"), out("bin", "bb")]);
+        let rebuilt = vec![
+            mani("acl", "bin", "2.3.2", 7, "x86_64", "bb"),
+            mani("acl", "lib", "2.3.2", 7, "x86_64", "aa"),
+        ];
+        let r = diff_outputs(&record, &rebuilt);
+        assert_eq!(r.matched.len(), 2);
+        assert!(r.mismatched.is_empty() && r.missing.is_empty());
     }
 }

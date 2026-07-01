@@ -445,6 +445,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "autobuilder-probes"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-core",
+ "autobuilder-probe-autotools",
+ "autobuilder-probe-cargo",
+ "autobuilder-probe-cmake",
+ "autobuilder-probe-go",
+ "autobuilder-probe-gradle",
+ "autobuilder-probe-make",
+ "autobuilder-probe-maven",
+ "autobuilder-probe-meson",
+ "autobuilder-probe-npm",
+ "autobuilder-probe-pep517",
+ "autobuilder-probe-setuptools",
+ "autobuilder-probe-yarn",
+]
+
+[[package]]
 name = "autobuilder-rebuild"
 version = "0.0.0"
 dependencies = [
@@ -1409,18 +1428,7 @@ dependencies = [
  "autobuilder-core",
  "autobuilder-deps",
  "autobuilder-patch",
- "autobuilder-probe-autotools",
- "autobuilder-probe-cargo",
- "autobuilder-probe-cmake",
- "autobuilder-probe-go",
- "autobuilder-probe-gradle",
- "autobuilder-probe-make",
- "autobuilder-probe-maven",
- "autobuilder-probe-meson",
- "autobuilder-probe-npm",
- "autobuilder-probe-pep517",
- "autobuilder-probe-setuptools",
- "autobuilder-probe-yarn",
+ "autobuilder-probes",
  "axum",
  "deploy-env",
  "dispatch-token",
@@ -2812,6 +2820,8 @@ dependencies = [
 name = "pkg-cli"
 version = "0.0.0"
 dependencies = [
+ "autobuilder-core",
+ "autobuilder-probes",
  "clap",
  "compose-core",
  "compose-disk",

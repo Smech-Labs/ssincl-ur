@@ -22,6 +22,8 @@ pkg-tuf = { path = "../pkg-tuf" }
 pkg-sign = { path = "../pkg-sign" }
 pkg-payload = { path = "../pkg-payload" }
 pkg-fetch-blob = { path = "../pkg-fetch-blob" }
+autobuilder-core = { path = "../autobuilder-core" }
+autobuilder-probes = { path = "../autobuilder-probes" }
 repo-layout = { path = "../repo-layout" }
 compose-core = { path = "../compose-core" }
 compose-fhs = { path = "../compose-fhs" }
