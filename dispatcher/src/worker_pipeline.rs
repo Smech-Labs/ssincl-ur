@@ -2942,7 +2942,7 @@ mod tests {
         let err = assert_reproducible(&a, &b).expect_err("manifest divergence");
         assert!(
             matches!(&err, Error::ReproGate { message }
-                     if message.contains("manifest 0") && message.contains("hello/bin")),
+                     if message.contains("manifest 1/1") && message.contains("hello/bin")),
             "{err:?}"
         );
     }
@@ -2958,7 +2958,7 @@ mod tests {
         let b = build_result(vec![m2], vec![b"bye".to_vec()]);
         let err = assert_reproducible(&a, &b).expect_err("payload divergence");
         assert!(
-            matches!(&err, Error::ReproGate { message } if message.contains("manifest 0")),
+            matches!(&err, Error::ReproGate { message } if message.contains("manifest 1/1")),
             "{err:?}"
         );
     }
