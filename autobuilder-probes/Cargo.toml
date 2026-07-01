@@ -1,0 +1,25 @@
+[package]
+name = "autobuilder-probes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "The canonical build-system probe set for the urlinux autobuilder (default_probes), shared by the dispatcher and pkg build so producer and verifier detect identically."
+
+[lib]
+
+[dependencies]
+autobuilder-core = { path = "../autobuilder-core" }
+autobuilder-probe-autotools = { path = "../autobuilder-probe-autotools" }
+autobuilder-probe-cargo = { path = "../autobuilder-probe-cargo" }
+autobuilder-probe-cmake = { path = "../autobuilder-probe-cmake" }
+autobuilder-probe-go = { path = "../autobuilder-probe-go" }
+autobuilder-probe-gradle = { path = "../autobuilder-probe-gradle" }
+autobuilder-probe-make = { path = "../autobuilder-probe-make" }
+autobuilder-probe-maven = { path = "../autobuilder-probe-maven" }
+autobuilder-probe-meson = { path = "../autobuilder-probe-meson" }
+autobuilder-probe-npm = { path = "../autobuilder-probe-npm" }
+autobuilder-probe-pep517 = { path = "../autobuilder-probe-pep517" }
+autobuilder-probe-setuptools = { path = "../autobuilder-probe-setuptools" }
+autobuilder-probe-yarn = { path = "../autobuilder-probe-yarn" }
