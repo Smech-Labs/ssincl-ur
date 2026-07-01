@@ -479,9 +479,20 @@ autotools = ["--disable-multilib", "--enable-languages=c,c++"]
 #   toolchain-flags.md anticipates, not a per-package convenience. The
 #   ISA/opt baseline (-march=x86-64-v2 etc.) is NOT affected -- the core
 #   still builds for the CPU baseline.
+# seccomp ("fatal" | "softgap" | "errno"): per-recipe override of what a
+#   sandbox-blocked syscall does. Omitted defers to the dispatch.toml
+#   fleet default (seccomp_deny_action). "fatal" kills the child with
+#   SIGSYS (a coredump); "softgap" keeps that for the dangerous deny set
+#   but returns ENOSYS for the unclassified gap tail (no coredump);
+#   "errno" returns ENOSYS for everything blocked. Pin "fatal" on a
+#   recipe whose configure probes must fail loudly (a silent ENOSYS would
+#   misdetect a feature -- the libgcrypt-without-mlock class); pin
+#   "softgap"/"errno" on a noisy test suite that would otherwise flood the
+#   host with coredumps. See pkg-sandbox's SeccompDenyAction.
 serial = true
 timeout_secs = 172800
 hardening = false
+seccomp = "softgap"
 
 [check]
 # Per-package control of the post-gate test suite (`make check` and the

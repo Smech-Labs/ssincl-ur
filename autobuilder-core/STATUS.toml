@@ -2,8 +2,19 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-06-27"
+last_updated = "2026-07-01"
 notes = """
+2026-07-01: seccomp deny action resolved and applied. Recipe [build] seccomp
+(Option<SeccompDenyAction>, serde-validated to "fatal"|"softgap"|"errno" -- an
+unknown spelling is a hard parse error) plus a RunConfig.seccomp fleet default.
+The pipeline resolves recipe-over-default once and threads it into every build
+phase (execute_build_plans -> pkg_build::run_with_strip_cb) and the post-gate
+check run (CheckPlanned carries the resolved action -> pkg_build::run_check), so
+the make-check test suites that dominate the coredump churn honor it too.
+SeccompDenyAction re-exported. New BuildSection/BuildOverrides field + parse
+test; RunConfig gained a required field (coordinated across the workspace in one
+commit). No behavior change unless a recipe or dispatch.toml sets the action.
+
 2026-06-27: recipe [env] ops tables -- append/erase/prepend, not just
 replace. An [env] entry is now EITHER a scalar (KEY = "val", the
 historical REPLACE) or an ops table (KEY = { erase, prepend, append },

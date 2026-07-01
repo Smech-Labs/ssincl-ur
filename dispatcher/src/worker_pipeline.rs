@@ -222,6 +222,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             &publish_target,
             &job.run_id,
             cfg.license_reference_dir.as_deref(),
+            cfg.seccomp_deny_action,
             closure_store.as_deref(),
             &buildroot_cfg,
             &store,
@@ -553,6 +554,7 @@ fn run_real_pipeline(
     publish_target: &autobuilder_api::StageRepoName,
     run_id: &autobuilder_api::RunId,
     license_reference_dir: Option<&Path>,
+    seccomp: pkg_build::SeccompDenyAction,
     closure_store: Option<&Path>,
     buildroot_cfg: &crate::buildroot_config::BuildrootConfig,
     store: &dyn StateStore,
@@ -686,6 +688,7 @@ fn run_real_pipeline(
             closure_manifests: closure_manifests.clone(),
             strip: run_strip,
             license_reference_dir: license_reference_dir.map(Path::to_path_buf),
+            seccomp,
             // Scan the built (name, version) against the OSV index, recording
             // a NeedsReview group and surfacing a warning. The hard block is
             // promotion_gate() before closure promotion (not yet wired here).
@@ -769,6 +772,7 @@ fn run_real_pipeline(
             closure_manifests: closure_manifests.clone(),
             strip: run_strip,
             license_reference_dir: license_reference_dir.map(Path::to_path_buf),
+            seccomp,
             // The reproducibility re-run does not re-scan: the first build
             // already recorded the result, and the scan does not affect the
             // build output the gate compares.
@@ -1496,6 +1500,8 @@ fn detect_probe_tools(
         identity_hint: None,
         closure_manifests: Vec::new(),
         strip: autobuilder_core::StripPolicy::Off,
+        // Probe detection runs no build phases; the deny action is inert here.
+        seccomp: autobuilder_core::SeccompDenyAction::Fatal,
         license_reference_dir: None,
         cve_journal_path: None,
     };

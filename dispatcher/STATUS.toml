@@ -2,8 +2,17 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-06-30"
+last_updated = "2026-07-01"
 notes = """
+2026-07-01: seccomp_deny_action config key. Config.seccomp_deny_action
+(SeccompDenyAction; serde default Fatal; parses "fatal"|"softgap"|"errno" from
+dispatch.toml) is threaded into run_real_pipeline's RunConfig so every build
+honors the fleet default; a recipe [build] seccomp still overrides per package.
+The live dispatch.toml default is set to "softgap" to stop the make-check SIGSYS
+coredump churn (dangerous syscalls still KILL, the unclassified gap tail returns
+ENOSYS). Takes effect on new jobs (the worker re-reads config); no daemon
+restart required. Config parse + default tests added.
+
 2026-06-30 (WS2 slice 2a): provenance record types MOVED out of the
 dispatcher to pkg_format::provenance -- repo-server needs them for
 GC-rooting + validate and cannot depend on the dispatcher (cycle).

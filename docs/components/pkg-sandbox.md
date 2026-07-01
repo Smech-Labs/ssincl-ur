@@ -21,6 +21,7 @@ Hermetic sandbox enforced by userns + landlock + seccomp. Used by `pkg-build` fo
 pub struct SandboxSpec {
     pub fs_allow: Vec<FsRule>,           // landlock PathBeneath rules, applied in the child's final view
     pub syscall_allow: SyscallProfile,   // Minimal | Build | Custom(Vec<String>)
+    pub seccomp_deny_action: SeccompDenyAction, // Fatal (default) | SoftGap | Errno -- what a blocked syscall does
     pub net: NetMode,                    // None | Loopback | Full
     pub uid_map: UidMap,                 // userns uid/gid ranges (single- or multi-range)
     pub working_dir: PathBuf,
@@ -52,7 +53,17 @@ pub struct ExitStatus { /* code: Option<i32>, signal: Option<i32>, ... */ }
 pub struct Output    { pub status: ExitStatus, pub stdout: Vec<u8>, pub stderr: Vec<u8> }
 ```
 
-The buffered `spawn_command` is a thin wrapper over the streaming path (it hands the drainer an in-memory sink). A disallowed syscall terminates the child with `SIGSYS`, surfaced as `ExitStatus.signal`.
+The buffered `spawn_command` is a thin wrapper over the streaming path (it hands the drainer an in-memory sink). Under the default `SeccompDenyAction::Fatal` a disallowed syscall terminates the child with `SIGSYS`, surfaced as `ExitStatus.signal`.
+
+### `SeccompDenyAction`
+
+The seccomp filter is two layers: a **deny** layer (known-dangerous syscalls) and a **gap** layer (anything not on the allowlist). `SeccompDenyAction` selects what a blocked syscall does, trading the loud coredump for quiet `-ENOSYS`:
+
+- `Fatal` (default): deny -> `KILL_PROCESS`, gap -> `TRAP`. Both deliver a fatal `SIGSYS` the kernel turns into a coredump. Loudest; a `KILL` core reads as "forbidden op", a `TRAP` core (tagged `si_errno == 0xFA11`) as "allowlist gap".
+- `SoftGap`: deny -> `KILL_PROCESS` (dangerous syscalls still die loudly and dump), gap -> `ERRNO(ENOSYS)`. Silences the unclassified-tail coredumps -- e.g. `make check` binaries poking un-allowlisted syscalls -- while a genuinely-forbidden op still stops the child.
+- `Errno`: deny + gap -> `ERRNO(ENOSYS)`. No seccomp coredumps at all; every blocked syscall just returns `-ENOSYS`.
+
+Tradeoff: the errno variants are non-fatal, so a `Build` phase that hits a gap syscall no longer dies loudly -- a silent misbuild (the libgcrypt-without-mlock class) becomes possible where a coredump would have flagged it. `SoftGap` confines that risk to the unclassified tail; the dangerous deny set stays fatal. Callers dial this from `pkg-build` (which threads a per-run value from `dispatch.toml`'s `seccomp_deny_action` and a recipe's `[build] seccomp`). `SeccompDenyAction` implements `FromStr`/`Display` and, under the crate's opt-in `serde` feature, `Serialize`/`Deserialize` with `rename_all = "lowercase"`.
 
 ## Filesystem model: `sysroot` and `work_dir`
 

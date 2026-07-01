@@ -9,7 +9,8 @@ use std::process::Command as StdCommand;
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Command, Error, FsAccess, FsRule, IdRange, SandboxSpec, SyscallProfile, UidMap, spawn_command,
+    Command, Error, FsAccess, FsRule, IdRange, SandboxSpec, SeccompDenyAction, SyscallProfile,
+    UidMap, spawn_command,
 };
 
 fn root_uidmap() -> UidMap {
@@ -155,6 +156,40 @@ fn unclassified_syscall_still_dies_fatally_via_the_gap_trap_tier() {
         !String::from_utf8_lossy(&o.stdout).contains("probe_returned"),
         "gap-tier syscall must NOT execute/return; stdout={:?}",
         String::from_utf8_lossy(&o.stdout),
+    );
+}
+
+#[test]
+fn softgap_turns_a_gap_syscall_into_enosys_instead_of_killing() {
+    // The whole point of SeccompDenyAction::SoftGap: an unclassified (gap)
+    // syscall returns -ENOSYS with no signal, so the child survives instead
+    // of coredumping on SIGSYS. getcpu(2) is the same benign gap syscall the
+    // fatal test uses; here it must return errno=ENOSYS and the probe must
+    // print probe_returned (i.e. it kept running).
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = launchable(SyscallProfile::Build);
+    spec.seccomp_deny_action = SeccompDenyAction::SoftGap;
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg("getcpu")).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert_ne!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "SoftGap must not kill a gap syscall; status={:?} stdout={stdout:?}",
+        o.status,
+    );
+    assert!(
+        stdout.contains("probe_returned"),
+        "SoftGap gap syscall must return (not die); stdout={stdout:?}",
+    );
+    assert!(
+        stdout.contains(&format!("errno={}", libc::ENOSYS)),
+        "SoftGap gap syscall must return ENOSYS; stdout={stdout:?}",
     );
 }
 

@@ -22,6 +22,11 @@ use crate::Error;
 pub struct SandboxSpec {
     pub fs_allow: Vec<FsRule>,
     pub syscall_allow: SyscallProfile,
+    /// How the seccomp filter reacts to a blocked syscall. Defaults to
+    /// `Fatal` (SIGSYS + coredump). Callers dial it to `SoftGap` / `Errno`
+    /// to stop the coredump churn from build phases and test suites that
+    /// poke un-allowlisted syscalls.
+    pub seccomp_deny_action: SeccompDenyAction,
     pub net: NetMode,
     pub uid_map: UidMap,
     pub working_dir: PathBuf,
@@ -101,6 +106,7 @@ impl SandboxSpec {
         SandboxSpec {
             fs_allow: Vec::new(),
             syscall_allow: SyscallProfile::Minimal,
+            seccomp_deny_action: SeccompDenyAction::Fatal,
             net: NetMode::None,
             uid_map: UidMap::default(),
             working_dir: working_dir.into(),
@@ -207,6 +213,62 @@ impl FsAccess {
 
     pub fn is_anything_allowed(&self) -> bool {
         self.read || self.write || self.execute
+    }
+}
+
+/// How the sandbox reacts to a syscall that the seccomp filter blocks.
+///
+/// A blocked syscall can either kill the child with an uncatchable
+/// `SIGSYS` -- which the kernel turns into a coredump -- or return
+/// `-ENOSYS` with no signal at all. Fatal is the security-loud default:
+/// a forbidden op stops the child dead and leaves a triage-able core
+/// (deny vs gap, see `seccomp_apply`). The errno variants trade that
+/// signal for quiet -- no `SIGSYS`, no coredump; the child gets `-ENOSYS`
+/// and either falls back or fails on its own terms. The tradeoff is a
+/// real one: a `Build` phase that hits a gap syscall no longer dies
+/// loudly, so a silent misbuild (the libgcrypt-without-mlock class) is
+/// possible where a coredump would have flagged it. `SoftGap` keeps that
+/// risk confined to the unclassified tail; the dangerous deny set stays
+/// fatal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
+pub enum SeccompDenyAction {
+    /// deny layer -> `KILL_PROCESS`, gap layer -> `TRAP`. Both deliver a
+    /// fatal `SIGSYS` the kernel coredumps. The default.
+    #[default]
+    Fatal,
+    /// deny layer -> `KILL_PROCESS` (dangerous syscalls still die loudly
+    /// and dump), gap layer -> `ERRNO(ENOSYS)`. Silences the
+    /// unclassified-tail coredumps -- e.g. `make check` binaries poking
+    /// un-allowlisted syscalls -- while a genuinely-forbidden op still
+    /// stops the child.
+    SoftGap,
+    /// deny and gap layers both -> `ERRNO(ENOSYS)`. No seccomp coredumps
+    /// at all; every blocked syscall just returns `-ENOSYS`.
+    Errno,
+}
+
+impl std::str::FromStr for SeccompDenyAction {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "fatal" => Ok(SeccompDenyAction::Fatal),
+            "softgap" => Ok(SeccompDenyAction::SoftGap),
+            "errno" => Ok(SeccompDenyAction::Errno),
+            other => Err(Error::InvalidSeccompDenyAction(other.to_string())),
+        }
+    }
+}
+
+impl std::fmt::Display for SeccompDenyAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SeccompDenyAction::Fatal => "fatal",
+            SeccompDenyAction::SoftGap => "softgap",
+            SeccompDenyAction::Errno => "errno",
+        })
     }
 }
 

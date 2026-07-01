@@ -42,7 +42,7 @@ pub use pipeline::{
     BUILD_NS_ROOT, PackageIdentity, PrivateKey, RunConfig, detect, run, run_check,
     run_with_progress,
 };
-pub use pkg_build::{PhaseBoundary, StripPolicy};
+pub use pkg_build::{PhaseBoundary, SeccompDenyAction, StripPolicy};
 pub use probe::{BuildEnv, PathPattern, Probe, detect_libdir};
 pub use probe_policy::{PolicyError, ProbePolicy};
 pub use recipe::{

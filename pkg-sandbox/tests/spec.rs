@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Error, FsAccess, FsRule, IdRange, NetMode, SandboxSpec, SyscallProfile, UidMap,
+    Error, FsAccess, FsRule, IdRange, NetMode, SandboxSpec, SeccompDenyAction, SyscallProfile,
+    UidMap,
 };
 
 fn root_uidmap() -> UidMap {
@@ -273,6 +274,7 @@ fn well_formed_full_spec_validates() {
             FsRule::new("/tmp/work", FsAccess::RW),
         ],
         syscall_allow: SyscallProfile::Build,
+        seccomp_deny_action: SeccompDenyAction::Fatal,
         net: NetMode::Loopback,
         uid_map: root_uidmap(),
         working_dir: PathBuf::from("/tmp/work"),

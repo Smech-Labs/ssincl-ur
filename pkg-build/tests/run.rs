@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::process::Command as StdCommand;
 
-use pkg_build::{BuildPlan, CheckPlan, Command, NetMode, Phase, run, run_check};
+use pkg_build::{BuildPlan, CheckPlan, Command, NetMode, Phase, SeccompDenyAction, run, run_check};
 
 fn userns_available() -> bool {
     StdCommand::new("/usr/bin/unshare")
@@ -1241,7 +1241,11 @@ fn check_plan(source_tree: PathBuf, command: Command) -> CheckPlan {
 fn run_check_passing_suite_reports_success() {
     skip_unless_userns!();
     let (_keep, source_tree, _staging) = fresh_tree();
-    let out = run_check(&check_plan(source_tree, Command::new("/usr/bin/true")), None)
+    let out = run_check(
+        &check_plan(source_tree, Command::new("/usr/bin/true")),
+        None,
+        SeccompDenyAction::Fatal,
+    )
         .expect("run_check launches the suite");
     assert!(out.success, "exit-0 suite must report success");
     assert_eq!(out.code, Some(0));
@@ -1255,7 +1259,11 @@ fn run_check_failing_suite_is_non_fatal() {
     // A non-zero suite must come back as Ok(success=false), NOT as the
     // Error::PhaseFailed that the fatal build phases produce. This is the
     // whole point of run_check: a failing test suite never blocks a build.
-    let out = run_check(&check_plan(source_tree, Command::new("/usr/bin/false")), None)
+    let out = run_check(
+        &check_plan(source_tree, Command::new("/usr/bin/false")),
+        None,
+        SeccompDenyAction::Fatal,
+    )
         .expect("a failing suite is recorded, not an error");
     assert!(!out.success, "exit-1 suite must report failure");
     assert_eq!(out.code, Some(1));
@@ -1272,7 +1280,8 @@ fn run_check_captures_suite_stdout() {
     let cmd = Command::new("/usr/bin/sh")
         .arg("-c")
         .arg("echo '# PASS: 7'; echo '# FAIL: 0'");
-    let out = run_check(&check_plan(source_tree, cmd), None).expect("run_check");
+    let out =
+        run_check(&check_plan(source_tree, cmd), None, SeccompDenyAction::Fatal).expect("run_check");
     assert!(out.success);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(

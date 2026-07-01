@@ -2,8 +2,20 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-06-30"
+last_updated = "2026-07-01"
 notes = """
+2026-07-01: seccomp deny action threaded through the run path. run_with_strip_cb
+and run_check gained a SeccompDenyAction param (positioned like phase_timeout);
+phase_spec sets it on the SandboxSpec for every phase. Fatal (default) keeps
+today's SIGSYS+coredump; SoftGap/Errno return ENOSYS with no coredump. The strip
+pass stays Fatal (our eu-strip never hits a gap). The convenience wrappers
+(run / run_with_timeout / run_with_timeout_hostname / run_with_strip) pass Fatal
+so their signatures are unchanged; only the two entry points autobuilder-core
+calls gained the param. SeccompDenyAction is re-exported from pkg_sandbox, whose
+`serde` feature this crate now enables so recipe/dispatch config can parse the
+action by name. Additive; the value originates upstream (recipe [build] seccomp
+over the dispatch.toml fleet default).
+
 2026-06-30: re-export canonical_base_env + env_hash (already pub in the
 canonical module) alongside canonical_source_date_epoch, for the dispatcher's
 buildroot-attestation record (docs/design/buildroot-attestation.md). The

@@ -32,6 +32,10 @@ pub struct BuildOverrides {
     /// for both phases, and force the make probe to apply even when a
     /// more specific build-system marker is present.
     pub makefile: Option<String>,
+    /// `[build] seccomp` -- per-recipe override of the seccomp deny action.
+    /// `None` defers to the dispatch.toml fleet default. See
+    /// `pkg_build::SeccompDenyAction`.
+    pub seccomp: Option<pkg_build::SeccompDenyAction>,
 }
 
 impl Default for BuildOverrides {
@@ -41,6 +45,7 @@ impl Default for BuildOverrides {
             timeout_secs: None,
             hardening: true,
             makefile: None,
+            seccomp: None,
         }
     }
 }
@@ -162,6 +167,7 @@ impl OverridesToml {
                 timeout_secs: recipe.build.timeout_secs,
                 hardening: recipe.build.hardening,
                 makefile: recipe.build.makefile.clone(),
+                seccomp: recipe.build.seccomp,
             },
             check: CheckOverrides {
                 enabled: recipe.check.enabled,

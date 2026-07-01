@@ -207,6 +207,7 @@ impl Runner {
         Ok(SbSpec {
             fs_allow: fs,
             syscall_allow: SyscallProfile::Minimal,
+            seccomp_deny_action: pkg_sandbox::SeccompDenyAction::Fatal,
             net: NetMode::None,
             uid_map: current_user_to_root(),
             working_dir: self.root.clone(),

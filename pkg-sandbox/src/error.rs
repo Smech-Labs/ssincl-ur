@@ -37,6 +37,9 @@ pub enum Error {
     #[error("custom syscall allowlist is empty")]
     EmptySyscallAllowlist,
 
+    #[error("invalid seccomp deny action {0:?} (expected \"fatal\", \"softgap\", or \"errno\")")]
+    InvalidSeccompDenyAction(String),
+
     #[error("spawn failed: {0}")]
     Spawn(std::io::Error),
 

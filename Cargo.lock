@@ -1427,6 +1427,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "http-body-util",
+ "pkg-build",
  "pkg-format",
  "pkg-resolve",
  "pkg-sign",
@@ -2959,6 +2960,7 @@ dependencies = [
  "landlock",
  "libc",
  "seccompiler",
+ "serde",
  "tempfile",
  "thiserror 1.0.69",
 ]

@@ -9,12 +9,19 @@ description = "Hermetic sandbox for urlinux: userns + landlock + seccomp over ke
 
 [lib]
 
+[features]
+# Opt-in serde derives on the plain-data spec enums (SeccompDenyAction).
+# Off by default so the sandbox core stays serde-free; pkg-build turns it
+# on so dispatch.toml / recipe.toml can parse the action by name.
+serde = ["dep:serde"]
+
 [dependencies]
 thiserror = { workspace = true }
 libc = { workspace = true }
 landlock = { workspace = true }
 seccompiler = { workspace = true }
 tempfile = { workspace = true }
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

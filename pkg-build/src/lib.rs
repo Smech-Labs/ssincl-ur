@@ -23,4 +23,4 @@ pub use run::{
 pub use staging::entry_digest_bytes;
 pub use strip::StripPolicy;
 
-pub use pkg_sandbox::{Command, NetMode};
+pub use pkg_sandbox::{Command, NetMode, SeccompDenyAction};

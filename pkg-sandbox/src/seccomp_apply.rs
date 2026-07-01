@@ -1,11 +1,13 @@
 //! Seccomp syscall filtering.
 //!
 //! Compiles a `SyscallProfile` to a BPF program in the parent and installs
-//! it in the child during `pre_exec`, after landlock. Default action for
-//! any syscall not in the allowlist is `KillProcess` -- a denied syscall
-//! terminates the child outright with SIGSYS, so callers see a clean
+//! it in the child during `pre_exec`, after landlock. The action a blocked
+//! syscall gets is selected by `SeccompDenyAction`: `Fatal` (the default)
+//! terminates the child with SIGSYS -- so callers see a clean
 //! `ExitStatus.signal == SIGSYS` instead of a process limping on past an
-//! errno return.
+//! errno return, at the cost of a coredump -- while `SoftGap` / `Errno`
+//! trade that signal for `-ENOSYS` returns and no coredump. See
+//! `SeccompDenyAction` for the tradeoff.
 //!
 //! Build the BPF in the parent: filter compilation allocates and uses
 //! HashMaps, neither of which is safe between fork and exec. The compiled
@@ -25,7 +27,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
 
-use crate::{Error, SyscallProfile};
+use crate::{Error, SeccompDenyAction, SyscallProfile};
+
+/// Errno a blocked syscall returns under `SoftGap` / `Errno`. `ENOSYS`
+/// ("function not implemented") is the value probing programs already
+/// branch on when a syscall is missing, so a blocked syscall reads as
+/// "kernel doesn't have it" and callers take their fallback path.
+const DENY_ERRNO: u32 = libc::ENOSYS as u32;
 
 /// Compiles a profile to a stack of BPF layers the launcher installs in order.
 /// Two layers, so a denied syscall is classifiable from its coredump alone:
@@ -52,7 +60,22 @@ use crate::{Error, SyscallProfile};
 /// handler can survive (not execute -- just survive) an unclassified syscall,
 /// where KILL gave it no choice. The genuinely dangerous set stays on the
 /// uncatchable KILL layer, so this only softens the unclassified tail.
-pub fn compile(profile: &SyscallProfile) -> Result<Vec<BpfProgram>, Error> {
+pub fn compile(
+    profile: &SyscallProfile,
+    action: SeccompDenyAction,
+) -> Result<Vec<BpfProgram>, Error> {
+    // Per-layer action. Fatal keeps the loud original (deny KILL, gap
+    // TRAP); SoftGap softens only the gap tail to ENOSYS but keeps the
+    // dangerous deny set uncatchable; Errno softens both.
+    let deny_action = match action {
+        SeccompDenyAction::Fatal | SeccompDenyAction::SoftGap => SeccompAction::KillProcess,
+        SeccompDenyAction::Errno => SeccompAction::Errno(DENY_ERRNO),
+    };
+    let gap_action = match action {
+        SeccompDenyAction::Fatal => SeccompAction::Trap,
+        SeccompDenyAction::SoftGap | SeccompDenyAction::Errno => SeccompAction::Errno(DENY_ERRNO),
+    };
+
     let allow_names: Vec<&str> = match profile {
         SyscallProfile::Minimal => MINIMAL.to_vec(),
         SyscallProfile::Build => MINIMAL.iter().chain(BUILD_EXTRA.iter()).copied().collect(),
@@ -78,9 +101,8 @@ pub fn compile(profile: &SyscallProfile) -> Result<Vec<BpfProgram>, Error> {
 
     // Deny layer (skipped when empty: seccompiler rejects an empty rule map).
     if !deny.is_empty() {
-        let filter =
-            SeccompFilter::new(deny, SeccompAction::Allow, SeccompAction::KillProcess, arch)
-                .map_err(|e| Error::SeccompCompile(e.to_string()))?;
+        let filter = SeccompFilter::new(deny, SeccompAction::Allow, deny_action, arch)
+            .map_err(|e| Error::SeccompCompile(e.to_string()))?;
         layers.push(
             filter
                 .try_into()
@@ -88,8 +110,8 @@ pub fn compile(profile: &SyscallProfile) -> Result<Vec<BpfProgram>, Error> {
         );
     }
 
-    // Gap layer: allow the allowlist, TRAP everything else.
-    let filter = SeccompFilter::new(allow, SeccompAction::Trap, SeccompAction::Allow, arch)
+    // Gap layer: allow the allowlist, apply the gap action to everything else.
+    let filter = SeccompFilter::new(allow, gap_action, SeccompAction::Allow, arch)
         .map_err(|e| Error::SeccompCompile(e.to_string()))?;
     let mut gap: BpfProgram = filter
         .try_into()
@@ -763,6 +785,7 @@ mod tests {
     const BPF_RET_K: u16 = 0x06;
     const ACTION_MASK: u32 = 0xffff_0000;
     const RET_TRAP: u32 = 0x0003_0000;
+    const RET_ERRNO: u32 = 0x0005_0000;
     const RET_ALLOW: u32 = 0x7fff_0000;
     const RET_KILL_PROCESS: u32 = 0x8000_0000;
     const DATA_MASK: u32 = 0x0000_ffff;
@@ -776,7 +799,7 @@ mod tests {
 
     #[test]
     fn build_compiles_to_a_deny_then_gap_layer_stack() {
-        let layers = compile(&SyscallProfile::Build).unwrap();
+        let layers = compile(&SyscallProfile::Build, SeccompDenyAction::Fatal).unwrap();
         assert_eq!(layers.len(), 2, "expected deny + gap layers");
         let deny = rets(&layers[0]);
         let gap = rets(&layers[1]);
@@ -791,8 +814,52 @@ mod tests {
     }
 
     #[test]
+    fn softgap_keeps_deny_kill_but_makes_the_gap_return_enosys() {
+        let layers = compile(&SyscallProfile::Build, SeccompDenyAction::SoftGap).unwrap();
+        assert_eq!(layers.len(), 2, "expected deny + gap layers");
+        let deny = rets(&layers[0]);
+        let gap = rets(&layers[1]);
+        assert!(
+            deny.iter().any(|k| k & ACTION_MASK == RET_KILL_PROCESS),
+            "SoftGap must keep the dangerous deny set on KILL_PROCESS",
+        );
+        assert!(
+            !gap.iter().any(|k| k & ACTION_MASK == RET_TRAP),
+            "SoftGap must have no TRAP in the gap layer -- no coredump",
+        );
+        let enosys = RET_ERRNO | (DENY_ERRNO & DATA_MASK);
+        assert!(
+            gap.iter().any(|k| *k == enosys),
+            "SoftGap gap layer must return ENOSYS for un-allowlisted syscalls",
+        );
+    }
+
+    #[test]
+    fn errno_makes_both_deny_and_gap_return_enosys_and_never_traps() {
+        // The only KILL_PROCESS seccompiler emits is the inherent
+        // wrong-architecture guard, so we do not assert its absence; the
+        // behavioral claim is that neither the deny rules nor the gap
+        // default produce a fatal SIGSYS. A TRAP would cored a gap; assert
+        // there is none, and that both layers return ENOSYS.
+        let layers = compile(&SyscallProfile::Build, SeccompDenyAction::Errno).unwrap();
+        assert_eq!(layers.len(), 2, "expected deny + gap layers");
+        let enosys = RET_ERRNO | (DENY_ERRNO & DATA_MASK);
+        for layer in &layers {
+            let ks = rets(layer);
+            assert!(
+                !ks.iter().any(|k| k & ACTION_MASK == RET_TRAP),
+                "Errno must not TRAP -- no coredump anywhere",
+            );
+            assert!(
+                ks.iter().any(|k| *k == enosys),
+                "each layer must return ENOSYS for the syscalls it blocks",
+            );
+        }
+    }
+
+    #[test]
     fn every_gap_trap_carries_the_classification_tag() {
-        let layers = compile(&SyscallProfile::Build).unwrap();
+        let layers = compile(&SyscallProfile::Build, SeccompDenyAction::Fatal).unwrap();
         let gap = &layers[layers.len() - 1];
         let traps: Vec<u32> = rets(gap)
             .into_iter()

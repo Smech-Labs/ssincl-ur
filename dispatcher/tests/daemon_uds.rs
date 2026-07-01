@@ -42,6 +42,7 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
         attestation_key_seed_hex: None,
         scratch_repo_root: None,
         license_reference_dir: None,
+        seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),

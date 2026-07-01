@@ -119,6 +119,17 @@ pub struct Config {
     /// bundled corpus only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license_reference_dir: Option<PathBuf>,
+    /// Fleet-default seccomp deny action for every build sandbox:
+    /// `"fatal"` (the default -- a blocked syscall kills the child with
+    /// SIGSYS and the kernel writes a coredump), `"softgap"` (dangerous
+    /// syscalls still die, but the unclassified gap tail returns ENOSYS
+    /// with no coredump), or `"errno"` (every blocked syscall returns
+    /// ENOSYS; no seccomp coredumps at all). A recipe's `[build] seccomp`
+    /// overrides this per package. Dial it to `softgap`/`errno` to stop
+    /// the coredump churn from `make check` suites that poke
+    /// un-allowlisted syscalls. See `pkg_build::SeccompDenyAction`.
+    #[serde(default)]
+    pub seccomp_deny_action: pkg_build::SeccompDenyAction,
     /// Builder garbage-collection policy for `<state_dir>/work/` and
     /// `<state_dir>/logs/`. Defaults are sane for a single dev host;
     /// the section may be omitted entirely.
@@ -463,6 +474,7 @@ mod tests {
             attestation_key_seed_hex: None,
             scratch_repo_root: scratch,
             license_reference_dir: None,
+            seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
             gc: GcConfig::default(),
             interrupt_retry_cap: default_interrupt_retry_cap(),
             converge: ConvergeConfig::default(),
@@ -565,6 +577,31 @@ mod tests {
         // Omitted [converge] / [gc] sections fall back to their defaults.
         assert_eq!(c.converge, ConvergeConfig::default());
         assert_eq!(c.gc, GcConfig::default());
+        // Omitted seccomp_deny_action defaults to Fatal (today's behavior).
+        assert_eq!(
+            c.seccomp_deny_action,
+            pkg_build::SeccompDenyAction::Fatal
+        );
+    }
+
+    #[test]
+    fn config_parses_seccomp_deny_action_by_name() {
+        let toml_src = r#"
+            socket_path = "/x/api.sock"
+            state_dir = "/x/state"
+            auth_verify_key_hex = "00"
+            seccomp_deny_action = "softgap"
+        "#;
+        let c: Config = toml::from_str(toml_src).expect("parse");
+        assert_eq!(c.seccomp_deny_action, pkg_build::SeccompDenyAction::SoftGap);
+        // An unknown spelling is a hard parse error, not a silent default.
+        let bad = r#"
+            socket_path = "/x/api.sock"
+            state_dir = "/x/state"
+            auth_verify_key_hex = "00"
+            seccomp_deny_action = "loud"
+        "#;
+        assert!(toml::from_str::<Config>(bad).is_err());
     }
 
     #[test]

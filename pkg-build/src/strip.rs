@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use pkg_format::FileEntry;
 use pkg_sandbox::{
-    Command, FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, UidMap,
+    Command, FsAccess, FsRule, NetMode, SandboxSpec, SeccompDenyAction, SyscallProfile, UidMap,
     spawn_command_streaming,
 };
 use pkg_strip::{Separator, StripConfig};
@@ -153,6 +153,9 @@ impl SandboxEuStrip {
                 FsRule::new(&self.staging_in_sandbox, FsAccess::RW),
             ],
             syscall_allow: SyscallProfile::Build,
+            // Our own eu-strip pass -- a fixed toolchain that never pokes a
+            // gap syscall, so keep the loud default.
+            seccomp_deny_action: SeccompDenyAction::Fatal,
             net: NetMode::None,
             uid_map: self.uid_map.clone(),
             working_dir: self.staging_in_sandbox.clone(),

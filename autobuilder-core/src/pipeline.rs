@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use autobuilder_classify::{default_classifier, from_overrides};
 use autobuilder_cve::CveGroup;
 use autobuilder_license::{LicenseReport, builtin_store, detect_with_store_filtered};
-use pkg_build::{BuildOutput, Phase, StripPolicy};
+use pkg_build::{BuildOutput, Phase, SeccompDenyAction, StripPolicy};
 use pkg_format::{
     Capability, Deps, Drops, FileEntry, License, LicenseFileEntry, Manifest, Meta,
     MultiInstallable, PackageHeader, PayloadRef, ProvideAttrs, Signature,
@@ -85,6 +85,13 @@ pub struct RunConfig {
     /// whether the host happens to ship eu-strip. See
     /// `docs/design/debuginfo.md`.
     pub strip: StripPolicy,
+    /// Fleet-default seccomp deny action (the dispatch.toml global). A
+    /// recipe's `[build] seccomp` overrides this per-package; when the
+    /// recipe is silent, every phase and the check run use this value.
+    /// Defaults to `Fatal` (SIGSYS + coredump) -- callers dial it to
+    /// `SoftGap` / `Errno` to stop the coredump churn. See
+    /// `SeccompDenyAction`.
+    pub seccomp: SeccompDenyAction,
     /// Optional directory of SPDX reference texts (`<id>.txt`,
     /// operator-seeded via `make license-corpus` -- the same set
     /// license-api loads) that extends the bundled license-template
@@ -381,12 +388,17 @@ pub fn run_with_progress(
             )
         })
     });
+    // Resolve the seccomp deny action: a recipe `[build] seccomp` wins,
+    // else the dispatch.toml fleet default carried on `config.seccomp`.
+    // The build phases and the (later) check run share the same value.
+    let seccomp = tree.overrides.build.seccomp.unwrap_or(config.seccomp);
     let outputs = execute_build_plans(
         plans,
         &config.work_root,
         phase_timeout,
         build_hostname,
         config.strip,
+        seccomp,
         on_phase,
     )?;
     // Post-build runner resolution: a `[check].runner` force-pick wins, else
@@ -403,7 +415,12 @@ pub fn run_with_progress(
         if let Some(cmd) = swapped {
             plan.command = cmd;
         }
-        CheckPlanned { probe, runner, plan }
+        CheckPlanned {
+            probe,
+            runner,
+            plan,
+            seccomp,
+        }
     });
     eprintln!(
         "autobuilder-core: build complete, {} probe(s) produced output:",
@@ -650,9 +667,11 @@ pub fn run_check(
     planned: &CheckPlanned,
     timeout: Option<std::time::Duration>,
 ) -> Result<crate::check_parse::CheckResult, Error> {
-    let run = pkg_build::run_check(&planned.plan, timeout).map_err(|e| Error::BuildFailed {
-        probe: planned.probe.clone(),
-        message: format!("check launch failed: {e}"),
+    let run = pkg_build::run_check(&planned.plan, timeout, planned.seccomp).map_err(|e| {
+        Error::BuildFailed {
+            probe: planned.probe.clone(),
+            message: format!("check launch failed: {e}"),
+        }
     })?;
     Ok(crate::check_parse::classify(
         &planned.runner,
@@ -1822,6 +1841,7 @@ fn execute_build_plans(
     phase_timeout: Option<std::time::Duration>,
     hostname: Option<String>,
     strip: StripPolicy,
+    seccomp: SeccompDenyAction,
     on_phase: Option<&dyn Fn(&str, pkg_build::PhaseBoundary)>,
 ) -> Result<Vec<(String, BuildOutput)>, Error> {
     let staging_root = work_root.join("staging");
@@ -1844,6 +1864,7 @@ fn execute_build_plans(
             phase_timeout,
             hostname.clone(),
             strip,
+            seccomp,
             on_phase,
         )
         .map_err(|e| {

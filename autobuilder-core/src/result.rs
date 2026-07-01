@@ -38,6 +38,11 @@ pub struct CheckPlanned {
     /// force-pick. Usually equals `probe` for build-system checks.
     pub runner: String,
     pub plan: pkg_build::CheckPlan,
+    /// Seccomp deny action resolved for this package (recipe `[build]
+    /// seccomp` over the dispatch.toml fleet default). The check run --
+    /// dominated by test-suite binaries that poke un-allowlisted syscalls
+    /// -- honors it just like the build phases did.
+    pub seccomp: pkg_build::SeccompDenyAction,
 }
 
 /// A non-fatal observation surfaced from a run.

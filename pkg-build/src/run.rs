@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Command, FsAccess, FsRule, NetMode, SandboxSpec, SyscallProfile, spawn_command_streaming,
+    Command, FsAccess, FsRule, NetMode, SandboxSpec, SeccompDenyAction, SyscallProfile,
+    spawn_command_streaming,
 };
 
 use crate::canonical::{SOURCE_DATE_EPOCH, canonical_base_env, env_hash, merge_env};
@@ -83,7 +84,15 @@ pub fn run_with_strip(
     hostname: Option<String>,
     strip: StripPolicy,
 ) -> Result<BuildOutput, Error> {
-    run_with_strip_cb(plan, staging, phase_timeout, hostname, strip, None)
+    run_with_strip_cb(
+        plan,
+        staging,
+        phase_timeout,
+        hostname,
+        strip,
+        SeccompDenyAction::Fatal,
+        None,
+    )
 }
 
 /// Boundary handed to a phase-progress callback: `Start` fires just
@@ -105,6 +114,7 @@ pub fn run_with_strip_cb(
     phase_timeout: Option<Duration>,
     hostname: Option<String>,
     strip: StripPolicy,
+    seccomp: SeccompDenyAction,
     on_phase: Option<&dyn Fn(&str, PhaseBoundary)>,
 ) -> Result<BuildOutput, Error> {
     let phase_timeout = phase_timeout.unwrap_or(PHASE_TIMEOUT);
@@ -155,6 +165,7 @@ pub fn run_with_strip_cb(
             plan.work_dir.clone(),
             phase_timeout,
             hostname.clone(),
+            seccomp,
         )?;
         if let Some(cb) = on_phase {
             cb(phase.name(), PhaseBoundary::Start);
@@ -247,7 +258,11 @@ pub fn run_with_strip_cb(
 /// posture as a `Phase::Check`: network denied, operator (not root) uid, no
 /// write to staging. The only `Err` is a sandbox-launch failure -- the suite
 /// never started.
-pub fn run_check(plan: &CheckPlan, timeout: Option<Duration>) -> Result<CheckRun, Error> {
+pub fn run_check(
+    plan: &CheckPlan,
+    timeout: Option<Duration>,
+    seccomp: SeccompDenyAction,
+) -> Result<CheckRun, Error> {
     let timeout = timeout.unwrap_or(PHASE_TIMEOUT);
     let combined = merge_env(&canonical_base_env(), &plan.env);
 
@@ -264,6 +279,7 @@ pub fn run_check(plan: &CheckPlan, timeout: Option<Duration>) -> Result<CheckRun
         plan.work_dir.clone(),
         timeout,
         plan.hostname.clone(),
+        seccomp,
     )?;
 
     let mut trace: Vec<u8> = Vec::new();
@@ -393,10 +409,12 @@ fn phase_spec(
     work_dir: Option<std::path::PathBuf>,
     timeout: Duration,
     hostname: Option<String>,
+    seccomp: SeccompDenyAction,
 ) -> Result<SandboxSpec, crate::Error> {
     Ok(SandboxSpec {
         fs_allow: fs_allow_for_phase(phase, source_tree, staging),
         syscall_allow: SyscallProfile::Build,
+        seccomp_deny_action: seccomp,
         net: effective_net_for_phase(phase, plan_net),
         uid_map: uid_map_for_phase(phase)?,
         working_dir: source_tree.to_path_buf(),
@@ -558,6 +576,7 @@ mod tests {
             None,
             PHASE_TIMEOUT,
             None,
+            SeccompDenyAction::Fatal,
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.sysroot, Some(sysroot));
@@ -580,6 +599,7 @@ mod tests {
             None,
             PHASE_TIMEOUT,
             None,
+            SeccompDenyAction::Fatal,
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.sysroot, None);
@@ -604,6 +624,7 @@ mod tests {
             Some(wd.clone()),
             PHASE_TIMEOUT,
             None,
+            SeccompDenyAction::Fatal,
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.work_dir, Some(wd));
@@ -892,6 +913,7 @@ mod tests {
             None,
             custom,
             None,
+            SeccompDenyAction::Fatal,
         )
         .expect("Build phase is infallible");
         assert_eq!(spec.timeout, custom);

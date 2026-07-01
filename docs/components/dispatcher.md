@@ -271,6 +271,15 @@ pub struct Config {
     pub max_parallel_builds: usize,
     pub max_parallel_composes: usize,
     pub auth_verify_key_hex: String,
+    // Fleet-default seccomp deny action for every build sandbox:
+    // "fatal" (default; blocked syscall -> SIGSYS + coredump), "softgap"
+    // (dangerous syscalls still die, the unclassified gap tail returns
+    // ENOSYS with no coredump), or "errno" (all blocked syscalls return
+    // ENOSYS). A recipe's `[build] seccomp` overrides per package. Dial to
+    // "softgap"/"errno" to stop coredump churn from `make check` suites
+    // poking un-allowlisted syscalls. Threaded into the pipeline's
+    // RunConfig; see pkg-sandbox's SeccompDenyAction.
+    pub seccomp_deny_action: SeccompDenyAction, // default "fatal"
     pub gc: GcConfig,             // builder work-dir / log retention
     // ...
 }

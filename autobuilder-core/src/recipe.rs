@@ -18,6 +18,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use pkg_build::SeccompDenyAction;
+
 use autobuilder_classify::{ClassifyOverrides, Pattern, Rule, Target};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -166,6 +168,13 @@ pub struct BuildSection {
     /// marker (`configure`, `CMakeLists.txt`, ...) is present, so a
     /// custom makefile can sit beside an in-tree one without colliding.
     pub makefile: Option<String>,
+    /// Per-recipe override of the seccomp deny action (`[build] seccomp =
+    /// "fatal" | "softgap" | "errno"`). `None` means "defer to the fleet
+    /// default from dispatch.toml". Set it to pin a recipe's behavior --
+    /// `fatal` for a build whose configure probes must fail loudly, or
+    /// `softgap`/`errno` for a noisy test suite that would otherwise flood
+    /// the host with SIGSYS coredumps. See `SeccompDenyAction`.
+    pub seccomp: Option<SeccompDenyAction>,
 }
 
 impl Default for BuildSection {
@@ -175,6 +184,7 @@ impl Default for BuildSection {
             timeout_secs: None,
             hardening: true,
             makefile: None,
+            seccomp: None,
         }
     }
 }
@@ -442,6 +452,12 @@ struct RawBuild {
     /// Replacement Makefile body for recipes with no usable build system.
     #[serde(default)]
     makefile: Option<String>,
+    /// Per-recipe seccomp deny action: "fatal" | "softgap" | "errno".
+    /// serde validates the spelling against the enum at parse time; the
+    /// JSON schema documents it as a string.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    seccomp: Option<SeccompDenyAction>,
 }
 
 impl Default for RawBuild {
@@ -451,6 +467,7 @@ impl Default for RawBuild {
             timeout_secs: None,
             hardening: true,
             makefile: None,
+            seccomp: None,
         }
     }
 }
@@ -727,6 +744,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             timeout_secs: raw.build.timeout_secs,
             hardening: raw.build.hardening,
             makefile: raw.build.makefile,
+            seccomp: raw.build.seccomp,
         },
         check: CheckSection {
             enabled: raw.check.enabled,
@@ -1315,6 +1333,48 @@ sha256 = "{SHA}"
         assert!(parse_recipe(&root).unwrap().build.hardening);
         write(&root.join("recipe.toml"), &body("\n[build]\nhardening = false\n"));
         assert!(!parse_recipe(&root).unwrap().build.hardening);
+    }
+
+    #[test]
+    fn build_seccomp_parses_the_three_actions_and_defaults_to_none() {
+        use pkg_build::SeccompDenyAction;
+        let (_td, root) = minimal_recipe_dir();
+        let body = |build: &str| {
+            format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+{build}"#
+            )
+        };
+        // Absent -> None (defer to the dispatch.toml fleet default).
+        write(&root.join("recipe.toml"), &body(""));
+        assert_eq!(parse_recipe(&root).unwrap().build.seccomp, None);
+        for (word, action) in [
+            ("fatal", SeccompDenyAction::Fatal),
+            ("softgap", SeccompDenyAction::SoftGap),
+            ("errno", SeccompDenyAction::Errno),
+        ] {
+            write(
+                &root.join("recipe.toml"),
+                &body(&format!("\n[build]\nseccomp = \"{word}\"\n")),
+            );
+            assert_eq!(parse_recipe(&root).unwrap().build.seccomp, Some(action));
+        }
+        // An unknown spelling is a serde-level parse error, not a silent
+        // default.
+        write(
+            &root.join("recipe.toml"),
+            &body("\n[build]\nseccomp = \"loud\"\n"),
+        );
+        assert!(parse_recipe(&root).is_err());
     }
 
     #[test]

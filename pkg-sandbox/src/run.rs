@@ -199,7 +199,7 @@ where
     // Raw hostname bytes (no NUL: sethostname takes an explicit length),
     // pre-allocated before fork so pre_exec stays async-signal-safe.
     let hostname_bytes: Option<Vec<u8>> = spec.hostname.as_ref().map(|h| h.as_bytes().to_vec());
-    let seccomp_bpf = seccomp_apply::compile(&spec.syscall_allow)?;
+    let seccomp_bpf = seccomp_apply::compile(&spec.syscall_allow, spec.seccomp_deny_action)?;
     // Build sysroot bind-mount specs in the parent (allocation-
     // friendly context). pre_exec runs in async-signal-safe context
     // and consumes these as already-null-terminated bytes.
