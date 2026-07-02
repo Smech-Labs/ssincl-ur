@@ -37,7 +37,7 @@ pub use pkg_sign::PrivateKey;
 /// `pkg-sandbox` to surface the per-job host work directory at.
 /// Constant by convention: every host the fleet builds on agrees
 /// on this value, so any string a build embeds in a delivered
-/// file (CFLAGS `-ffile-prefix-map` argument text, libtool `.la`
+/// file (CFLAGS `-fmacro-prefix-map` argument text, libtool `.la`
 /// paths, pkg-config `.pc` paths, `getcwd()` captures, DWARF
 /// `__FILE__` macros) ends up host-invariant. Zero host setup:
 /// pkg-sandbox creates a tmpfs root inside the userns child and

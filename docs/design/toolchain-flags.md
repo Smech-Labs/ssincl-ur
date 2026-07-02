@@ -114,7 +114,14 @@ Flags are injected by *appending* to recipe `CFLAGS` / `CXXFLAGS` /
 `RUSTFLAGS`, never by reserving the whole variable (see
 [`build.md`](build.md#build-path-canonicalization)). Build-path
 determinism stays the job of the sandbox `/build` pivot; the
-`-ffile-prefix-map` family remains complementary, not load-bearing.
+`-f*-prefix-map` family remains complementary, not load-bearing. The
+global line uses `-fmacro-prefix-map` (only `__FILE__`/assert strings),
+deliberately *not* `-ffile-prefix-map`: the latter also rewrites the
+DWARF comp-dir, and `debugsrc` generation needs the comp-dir to stay the
+absolute `/build/...` the pivot pins so `debugedit` can rewrite it to
+`/usr/src/debug/<N>-<V>` (see [`debuginfo.md`](debuginfo.md)). The pivot
+alone already makes `/build` host-invariant, so keeping it in the debug
+info costs no reproducibility.
 `-frandom-seed`, when a package needs it, is derived deterministically
 from the recipe NVR. LTO is reproducible under the gate but doubles
 build time; that cost is part of why LTO is opt-in.

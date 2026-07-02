@@ -1517,7 +1517,7 @@ command = "/usr/bin/make"
         assert!(off.contains("-march=x86-64-v2"));
         assert_eq!(
             off,
-            "-ffile-prefix-map=/src=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition"
+            "-fmacro-prefix-map=/src=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition"
         );
     }
 
@@ -1769,7 +1769,7 @@ command = "/usr/bin/make"
             .unwrap()
             .1;
         assert!(!cflags.contains("-march=x86-64-v2"));
-        assert_eq!(cflags, "-ffile-prefix-map=/src=. -frandom-seed=0 -g -O2");
+        assert_eq!(cflags, "-fmacro-prefix-map=/src=. -frandom-seed=0 -g -O2");
     }
 
     #[test]

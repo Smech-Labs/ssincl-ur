@@ -53,7 +53,7 @@ SOURCE_DATE_EPOCH = "$source_date_epoch"
 # shadows the default tail but keeps the prepend). Values are governed by
 # docs/design/toolchain-flags.md.
 [env.repro]
-cflags_prepend = ["-ffile-prefix-map=$src=.", "-frandom-seed=0"]
+cflags_prepend = ["-fmacro-prefix-map=$src=.", "-frandom-seed=0"]
 cflags_default = ["-g", "-O2"]
 ldflags_prepend = ["-Wl,--build-id=sha1"]
 
