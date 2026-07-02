@@ -4,6 +4,24 @@ spec = "docs/components/pkg-build.md"
 progress_pct = 99
 last_updated = "2026-07-01"
 notes = """
+2026-07-01: debugsrc generation wired into the strip pass. SandboxDebugedit
+runs the buildroot's /usr/bin/debugedit in the same sandbox as eu-strip
+(shared strip_sandbox_spec); it rewrites each .debug comp-dir to
+/usr/src/debug/<N>-<V> and emits the source list, while the source copy is
+done host-side in pkg_strip::generate_debugsrc. New public DebugsrcRequest
+{name, version, required}; strip_staging gained source_tree (the in-sandbox
+/build comp-dir base) and a debugsrc param; run_with_strip_cb gained a
+debugsrc param (wrappers pass None). Missing debugedit is a hard error when
+required, else a warning. New Error::DebugsrcToolUnavailable. Enablement is
+in autobuilder-core (URLINUX_DEBUGSRC env toggle, off by default); this path
+only activates when a request is passed. Deferred coverage gap: the in-
+sandbox SandboxDebugedit path (debugedit_available, rewrite_and_list, and the
+two availability-negations in strip_staging) survives mutation for the same
+reason SandboxEuStrip's live path does -- it needs a real-kernel integration
+test with the actual tool + userns + a real DWARF ELF. strip.rs mutants: 10
+missed, all in these sandbox live paths; 10 caught, 4 unviable. The pure
+gating/plumbing is covered.
+
 2026-07-01: seccomp deny action threaded through the run path. run_with_strip_cb
 and run_check gained a SeccompDenyAction param (positioned like phase_timeout);
 phase_spec sets it on the SandboxSpec for every phase. Fatal (default) keeps

@@ -4,6 +4,23 @@ spec = "docs/design/debuginfo.md"
 progress_pct = 90
 last_updated = "2026-06-30"
 notes = """
+2026-06-30: debugsrc core reworked to debugedit's real -l semantics, and
+pkg-build wiring landed. Read tools/debugedit.c: -l writes the source list
+with the -b base already stripped (skip_dir_prefix), so listed paths are
+relative to the build-tree root, not absolute /build/... paths.
+DebugsrcConfig gained source_root (host dir the relative paths are read
+from; equals base_dir with no sandbox pivot); base_dir is now only the
+editor's -b argument. debugsrc_dest_path(dest_dir, rel) validates a
+relative path (single component check subsumes empty/absolute/../empty)
+and joins under dest_dir. generate_debugsrc joins each listed rel onto
+source_root to read and dest_dir to write. Still 32 tests, 100% mutation
+kill on lib.rs + layout.rs (66 caught, 1 unviable, 0 missed). The
+autobuilder-core comp-dir canon was swapped to -fmacro-prefix-map so the
+DWARF comp-dir stays absolute /build for this to work (4acba119). pkg-build
+now runs debugedit in-sandbox via SandboxDebugedit; this crate's side is
+done. Remaining other-lane item: the autobuilder-classify
+/usr/src/debug/** -> debugsrc rule.
+
 2026-06-30: debugsrc generation core landed (this crate's lane).
 generate_debugsrc(staging, &[StrippedBinary], &dyn DebugEditor,
 &DebugsrcConfig): for each stripped binary it runs the editor on the
