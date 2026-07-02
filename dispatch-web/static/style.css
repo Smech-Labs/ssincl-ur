@@ -1789,3 +1789,5 @@ button.chip mark.booked-term { font-size: inherit; }
 }
 .search-hit .search-pkg { flex: 0 0 auto; }
 .search-hit .search-repo-tag { font-size: 0.85em; }
+.search-hit .search-recipe-reg { flex: 0 0 auto; font-size: 0.9em; }
+.search-hit .search-recipe-vr { flex: 0 0 auto; font-family: var(--mono); font-size: 0.9em; }

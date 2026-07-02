@@ -11461,8 +11461,9 @@
   ];
 
   // A recipe source_key is /.../recipes/<registry>/recipes/<name>/recipe.toml;
-  // turn it into the SPA recipe-detail route. Null if it does not match.
-  function recipeHrefFromSourceKey(sk) {
+  // pull out the registry + name and the SPA recipe-detail route. Null if it
+  // does not match that shape.
+  function recipeRefFromSourceKey(sk) {
     if (!sk) return null;
     const segs = sk.split("/").filter(Boolean);
     const n = segs.length;
@@ -11471,7 +11472,11 @@
     }
     const registry = segs[n - 4];
     const name = segs[n - 2];
-    return `#/registries/${encodeURIComponent(registry)}/recipes/${encodeURIComponent(name)}`;
+    return {
+      registry,
+      name,
+      href: `#/registries/${encodeURIComponent(registry)}/recipes/${encodeURIComponent(name)}`,
+    };
   }
 
   async function fetchSearch(qs) {
@@ -11600,37 +11605,41 @@
       );
       const list = h("ul", { class: "search-hits" });
       for (const hit of g.hits) {
-        const shown = hit.text.length > 200 ? hit.text.slice(0, 200) + "..." : hit.text;
-        const ns = hit.namespace ? `${hit.namespace}:` : "";
-        const nvr = hit.release
-          ? `${hit.package}-${hit.version}-${hit.release}`
-          : `${hit.package}-${hit.version}`;
-        let textEl, ownerEl;
+        let li;
         if (g.kind === "recipe_name") {
-          // A recipe hit points at its recipe, not a published package. The
-          // registry + name come straight from the source_key
-          // (/.../recipes/<registry>/recipes/<name>/recipe.toml).
-          const href = recipeHrefFromSourceKey(hit.source_key);
-          textEl = null;
-          ownerEl = href ? h("a", { href }, nvr) : h("span", null, nvr);
+          // A recipe hit IS the recipe, not a published package: show the
+          // recipe name (coloured as a recipe, linked to its recipe page),
+          // its registry, and the recipe content's version-release.
+          const ref = recipeRefFromSourceKey(hit.source_key);
+          const nameEl = ref
+            ? h("a", { class: "id-recipe", href: ref.href }, hit.package)
+            : h("span", { class: "id-recipe" }, hit.package);
+          const vr = hit.release ? `${hit.version}-${hit.release}` : hit.version;
+          li = h(
+            "li",
+            { class: "search-hit" },
+            h("span", { class: "search-text" }, nameEl),
+            ref ? h("span", { class: "search-recipe-reg id-registry" }, ref.registry) : null,
+            vr ? h("span", { class: "search-recipe-vr fg-mute" }, vr) : null,
+          );
         } else {
+          const shown = hit.text.length > 200 ? hit.text.slice(0, 200) + "..." : hit.text;
+          const ns = hit.namespace ? `${hit.namespace}:` : "";
           const pkgHref = hit.release
             ? `#/packages/${encodeURIComponent(hit.package)}/${encodeURIComponent(hit.version)}/${encodeURIComponent(hit.release)}`
             : null;
-          textEl = h("span", { class: "search-text" }, `${ns}${shown}`);
-          ownerEl = pkgHref
+          const pkgEl = pkgHref
             ? h("a", { href: pkgHref }, `${hit.package} ${hit.version}`)
             : h("span", null, `${hit.package} ${hit.version}`);
-        }
-        list.appendChild(
-          h(
+          li = h(
             "li",
             { class: "search-hit" },
-            textEl,
-            h("span", { class: "search-pkg" }, ownerEl),
+            h("span", { class: "search-text" }, `${ns}${shown}`),
+            h("span", { class: "search-pkg" }, pkgEl),
             hit.repo ? h("span", { class: "search-repo-tag fg-mute" }, hit.repo) : null,
-          ),
-        );
+          );
+        }
+        list.appendChild(li);
       }
       sec.appendChild(list);
       slot.appendChild(sec);
