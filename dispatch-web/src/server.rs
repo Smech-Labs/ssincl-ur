@@ -771,8 +771,8 @@ struct SearchQuery {
     /// The search text. Tokenized by repo-search's path/soname-aware matcher;
     /// a trailing `*` is a prefix query.
     q: Option<String>,
-    /// Narrow to one document kind (file|provides|requires|recipe_flag|
-    /// source_url|patch|package). Omitted == all kinds, grouped.
+    /// Narrow to one document kind (file|provides|requires|recipe_name|
+    /// recipe_flag|source_url|patch|package). Omitted == all kinds, grouped.
     kind: Option<String>,
     /// Scope to one repo by name. Omitted == all repos.
     repo: Option<String>,

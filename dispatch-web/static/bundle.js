@@ -11453,6 +11453,7 @@
     ["file", "Files"],
     ["provides", "Provides"],
     ["requires", "Requires"],
+    ["recipe_name", "Recipe names"],
     ["recipe_flag", "Recipe flags"],
     ["source_url", "Source URLs"],
     ["patch", "Patches"],

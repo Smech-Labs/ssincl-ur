@@ -70,6 +70,7 @@ const KINDS: &[(Kind, &str, &str)] = &[
     (Kind::File, "file", "Files"),
     (Kind::Provides, "provides", "Provides"),
     (Kind::Requires, "requires", "Requires"),
+    (Kind::RecipeName, "recipe_name", "Recipe names"),
     (Kind::RecipeFlag, "recipe_flag", "Recipe flags"),
     (Kind::SourceUrl, "source_url", "Source URLs"),
     (Kind::Patch, "patch", "Patches"),
