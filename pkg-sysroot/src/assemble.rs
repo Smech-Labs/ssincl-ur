@@ -32,6 +32,17 @@ pub struct AssembleRequest<'a> {
     /// manifest in the chosen stage repo"; multi-version stage repos
     /// will surface as `MultipleVersions` when that grows.
     pub install: &'a [String],
+    /// Named-pointer version pins, keyed by package name (a pin binds
+    /// every subpackage of that name to one `(version, release)`). A
+    /// name present here is resolved to *exactly* that N-V-R -- a repo
+    /// holding only some other N-V-R is treated as not having the
+    /// package (fall through the chain), and a pin matched nowhere is a
+    /// hard `PackageNotFound`. A name absent here keeps the legacy
+    /// max-over-available behaviour. This is the build-time realisation
+    /// of the named-pointer rule in `docs/design/downgrades.md` /
+    /// `docs/design/closure-resolution.md`: a superseded higher N-V-R
+    /// left on disk is never silently chosen over the named one.
+    pub pins: &'a std::collections::BTreeMap<String, (String, u32)>,
     /// Target directory for the assembled sysroot. Created if
     /// absent; pre-existing files are preserved (the user is
     /// responsible for clearing the dir if they want a clean
@@ -154,7 +165,7 @@ pub fn assemble_deferred_dir_chmod(
                     return;
                 }
                 let spec = &req.install[i];
-                match extract_one(spec, req.stage_repos, req.sysroot) {
+                match extract_one(spec, req.stage_repos, req.sysroot, req.pins) {
                     Ok(r) => results.lock().unwrap().push(r),
                     Err(e) => {
                         let mut slot = first_err.lock().unwrap();
@@ -185,6 +196,7 @@ fn extract_one(
     spec: &str,
     stage_repos: &[&Path],
     sysroot: &Path,
+    pins: &std::collections::BTreeMap<String, (String, u32)>,
 ) -> Result<(InstalledPackage, u64, Vec<(PathBuf, u32)>), Error> {
     let (name, subpkg) = match spec.split_once('/') {
         Some((n, s)) => (n.to_string(), s.to_string()),
@@ -192,8 +204,10 @@ fn extract_one(
     };
     // Walk the priority chain: first repo that has this
     // (name, subpkg) wins. stage-dev typically comes first so
-    // urlinux-built packages shadow the bootstrap seed.
-    let (resolved_repo, manifest_path) = resolve_manifest(stage_repos, &name, &subpkg)?;
+    // urlinux-built packages shadow the bootstrap seed. A pin binds
+    // the resolution to one N-V-R (named-pointer selection).
+    let (resolved_repo, manifest_path) =
+        resolve_manifest(stage_repos, &name, &subpkg, pins.get(&name))?;
     let (manifest, manifest_sha256) = load_manifest(&manifest_path)?;
     let payload = repo_layout::data_path(resolved_repo, &manifest.payload.sha256)
         .map_err(|e| {
@@ -258,11 +272,12 @@ fn resolve_manifest<'a>(
     stage_repos: &'a [&'a Path],
     name: &str,
     subpkg: &str,
+    pin: Option<&(String, u32)>,
 ) -> Result<(&'a Path, PathBuf), Error> {
     let mut last_err: Option<Error> = None;
     for repo in stage_repos {
         let pkgs_dir = repo.join("pkgs");
-        match find_manifest(&pkgs_dir, name, subpkg) {
+        match find_manifest(&pkgs_dir, name, subpkg, pin) {
             Ok(p) => return Ok((repo, p)),
             Err(e @ Error::PackageNotFound { .. }) => {
                 last_err = Some(e);
@@ -289,8 +304,19 @@ fn resolve_manifest<'a>(
 /// string: a plain path sort orders them lexically, so release "9" would
 /// beat "11" and a soname change carried by a release bump (libxcrypt
 /// 4.5.2 rel 11 = so.2 vs rel 9 = so.1) would silently assemble the stale
-/// build. Proper version-constraint selection is a future caller concern.
-fn find_manifest(pkgs_dir: &Path, name: &str, subpkg: &str) -> Result<PathBuf, Error> {
+/// build.
+///
+/// When `pin` is `Some((version, release))` the max is taken only over
+/// the manifests at exactly that N-V-R (across archs); a repo holding no
+/// such build reports `PackageNotFound` so the caller falls through the
+/// priority chain. This is named-pointer selection: a superseded higher
+/// build lingering on disk is never chosen over the pinned one.
+fn find_manifest(
+    pkgs_dir: &Path,
+    name: &str,
+    subpkg: &str,
+    pin: Option<&(String, u32)>,
+) -> Result<PathBuf, Error> {
     // The on-disk dir mirrors the path-encoded form of the logical
     // subpkg name (see repo_layout::encode_subpkg_path); going from
     // a logical name to a path requires encoding first, otherwise
@@ -314,6 +340,29 @@ fn find_manifest(pkgs_dir: &Path, name: &str, subpkg: &str) -> Result<PathBuf, E
     // compare release lexically ("9" > "11") and rank a pre-release
     // ("1.0~rc1") above its own release.
     let candidates: Vec<PathBuf> = walk_pkg_metas(&pkg_dir)?;
+    let candidates: Vec<PathBuf> = match pin {
+        Some((pv, pr)) => candidates
+            .into_iter()
+            .filter(|c| {
+                let (v, r, _) = manifest_fields(c, &pkg_dir);
+                v == *pv && r == u64::from(*pr)
+            })
+            .collect(),
+        None => candidates,
+    };
+    // A pin matched by no on-disk build reads as "this repo does not
+    // have the package at the named N-V-R" -- PackageNotFound so the
+    // chain falls through, exactly like an absent pkg dir.
+    if pin.is_some() && candidates.is_empty() {
+        return Err(Error::PackageNotFound {
+            name: name.into(),
+            subpkg: subpkg.into(),
+            root: pkgs_dir
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| pkgs_dir.to_path_buf()),
+        });
+    }
     candidates
         .into_iter()
         .max_by(|a, b| manifest_cmp(a, b, &pkg_dir))
@@ -438,7 +487,7 @@ mod tests {
     fn find_manifest_returns_pkgnotfound_when_dir_missing() {
         let tmp = tempfile::tempdir().unwrap();
         fs::create_dir_all(tmp.path().join("pkgs")).unwrap();
-        let err = find_manifest(&tmp.path().join("pkgs"), "ghost", "bin").unwrap_err();
+        let err = find_manifest(&tmp.path().join("pkgs"), "ghost", "bin", None).unwrap_err();
         assert!(
             matches!(&err, Error::PackageNotFound { name, subpkg, .. }
                 if name == "ghost" && subpkg == "bin"),
@@ -451,7 +500,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("pkgs/foo/bin");
         fs::create_dir_all(&p).unwrap();
-        let err = find_manifest(&tmp.path().join("pkgs"), "foo", "bin").unwrap_err();
+        let err = find_manifest(&tmp.path().join("pkgs"), "foo", "bin", None).unwrap_err();
         assert!(
             matches!(&err, Error::PackageDirEmpty { name, subpkg, .. }
                 if name == "foo" && subpkg == "bin"),
@@ -470,7 +519,7 @@ mod tests {
             fs::create_dir_all(&d).unwrap();
             fs::write(d.join("pkg-meta"), b"x").unwrap();
         }
-        let got = find_manifest(&pkgs, "m4", "lang/bg").unwrap();
+        let got = find_manifest(&pkgs, "m4", "lang/bg", None).unwrap();
         assert_eq!(
             got,
             pkgs.join("m4/lang/bg/1.4.19/2/x86_64/pkg-meta"),
@@ -490,7 +539,7 @@ mod tests {
             fs::create_dir_all(&d).unwrap();
             fs::write(d.join("pkg-meta"), b"x").unwrap();
         }
-        let got = find_manifest(&pkgs, "libxcrypt", "lib").unwrap();
+        let got = find_manifest(&pkgs, "libxcrypt", "lib", None).unwrap();
         assert_eq!(
             got,
             pkgs.join("libxcrypt/lib/4.5.2/11/x86_64/pkg-meta"),
@@ -509,7 +558,7 @@ mod tests {
             fs::create_dir_all(&d).unwrap();
             fs::write(d.join("pkg-meta"), b"x").unwrap();
         }
-        let got = find_manifest(&pkgs, "util-linux", "bin").unwrap();
+        let got = find_manifest(&pkgs, "util-linux", "bin", None).unwrap();
         assert_eq!(
             got,
             pkgs.join("util-linux/bin/2.42.10/1/x86_64/pkg-meta"),
@@ -529,12 +578,70 @@ mod tests {
             fs::create_dir_all(&d).unwrap();
             fs::write(d.join("pkg-meta"), b"x").unwrap();
         }
-        let got = find_manifest(&pkgs, "z", "bin").unwrap();
+        let got = find_manifest(&pkgs, "z", "bin", None).unwrap();
         assert_eq!(
             got,
             pkgs.join("z/bin/1.0/1/x86_64/pkg-meta"),
             "expected final 1.0 over pre-release 1.0~rc1, got {got:?}"
         );
+    }
+
+    #[test]
+    fn find_manifest_pin_selects_named_over_higher() {
+        // The openssl incident: 3.5.6 and a superseded-but-higher 4.0.1
+        // coexist on disk. Unpinned, max picks 4.0.1; pinned to 3.5.6 the
+        // named pointer wins and the higher build is ignored.
+        let tmp = tempfile::tempdir().unwrap();
+        let pkgs = tmp.path().join("pkgs");
+        for ver in ["3.5.6", "4.0.1"] {
+            let d = pkgs.join("openssl/lib").join(ver).join("14").join("x86_64");
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("pkg-meta"), b"x").unwrap();
+        }
+        let unpinned = find_manifest(&pkgs, "openssl", "lib", None).unwrap();
+        assert_eq!(unpinned, pkgs.join("openssl/lib/4.0.1/14/x86_64/pkg-meta"));
+
+        let pin = ("3.5.6".to_string(), 14u32);
+        let got = find_manifest(&pkgs, "openssl", "lib", Some(&pin)).unwrap();
+        assert_eq!(
+            got,
+            pkgs.join("openssl/lib/3.5.6/14/x86_64/pkg-meta"),
+            "pin must select the named 3.5.6, not the higher 4.0.1, got {got:?}"
+        );
+    }
+
+    #[test]
+    fn find_manifest_pin_miss_is_package_not_found() {
+        // A pin matched by no on-disk build reads as absent (so the caller
+        // falls through the priority chain), not as "pick something else".
+        let tmp = tempfile::tempdir().unwrap();
+        let pkgs = tmp.path().join("pkgs");
+        let d = pkgs.join("openssl/lib/4.0.1/1/x86_64");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("pkg-meta"), b"x").unwrap();
+
+        let pin = ("3.5.6".to_string(), 14u32);
+        let err = find_manifest(&pkgs, "openssl", "lib", Some(&pin)).unwrap_err();
+        assert!(
+            matches!(&err, Error::PackageNotFound { name, .. } if name == "openssl"),
+            "pin miss must be PackageNotFound (chain fall-through), got {err:?}"
+        );
+    }
+
+    #[test]
+    fn find_manifest_pin_release_distinguishes_same_version() {
+        // Same version, two releases; the pin names one exactly. Release is
+        // part of the named pointer, so 3.5.6-11 and 3.5.6-14 are distinct.
+        let tmp = tempfile::tempdir().unwrap();
+        let pkgs = tmp.path().join("pkgs");
+        for rel in ["11", "14"] {
+            let d = pkgs.join("openssl/lib/3.5.6").join(rel).join("x86_64");
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("pkg-meta"), b"x").unwrap();
+        }
+        let pin = ("3.5.6".to_string(), 11u32);
+        let got = find_manifest(&pkgs, "openssl", "lib", Some(&pin)).unwrap();
+        assert_eq!(got, pkgs.join("openssl/lib/3.5.6/11/x86_64/pkg-meta"));
     }
 
     #[test]
@@ -545,10 +652,12 @@ mod tests {
         let sysroot = tmp.path().join("sysroot");
         let install = vec!["x".to_string()];
         let f_ref: &Path = &f;
+        let pins = std::collections::BTreeMap::new();
         let req = AssembleRequest {
             stage_repos: &[f_ref],
             install: &install,
             sysroot: &sysroot,
+            pins: &pins,
         };
         let err = assemble(&req).unwrap_err();
         assert!(matches!(err, Error::NotADirectory(_)));
@@ -559,10 +668,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let sysroot = tmp.path().join("sysroot");
         let install = vec!["x".to_string()];
+        let pins = std::collections::BTreeMap::new();
         let req = AssembleRequest {
             stage_repos: &[tmp.path()],
             install: &install,
             sysroot: &sysroot,
+            pins: &pins,
         };
         let err = assemble(&req).unwrap_err();
         assert!(matches!(err, Error::StageRepoEmpty { .. }));
@@ -657,10 +768,12 @@ mod tests {
         let sysroot = tmp.path().join("sysroot");
         let install = vec!["demo".to_string()];
         let repo_ref: &Path = &repo;
+        let pins = std::collections::BTreeMap::new();
         let req = AssembleRequest {
             stage_repos: &[repo_ref],
             install: &install,
             sysroot: &sysroot,
+            pins: &pins,
         };
         let summary = assemble(&req).unwrap();
 

@@ -115,10 +115,14 @@ pub fn ensure_floor(
     mkdir_p(&tmp_tree)?;
 
     let chain: [&Path; 1] = [buildroot_root];
+    // The floor is a single coherent prior-stage buildroot; no named-pointer
+    // pins apply (cross-recipe deps get pinned in the overlay passes).
+    let no_pins = std::collections::BTreeMap::new();
     let (summary, pending_abs) = pkg_sysroot::assemble_deferred_dir_chmod(&pkg_sysroot::AssembleRequest {
         stage_repos: &chain,
         install,
         sysroot: &tmp_tree,
+        pins: &no_pins,
     })
     .map_err(|e| publish(format!("floor assembly failed: {e}")))?;
 

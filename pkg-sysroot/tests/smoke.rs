@@ -41,10 +41,12 @@ fn assemble_with_nonexistent_stage_repo_errors_cleanly() {
     let absent = tmp.path().join("definitely-not-here");
     let sysroot = tmp.path().join("sysroot");
     let install: Vec<String> = vec!["bash".into()];
+    let pins = std::collections::BTreeMap::new();
     let req = AssembleRequest {
         stage_repos: &[&absent as &std::path::Path],
         install: &install,
         sysroot: &sysroot,
+        pins: &pins,
     };
     let err = assemble(&req).unwrap_err();
     assert!(matches!(err, Error::NotADirectory(_)));
@@ -58,10 +60,12 @@ fn assemble_with_no_packages_creates_empty_sysroot() {
     fs::create_dir_all(stage.join("pkgs")).unwrap();
     let sysroot = tmp.path().join("sysroot");
     let install: Vec<String> = Vec::new();
+    let pins = std::collections::BTreeMap::new();
     let req = AssembleRequest {
         stage_repos: &[&stage as &std::path::Path],
         install: &install,
         sysroot: &sysroot,
+        pins: &pins,
     };
     let s = assemble(&req).expect("assemble with empty install set should succeed");
     assert!(s.installed.is_empty());
@@ -80,10 +84,12 @@ fn assemble_subpkg_syntax_resolves_to_name_slash_subpkg() {
     fs::create_dir_all(stage.join("pkgs")).unwrap();
     let sysroot = tmp.path().join("sysroot");
     let install: Vec<String> = vec!["m4/lang".into()];
+    let pins = std::collections::BTreeMap::new();
     let req = AssembleRequest {
         stage_repos: &[&stage as &std::path::Path],
         install: &install,
         sysroot: &sysroot,
+        pins: &pins,
     };
     let err = assemble(&req).unwrap_err();
     assert!(
