@@ -2890,6 +2890,7 @@ mod tests {
             payloads: pairs,
             warnings: Vec::new(),
             check: None,
+            license_refs: Vec::new(),
         }
     }
 

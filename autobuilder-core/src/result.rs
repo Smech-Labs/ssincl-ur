@@ -12,11 +12,31 @@ use pkg_format::Manifest;
 /// and survive until the work dir is reaped. Warnings are non-fatal
 /// observations (license low-confidence, classify rule that matched
 /// nothing, etc.) the caller may surface to the maintainer.
+/// An operator SPDX reference text this build used to identify one of its
+/// own licenses. Surfaced so the dispatcher can pin it in the buildroot
+/// record's `[[license_ref]]` and publish the text content-addressed -- the
+/// used-subset of the license corpus, the input that makes the emitted
+/// `[license]` section (and any identification-gated license file)
+/// reproducible offline. Bundled templates are excluded (already covered by
+/// `env_fingerprint`); see `docs/design/buildroot-attestation.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsedLicenseRef {
+    pub spdx: String,
+    pub sha256: String,
+    /// The reference text bytes, so the caller can publish the blob without
+    /// re-reading the (possibly since-mutated) operator corpus.
+    pub text: Vec<u8>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct BuildResult {
     pub manifests: Vec<Manifest>,
     pub payloads: Vec<(PathBuf, PathBuf)>,
     pub warnings: Vec<Warning>,
+    /// Operator license-reference texts this build used (schema-2
+    /// `[[license_ref]]` inputs). Empty when no reference corpus was
+    /// supplied or every discovered license was bundled.
+    pub license_refs: Vec<UsedLicenseRef>,
     /// The package-check command to run after the reproducibility gate,
     /// pre-rendered but NOT executed by `run` (so a flaky suite never
     /// perturbs the build or the byte-compare). The caller -- the

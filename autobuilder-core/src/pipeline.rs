@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use autobuilder_classify::{default_classifier, from_overrides};
 use autobuilder_cve::CveGroup;
-use autobuilder_license::{LicenseReport, builtin_store, detect_with_store_filtered};
+use autobuilder_license::{LicenseReport, builtin_store, detect_with_store_filtered, is_bundled};
 use pkg_build::{BuildOutput, Phase, SeccompDenyAction, StripPolicy};
 use pkg_format::{
     Capability, Deps, Drops, FileEntry, License, LicenseFileEntry, Manifest, Meta,
@@ -26,7 +26,7 @@ use crate::probe_policy::ProbePolicy;
 use crate::error::Error;
 use crate::fetch::fetch;
 use crate::probe::{BuildEnv, Probe};
-use crate::result::{BuildResult, CheckPlanned};
+use crate::result::{BuildResult, CheckPlanned, UsedLicenseRef};
 use crate::sources::SourceOrigin;
 use crate::tree::UpstreamTree;
 use crate::unpack::unpack;
@@ -469,6 +469,14 @@ pub fn run_with_progress(
         licenses.aggregate.as_str(),
         licenses.per_file.len()
     );
+    let license_refs = collect_used_license_refs(&licenses, config.license_reference_dir.as_deref());
+    if !license_refs.is_empty() {
+        eprintln!(
+            "autobuilder-core: pinned {} operator license-ref(s): {}",
+            license_refs.len(),
+            license_refs.iter().map(|r| r.spdx.as_str()).collect::<Vec<_>>().join(", ")
+        );
+    }
     phases.mark("license-discover");
 
     let (merged_root, _merged_files) = merge_staging(&config.work_root, &outputs)?;
@@ -652,6 +660,7 @@ pub fn run_with_progress(
         payloads,
         warnings,
         check,
+        license_refs,
     })
 }
 
@@ -1751,6 +1760,40 @@ fn discover_licenses(
             message: e.to_string(),
         }
     })
+}
+
+/// The operator reference texts this build used to identify its licenses --
+/// the used-subset pinned in the buildroot record's `[[license_ref]]`. For
+/// each distinct SPDX id in `report.per_file` that is NOT bundled into the
+/// binary (bundled ids are already covered by `env_fingerprint`), read
+/// `<id>.txt` from the reference dir and capture its bytes + sha256. Sorted
+/// by spdx and de-duplicated for deterministic output. Empty when no
+/// reference dir was supplied or every discovered license was bundled. A
+/// non-bundled id whose `<id>.txt` is absent from the operator dir cannot
+/// have been identified from there, so it is skipped.
+fn collect_used_license_refs(
+    report: &LicenseReport,
+    reference_dir: Option<&Path>,
+) -> Vec<UsedLicenseRef> {
+    let Some(dir) = reference_dir else {
+        return Vec::new();
+    };
+    let mut ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for spdx in report.per_file.values() {
+        let id = spdx.as_str();
+        if !is_bundled(id) {
+            ids.insert(id.to_string());
+        }
+    }
+    let mut out = Vec::new();
+    for id in ids {
+        let path = dir.join(format!("{id}.txt"));
+        if let Ok(text) = fs::read(&path) {
+            let sha256 = format!("{:x}", Sha256::digest(&text));
+            out.push(UsedLicenseRef { spdx: id, sha256, text });
+        }
+    }
+    out
 }
 
 /// Record every regular file under `source_tree` as a source-relative
@@ -3828,5 +3871,36 @@ mod mutant_coverage_tests {
             "non-bin subpackage must not gain the data edge: {:?}",
             lib.deps.requires
         );
+    }
+
+    #[test]
+    fn collect_used_license_refs_pins_operator_texts_only() {
+        use autobuilder_license::SpdxExpression;
+        use std::collections::BTreeMap;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::write(dir.join("curl.txt"), b"CURL LICENSE TEXT").unwrap();
+        // A bundled id's operator copy must be ignored even if present.
+        fs::write(dir.join("MIT.txt"), b"ignored -- MIT is bundled").unwrap();
+
+        let mut per_file = BTreeMap::new();
+        per_file.insert(PathBuf::from("COPYING"), SpdxExpression::parse("curl").unwrap());
+        per_file.insert(PathBuf::from("src/x.c"), SpdxExpression::parse("MIT").unwrap());
+        let report = LicenseReport {
+            aggregate: SpdxExpression::parse("curl").unwrap(),
+            per_file,
+            conflicts: vec![],
+            low_confidence: vec![],
+        };
+
+        let refs = collect_used_license_refs(&report, Some(dir));
+        assert_eq!(refs.len(), 1, "only the operator (curl) text is pinned");
+        assert_eq!(refs[0].spdx, "curl");
+        assert_eq!(refs[0].text, b"CURL LICENSE TEXT");
+        assert_eq!(refs[0].sha256, format!("{:x}", Sha256::digest(b"CURL LICENSE TEXT")));
+
+        // No reference dir -> nothing pinned.
+        assert!(collect_used_license_refs(&report, None).is_empty());
     }
 }
