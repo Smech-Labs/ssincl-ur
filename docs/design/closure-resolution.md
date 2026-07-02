@@ -1,0 +1,139 @@
+# Closure build-dep resolution: named pointer, not max-over-store
+
+## Status
+
+Design note. Records a correctness defect in how a closure member selects the
+version of a build-dependency, and the fix. Companion to
+[`downgrades.md`](downgrades.md) (which states the invariant this code violates)
+and [`stage-repo.md`](stage-repo.md) (the additive-publish store this rides on).
+
+## The defect
+
+When a closure member X build-depends on `FOO`, the version of `FOO` placed in
+X's buildroot is chosen by `max_by(vercmp)` over the N-V-R directories physically
+present in the overlay chain `[closure_store, stage-dev, stage0]`:
+
+- `pkg-sysroot/src/assemble.rs` `find_manifest`/`manifest_cmp`
+- mirrored in `dispatcher/src/worker_pipeline.rs` `subpackages_of`/`build_cmp`
+- both delegate to `pkg-resolve` `cmp_nvr`/`vercmp`
+
+The `registry.toml` `version =` pin is *not* consulted here; it is only a
+load-time consistency assertion against the recipe's own `recipe.toml`
+(`autobuilder-deps/src/registry.rs`).
+
+This is the one thing [`downgrades.md`](downgrades.md) says urlinux never does:
+
+> Current `foo` is a *named pointer*, not a computed maximum ... Clients read the
+> registry pointer, never the bare content store. Coexisting `foo-2.0.0-1` and
+> `foo-1.2.1-1` under `pkgs/` are not two candidates to choose between; one is
+> named current, the other is unreferenced history awaiting GC.
+
+Because selection is `max`, any leftover higher N-V-R silently wins and no pin
+can override it. Observed: a promoted upstream-bump `openssl 4.0.1` outranked the
+intended `openssl 3.5.6` for every consumer in the `upstream-bumps` closure
+(libffi, gettext, glibc, lua, rust, python, pip -- all FailCompile), for days,
+with no way for the base registry pointer to take effect.
+
+## The model
+
+Resolution is a two-layer **named-pointer overlay**. The content store is backing
+bytes only; it is never consulted for *selection*.
+
+```
+resolve(FOO, [base, closure]):
+    if closure owns an IN-FLIGHT target for FOO
+       whose LATEST TERMINAL attempt PASSED:
+        -> that attempt's N-V-R            # served from closure_store
+    elif closure owns an IN-FLIGHT target for FOO
+         with no passing terminal attempt:
+        -> BLOCKER                         # dependents block; nothing to serve
+    else:                                  # promoted, abandoned, or not present
+        -> base registry pointer for FOO   # exact N-V-R, even if Base repo
+                                           # physically holds a higher one
+```
+
+### In-flight eligibility is an attempt-ladder property
+
+A target contributes an option iff it is in-flight *and* its latest **terminal**
+attempt passed. Precisely, per target:
+
+- latest terminal attempt **passed** -> its N-V-R is the option; a newer pass
+  supersedes an older pass ("latest good build wins");
+- latest terminal attempt **failed** -> **no option**; the target re-blocks its
+  dependents, *even if an earlier attempt had passed*. A failed supersede drops
+  the prior good build rather than silently falling back to it -- the failure is
+  loud, not masked;
+- **in-progress** attempts are transparent: no verdict yet, nothing to judge, so
+  they neither supersede the prior pass nor revive a dropped one. The option is
+  whatever the latest *terminal* attempt says.
+- no terminal attempt yet -> no option; blocks dependents (cannot build against
+  something that never built).
+
+### Promotion releases the target from the closure
+
+**Promoted (and abandoned) targets leave the overlay unconditionally.** They are
+not "the latest passing option"; they are *gone*. The closure defers to base for
+that package from that moment.
+
+This is not optional hygiene. The overlay is transient scaffolding for in-flight
+work. If finished targets stayed in it, every version ever promoted would accrete
+and the closure would drift toward mis-resolution and unbuildability -- the 4.0.1
+bug, generalized. A closure stays coherent precisely because it forgets what it
+has finished and re-defers to canonical truth.
+
+Consequence for the incident: `upstream-bumps` openssl is `promoted`, therefore
+absent from the overlay, therefore resolved from base. Base names `3.5.6` (the
+maintainer's downgrade), so consumers get `3.5.6`. **No manual retract is
+required for correctness.** The `4.0.1` bytes lingering in `closure_store` /
+`stage-dev` / Base are unreferenced history that GC reclaims; they stop being a
+selection input the instant the resolver reads pointers instead of `max`.
+
+### Deletion is hygiene, not correctness
+
+Reap-on-promote (`retract_package_nvra`, `repo-server/src/lib.rs`, today reachable
+only via the manual `dispatch stage-repo retract` CLI) remains useful as
+defense-in-depth GC. It is explicitly **not** the correctness mechanism.
+[`downgrades.md`](downgrades.md) warns that making "never delete anything" a
+correctness requirement is the footgun; named-pointer selection keeps deletion a
+retention policy.
+
+## Change plan
+
+Three seams:
+
+1. **Pin-map source -- `designer/src/reap.rs` `reconcile_store` desired-set.**
+   Today it prunes `closure_store` to "each member's current candidate N-V-R."
+   It becomes the overlay computation: for each in-flight target, its
+   latest-terminal-pass N-V-R, or empty (with dependent blocks reopened) when the
+   latest terminal attempt failed. Promoted/abandoned targets contribute nothing.
+   Union with base `registry.toml` pointers for every other name produces the
+   authoritative `name -> N-V-R` pin map handed to the worker at dispatch.
+
+2. **Selector -- `pkg-sysroot/src/assemble.rs` `find_manifest`.** Take an exact
+   N-V-R pin per dep name instead of `max_by(manifest_cmp)`. Absent pin for a
+   required dep is an error (blocker), not a silent max.
+
+3. **Mirror -- `dispatcher/src/worker_pipeline.rs` `subpackages_of` /
+   `build_cmp`.** Same: consume the pin map; stop deriving version by
+   `max`-over-dirs.
+
+Canonical (non-closure) registry builds resolve deps purely by base
+`registry.toml` pointer -- promoting the pin from a load-time check to the actual
+selection input.
+
+### Open policy: failed-supersede cascade
+
+When a failed supersede drops an in-flight target's option, dependents already
+built in this closure now reference a vanished pointer. **Recommended: eager
+re-block** -- reopen dependent blocks so the closure snapshot stays coherent,
+rather than letting stale-input builds stand until a lazy rebuild. Cheap given
+the blocks machinery already exists; matches the fail-loud posture of the rule.
+
+## What does not change
+
+- N-V-R, `pkg-meta`, the on-disk `pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>` shape.
+- `stage-repo.md`'s additive publish + age/count GC. This note adds a *selection*
+  discipline above the store; it does not require the store to retract on write.
+- [`downgrades.md`](downgrades.md)'s named-pointer invariant -- this brings code
+  into line with it. The *new* authoritative semantics are the closure overlay's
+  attempt-outcome eligibility and promoted-eviction, recorded here.

@@ -287,6 +287,14 @@ GC runs out of band (a scheduled job, not part of publish). GC must not
 run while a publish is in progress; the orchestrator and the GC tool
 take an advisory FS lock on `<stage-repo-root>/.lock`.
 
+Retention (age/run-count) is the *only* removal axis here; the store has no
+"current version" concept and publish is additive. A superseded N-V-R therefore
+lingers until GC reclaims it, so consumers must never select by max over the
+store -- selection reads a named pointer. Build-time selection for a closure is
+specified in [`closure-resolution.md`](closure-resolution.md); the lingering
+higher N-V-R is the "unreferenced history awaiting GC" of
+[`downgrades.md`](downgrades.md), not a candidate.
+
 `pkg-gc` is the natural home for stage-repo GC. The same crate handles
 release-repo GC (much more conservative defaults there).
 

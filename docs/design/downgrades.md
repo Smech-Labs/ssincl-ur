@@ -27,6 +27,12 @@ and the client runs `rpmvercmp` to choose. urlinux never does this. "Current
   `foo-2.0.0-1` and `foo-1.2.1-1` under `pkgs/` are not two candidates to choose
   between; one is named current, the other is unreferenced history awaiting GC.
 
+The named-pointer discipline applies at *build* time too: a closure member
+selecting a build-dependency reads a named pointer, never a max over the store.
+How that pointer is formed for an in-flight closure (attempt-outcome overlay,
+promoted-eviction, fall-through to base) is specified in
+[`closure-resolution.md`](closure-resolution.md).
+
 Because "current" is named, not maximized, the comparison epoch exists to
 override is never performed. The rest follows:
 
