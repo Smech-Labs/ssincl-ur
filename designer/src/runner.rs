@@ -907,6 +907,73 @@ impl Runner {
         Ok(())
     }
 
+    /// Eager reblock on a failed supersede. When a target that previously
+    /// served a passing build fails a later attempt, that option is dropped
+    /// (the model never falls back to the stale prior pass -- see
+    /// docs/design/closure-resolution.md). Its in-closure dependents were
+    /// built against the dropped option, so hold each `Proposed` dependent
+    /// on a `WaitingOnTarget` block pointing at this target; when the target
+    /// produces a fresh pass and advances to `Proposed`,
+    /// `auto_resolve_waiters_for` reopens them to rebuild. `Promoted`
+    /// dependents are human-gated -- surfaced in the log, state untouched.
+    ///
+    /// No-op unless the target has a prior passing attempt: a first-time
+    /// failure never served an option, so nothing downstream depended on it.
+    fn reblock_dependents_on_dropped_option(&self, target: &Target) -> Result<(), Error> {
+        if !self.journal.has_passing_attempt(&target.id)? {
+            return Ok(());
+        }
+        for t in self.journal.all_targets_in_closure(&target.closure_id)? {
+            if t.id == target.id {
+                continue;
+            }
+            let Some(rp) = t.recipe_path.as_deref() else {
+                continue;
+            };
+            if !crate::closure::read_build_deps_needed(Path::new(rp))
+                .iter()
+                .any(|d| d == &target.name)
+            {
+                continue;
+            }
+            match t.state {
+                TargetState::Proposed => {
+                    let res = self.journal.open_block(&NewBlock {
+                        target_id: Some(t.id.clone()),
+                        closure_id: None,
+                        kind: BlockKind::WaitingOnTarget,
+                        summary: format!(
+                            "{} waits on {}: its build-dep dropped a passing build",
+                            t.name, target.name
+                        ),
+                        detail: format!(
+                            "{} failed a supersede attempt; the option {} was built \
+                             against is withdrawn until {} passes again.",
+                            target.name, target.name, target.name
+                        ),
+                        attempts_ladder: "[]".to_string(),
+                        waiting_for_target_id: Some(target.id.clone()),
+                    });
+                    if let Err(e) = res {
+                        eprintln!(
+                            "designer: could not reblock {} on {}: {e}",
+                            t.name, target.name
+                        );
+                    }
+                }
+                TargetState::Promoted => {
+                    eprintln!(
+                        "designer: promoted dependent {} may be stale -- its build-dep {} \
+                         dropped a passing build (human-gated; left as-is)",
+                        t.name, target.name
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Submit one scratch build and resolve its single job id. No
     /// waiting.
     fn submit_build(
@@ -1215,6 +1282,18 @@ impl Runner {
                 proposal_id,
             })
         } else {
+            // Failed-supersede drop: the moment a target that previously
+            // served a passing build fails a later attempt, that option is
+            // withdrawn. Hold its in-closure dependents until it re-passes
+            // rather than letting them stand on a vanished pointer. Runs
+            // before any auto-retry below -- if the retry passes, the
+            // waiters auto-resolve. Best-effort; never unwinds the fail.
+            if let Err(e) = self.reblock_dependents_on_dropped_option(&target) {
+                eprintln!(
+                    "designer: reblock-on-drop for {} failed: {e}",
+                    target.name
+                );
+            }
             // ---- knowledge-rule application ----
             // Before escalating to a NovelFailure block,
             // look for a curated rule whose condition
@@ -3497,6 +3576,110 @@ recipe_path = "/abs/libxcrypt"
         assert!(
             pins.contains("zlib = \"1.3.1-2\""),
             "in-flight zlib must override the base 1.3.0-5, got:\n{pins}"
+        );
+    }
+
+    /// Build a closure with `openssl` and a `python` that build-deps it.
+    /// Returns (runner, openssl target, python target).
+    fn make_dep_closure(tmp: &Path) -> (Runner, Target, Target) {
+        let cand_ossl = tmp.join("cand/openssl");
+        std::fs::create_dir_all(&cand_ossl).unwrap();
+        std::fs::write(
+            cand_ossl.join("recipe.toml"),
+            "[recipe]\nname = \"openssl\"\nversion = \"3.5.6\"\nrelease = 14\nlicense_hint = \"MIT\"\n",
+        )
+        .unwrap();
+        let cand_py = tmp.join("cand/python");
+        std::fs::create_dir_all(&cand_py).unwrap();
+        std::fs::write(
+            cand_py.join("recipe.toml"),
+            "[recipe]\nname = \"python\"\nversion = \"3.13\"\nrelease = 1\nlicense_hint = \"PSF\"\n\n[build_deps]\nneeded = [\"openssl\"]\n",
+        )
+        .unwrap();
+        let spec_body = format!(
+            "[closure]\nname = \"bumps\"\n\
+             [[seeds]]\nname = \"openssl\"\nupstream = \"https://openssl.org/o.tar.gz\"\nrecipe_path = {:?}\n\
+             [[seeds]]\nname = \"python\"\nupstream = \"https://python.org/p.tar.gz\"\nrecipe_path = {:?}\n",
+            cand_ossl.to_string_lossy(),
+            cand_py.to_string_lossy(),
+        );
+        let spec = ClosureSpec::parse_str(&spec_body).unwrap();
+        let spec_path = write_spec(tmp, "s", &spec_body);
+        let runner = make_runner(tmp, &spec, spec_path, &tmp.join("d.sock"));
+        let closure = runner.journal.closure_by_name("bumps").unwrap().unwrap();
+        let ossl = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "openssl")
+            .unwrap()
+            .unwrap();
+        let python = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "python")
+            .unwrap()
+            .unwrap();
+        (runner, ossl, python)
+    }
+
+    #[test]
+    fn reblock_holds_proposed_dependent_on_failed_supersede() {
+        let tmp = tempdir().unwrap();
+        let (runner, ossl, python) = make_dep_closure(tmp.path());
+
+        // openssl served a passing build; python built against it (Proposed).
+        let a = runner
+            .journal
+            .insert_attempt(&NewAttempt {
+                target_id: ossl.id.clone(),
+                parent_id: None,
+                recipe_path: "/cand/openssl".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        runner
+            .journal
+            .attempt_finish(&a, AttemptVerdict::Pass, None, None)
+            .unwrap();
+        runner
+            .journal
+            .advance_target_state(&python.id, TargetState::Proposed)
+            .unwrap();
+
+        runner.reblock_dependents_on_dropped_option(&ossl).unwrap();
+
+        let p = runner.journal.get_target(&python.id).unwrap().unwrap();
+        assert_eq!(
+            p.state,
+            TargetState::Blocked,
+            "dependent must be held when its dep's option is dropped"
+        );
+        let block = runner
+            .journal
+            .get_block(p.blocked_on.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(block.kind, BlockKind::WaitingOnTarget);
+        assert_eq!(block.waiting_for_target_id.as_ref(), Some(&ossl.id));
+    }
+
+    #[test]
+    fn reblock_noop_when_target_never_served_an_option() {
+        let tmp = tempdir().unwrap();
+        let (runner, ossl, python) = make_dep_closure(tmp.path());
+        // No passing attempt on openssl -> it never served an option.
+        runner
+            .journal
+            .advance_target_state(&python.id, TargetState::Proposed)
+            .unwrap();
+
+        runner.reblock_dependents_on_dropped_option(&ossl).unwrap();
+
+        let p = runner.journal.get_target(&python.id).unwrap().unwrap();
+        assert_eq!(
+            p.state,
+            TargetState::Proposed,
+            "a first-time failure served nothing; dependents stay untouched"
         );
     }
 

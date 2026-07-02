@@ -978,6 +978,22 @@ impl Journal {
         Ok(n)
     }
 
+    /// True when this target has at least one attempt that passed. Used to
+    /// tell a first-time failure (no option ever served) from a failed
+    /// supersede (a prior passing build was serving and is now dropped).
+    pub fn has_passing_attempt(&self, target_id: &TargetId) -> Result<bool, Error> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM attempts \
+                 WHERE target_id = ?1 AND verdict = ?2 LIMIT 1",
+                params![target_id, AttemptVerdict::Pass.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
     pub fn list_attempts_for_target(&self, target_id: &TargetId) -> Result<Vec<Attempt>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, target_id, parent_id, recipe_path, mutation, rule_id, run_id, \
