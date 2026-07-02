@@ -246,6 +246,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "getpgrp" => libc::SYS_getpgrp,
         "getpgid" => libc::SYS_getpgid,
         "setpgid" => libc::SYS_setpgid,
+        "setsid" => libc::SYS_setsid,
         "getsid" => libc::SYS_getsid,
         "utimensat" => libc::SYS_utimensat,
         "clock_gettime" => libc::SYS_clock_gettime,
@@ -580,8 +581,16 @@ const BUILD_EXTRA: &[&str] = &[
     // process-group management. meson/ninja setpgid their job workers so a
     // single SIGINT to the group reaches every subprocess; rt_sigpending is
     // touched by Python's signal-mask plumbing during multiprocessing fork
-    // handlers. Both observed empirically during `meson setup`.
-    "setpgid", "rt_sigpending",
+    // handlers. Both observed empirically during `meson setup`. setsid is the
+    // sibling operation: `meson test` launches every test child with
+    // start_new_session=True, so the forked child calls setsid(2) before it
+    // execs the test binary -- without it here, every meson test dies with
+    // SIGSYS in that pre-exec window and the whole suite reports 0 passed
+    // (linux-pam 78/78, p11-kit 67/67 observed identical). Metadata-only
+    // against the caller's own session; the reaper already accounts for a
+    // setsid-escaped descendant (see run.rs), and landlock + netns + the uid
+    // map remain the real boundary.
+    "setpgid", "setsid", "rt_sigpending",
 
     // supplementary group lookup. gawk's startup pair calls getgroups twice
     // (size=0 to probe the count, then again with the real buffer) before
@@ -881,6 +890,24 @@ mod tests {
                  coredump distinguishes a gap from a deliberate deny",
             );
         }
+    }
+
+    #[test]
+    fn build_profile_allows_setsid_for_meson_test_children() {
+        // `meson test` launches every test child with start_new_session=True,
+        // so the child calls setsid(2) before exec. It must resolve and be in
+        // the Build allowlist, or the whole meson test suite dies with SIGSYS
+        // before any test body runs (linux-pam, p11-kit regression).
+        assert!(name_to_nr("setsid").is_some(), "setsid must resolve to a syscall nr");
+        assert!(
+            BUILD_EXTRA.contains(&"setsid"),
+            "setsid must be in the Build allowlist",
+        );
+        let setsid = name_to_nr("setsid").unwrap();
+        assert!(
+            !deny_set(&BTreeSet::new()).contains(&setsid),
+            "setsid must never be on the dangerous deny set",
+        );
     }
 
     #[test]
