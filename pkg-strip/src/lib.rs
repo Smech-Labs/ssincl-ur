@@ -326,10 +326,14 @@ pub struct DebugsrcConfig {
     /// Package name; with `version` it names `/usr/src/debug/<name>-<version>`.
     pub name: String,
     pub version: String,
-    /// The DWARF comp-dir prefix (the `/build` pivot) debugedit rewrites away.
-    /// Recorded source paths are read from disk at, and made relative to, this
-    /// prefix, so it doubles as the on-disk root of the build tree.
+    /// The DWARF comp-dir prefix passed to the editor's `-b` (the `/build`
+    /// pivot). debugedit rewrites this prefix to the shipped dest dir and
+    /// strips it from the source list it emits.
     pub base_dir: String,
+    /// Host directory the emitted (base-stripped, relative) source paths are
+    /// read from -- the build-tree root that `base_dir` maps to on disk.
+    /// Equals `base_dir` when no sandbox pivot is in effect.
+    pub source_root: PathBuf,
 }
 
 /// Result of a debugsrc pass over a staging tree.
@@ -382,25 +386,26 @@ pub fn generate_debugsrc(
         }
         let list_abs = srclist_path(&debug_abs);
         editor.rewrite_and_list(&debug_abs, &config.base_dir, &dest_dir, &list_abs)?;
-        let sources = read_source_list(&list_abs)?;
+        let rels = read_source_list(&list_abs)?;
         let _ = fs::remove_file(&list_abs);
 
-        for source_abs in sources {
-            let Some(dest_rel) = debugsrc_dest_path(&dest_dir, &config.base_dir, &source_abs) else {
+        for rel in rels {
+            let Some(dest_rel) = debugsrc_dest_path(&dest_dir, &rel) else {
                 outcome.warnings.push(StripWarning {
-                    install_path: source_abs,
-                    message: format!("source not under base-dir {:?}; debugsrc skipped", config.base_dir),
+                    install_path: rel,
+                    message: "debugedit listed an unsafe or non-relative source path; skipped".into(),
                 });
                 continue;
             };
             if !seen.insert(dest_rel.clone()) {
                 continue;
             }
-            if copy_source(Path::new(&source_abs), &under(staging, &dest_rel))? {
+            let src = config.source_root.join(&rel);
+            if copy_source(&src, &under(staging, &dest_rel))? {
                 outcome.sources.push(dest_rel);
             } else {
                 outcome.warnings.push(StripWarning {
-                    install_path: source_abs,
+                    install_path: rel,
                     message: "DWARF-referenced source absent on disk; debugsrc copy skipped".into(),
                 });
             }

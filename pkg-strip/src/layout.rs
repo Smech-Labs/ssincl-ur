@@ -69,20 +69,20 @@ pub fn debugedit_argv(debug_file: &str, base_dir: &str, dest_dir: &str, list_out
     ]
 }
 
-/// Map a DWARF-recorded source path to its shipped install path under
-/// `dest_dir`, mirroring the rewrite debugedit applies to the DWARF.
+/// Map a debugedit-listed source path to its shipped install path under
+/// `dest_dir`. debugedit's `-l` output has already stripped the `-b` base,
+/// so `rel` is relative to the build-tree root.
 ///
-/// `("/usr/src/debug/bc-1.08.2", "/build", "/build/bc/main.c")`
+/// `("/usr/src/debug/bc-1.08.2", "bc/main.c")`
 /// -> `Some("/usr/src/debug/bc-1.08.2/bc/main.c")`.
 ///
-/// `None` when `source_abs` is not a path-boundary child of `base_dir` (a raw
-/// string prefix like `/buildx` under `/build` is rejected) or when the
-/// remainder is empty or contains an empty or `..` component -- the result is
-/// guaranteed to stay under `dest_dir`.
-pub fn debugsrc_dest_path(dest_dir: &str, base_dir: &str, source_abs: &str) -> Option<String> {
-    let base = base_dir.strip_suffix('/').unwrap_or(base_dir);
-    let rel = source_abs.strip_prefix(base)?.strip_prefix('/')?;
-    if rel.is_empty() || rel.split('/').any(|c| c.is_empty() || c == "..") {
+/// `None` when `rel` is empty, absolute, or contains an empty or `..`
+/// component -- the result is guaranteed to stay under `dest_dir`.
+pub fn debugsrc_dest_path(dest_dir: &str, rel: &str) -> Option<String> {
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.split('/').any(|c| c.is_empty() || c == "..")
+    {
         return None;
     }
     Some(format!("{dest_dir}/{rel}"))

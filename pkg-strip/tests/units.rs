@@ -406,27 +406,25 @@ fn debugedit_argv_shape() {
 }
 
 #[test]
-fn debugsrc_dest_path_maps_child_under_base() {
+fn debugsrc_dest_path_joins_relative_under_dest() {
     assert_eq!(
-        debugsrc_dest_path("/usr/src/debug/bc-1.08.2", "/build", "/build/bc/main.c").as_deref(),
+        debugsrc_dest_path("/usr/src/debug/bc-1.08.2", "bc/main.c").as_deref(),
         Some("/usr/src/debug/bc-1.08.2/bc/main.c")
     );
-    // A trailing slash on base-dir is tolerated.
     assert_eq!(
-        debugsrc_dest_path("/dst", "/build/", "/build/a.c").as_deref(),
+        debugsrc_dest_path("/dst", "a.c").as_deref(),
         Some("/dst/a.c")
     );
 }
 
 #[test]
-fn debugsrc_dest_path_rejects_non_child_and_traversal() {
-    // Raw string prefix that is not a path-boundary child.
-    assert_eq!(debugsrc_dest_path("/dst", "/build", "/buildx/foo"), None);
-    // base-dir itself maps to nothing.
-    assert_eq!(debugsrc_dest_path("/dst", "/build", "/build"), None);
+fn debugsrc_dest_path_rejects_absolute_empty_and_traversal() {
+    // Absolute paths are rejected (debugedit already strips the -b base).
+    assert_eq!(debugsrc_dest_path("/dst", "/build/foo"), None);
+    assert_eq!(debugsrc_dest_path("/dst", ""), None);
     // `..` and empty components are rejected so the result stays under dest.
-    assert_eq!(debugsrc_dest_path("/dst", "/build", "/build/../etc/passwd"), None);
-    assert_eq!(debugsrc_dest_path("/dst", "/build", "/build//x"), None);
+    assert_eq!(debugsrc_dest_path("/dst", "../etc/passwd"), None);
+    assert_eq!(debugsrc_dest_path("/dst", "a//b"), None);
 }
 
 #[test]
@@ -439,15 +437,14 @@ fn generate_debugsrc_copies_listed_sources() {
     fs::write(build.path().join("bc/main.c"), b"int main(){}\n").unwrap();
     fs::write(build.path().join("bc/util.c"), b"void u(){}\n").unwrap();
 
-    // Listed out of sorted order: the outcome must come back sorted.
-    let editor = MockDebugEditor::new(vec![
-        build.path().join("bc/util.c").to_str().unwrap().into(),
-        build.path().join("bc/main.c").to_str().unwrap().into(),
-    ]);
+    // debugedit emits base-stripped relative paths, listed out of sorted
+    // order: the outcome must come back sorted.
+    let editor = MockDebugEditor::new(vec!["bc/util.c".into(), "bc/main.c".into()]);
     let cfg = DebugsrcConfig {
         name: "bc".into(),
         version: "1.08.2".into(),
-        base_dir: build.path().to_str().unwrap().into(),
+        base_dir: "/build".into(),
+        source_root: build.path().to_path_buf(),
     };
     let stripped = vec![StrippedBinary {
         install_path: "/usr/bin/foo".into(),
@@ -485,14 +482,12 @@ fn generate_debugsrc_warns_on_absent_source() {
     // resolves to a directory rather than a regular file. Both are skipped
     // with a warning, not a hard failure.
     fs::create_dir_all(build.path().join("subdir")).unwrap();
-    let editor = MockDebugEditor::new(vec![
-        build.path().join("gen/parser.c").to_str().unwrap().into(),
-        build.path().join("subdir").to_str().unwrap().into(),
-    ]);
+    let editor = MockDebugEditor::new(vec!["gen/parser.c".into(), "subdir".into()]);
     let cfg = DebugsrcConfig {
         name: "p".into(),
         version: "1".into(),
-        base_dir: build.path().to_str().unwrap().into(),
+        base_dir: "/build".into(),
+        source_root: build.path().to_path_buf(),
     };
     let stripped = vec![StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None }];
 
@@ -512,16 +507,12 @@ fn generate_debugsrc_propagates_unexpected_io_error() {
     touch_debug(staging.path(), "/usr/bin/foo");
 
     fs::write(build.path().join("notadir"), b"i am a file\n").unwrap();
-    let editor = MockDebugEditor::new(vec![build
-        .path()
-        .join("notadir/child.c")
-        .to_str()
-        .unwrap()
-        .into()]);
+    let editor = MockDebugEditor::new(vec!["notadir/child.c".into()]);
     let cfg = DebugsrcConfig {
         name: "p".into(),
         version: "1".into(),
-        base_dir: build.path().to_str().unwrap().into(),
+        base_dir: "/build".into(),
+        source_root: build.path().to_path_buf(),
     };
     let stripped = vec![StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None }];
 
@@ -529,23 +520,26 @@ fn generate_debugsrc_propagates_unexpected_io_error() {
 }
 
 #[test]
-fn generate_debugsrc_warns_on_source_outside_base() {
+fn generate_debugsrc_warns_on_absolute_or_unsafe_listed_path() {
+    // debugedit normally emits base-stripped relative paths; an absolute or
+    // traversing entry is rejected defensively so nothing escapes dest.
     let staging = tempfile::tempdir().unwrap();
     let build = tempfile::tempdir().unwrap();
     touch_debug(staging.path(), "/usr/bin/foo");
 
-    let editor = MockDebugEditor::new(vec!["/usr/include/stdio.h".into()]);
+    let editor = MockDebugEditor::new(vec!["/usr/include/stdio.h".into(), "../escape.c".into()]);
     let cfg = DebugsrcConfig {
         name: "p".into(),
         version: "1".into(),
-        base_dir: build.path().to_str().unwrap().into(),
+        base_dir: "/build".into(),
+        source_root: build.path().to_path_buf(),
     };
     let stripped = vec![StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None }];
 
     let out = generate_debugsrc(staging.path(), &stripped, &editor, &cfg).unwrap();
     assert!(out.sources.is_empty());
-    assert_eq!(out.warnings.len(), 1);
-    assert!(out.warnings[0].message.contains("not under base-dir"));
+    assert_eq!(out.warnings.len(), 2);
+    assert!(out.warnings.iter().all(|w| w.message.contains("unsafe or non-relative")));
 }
 
 #[test]
@@ -559,14 +553,12 @@ fn generate_debugsrc_dedupes_sources_shared_across_binaries() {
 
     // Both binaries reference the same source file. Newline-separated list
     // here exercises read_source_list's other split arm.
-    let editor = MockDebugEditor::with_sep(
-        vec![build.path().join("common.c").to_str().unwrap().into()],
-        "\n",
-    );
+    let editor = MockDebugEditor::with_sep(vec!["common.c".into()], "\n");
     let cfg = DebugsrcConfig {
         name: "x".into(),
         version: "9".into(),
-        base_dir: build.path().to_str().unwrap().into(),
+        base_dir: "/build".into(),
+        source_root: build.path().to_path_buf(),
     };
     let stripped = vec![
         StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None },
@@ -589,7 +581,8 @@ fn generate_debugsrc_skips_binary_without_debug_file() {
     let cfg = DebugsrcConfig {
         name: "x".into(),
         version: "1".into(),
-        base_dir: build.path().to_str().unwrap().into(),
+        base_dir: "/build".into(),
+        source_root: build.path().to_path_buf(),
     };
     let stripped = vec![StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None }];
 
