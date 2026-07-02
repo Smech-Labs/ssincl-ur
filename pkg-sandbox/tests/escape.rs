@@ -136,6 +136,58 @@ fn netmode_none_blocks_localhost_even_with_socket_allowed() {
     );
 }
 
+#[test]
+fn setsid_detached_descendant_dies_when_pid1_exits() {
+    // The exact linux-pam / p11-kit check-phase failure mode: `meson test`
+    // launches each test child with start_new_session (setsid), detaching it
+    // from the process group. Now that the payload runs as PID 1 of a PID
+    // namespace, PID 1's exit makes the kernel tear the whole namespace down,
+    // so such a detached descendant cannot outlive teardown the way it did
+    // when the process group was the only boundary.
+    //
+    // The outer sh (PID 1) backgrounds a setsid-detached sleeper that would
+    // create `finished` ~2s later, creates `started` itself, and exits. If
+    // the sleeper survived PID 1's exit it would write `finished`; we wait
+    // past that window and require it never appears. /tmp is the host's here
+    // (no pivot), so the sentinels are visible from this test.
+    skip_unless_userns!();
+    if !std::path::Path::new("/usr/bin/setsid").exists() {
+        eprintln!("skipping: /usr/bin/setsid not available on this host");
+        return;
+    }
+    let dir = format!("/tmp/pkgsandbox-escape-{}", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let started = format!("{dir}/started");
+    let finished = format!("{dir}/finished");
+    let script = format!(
+        "/usr/bin/setsid /bin/sh -c 'sleep 2; : > {finished}' </dev/null >/dev/null 2>&1 & \
+         : > {started}; echo backgrounded",
+    );
+    let cmd = Command::new("/bin/sh").arg("-c").arg(&script);
+    let o = spawn_command(build_spec(), cmd).unwrap();
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("backgrounded"),
+        "top-level command did not run to completion; stdout={:?} status={:?}",
+        String::from_utf8_lossy(&o.stdout),
+        o.status,
+    );
+    assert!(
+        std::path::Path::new(&started).exists(),
+        "outer command should have created the `started` sentinel",
+    );
+    // Wait past the sleeper's 2s window: under containment it was SIGKILLed
+    // when PID 1 exited and never gets here.
+    std::thread::sleep(Duration::from_secs(4));
+    let escaped = std::path::Path::new(&finished).exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        !escaped,
+        "a setsid-detached descendant survived PID 1 exit and wrote `finished` -- \
+         the PID namespace did not contain it",
+    );
+}
+
 #[cfg(target_arch = "x86_64")]
 fn probe_dangerous_syscall_must_die(name: &str) {
     if !userns_available() {

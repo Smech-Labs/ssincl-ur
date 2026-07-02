@@ -65,9 +65,10 @@ use std::time::{Duration, Instant};
 
 use crate::{Error, IdRange, NetMode, SandboxSpec, landlock_apply, netns_loopback, seccomp_apply};
 
-/// Max wait for a pipe drainer after the command's process group is killed,
-/// before abandoning it. Guards against a setsid-escaped descendant holding
-/// the output pipe open and wedging the caller.
+/// Max wait for a pipe drainer after the command's namespace is torn down,
+/// before abandoning it. The PID namespace already guarantees no descendant
+/// outlives PID 1, so this is a hard ceiling rather than the primary guard --
+/// it can never let a stray writer wedge the caller.
 const DRAIN_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -387,9 +388,11 @@ where
         .take()
         .map(|r| spawn_pipe_drainer(r, stderr_sink));
 
-    // The child is a process-group leader (setpgid in pre_exec), so its pid
-    // is the group id. Signaling the negative pid reaches every descendant
-    // that has not started its own group -- the test-spawned tree.
+    // `child` is the supervisor (a process-group leader via setpgid in
+    // pre_exec); the payload runs as PID 1 of a PID namespace nested under it
+    // and inherits that group. Signaling the negative pid reaches both, and
+    // killing PID 1 makes the kernel reap the entire namespace -- so a
+    // descendant that detached with setsid can no longer outlive the kill.
     let pgid = child.id() as libc::pid_t;
     let start = Instant::now();
     let (status, timed_out) = loop {
@@ -409,21 +412,20 @@ where
         thread::sleep(Duration::from_millis(20));
     };
 
-    // Reap any group survivors that outlived the leader (e.g. less's
-    // orphaned pager subprocesses after `make check` itself exited). The
-    // group persists while any member lives -- and that membership is what
-    // keeps the negative-pid target valid and unrecyclable here even though
-    // the leader is already reaped. A survivor holding the stdout/stderr
-    // pipe open would otherwise deadlock the drainers below.
+    // Belt-and-suspenders sweep of the group after the supervisor is reaped.
+    // Normally redundant now: the supervisor only exits once PID 1 (and thus
+    // the whole namespace) is gone. Kept as a cheap backstop against the tiny
+    // fork/prctl window where a supervisor could die before PID 1 armed its
+    // parent-death signal.
     unsafe {
         libc::kill(-pgid, libc::SIGKILL);
     }
 
-    // Bounded drain: with the group killed the pipe write-ends close and the
-    // drainers see EOF promptly. A descendant that escaped the group (called
-    // setsid) could still hold the pipe; cap the wait so it can never wedge
-    // the caller -- abandon the drainer (its captured-so-far output stands)
-    // rather than block forever.
+    // Bounded drain: with the namespace torn down the pipe write-ends close
+    // and the drainers see EOF promptly. The PID namespace guarantees no
+    // descendant outlives PID 1, so nothing can wedge the pipe here; the cap
+    // stays only as a hard ceiling -- abandon the drainer (its captured-so-far
+    // output stands) rather than ever block the caller.
     join_drainer_bounded(stdout_thread, DRAIN_GRACE);
     join_drainer_bounded(stderr_thread, DRAIN_GRACE);
 
@@ -641,7 +643,7 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
         let null_ptr = std::ptr::null::<libc::c_char>();
         let tmpfs_fs = c"tmpfs".as_ptr();
         let dev_source = c"/dev".as_ptr();
-        let proc_source = c"/proc".as_ptr();
+        let proc_fs = c"proc".as_ptr();
         let slash = c"/".as_ptr();
         let oldroot_after_pivot = c"/oldroot".as_ptr();
 
@@ -715,16 +717,16 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
             libc::MS_BIND | libc::MS_REC,
         )?;
 
-        // 4. /proc bind-mounted from the host (mount("proc", ...)
-        //    requires CAP_SYS_ADMIN over the PID namespace, which
-        //    the userns child does not have unless it also
-        //    unshares CLONE_NEWPID -- a heavier change we avoid
-        //    for now), and a fresh tmpfs at /tmp.
+        // 4. Fresh procfs reflecting our PID namespace. We are PID 1 in it
+        //    and hold CAP_SYS_ADMIN over the owning userns, so mount("proc",
+        //    ...) is now permitted -- and gives /proc/<pid> consistent with
+        //    the namespace's PIDs instead of leaking the host's. Plus a fresh
+        //    tmpfs at /tmp.
         do_mount(
-            proc_source,
+            proc_fs,
             spec.proc_target.as_ptr() as *const _,
-            null_ptr,
-            libc::MS_BIND | libc::MS_REC,
+            proc_fs,
+            0,
         )?;
         do_mount(tmpfs_fs, spec.tmp_target.as_ptr() as *const _, tmpfs_fs, 0)?;
 
@@ -836,6 +838,90 @@ unsafe fn apply_uts_hostname(hostname: Option<&[u8]>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Create a PID namespace and fork so the payload becomes its PID 1.
+///
+/// `unshare(CLONE_NEWPID)` only places the caller's *future* children in the
+/// new namespace, never the caller itself -- so a fork is required and the
+/// payload must be that child. Runs in the pre_exec child, which is
+/// single-threaded (fork(2) cloned only the calling thread), so fork here is
+/// async-signal-safe. Returns `Ok(())` only in the grandchild -- PID 1 of the
+/// new namespace -- which then continues the closure (mounts -> chdir ->
+/// landlock -> seccomp -> exec payload). The parent stays in the host PID
+/// namespace as a thin supervisor (`supervise_pid1_and_exit`) and never
+/// returns.
+///
+/// This is what makes teardown escape-proof: killing PID 1 makes the kernel
+/// reap the entire namespace, so a `setsid`-detached descendant (e.g. a
+/// `meson test` child launched with start_new_session) can no longer outlive
+/// the group kill the way it did when the process group was the only boundary.
+unsafe fn enter_pid_namespace() -> std::io::Result<()> {
+    unsafe {
+        if libc::unshare(libc::CLONE_NEWPID) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let pid = libc::fork();
+        if pid < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if pid == 0 {
+            // Grandchild: PID 1 of the new namespace. Arm a parent-death
+            // backstop so a supervisor that dies without reaping us cannot
+            // leave us lingering as an orphaned PID 1 that keeps the
+            // namespace alive. Preserved across the upcoming execve.
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
+            return Ok(());
+        }
+        supervise_pid1_and_exit(pid);
+    }
+}
+
+/// Reap the namespace's PID 1 and `_exit` mirroring its status, so the
+/// launcher's `wait(2)` on this supervisor observes the payload's real
+/// outcome (a killing signal is re-raised; otherwise the exit code is
+/// propagated). Never returns. Async-signal-safe: only libc syscalls, no
+/// allocations.
+unsafe fn supervise_pid1_and_exit(pid1: libc::pid_t) -> ! {
+    unsafe {
+        // Release every fd we inherited from std's spawn machinery. Crucially
+        // this drops our copy of std's CLOEXEC exec-status pipe: the launcher
+        // blocks in spawn() until that pipe reports EOF, which normally
+        // arrives when the spawned child execs (CLOEXEC closes it). We never
+        // exec -- PID 1 does -- so while we held a copy open, spawn() hung
+        // forever and never started the stdout/stderr drainers, deadlocking
+        // any payload that filled its pipe. PID 1 keeps its own copies in a
+        // separate fd table, so exec-failure reporting still flows through it
+        // and EOF now fires exactly when PID 1 execs. Dropping our stdio pipe
+        // copies likewise lets the drainers see EOF from PID 1's tree alone.
+        // We need no fd ourselves: the wait/mirror path below is pure
+        // syscalls.
+        libc::close_range(0, libc::c_uint::MAX, 0);
+        let mut status: libc::c_int = 0;
+        loop {
+            let r = libc::waitpid(pid1, &mut status, 0);
+            if r == pid1 {
+                break;
+            }
+            if r < 0 && *libc::__errno_location() != libc::EINTR {
+                libc::_exit(127);
+            }
+        }
+        if libc::WIFSIGNALED(status) {
+            let sig = libc::WTERMSIG(status);
+            // Die of the same signal so the launcher's wait() reports it
+            // faithfully (the seccomp probe tests assert signal == SIGSYS),
+            // but suppress our own core: the payload's core is governed
+            // separately by the seccomp deny action, and a second dump from
+            // this supervisor would be pure churn.
+            let no_core = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            libc::setrlimit(libc::RLIMIT_CORE, &no_core);
+            libc::signal(sig, libc::SIG_DFL);
+            libc::raise(sig);
+            libc::_exit(128 + sig);
+        }
+        libc::_exit(libc::WEXITSTATUS(status));
+    }
+}
+
 fn setup_namespaces(
     uid_map: &[u8],
     gid_map: &[u8],
@@ -871,46 +957,62 @@ fn setup_namespaces(
         {
             return Err(std::io::Error::last_os_error());
         }
-        // Mount namespace. Required for sysroot bind mounts or
-        // pivot_root so neither leaks to the host. Pivot subsumes
-        // the legacy sysroot bind layout (it does its own
-        // host->new_root binds); when pivot is set we ignore the
-        // legacy `mounts` list.
-        let needs_mountns = pivot.is_some() || !mounts.is_empty();
-        if needs_mountns {
-            if libc::unshare(libc::CLONE_NEWNS) != 0 {
-                return Err(std::io::Error::last_os_error());
+        // Enter a fresh PID namespace before touching mounts. The payload
+        // becomes PID 1, so killing PID 1 reaps the whole namespace and no
+        // descendant can escape teardown by detaching with setsid. Only
+        // PID 1 returns from here; the supervisor parent never does.
+        enter_pid_namespace()?;
+
+        // Mount namespace. Always taken now: even with no sysroot binds and
+        // no pivot we need a private mount ns to remount /proc so /proc/<pid>
+        // reflects the PID namespace we just entered. Pivot subsumes the
+        // legacy sysroot bind layout (its own host->new_root binds and its
+        // own procfs); when pivot is set we ignore the legacy `mounts` list.
+        if libc::unshare(libc::CLONE_NEWNS) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // Make / private (recursively) so subsequent bind-mounts
+        // don't propagate to the host. MS_REC|MS_PRIVATE on /.
+        let slash = c"/".as_ptr();
+        let null_ptr = std::ptr::null::<libc::c_char>();
+        if libc::mount(
+            null_ptr,
+            slash,
+            null_ptr,
+            libc::MS_REC | libc::MS_PRIVATE,
+            std::ptr::null(),
+        ) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        if let Some(spec) = pivot {
+            apply_pivot_root(spec)?;
+        } else {
+            for m in mounts {
+                if libc::mount(
+                    m.source.as_ptr() as *const libc::c_char,
+                    m.target.as_ptr() as *const libc::c_char,
+                    null_ptr,
+                    libc::MS_BIND | libc::MS_REC,
+                    std::ptr::null(),
+                ) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
             }
-            // Make / private (recursively) so subsequent bind-mounts
-            // don't propagate to the host. MS_REC|MS_PRIVATE on /.
-            let slash = c"/".as_ptr();
-            let null_ptr = std::ptr::null::<libc::c_char>();
+            // Fresh procfs over the host /proc mountpoint so /proc/<pid>
+            // matches this namespace's PIDs (the pivot path mounts its own
+            // procfs inside the new root instead).
             if libc::mount(
-                null_ptr,
-                slash,
-                null_ptr,
-                libc::MS_REC | libc::MS_PRIVATE,
+                c"proc".as_ptr(),
+                c"/proc".as_ptr(),
+                c"proc".as_ptr(),
+                0,
                 std::ptr::null(),
             ) != 0
             {
                 return Err(std::io::Error::last_os_error());
-            }
-
-            if let Some(spec) = pivot {
-                apply_pivot_root(spec)?;
-            } else {
-                for m in mounts {
-                    if libc::mount(
-                        m.source.as_ptr() as *const libc::c_char,
-                        m.target.as_ptr() as *const libc::c_char,
-                        null_ptr,
-                        libc::MS_BIND | libc::MS_REC,
-                        std::ptr::null(),
-                    ) != 0
-                    {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
             }
         }
     }
@@ -981,38 +1083,54 @@ unsafe fn multi_range_setup_namespaces(
         {
             return Err(std::io::Error::last_os_error());
         }
-        let needs_mountns = pivot.is_some() || !mounts.is_empty();
-        if needs_mountns {
-            if libc::unshare(libc::CLONE_NEWNS) != 0 {
-                return Err(std::io::Error::last_os_error());
+        // Enter a fresh PID namespace before touching mounts (see the
+        // single-range path): the payload becomes PID 1, teardown reaps the
+        // whole namespace, and only PID 1 returns from here.
+        enter_pid_namespace()?;
+
+        // Always take a private mount ns so /proc can be remounted to reflect
+        // the PID namespace; the pivot path brings its own procfs.
+        if libc::unshare(libc::CLONE_NEWNS) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let slash = c"/".as_ptr();
+        let null_ptr = std::ptr::null::<libc::c_char>();
+        if libc::mount(
+            null_ptr,
+            slash,
+            null_ptr,
+            libc::MS_REC | libc::MS_PRIVATE,
+            std::ptr::null(),
+        ) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        if let Some(spec) = pivot {
+            apply_pivot_root(spec)?;
+        } else {
+            for m in mounts {
+                if libc::mount(
+                    m.source.as_ptr() as *const libc::c_char,
+                    m.target.as_ptr() as *const libc::c_char,
+                    null_ptr,
+                    libc::MS_BIND | libc::MS_REC,
+                    std::ptr::null(),
+                ) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
             }
-            let slash = c"/".as_ptr();
-            let null_ptr = std::ptr::null::<libc::c_char>();
+            // Fresh procfs over the host /proc mountpoint so /proc/<pid>
+            // matches this namespace's PIDs.
             if libc::mount(
-                null_ptr,
-                slash,
-                null_ptr,
-                libc::MS_REC | libc::MS_PRIVATE,
+                c"proc".as_ptr(),
+                c"/proc".as_ptr(),
+                c"proc".as_ptr(),
+                0,
                 std::ptr::null(),
             ) != 0
             {
                 return Err(std::io::Error::last_os_error());
-            }
-            if let Some(spec) = pivot {
-                apply_pivot_root(spec)?;
-            } else {
-                for m in mounts {
-                    if libc::mount(
-                        m.source.as_ptr() as *const libc::c_char,
-                        m.target.as_ptr() as *const libc::c_char,
-                        null_ptr,
-                        libc::MS_BIND | libc::MS_REC,
-                        std::ptr::null(),
-                    ) != 0
-                    {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
             }
         }
     }
