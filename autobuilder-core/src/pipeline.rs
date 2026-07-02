@@ -1888,9 +1888,11 @@ fn classify_outputs(
 /// directory to exist when it walks staging afterwards.
 /// Build a `debugsrc` request from the resolved identity, gated on the
 /// `URLINUX_DEBUGSRC` env toggle and on strip being on (debugsrc mines the
-/// `.debug` files strip separates). `required` follows the strip policy: a
-/// production sysroot build (`SeparateRequired`) hard-fails on a missing
-/// debugedit, a best-effort build only warns.
+/// `.debug` files strip separates). Always best-effort (`required: false`):
+/// debugsrc is an additive, opt-in subpackage, so a missing debugedit warns
+/// and ships no debug sources rather than failing the package build -- the
+/// same soft-skip the floor assembly applies to an absent floor tool. (Unlike
+/// eu-strip, debugedit is not yet a guaranteed floor package everywhere.)
 fn debugsrc_request(
     identity: &PackageIdentity,
     strip: StripPolicy,
@@ -1902,7 +1904,7 @@ fn debugsrc_request(
     Some(pkg_build::DebugsrcRequest {
         name: identity.name.clone(),
         version: identity.version.clone(),
-        required: strip.requires_tool(),
+        required: false,
     })
 }
 
@@ -2113,15 +2115,16 @@ mod cve_scan_tests {
     }
 
     #[test]
-    fn debugsrc_request_required_follows_strip_policy() {
+    fn debugsrc_request_is_always_best_effort() {
         let id = identity("bc", "1.08.2");
-        let req = debugsrc_request(&id, StripPolicy::SeparateRequired, true).unwrap();
-        assert_eq!(req.name, "bc");
-        assert_eq!(req.version, "1.08.2");
-        assert!(req.required, "SeparateRequired -> debugedit required");
-
-        let best_effort = debugsrc_request(&id, StripPolicy::Separate, true).unwrap();
-        assert!(!best_effort.required, "Separate -> debugedit best-effort");
+        // debugsrc never hard-fails a build on a missing debugedit, regardless
+        // of strip policy -- it is additive and opt-in.
+        for policy in [StripPolicy::SeparateRequired, StripPolicy::Separate] {
+            let req = debugsrc_request(&id, policy, true).unwrap();
+            assert_eq!(req.name, "bc");
+            assert_eq!(req.version, "1.08.2");
+            assert!(!req.required, "debugsrc is best-effort for {policy:?}");
+        }
     }
 
     #[test]
