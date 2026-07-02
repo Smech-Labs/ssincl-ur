@@ -326,7 +326,7 @@ pub fn reconcile_store(
 /// True when `repo` (a stage-repo-shaped tree) holds a build of `name`
 /// at `version`/`release`, by parsing manifests rather than guessing
 /// the subpkg-nested path depth.
-fn nvr_in_repo(repo: &Path, name: &str, version: &str, release: i64) -> bool {
+pub(crate) fn nvr_in_repo(repo: &Path, name: &str, version: &str, release: i64) -> bool {
     let name_dir = repo.join("pkgs").join(name);
     for meta in collect_pkg_meta_files(&name_dir) {
         if let Ok(bytes) = std::fs::read(&meta) {

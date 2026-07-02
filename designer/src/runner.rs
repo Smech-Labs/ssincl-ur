@@ -791,6 +791,14 @@ impl Runner {
         })?;
 
         let closure_store = self.closure_store_for(target)?;
+        if let Some(store) = closure_store.as_deref() {
+            // Stamp the named-pointer overlay the worker resolves build-deps
+            // against. Best-effort: a stamp failure leaves the worker on
+            // legacy max-selection rather than blocking the build.
+            if let Err(e) = self.write_closure_pins(target, store) {
+                eprintln!("designer: could not stamp closure pins: {e}");
+            }
+        }
         match self.submit_build(&recipe_path, closure_store.as_deref()) {
             Ok((run_id, job_id)) => {
                 // Persist the run-id onto the attempt row before we
@@ -831,6 +839,72 @@ impl Runner {
         std::fs::create_dir_all(&store)?;
         let store = std::path::absolute(&store).unwrap_or(store);
         Ok(Some(store))
+    }
+
+    /// Stamp `<closure_store>/pins.toml` with the closure's named-pointer
+    /// build-dep overlay (see docs/design/closure-resolution.md): each
+    /// package mapped to the exact N-V-R a member should compile against.
+    ///
+    /// The map is the base registry pointer per package, overridden by each
+    /// in-flight closure member's current candidate N-V-R. A member that is
+    /// `promoted` and already present in the canonical stage repo -- or
+    /// `abandoned` -- is NOT an override: it falls through to the base
+    /// pointer, exactly as `reconcile_store` evicts it from the store. This
+    /// is what makes a promoted member (openssl 4.0.1) stop shadowing the
+    /// base's named version (3.5.6) for its siblings.
+    fn write_closure_pins(&self, target: &Target, store: &Path) -> Result<(), Error> {
+        let Some(closure) = self.journal.get_closure(&target.closure_id)? else {
+            return Ok(());
+        };
+        let set = self.config.registry_set();
+        let mut pins: std::collections::BTreeMap<String, (String, i64)> =
+            std::collections::BTreeMap::new();
+
+        // Base registry pointers: one current N-V-R per registered recipe.
+        if let Some(root) = set.root_for(closure.registry.as_deref()) {
+            if let Ok(Some(names)) =
+                crate::reconcile::read_registered_recipe_names(&root.join("registry.toml"))
+            {
+                for name in names {
+                    let dir = root.join("recipes").join(&name);
+                    if let Ok((n, v, r)) = crate::closure::recipe_nvr(&dir) {
+                        pins.insert(n, (v, r));
+                    }
+                }
+            }
+        }
+
+        // In-flight members override the base pointer; promoted-in-canonical
+        // and abandoned members do not (they defer to base).
+        let stage_dev = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
+        for t in self.journal.all_targets_in_closure(&closure.id)? {
+            if t.state == TargetState::Abandoned {
+                continue;
+            }
+            let Some(rp) = t.recipe_path.as_deref() else {
+                continue;
+            };
+            let Ok((name, v, r)) = crate::closure::recipe_nvr(Path::new(rp)) else {
+                continue;
+            };
+            if t.state == TargetState::Promoted {
+                if let Some(dev) = stage_dev {
+                    if crate::reap::nvr_in_repo(dev, &name, &v, r) {
+                        continue;
+                    }
+                }
+            }
+            pins.insert(name, (v, r));
+        }
+
+        let mut body = String::from("[pins]\n");
+        for (name, (v, r)) in &pins {
+            body.push_str(&format!("{name} = \"{v}-{r}\"\n"));
+        }
+        let tmp = store.join("pins.toml.tmp");
+        std::fs::write(&tmp, body)?;
+        std::fs::rename(&tmp, store.join("pins.toml"))?;
+        Ok(())
     }
 
     /// Submit one scratch build and resolve its single job id. No
@@ -3330,6 +3404,99 @@ recipe_path = "/abs/libxcrypt"
                 .unwrap()
                 .is_none(),
             "non-consumer should not be seeded",
+        );
+    }
+
+    #[test]
+    fn write_closure_pins_defers_promoted_member_to_base() {
+        // The openssl incident. A promoted-and-landed member (openssl 4.0.1)
+        // must NOT pin its siblings to 4.0.1: it falls through to the base
+        // registry pointer (3.5.6-14). An in-flight member (zlib) overrides
+        // the base pointer with its own candidate.
+        let tmp = tempdir().unwrap();
+
+        let write_recipe = |dir: &Path, name: &str, ver: &str, rel: u32| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(
+                dir.join("recipe.toml"),
+                format!(
+                    "[recipe]\nname = \"{name}\"\nversion = \"{ver}\"\nrelease = {rel}\nlicense_hint = \"MIT\"\n"
+                ),
+            )
+            .unwrap();
+        };
+
+        // Candidate recipe dirs the closure targets point at.
+        let cand_ossl = tmp.path().join("cand/openssl");
+        write_recipe(&cand_ossl, "openssl", "4.0.1", 1);
+        let cand_zlib = tmp.path().join("cand/zlib");
+        write_recipe(&cand_zlib, "zlib", "1.3.1", 2);
+
+        let spec_body = format!(
+            "[closure]\nname = \"bumps\"\n\
+             [[seeds]]\nname = \"openssl\"\nupstream = \"https://openssl.org/o.tar.gz\"\nrecipe_path = {:?}\n\
+             [[seeds]]\nname = \"zlib\"\nupstream = \"https://zlib.net/z.tar.gz\"\nrecipe_path = {:?}\n",
+            cand_ossl.to_string_lossy(),
+            cand_zlib.to_string_lossy(),
+        );
+        let spec = ClosureSpec::parse_str(&spec_body).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", &spec_body);
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+
+        // Base registry: openssl was downgraded back to 3.5.6-14; zlib is 1.3.0-5.
+        let canon = tmp.path().join("canon");
+        std::fs::create_dir_all(canon.join("recipes")).unwrap();
+        std::fs::write(
+            canon.join("registry.toml"),
+            "[[recipe]]\npath = \"recipes/openssl\"\n[[recipe]]\npath = \"recipes/zlib\"\n",
+        )
+        .unwrap();
+        write_recipe(&canon.join("recipes/openssl"), "openssl", "3.5.6", 14);
+        write_recipe(&canon.join("recipes/zlib"), "zlib", "1.3.0", 5);
+        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+
+        // Canonical stage repo holds the landed openssl 4.0.1 (so the promoted
+        // member is recognised as present-in-canonical and evicted to base).
+        let stage = tmp.path().join("stage");
+        write_cascade_pkgmeta(&stage, "openssl", "lib", "4.0.1", 1, &[], &[]);
+        runner.config.scratch_stage_repo_root = Some(stage.to_string_lossy().into());
+
+        let closure = runner.journal.closure_by_name("bumps").unwrap().unwrap();
+        let ossl = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "openssl")
+            .unwrap()
+            .unwrap();
+        let zlib = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "zlib")
+            .unwrap()
+            .unwrap();
+        runner
+            .journal
+            .advance_target_state(&ossl.id, TargetState::Promoted)
+            .unwrap();
+        runner
+            .journal
+            .advance_target_state(&zlib.id, TargetState::Building)
+            .unwrap();
+
+        let store = runner.dirs.closure_store("bumps");
+        std::fs::create_dir_all(&store).unwrap();
+        runner.write_closure_pins(&ossl, &store).unwrap();
+
+        let pins = std::fs::read_to_string(store.join("pins.toml")).unwrap();
+        assert!(
+            pins.contains("openssl = \"3.5.6-14\""),
+            "promoted openssl must defer to the base pointer 3.5.6-14, got:\n{pins}"
+        );
+        assert!(
+            !pins.contains("4.0.1"),
+            "the promoted 4.0.1 must not appear as a pin, got:\n{pins}"
+        );
+        assert!(
+            pins.contains("zlib = \"1.3.1-2\""),
+            "in-flight zlib must override the base 1.3.0-5, got:\n{pins}"
         );
     }
 
