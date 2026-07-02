@@ -6767,7 +6767,14 @@
         { class: waived ? "test-waived" : "test-rejected" },
         waived ? "waived" : "rejected",
       );
-      testDetail = h("span", { class: "mono" }, regressionSummary());
+      // A verdict outlives the baseline it dispositioned: the target
+      // repo's check-result can vanish (GC'd, or the closure's registry
+      // was renamed so the keyed lookup now misses). Only diff when the
+      // baseline is still resolvable; otherwise show the candidate's own
+      // counts so the recorded verdict still renders instead of crashing.
+      testDetail = base
+        ? h("span", { class: "mono" }, regressionSummary())
+        : h("span", { class: "mono" }, countsLine(cand));
       testFree = h(
         "span",
         { class: "muted", title: `${verdict.decided_by}: ${verdict.rationale}` },
