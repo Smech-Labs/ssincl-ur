@@ -392,6 +392,13 @@ pub fn run_with_progress(
     // else the dispatch.toml fleet default carried on `config.seccomp`.
     // The build phases and the (later) check run share the same value.
     let seccomp = tree.overrides.build.seccomp.unwrap_or(config.seccomp);
+    // debugsrc generation is opt-in via the URLINUX_DEBUGSRC env toggle and
+    // only meaningful when strip is on (it mines the .debug files strip
+    // separates). Off by default so it never perturbs a build until the
+    // operator enables it (after the -fmacro-prefix-map comp-dir swap is
+    // deployed). See docs/design/debuginfo.md.
+    let debugsrc_on = parse_debugsrc_toggle(std::env::var("URLINUX_DEBUGSRC").ok().as_deref());
+    let debugsrc = debugsrc_request(&identity, config.strip, debugsrc_on);
     let outputs = execute_build_plans(
         plans,
         &config.work_root,
@@ -399,6 +406,7 @@ pub fn run_with_progress(
         build_hostname,
         config.strip,
         seccomp,
+        debugsrc,
         on_phase,
     )?;
     // Post-build runner resolution: a `[check].runner` force-pick wins, else
@@ -1878,6 +1886,31 @@ fn classify_outputs(
 /// (matching `collect_build_plans`). They are created here right
 /// before `pkg_build::run` runs, because pkg-build expects the
 /// directory to exist when it walks staging afterwards.
+/// Build a `debugsrc` request from the resolved identity, gated on the
+/// `URLINUX_DEBUGSRC` env toggle and on strip being on (debugsrc mines the
+/// `.debug` files strip separates). `required` follows the strip policy: a
+/// production sysroot build (`SeparateRequired`) hard-fails on a missing
+/// debugedit, a best-effort build only warns.
+fn debugsrc_request(
+    identity: &PackageIdentity,
+    strip: StripPolicy,
+    enabled: bool,
+) -> Option<pkg_build::DebugsrcRequest> {
+    if !strip.is_on() || !enabled {
+        return None;
+    }
+    Some(pkg_build::DebugsrcRequest {
+        name: identity.name.clone(),
+        version: identity.version.clone(),
+        required: strip.requires_tool(),
+    })
+}
+
+fn parse_debugsrc_toggle(value: Option<&str>) -> bool {
+    matches!(value.map(str::trim), Some("1" | "true" | "yes" | "on"))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn execute_build_plans(
     plans: Vec<ProbePlan>,
     work_root: &PathBuf,
@@ -1885,6 +1918,7 @@ fn execute_build_plans(
     hostname: Option<String>,
     strip: StripPolicy,
     seccomp: SeccompDenyAction,
+    debugsrc: Option<pkg_build::DebugsrcRequest>,
     on_phase: Option<&dyn Fn(&str, pkg_build::PhaseBoundary)>,
 ) -> Result<Vec<(String, BuildOutput)>, Error> {
     let staging_root = work_root.join("staging");
@@ -1908,6 +1942,7 @@ fn execute_build_plans(
             hostname.clone(),
             strip,
             seccomp,
+            debugsrc.clone(),
             on_phase,
         )
         .map_err(|e| {
@@ -2056,6 +2091,37 @@ mod cve_scan_tests {
             release: 1,
             arch: "x86_64".to_string(),
         }
+    }
+
+    #[test]
+    fn parse_debugsrc_toggle_accepts_truthy_only() {
+        for v in ["1", "true", "yes", "on", " true ", "\ton\n"] {
+            assert!(parse_debugsrc_toggle(Some(v)), "{v:?} should enable");
+        }
+        for v in [None, Some(""), Some("0"), Some("false"), Some("off"), Some("nope")] {
+            assert!(!parse_debugsrc_toggle(v), "{v:?} should not enable");
+        }
+    }
+
+    #[test]
+    fn debugsrc_request_gated_off_when_disabled_or_strip_off() {
+        let id = identity("bc", "1.08.2");
+        // Disabled toggle -> no request even with strip on.
+        assert!(debugsrc_request(&id, StripPolicy::SeparateRequired, false).is_none());
+        // Strip off -> no request even when enabled.
+        assert!(debugsrc_request(&id, StripPolicy::Off, true).is_none());
+    }
+
+    #[test]
+    fn debugsrc_request_required_follows_strip_policy() {
+        let id = identity("bc", "1.08.2");
+        let req = debugsrc_request(&id, StripPolicy::SeparateRequired, true).unwrap();
+        assert_eq!(req.name, "bc");
+        assert_eq!(req.version, "1.08.2");
+        assert!(req.required, "SeparateRequired -> debugedit required");
+
+        let best_effort = debugsrc_request(&id, StripPolicy::Separate, true).unwrap();
+        assert!(!best_effort.required, "Separate -> debugedit best-effort");
     }
 
     #[test]

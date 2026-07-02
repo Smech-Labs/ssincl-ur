@@ -13,7 +13,7 @@ use crate::error::Error;
 use crate::output::{BuildOutput, CheckRun, EnvHash};
 use crate::plan::{BuildPlan, CheckPlan, LuaScript, Phase};
 use crate::staging::walk_staging;
-use crate::strip::{StripPolicy, apply_build_ids, strip_staging};
+use crate::strip::{DebugsrcRequest, StripPolicy, apply_build_ids, strip_staging};
 use crate::uid::{current_user_identity, current_user_to_root};
 
 /// Default per-phase wall-clock cap. The pkg-sandbox launcher
@@ -92,6 +92,7 @@ pub fn run_with_strip(
         strip,
         SeccompDenyAction::Fatal,
         None,
+        None,
     )
 }
 
@@ -108,6 +109,7 @@ pub enum PhaseBoundary {
 /// command phase so a caller can surface fine-grained progress. The
 /// phase name is the same `&str` [`Phase::name`] returns
 /// (configure/build/install/check). Lua phases are not reported.
+#[allow(clippy::too_many_arguments)]
 pub fn run_with_strip_cb(
     plan: BuildPlan,
     staging: &Path,
@@ -115,6 +117,7 @@ pub fn run_with_strip_cb(
     hostname: Option<String>,
     strip: StripPolicy,
     seccomp: SeccompDenyAction,
+    debugsrc: Option<DebugsrcRequest>,
     on_phase: Option<&dyn Fn(&str, PhaseBoundary)>,
 ) -> Result<BuildOutput, Error> {
     let phase_timeout = phase_timeout.unwrap_or(PHASE_TIMEOUT);
@@ -223,9 +226,11 @@ pub fn run_with_strip_cb(
             plan.sysroot.as_deref(),
             &combined,
             plan.work_dir.as_deref(),
+            &plan.source_tree,
             phase_timeout,
             hostname.as_deref(),
             strip.requires_tool(),
+            debugsrc.as_ref(),
         )?;
         for w in &step.warnings {
             tee_to_stderr(&mut log, format!("WARNING: {w}\n").as_bytes());

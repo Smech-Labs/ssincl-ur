@@ -2,7 +2,10 @@
 //! walk. ELF binaries are stripped and their debug data separated into
 //! `/usr/lib/debug` (see `docs/design/debuginfo.md`). The build-id is read
 //! host-side via `pkg-strip`; the actual eu-strip separation runs IN the
-//! build sandbox against the buildroot's toolchain.
+//! build sandbox against the buildroot's toolchain. When a debugsrc request
+//! is present, `debugedit` runs at the same hook (also in-sandbox) to copy
+//! DWARF-referenced sources into `/usr/src/debug/<N>-<V>/` and rewrite the
+//! `.debug` comp-dir to point there.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -23,6 +26,10 @@ use crate::uid::current_user_to_root;
 
 /// Absolute path of eu-strip inside the buildroot. elfutils installs here.
 const EU_STRIP: &str = "/usr/bin/eu-strip";
+
+/// Absolute path of debugedit inside the buildroot. The debugedit package
+/// installs here; used for debugsrc generation.
+const DEBUGEDIT: &str = "/usr/bin/debugedit";
 
 /// Whether the runner strips ELF and emits a separate debug tree.
 ///
@@ -54,6 +61,20 @@ impl StripPolicy {
     }
 }
 
+/// Request to generate the `debugsrc` subpackage during the strip pass.
+///
+/// Only meaningful when strip is on (debugsrc mines the `.debug` files the
+/// strip pass separates). `name`/`version` name the shipped source dir
+/// `/usr/src/debug/<name>-<version>`. `required` makes a missing debugedit a
+/// hard error (like `StripPolicy::SeparateRequired` for eu-strip); otherwise
+/// its absence is a warning and no debug sources ship.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebugsrcRequest {
+    pub name: String,
+    pub version: String,
+    pub required: bool,
+}
+
 pub(crate) struct StripStep {
     pub build_ids: BTreeMap<String, String>,
     pub warnings: Vec<String>,
@@ -69,9 +90,11 @@ pub(crate) fn strip_staging(
     sysroot: Option<&Path>,
     env: &[(String, String)],
     work_dir: Option<&Path>,
+    source_tree: &Path,
     timeout: Duration,
     hostname: Option<&str>,
     require_tool: bool,
+    debugsrc: Option<&DebugsrcRequest>,
 ) -> Result<StripStep, Error> {
     let entries = pkg_strip::scan(staging_host).map_err(Error::Strip)?;
     let mut step = StripStep { build_ids: BTreeMap::new(), warnings: Vec::new() };
@@ -95,7 +118,7 @@ pub(crate) fn strip_staging(
         work_dir: work_dir.map(Path::to_path_buf),
         timeout,
         hostname: hostname.map(str::to_string),
-        uid_map,
+        uid_map: uid_map.clone(),
         captured: Arc::new(Mutex::new(Vec::new())),
     };
 
@@ -115,6 +138,45 @@ pub(crate) fn strip_staging(
         .map_err(Error::Strip)?;
     for w in outcome.warnings {
         step.warnings.push(format!("strip: {}: {}", w.install_path, w.message));
+    }
+
+    if let Some(req) = debugsrc {
+        let editor = SandboxDebugedit {
+            staging_in_sandbox: staging_in_sandbox.to_path_buf(),
+            sysroot: sysroot.map(Path::to_path_buf),
+            env: env.to_vec(),
+            work_dir: work_dir.map(Path::to_path_buf),
+            timeout,
+            hostname: hostname.map(str::to_string),
+            uid_map,
+            captured: Arc::new(Mutex::new(Vec::new())),
+        };
+        if !editor.debugedit_available() {
+            if req.required {
+                return Err(Error::DebugsrcToolUnavailable { count: outcome.stripped.len() });
+            }
+            step.warnings.push(format!(
+                "debugsrc enabled but {DEBUGEDIT} is unavailable in the build environment; \
+                 shipping no debug sources for {n} binary(ies)",
+                n = outcome.stripped.len()
+            ));
+        } else {
+            // base_dir is the in-sandbox comp-dir (the /build pivot) debugedit
+            // matches with -b; source_root is the host tree that maps to it,
+            // where the base-stripped listed paths are read from. Without a
+            // pivot the two coincide.
+            let cfg = pkg_strip::DebugsrcConfig {
+                name: req.name.clone(),
+                version: req.version.clone(),
+                base_dir: source_tree.to_string_lossy().into_owned(),
+                source_root: work_dir.unwrap_or(source_tree).to_path_buf(),
+            };
+            let dout = pkg_strip::generate_debugsrc(staging_host, &outcome.stripped, &editor, &cfg)
+                .map_err(Error::Strip)?;
+            for w in dout.warnings {
+                step.warnings.push(format!("debugsrc: {}: {}", w.install_path, w.message));
+            }
+        }
     }
     Ok(step)
 }
@@ -141,30 +203,54 @@ struct SandboxEuStrip {
     captured: Arc<Mutex<Vec<u8>>>,
 }
 
+/// The sandbox spec shared by the eu-strip and debugedit passes: both run a
+/// fixed buildroot tool over the staging tree with no network. Only the
+/// staging tree is writable; `/usr` is RX for the tool and its libraries.
+#[allow(clippy::too_many_arguments)]
+fn strip_sandbox_spec(
+    staging_in_sandbox: &Path,
+    sysroot: &Option<PathBuf>,
+    env: &[(String, String)],
+    work_dir: &Option<PathBuf>,
+    timeout: Duration,
+    hostname: &Option<String>,
+    uid_map: &UidMap,
+) -> SandboxSpec {
+    SandboxSpec {
+        fs_allow: vec![
+            FsRule::new("/usr", FsAccess::RX),
+            FsRule::new("/etc", FsAccess::RO),
+            FsRule::new("/proc", FsAccess::RW),
+            FsRule::new("/dev", FsAccess::RW),
+            FsRule::new("/tmp", FsAccess::RW),
+            FsRule::new(staging_in_sandbox, FsAccess::RW),
+        ],
+        syscall_allow: SyscallProfile::Build,
+        // A fixed toolchain that never pokes a gap syscall, so keep the loud
+        // default.
+        seccomp_deny_action: SeccompDenyAction::Fatal,
+        net: NetMode::None,
+        uid_map: uid_map.clone(),
+        working_dir: staging_in_sandbox.to_path_buf(),
+        env: env.to_vec(),
+        timeout,
+        hostname: hostname.clone(),
+        sysroot: sysroot.clone(),
+        work_dir: work_dir.clone(),
+    }
+}
+
 impl SandboxEuStrip {
     fn spec(&self) -> SandboxSpec {
-        SandboxSpec {
-            fs_allow: vec![
-                FsRule::new("/usr", FsAccess::RX),
-                FsRule::new("/etc", FsAccess::RO),
-                FsRule::new("/proc", FsAccess::RW),
-                FsRule::new("/dev", FsAccess::RW),
-                FsRule::new("/tmp", FsAccess::RW),
-                FsRule::new(&self.staging_in_sandbox, FsAccess::RW),
-            ],
-            syscall_allow: SyscallProfile::Build,
-            // Our own eu-strip pass -- a fixed toolchain that never pokes a
-            // gap syscall, so keep the loud default.
-            seccomp_deny_action: SeccompDenyAction::Fatal,
-            net: NetMode::None,
-            uid_map: self.uid_map.clone(),
-            working_dir: self.staging_in_sandbox.clone(),
-            env: self.env.clone(),
-            timeout: self.timeout,
-            hostname: self.hostname.clone(),
-            sysroot: self.sysroot.clone(),
-            work_dir: self.work_dir.clone(),
-        }
+        strip_sandbox_spec(
+            &self.staging_in_sandbox,
+            &self.sysroot,
+            &self.env,
+            &self.work_dir,
+            self.timeout,
+            &self.hostname,
+            &self.uid_map,
+        )
     }
 
     fn eu_strip_available(&self) -> bool {
@@ -201,6 +287,78 @@ impl Separator for SandboxEuStrip {
             return Err(pkg_strip::Error::Separator {
                 input: input.to_path_buf(),
                 message: format!("eu-strip exited with {status:?}"),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// A `DebugEditor` that runs debugedit inside the build sandbox, symmetric to
+/// [`SandboxEuStrip`]. It only touches the staging tree (the `.debug` file it
+/// rewrites and the scratch source-list it writes); the source copy itself is
+/// done host-side by `pkg_strip::generate_debugsrc`.
+struct SandboxDebugedit {
+    staging_in_sandbox: PathBuf,
+    sysroot: Option<PathBuf>,
+    env: Vec<(String, String)>,
+    work_dir: Option<PathBuf>,
+    timeout: Duration,
+    hostname: Option<String>,
+    uid_map: UidMap,
+    captured: Arc<Mutex<Vec<u8>>>,
+}
+
+impl SandboxDebugedit {
+    fn spec(&self) -> SandboxSpec {
+        strip_sandbox_spec(
+            &self.staging_in_sandbox,
+            &self.sysroot,
+            &self.env,
+            &self.work_dir,
+            self.timeout,
+            &self.hostname,
+            &self.uid_map,
+        )
+    }
+
+    fn debugedit_available(&self) -> bool {
+        let cmd = Command::new(DEBUGEDIT).arg("--version");
+        match spawn_command_streaming(self.spec(), cmd, Discard, Discard) {
+            Ok(status) => status.success(),
+            Err(_) => false,
+        }
+    }
+}
+
+impl pkg_strip::DebugEditor for SandboxDebugedit {
+    fn rewrite_and_list(
+        &self,
+        debug_file: &Path,
+        base_dir: &str,
+        dest_dir: &str,
+        list_out: &Path,
+    ) -> Result<(), pkg_strip::Error> {
+        let in_debug = translate_to_in_sandbox(debug_file, self.work_dir.as_deref());
+        let in_list = translate_to_in_sandbox(list_out, self.work_dir.as_deref());
+        let (Some(d), Some(l)) = (in_debug.to_str(), in_list.to_str()) else {
+            return Err(pkg_strip::Error::NonUtf8Path(debug_file.to_path_buf()));
+        };
+        // pkg_strip::debugedit_argv owns the canonical flag set; base_dir and
+        // dest_dir are in-sandbox/logical strings, passed through verbatim.
+        let argv = pkg_strip::debugedit_argv(d, base_dir, dest_dir, l);
+        let cmd = Command::new(DEBUGEDIT).args(argv.into_iter().skip(1));
+        let sink = || CaptureSink(Arc::clone(&self.captured));
+        let status =
+            spawn_command_streaming(self.spec(), cmd, sink(), sink()).map_err(|e| {
+                pkg_strip::Error::DebugEdit {
+                    input: debug_file.to_path_buf(),
+                    message: format!("sandbox launch: {e}"),
+                }
+            })?;
+        if !status.success() {
+            return Err(pkg_strip::Error::DebugEdit {
+                input: debug_file.to_path_buf(),
+                message: format!("debugedit exited with {status:?}"),
             });
         }
         Ok(())
@@ -311,13 +469,46 @@ mod tests {
             None,
             &[],
             None,
+            staging.path(),
             Duration::from_secs(60),
             None,
             false,
+            None,
         )
         .unwrap();
         assert!(step.build_ids.is_empty());
         assert!(step.warnings.is_empty());
+    }
+
+    #[test]
+    fn strip_staging_empty_tree_with_debugsrc_is_noop() {
+        // An empty staging tree short-circuits before any tool runs, so a
+        // debugsrc request must not perturb the no-op result (or crash).
+        let staging = tempfile::tempdir().unwrap();
+        let req = DebugsrcRequest { name: "p".into(), version: "1".into(), required: true };
+        let step = strip_staging(
+            staging.path(),
+            staging.path(),
+            None,
+            &[],
+            None,
+            staging.path(),
+            Duration::from_secs(60),
+            None,
+            true,
+            Some(&req),
+        )
+        .unwrap();
+        assert!(step.build_ids.is_empty());
+        assert!(step.warnings.is_empty());
+    }
+
+    #[test]
+    fn debugsrc_request_fields() {
+        let req = DebugsrcRequest { name: "bc".into(), version: "1.08.2".into(), required: false };
+        assert_eq!(req.name, "bc");
+        assert_eq!(req.version, "1.08.2");
+        assert!(!req.required);
     }
 
     #[test]

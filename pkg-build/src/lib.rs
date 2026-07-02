@@ -21,6 +21,6 @@ pub use run::{
     run_with_timeout_hostname,
 };
 pub use staging::entry_digest_bytes;
-pub use strip::StripPolicy;
+pub use strip::{DebugsrcRequest, StripPolicy};
 
 pub use pkg_sandbox::{Command, NetMode, SeccompDenyAction};

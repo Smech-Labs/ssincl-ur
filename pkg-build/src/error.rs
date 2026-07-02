@@ -72,4 +72,8 @@ pub enum Error {
         "strip required but eu-strip is unavailable in the build environment; refusing to ship {count} ELF file(s) without debuginfo"
     )]
     StripToolUnavailable { count: usize },
+    #[error(
+        "debugsrc required but debugedit is unavailable in the build environment; refusing to ship debug sources for {count} binary(ies)"
+    )]
+    DebugsrcToolUnavailable { count: usize },
 }
