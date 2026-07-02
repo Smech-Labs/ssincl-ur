@@ -835,6 +835,23 @@ fn run_real_pipeline(
         })
         .collect();
     let winning_probe = winning_probes.join("+");
+    // Pin the operator license-reference texts this build used (schema-2
+    // [[license_ref]]) and publish their content-addressed blobs alongside
+    // the record, so an offline verifier reproduces the [license] section
+    // without being handed the corpus out-of-band.
+    let license_ref: Vec<pkg_format::provenance::LicenseRef> = result
+        .license_refs
+        .iter()
+        .map(|r| pkg_format::provenance::LicenseRef {
+            spdx: r.spdx.clone(),
+            sha256: r.sha256.clone(),
+        })
+        .collect();
+    let license_ref_blobs: Vec<(&str, &[u8])> = result
+        .license_refs
+        .iter()
+        .map(|r| (r.sha256.as_str(), r.text.as_slice()))
+        .collect();
     let mut record = build_provenance_record(
         job_id,
         registry,
@@ -844,6 +861,7 @@ fn run_real_pipeline(
         recipe,
         buildroot_inputs,
         outputs,
+        license_ref,
     );
     // Sign the canonical body with the stage key, then store body +
     // [signature] content-addressed by the blob's own sha256.
@@ -857,7 +875,14 @@ fn run_real_pipeline(
     let blob = record.signed_bytes();
     let record_sha = sha256_hex(&blob);
     let stub = pkg_format::provenance::stub_bytes(job_id, &format!("sha256:{record_sha}"));
-    publisher.write_provenance_record(publish_target, &record_sha, &blob, &stub, &record.output)?;
+    publisher.write_provenance_record(
+        publish_target,
+        &record_sha,
+        &blob,
+        &stub,
+        &record.output,
+        &license_ref_blobs,
+    )?;
     eprintln!(
         "worker: buildroot provenance recorded ({} input(s), {} output(s), probe [{}]) -> provenance/{} (+{} stub(s))",
         record.input.len(),
@@ -1585,6 +1610,7 @@ fn build_provenance_record(
     recipe: &autobuilder_deps::RecipeRef,
     inputs: Vec<pkg_format::provenance::InputRef>,
     outputs: Vec<pkg_format::provenance::OutputRef>,
+    license_ref: Vec<pkg_format::provenance::LicenseRef>,
 ) -> pkg_format::provenance::Record {
     let release = u32::try_from(recipe.release).unwrap_or(u32::MAX);
     let epoch = pkg_build::canonical_source_date_epoch(
@@ -1616,7 +1642,7 @@ fn build_provenance_record(
         },
         input: inputs,
         output: outputs,
-        license_ref: Vec::new(),
+        license_ref,
         signature: None,
     }
 }

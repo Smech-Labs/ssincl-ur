@@ -117,10 +117,23 @@ impl FilesystemPublisher {
         record_blob: &[u8],
         stub_bytes: &[u8],
         targets: &[pkg_format::provenance::OutputRef],
+        license_refs: &[(&str, &[u8])],
     ) -> Result<(), Error> {
         let _g = self.lock()?;
         let root = self.root(stage_repo)?;
         ensure_root_dir(root)?;
+
+        // License-reference blobs first, so the record we write next never
+        // points at an absent license-refs/<sha>. Content-addressed and
+        // idempotent, like the record blob.
+        for (sha, bytes) in license_refs {
+            let lr_path = repo_layout::license_ref_path(root, sha).map_err(|e| Error::Publish {
+                message: format!("license_ref_path({sha}): {e}"),
+            })?;
+            repo_layout::atomic_write(&lr_path, bytes).map_err(|e| Error::Publish {
+                message: format!("atomic_write {}: {e}", lr_path.display()),
+            })?;
+        }
 
         let blob_path = repo_layout::provenance_path(root, record_sha).map_err(|e| {
             Error::Publish {
@@ -308,13 +321,27 @@ mod tests {
             },
         ];
 
+        let lr_bytes: &[u8] = b"CURL LICENSE TEXT";
+        let lr_sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(lr_bytes));
+
         publisher
-            .write_provenance_record(&name, &record_sha, blob, stub, &targets)
+            .write_provenance_record(
+                &name,
+                &record_sha,
+                blob,
+                stub,
+                &targets,
+                &[(lr_sha.as_str(), lr_bytes)],
+            )
             .unwrap();
 
         // The content-addressed blob landed at the sharded provenance path.
         let blob_path = repo_layout::provenance_path(&root, &record_sha).unwrap();
         assert_eq!(std::fs::read(&blob_path).unwrap(), blob);
+
+        // The license-reference text landed in the license-refs shard.
+        let lr_path = repo_layout::license_ref_path(&root, &lr_sha).unwrap();
+        assert_eq!(std::fs::read(&lr_path).unwrap(), lr_bytes);
 
         // A stub landed beside each output's pkg-meta, pointing at the blob.
         for (sub, _) in [("bin", ()), ("lib", ())] {
@@ -338,7 +365,7 @@ mod tests {
         let publisher = FilesystemPublisher::new([("stage".to_string(), root)]);
         let name = StageRepoName::from("stage");
         let err = publisher
-            .write_provenance_record(&name, "not-a-sha", b"x", b"y", &[])
+            .write_provenance_record(&name, "not-a-sha", b"x", b"y", &[], &[])
             .unwrap_err();
         assert!(matches!(err, Error::Publish { .. }));
     }
