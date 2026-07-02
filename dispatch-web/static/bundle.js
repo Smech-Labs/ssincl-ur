@@ -11549,13 +11549,6 @@
     root.appendChild(slot);
 
     if (!q) {
-      slot.appendChild(
-        h(
-          "p",
-          { class: "fg-mute" },
-          "Search installed file paths, capabilities (who provides / who requires a soname), recipe flags, source URLs, and patch text across every package and recipe on this host.",
-        ),
-      );
       return root;
     }
 
@@ -11610,62 +11603,63 @@
       );
       const list = h("ul", { class: "search-hits" });
       for (const hit of g.hits) {
+        // Two substrates: recipe docs carry no repo and belong to a recipe in a
+        // registry; published docs carry a repo and belong to a package. Owner
+        // and container are coloured + linked by that kind. When the matched
+        // atom IS the owner's name (package / recipe_name), collapse the two.
+        const recipe = hit.repo === "";
+        const shown = hit.text.length > 200 ? hit.text.slice(0, 200) + "..." : hit.text;
+        const ns = hit.namespace ? `${hit.namespace}:` : "";
+        const atomEl = h("span", { class: "search-text" }, `${ns}${shown}`);
+
         let li;
-        if (g.kind === "recipe_name") {
-          // A recipe hit IS the recipe, not a published package: show the
-          // recipe name (coloured as a recipe, linked to its recipe page),
-          // its registry, and the recipe content's version-release.
+        if (recipe) {
           const ref = recipeRefFromSourceKey(hit.source_key);
           const nameEl = ref
             ? h("a", { class: "id-recipe", href: ref.href }, hit.package)
             : h("span", { class: "id-recipe" }, hit.package);
+          const regEl = ref
+            ? h(
+                "a",
+                {
+                  class: "search-recipe-reg id-registry",
+                  href: `#/registries/${encodeURIComponent(ref.registry)}/recipes`,
+                },
+                ref.registry,
+              )
+            : null;
           const vr = hit.release ? `${hit.version}-${hit.release}` : hit.version;
-          li = h(
-            "li",
-            { class: "search-hit" },
-            h("span", { class: "search-text" }, nameEl),
-            ref
-              ? h(
-                  "a",
-                  {
-                    class: "search-recipe-reg id-registry",
-                    href: `#/registries/${encodeURIComponent(ref.registry)}/recipes`,
-                  },
-                  ref.registry,
-                )
-              : null,
-            vr ? h("span", { class: "search-recipe-vr fg-mute" }, vr) : null,
-          );
+          const vrEl = vr ? h("span", { class: "search-recipe-vr fg-mute" }, vr) : null;
+          li =
+            g.kind === "recipe_name"
+              ? h("li", { class: "search-hit" }, h("span", { class: "search-text" }, nameEl), regEl, vrEl)
+              : h("li", { class: "search-hit" }, atomEl, h("span", { class: "search-pkg" }, nameEl), regEl, vrEl);
         } else {
-          const shown = hit.text.length > 200 ? hit.text.slice(0, 200) + "..." : hit.text;
-          const ns = hit.namespace ? `${hit.namespace}:` : "";
-          const pkgLabel = hit.release
+          const nvr = hit.release
             ? `${hit.package}-${hit.version}-${hit.release}`
             : `${hit.package}-${hit.version}`;
           const pkgHref = hit.release
             ? `#/packages/${encodeURIComponent(hit.package)}/${encodeURIComponent(hit.version)}/${encodeURIComponent(hit.release)}`
             : null;
           const pkgEl = pkgHref
-            ? h("a", { class: "id-package", href: pkgHref }, pkgLabel)
-            : h("span", { class: "id-package" }, pkgLabel);
-          li = h(
-            "li",
-            { class: "search-hit" },
-            h("span", { class: "search-text" }, `${ns}${shown}`),
-            h("span", { class: "search-pkg" }, pkgEl),
-            hit.repo
-              ? browsableRepos.has(hit.repo)
-                ? h(
-                    "a",
-                    {
-                      class: "search-repo-tag id-repo",
-                      href: `#/repos/${encodeURIComponent(hit.repo)}`,
-                    },
-                    hit.repo,
-                  )
-                : h("span", { class: "search-repo-tag id-repo" }, hit.repo)
-              : null,
-          );
+            ? h("a", { class: "id-package", href: pkgHref }, nvr)
+            : h("span", { class: "id-package" }, nvr);
+          const repoEl = hit.repo
+            ? browsableRepos.has(hit.repo)
+              ? h(
+                  "a",
+                  {
+                    class: "search-repo-tag id-repo",
+                    href: `#/repos/${encodeURIComponent(hit.repo)}`,
+                  },
+                  hit.repo,
+                )
+              : h("span", { class: "search-repo-tag id-repo" }, hit.repo)
+            : null;
+          li =
+            g.kind === "package"
+              ? h("li", { class: "search-hit" }, h("span", { class: "search-text" }, pkgEl), repoEl)
+              : h("li", { class: "search-hit" }, atomEl, h("span", { class: "search-pkg" }, pkgEl), repoEl);
         }
         list.appendChild(li);
       }
