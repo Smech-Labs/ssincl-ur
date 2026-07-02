@@ -11564,7 +11564,12 @@
     p.set("q", q);
     if (kind) p.set("kind", kind);
     if (repo) p.set("repo", repo);
-    const res = await fetchSearch(p.toString());
+    const [res, reposRes] = await Promise.all([fetchSearch(p.toString()), fetchRepos()]);
+    const browsableRepos = new Set(
+      reposRes && reposRes.ok && reposRes.data && Array.isArray(reposRes.data.repos)
+        ? reposRes.data.repos.map((r) => r.name)
+        : [],
+    );
     clear(slot);
 
     if (!res.ok) {
@@ -11634,18 +11639,32 @@
         } else {
           const shown = hit.text.length > 200 ? hit.text.slice(0, 200) + "..." : hit.text;
           const ns = hit.namespace ? `${hit.namespace}:` : "";
+          const pkgLabel = hit.release
+            ? `${hit.package}-${hit.version}-${hit.release}`
+            : `${hit.package}-${hit.version}`;
           const pkgHref = hit.release
             ? `#/packages/${encodeURIComponent(hit.package)}/${encodeURIComponent(hit.version)}/${encodeURIComponent(hit.release)}`
             : null;
           const pkgEl = pkgHref
-            ? h("a", { href: pkgHref }, `${hit.package} ${hit.version}`)
-            : h("span", null, `${hit.package} ${hit.version}`);
+            ? h("a", { class: "id-package", href: pkgHref }, pkgLabel)
+            : h("span", { class: "id-package" }, pkgLabel);
           li = h(
             "li",
             { class: "search-hit" },
             h("span", { class: "search-text" }, `${ns}${shown}`),
             h("span", { class: "search-pkg" }, pkgEl),
-            hit.repo ? h("span", { class: "search-repo-tag fg-mute" }, hit.repo) : null,
+            hit.repo
+              ? browsableRepos.has(hit.repo)
+                ? h(
+                    "a",
+                    {
+                      class: "search-repo-tag id-repo",
+                      href: `#/repos/${encodeURIComponent(hit.repo)}`,
+                    },
+                    hit.repo,
+                  )
+                : h("span", { class: "search-repo-tag id-repo" }, hit.repo)
+              : null,
           );
         }
         list.appendChild(li);
