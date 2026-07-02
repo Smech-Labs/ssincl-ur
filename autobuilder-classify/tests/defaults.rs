@@ -406,6 +406,27 @@ fn debug_tree_routes_to_debug_and_wins_over_lib() {
 }
 
 #[test]
+fn debugsrc_tree_routes_to_debugsrc() {
+    let c = default_classifier();
+    let files = vec![
+        // DWARF-referenced sources copied out by the debugsrc pass.
+        reg("/usr/src/debug/bc-1.08.2/bc/main.c"),
+        reg("/usr/src/debug/bc-1.08.2/lib/number.c"),
+        // A normal binary still routes to bin, unaffected by the new rule.
+        reg("/usr/bin/bc"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        paths_in(&out, "debugsrc"),
+        vec![
+            "/usr/src/debug/bc-1.08.2/bc/main.c",
+            "/usr/src/debug/bc-1.08.2/lib/number.c",
+        ]
+    );
+    assert_eq!(paths_in(&out, "bin"), vec!["/usr/bin/bc"]);
+}
+
+#[test]
 fn nested_module_elf_routes_to_lib_not_data() {
     // dlopen modules live in libdir subtrees the shallow .so rules
     // never reach. The arch-object predicate routes them to lib; a

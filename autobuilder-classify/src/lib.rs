@@ -120,6 +120,10 @@ pub fn default_classifier() -> Classifier {
             // debugger support belongs with the debug payload, and the
             // lib glob below would otherwise match them as sonames.
             Rule::fixed("/usr/lib*/lib*-gdb.py", "debug"),
+            // DWARF-referenced sources copied out by debugedit (debugsrc
+            // pass; see docs/design/debuginfo.md), symmetric to the
+            // /usr/lib/debug rule above. Opt-in subpackage like debug.
+            Rule::fixed("/usr/src/debug/**", "debugsrc"),
             Rule::fixed("/usr/lib*/lib*.so.*", "lib"),
             Rule::fixed("/usr/include/**", "dev"),
             // Static archives anywhere in a libdir subtree (top-level
