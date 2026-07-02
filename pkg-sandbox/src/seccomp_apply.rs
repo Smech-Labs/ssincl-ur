@@ -325,6 +325,11 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "connect" => libc::SYS_connect,
         "bind" => libc::SYS_bind,
         "listen" => libc::SYS_listen,
+        // accept: legacy entry point, present on x86_64/aarch64 but dropped on
+        // riscv64 (generic-unistd) in favor of accept4. Same capability as
+        // accept4 minus the flags arg.
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        "accept" => libc::SYS_accept,
         "accept4" => libc::SYS_accept4,
         "getsockname" => libc::SYS_getsockname,
         "getpeername" => libc::SYS_getpeername,
@@ -716,7 +721,9 @@ const BUILD_EXTRA: &[&str] = &[
     // even localhost; NetMode::Loopback exposes only lo; only NetMode::Full
     // grants the host network. Build needs this for distcc, ccache, sccache,
     // and other compiler-driver IPC.
-    "socket", "socketpair", "connect", "bind", "listen", "accept4",
+    "socket", "socketpair", "connect", "bind", "listen",
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))] "accept",
+    "accept4",
     "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown",
     "sendto", "recvfrom", "sendmsg", "recvmsg",
 
