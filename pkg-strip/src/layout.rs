@@ -77,12 +77,11 @@ pub fn debugedit_argv(debug_file: &str, base_dir: &str, dest_dir: &str, list_out
 /// -> `Some("/usr/src/debug/bc-1.08.2/bc/main.c")`.
 ///
 /// `None` when `rel` is empty, absolute, or contains an empty or `..`
-/// component -- the result is guaranteed to stay under `dest_dir`.
+/// component -- the result is guaranteed to stay under `dest_dir`. The single
+/// component check subsumes all three: an empty string splits to one empty
+/// component, an absolute path to a leading empty component.
 pub fn debugsrc_dest_path(dest_dir: &str, rel: &str) -> Option<String> {
-    if rel.is_empty()
-        || rel.starts_with('/')
-        || rel.split('/').any(|c| c.is_empty() || c == "..")
-    {
+    if rel.split('/').any(|c| c.is_empty() || c == "..") {
         return None;
     }
     Some(format!("{dest_dir}/{rel}"))
