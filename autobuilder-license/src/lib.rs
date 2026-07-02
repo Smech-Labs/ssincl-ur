@@ -25,6 +25,19 @@ pub use detect::{
 };
 pub use store::{Store, builtin_store};
 
+/// Whether `spdx` names a license whose reference text is bundled into this
+/// binary (a [`CORPUS`] template). The buildroot attestation uses this to
+/// decide which discovered licenses need their operator reference text
+/// pinned: a bundled text is already pinned by the toolchain version behind
+/// `env_fingerprint`, so only non-bundled (operator-supplied) ids get a
+/// `[[license_ref]]`. The input is a raw store id from
+/// `LicenseReport.per_file` (always the `-only` form for GPL-family
+/// licenses, since that is what the store carries), so no `-or-later`
+/// normalization is needed here.
+pub fn is_bundled(spdx: &str) -> bool {
+    CORPUS.iter().any(|(id, _)| *id == spdx)
+}
+
 /// An SPDX license expression. Wraps a validated SPDX string so downstream
 /// consumers don't need to re-validate.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -84,4 +97,22 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+}
+
+#[cfg(test)]
+mod is_bundled_tests {
+    use super::*;
+
+    #[test]
+    fn bundled_ids_are_recognized_and_operator_ids_are_not() {
+        assert!(is_bundled("MIT"));
+        assert!(is_bundled("GPL-3.0-only"));
+        // curl's license ships only in the operator corpus, never bundled.
+        assert!(!is_bundled("curl"));
+        assert!(!is_bundled("OpenSSL"));
+        // every CORPUS entry must report bundled.
+        for (id, _) in CORPUS {
+            assert!(is_bundled(id), "{id} should be bundled");
+        }
+    }
 }
