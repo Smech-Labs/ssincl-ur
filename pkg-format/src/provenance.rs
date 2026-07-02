@@ -24,7 +24,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const KIND: &str = "buildroot-attestation";
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 /// One artifact installed into the build sysroot, pinned by content
 /// hash. `payload_sha256` is the replay key (it distinguishes two
@@ -57,6 +57,21 @@ pub struct OutputRef {
     pub release: u32,
     pub arch: String,
     pub payload_sha256: String,
+}
+
+/// One operator SPDX reference text this build used to identify a license
+/// (schema 2). Pins the *used subset* of the license corpus -- only the
+/// texts that identified one of this build's own licenses, not the corpus
+/// wholesale (which would invalidate every attestation on any unrelated
+/// license addition). Templates bundled into `autobuilder-license` are
+/// excluded: they are already pinned by the toolchain behind
+/// `env_fingerprint`. The reference text is stored content-addressed under
+/// `license-refs/<sha>`; a verifier writes it back to `<spdx>.txt` in a
+/// scratch corpus. See `docs/design/buildroot-attestation.md`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LicenseRef {
+    pub spdx: String,
+    pub sha256: String,
 }
 
 /// The `[buildroot]` header: identity + assembly facts. Policy fields
@@ -106,6 +121,12 @@ pub struct Record {
     pub input: Vec<InputRef>,
     #[serde(default, rename = "output")]
     pub output: Vec<OutputRef>,
+    /// Schema 2: operator license-reference texts this build used. Absent on
+    /// schema-1 records (parses as empty via `serde(default)`), so older
+    /// records still round-trip. Skipped when empty so a build with only
+    /// bundled licenses emits no `[[license_ref]]` section at all.
+    #[serde(default, rename = "license_ref", skip_serializing_if = "Vec::is_empty")]
+    pub license_ref: Vec<LicenseRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<Signature>,
 }
@@ -176,6 +197,7 @@ impl Record {
         let mut c = self.clone();
         c.input.sort_by(|a, b| input_key(a).cmp(&input_key(b)));
         c.output.sort_by(|a, b| output_key(a).cmp(&output_key(b)));
+        c.license_ref.sort_by(|a, b| a.spdx.cmp(&b.spdx));
         c
     }
 
@@ -255,6 +277,7 @@ mod tests {
             },
             input: inputs,
             output: outputs,
+            license_ref: Vec::new(),
             signature: None,
         }
     }
@@ -404,5 +427,28 @@ mod tests {
         let p_in = s.find("[[input]]").unwrap();
         let p_out = s.find("[[output]]").unwrap();
         assert!(p_br < p_re && p_re < p_in && p_in < p_out, "{s}");
+    }
+
+    #[test]
+    fn license_ref_sorts_by_spdx_and_is_optional() {
+        let mut r = record(vec![], vec![output("lib")]);
+        r.license_ref = vec![
+            LicenseRef { spdx: "curl".into(), sha256: "c".repeat(64) },
+            LicenseRef { spdx: "Apache-2.0".into(), sha256: "a".repeat(64) },
+        ];
+        let body = String::from_utf8(r.canonical_bytes()).unwrap();
+        let a = body.find("Apache-2.0").expect("Apache-2.0 present");
+        let c = body.find("\"curl\"").expect("curl present");
+        assert!(a < c, "license_ref sorted by spdx:\n{body}");
+        let parsed = parse_record(&body).unwrap();
+        assert_eq!(parsed.license_ref.len(), 2);
+        assert_eq!(parsed.license_ref[0].spdx, "Apache-2.0");
+
+        // A record with no license_ref emits no section and parses back empty
+        // (schema-1 back-compat).
+        let bare = record(vec![], vec![output("lib")]);
+        let bare_body = String::from_utf8(bare.canonical_bytes()).unwrap();
+        assert!(!bare_body.contains("license_ref"), "{bare_body}");
+        assert!(parse_record(&bare_body).unwrap().license_ref.is_empty());
     }
 }

@@ -1616,6 +1616,7 @@ fn build_provenance_record(
         },
         input: inputs,
         output: outputs,
+        license_ref: Vec::new(),
         signature: None,
     }
 }
@@ -3057,6 +3058,7 @@ mod tests {
                 arch: "x86_64".into(),
                 payload_sha256: "cc".into(),
             }],
+            license_ref: Vec::new(),
             signature: None,
         };
         // Sign the canonical body the way run_real_pipeline does.

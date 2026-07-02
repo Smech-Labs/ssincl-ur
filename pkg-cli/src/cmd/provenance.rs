@@ -920,6 +920,7 @@ mod tests {
                 arch: "x86_64".into(),
                 payload_sha256: out_payload,
             }],
+            license_ref: Vec::new(),
             signature: None,
         };
         let (pk, sk) = pkg_sign::generate();
@@ -995,6 +996,7 @@ mod tests {
             },
             input: vec![],
             output: outputs,
+            license_ref: Vec::new(),
             signature: None,
         }
     }
