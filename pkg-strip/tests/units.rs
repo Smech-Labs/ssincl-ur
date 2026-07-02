@@ -543,6 +543,29 @@ fn generate_debugsrc_warns_on_absolute_or_unsafe_listed_path() {
 }
 
 #[test]
+fn generate_debugsrc_skips_directory_entries_silently() {
+    // debugedit -l lists directory markers (trailing slash) next to files;
+    // those are not sources and must be skipped without a warning.
+    let staging = tempfile::tempdir().unwrap();
+    let build = tempfile::tempdir().unwrap();
+    touch_debug(staging.path(), "/usr/bin/foo");
+    fs::write(build.path().join("real.c"), b"int x;\n").unwrap();
+
+    let editor = MockDebugEditor::new(vec!["bc/".into(), "build/lib/".into(), "real.c".into()]);
+    let cfg = DebugsrcConfig {
+        name: "p".into(),
+        version: "1".into(),
+        base_dir: "/build".into(),
+        source_root: build.path().to_path_buf(),
+    };
+    let stripped = vec![StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None }];
+
+    let out = generate_debugsrc(staging.path(), &stripped, &editor, &cfg).unwrap();
+    assert_eq!(out.sources, vec!["/usr/src/debug/p-1/real.c".to_string()]);
+    assert!(out.warnings.is_empty(), "directory entries must be skipped without a warning");
+}
+
+#[test]
 fn generate_debugsrc_dedupes_sources_shared_across_binaries() {
     let staging = tempfile::tempdir().unwrap();
     let build = tempfile::tempdir().unwrap();

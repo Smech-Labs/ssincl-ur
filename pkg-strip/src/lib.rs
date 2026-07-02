@@ -390,6 +390,12 @@ pub fn generate_debugsrc(
         let _ = fs::remove_file(&list_abs);
 
         for rel in rels {
+            // debugedit's -l lists directory entries (trailing slash) next to
+            // the source files; they are not sources to copy -- skip silently
+            // rather than warn, so the log is not flooded on large packages.
+            if rel.ends_with('/') {
+                continue;
+            }
             let Some(dest_rel) = debugsrc_dest_path(&dest_dir, &rel) else {
                 outcome.warnings.push(StripWarning {
                     install_path: rel,
