@@ -11619,7 +11619,16 @@
             "li",
             { class: "search-hit" },
             h("span", { class: "search-text" }, nameEl),
-            ref ? h("span", { class: "search-recipe-reg id-registry" }, ref.registry) : null,
+            ref
+              ? h(
+                  "a",
+                  {
+                    class: "search-recipe-reg id-registry",
+                    href: `#/registries/${encodeURIComponent(ref.registry)}/recipes`,
+                  },
+                  ref.registry,
+                )
+              : null,
             vr ? h("span", { class: "search-recipe-vr fg-mute" }, vr) : null,
           );
         } else {
