@@ -11460,6 +11460,20 @@
     ["package", "Packages"],
   ];
 
+  // A recipe source_key is /.../recipes/<registry>/recipes/<name>/recipe.toml;
+  // turn it into the SPA recipe-detail route. Null if it does not match.
+  function recipeHrefFromSourceKey(sk) {
+    if (!sk) return null;
+    const segs = sk.split("/").filter(Boolean);
+    const n = segs.length;
+    if (n < 4 || segs[n - 1] !== "recipe.toml" || segs[n - 3] !== "recipes") {
+      return null;
+    }
+    const registry = segs[n - 4];
+    const name = segs[n - 2];
+    return `#/registries/${encodeURIComponent(registry)}/recipes/${encodeURIComponent(name)}`;
+  }
+
   async function fetchSearch(qs) {
     const r = await fetch(`/local/search?${qs}`, {
       headers: { Accept: "application/json" },
@@ -11588,18 +11602,32 @@
       for (const hit of g.hits) {
         const shown = hit.text.length > 200 ? hit.text.slice(0, 200) + "..." : hit.text;
         const ns = hit.namespace ? `${hit.namespace}:` : "";
-        const pkgHref = hit.release
-          ? `#/packages/${encodeURIComponent(hit.package)}/${encodeURIComponent(hit.version)}/${encodeURIComponent(hit.release)}`
-          : null;
-        const pkgEl = pkgHref
-          ? h("a", { href: pkgHref }, `${hit.package} ${hit.version}`)
-          : h("span", null, `${hit.package} ${hit.version}`);
+        const nvr = hit.release
+          ? `${hit.package}-${hit.version}-${hit.release}`
+          : `${hit.package}-${hit.version}`;
+        let textEl, ownerEl;
+        if (g.kind === "recipe_name") {
+          // A recipe hit points at its recipe, not a published package. The
+          // registry + name come straight from the source_key
+          // (/.../recipes/<registry>/recipes/<name>/recipe.toml).
+          const href = recipeHrefFromSourceKey(hit.source_key);
+          textEl = null;
+          ownerEl = href ? h("a", { href }, nvr) : h("span", null, nvr);
+        } else {
+          const pkgHref = hit.release
+            ? `#/packages/${encodeURIComponent(hit.package)}/${encodeURIComponent(hit.version)}/${encodeURIComponent(hit.release)}`
+            : null;
+          textEl = h("span", { class: "search-text" }, `${ns}${shown}`);
+          ownerEl = pkgHref
+            ? h("a", { href: pkgHref }, `${hit.package} ${hit.version}`)
+            : h("span", null, `${hit.package} ${hit.version}`);
+        }
         list.appendChild(
           h(
             "li",
             { class: "search-hit" },
-            h("span", { class: "search-text" }, `${ns}${shown}`),
-            h("span", { class: "search-pkg" }, pkgEl),
+            textEl,
+            h("span", { class: "search-pkg" }, ownerEl),
             hit.repo ? h("span", { class: "search-repo-tag fg-mute" }, hit.repo) : null,
           ),
         );
