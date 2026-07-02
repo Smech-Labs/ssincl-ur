@@ -6652,10 +6652,10 @@
       h("td", { class: "metric" }, "status"),
       h(
         "td",
-        null,
+        { class: "num" },
         base ? h("span", { class: "mono" }, base.status) : h("span", { class: "muted" }, "--"),
       ),
-      h("td", null, h("span", { class: "mono" }, cand.status)),
+      h("td", { class: "num" }, h("span", { class: "mono" }, cand.status)),
     );
     shell.body.appendChild(
       h(
