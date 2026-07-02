@@ -305,6 +305,15 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     );
     let closure_manifests = materialize_sysroot(root, &record, &sysroot)?;
 
+    // License-reference corpus: a schema-2 record pins the operator SPDX
+    // texts it used, so assemble the corpus from the record (self-contained,
+    // offline). Falls back to --license-corpus only for schema-1 records that
+    // predate the pinning. An all-bundled build pins nothing -> None.
+    let license_reference_dir = match assemble_license_corpus(root, &record, &work)? {
+        Some(dir) => Some(dir),
+        None => args.license_corpus.clone(),
+    };
+
     let eu_strip_present = sysroot.join("usr/bin/eu-strip").exists();
     let strip = if eu_strip_present {
         autobuilder_core::StripPolicy::SeparateRequired
@@ -331,7 +340,7 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
         // Deny action never perturbs successful-build output bytes; match
         // the fleet default to keep any denied syscall behaving as it did.
         seccomp: autobuilder_core::SeccompDenyAction::SoftGap,
-        license_reference_dir: args.license_corpus.clone(),
+        license_reference_dir,
         cve_journal_path: None,
     };
 
@@ -614,6 +623,53 @@ fn materialize_sysroot(
     pkg_payload::apply_pending_dir_chmods(&remapped)
         .map_err(|e| prov(format!("sysroot dir-chmod pass: {e}")))?;
     Ok(closure)
+}
+
+/// Assemble the license-reference corpus from a schema-2 record's
+/// `[[license_ref]]`: fetch each pinned text from the repo's `license-refs/`
+/// store (sha-verified) and write it to `<spdx>.txt` in a scratch corpus
+/// dir, which the rebuild passes as `license_reference_dir`. This is what
+/// makes the `[license]` section reproduce offline without an out-of-band
+/// corpus. Returns `None` when the record pins no texts (schema-1, or an
+/// all-bundled build), so the caller can fall back to `--license-corpus`.
+fn assemble_license_corpus(
+    root: &Path,
+    record: &pkg_format::provenance::Record,
+    work: &Path,
+) -> Result<Option<PathBuf>, Error> {
+    if record.license_ref.is_empty() {
+        return Ok(None);
+    }
+    let dir = work.join("license-corpus");
+    std::fs::create_dir_all(&dir).map_err(|source| Error::Io {
+        path: dir.clone(),
+        source,
+    })?;
+    for lr in &record.license_ref {
+        let blob_path = repo_layout::license_ref_path(root, &lr.sha256)
+            .map_err(|e| prov(format!("license_ref path for {}: {e}", lr.spdx)))?;
+        let bytes = read(&blob_path)?;
+        let got = sha256_hex(&bytes);
+        if got != lr.sha256 {
+            return Err(prov(format!(
+                "license-ref {} corrupt: want {} got {}",
+                lr.spdx,
+                abbrev(&lr.sha256),
+                abbrev(&got)
+            )));
+        }
+        let dest = dir.join(format!("{}.txt", lr.spdx));
+        std::fs::write(&dest, &bytes).map_err(|source| Error::Io {
+            path: dest,
+            source,
+        })?;
+    }
+    eprintln!(
+        "rebuild: assembled {} license-ref(s) from the record: {}",
+        record.license_ref.len(),
+        record.license_ref.iter().map(|r| r.spdx.as_str()).collect::<Vec<_>>().join(", ")
+    );
+    Ok(Some(dir))
 }
 
 /// Extract one pinned input into `sysroot`, sha-checking its pkg-meta and
@@ -1060,6 +1116,34 @@ mod tests {
         assert_eq!(o.missing, vec!["acl/lib 2.3.2-7.x86_64"]);
         assert_eq!(o.extra, vec!["acl/bin 2.3.2-7.x86_64"]);
         assert!(o.matched.is_empty());
+    }
+
+    #[test]
+    fn assemble_license_corpus_from_record_refs() {
+        use pkg_format::provenance::LicenseRef;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Base");
+        std::fs::create_dir_all(&root).unwrap();
+        let text = b"CURL LICENSE TEXT";
+        let sha = sha256_hex(text);
+        let blob = repo_layout::license_ref_path(&root, &sha).unwrap();
+        std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        std::fs::write(&blob, text).unwrap();
+
+        let mut record = record_with_outputs(vec![out("bin", &hx('a'))]);
+        record.license_ref = vec![LicenseRef { spdx: "curl".into(), sha256: sha.clone() }];
+
+        let work = tmp.path().join("work");
+        let dir = assemble_license_corpus(&root, &record, &work).unwrap().unwrap();
+        assert_eq!(std::fs::read(dir.join("curl.txt")).unwrap(), text);
+
+        // A tampered blob is caught by the sha check.
+        std::fs::write(&blob, b"tampered").unwrap();
+        assert!(assemble_license_corpus(&root, &record, &work).is_err());
+
+        // No license_ref -> None (caller falls back to --license-corpus).
+        let bare = record_with_outputs(vec![out("bin", &hx('a'))]);
+        assert!(assemble_license_corpus(&root, &bare, &work).unwrap().is_none());
     }
 
     #[test]

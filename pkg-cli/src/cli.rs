@@ -171,11 +171,10 @@ pub struct ProvRebuildArgs {
     #[arg(
         long,
         value_name = "DIR",
-        help = "Operator SPDX reference-text corpus (the `make license-corpus` \
-                set the dispatcher feeds its builds). License discovery needs it \
-                to identify upstream license files; omitting it drops the \
-                /usr/share/pkg-licenses/* tree and diverges from the attested \
-                build."
+        help = "Fallback operator SPDX reference-text corpus for schema-1 \
+                records that predate license-ref pinning. Schema-2 records \
+                carry their used [[license_ref]] texts and assemble the corpus \
+                from the repo automatically, ignoring this flag."
     )]
     pub license_corpus: Option<PathBuf>,
 }
