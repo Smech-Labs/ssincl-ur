@@ -329,14 +329,21 @@ fn serve_data_dir_local_packages_404_when_absent() {
 fn serve_data_dir_local_package_contents_renders_pkg_meta() {
     // Spin dispatch-web on a synthetic stage repo. The /contents
     // route walks <stage>/pkgs/<name>/*/<ver>/<rel>/<arch>/pkg-meta
-    // -- it ignores targets.json, which only exists so data_dir.rs
-    // considers the stage repo "populated" and wires LocalPackages.
+    // -- targets.json content is ignored (empty targets{}), but it must
+    // parse as TUF metadata: repo enumeration routes through
+    // repos::load_view, which skips repos whose targets.json won't
+    // deserialize. It exists so the stage repo counts as "populated"
+    // and LocalPackages gets wired.
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
     let metadata = tmp.path().join("repo").join("stage-dev").join("metadata");
     std::fs::create_dir_all(&metadata).unwrap();
-    std::fs::write(metadata.join("targets.json"), "{}").unwrap();
+    std::fs::write(
+        metadata.join("targets.json"),
+        r#"{"signed":{"_type":"targets","version":1,"expires":"2099-01-01T00:00:00Z","targets":{}},"signatures":[]}"#,
+    )
+    .unwrap();
     let pkg_dir = tmp
         .path()
         .join("repo")
