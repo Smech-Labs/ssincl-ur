@@ -37,6 +37,14 @@
             "null"
           ]
         },
+        "seccomp": {
+          "default": null,
+          "description": "Per-recipe seccomp deny action: \"fatal\" | \"softgap\" | \"errno\". serde validates the spelling against the enum at parse time; the JSON schema documents it as a string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "serial": {
           "default": false,
           "description": "Omit -jN (serial build) when true.",
