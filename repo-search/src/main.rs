@@ -27,7 +27,7 @@ repo-search -- FTS5 search over a host's packages and recipes
 usage:
     repo-search query <text> [--kind K]... [--repo R] [--limit N] [paths]
         Search. --kind one of file|provides|requires|source_url|recipe_flag|
-        patch|package (repeatable); --repo scopes to one repo.
+        patch|package|recipe_name (repeatable); --repo scopes to one repo.
     repo-search reindex [--full] [paths]
         Reconcile the published substrate and sweep recipes. Incremental by
         default (watermark-gated). --full forces re-indexing of every source

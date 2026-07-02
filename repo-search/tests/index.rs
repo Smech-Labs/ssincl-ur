@@ -63,6 +63,11 @@ fn recipe_expands_to_expected_documents() {
     let docs = documents_from_recipe(recipe, "rkey").unwrap();
     let of = |k: Kind| docs.iter().filter(|d| d.kind == k).collect::<Vec<_>>();
 
+    let names = of(Kind::RecipeName);
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].text, "gnupg");
+    assert!(names[0].namespace.is_none());
+
     assert_eq!(of(Kind::SourceUrl).len(), 1);
     assert!(of(Kind::SourceUrl)[0].text.contains("gnupg-2.4.9"));
 
@@ -120,6 +125,7 @@ fn kind_round_trips() {
         Kind::RecipeFlag,
         Kind::Patch,
         Kind::Package,
+        Kind::RecipeName,
     ] {
         assert_eq!(k.as_str().parse::<Kind>().unwrap(), k);
     }

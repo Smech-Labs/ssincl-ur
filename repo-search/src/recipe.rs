@@ -1,5 +1,5 @@
-//! Feeder: a recipe directory -> documents. Source of the `source_url`,
-//! `recipe_flag`, and `patch` kinds. Deliberately parses only the slices it
+//! Feeder: a recipe directory -> documents. Source of the `recipe_name`,
+//! `source_url`, `recipe_flag`, and `patch` kinds. Deliberately parses only the slices it
 //! indexes (a permissive subset), not the full recipe semantics -- repo-search
 //! indexes recipe text, it does not interpret recipes.
 //!
@@ -93,6 +93,8 @@ pub fn documents_from_recipe(recipe_dir: &Path, source_key: &str) -> Result<Vec<
     };
 
     let mut docs = Vec::new();
+
+    docs.push(base(Kind::RecipeName, None, h.name.clone()));
 
     for s in &explicit.source {
         if let Some(url) = &s.url {

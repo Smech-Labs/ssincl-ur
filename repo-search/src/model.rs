@@ -23,6 +23,9 @@ pub enum Kind {
     Patch,
     /// The package name itself, so name queries land.
     Package,
+    /// A recipe's name, so a recipe is findable by name even before it is
+    /// published (pkg-meta only emits `Package` for built packages).
+    RecipeName,
 }
 
 impl Kind {
@@ -35,6 +38,7 @@ impl Kind {
             Kind::RecipeFlag => "recipe_flag",
             Kind::Patch => "patch",
             Kind::Package => "package",
+            Kind::RecipeName => "recipe_name",
         }
     }
 }
@@ -50,6 +54,7 @@ impl FromStr for Kind {
             "recipe_flag" => Kind::RecipeFlag,
             "patch" => Kind::Patch,
             "package" => Kind::Package,
+            "recipe_name" => Kind::RecipeName,
             other => return Err(Error::UnknownKind(other.to_string())),
         })
     }

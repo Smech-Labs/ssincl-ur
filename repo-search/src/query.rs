@@ -95,6 +95,7 @@ pub fn stats(db: &Connection) -> Result<Stats, Error> {
         Kind::RecipeFlag,
         Kind::Patch,
         Kind::Package,
+        Kind::RecipeName,
     ];
     let mut per_kind = Vec::new();
     for &k in KINDS {
