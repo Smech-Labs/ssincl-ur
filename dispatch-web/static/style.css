@@ -1228,6 +1228,22 @@ a.modal-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--fg); }
 .modal-action textarea { resize: vertical; }
 .modal-action .mono { font-family: var(--mono); }
 .modal-action .invalid { border-color: var(--fail); }
+/* Testing review-row "full results" modal: candidate vs baseline counts
+   with per-metric goodness-coloured deltas. */
+.test-results-nvrs { font-size: 0.85em; display: flex; flex-direction: column; gap: 0.15em; }
+.test-results-nvrs .lbl { color: var(--fg-mute); }
+table.test-results-table { border-collapse: collapse; width: 100%; font-size: 0.9em; }
+table.test-results-table th {
+  text-align: right; font-weight: 400; color: var(--fg-mute);
+  font-size: 0.85em; padding: 0.2em 0.7em; border-bottom: 1px solid var(--border);
+}
+table.test-results-table th:first-child { text-align: left; }
+table.test-results-table td { padding: 0.25em 0.7em; border-bottom: 1px solid var(--border); }
+table.test-results-table td.metric { color: var(--fg-mute); }
+table.test-results-table td.num { text-align: right; font-family: var(--mono); }
+table.test-results-table tr.status-row td { border-bottom: none; }
+.muted-delta { color: var(--fg-mute); }
+.test-results-link { font-size: 0.85em; margin: 0; }
 .modal-action .canned {
   display: flex;
   flex-wrap: wrap;

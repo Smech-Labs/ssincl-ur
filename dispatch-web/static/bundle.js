@@ -6268,7 +6268,7 @@
       // promotion would replace. The dispatcher keys it by the canonical
       // N-V-R (+ registry, == repo 1:1). Proxied + viewer-gated; degrades
       // to an "unavailable" Testing line rather than failing the page.
-      const testing = { baseline: null, error: null };
+      const testing = { baseline: null, baselineJobId: null, error: null };
       if (tname && d.canonical_test_nvr) {
         try {
           const q = new URLSearchParams({
@@ -6279,6 +6279,7 @@
           if (d.test_registry) q.set("registry", d.test_registry);
           const cr = await apiGet(`/api/v1/check-result?${q.toString()}`);
           testing.baseline = cr && cr.check ? cr.check : null;
+          testing.baselineJobId = cr && cr.job_id ? cr.job_id : null;
         } catch (e) {
           testing.error = String((e && e.message) || e);
         }
@@ -6592,6 +6593,114 @@
   // record a verdict against the target (advisory -- testing never gates
   // promotion); waive is the neutral "set aside", reject is red. Each
   // requires a rationale, mirroring the CVE disposition.
+  // Read-only modal opened from the Testing review row's "full results"
+  // link: the candidate's package-check counts beside the target repo's
+  // baseline build, with a per-metric signed delta (goodness-coloured --
+  // more passes green, more failures red). Keeps the review row a one-line
+  // summary while the crucial data stays a click away. `base` may be null
+  // (no recorded baseline); then only the candidate column carries numbers.
+  function testResultsModal(t, cand, base, d, testing) {
+    const shell = dialogShell(`test results -- ${t.name}`, () => {});
+    const nvr = (v, r) => `${t.name}-${v}-${r}`;
+    const candLabel =
+      nvr(cand.version, cand.release) + (cand.arch ? ` (${cand.arch})` : "");
+    const baseLabel = d.canonical_test_nvr
+      ? nvr(d.canonical_test_nvr.version, d.canonical_test_nvr.release) +
+        (d.test_registry ? ` [${d.test_registry}]` : "")
+      : "(no baseline)";
+    // [key, badUp, neutral]: badUp flips delta colour for failed/errored
+    // (more is worse); neutral metrics show the delta uncoloured.
+    const metrics = [
+      ["passed", false, false],
+      ["failed", true, false],
+      ["skipped", false, true],
+      ["errored", true, false],
+      ["xfailed", false, true],
+    ];
+    const bodyRows = metrics.map(([key, badUp, neutral]) => {
+      const cv = Number(cand[key] || 0);
+      const bv = base ? Number(base[key] || 0) : null;
+      const delta = base ? cv - bv : null;
+      let candCell;
+      if (neutral) {
+        candCell = h(
+          "td",
+          { class: "num" },
+          String(cv),
+          delta
+            ? h("span", { class: "delta muted-delta" }, ` ${delta > 0 ? "+" : ""}${delta}`)
+            : null,
+        );
+      } else {
+        candCell = testCountCell(cv, delta, badUp);
+      }
+      return h(
+        "tr",
+        null,
+        h("td", { class: "metric" }, key),
+        h(
+          "td",
+          { class: "num" },
+          base ? String(bv) : h("span", { class: "muted" }, "--"),
+        ),
+        candCell,
+      );
+    });
+    const statusRow = h(
+      "tr",
+      { class: "status-row" },
+      h("td", { class: "metric" }, "status"),
+      h(
+        "td",
+        null,
+        base ? h("span", { class: "mono" }, base.status) : h("span", { class: "muted" }, "--"),
+      ),
+      h("td", null, h("span", { class: "mono" }, cand.status)),
+    );
+    shell.body.appendChild(
+      h(
+        "div",
+        { class: "test-results-nvrs" },
+        h("div", null, h("span", { class: "lbl" }, "candidate "), h("span", { class: "mono" }, candLabel)),
+        h("div", null, h("span", { class: "lbl" }, "baseline "), h("span", { class: "mono" }, baseLabel)),
+      ),
+    );
+    shell.body.appendChild(
+      h(
+        "table",
+        { class: "test-results-table" },
+        h(
+          "thead",
+          null,
+          h("tr", null, h("th", null, ""), h("th", null, "baseline"), h("th", null, "candidate")),
+        ),
+        h("tbody", null, ...bodyRows, statusRow),
+      ),
+    );
+    if (testing && testing.baselineJobId) {
+      shell.body.appendChild(
+        h(
+          "p",
+          { class: "test-results-link" },
+          h(
+            "a",
+            { href: `#/jobs/${encodeURIComponent(testing.baselineJobId)}` },
+            "baseline job ->",
+          ),
+        ),
+      );
+    }
+    if (!base) {
+      shell.body.appendChild(
+        h(
+          "p",
+          { class: "muted" },
+          "No recorded check for the target repo's build of this package -- nothing to diff against.",
+        ),
+      );
+    }
+  }
+
   function testVerdictButtons(targetId) {
     const decide = (status, label, cls, danger, title, canned) =>
       decideBtn(
@@ -6736,18 +6845,42 @@
       candRan && base && (cand.failed > base.failed || cand.passed < base.passed);
     const countsLine = (c) =>
       `${c.passed} passed, ${c.failed} failed, ${c.skipped} skipped`;
-    const regressionSummary = () => {
+    // One-line summary for the freeform (rightmost) column: the candidate
+    // counts, then the signed delta vs the baseline build. Ellipsized in
+    // the cell; the full string is repeated as the cell's title so a hover
+    // shows it whole. The detail column is a link to the full modal.
+    const testSummaryText = () => {
+      const c = countsLine(cand);
+      if (!base) return c;
       const df = cand.failed - base.failed;
       const dp = cand.passed - base.passed;
       const parts = [];
-      if (df > 0) parts.push(`+${df} failed`);
-      if (dp < 0) parts.push(`${dp} passed`);
+      if (df !== 0) parts.push(`${df > 0 ? "+" : ""}${df} failed`);
+      if (dp !== 0) parts.push(`${dp > 0 ? "+" : ""}${dp} passed`);
       const reg = d.test_registry ? ` in ${d.test_registry}` : "";
       const bnvr = d.canonical_test_nvr
-        ? ` (${t.name}-${d.canonical_test_nvr.version}-${d.canonical_test_nvr.release})`
+        ? ` ${t.name}-${d.canonical_test_nvr.version}-${d.canonical_test_nvr.release}`
         : "";
-      return `${cand.failed} failed vs ${base.failed}${reg}${bnvr}: ${parts.join(", ")}`;
+      const delta = parts.length ? `: ${parts.join(", ")}` : ": no change";
+      return `${c} vs baseline${bnvr}${reg}${delta}`;
     };
+    const freeSummaryCell = () => {
+      const s = testSummaryText();
+      return h("span", { class: "muted", title: s }, s);
+    };
+    const fullResultsLink = () =>
+      h(
+        "a",
+        {
+          href: "#",
+          title: "full test results and the delta vs the baseline build",
+          onclick: (ev) => {
+            ev.preventDefault();
+            testResultsModal(t, cand, base, d, testing);
+          },
+        },
+        "full results",
+      );
     let testDispo = null;
     let testState;
     let testDetail = null;
@@ -6767,14 +6900,7 @@
         { class: waived ? "test-waived" : "test-rejected" },
         waived ? "waived" : "rejected",
       );
-      // A verdict outlives the baseline it dispositioned: the target
-      // repo's check-result can vanish (GC'd, or the closure's registry
-      // was renamed so the keyed lookup now misses). Only diff when the
-      // baseline is still resolvable; otherwise show the candidate's own
-      // counts so the recorded verdict still renders instead of crashing.
-      testDetail = base
-        ? h("span", { class: "mono" }, regressionSummary())
-        : h("span", { class: "mono" }, countsLine(cand));
+      testDetail = fullResultsLink();
       testFree = h(
         "span",
         { class: "muted", title: `${verdict.decided_by}: ${verdict.rationale}` },
@@ -6787,15 +6913,17 @@
       // auto-dispositions -- but it is NOT "new" (that reads as a brand-
       // new package); say so plainly.
       testState = h("span", { class: "test-nobaseline" }, "no baseline");
-      testFree = h("span", { class: "muted" }, countsLine(cand));
+      testDetail = fullResultsLink();
+      testFree = freeSummaryCell();
     } else if (isRegression) {
       testState = h("span", { class: "test-regression" }, "regression");
       testDispo = testVerdictButtons(t.id);
-      testDetail = h("span", { class: "mono" }, regressionSummary());
-      testFree = h("span", { class: "muted" }, countsLine(cand));
+      testDetail = fullResultsLink();
+      testFree = freeSummaryCell();
     } else {
       testState = h("span", { class: "test-ok" }, "ok");
-      testFree = h("span", { class: "muted" }, countsLine(cand));
+      testDetail = fullResultsLink();
+      testFree = freeSummaryCell();
     }
 
     // 4. Code and outputs -- the designer proposal decision (the recipe +
