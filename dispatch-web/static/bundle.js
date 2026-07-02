@@ -6879,7 +6879,7 @@
             testResultsModal(t, cand, base, d, testing);
           },
         },
-        "full results",
+        "results",
       );
     let testDispo = null;
     let testState;
