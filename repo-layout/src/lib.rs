@@ -98,6 +98,30 @@ pub fn provenance_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
     provenance_path(root, &sha).expect("hex of a 32-byte digest is always valid")
 }
 
+/// Compute `<root>/license-refs/<sha[:2]>/<sha[2:4]>/<sha>` -- a
+/// content-addressed operator SPDX reference text cited by a schema-2
+/// buildroot record's `[[license_ref]]` (see
+/// `docs/design/buildroot-attestation.md`). A third sibling of `data/` and
+/// `provenance/`: these are shared build inputs (many records cite the same
+/// handful of texts, deduped by content across the repo), not installable
+/// payloads and not per-build records, so they keep their own namespace and
+/// GC roots. Validates the sha spelling and fails closed, like [`data_path`].
+pub fn license_ref_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError> {
+    if !is_valid_sha256_hex(sha256) {
+        return Err(LayoutError::InvalidSha256(sha256.to_string()));
+    }
+    Ok(root.join("license-refs")
+        .join(&sha256[..2])
+        .join(&sha256[2..4])
+        .join(sha256))
+}
+
+/// Infallible [`license_ref_path`] from a raw 32-byte digest.
+pub fn license_ref_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
+    let sha = hex_lower(digest);
+    license_ref_path(root, &sha).expect("hex of a 32-byte digest is always valid")
+}
+
 /// Compute `<root>/pkgs/<name>/<encoded subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
 ///
 /// Independent of any specific `ArtifactRef` shape -- callers
@@ -585,6 +609,40 @@ mod tests {
         let prov = provenance_path(Path::new("/srv/repo"), SHA).unwrap();
         assert!(prov.starts_with("/srv/repo/provenance"));
         assert!(!prov.starts_with("/srv/repo/data"));
+    }
+
+    #[test]
+    fn license_ref_path_shards_and_is_a_third_sibling() {
+        let lr = license_ref_path(Path::new("/srv/repo"), SHA).unwrap();
+        assert_eq!(
+            lr,
+            PathBuf::from(format!("/srv/repo/license-refs/00/11/{}", SHA))
+        );
+        assert!(!lr.starts_with("/srv/repo/data"));
+        assert!(!lr.starts_with("/srv/repo/provenance"));
+    }
+
+    #[test]
+    fn license_ref_path_rejects_malformed_sha_fail_closed() {
+        for bad in ["", "00", "zz", &SHA[..63]] {
+            assert_eq!(
+                license_ref_path(Path::new("/srv/repo"), bad),
+                Err(LayoutError::InvalidSha256(bad.to_string())),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn license_ref_path_for_matches_string_form() {
+        let mut digest = [0u8; 32];
+        for (i, chunk) in SHA.as_bytes().chunks(2).enumerate() {
+            digest[i] = u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap();
+        }
+        assert_eq!(
+            license_ref_path_for(Path::new("/srv/repo"), &digest),
+            license_ref_path(Path::new("/srv/repo"), SHA).unwrap()
+        );
     }
 
     #[test]
