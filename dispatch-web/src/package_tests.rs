@@ -10,6 +10,10 @@
 //!   - `<data-dir>/state/orchestrator.db`, table `jobs` (the `check_*` columns,
 //!     migration v8) JOIN `runs` for the registry. `check_status IS NOT NULL`
 //!     marks a build that ran a check; latest-wins by `id DESC` (ULID).
+//!     Scratch-class runs are excluded -- designer probes and bare scratch
+//!     dispatches are throwaway, not the canonical test health of a package.
+//!     They mirror the dispatcher's `is_scratch_class`: the `_scratch`
+//!     registry sentinel, or any run carrying a `recipe_path`.
 //!   - `<data-dir>/designer/journal.sqlite`, table `test_verdicts` (migration
 //!     0017), append-only, newest row per N-V-R wins.
 //!
@@ -187,6 +191,7 @@ fn read_check_rows(conn: &Connection) -> rusqlite::Result<Vec<CheckRow>> {
                   ROW_NUMBER() OVER (PARTITION BY j.recipe ORDER BY j.id DESC) AS rn \
            FROM jobs j JOIN runs r ON r.id = j.run_id \
            WHERE j.check_status IS NOT NULL \
+             AND r.registry <> '_scratch' AND r.recipe_path IS NULL \
          ) WHERE rn <= 2 ORDER BY recipe, rn",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -272,23 +277,30 @@ mod tests {
     use super::*;
 
     /// orchestrator.db with: bash checked twice (latest release 7, plus a
-    /// later non-checked job that must be ignored), zlib checked once.
+    /// later non-checked job that must be ignored), zlib checked once. Two
+    /// scratch-class runs (the `_scratch` sentinel and a registry run carrying
+    /// a `recipe_path`) publish checks that must be excluded from the view.
     fn orch_fixture() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("orchestrator.db");
         let conn = Connection::open(&db).unwrap();
         conn.execute_batch(
-            "CREATE TABLE runs (id TEXT PRIMARY KEY, registry TEXT);
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, registry TEXT, recipe_path TEXT);
              CREATE TABLE jobs (
                  id TEXT PRIMARY KEY, run_id TEXT, recipe TEXT, version TEXT, release INTEGER,
                  check_passed INTEGER, check_failed INTEGER, check_skipped INTEGER,
                  check_errored INTEGER, check_xfailed INTEGER, check_status TEXT, finished_at TEXT);
-             INSERT INTO runs VALUES ('r1', 'default');
+             INSERT INTO runs VALUES
+                 ('r1', 'default', NULL),
+                 ('r2', '_scratch', '/r/bash'),
+                 ('r3', 'default', '/r/curl');
              INSERT INTO jobs VALUES
                  ('j01','r1','bash','5.2',6, 30,2,1,0,0,'ran','2026-06-20T00:00:00Z'),
                  ('j02','r1','bash','5.2',7, 35,1,1,0,0,'ran','2026-06-27T00:00:00Z'),
                  ('j03','r1','bash','5.2',7, NULL,NULL,NULL,NULL,NULL,NULL,'2026-06-28T00:00:00Z'),
-                 ('j04','r1','zlib','1.3',1, 10,0,0,0,0,'no_suite','2026-06-15T00:00:00Z');",
+                 ('j04','r1','zlib','1.3',1, 10,0,0,0,0,'no_suite','2026-06-15T00:00:00Z'),
+                 ('j05','r2','bash','5.2',9, 99,9,9,9,9,'ran','2026-06-30T00:00:00Z'),
+                 ('j06','r3','curl','8.8',1, 40,0,0,0,0,'ran','2026-06-30T00:00:00Z');",
         )
         .unwrap();
         (dir, db)
@@ -329,6 +341,19 @@ mod tests {
         assert_eq!(bash.counts, Counts { passed: 35, failed: 1, skipped: 1, errored: 0, xfailed: 0 });
         let d = bash.delta.as_ref().unwrap();
         assert_eq!((d.passed, d.failed, d.skipped), (5, -1, 0));
+    }
+
+    #[test]
+    fn scratch_class_runs_are_omitted() {
+        let (_d, db) = orch_fixture();
+        let v = load_tests_view(&db, None).unwrap();
+        // curl (registry run carrying a recipe_path) never appears.
+        assert!(v.packages.iter().all(|p| p.recipe != "curl"));
+        // bash's scratch check (release 9, newest job id) is skipped, so the
+        // latest surviving build stays the real registry one at release 7.
+        let bash = pkg(&v, "bash");
+        assert_eq!(bash.release, 7);
+        assert_eq!(bash.registry.as_deref(), Some("default"));
     }
 
     #[test]
