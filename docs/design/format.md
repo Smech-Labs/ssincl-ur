@@ -114,7 +114,13 @@ value       = "..."   # over canonical-form bytes of the rest of the document
   from a foreign lineage's realname (a binary seed that encodes the
   package version into the realname, `libssl.so.3.5.4`) from making a
   require permanently unsatisfiable against a bare from-source build.
-  `pkg_format::provided_abi_token` is the shared reader.
+  `pkg_format::provided_abi_token` is the shared reader. A shared object
+  built with **no `DT_SONAME`** (Tcl/expect's `libexpect5.45.4.so`,
+  autosetup `sqlite`) is DT_NEEDED by its on-disk *filename* -- the linker
+  records the path basename when there is no soname -- so autodep emits a
+  bare `soname` provide keyed on that basename, and the consumer's
+  filename require resolves. The provide is gated on a `.so` name so a PIE
+  executable (also `ET_DYN`, also sonameless) never self-provides.
 - Reserved future namespaces: `python`, `lua`, `perl`, `pkgconfig`, ...
   The set is **open** -- a namespace is a validated lowercase identifier
   `[a-z][a-z0-9_]*`; an unknown-but-well-formed namespace parses, a

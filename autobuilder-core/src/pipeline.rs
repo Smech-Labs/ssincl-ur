@@ -818,6 +818,14 @@ fn resolve_package_identity(
 /// its own object drops out. Non-ELF files and dangling links contribute
 /// nothing. Linker scripts (e.g. glibc's text `libc.so`) are not ELF and so
 /// are not resolved here; an explicit `extra_requires` covers those.
+/// True for a filename that names a shared object (`libfoo.so`,
+/// `libfoo.so.1.2`). Used to gate the sonameless-object basename provide
+/// so a PIE executable (ET_DYN, no soname, no `.so` in its name) never
+/// self-provides a bogus capability.
+fn is_shared_object_basename(name: &str) -> bool {
+    name.ends_with(".so") || name.contains(".so.")
+}
+
 fn scan_sonames(
     files: &[FileEntry],
     merged_root: &Path,
@@ -831,8 +839,23 @@ fn scan_sonames(
                 let Some(deps) = crate::elf::read_elf_deps(&on_disk) else {
                     continue;
                 };
-                if let Some(soname) = deps.soname {
-                    provided.insert(soname);
+                match deps.soname {
+                    Some(soname) => {
+                        provided.insert(soname);
+                    }
+                    None => {
+                        // A shared object with no DT_SONAME is linked (DT_NEEDED)
+                        // by its on-disk filename -- the linker records the path
+                        // basename when there is no soname (Tcl/expect libs,
+                        // autosetup sqlite). Provide that basename so a consumer's
+                        // filename-DT_NEEDED resolves. Guard on a `.so` name: a PIE
+                        // executable is also ET_DYN and sonameless, and must never
+                        // self-provide.
+                        let base = r.path.rsplit('/').next().unwrap_or(&r.path);
+                        if is_shared_object_basename(base) {
+                            provided.insert(base.to_string());
+                        }
+                    }
                 }
                 needed.extend(deps.needed);
             }
@@ -2775,6 +2798,46 @@ mod soname_autodep_tests {
         assert!(provided.is_empty(), "a symlink provides nothing");
         // The target's own DT_NEEDED (libc) is lib's concern, not dev's.
         assert_eq!(needed.into_iter().collect::<Vec<_>>(), vec!["libfoo.so.1"]);
+    }
+
+    #[test]
+    fn sonameless_shared_object_provides_its_basename() {
+        // The expect/sqlite case: a shared object with no DT_SONAME. The
+        // linker records the filename in a consumer's DT_NEEDED, so the
+        // object must provide that filename or the edge is unsatisfiable in
+        // the closure even though ld.so resolves it by path at runtime.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let rel = "usr/lib/expect5.45.4/libexpect5.45.4.so";
+        place(root, rel, &elf_read::fixtures::build_elf64(None, &["libc.so.6"]));
+
+        let (provided, needed) = scan_sonames(&[reg(&format!("/{rel}"))], root);
+        assert!(
+            provided.contains("libexpect5.45.4.so"),
+            "sonameless .so must self-provide its basename: {provided:?}"
+        );
+        assert!(needed.contains("libc.so.6"), "{needed:?}");
+    }
+
+    #[test]
+    fn sonameless_non_so_binary_does_not_self_provide() {
+        // A PIE executable is also ET_DYN and sonameless; the `.so` gate
+        // keeps it from providing a bogus `soname:expect` capability.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/bin/expect", &elf_read::fixtures::build_elf64(None, &["libtcl8.6.so"]));
+
+        let (provided, needed) = scan_sonames(&[reg("/usr/bin/expect")], root);
+        assert!(provided.is_empty(), "a sonameless non-.so binary must not self-provide: {provided:?}");
+        assert!(needed.contains("libtcl8.6.so"), "{needed:?}");
+    }
+
+    #[test]
+    fn is_shared_object_basename_matches_so_names_only() {
+        assert!(is_shared_object_basename("libexpect5.45.4.so"));
+        assert!(is_shared_object_basename("libc.so.6"));
+        assert!(!is_shared_object_basename("expect"));
+        assert!(!is_shared_object_basename("foo.solder"));
     }
 
     #[test]
