@@ -1239,6 +1239,13 @@ fn assemble_sysroot_if_needed(
     let mut total_pkgs = floor.installed.len();
     let mut total_bytes = floor.bytes;
 
+    // The declared build deps installed by the direct passes below (needed,
+    // host_only, probe tools). Seeds for the runtime-requires closure pass:
+    // a build tool needs its own runtime deps staged to run, and the floor
+    // may not carry them (dejagnu -> expect -> tcl). The floor is assumed
+    // self-closed, so it is not a seed.
+    let mut seed_installed: Vec<pkg_sysroot::InstalledPackage> = Vec::new();
+
     // Closure manifests for the directory-ownership map (see
     // docs/design/autobuilder.md). Ownership is by package name, so
     // collecting both passes -- including a stage0 package later
@@ -1318,6 +1325,7 @@ fn assemble_sysroot_if_needed(
         );
         total_pkgs += summary1.installed.len();
         total_bytes += summary1.bytes_extracted;
+        seed_installed.extend(summary1.installed.iter().cloned());
         closure_manifests.extend(collect_closure_manifests(&summary1.installed, &chain));
     }
 
@@ -1375,6 +1383,7 @@ fn assemble_sysroot_if_needed(
             );
             total_pkgs += summary_host.installed.len();
             total_bytes += summary_host.bytes_extracted;
+            seed_installed.extend(summary_host.installed.iter().cloned());
             closure_manifests
                 .extend(collect_closure_manifests(&summary_host.installed, &host_chain));
         }
@@ -1422,8 +1431,54 @@ fn assemble_sysroot_if_needed(
             );
             total_pkgs += summary_tools.installed.len();
             total_bytes += summary_tools.bytes_extracted;
+            seed_installed.extend(summary_tools.installed.iter().cloned());
             closure_manifests
                 .extend(collect_closure_manifests(&summary_tools.installed, &tool_chain));
+        }
+    }
+
+    // Runtime-requires closure. The passes above stage the declared build-dep
+    // *names*; a build tool also needs its own runtime deps present to run
+    // (dejagnu -> expect -> soname:libtcl8.6.so -> tcl/lib). Close the seed
+    // set under runtime Requires against the pinned chain snapshot and stage
+    // any provider the floor does not already carry. Resolved overlay-first
+    // then from the buildroot, the same chain and pins the direct passes use.
+    // See docs/design/buildroot.md.
+    {
+        let mut closure_chain: Vec<&Path> = overlay_repos.clone();
+        closure_chain.push(stage0.root.as_path());
+        let extra_specs =
+            runtime_closure_specs(&closure_manifests, &seed_installed, &closure_chain, pins)?;
+        if !extra_specs.is_empty() {
+            let (summary_rt, pending_rt) = pkg_sysroot::assemble_deferred_dir_chmod(
+                &pkg_sysroot::AssembleRequest {
+                    stage_repos: &closure_chain,
+                    install: &extra_specs,
+                    sysroot: &sysroot_dir,
+                    pins,
+                    soft_pins: pins_soft,
+                },
+            )
+            .map_err(|e| Error::Publish {
+                message: format!("sysroot assembly (runtime-closure pass) failed: {e}"),
+            })?;
+            all_pending.extend(pending_rt);
+            installed_pkgs.extend(
+                summary_rt
+                    .installed
+                    .iter()
+                    .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
+            );
+            inputs.extend(
+                summary_rt
+                    .installed
+                    .iter()
+                    .map(|p| input_ref(p, repo_label(&p.origin, &repo_labels), "runtime_closure")),
+            );
+            total_pkgs += summary_rt.installed.len();
+            total_bytes += summary_rt.bytes_extracted;
+            closure_manifests
+                .extend(collect_closure_manifests(&summary_rt.installed, &closure_chain));
         }
     }
 
@@ -1691,6 +1746,120 @@ fn collect_closure_manifests(
         }
     }
     out
+}
+
+/// Load every `pkg-meta` under a name's subpackage at exactly the pinned
+/// `(version, release)` from one repo -- one manifest per arch dir. Used
+/// to build the pinned candidate snapshot the runtime-closure resolver
+/// selects from; unreadable/unparseable metas are skipped (the resolver
+/// then reports the missing provider loudly rather than silently drifting).
+fn load_pinned_manifests(
+    repo: &Path,
+    name: &str,
+    subpkg: &str,
+    pin: &(String, u32),
+) -> Vec<pkg_format::Manifest> {
+    let dir = repo
+        .join("pkgs")
+        .join(name)
+        .join(repo_layout::encode_subpkg_path(subpkg))
+        .join(&pin.0)
+        .join(pin.1.to_string());
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return out;
+    };
+    for arch in rd.flatten() {
+        let meta = arch.path().join("pkg-meta");
+        if let Ok(bytes) = std::fs::read(&meta) {
+            if let Ok(m) = pkg_format::parse(&bytes) {
+                out.push(m);
+            }
+        }
+    }
+    out
+}
+
+/// Compute the runtime-`Requires` closure of the declared build deps and
+/// return the `name/subpkg` install specs for every provider not already
+/// staged.
+///
+/// The direct passes install the *names* a recipe declares in
+/// `[build_deps]`; a build tool also needs its own runtime dependencies
+/// present to execute (dejagnu -> expect -> `soname:libtcl8.6.so` ->
+/// tcl/lib). This closes the installed build-dep set under runtime
+/// `Requires` -- the build-dependency closure `docs/design/buildroot.md`
+/// mandates -- resolving `package:` coordinates and `soname:` capabilities
+/// via `pkg-resolve`.
+///
+/// `staged` (the floor plus the direct passes) is the resolver's
+/// already-installed state, so anything the floor provides is satisfied
+/// and never restaged. The candidate repo is the *pinned* chain snapshot:
+/// for each name in `pins`, its subpackages at exactly the named-pointer
+/// N-V-R, first chain repo wins. One candidate per coordinate means the
+/// resolver cannot pick a superseded higher build -- the same named-pointer
+/// discipline the direct passes use (docs/design/closure-resolution.md), so
+/// the closure is reproducible.
+fn runtime_closure_specs(
+    staged: &[pkg_format::Manifest],
+    seeds: &[pkg_sysroot::InstalledPackage],
+    chain: &[&Path],
+    pins: &BTreeMap<String, (String, u32)>,
+) -> Result<Vec<String>, Error> {
+    use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, Resolver, StateView};
+
+    if seeds.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let state = StateView::from_manifests(staged.iter().cloned());
+
+    let mut index = RepoIndex::new();
+    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    for (name, pin) in pins {
+        for repo in chain {
+            let subs = subpackages_of(repo, name, Some(pin))?;
+            if subs.is_empty() {
+                continue;
+            }
+            for sub in &subs {
+                if !seen.insert((name.clone(), sub.clone())) {
+                    continue;
+                }
+                for m in load_pinned_manifests(repo, name, sub, pin) {
+                    index.insert(m);
+                }
+            }
+            break; // first chain repo carrying this name at the pin wins
+        }
+    }
+
+    let goals: Vec<Goal> = seeds
+        .iter()
+        .map(|p| {
+            Goal::Install(PackageSpec::exact(
+                PackageId::new(p.name.clone(), p.subpkg.clone()),
+                p.version.clone(),
+            ))
+        })
+        .collect();
+
+    let resolver = Resolver::from_both(&index, &state);
+    let closure = resolver.resolve(&goals).map_err(|e| Error::Publish {
+        message: format!(
+            "buildroot runtime-requires closure failed: {}",
+            resolver.explain_failure(&e)
+        ),
+    })?;
+
+    let mut specs: Vec<String> = closure
+        .install
+        .iter()
+        .map(|s| format!("{}/{}", s.id.name, s.id.subpkg))
+        .collect();
+    specs.sort();
+    specs.dedup();
+    Ok(specs)
 }
 
 /// Format one assembled sysroot package as the `repo:name/subpkg-version-release.arch (N files)`
@@ -3539,5 +3708,207 @@ mod tests {
         // Re-point atomically onto the second target.
         point_build_symlink(&link, &t2).unwrap();
         assert_eq!(std::fs::read_link(&link).unwrap(), t2);
+    }
+
+    // ---- runtime-requires closure pass ----
+
+    fn manifest_with_deps(
+        name: &str,
+        subpkg: &str,
+        version: &str,
+        release: u32,
+        requires: &[(pkg_format::Capability, &str)],
+        provides: &[pkg_format::Capability],
+    ) -> pkg_format::Manifest {
+        use pkg_format::*;
+        Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: subpkg.into(),
+                version: version.into(),
+                release,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "00".repeat(32),
+                size: 0,
+            },
+            deps: Deps {
+                requires: requires
+                    .iter()
+                    .map(|(c, v)| (c.clone(), v.to_string()))
+                    .collect(),
+                provides: provides
+                    .iter()
+                    .map(|c| (c.clone(), ProvideAttrs::default()))
+                    .collect(),
+                conflicts: Default::default(),
+            },
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Default::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: vec![],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        }
+    }
+
+    fn seed_manifest(root: &Path, m: &pkg_format::Manifest) {
+        let meta = repo_layout::pkgs_path(
+            root,
+            &m.package.name,
+            &m.package.subpkg,
+            &m.package.version,
+            m.package.release as u64,
+            &m.package.arch,
+        );
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, pkg_format::write(m)).unwrap();
+    }
+
+    #[test]
+    fn runtime_closure_pulls_transitive_package_and_soname_deps() {
+        use pkg_format::Capability;
+        // The dejagnu incident: a host_only tool whose runtime deps leave
+        // the floor. dejagnu/bin -> package:expect/bin -> soname:libtcl ->
+        // tcl/lib. None of expect/tcl are in the floor, so the closure must
+        // surface both -- transitively, across a package edge then a soname.
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let dejagnu = manifest_with_deps(
+            "dejagnu",
+            "bin",
+            "1.6.3",
+            2,
+            &[(Capability::package("expect/bin"), "")],
+            &[],
+        );
+        let expect = manifest_with_deps(
+            "expect",
+            "bin",
+            "5.45.4",
+            6,
+            &[(Capability::soname("libtcl8.6.so"), "")],
+            &[],
+        );
+        let tcl = manifest_with_deps(
+            "tcl",
+            "lib",
+            "8.6.18",
+            8,
+            &[],
+            &[Capability::soname("libtcl8.6.so")],
+        );
+        for m in [&dejagnu, &expect, &tcl] {
+            seed_manifest(repo, m);
+        }
+
+        let pins: BTreeMap<String, (String, u32)> = [
+            ("dejagnu".to_string(), ("1.6.3".to_string(), 2)),
+            ("expect".to_string(), ("5.45.4".to_string(), 6)),
+            ("tcl".to_string(), ("8.6.18".to_string(), 8)),
+        ]
+        .into_iter()
+        .collect();
+
+        // Staged so far: only the seed (dejagnu/bin), as the host_only pass
+        // would leave it. expect + tcl are absent -> must be pulled.
+        let staged = vec![dejagnu.clone()];
+        let seeds = vec![installed("dejagnu", "bin", "1.6.3", 2)];
+        let chain: Vec<&Path> = vec![repo];
+
+        let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins).unwrap();
+        assert_eq!(specs, vec!["expect/bin".to_string(), "tcl/lib".to_string()]);
+    }
+
+    #[test]
+    fn runtime_closure_skips_deps_already_in_the_floor() {
+        use pkg_format::Capability;
+        // A soname the floor already provides must NOT be restaged: the
+        // resolver's state satisfies it. Only the genuinely-missing edge
+        // (expect/bin) comes back.
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let dejagnu = manifest_with_deps(
+            "dejagnu",
+            "bin",
+            "1.6.3",
+            2,
+            &[
+                (Capability::package("expect/bin"), ""),
+                (Capability::soname("libc.so.6"), ""),
+            ],
+            &[],
+        );
+        let expect = manifest_with_deps("expect", "bin", "5.45.4", 6, &[], &[]);
+        // glibc/lib is the floor provider of libc.so.6 -- staged, not pinned
+        // as a build dep, so it lives only in state.
+        let glibc = manifest_with_deps(
+            "glibc",
+            "lib",
+            "2.42",
+            1,
+            &[],
+            &[Capability::soname("libc.so.6")],
+        );
+        for m in [&dejagnu, &expect] {
+            seed_manifest(repo, m);
+        }
+
+        let pins: BTreeMap<String, (String, u32)> = [
+            ("dejagnu".to_string(), ("1.6.3".to_string(), 2)),
+            ("expect".to_string(), ("5.45.4".to_string(), 6)),
+        ]
+        .into_iter()
+        .collect();
+
+        let staged = vec![dejagnu.clone(), glibc.clone()];
+        let seeds = vec![installed("dejagnu", "bin", "1.6.3", 2)];
+        let chain: Vec<&Path> = vec![repo];
+
+        let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins).unwrap();
+        assert_eq!(specs, vec!["expect/bin".to_string()]);
+    }
+
+    #[test]
+    fn runtime_closure_empty_seed_is_noop() {
+        let pins = BTreeMap::new();
+        let specs = runtime_closure_specs(&[], &[], &[], &pins).unwrap();
+        assert!(specs.is_empty());
+    }
+
+    #[test]
+    fn runtime_closure_missing_provider_is_a_loud_error() {
+        use pkg_format::Capability;
+        // dejagnu needs expect/bin but it is not in the pinned snapshot: the
+        // closure must fail loudly, never silently drop the dep the way the
+        // pre-fix flat install did.
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let dejagnu = manifest_with_deps(
+            "dejagnu",
+            "bin",
+            "1.6.3",
+            2,
+            &[(Capability::package("expect/bin"), "")],
+            &[],
+        );
+        seed_manifest(repo, &dejagnu);
+        let pins: BTreeMap<String, (String, u32)> =
+            [("dejagnu".to_string(), ("1.6.3".to_string(), 2))].into_iter().collect();
+        let staged = vec![dejagnu.clone()];
+        let seeds = vec![installed("dejagnu", "bin", "1.6.3", 2)];
+        let chain: Vec<&Path> = vec![repo];
+
+        let err = runtime_closure_specs(&staged, &seeds, &chain, &pins).unwrap_err();
+        assert!(
+            matches!(&err, Error::Publish { message } if message.contains("runtime-requires closure")),
+            "got {err:?}"
+        );
     }
 }
