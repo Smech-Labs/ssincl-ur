@@ -4295,7 +4295,7 @@
         h(
           "p",
           { class: "empty" },
-          "no bootstrap-stage<N> repos declared or built yet",
+          "no stage repos (Seed / Buildroot / Base / Common) declared or built yet",
         ),
       );
     } else {
@@ -12571,7 +12571,7 @@
         dot = "●";
         text = `fixed-point ${fp.recipes_pass}/${fp.recipes_total}`;
         title =
-          `self-hosting: stage1 == stage2 over ${fp.recipes_total} targets` +
+          `self-hosting: buildroot triple-double fixed point over ${fp.recipes_total} targets` +
           (fp.round_id ? ` -- round ${fp.round_id}` : "") +
           (fp.finished_at ? ` (${fp.finished_at})` : "");
       } else if (fp.status === "fail") {
