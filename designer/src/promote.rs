@@ -1253,8 +1253,12 @@ mod tests {
         cfg.canonical_recipes_root = None;
         cfg.canonical_registry_name = None;
         cfg.registries = vec![
-            RegistryRoot { name: "dev".into(), root: "/r/dev".into() },
-            RegistryRoot { name: "staging".into(), root: "/r/staging".into() },
+            RegistryRoot { name: "dev".into(), root: "/r/dev".into(), ..Default::default() },
+            RegistryRoot {
+                name: "staging".into(),
+                root: "/r/staging".into(),
+                ..Default::default()
+            },
         ];
         let set = cfg.registry_set();
 

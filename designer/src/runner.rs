@@ -860,8 +860,12 @@ impl Runner {
         let mut pins: std::collections::BTreeMap<String, (String, i64)> =
             std::collections::BTreeMap::new();
 
-        // Base registry pointers: one current N-V-R per registered recipe.
-        if let Some(root) = set.root_for(closure.registry.as_deref()) {
+        // Base registry pointers: one current N-V-R per registered
+        // recipe, across the closure's full resolve stack (own registry
+        // plus the ones it consumes). Iterate lowest precedence first so
+        // a consuming registry's pointer overrides a consumed one on a
+        // name it also ships.
+        for root in set.resolve_stack(closure.registry.as_deref()).iter().rev() {
             if let Ok(Some(names)) =
                 crate::reconcile::read_registered_recipe_names(&root.join("registry.toml"))
             {
@@ -3576,6 +3580,90 @@ recipe_path = "/abs/libxcrypt"
         assert!(
             pins.contains("zlib = \"1.3.1-2\""),
             "in-flight zlib must override the base 1.3.0-5, got:\n{pins}"
+        );
+    }
+
+    #[test]
+    fn write_closure_pins_includes_consumed_registry_pointers() {
+        // A common closure (default registry) consumes base. Its pins.toml
+        // must carry base-only pointers (filesystem) and, for a name both
+        // registries ship (openssl), the consuming registry's pointer wins.
+        let tmp = tempdir().unwrap();
+        let write_recipe = |dir: &Path, name: &str, ver: &str, rel: u32| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(
+                dir.join("recipe.toml"),
+                format!(
+                    "[recipe]\nname = \"{name}\"\nversion = \"{ver}\"\nrelease = {rel}\nlicense_hint = \"MIT\"\n"
+                ),
+            )
+            .unwrap();
+        };
+
+        let cand_clang = tmp.path().join("cand/clang");
+        write_recipe(&cand_clang, "clang", "21.1.8", 4);
+        let spec_body = format!(
+            "[closure]\nname = \"common-bld\"\n\
+             [[seeds]]\nname = \"clang\"\nupstream = \"https://llvm.org/c.tar.xz\"\nrecipe_path = {:?}\n",
+            cand_clang.to_string_lossy(),
+        );
+        let spec = ClosureSpec::parse_str(&spec_body).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", &spec_body);
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+
+        let base_canon = tmp.path().join("recipes/base");
+        std::fs::create_dir_all(base_canon.join("recipes")).unwrap();
+        std::fs::write(
+            base_canon.join("registry.toml"),
+            "[[recipe]]\npath = \"recipes/filesystem\"\n[[recipe]]\npath = \"recipes/openssl\"\n",
+        )
+        .unwrap();
+        write_recipe(&base_canon.join("recipes/filesystem"), "filesystem", "1.0", 3);
+        write_recipe(&base_canon.join("recipes/openssl"), "openssl", "3.5.6", 14);
+
+        let common_canon = tmp.path().join("recipes/common");
+        std::fs::create_dir_all(common_canon.join("recipes")).unwrap();
+        std::fs::write(
+            common_canon.join("registry.toml"),
+            "[[recipe]]\npath = \"recipes/openssl\"\n",
+        )
+        .unwrap();
+        write_recipe(&common_canon.join("recipes/openssl"), "openssl", "4.0.1", 1);
+
+        runner.config.canonical_recipes_root = None;
+        runner.config.canonical_registry_name = None;
+        runner.config.registries = vec![
+            crate::config::RegistryRoot {
+                name: "common".into(),
+                root: common_canon.to_string_lossy().into(),
+                consumes: vec!["base".into()],
+            },
+            crate::config::RegistryRoot {
+                name: "base".into(),
+                root: base_canon.to_string_lossy().into(),
+                ..Default::default()
+            },
+        ];
+
+        let closure = runner.journal.closure_by_name("common-bld").unwrap().unwrap();
+        let clang = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "clang")
+            .unwrap()
+            .unwrap();
+
+        let store = runner.dirs.closure_store("common-bld");
+        std::fs::create_dir_all(&store).unwrap();
+        runner.write_closure_pins(&clang, &store).unwrap();
+
+        let pins = std::fs::read_to_string(store.join("pins.toml")).unwrap();
+        assert!(
+            pins.contains("filesystem = \"1.0-3\""),
+            "base-only filesystem pointer must be present, got:\n{pins}"
+        );
+        assert!(
+            pins.contains("openssl = \"4.0.1-1\""),
+            "consuming registry (common) openssl must win over base 3.5.6-14, got:\n{pins}"
         );
     }
 

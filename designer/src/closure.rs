@@ -1445,6 +1445,76 @@ recipe_path = "{}"
     }
 
     #[test]
+    fn seed_build_deps_skips_deps_published_in_a_consumed_registry() {
+        // base publishes filesystem+llvm; common consumes base. A common
+        // closure's build_dep on filesystem resolves through the consume
+        // stack and is not seeded as a target.
+        let base_tmp = tempdir().unwrap();
+        let base_root = make_registry_tree(base_tmp.path(), &[("filesystem", &[]), ("llvm", &[])], &[]);
+        let common_tmp = tempdir().unwrap();
+        let common_root = make_registry_tree(common_tmp.path(), &[], &[]);
+
+        let mut cfg = crate::config::Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.canonical_registry_name = None;
+        cfg.registries = vec![
+            crate::config::RegistryRoot {
+                name: "common".into(),
+                root: common_root.to_str().unwrap().into(),
+                consumes: vec!["base".into()],
+            },
+            crate::config::RegistryRoot {
+                name: "base".into(),
+                root: base_root.to_str().unwrap().into(),
+                ..Default::default()
+            },
+        ];
+        let registry_set = cfg.registry_set();
+
+        let recipe_dir = common_tmp.path().join("clang-recipe");
+        std::fs::create_dir_all(&recipe_dir).unwrap();
+        std::fs::write(
+            recipe_dir.join("recipe.toml"),
+            r#"[recipe]
+name = "clang"
+version = "21"
+release = 1
+description = "clang"
+
+[build_deps]
+needed = ["filesystem", "llvm", "cmake"]
+"#,
+        )
+        .unwrap();
+        let toml = format!(
+            r#"
+[closure]
+name = "stage1"
+[[seeds]]
+name = "clang"
+upstream = "u"
+recipe_path = "{}"
+"#,
+            recipe_dir.display(),
+        );
+        let spec = ClosureSpec::parse_str(&toml).unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        // Closure registry unset -> resolves to the default ("common").
+        load_to_journal(&j, &spec, Path::new("p"), Some(&registry_set)).unwrap();
+
+        let pending = j
+            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
+            .unwrap();
+        let names: std::collections::HashSet<&str> =
+            pending.iter().map(|s| s.name.as_str()).collect();
+        // Provided by the consumed `base` registry -> filtered out.
+        assert!(!names.contains("filesystem"), "filesystem is in base; got {names:?}");
+        assert!(!names.contains("llvm"), "llvm is in base; got {names:?}");
+        // Absent from the whole stack -> still surfaced.
+        assert!(names.contains("cmake"), "missing cmake; got {names:?}");
+    }
+
+    #[test]
     fn load_to_journal_with_missing_recipe_toml_no_ops_cleanly() {
         let tmp = tempdir().unwrap();
         let recipe_dir = tmp.path().join("does-not-exist-recipe");

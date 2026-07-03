@@ -125,11 +125,15 @@ pub struct Config {
 }
 
 /// One entry in the [`Config::registries`] map: a registry name and
-/// the on-disk canonical root it promotes into.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// the on-disk canonical root it promotes into. `consumes` names the
+/// registries whose published packages also satisfy this registry's
+/// build_deps (see `registry-graph`); empty for a root registry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RegistryRoot {
     pub name: String,
     pub root: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumes: registry_graph::Consumes,
 }
 
 /// Resolved name -> canonical-root map plus the default registry,
@@ -141,6 +145,10 @@ pub struct RegistryRoot {
 pub struct RegistrySet {
     entries: Vec<(String, PathBuf)>,
     default: Option<String>,
+    /// Consume DAG over the entry names; `resolve_stack` walks it to
+    /// return a closure's full build-input registry stack. Empty for
+    /// legacy single-registry deployments (no consume edges).
+    graph: registry_graph::ConsumeGraph,
 }
 
 impl RegistrySet {
@@ -148,9 +156,15 @@ impl RegistrySet {
     /// tests. The one entry is also the default.
     pub fn single(name: impl Into<String>, root: impl Into<PathBuf>) -> Self {
         let name = name.into();
+        let graph = registry_graph::ConsumeGraph::build([registry_graph::RegistryNode::new(
+            name.clone(),
+            Vec::new(),
+        )])
+        .unwrap_or_default();
         Self {
             entries: vec![(name.clone(), root.into())],
             default: Some(name),
+            graph,
         }
     }
 
@@ -198,19 +212,27 @@ impl RegistrySet {
     }
 
     /// Ordered stack of canonical roots a closure's build_deps resolve
-    /// against: the closure's own registry first, then -- once the
-    /// `[[recipe_registry]] consumes` graph (docs/design/catalog.md)
-    /// and pkg-resolve's overlay resolver land -- the registries it
-    /// consumes, in declared precedence order. Designer does not model
-    /// the consume graph yet, so today the stack is the single target
-    /// registry; the overlay resolver feeds the full ordered stack
-    /// here when it exists. Empty when the registry name is unknown
-    /// and there is no default to fall back to.
+    /// against: the closure's own registry first, then the registries
+    /// it consumes (transitively), in consuming-first precedence, as
+    /// modelled by the shared `registry-graph` consume DAG
+    /// (docs/design/catalog.md). A legacy single-registry set (no
+    /// consume edges) resolves to just the target root. Empty when the
+    /// registry name is unknown and there is no default to fall back to.
     pub fn resolve_stack(&self, closure_registry: Option<&str>) -> Vec<PathBuf> {
-        match self.root_for(closure_registry) {
-            Some(p) => vec![p.to_path_buf()],
-            None => Vec::new(),
-        }
+        let Some(name) = self.name_for(closure_registry) else {
+            return Vec::new();
+        };
+        // A legacy set (no consume edges) resolves to just the target
+        // registry; a graph miss (name not modelled) degrades the same
+        // way rather than erroring, preserving the single-root contract.
+        let order = self
+            .graph
+            .resolve_stack(name)
+            .unwrap_or_else(|_| vec![name.to_string()]);
+        order
+            .iter()
+            .filter_map(|n| self.root_by_name(n).map(Path::to_path_buf))
+            .collect()
     }
 }
 
@@ -442,16 +464,29 @@ impl Config {
                 .default_registry
                 .clone()
                 .or_else(|| entries.first().map(|(n, _)| n.clone()));
-            return RegistrySet { entries, default };
+            // `validate` already gated the edges, so an invalid graph
+            // here degrades to no-consume resolution rather than panics.
+            let graph = registry_graph::ConsumeGraph::build(self.registries.iter().map(|r| {
+                registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())
+            }))
+            .unwrap_or_default();
+            return RegistrySet { entries, default, graph };
         }
         match (
             self.effective_canonical_registry_name(),
             self.canonical_recipes_root.as_deref(),
         ) {
-            (Some(name), Some(root)) => RegistrySet {
-                entries: vec![(name.clone(), PathBuf::from(root))],
-                default: Some(name),
-            },
+            (Some(name), Some(root)) => {
+                let graph = registry_graph::ConsumeGraph::build([
+                    registry_graph::RegistryNode::new(name.clone(), Vec::new()),
+                ])
+                .unwrap_or_default();
+                RegistrySet {
+                    entries: vec![(name.clone(), PathBuf::from(root))],
+                    default: Some(name),
+                    graph,
+                }
+            }
             _ => RegistrySet::default(),
         }
     }
@@ -739,6 +774,16 @@ probation_max_inflight   = 1
                     });
                 }
             }
+            // Consume-edge validation (self/dangling/cycle) is owned by
+            // registry-graph; delegate rather than re-derive it here.
+            if let Err(e) = registry_graph::ConsumeGraph::build(self.registries.iter().map(|r| {
+                registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())
+            })) {
+                return Err(Error::ConfigInvalid {
+                    field: "registries.consumes",
+                    reason: e.to_string(),
+                });
+            }
         } else if self.default_registry.is_some() {
             return Err(Error::ConfigInvalid {
                 field: "default_registry",
@@ -827,9 +872,25 @@ mod tests {
         cfg.canonical_recipes_root = None;
         cfg.canonical_registry_name = None;
         cfg.registries = vec![
-            RegistryRoot { name: "dev".into(), root: "data/recipes/dev".into() },
-            RegistryRoot { name: "staging".into(), root: "data/recipes/staging".into() },
+            RegistryRoot {
+                name: "dev".into(),
+                root: "data/recipes/dev".into(),
+                ..Default::default()
+            },
+            RegistryRoot {
+                name: "staging".into(),
+                root: "data/recipes/staging".into(),
+                ..Default::default()
+            },
         ];
+        cfg
+    }
+
+    /// A two-registry config where `staging` consumes `dev` -- a build
+    /// in staging resolves against `[staging, dev]`.
+    fn consume_registry_config() -> Config {
+        let mut cfg = two_registry_config();
+        cfg.registries[1].consumes = vec!["dev".into()];
         cfg
     }
 
@@ -847,9 +908,9 @@ mod tests {
     }
 
     #[test]
-    fn resolve_stack_is_the_single_target_registry_today() {
+    fn resolve_stack_without_consumes_is_the_single_target_registry() {
         let set = two_registry_config().registry_set();
-        // No consume graph yet: the stack is exactly the resolved root.
+        // No consume edges: the stack is exactly the resolved root.
         assert_eq!(set.resolve_stack(None), vec![PathBuf::from("data/recipes/dev")]);
         assert_eq!(
             set.resolve_stack(Some("staging")),
@@ -858,6 +919,48 @@ mod tests {
         // Unknown registry resolves to nothing to scan.
         assert!(set.resolve_stack(Some("ghost")).is_empty());
         assert!(RegistrySet::default().resolve_stack(None).is_empty());
+    }
+
+    #[test]
+    fn resolve_stack_includes_consumed_registries() {
+        let set = consume_registry_config().registry_set();
+        // staging consumes dev: consuming-first, own root then consumed.
+        assert_eq!(
+            set.resolve_stack(Some("staging")),
+            vec![PathBuf::from("data/recipes/staging"), PathBuf::from("data/recipes/dev")]
+        );
+        // A root registry (dev) still resolves to just itself.
+        assert_eq!(set.resolve_stack(Some("dev")), vec![PathBuf::from("data/recipes/dev")]);
+        // The legacy single-root set is unchanged.
+        assert_eq!(
+            RegistrySet::single("base", "/r/base").resolve_stack(None),
+            vec![PathBuf::from("/r/base")]
+        );
+    }
+
+    #[test]
+    fn validate_rejects_dangling_consume() {
+        let mut cfg = two_registry_config();
+        cfg.registries[0].consumes = vec!["ghost".into()];
+        let msg = format!("{}", cfg.validate().unwrap_err());
+        assert!(msg.contains("not a declared registry"), "{msg}");
+    }
+
+    #[test]
+    fn validate_rejects_self_consume() {
+        let mut cfg = two_registry_config();
+        cfg.registries[0].consumes = vec!["dev".into()];
+        let msg = format!("{}", cfg.validate().unwrap_err());
+        assert!(msg.contains("consumes itself"), "{msg}");
+    }
+
+    #[test]
+    fn validate_rejects_consume_cycle() {
+        let mut cfg = two_registry_config();
+        cfg.registries[0].consumes = vec!["staging".into()];
+        cfg.registries[1].consumes = vec!["dev".into()];
+        let msg = format!("{}", cfg.validate().unwrap_err());
+        assert!(msg.contains("cycle"), "{msg}");
     }
 
     #[test]

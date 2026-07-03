@@ -48,6 +48,10 @@ pkg-resolve = { path = "../pkg-resolve" }
 # Canonical pkgs-tree walk (pkg_meta_paths) for enumerating pkg-meta
 # files in abi_index and proposal_diff. Zero-dep layout-primitive lib.
 repo-layout = { path = "../repo-layout" }
+# Shared consume-graph resolver: a closure's build_deps resolve
+# against its registry AND the registries it consumes, in
+# consuming-first order. RegistrySet::resolve_stack delegates here.
+registry-graph = { path = "../registry-graph" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true, features = ["preserve_order"] }
