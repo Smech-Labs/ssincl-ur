@@ -399,6 +399,12 @@ Everything below is section 4 -- authored once, rarely touched on a
 version bump. All tables are optional; order among them is fixed per
 R1 as listed here.
 
+For the full model of how `needed` vs `host_only` differ (DAG edges,
+Requires emission, and the counter-intuitive sysroot rule that
+host_only *does* pull `dev`), how they relate to the buildroot floor
+and probe tools, and the closure pin overlay that picks versions, see
+[`dependency-kinds.md`](dependency-kinds.md).
+
 ```toml
 [build_deps]
 # urlinux package names installed in the sandbox rootfs before probes
