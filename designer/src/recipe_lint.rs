@@ -417,7 +417,9 @@ fn check_license(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
 /// emits `package:expect`, which nothing provides, so the edge is
 /// silently unsatisfiable at resolve time (build-dep closure, install).
 /// Error: it cannot be auto-fixed (the right subpkg is the author's call,
-/// though the primary runnable is conventionally `bin`).
+/// though the primary runnable is conventionally `bin`). The message also
+/// points at `[deps.subpackage_requires]` for the common case of scoping
+/// the edge to one subpackage rather than seeding every subpackage.
 fn check_deps_coordinates(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     let Some(deps) = doc.get("deps") else { return };
     for field in ["extra_requires", "extra_conflicts"] {
@@ -435,7 +437,10 @@ fn check_deps_coordinates(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
                     format!(
                         "[deps].{field} entry {s:?} is a bare package name; a \
                          package capability must be a name/subpkg coordinate \
-                         (e.g. \"{s}/bin\" for the primary runnable)"
+                         (e.g. \"{s}/bin\" for the primary runnable). {field} \
+                         applies to every subpackage; to scope the edge to one \
+                         subpackage, use [deps.subpackage_requires] instead \
+                         (e.g. bin = [\"{s}/bin\"])"
                     ),
                 ));
             }
@@ -573,6 +578,12 @@ mod tests {
         assert_eq!(codes(&diags), vec!["deps-bare-package"]);
         assert_eq!(diags[0].severity, Severity::Error);
         assert!(diags[0].message.contains("expect/bin"), "{}", diags[0].message);
+        // The message steers toward subpackage_requires for scoping.
+        assert!(
+            diags[0].message.contains("subpackage_requires"),
+            "{}",
+            diags[0].message
+        );
     }
 
     #[test]
