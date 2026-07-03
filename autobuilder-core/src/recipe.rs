@@ -303,7 +303,7 @@ struct RawEnvOps {
 #[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 struct RawPackage {
-    /// Glob paths to drop from the built manifest.
+    /// Glob list of staged paths dropped before classify/emit (the %exclude analogue).
     #[serde(default)]
     exclude: Vec<String>,
 }
@@ -375,10 +375,10 @@ fn default_strip() -> u32 {
 #[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 struct RawBuildDeps {
-    /// Sibling packages required in the build/link closure.
+    /// Siblings compiled/linked against: in the sysroot with dev, emitted as runtime Requires, a hard build-order edge. See docs/design/dependency-kinds.md.
     #[serde(default)]
     needed: Vec<String>,
-    /// Build-time-only tools, not part of the runtime closure.
+    /// Build-time-only tools: in the sysroot (incl. dev via the merged pass) but never runtime Requires; the build-order edge relaxes on a dependency cycle (self-bootstrap). See docs/design/dependency-kinds.md.
     #[serde(default)]
     host_only: Vec<String>,
 }
@@ -425,10 +425,10 @@ struct RawProbes {
     /// Probe names to skip even when they apply.
     #[serde(default)]
     disabled: Vec<String>,
-    /// Probe to prefer when several apply.
+    /// Force this probe to win when it applies; hard error if it is set but does not apply.
     #[serde(default)]
     preferred: Option<String>,
-    /// Allow more than one probe to run instead of best-probe-wins.
+    /// Run every applying probe (requiring non-overlapping owned files) instead of best-probe-wins.
     #[serde(default)]
     allow_multiple: bool,
 }
@@ -449,7 +449,7 @@ struct RawBuild {
     /// Apply FORTIFY / stack-protection hardening (default true).
     #[serde(default = "default_true")]
     hardening: bool,
-    /// Replacement Makefile body for recipes with no usable build system.
+    /// Recipe-supplied makefile: forces the make probe to win and drives both phases with `make -f <name>`; replaces bootstrap-Makefile patches.
     #[serde(default)]
     makefile: Option<String>,
     /// Per-recipe seccomp deny action: "fatal" | "softgap" | "errno".

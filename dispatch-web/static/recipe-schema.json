@@ -31,7 +31,7 @@
         },
         "makefile": {
           "default": null,
-          "description": "Replacement Makefile body for recipes with no usable build system.",
+          "description": "Recipe-supplied makefile: forces the make probe to win and drives both phases with `make -f <name>`; replaces bootstrap-Makefile patches.",
           "type": [
             "string",
             "null"
@@ -68,7 +68,7 @@
       "properties": {
         "host_only": {
           "default": [],
-          "description": "Build-time-only tools, not part of the runtime closure.",
+          "description": "Build-time-only tools: in the sysroot (incl. dev via the merged pass) but never runtime Requires; the build-order edge relaxes on a dependency cycle (self-bootstrap). See docs/design/dependency-kinds.md.",
           "items": {
             "type": "string"
           },
@@ -76,7 +76,7 @@
         },
         "needed": {
           "default": [],
-          "description": "Sibling packages required in the build/link closure.",
+          "description": "Siblings compiled/linked against: in the sysroot with dev, emitted as runtime Requires, a hard build-order edge. See docs/design/dependency-kinds.md.",
           "items": {
             "type": "string"
           },
@@ -248,7 +248,7 @@
       "properties": {
         "exclude": {
           "default": [],
-          "description": "Glob paths to drop from the built manifest.",
+          "description": "Glob list of staged paths dropped before classify/emit (the %exclude analogue).",
           "items": {
             "type": "string"
           },
@@ -287,7 +287,7 @@
       "properties": {
         "allow_multiple": {
           "default": false,
-          "description": "Allow more than one probe to run instead of best-probe-wins.",
+          "description": "Run every applying probe (requiring non-overlapping owned files) instead of best-probe-wins.",
           "type": "boolean"
         },
         "disabled": {
@@ -300,7 +300,7 @@
         },
         "preferred": {
           "default": null,
-          "description": "Probe to prefer when several apply.",
+          "description": "Force this probe to win when it applies; hard error if it is set but does not apply.",
           "type": [
             "string",
             "null"
