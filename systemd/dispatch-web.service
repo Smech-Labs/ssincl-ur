@@ -20,7 +20,7 @@ Environment=RUST_BACKTRACE=1
 Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
 EnvironmentFile=-%h/.config/urlinux/deploy.env
-ExecStart=%h/.cargo/bin/cargo run -p dispatch-web --bin dispatch-web -- serve ${URLINUX_DATA_ROOT} --listen 0.0.0.0:8081
+ExecStart=%h/.cargo/bin/cargo run -p dispatch-web --bin dispatch-web -- serve ${URLINUX_DATA_ROOT} --listen 0.0.0.0:8081 --stage-repo ${URLINUX_DATA_ROOT}/repo/Base
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM
