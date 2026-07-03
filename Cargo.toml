@@ -22,6 +22,7 @@ members = [
     "autobuilder-probe-yarn",
     "autobuilder-probes",
     "autobuilder-rebuild",
+    "bump-watcher",
     "catalog",
     "compose-core",
     "compose-fhs",

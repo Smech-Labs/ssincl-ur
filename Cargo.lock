@@ -643,6 +643,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bump-watcher"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-rebuild",
+ "deploy-env",
+ "mcp-stdio",
+ "pkg-format",
+ "pkg-resolve",
+ "repo-layout",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
