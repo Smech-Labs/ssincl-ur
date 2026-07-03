@@ -249,9 +249,10 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
             // data tree.
         }
     }
-    // Stage repo metadata: --stage-repo <path> wins over the
-    // conventional `<data-dir>/repo/stage-dev/metadata/`. The
-    // override points at a repo root; we always append `metadata/`.
+    // Stage repo metadata: --stage-repo <path> wins over the derived
+    // default (Base, else the first populated repo under
+    // `<data-dir>/repo/`). The override points at a repo root; we
+    // always append `metadata/`.
     let stage_metadata_dir = match stage_repo_override {
         Some(root) => Some(root.join("metadata")),
         None => resolved.stage_repo_metadata_dir,

@@ -61,10 +61,11 @@ pub struct ResolvedDataDir {
     /// unconditionally); a 502 surfaces if cve-api is not running, same as
     /// license-api.
     pub cve_api_socket: PathBuf,
-    /// Stage repo TUF metadata dir under the conventional location
-    /// `<data-dir>/repo/stage-dev/metadata/`. The `--stage-repo`
-    /// flag overrides this in main.rs (it points at the stage repo
-    /// root, and `metadata/` is appended).
+    /// Stage repo TUF metadata dir for the legacy single-repo trust /
+    /// packages pins: `Base` (the published distribution) if populated,
+    /// else the first name-sorted repo under `<data-dir>/repo/` carrying
+    /// TUF metadata. The `--stage-repo` flag overrides this in main.rs
+    /// (it points at the stage repo root, and `metadata/` is appended).
     pub stage_repo_metadata_dir: Option<PathBuf>,
     /// Scratch-publish root under the conventional location
     /// `<data-dir>/repo/scratch/`. Designer / scratch dispatches
@@ -189,12 +190,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
     let license_api_socket = layout.socket("license-api");
     let cve_api_socket = layout.socket("cve-api");
 
-    let stage_metadata = layout.repo().join("stage-dev").join("metadata");
-    let stage_repo_metadata_dir = if stage_metadata.join("targets.json").is_file() {
-        Some(stage_metadata)
-    } else {
-        None
-    };
+    let stage_repo_metadata_dir = default_stage_metadata_dir(&layout.repo());
 
     let scratch_candidate = layout.repo().join("scratch");
     let scratch_root = if scratch_candidate.is_dir() {
@@ -252,6 +248,30 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
 
 fn first_existing(paths: &[PathBuf]) -> Option<PathBuf> {
     paths.iter().find(|p| p.is_file()).cloned()
+}
+
+/// Default stage-repo `metadata/` dir for the legacy single-repo
+/// `/local/trust` and `/local/packages` pins. Prefers `Base` (the
+/// published distribution); otherwise the first repo (name-sorted)
+/// carrying published TUF metadata under `<repo_root>`. The
+/// `--stage-repo` flag overrides this. `None` when no repo has a
+/// `metadata/targets.json` yet.
+fn default_stage_metadata_dir(repo_root: &Path) -> Option<PathBuf> {
+    let populated = |name: &str| -> Option<PathBuf> {
+        let meta = repo_root.join(name).join("metadata");
+        meta.join("targets.json").is_file().then_some(meta)
+    };
+    if let Some(meta) = populated("Base") {
+        return Some(meta);
+    }
+    let mut names: Vec<String> = std::fs::read_dir(repo_root)
+        .ok()?
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().to_str().map(|s| s.to_string()))
+        .collect();
+    names.sort();
+    names.into_iter().find_map(|n| populated(&n))
 }
 
 #[cfg(test)]
@@ -347,5 +367,38 @@ mod tests {
     fn viewer_token_lifetime_is_twenty_four_hours() {
         assert_eq!(VIEWER_TOKEN_EXP_SECS, 24 * 3600);
         assert_eq!(VIEWER_TOKEN_EXP_SECS, 86_400);
+    }
+
+    fn write_targets(repo_root: &Path, name: &str) {
+        let meta = repo_root.join(name).join("metadata");
+        fs::create_dir_all(&meta).unwrap();
+        fs::write(meta.join("targets.json"), "{}").unwrap();
+    }
+
+    #[test]
+    fn default_stage_metadata_prefers_base() {
+        let d = tempfile::tempdir().unwrap();
+        write_targets(d.path(), "Buildroot-1.5");
+        write_targets(d.path(), "Base");
+        let got = default_stage_metadata_dir(d.path()).unwrap();
+        assert_eq!(got, d.path().join("Base").join("metadata"));
+    }
+
+    #[test]
+    fn default_stage_metadata_falls_back_to_first_populated() {
+        let d = tempfile::tempdir().unwrap();
+        // No Base; an empty (unpublished) repo skeleton must be skipped.
+        fs::create_dir_all(d.path().join("Common").join("metadata")).unwrap();
+        write_targets(d.path(), "Buildroot-1.5");
+        write_targets(d.path(), "Buildroot-1.1");
+        let got = default_stage_metadata_dir(d.path()).unwrap();
+        assert_eq!(got, d.path().join("Buildroot-1.1").join("metadata"));
+    }
+
+    #[test]
+    fn default_stage_metadata_none_when_nothing_published() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("Common").join("metadata")).unwrap();
+        assert_eq!(default_stage_metadata_dir(d.path()), None);
     }
 }

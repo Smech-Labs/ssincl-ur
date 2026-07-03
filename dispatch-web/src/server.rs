@@ -1387,7 +1387,7 @@ async fn serve_local_trust(State(lt): State<LocalTrust>) -> Response {
         return json_error_static(
             StatusCode::NOT_FOUND,
             "local trust not configured",
-            "dispatch-web was launched without a data-dir and no --stage-repo override, or no TUF metadata at <data-dir>/repo/stage-dev/metadata/ (has the stage repo been populated?)",
+            "dispatch-web was launched without a data-dir and no --stage-repo override, or no stage repo under <data-dir>/repo/ has published TUF metadata yet (has any stage repo been populated?)",
         );
     };
     match load_trust_view(metadata_dir) {
