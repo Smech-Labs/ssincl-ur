@@ -819,11 +819,20 @@ fn resolve_package_identity(
 /// nothing. Linker scripts (e.g. glibc's text `libc.so`) are not ELF and so
 /// are not resolved here; an explicit `extra_requires` covers those.
 /// True for a filename that names a shared object (`libfoo.so`,
-/// `libfoo.so.1.2`). Used to gate the sonameless-object basename provide
-/// so a PIE executable (ET_DYN, no soname, no `.so` in its name) never
-/// self-provides a bogus capability.
+/// `libfoo.so.1.2.3`, `libexpect5.45.4.so`). Gates the sonameless-object
+/// basename provide so neither a PIE executable (ET_DYN, no soname, no
+/// `.so` in its name) nor a separated debug companion (`libtcl8.6.so.debug`)
+/// self-provides a bogus capability. A version tail after `.so` must be
+/// numeric -- `.so.6` counts, `.so.debug` does not.
 fn is_shared_object_basename(name: &str) -> bool {
-    name.ends_with(".so") || name.contains(".so.")
+    let mut stem = name;
+    while let Some((head, tail)) = stem.rsplit_once('.') {
+        if tail.is_empty() || !tail.chars().all(|c| c.is_ascii_digit()) {
+            break;
+        }
+        stem = head;
+    }
+    stem.ends_with(".so")
 }
 
 fn scan_sonames(
@@ -2836,8 +2845,26 @@ mod soname_autodep_tests {
     fn is_shared_object_basename_matches_so_names_only() {
         assert!(is_shared_object_basename("libexpect5.45.4.so"));
         assert!(is_shared_object_basename("libc.so.6"));
+        assert!(is_shared_object_basename("libfoo.so.1.2.3"));
+        assert!(is_shared_object_basename("ld-linux-x86-64.so.2"));
         assert!(!is_shared_object_basename("expect"));
         assert!(!is_shared_object_basename("foo.solder"));
+        // Separated debug companions must NOT self-provide: the version tail
+        // after `.so` has to be numeric, and `debug` is not.
+        assert!(!is_shared_object_basename("libtcl8.6.so.debug"));
+        assert!(!is_shared_object_basename("libfoo.so.1.2.3.debug"));
+    }
+
+    #[test]
+    fn debug_companion_does_not_self_provide() {
+        // A .debug file is ELF and sonameless; the numeric-tail gate keeps
+        // the debug subpackage from providing soname:lib....so.debug.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let rel = "usr/lib/debug/usr/lib/libtcl8.6.so.debug";
+        place(root, rel, &elf_read::fixtures::build_elf64(None, &[]));
+        let (provided, _needed) = scan_sonames(&[reg(&format!("/{rel}"))], root);
+        assert!(provided.is_empty(), "debug companion must not self-provide: {provided:?}");
     }
 
     #[test]
