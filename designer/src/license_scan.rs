@@ -564,6 +564,13 @@ pub(crate) mod testutil {
                     }),
                     _ => json!({ "error": format!("no such route: {path}") }),
                 };
+                // Record the call BEFORE acking. `scan_recipe_sources` runs
+                // synchronously in the test thread and returns the moment it
+                // reads the response, so acking first races the channel send:
+                // a test collecting calls right after the client returns could
+                // miss the last one. Sending first makes every call visible by
+                // the time the client observes its response.
+                let _ = tx.send((path, body_json));
                 let body = response.to_string();
                 let mut stream = reader.into_inner();
                 let _ = write!(
@@ -572,7 +579,6 @@ pub(crate) mod testutil {
                     body.len(),
                     body
                 );
-                let _ = tx.send((path, body_json));
             }
         });
         rx
@@ -689,8 +695,17 @@ mod tests {
         assert_eq!(outcome.low_confidence, 0);
         assert!(!outcome.recipe_has_policy);
 
-        // begin, one chunk (2 small files fit one batch), finish.
-        let calls: Vec<(String, Value)> = rx.try_iter().collect();
+        // begin, one chunk (2 small files fit one batch), finish. Block for
+        // the three expected calls rather than snapshotting the channel: even
+        // with the stub recording before acking, a blocking recv is immune to
+        // any residual scheduling skew and fails loudly (not flakily) if a
+        // call never arrives.
+        let calls: Vec<(String, Value)> = (0..3)
+            .map(|_| {
+                rx.recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("expected 3 license-api calls (begin/chunk/finish)")
+            })
+            .collect();
         let paths: Vec<&str> = calls.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(
             paths,
