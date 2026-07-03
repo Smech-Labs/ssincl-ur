@@ -85,6 +85,16 @@ pub fn probe_url(f: &dyn Fetcher, url: &str, cfg: &Config) -> Result<ProbeResult
         }
     }
 
+    // 4. kernel.org convention: signs the DECOMPRESSED tar, published as
+    // `<name>.tar.sign` beside the compressed `<name>.tar.{xz,gz,...}`.
+    if siblings.sig_url.is_none() {
+        if let Some(sign_url) = decompressed_tar_sign_url(url) {
+            if f.head(&sign_url)?.exists {
+                siblings.sig_url = Some(sign_url);
+            }
+        }
+    }
+
     Ok(ProbeResult {
         exists: head.exists,
         status: head.status,
@@ -93,6 +103,20 @@ pub fn probe_url(f: &dyn Fetcher, url: &str, cfg: &Config) -> Result<ProbeResult
         siblings,
         sha256,
     })
+}
+
+/// kernel.org publishes the detached signature over the DECOMPRESSED
+/// tar, named by stripping the compression suffix and appending
+/// `.sign` -- e.g. `linux-6.1.tar.xz` -> `linux-6.1.tar.sign`.
+const COMPRESSED_TAR_SUFFIXES: &[&str] = &[".tar.xz", ".tar.gz", ".tar.bz2", ".tar.lz", ".tar.zst"];
+
+fn decompressed_tar_sign_url(url: &str) -> Option<String> {
+    for suffix in COMPRESSED_TAR_SUFFIXES {
+        if let Some(base) = url.strip_suffix(suffix) {
+            return Some(format!("{base}.tar.sign"));
+        }
+    }
+    None
 }
 
 /// Split `https://host/a/b/file.tar.xz?q` into
@@ -341,6 +365,41 @@ mod tests {
         assert_eq!(
             r.siblings.sig_url.as_deref(),
             Some("https://h/f.tar.gz.asc")
+        );
+    }
+
+    #[test]
+    fn decompressed_tar_sign_url_strips_compression_suffix() {
+        assert_eq!(
+            decompressed_tar_sign_url("https://k/linux-6.1.tar.xz"),
+            Some("https://k/linux-6.1.tar.sign".to_string())
+        );
+        assert_eq!(
+            decompressed_tar_sign_url("https://k/linux-6.1.tar.gz"),
+            Some("https://k/linux-6.1.tar.sign".to_string())
+        );
+        assert_eq!(decompressed_tar_sign_url("https://k/linux-6.1.zip"), None);
+    }
+
+    #[test]
+    fn probe_falls_back_to_kernel_org_tar_sign_when_no_sig_or_asc() {
+        let f = FakeFetcher::new()
+            .with_text("https://k/f.tar.xz", "x")
+            .with_text("https://k/f.tar.sign", "sig-bytes");
+        let r = probe_url(&f, "https://k/f.tar.xz", &cfg()).unwrap();
+        assert_eq!(r.siblings.sig_url.as_deref(), Some("https://k/f.tar.sign"));
+    }
+
+    #[test]
+    fn probe_prefers_sig_over_kernel_org_tar_sign() {
+        let f = FakeFetcher::new()
+            .with_text("https://k/f.tar.xz", "x")
+            .with_text("https://k/f.tar.xz.sig", "real-sig")
+            .with_text("https://k/f.tar.sign", "decoy-sig");
+        let r = probe_url(&f, "https://k/f.tar.xz", &cfg()).unwrap();
+        assert_eq!(
+            r.siblings.sig_url.as_deref(),
+            Some("https://k/f.tar.xz.sig")
         );
     }
 
