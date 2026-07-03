@@ -76,8 +76,6 @@ pub fn eval_predicate(src: &str, raw: &str) -> Result<bool, String> {
 /// unpack (packed -> dotted); the input is exposed as the same `v`
 /// table (so `pack` reads `v.major`/`v.minor`, `unpack` reads the
 /// packed integer as `v.major` or `v.raw`).
-// Consumed by the per-recipe version pack/unpack wiring in bump.rs.
-#[allow(dead_code)]
 pub fn eval_transform(src: &str, input: &str) -> Result<String, String> {
     let out: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let mut sb = sandbox()?;

@@ -140,6 +140,20 @@ pub(crate) fn primary_filename_and_version(
 }
 
 pub fn plan(recipe_text: &str, path: &Path, observed_raw: &str) -> Result<Option<BumpPlan>, Error> {
+    plan_inner(recipe_text, path, observed_raw, None)
+}
+
+/// [`plan`] with an optional per-recipe version `pack` transform: a Lua
+/// snippet that repacks a dotted version into the form the download url
+/// spells it (sqlite's `3.53.2` -> `3530200`). When set, the packed
+/// old->new pair is added to the url substitution so a bump whose url
+/// carries neither the dotted nor the underscore form still rewrites.
+fn plan_inner(
+    recipe_text: &str,
+    path: &Path,
+    observed_raw: &str,
+    pack: Option<&str>,
+) -> Result<Option<BumpPlan>, Error> {
     let doc: RecipeDoc = toml::from_str(recipe_text).map_err(|source| Error::Parse {
         path: path.to_path_buf(),
         source,
@@ -188,6 +202,19 @@ pub fn plan(recipe_text: &str, path: &Path, observed_raw: &str) -> Result<Option
     // the `_` form untouched (a 404 on the bumped url).
     let old_us = doc.recipe.version.replace('.', "_");
     let new_us = new_version.replace('.', "_");
+    // Per-recipe version pack: run the Lua snippet on the old and new
+    // dotted versions to get the url-encoded form (sqlite `3.53.2` ->
+    // `3530200`). A snippet error is a bump failure, not a silent skip.
+    let (old_packed, new_packed) = match pack {
+        Some(src) => {
+            let o = crate::lua::eval_transform(src, &doc.recipe.version)
+                .map_err(|e| bump_err(path, format!("version pack on {}: {e}", doc.recipe.version)))?;
+            let n = crate::lua::eval_transform(src, &new_version)
+                .map_err(|e| bump_err(path, format!("version pack on {new_version}: {e}")))?;
+            (Some(o), Some(n))
+        }
+        None => (None, None),
+    };
     let mut pairs: Vec<(&str, &str)> = Vec::new();
     if let Some(tag) = old_tag.as_deref() {
         if tag != doc.recipe.version {
@@ -197,6 +224,11 @@ pub fn plan(recipe_text: &str, path: &Path, observed_raw: &str) -> Result<Option
     pairs.push((&doc.recipe.version, &new_version));
     if old_us != doc.recipe.version {
         pairs.push((&old_us, &new_us));
+    }
+    if let (Some(o), Some(n)) = (&old_packed, &new_packed) {
+        if o != n {
+            pairs.push((o, n));
+        }
     }
     let new_url = derive_url(&old_url, &pairs, &doc.recipe.version, &new_version);
     if new_url == old_url {
@@ -322,13 +354,14 @@ pub fn bump_recipe(
     recipe_dir: &Path,
     observed: &NewVersion,
     new_sha256: &str,
+    pack: Option<&str>,
 ) -> Result<Option<BumpPlan>, Error> {
     let path = recipe_path(recipe_dir);
     let text = fs::read_to_string(&path).map_err(|source| Error::Read {
         path: path.clone(),
         source,
     })?;
-    let Some(p) = plan(&text, &path, &observed.raw)? else {
+    let Some(p) = plan_inner(&text, &path, &observed.raw, pack)? else {
         return Ok(None);
     };
     let rewritten = apply(&text, &path, &p, new_sha256)?;
@@ -1158,7 +1191,7 @@ needed = [
             raw: "v1.4.7".into(),
             artifact_url: "ignored".into(),
         };
-        let p = bump_recipe(dir.path(), &observed, SHA_NEW)
+        let p = bump_recipe(dir.path(), &observed, SHA_NEW, None)
             .unwrap()
             .unwrap();
         assert_eq!(p.new_version, "1.4.7");
@@ -1166,7 +1199,7 @@ needed = [
         assert!(on_disk.contains("version = \"1.4.7\""));
         assert!(on_disk.contains("release = 1"));
         // Second poll observing the same version: no-op, file untouched.
-        assert_eq!(bump_recipe(dir.path(), &observed, SHA_NEW).unwrap(), None);
+        assert_eq!(bump_recipe(dir.path(), &observed, SHA_NEW, None).unwrap(), None);
         assert_eq!(
             fs::read_to_string(recipe_path(dir.path())).unwrap(),
             on_disk
@@ -1180,8 +1213,46 @@ needed = [
             raw: "v1.0".into(),
             artifact_url: "u".into(),
         };
-        let err = bump_recipe(dir.path(), &observed, SHA_NEW).unwrap_err();
+        let err = bump_recipe(dir.path(), &observed, SHA_NEW, None).unwrap_err();
         assert!(matches!(err, Error::Read { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn per_recipe_pack_rewrites_the_packed_url() {
+        // sqlite spells the version packed (3.53.2 -> 3530200); the
+        // dotted/underscore forms never appear in the url. A per-recipe
+        // Lua pack derives the packed pair so the bump rewrites.
+        let recipe = "[recipe]\nname = \"sqlite\"\nversion = \"3.53.2\"\nrelease = 3\n\n\
+             [[source]]\nurl = \"https://www.sqlite.org/2026/sqlite-autoconf-3530200.tar.gz\"\n\
+             sha256 = \"0\"\n";
+        let pack = "return string.format('%d%02d%02d00', v.major, v.minor, v.patch)";
+        let p = plan_inner(recipe, Path::new("r"), "3.53.3", Some(pack))
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.new_version, "3.53.3");
+        assert_eq!(
+            p.new_url,
+            "https://www.sqlite.org/2026/sqlite-autoconf-3530300.tar.gz"
+        );
+        // Without the pack the dotted substitution finds nothing to
+        // rewrite and the bump fails -- the pre-hook behavior.
+        let err = plan_inner(recipe, Path::new("r"), "3.53.3", None).unwrap_err();
+        assert!(
+            matches!(&err, Error::Bump { message, .. } if message.contains("not found in primary source url")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn per_recipe_pack_error_surfaces_as_a_bump_error() {
+        let recipe = "[recipe]\nname = \"x\"\nversion = \"1.2.3\"\nrelease = 1\n\n\
+             [[source]]\nurl = \"https://h/x-1.2.3.tar.gz\"\nsha256 = \"0\"\n";
+        // A pack that raises (calling a sealed global) must fail the bump.
+        let err = plan_inner(recipe, Path::new("r"), "1.2.4", Some("return os.nope()")).unwrap_err();
+        assert!(
+            matches!(&err, Error::Bump { message, .. } if message.contains("version pack")),
+            "{err:?}"
+        );
     }
 
     #[test]

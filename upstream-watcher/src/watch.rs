@@ -282,7 +282,7 @@ fn submit_observed_store(
 
     let work = config.state_root.join("work").join(name);
     handoff::stage_candidate(&config.recipe_dir, &work)?;
-    bump::bump_recipe(&work, &observed, &sha)?;
+    bump::bump_recipe(&work, &observed, &sha, None)?;
     let release = release_override.unwrap_or(1);
     if release != 1 {
         bump::set_release(&work, release)?;
