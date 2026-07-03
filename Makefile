@@ -89,7 +89,7 @@ IMPORT_BIN   := $(REPO)/target/debug/examples/import_to_stage_repo
 
 UNIT_SRC    := $(REPO)/systemd
 UNIT_DST    := $(HOME)/.config/systemd/user
-UNITS       := dispatcher.service designer-run.service dispatch-web.service designer-api.service license-api.service cve-api.service upstream-resolver-api.service upstream-watcher.service cve-watcher.service
+UNITS       := dispatcher.service designer-run.service dispatch-web.service designer-api.service license-api.service cve-api.service upstream-resolver-api.service upstream-watcher.service cve-watcher.service bump-watcher.service
 # upstream-watcher and cve-watcher are installed but intentionally absent
 # from UNIT_NAMES: both are opt-in. upstream-watcher needs a curated
 # watch-config and files candidates continuously; cve-watcher needs a

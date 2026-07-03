@@ -1,0 +1,522 @@
+//! ABI-drift reconciler for a stage repo's promoted winner set.
+//!
+//! Scans every recipe's winning N-V-R and reports any that require a
+//! shared-library soname no current repo winner provides -- the signature
+//! of a dependency whose soname was bumped (and whose old provider was
+//! evicted from the winner set), leaving the consumer stale and due for a
+//! release-bumped rebuild.
+//!
+//! Level-triggered by design: drift is re-derived from repo state on every
+//! scan, so it is caught regardless of how or when the bump landed
+//! (upstream-watcher, operator, converger). This complements the
+//! edge-triggered in-process cascade in designer
+//! (`runner.rs::cascade_abi_rebuilds`), which fires only on the single
+//! build that transitions a soname and can miss a promotion whose consumer
+//! rebuild never ran to completion. See docs/design/abi-rebuild.md.
+//!
+//! First cut: report-only. No seeding, no daemon loop.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use autobuilder_rebuild::{Soname, classify_provides, classify_requires};
+use pkg_format::Manifest;
+
+pub mod db;
+pub mod seed;
+pub mod watch;
+
+/// A recipe's soname surface at its latest N-V-R in a repo: the union of
+/// provides and requires across every subpackage of that build.
+#[derive(Debug, Clone)]
+pub struct RecipeAbi {
+    pub recipe: String,
+    pub version: String,
+    pub release: u32,
+    pub provides: BTreeSet<Soname>,
+    pub requires: BTreeSet<Soname>,
+}
+
+impl RecipeAbi {
+    pub fn nvr(&self) -> String {
+        format!("{}-{}", self.version, self.release)
+    }
+}
+
+/// The soname surface of every recipe's winner in a repo's `pkgs/` tree.
+#[derive(Debug, Default)]
+pub struct RepoAbi {
+    pub recipes: BTreeMap<String, RecipeAbi>,
+}
+
+/// Named-pointer winner set: recipe name -> its current `(version,
+/// release)`. This is the build resolver's ground truth -- the dispatcher's
+/// `pins.toml`, one candidate per coordinate -- NOT the max N-V-R on disk.
+/// Superseded and reverted-away builds linger in the repo (their pkg-meta
+/// is never deleted) but are not winners; selecting by disk-max would treat
+/// a reverted openssl 4.0.1 as current when the pin is back at 3.5.6.
+pub type Pins = BTreeMap<String, (String, u32)>;
+
+/// Parse a `pins.toml` (`[pins]` table of `name = "version-release"`, as
+/// written by designer and read by the dispatcher). A urlinux version
+/// carries no dash, so the last `-` splits version from release. Malformed
+/// entries are dropped.
+pub fn parse_pins(text: &str) -> Pins {
+    #[derive(serde::Deserialize)]
+    struct PinsFile {
+        #[serde(default)]
+        pins: BTreeMap<String, String>,
+    }
+    let Ok(parsed) = toml::from_str::<PinsFile>(text) else {
+        return Pins::new();
+    };
+    parsed
+        .pins
+        .into_iter()
+        .filter_map(|(name, nvr)| {
+            let (v, r) = nvr.rsplit_once('-')?;
+            let rel = r.parse::<u32>().ok()?;
+            Some((name, (v.to_string(), rel)))
+        })
+        .collect()
+}
+
+/// Base registry pointers: one current N-V-R per registered recipe, read
+/// straight from the canonical registry (`<registry_root>/registry.toml` +
+/// each `recipes/<name>/recipe.toml`). This is the promoted-baseline winner
+/// set -- designer's own "base registry pointer" logic -- and is the
+/// preferred pins source over a live closure's `pins.toml`, which also
+/// carries that closure's in-flight overrides. Reverts are respected: a
+/// recipe.toml reverted to an older version yields that version as the
+/// pointer.
+pub fn registry_pins(registry_root: &Path) -> Pins {
+    let mut pins = Pins::new();
+    for name in read_registry_names(&registry_root.join("registry.toml")) {
+        let recipe_toml = registry_root.join("recipes").join(&name).join("recipe.toml");
+        if let Some(nvr) = read_recipe_nvr(&recipe_toml) {
+            pins.insert(name, nvr);
+        }
+    }
+    pins
+}
+
+/// Registered recipe names from a `registry.toml` (`[[recipe]] path =
+/// "recipes/<name>"`). Mirrors designer's read_registered_recipe_names.
+fn read_registry_names(registry_toml: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(registry_toml) else {
+        return Vec::new();
+    };
+    let Ok(doc) = toml::from_str::<toml::Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(arr) = doc.get("recipe").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|e| e.get("path").and_then(|v| v.as_str()))
+        .filter_map(|p| p.strip_prefix("recipes/"))
+        .filter(|n| !n.is_empty() && !n.contains('/'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// `(version, release)` from a recipe's `[recipe]` table. Mirrors designer's
+/// recipe_nvr. `None` when the file is unreadable or the fields are missing.
+fn read_recipe_nvr(recipe_toml: &Path) -> Option<(String, u32)> {
+    let text = std::fs::read_to_string(recipe_toml).ok()?;
+    let doc: toml::Value = toml::from_str(&text).ok()?;
+    let recipe = doc.get("recipe")?.as_table()?;
+    let version = recipe.get("version")?.as_str()?.to_string();
+    let release = u32::try_from(recipe.get("release")?.as_integer()?).ok()?;
+    Some((version, release))
+}
+
+impl RepoAbi {
+    /// Winner set from the named pointers, resolved across a repo `chain`
+    /// (published repos in priority order, e.g. `[Base, Common]`). For each
+    /// pinned recipe:
+    ///
+    /// - Read exactly its pinned N-V-R's subpackages; the first chain repo
+    ///   carrying that build wins (the resolver's discipline).
+    /// - If no chain repo has the pinned N-V-R (the pin points at an
+    ///   in-flight build not yet published to the chain -- e.g. a toolchain
+    ///   rebuild living only in a closure store), fall back to the newest
+    ///   *published* build of that recipe in the chain. Its soname set is
+    ///   release-stable, so the fallback yields the right provides while
+    ///   surfacing the pin/publish gap as a note.
+    ///
+    /// Returns the winner ABI plus human-readable notes (fallbacks and
+    /// recipes absent from the chain entirely).
+    pub fn load_pinned_chain(chain: &[&Path], pins: &Pins) -> (Self, Vec<String>) {
+        let mut recipes = BTreeMap::new();
+        let mut notes = Vec::new();
+        for (name, (version, release)) in pins {
+            let mut hit = None;
+            for repo in chain {
+                let metas = read_pinned_metas(&repo.join("pkgs").join(name), version, *release);
+                if !metas.is_empty() {
+                    hit = Some((version.clone(), *release, metas));
+                    break;
+                }
+            }
+            let (v, r, metas) = match hit.or_else(|| newest_in_chain(chain, name)) {
+                Some(found) => {
+                    if found.0 != *version || found.1 != *release {
+                        notes.push(format!(
+                            "{name}: pinned {version}-{release} not in chain, using published {}-{}",
+                            found.0, found.1
+                        ));
+                    }
+                    found
+                }
+                None => {
+                    notes.push(format!("{name}: pinned {version}-{release} absent from chain"));
+                    continue;
+                }
+            };
+            recipes.insert(name.clone(), union_abi(name, &v, r, &metas));
+        }
+        (Self { recipes }, notes)
+    }
+
+    /// Disk-max winner selection: for each recipe under `<stage_root>/pkgs`,
+    /// pick its highest N-V-R present on disk. WRONG for a live repo (ignores
+    /// reverts/pins) -- retained only for the floor, whose curated single
+    /// build makes disk-max and pinned agree, and as a last-resort fallback.
+    pub fn load_disk_max(stage_root: &Path) -> Self {
+        let mut recipes = BTreeMap::new();
+        let pkgs = stage_root.join("pkgs");
+        let Ok(entries) = std::fs::read_dir(&pkgs) else {
+            return Self { recipes };
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let recipe = entry.file_name().to_string_lossy().into_owned();
+            let metas = latest_nvr_manifests(&entry.path());
+            if let Some(first) = metas.first() {
+                let (v, r) = (first.package.version.clone(), first.package.release);
+                recipes.insert(recipe.clone(), union_abi(&recipe, &v, r, &metas));
+            }
+        }
+        Self { recipes }
+    }
+
+    /// Union of every soname provided by any winner in this repo.
+    pub fn provided_sonames(&self) -> BTreeSet<Soname> {
+        self.recipes
+            .values()
+            .flat_map(|r| r.provides.iter().cloned())
+            .collect()
+    }
+}
+
+/// Every pkg-meta under `dir` (a `pkgs/<recipe>` tree) at exactly `(version,
+/// release)`. Empty when that build is not present.
+fn read_pinned_metas(dir: &Path, version: &str, release: u32) -> Vec<Manifest> {
+    repo_layout::pkg_meta_paths(dir)
+        .filter_map(Result::ok)
+        .filter_map(|p| std::fs::read(&p).ok())
+        .filter_map(|b| pkg_format::parse(&b).ok())
+        .filter(|m| m.package.version == version && m.package.release == release)
+        .collect()
+}
+
+/// The newest N-V-R of `recipe` present anywhere in the `chain`, with its
+/// subpackage manifests. Used as the publish-lag fallback when a pin points
+/// at an unpublished build.
+fn newest_in_chain(chain: &[&Path], recipe: &str) -> Option<(String, u32, Vec<Manifest>)> {
+    let mut all: Vec<Manifest> = Vec::new();
+    for repo in chain {
+        let dir = repo.join("pkgs").join(recipe);
+        for path in repo_layout::pkg_meta_paths(&dir).filter_map(Result::ok) {
+            if let Ok(bytes) = std::fs::read(&path) {
+                if let Ok(m) = pkg_format::parse(&bytes) {
+                    all.push(m);
+                }
+            }
+        }
+    }
+    let best = all.iter().map(nvr_of).max_by(cmp_nvr)?;
+    let metas = all
+        .into_iter()
+        .filter(|m| cmp_nvr(&nvr_of(m), &best) == std::cmp::Ordering::Equal)
+        .collect();
+    Some((best.0, best.1, metas))
+}
+
+fn union_abi(recipe: &str, version: &str, release: u32, metas: &[Manifest]) -> RecipeAbi {
+    let mut provides = BTreeSet::new();
+    let mut requires = BTreeSet::new();
+    for m in metas {
+        provides.extend(classify_provides(m));
+        requires.extend(classify_requires(m));
+    }
+    RecipeAbi {
+        recipe: recipe.to_string(),
+        version: version.to_string(),
+        release,
+        provides,
+        requires,
+    }
+}
+
+/// Every pkg-meta at the recipe's newest N-V-R. Version is compared via the
+/// resolver's rpmvercmp, then release -- identical to designer's abi_index
+/// so the two agree on which build is the winner.
+fn latest_nvr_manifests(recipe_dir: &Path) -> Vec<Manifest> {
+    let mut all: Vec<Manifest> = Vec::new();
+    for path in repo_layout::pkg_meta_paths(recipe_dir).filter_map(Result::ok) {
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Ok(m) = pkg_format::parse(&bytes) {
+                all.push(m);
+            }
+        }
+    }
+    let Some(best) = all.iter().map(nvr_of).max_by(cmp_nvr) else {
+        return Vec::new();
+    };
+    all.iter()
+        .filter(|m| cmp_nvr(&nvr_of(m), &best) == std::cmp::Ordering::Equal)
+        .cloned()
+        .collect()
+}
+
+fn nvr_of(m: &Manifest) -> (String, u32) {
+    (m.package.version.clone(), m.package.release)
+}
+
+fn cmp_nvr(a: &(String, u32), b: &(String, u32)) -> std::cmp::Ordering {
+    pkg_resolve::cmp_nvr(&a.0, a.1 as u64, &b.0, b.1 as u64)
+}
+
+/// Why a required soname is unsatisfied by the repo winner set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriftKind {
+    /// A pinned winner provides a same-base soname at a *different* version
+    /// than the consumer requires -- the dependency's soname was bumped and
+    /// the old one is gone from the winner set. This is the actionable
+    /// signal: rebuild the consumer (release bump) against the new ABI. It
+    /// takes precedence over floor-satisfaction, because the frozen floor
+    /// can still list the pre-bump provider that the pin has superseded.
+    Stale,
+    /// No winner provides the soname, no winner provides a same-base bumped
+    /// one, and the floor does not provide it either. The provider is either
+    /// genuinely missing/broken or lives in a repo not scanned here (e.g. a
+    /// toolchain runtime lib outside the given --repo). Informational, not
+    /// rebuild-due -- widen the scanned chain or the floor to resolve it.
+    Missing,
+}
+
+/// One unsatisfied soname requirement of one repo winner.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Drift {
+    pub recipe: String,
+    pub nvr: String,
+    pub soname: Soname,
+    pub kind: DriftKind,
+    /// A repo winner providing a same-base soname at a *different* version
+    /// (e.g. `nettle` provides `libhogweed.so.7` when the unsatisfied
+    /// require is `libhogweed.so.6`) -- the likely rebuild-ABI source.
+    pub bumped_provider: Option<String>,
+    /// The current N-V-R of `bumped_provider` in the winner set (the bump
+    /// that stranded this consumer) -- the dedup key a seeder rebuilds
+    /// against, so a consumer is re-seeded only when the provider bumps
+    /// again.
+    pub provider_nvr: Option<String>,
+}
+
+/// Compute ABI drift over the pinned winner set. For each winner's required
+/// soname `S` not provided by any winner:
+///
+/// 1. If a winner provides a same-base soname at a different version, `S`
+///    was bumped out -> STALE (rebuild-due). Checked first, so a floor that
+///    still lists the pre-bump provider cannot mask a real bump.
+/// 2. Else if the floor provides `S`, it is satisfied at build time by an
+///    unbumped toolchain/floor library -> not drift (skipped).
+/// 3. Else -> MISSING (provider absent from the scanned winners and floor).
+///
+/// Result is sorted for determinism.
+pub fn compute_drift(repo: &RepoAbi, floor: &RepoAbi) -> Vec<Drift> {
+    let repo_provides = repo.provided_sonames();
+    let floor_provides = floor.provided_sonames();
+
+    let mut providers_by_base: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for r in repo.recipes.values() {
+        for s in &r.provides {
+            providers_by_base
+                .entry(soname_base(s))
+                .or_default()
+                .insert(r.recipe.as_str());
+        }
+    }
+
+    let mut out = Vec::new();
+    for r in repo.recipes.values() {
+        for s in &r.requires {
+            if repo_provides.contains(s) {
+                continue;
+            }
+            // A same-base provider at a different version means the base
+            // library exists but its soname moved -- the definitive bump
+            // signal. A self-provide (the recipe providing S's base in
+            // another subpackage) was already excluded by repo_provides.
+            let bumped_provider = providers_by_base
+                .get(soname_base(s))
+                .and_then(|set| set.iter().next().map(|p| p.to_string()));
+            let kind = if bumped_provider.is_some() {
+                DriftKind::Stale
+            } else if floor_provides.contains(s) {
+                continue; // satisfied by an unbumped floor/toolchain library
+            } else {
+                DriftKind::Missing
+            };
+            let provider_nvr = bumped_provider
+                .as_deref()
+                .and_then(|p| repo.recipes.get(p))
+                .map(RecipeAbi::nvr);
+            out.push(Drift {
+                recipe: r.recipe.clone(),
+                nvr: r.nvr(),
+                soname: s.clone(),
+                kind,
+                bumped_provider,
+                provider_nvr,
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        a.recipe
+            .cmp(&b.recipe)
+            .then_with(|| a.soname.as_str().cmp(b.soname.as_str()))
+    });
+    out
+}
+
+/// The base of a soname: everything before `.so.<version>`
+/// (`libhogweed.so.6` -> `libhogweed`). Whole string if it has no `.so.`.
+fn soname_base(s: &Soname) -> &str {
+    let raw = s.as_str();
+    raw.rsplit_once(".so.").map(|(b, _)| b).unwrap_or(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn abi(
+        recipe: &str,
+        version: &str,
+        release: u32,
+        provides: &[&str],
+        requires: &[&str],
+    ) -> RecipeAbi {
+        RecipeAbi {
+            recipe: recipe.into(),
+            version: version.into(),
+            release,
+            provides: provides.iter().map(|s| Soname::from(*s)).collect(),
+            requires: requires.iter().map(|s| Soname::from(*s)).collect(),
+        }
+    }
+
+    fn repo(recipes: Vec<RecipeAbi>) -> RepoAbi {
+        RepoAbi {
+            recipes: recipes.into_iter().map(|r| (r.recipe.clone(), r)).collect(),
+        }
+    }
+
+    #[test]
+    fn soname_bump_flags_stale_consumer() {
+        // nettle bumped libhogweed.so.6 -> .so.7; gnutls still wants .so.6.
+        let base = repo(vec![
+            abi("nettle", "4.0", 2, &["libhogweed.so.7"], &[]),
+            abi("gnutls", "3.8.13", 9, &[], &["libhogweed.so.6"]),
+        ]);
+        let floor = repo(vec![abi("nettle", "3.10.1", 8, &["libhogweed.so.6"], &[])]);
+        let drift = compute_drift(&base, &floor);
+        assert_eq!(drift.len(), 1);
+        assert_eq!(drift[0].recipe, "gnutls");
+        assert_eq!(drift[0].soname.as_str(), "libhogweed.so.6");
+        assert_eq!(drift[0].kind, DriftKind::Stale);
+        assert_eq!(drift[0].bumped_provider.as_deref(), Some("nettle"));
+    }
+
+    #[test]
+    fn satisfied_requirement_is_not_drift() {
+        let base = repo(vec![
+            abi("nettle", "3.10.1", 8, &["libhogweed.so.6"], &[]),
+            abi("gnutls", "3.8.13", 9, &[], &["libhogweed.so.6"]),
+        ]);
+        assert!(compute_drift(&base, &RepoAbi::default()).is_empty());
+    }
+
+    #[test]
+    fn same_base_bump_is_stale_even_without_floor() {
+        let base = repo(vec![
+            abi("nettle", "4.0", 2, &["libhogweed.so.7"], &[]),
+            abi("gnutls", "3.8.13", 9, &[], &["libhogweed.so.6"]),
+        ]);
+        let drift = compute_drift(&base, &RepoAbi::default());
+        assert_eq!(drift.len(), 1);
+        assert_eq!(drift[0].kind, DriftKind::Stale);
+    }
+
+    #[test]
+    fn floor_satisfied_unbumped_soname_is_not_drift() {
+        // gnutls links libgcc_s.so.1; no winner provides libgcc_s.* (gcc's
+        // build lives outside this repo), but the floor provides it at the
+        // same soname -> satisfied at build time, not drift.
+        let base = repo(vec![abi("gnutls", "3.8.13", 9, &[], &["libgcc_s.so.1"])]);
+        let floor = repo(vec![abi("gcc", "16.1.0", 3, &["libgcc_s.so.1"], &[])]);
+        assert!(compute_drift(&base, &floor).is_empty());
+    }
+
+    #[test]
+    fn bump_takes_precedence_over_stale_floor() {
+        // The frozen floor still lists pre-bump nettle (.so.6); the winner
+        // set has nettle 4.0 (.so.7). The bump must win over floor-satisfy.
+        let base = repo(vec![
+            abi("nettle", "4.0", 2, &["libhogweed.so.7"], &[]),
+            abi("gnutls", "3.8.13", 9, &[], &["libhogweed.so.6"]),
+        ]);
+        let floor = repo(vec![abi("nettle", "3.10.1", 8, &["libhogweed.so.6"], &[])]);
+        let drift = compute_drift(&base, &floor);
+        assert_eq!(drift.len(), 1);
+        assert_eq!(drift[0].kind, DriftKind::Stale);
+        assert_eq!(drift[0].bumped_provider.as_deref(), Some("nettle"));
+    }
+
+    #[test]
+    fn no_provider_and_no_floor_is_missing() {
+        let base = repo(vec![abi("app", "1.0", 1, &[], &["libghost.so.1"])]);
+        let drift = compute_drift(&base, &RepoAbi::default());
+        assert_eq!(drift.len(), 1);
+        assert_eq!(drift[0].kind, DriftKind::Missing);
+        assert!(drift[0].bumped_provider.is_none());
+    }
+
+    #[test]
+    fn self_provided_soname_is_not_drift() {
+        // A recipe that both provides and requires its own soname across
+        // subpackages must not flag itself.
+        let base = repo(vec![abi(
+            "systemd",
+            "257",
+            1,
+            &["libsystemd.so.0"],
+            &["libsystemd.so.0"],
+        )]);
+        assert!(compute_drift(&base, &RepoAbi::default()).is_empty());
+    }
+
+    #[test]
+    fn soname_base_strips_version() {
+        assert_eq!(soname_base(&Soname::from("libhogweed.so.6")), "libhogweed");
+        assert_eq!(soname_base(&Soname::from("libc.so.6")), "libc");
+        assert_eq!(soname_base(&Soname::from("libfoo.so.1.2.3")), "libfoo");
+        assert_eq!(soname_base(&Soname::from("weird")), "weird");
+    }
+}

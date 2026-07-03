@@ -1,0 +1,177 @@
+//! On-disk round-trip: write real pkg-meta into a `pkgs/` tree via
+//! `pkg_format::write`, load it with `RepoAbi::load`, and assert the drift
+//! predicate over the actual repo layout (not just in-memory structs).
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use bump_watcher::{DriftKind, Pins, RepoAbi, compute_drift, parse_pins};
+use pkg_format::{
+    Capability, Deps, Drops, License, Manifest, Meta, MultiInstallable, PackageHeader,
+    PayloadRef, ProvideAttrs, Signature,
+};
+
+fn manifest(
+    name: &str,
+    subpkg: &str,
+    version: &str,
+    release: u32,
+    provides: &[&str],
+    requires: &[&str],
+) -> Manifest {
+    let mut prov: BTreeMap<Capability, ProvideAttrs> = BTreeMap::new();
+    for s in provides {
+        prov.insert(Capability::soname(*s), ProvideAttrs::default());
+    }
+    let mut req: BTreeMap<Capability, String> = BTreeMap::new();
+    for s in requires {
+        req.insert(Capability::soname(*s), String::new());
+    }
+    Manifest {
+        meta: Meta::default(),
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: subpkg.into(),
+            version: version.into(),
+            release,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: "0".repeat(64),
+            size: 0,
+        },
+        deps: Deps { requires: req, provides: prov, conflicts: BTreeMap::new() },
+        multi_installable: MultiInstallable::default(),
+        drops: Drops::default(),
+        license: License { spdx: "MIT".into(), files: Vec::new() },
+        files: Vec::new(),
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "9c8084eb4024ab2dc503a3d5b2098095a76fd2093df045dc20ca3073b16ef704".into(),
+            value: "84e9f0fdae5a416ccb00c1856d68a2436d1851b2a4d1e0c14a33900fe3786170\
+                    db2441e91e635797b2ea41152de5f502fce378bf46eaeef8968335a2e94dbe09"
+                .into(),
+        },
+    }
+}
+
+fn write_pkg(root: &Path, m: &Manifest) {
+    let dir = root
+        .join("pkgs")
+        .join(&m.package.name)
+        .join(&m.package.subpkg)
+        .join(&m.package.version)
+        .join(m.package.release.to_string())
+        .join(&m.package.arch);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pkg-meta"), pkg_format::write(m)).unwrap();
+}
+
+fn pins(entries: &[(&str, &str)]) -> Pins {
+    entries
+        .iter()
+        .map(|(n, nvr)| {
+            let (v, r) = nvr.rsplit_once('-').unwrap();
+            (n.to_string(), (v.to_string(), r.parse().unwrap()))
+        })
+        .collect()
+}
+
+#[test]
+fn pinned_selection_flags_real_bump_and_ignores_reverted_build() {
+    let base = tempfile::tempdir().unwrap();
+    let floor = tempfile::tempdir().unwrap();
+
+    // nettle: genuinely bumped -- pin is 4.0-2 (libhogweed.so.7). An older
+    // 3.10.1-8 build lingers on disk but is not the pin.
+    write_pkg(base.path(), &manifest("nettle", "lib", "3.10.1", 8, &["libhogweed.so.6"], &[]));
+    write_pkg(base.path(), &manifest("nettle", "lib", "4.0", 2, &["libhogweed.so.7"], &[]));
+    // openssl: reverted -- a higher 4.0.1-1 build (libcrypto.so.4) is still
+    // on disk, but the pin is back at 3.5.6-14 (libcrypto.so.3).
+    write_pkg(base.path(), &manifest("openssl", "lib", "3.5.6", 14, &["libcrypto.so.3"], &[]));
+    write_pkg(base.path(), &manifest("openssl", "lib", "4.0.1", 1, &["libcrypto.so.4"], &[]));
+    // Consumers, both at their pinned builds.
+    write_pkg(base.path(), &manifest("gnutls", "bin", "3.8.13", 9, &[], &["libhogweed.so.6"]));
+    write_pkg(base.path(), &manifest("curl", "bin", "8.21.0", 3, &[], &["libcrypto.so.3"]));
+
+    write_pkg(floor.path(), &manifest("nettle", "lib", "3.10.1", 8, &["libhogweed.so.6"], &[]));
+
+    let winners = pins(&[
+        ("nettle", "4.0-2"),
+        ("openssl", "3.5.6-14"),
+        ("gnutls", "3.8.13-9"),
+        ("curl", "8.21.0-3"),
+    ]);
+    let (repo_abi, notes) = RepoAbi::load_pinned_chain(&[base.path()], &winners);
+    assert!(notes.is_empty(), "unexpected notes: {notes:?}");
+    // Pinned openssl is 3.5.6 (provides .so.3), not the on-disk 4.0.1.
+    assert_eq!(repo_abi.recipes["openssl"].version, "3.5.6");
+    assert!(repo_abi.recipes["openssl"].provides.iter().any(|s| s.as_str() == "libcrypto.so.3"));
+
+    let drift = compute_drift(&repo_abi, &RepoAbi::load_disk_max(floor.path()));
+    // Only gnutls drifts. curl/openssl is satisfied by the pinned openssl.
+    assert_eq!(drift.len(), 1, "unexpected drift: {drift:?}");
+    assert_eq!(drift[0].recipe, "gnutls");
+    assert_eq!(drift[0].kind, DriftKind::Stale);
+    assert_eq!(drift[0].bumped_provider.as_deref(), Some("nettle"));
+}
+
+#[test]
+fn absent_pin_is_reported_not_dropped_silently() {
+    let base = tempfile::tempdir().unwrap();
+    write_pkg(base.path(), &manifest("nettle", "lib", "4.0", 2, &["libhogweed.so.7"], &[]));
+    let winners = pins(&[("nettle", "4.0-2"), ("ghostpkg", "1.0-1")]);
+    let (repo_abi, notes) = RepoAbi::load_pinned_chain(&[base.path()], &winners);
+    assert_eq!(repo_abi.recipes.len(), 1);
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("ghostpkg") && notes[0].contains("absent"), "{notes:?}");
+}
+
+#[test]
+fn unpublished_pin_falls_back_to_newest_in_chain() {
+    // gcc's pin (16.1.0-3) is an in-flight build not yet published; the
+    // chain has 16.1.0-1, whose libgcc_s.so.1 satisfies a consumer. The
+    // release bump does not move the soname, so no drift -- just a note.
+    let base = tempfile::tempdir().unwrap();
+    write_pkg(base.path(), &manifest("gcc", "lib", "16.1.0", 1, &["libgcc_s.so.1"], &[]));
+    write_pkg(base.path(), &manifest("gnutls", "bin", "3.8.13", 9, &[], &["libgcc_s.so.1"]));
+    let winners = pins(&[("gcc", "16.1.0-3"), ("gnutls", "3.8.13-9")]);
+    let (repo_abi, notes) = RepoAbi::load_pinned_chain(&[base.path()], &winners);
+    assert_eq!(repo_abi.recipes["gcc"].version, "16.1.0");
+    assert_eq!(repo_abi.recipes["gcc"].release, 1);
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("gcc") && notes[0].contains("16.1.0-3"), "{notes:?}");
+    // libgcc_s.so.1 is satisfied by the fallback -> no drift, no floor needed.
+    assert!(compute_drift(&repo_abi, &RepoAbi::default()).is_empty());
+}
+
+#[test]
+fn chain_priority_first_repo_wins() {
+    let base = tempfile::tempdir().unwrap();
+    let common = tempfile::tempdir().unwrap();
+    // Same recipe+pin published in both; the first chain repo must win.
+    write_pkg(base.path(), &manifest("zlib", "lib", "1.3.1", 5, &["libz.so.1"], &[]));
+    write_pkg(common.path(), &manifest("zlib", "lib", "1.3.1", 5, &["libz.so.1"], &[]));
+    let winners = pins(&[("zlib", "1.3.1-5")]);
+    let (repo_abi, notes) = RepoAbi::load_pinned_chain(&[base.path(), common.path()], &winners);
+    assert!(notes.is_empty());
+    assert!(repo_abi.recipes["zlib"].provides.iter().any(|s| s.as_str() == "libz.so.1"));
+}
+
+#[test]
+fn parse_pins_reads_designer_pins_toml() {
+    let text = "[pins]\nnettle = \"4.0-2\"\nopenssl = \"3.5.6-14\"\nbad = \"nodash\"\n";
+    let p = parse_pins(text);
+    assert_eq!(p["nettle"], ("4.0".to_string(), 2));
+    assert_eq!(p["openssl"], ("3.5.6".to_string(), 14));
+    assert!(!p.contains_key("bad"));
+}
+
+#[test]
+fn empty_repo_reports_no_drift() {
+    let empty = tempfile::tempdir().unwrap();
+    let repo_abi = RepoAbi::load_disk_max(empty.path());
+    assert!(repo_abi.recipes.is_empty());
+    assert!(compute_drift(&repo_abi, &RepoAbi::default()).is_empty());
+}

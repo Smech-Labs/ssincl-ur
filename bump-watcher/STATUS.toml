@@ -1,0 +1,58 @@
+phase = "mvp"
+api_stable = false
+spec = "docs/components/bump-watcher.md"
+progress_pct = 85
+last_updated = "2026-07-03"
+notes = """
+2026-07-03: autonomous reconciler LANDED (scan + watch). Level-triggered:
+recomputes ABI drift from repo state every pass, healing whatever the
+edge-triggered in-process cascade (designer runner.rs::cascade_abi_rebuilds)
+missed regardless of how/when the bump landed.
+
+SUBCOMMANDS:
+- `scan --repo <repo>... --pins <pins.toml> [--floor <buildroot>] [--json]`:
+  report-only; exit 1 on any STALE (CI gate).
+- `watch --repo <repo>... --registry-root <dir> --designer-mcp 'CMD'
+  [--registry-name <n>] [--closure <n>] [--floor <buildroot>]
+  [--state-root <dir>] [--interval <s>] [--once] [--dry-run]`: reconcile
+  loop that seeds rebuilds.
+
+WINNER SET = base registry pointers (lib::registry_pins reads
+<registry-root>/registry.toml + each recipes/<name>/recipe.toml). This is
+the promoted baseline and respects reverts (a reverted recipe.toml IS the
+pointer). Preferred over a live closure's pins.toml (which carries that
+closure's in-flight overrides). Provider sonames read from the published
+--repo CHAIN (first repo wins; publish-lag fallback to newest-in-chain when
+a pin is unpublished). Drift precedence: same-base bumped provider -> STALE
+(checked before floor, so a stale frozen floor cannot mask a real bump);
+else floor-satisfied -> skip; else MISSING.
+
+SEEDING (src/seed.rs + src/db.rs + src/watch.rs): for each STALE consumer
+with a bumped provider, designer-mcp `closure_create` (idempotent, active)
+then `redo` (release bump into --closure). Dedup keyed on (consumer,
+provider, provider-nvr) in SQLite (<state-root>/bump-watcher/state.db): a
+consumer is seeded once per provider-bump; re-seeded only when the provider
+bumps again; multiple stale sonames of one consumer collapse to one redo.
+CAVEAT: designer-mcp redo stamps origin=Operator and takes no cause arg, so
+seeds do NOT carry the 'abi-rebuild-of' provenance the promote gate keys on
+(only designer's in-process cascade sets it); the release bump still forces
+the rebuild. Landing seeded rebuilds stays human-gated (closure builds ->
+proposals; no auto-promote).
+
+LIVE DRY-RUN (base registry + Base repo): 128 winners, 2 stale (gnutls
+libhogweed.so.6 + libnettle.so.8; nettle 4.0-2 winner) -> 1 consumer would
+be seeded (gnutls once). openssl reverted-to-3.5.6 and gcc runtime libs
+correctly clean; no fallback note (base registry gcc pin 16.1.0-1 IS in
+Base). 18 tests green + clippy clean.
+
+systemd/bump-watcher.service added (opt-in; in Makefile UNITS, NOT default
+`make enable`). Deps added: mcp-stdio, rusqlite, deploy-env.
+
+NEXT: (1) spec doc docs/components/bump-watcher.md (shared tree, pending
+approval); (2) optionally widen chain to Common; (3) if the origin/cause
+provenance matters, extend designer-mcp redo (or add a seam) to stamp
+origin=bump-watcher + 'abi-rebuild-of'. Workspace-members commit is the
+isolated Cargo.toml (+Cargo.lock) change.
+"""
+
+[blockers]

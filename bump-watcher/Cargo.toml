@@ -1,0 +1,25 @@
+[package]
+name = "bump-watcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Level-triggered ABI-drift reconciler: scans a stage repo's promoted winner set for packages whose runtime soname requirements are no longer satisfied by any winner (a dependency's soname was bumped), and reports them as rebuild-due."
+
+[lib]
+
+[dependencies]
+autobuilder-rebuild = { path = "../autobuilder-rebuild" }
+deploy-env = { path = "../deploy-env" }
+mcp-stdio = { path = "../mcp-stdio" }
+pkg-format = { path = "../pkg-format" }
+pkg-resolve = { path = "../pkg-resolve" }
+repo-layout = { path = "../repo-layout" }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
