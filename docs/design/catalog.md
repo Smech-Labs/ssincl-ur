@@ -169,6 +169,23 @@ One entry per recipe registry the orchestrator walks.
   e.g. `stage-gnome:foo@1.2 shadowed stage-baseos:foo@2.0`.
   Resolver mechanics live in [`pkg-resolve.md`](../components/pkg-resolve.md);
   the catalog only declares the stack.
+
+  Runtime source of truth (implementation note): the resolved consume
+  graph -- which registries a registry reads build inputs from, and
+  the ordered, deduplicated, consuming-first stack over that DAG --
+  lives in the `registry-graph` crate (schema, acyclicity/self/dangling
+  validation, `resolve_stack`). Until the catalog runtime lands, each
+  daemon declares the edges in its own config as registry->registry
+  names (designer `[[registries]] consumes`, dispatcher
+  `[[registries]] consumes`) and delegates resolution to that crate.
+  This is registry->registry only: the richer catalog.toml
+  registry->repo form above (stage/release-repo references, snapshot
+  pins, shadow-audit rows) lowers into `registry-graph` when the
+  catalog is wired -- it does not replace it. The build side resolves
+  the ordered repo stack through `pkg-sysroot`'s existing first-hit
+  chain (dispatcher `assemble_overlay_repos`); the full
+  `pkg-resolve::from_overlay` resolver and `[[shadowed]]` manifest rows
+  remain deferred.
 - `stage_max` -- bootstrap stage ceiling for this registry. Defaults
   to `"native"`.
 

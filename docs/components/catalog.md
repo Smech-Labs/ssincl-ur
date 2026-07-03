@@ -77,6 +77,7 @@ pub struct RecipeRegistryDecl {
     pub git_ref:      String,
     pub shape:        RegistryShape,      // Local | Federated
     pub publishes_to: RepoName,           // resolved against stage_repos
+    pub consumes:     Vec<RepoSnapshotRef>, // NOT YET IMPLEMENTED -- see note below
     pub stage_max:    Stage,
 }
 
@@ -87,6 +88,19 @@ pub struct ImageRegistryDecl {
     pub shape:    RegistryShape,
     pub consumes: RepoSnapshotRef,        // resolved against stage_repos/release_repos
 }
+
+// GAP: `RecipeRegistryDecl.consumes` is specified in design/catalog.md
+// (an ordered registry->repo list with shadow semantics) but not yet
+// parsed or validated by this crate -- only `ImageRegistryDecl.consumes`
+// (a single ref) exists today. The recipe-registry consume graph runs
+// at runtime out of the `registry-graph` crate as registry->registry
+// edges declared per-daemon (designer/dispatcher config), with
+// acyclicity/self/dangling validation owned there. Closing this gap
+// means adding the field here, populating it in the raw->decl build,
+// checking every ref resolves + the graph is acyclic (delegating the
+// acyclicity check to `registry-graph`), and lowering the resolved
+// registry->repo stack into that crate. Until then the catalog does not
+// drive cross-registry resolution.
 
 pub struct TrustRoot {
     pub path:      PathBuf,               // relative to catalog root
