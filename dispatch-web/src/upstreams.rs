@@ -134,8 +134,9 @@ pub struct UpstreamsView {
     pub db_path: String,
     pub counts: Counts,
     /// Every row in one list, actionable-first: rows needing a backend
-    /// decision (unwatchable) at the top, then waiting releases, poll
-    /// errors, off-track, healthy, and disabled rows at the bottom.
+    /// decision (unwatchable) at the top, then poll errors, waiting
+    /// releases, flagged, healthy, then deliberately off-track pins, and
+    /// disabled rows at the bottom.
     pub upstreams: Vec<UpstreamRow>,
 }
 
@@ -263,8 +264,8 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
         })
         .collect();
     // One list, actionable-first: needs-a-decision (unwatchable) at the
-    // top, waiting releases (longest first), errors, off-track, flagged,
-    // healthy, and disabled rows bubbling to the bottom.
+    // top, then errors, waiting releases (longest first), flagged, healthy,
+    // deliberately off-track pins, and disabled rows bubbling to the bottom.
     upstreams.sort_by(|a, b| {
         row_rank(a)
             .cmp(&row_rank(b))
@@ -393,10 +394,13 @@ fn current_version(recipe_dir: &str) -> String {
 }
 
 /// Actionability rank -- lower sorts higher. Top of the list is what
-/// needs a curator decision now: no backend (unwatchable), a failing poll
-/// (wrong backend to fix), then off-track (an observed version the track
-/// rejects -- a decision). Below those, the waiting releases (a bump is
-/// already filed), then flagged / healthy, and disabled rows at the bottom.
+/// needs a curator decision now: no backend (unwatchable), then a failing
+/// poll (wrong backend to fix), the waiting releases (a bump is already
+/// filed), and flagged rows. Healthy rows follow. Off-track sinks to just
+/// above disabled: an observed version the track deliberately rejects (a
+/// pin held past an upstream major) is expected, not an error -- it re-fires
+/// on every poll and should stay calm and out of the way, not grab
+/// attention like a real failure. Disabled rows sit at the very bottom.
 fn row_rank(r: &UpstreamRow) -> u8 {
     match r.state.as_str() {
         "unwatchable" => 0,
@@ -404,14 +408,14 @@ fn row_rank(r: &UpstreamRow) -> u8 {
         _ => {
             if r.outcome == "error" {
                 1
-            } else if r.outcome == "off-track" {
-                2
             } else if r.available.is_some() {
-                3
+                2
             } else if r.flagged {
-                4
-            } else {
+                3
+            } else if r.outcome == "off-track" {
                 5
+            } else {
+                4
             }
         }
     }
@@ -532,6 +536,26 @@ mod tests {
         let bash = v.upstreams.iter().find(|u| u.name == "bash").unwrap();
         assert_eq!(bash.state, "disabled");
         assert_eq!(bash.disable_reason.as_deref(), Some("tracking a fork"));
+    }
+
+    #[test]
+    fn off_track_pins_sink_below_healthy() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let conn = db(root);
+        // A deliberate pin (off-track) must sort below a healthy row and a
+        // waiting bump, just above disabled -- it re-fires every poll and is
+        // expected, not a failure that should grab attention.
+        insert(&conn, "zlib", "watched", "github", Some("madler/zlib"), None, None, Some("unchanged"), None, None, None, None);
+        insert(&conn, "clang", "watched", "github", Some("llvm/llvm-project"), None, None, Some("off-track"), None, None, None, None);
+        insert(&conn, "acl", "watched", "anitya", Some("acl"), None, None, Some("submitted"), None, Some("2.3.2"), Some(1), Some("01TGTACL"));
+        insert(&conn, "bash", "disabled", "anitya", Some("bash"), None, Some("forked"), None, None, None, None, None);
+        drop(conn);
+        let v = load_upstreams(root, 2_000_000).unwrap().unwrap();
+        assert_eq!(
+            v.upstreams.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(),
+            vec!["acl", "zlib", "clang", "bash"]
+        );
     }
 
     #[test]
