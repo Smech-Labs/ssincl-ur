@@ -38,6 +38,17 @@ pub struct FloorConfig {
     /// needs (`glibc/dev`, `gcc/dev`). Empty means the wholesale floor:
     /// every package in the buildroot, build-relevant subpackages -- the
     /// historical `@buildsys-build` behavior, unchanged.
+    ///
+    /// Resolves against the buildroot repo ONLY (the frozen native base,
+    /// `Buildroot-N.5`) -- never the `Base` overlay or closure store. This
+    /// is the permanent compile-time base, so a name added here does
+    /// nothing until it exists in the buildroot repo (i.e. the next
+    /// buildroot generation). To pull a package the frozen base lacks into
+    /// one build now, declare it in that recipe's `[build_deps]`, which
+    /// DOES resolve against the overlay chain. See `buildroot.md`, "Floor
+    /// vs build deps: two levers, different scopes." A bare entry the
+    /// buildroot does not carry is skipped with a stderr warning, not a
+    /// silent no-op.
     #[serde(default)]
     pub base: Vec<String>,
 }

@@ -53,6 +53,16 @@ The buildroot tmpdir lives on the host filesystem in a location chosen by `pkg-b
 
 The dispatcher's worker realizes this outside the `compose-fhs` path above: it materializes a floor (wholesale seed or curated `[floor].base`), layers the recipe's direct `needed`/`host_only`/probe-tool deps, then runs `pkg-resolve` to close that seed set under runtime `Requires` against the pinned overlay+floor chain -- staging any provider the floor does not already carry, with the floor treated as already-installed state (so floor-provided deps are never restaged). A provider that cannot be resolved is a hard error, never a silent omission. A build dep declared with a bare (non-coordinate) `package` capability is unsatisfiable here; the recipe linter (`deps-bare-package`) rejects it at authoring time (see [`recipes.md`](recipes.md), [`format.md`](format.md)).
 
+### Floor vs build deps: two levers, different scopes
+
+`[floor].base` and a recipe's `[build_deps]` are not interchangeable, and the difference is a scope difference by design:
+
+- **`[floor].base` resolves against the buildroot repo ONLY** -- the frozen native base (`Buildroot-N.5`), never the overlay (`Base`) or the closure store. It is the *permanent* compile-time base every build floors on, so its provenance must root in blessed, signed, non-churning bytes. Flooring on `Base` (the downstream distro output that was itself built *using* the floor) would invert the layering and break the reproducibility root; the resolver deliberately does not consult it. A name added to `[floor].base` therefore does nothing until that name exists in the buildroot repo, which means forging the next buildroot generation (`Buildroot-(N+1).x` wave). `[floor].base` is not a hotfix lever.
+
+- **`[build_deps].needed`/`host_only` resolve against the full overlay+floor chain** (`[closure store, Base, Buildroot-N.5]`). This is the lever for "a specific build needs a package the frozen base does not carry yet": declare it per-recipe and it is pulled from `Base` today, no new buildroot generation required.
+
+So: *unbreak a build now* -> declare a `[build_deps]`; *add to the permanent base* -> it lands in the next buildroot generation. A bare `[floor].base` entry the buildroot repo does not carry (or one whose only subpackages are build-irrelevant) contributes nothing and is skipped with a stderr warning -- the same warn-and-skip the explicit `name/subpkg` form gets on a miss -- so a premature or stale entry is visible, not a silent no-op.
+
 ## NSS tables: `/etc/passwd` and `/etc/group`
 
 The sandbox binds `<buildroot>/etc` over the child's `/etc`, so name-based lookups during a build (`chgrp tty`, `install -o mail`, `getgrnam`) resolve against the buildroot's own `/etc/group` and `/etc/passwd` -- not the host's. A self-hosted floor ships no such tables (only the Fedora stage0 seed's `setup` package did, which used to mask their absence). Instead they are generated, on the host and outside the sandbox, from the floor's own `usr/lib/sysusers.d/*.conf`:
