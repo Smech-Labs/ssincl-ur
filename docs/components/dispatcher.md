@@ -541,7 +541,12 @@ re-classified.
     spawn N worker subprocesses (one per recipe in this layer)
         each worker:
             fetch inputs (recipe.toml `[[source]]` + tarballs verified by sha256)
-            materialise buildroot from prior stage repo
+            materialise buildroot: floor (wholesale seed or curated
+              [floor].base) + direct needed/host_only/probe-tool deps,
+              then close that set under runtime Requires via pkg-resolve
+              against the pinned overlay+floor chain -- staging any
+              provider the floor lacks so a build tool's own runtime deps
+              (dejagnu -> expect -> tcl) are present (see buildroot.md)
             invoke autobuilder-core (configure/build/install)
             run reproducibility gate (two builds, byte-compare)
             run package check ONCE post-gate against the retained build-1

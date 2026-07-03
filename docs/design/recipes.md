@@ -438,7 +438,13 @@ reason = "C++ STL ABI flip; see upstream NEWS for 14.0.0"
 [deps]
 # Extra runtime relationships the autodep pass cannot infer.
 # Use sparingly -- prefer letting ELF-NEEDED autodep do the work.
-# `extra_requires` / `extra_conflicts` apply to every subpackage.
+# `extra_requires` / `extra_conflicts` apply to every subpackage. Each
+# token is a `package` capability and MUST be a `name/subpkg` coordinate
+# (format.md): `"expect/bin"`, not a bare `"expect"`. A bare name emits
+# `package:expect`, which nothing provides -- the edge is silently
+# unsatisfiable in both the build-dep closure and at install. The
+# recipe linter (deps-bare-package) rejects bare tokens; the primary
+# runnable of a package is conventionally its `bin` subpkg.
 extra_requires = []
 extra_conflicts = []
 

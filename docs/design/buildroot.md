@@ -47,6 +47,12 @@ Recipe declares build-deps
 
 The buildroot tmpdir lives on the host filesystem in a location chosen by `pkg-build`. It is owned by the unprivileged builder user; the sandbox userns maps that uid to fake-root inside.
 
+### The closure is over runtime Requires, not just the declared names
+
+`pkg-resolve.closure(build_deps)` is a **transitive runtime closure**, not a flat expansion of the recipe's `[build_deps]` names. A build tool must be able to *run*, so the buildroot must carry each build dep **and every package its runtime `Requires` reach** -- `package:` coordinate edges and `soname:` capabilities alike. Concretely: a recipe with `host_only = ["dejagnu"]` gets not only `dejagnu`, but `dejagnu`'s `extra_requires` (`expect/bin`), and `expect`'s `soname:libtcl8.6.so` provider (`tcl/lib`). Omit any hop and `runtest` fails to exec with a missing-library or missing-interpreter error, even though the provider exists in the registry. Selection is by named pointer (an exact N-V-R per name, [`closure-resolution.md`](closure-resolution.md)), so the closure is reproducible.
+
+The dispatcher's worker realizes this outside the `compose-fhs` path above: it materializes a floor (wholesale seed or curated `[floor].base`), layers the recipe's direct `needed`/`host_only`/probe-tool deps, then runs `pkg-resolve` to close that seed set under runtime `Requires` against the pinned overlay+floor chain -- staging any provider the floor does not already carry, with the floor treated as already-installed state (so floor-provided deps are never restaged). A provider that cannot be resolved is a hard error, never a silent omission. A build dep declared with a bare (non-coordinate) `package` capability is unsatisfiable here; the recipe linter (`deps-bare-package`) rejects it at authoring time (see [`recipes.md`](recipes.md), [`format.md`](format.md)).
+
 ## NSS tables: `/etc/passwd` and `/etc/group`
 
 The sandbox binds `<buildroot>/etc` over the child's `/etc`, so name-based lookups during a build (`chgrp tty`, `install -o mail`, `getgrnam`) resolve against the buildroot's own `/etc/group` and `/etc/passwd` -- not the host's. A self-hosted floor ships no such tables (only the Fedora stage0 seed's `setup` package did, which used to mask their absence). Instead they are generated, on the host and outside the sandbox, from the floor's own `usr/lib/sysusers.d/*.conf`:
