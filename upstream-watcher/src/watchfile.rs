@@ -78,9 +78,10 @@ pub struct WatchEntry {
     pub closure: String,
     /// Provenance recorded on the designer's target row.
     pub upstream_note: String,
-    /// Optional version-track filter: observed versions off the
-    /// track are skipped instead of bumped (e.g. `{int}.{even}`
-    /// keeps a recipe on a stable even-minor series).
+    /// Optional version-track predicate (a Lua snippet): observed
+    /// versions the predicate rejects are skipped instead of bumped
+    /// (e.g. `return v.minor % 2 == 0` keeps a recipe on a stable
+    /// even-minor series).
     pub track: Option<Track>,
     pub config: WatchConfig,
     /// Designer `origin` for filed candidates. "upstream-watcher" for the
@@ -520,7 +521,7 @@ designer_mcp = "d"
 [[upstream]]
 name = "gnupg"
 anitya = "gnupg2"
-track = "{int}.{even}"
+track = "return v.minor % 2 == 0"
 
 [[upstream]]
 name = "zlib"
@@ -530,9 +531,9 @@ github = "madler/zlib"
         .unwrap();
         let g = &set.entries[0];
         let track = g.track.as_ref().expect("gnupg has a track");
-        assert_eq!(track.to_string(), "{int}.{even}");
-        assert!(track.matches("2.4.9"));
-        assert!(!track.matches("2.5.20"));
+        assert_eq!(track.to_string(), "return v.minor % 2 == 0");
+        assert!(track.matches("2.4.9").unwrap());
+        assert!(!track.matches("2.5.20").unwrap());
         assert!(set.entries[1].track.is_none());
     }
 
@@ -938,7 +939,10 @@ github = "madler/zlib"
         let set = load(&p).unwrap();
         assert_eq!(set.entries.len(), 5);
         let gnupg = set.entries.iter().find(|e| e.name == "gnupg").unwrap();
-        assert_eq!(gnupg.track.as_ref().unwrap().to_string(), "{int}.{even}");
+        assert_eq!(
+            gnupg.track.as_ref().unwrap().to_string(),
+            "return v.minor % 2 == 0"
+        );
         let isl = set.entries.iter().find(|e| e.name == "isl").unwrap();
         assert!(matches!(isl.config.source_kind, SourceKind::FtpIndex { .. }));
     }

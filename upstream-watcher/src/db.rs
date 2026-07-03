@@ -773,7 +773,7 @@ mod tests {
             "2026-06-17T00:00:00.000Z",
         ))
         .unwrap();
-        db.set_backend("openssl", "anitya", Some("openssl"), Some("Fedora"), Some("{int}.{int}"))
+        db.set_backend("openssl", "anitya", Some("openssl"), Some("Fedora"), Some("return v.major == 3"))
             .unwrap();
         let r = db.get("openssl").unwrap().unwrap();
         assert_eq!(r.state, WatchState::Watched);
@@ -781,6 +781,6 @@ mod tests {
         assert_eq!(r.backend, "anitya");
         assert_eq!(r.backend_param.as_deref(), Some("openssl"));
         assert_eq!(r.backend_extra.as_deref(), Some("Fedora"));
-        assert_eq!(r.track.as_deref(), Some("{int}.{int}"));
+        assert_eq!(r.track.as_deref(), Some("return v.major == 3"));
     }
 }

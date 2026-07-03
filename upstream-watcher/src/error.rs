@@ -91,6 +91,13 @@ pub enum Error {
     #[error("watch config {path}: {message}")]
     WatchFile { path: PathBuf, message: String },
 
+    /// A per-recipe Lua snippet (version-track predicate or version
+    /// pack/unpack transform) raised, looped past the instruction cap,
+    /// or returned no value. Surfaced as a poll error, never a silent
+    /// skip.
+    #[error("track predicate: {message}")]
+    Track { message: String },
+
     /// The watch scheduler was handed an empty upstream list --
     /// there is nothing to poll, which is loud-failure territory
     /// rather than a forever-idle loop.

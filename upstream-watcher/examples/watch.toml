@@ -50,16 +50,18 @@ github = "rhash/RHash"
 # Anitya entry is the legacy 1.4 branch, so poll "gnupg2". The recipe
 # name (state key, designer target) stays "gnupg".
 #
-# Version track: gnupg ships stable on even minors (2.4.x) and
-# development on odd minors (2.5.x); release-monitoring.org reports
-# the development release as latest. `track = "{int}.{even}"` keeps
-# this recipe on the stable series -- an off-track observed version
-# is skipped, not bumped. Segments: {int} any, {even}/{odd}, or a
-# literal integer; trailing components past the template are free.
+# Version track: a Lua predicate over the observed version's `v`
+# table (v.major, v.minor, v.patch, v[1..n], v.raw). gnupg ships
+# stable on even minors (2.4.x) and development on odd minors
+# (2.5.x); release-monitoring.org reports the development release as
+# latest, so this recipe keeps to the stable series -- an off-track
+# observed version is skipped, not bumped. Other examples:
+# `return v.major == 3` pins a major, `return v.major == 8 and
+# v.minor == 6` pins a major.minor line.
 [[upstream]]
 name = "gnupg"
 anitya = "gnupg2"
-track = "{int}.{even}"
+track = "return v.minor % 2 == 0"
 
 # Per-upstream overrides: a different closure and a faster cadence.
 [[upstream]]

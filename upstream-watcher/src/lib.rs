@@ -32,6 +32,7 @@ pub mod generate;
 mod github;
 pub mod handoff;
 mod index;
+mod lua;
 pub mod reconcile;
 mod state;
 pub mod status;

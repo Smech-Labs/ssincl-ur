@@ -304,13 +304,19 @@ mod tests {
             "now",
         ))
         .unwrap();
-        db.set_backend("gnupg", "anitya", Some("gnupg2"), Some("Fedora"), Some("{int}.{even}"))
-            .unwrap();
+        db.set_backend(
+            "gnupg",
+            "anitya",
+            Some("gnupg2"),
+            Some("Fedora"),
+            Some("return v.minor % 2 == 0"),
+        )
+        .unwrap();
         let row = db.get("gnupg").unwrap().unwrap();
         let e = watch_entry(&row, &defaults()).unwrap();
         let track = e.track.as_ref().unwrap();
-        assert!(track.matches("2.4.9"));
-        assert!(!track.matches("2.5.20"));
+        assert!(track.matches("2.4.9").unwrap());
+        assert!(!track.matches("2.5.20").unwrap());
         match &e.config.source_kind {
             SourceKind::ReleaseMonitoringOrg { distro, package } => {
                 assert_eq!(distro, "Fedora");

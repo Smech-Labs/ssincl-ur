@@ -230,15 +230,23 @@ fn submit_observed_store(
         observed.raw, observed.artifact_url
     ));
     if let Some(track) = &entry.track {
-        if !track.matches(&observed.raw) {
-            progress(&format!(
-                "off track: {} does not match {track}; skipped",
-                observed.raw
-            ));
-            return Ok(Outcome::OffTrack {
-                observed: observed.raw,
-                track: track.to_string(),
-            });
+        match track.matches(&observed.raw) {
+            Ok(true) => {}
+            Ok(false) => {
+                progress(&format!(
+                    "off track: {} does not match {track}; skipped",
+                    observed.raw
+                ));
+                return Ok(Outcome::OffTrack {
+                    observed: observed.raw,
+                    track: track.to_string(),
+                });
+            }
+            Err(message) => {
+                return Err(Error::Track {
+                    message: format!("{track:?} on {}: {message}", observed.raw),
+                });
+            }
         }
     }
     let recipe = bump::recipe_path(&config.recipe_dir);
@@ -1341,7 +1349,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     fn submit_once_skips_off_track_version_without_handoff_or_state() {
         let dir = tempdir().unwrap();
         let mut e = entry(dir.path());
-        e.track = Some(crate::Track::parse("{int}.{even}").unwrap());
+        e.track = Some(crate::Track::parse("return v.minor % 2 == 0").unwrap());
         // Observed an odd-minor (development) release.
         let fetcher = SeqFetcher::new(&[(200, &release("v1.3.0"))]);
         let h = MockHandoff::new();
@@ -1353,7 +1361,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         match outcome {
             Outcome::OffTrack { observed, track } => {
                 assert_eq!(observed, "v1.3.0");
-                assert_eq!(track, "{int}.{even}");
+                assert_eq!(track, "return v.minor % 2 == 0");
             }
             other => panic!("{other:?}"),
         }
@@ -1366,7 +1374,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     fn submit_once_proceeds_for_on_track_version() {
         let dir = tempdir().unwrap();
         let mut e = entry(dir.path());
-        e.track = Some(crate::Track::parse("{int}.{even}").unwrap());
+        e.track = Some(crate::Track::parse("return v.minor % 2 == 0").unwrap());
         // Even-minor (stable) release -> full pipeline runs.
         let fetcher = SeqFetcher::new(&[(200, &release("v1.4.0"))]);
         let h = MockHandoff::new();
@@ -1437,7 +1445,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         // flag (and only one GET: the poll).
         let dir = tempdir().unwrap();
         let mut e = entry(dir.path());
-        e.track = Some(crate::Track::parse("{int}.{int}").unwrap());
+        e.track = Some(crate::Track::parse("return true").unwrap());
         let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3"))]);
         let h = MockHandoff::new();
         let outcome =

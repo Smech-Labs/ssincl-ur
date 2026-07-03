@@ -321,7 +321,7 @@ mod tests {
 
     fn overrides() -> Overrides {
         parse_overrides(
-            "[gnupg]\nanitya = \"gnupg2\"\ntrack = \"{int}.{even}\"\n\n[isl]\nindex = \"https://libisl.sourceforge.io/\"\n\n[zlib]\nwatch = false\n",
+            "[gnupg]\nanitya = \"gnupg2\"\ntrack = \"return v.minor % 2 == 0\"\n\n[isl]\nindex = \"https://libisl.sourceforge.io/\"\n\n[zlib]\nwatch = false\n",
             Path::new("ov.toml"),
         )
         .unwrap()
@@ -369,7 +369,7 @@ mod tests {
                 package: "gnupg2".into()
             }
         );
-        assert_eq!(gnupg.track.as_deref(), Some("{int}.{even}"));
+        assert_eq!(gnupg.track.as_deref(), Some("return v.minor % 2 == 0"));
 
         let isl = entries.iter().find(|e| e.name == "isl").unwrap();
         assert!(matches!(isl.kind, GenKind::Index { .. }));

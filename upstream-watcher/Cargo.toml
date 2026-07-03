@@ -13,6 +13,10 @@ description = "Polls upstream release feeds (release-monitoring.org, GitHub/GitL
 deploy-env = { path = "../deploy-env" }
 hex = { workspace = true }
 mcp-stdio = { path = "../mcp-stdio" }
+# Per-recipe upstream escape hatches (version-track predicates, version
+# pack/unpack transforms) run as Lua in the workspace's sealed sandbox
+# -- no package-specific logic hardcoded in Rust.
+pkg-lua = { path = "../pkg-lua" }
 # Directory-index backend matches release filenames on a listing
 # page; same pin as designer (rust-lang/regex, std only).
 regex = { version = "1", default-features = false, features = ["std"] }
