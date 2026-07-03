@@ -45,16 +45,17 @@ pub fn canonical_base_env() -> Vec<(String, String)> {
         // build. Determinism for `ar` rides the binutils default; the
         // repro gate catches any package where that does not hold.
         ("RANLIB".into(), "ranlib -D".into()),
-        // xz 5.4+ self-sandboxes by calling landlock_restrict_self()
-        // at startup. Inside our pkg-sandbox -- which has already
-        // applied landlock -- the nested attempt SIGSEGVs in
-        // xz's enable_landlock (observed on Fedora 43's
-        // xz-5.8.1-4.fc43 host, but the bug is in xz itself, not
-        // the host). Disable xz's self-sandbox via the env knob it
-        // honours; we already restrict the process more tightly.
-        // Affects any tar -J / tar --xz invocation in a recipe's
-        // build too, since tar shells out to xz.
-        ("XZ_DEFAULTS".into(), "--no-landlock".into()),
+        // NOTE: do NOT set XZ_DEFAULTS=--no-landlock here. xz reads
+        // XZ_DEFAULTS as prepended CLI args, and `--no-landlock` is a
+        // Fedora-patch flag the native from-source xz does not recognize,
+        // so it makes every xz / tar -J invocation in the sandbox die with
+        // "unrecognized option". It was a workaround for xz 5.4+ crashing
+        // when it self-sandboxes via landlock_restrict_self() inside our
+        // already-landlocked sandbox; that is now handled properly by
+        // allowing the landlock_* syscalls in the Build seccomp profile
+        // (pkg-sandbox seccomp_apply.rs), where a nested ruleset can only
+        // narrow access, never escape. The env knob is obsolete and, on a
+        // native xz, fatal.
     ]
 }
 
@@ -208,11 +209,15 @@ mod tests {
     }
 
     #[test]
-    fn canonical_base_env_disables_xz_self_landlock() {
+    fn canonical_base_env_does_not_set_xz_defaults() {
+        // XZ_DEFAULTS=--no-landlock is a Fedora-patch flag native xz rejects,
+        // breaking every xz/tar -J call in the sandbox. xz self-landlock is
+        // handled by the Build seccomp profile instead, so this env key must
+        // stay unset.
         let e = canonical_base_env();
         let by_key: std::collections::BTreeMap<&str, &str> =
             e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        assert_eq!(by_key.get("XZ_DEFAULTS"), Some(&"--no-landlock"));
+        assert_eq!(by_key.get("XZ_DEFAULTS"), None);
     }
 
     #[test]
