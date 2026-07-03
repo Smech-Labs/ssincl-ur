@@ -153,6 +153,12 @@ pub struct UpstreamRow {
     pub state: String,
     /// e.g. `github rhash/RHash`, `anitya gnupg2`, `index <url>`, `none`.
     pub backend: String,
+    /// Raw backend kind (`github` | `anitya` | `index` | `none`), for
+    /// prefilling the assign form from the persisted assignment.
+    pub backend_kind: String,
+    /// Raw backend addressing param (repo / package / index url), for
+    /// prefilling the assign form. `None` on unwatchable rows.
+    pub backend_param: Option<String>,
     /// Version-track template (e.g. `{int}.{even}`), or `None`.
     pub track: Option<String>,
     /// The index backend's filename regex, or `None` for non-index rows.
@@ -233,10 +239,14 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
                 None
             };
             let track = r.track.clone();
+            let backend_kind = r.backend.clone();
+            let backend_param = r.backend_param.clone();
             UpstreamRow {
                 name: r.name,
                 state: r.state,
                 backend,
+                backend_kind,
+                backend_param,
                 track,
                 regex,
                 current,
@@ -538,9 +548,14 @@ mod tests {
         assert_eq!(isl.backend, "index https://libisl.sourceforge.io/"); // url only
         assert_eq!(isl.regex.as_deref(), Some("isl-(.+)\\.tar"));
         assert_eq!(isl.track.as_deref(), Some("{int}.{even}"));
+        // Raw kind/param, for prefilling the assign form from the row.
+        assert_eq!(isl.backend_kind, "index");
+        assert_eq!(isl.backend_param.as_deref(), Some("https://libisl.sourceforge.io/"));
         let zlib = v.upstreams.iter().find(|u| u.name == "zlib").unwrap();
         assert!(zlib.regex.is_none(), "non-index row has no regex");
         assert!(zlib.track.is_none());
+        assert_eq!(zlib.backend_kind, "github");
+        assert_eq!(zlib.backend_param.as_deref(), Some("madler/zlib"));
     }
 
     #[test]

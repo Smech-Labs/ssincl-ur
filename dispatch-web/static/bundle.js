@@ -11886,14 +11886,18 @@
 
   // Curator write: assign a backend and (re-)watch. One form picks the
   // backend kind + value; the regex applies to index, the track to all.
-  async function assignUpstreamRun(name) {
+  async function assignUpstreamRun(u) {
+    const name = typeof u === "string" ? u : u.name;
+    const row = typeof u === "string" ? {} : u;
+    const backendKind =
+      row.backend_kind && row.backend_kind !== "none" ? row.backend_kind : "anitya";
     const v = await modalForm({
       title: `assign backend for ${name}`,
       fields: [
-        { key: "backend", label: "Backend", value: "anitya", required: true, canned: ["anitya", "github", "index"] },
-        { key: "value", label: "Package / owner/repo / index URL", value: name, required: true },
-        { key: "pattern", label: "Filename regex (index only)", placeholder: `${name}-([0-9.]+)\\.tar\\.xz`, mono: true },
-        { key: "track", label: "Version track (optional)", placeholder: "{int}.{even}", mono: true },
+        { key: "backend", label: "Backend", value: backendKind, required: true, canned: ["anitya", "github", "index"] },
+        { key: "value", label: "Package / owner/repo / index URL", value: row.backend_param || name, required: true },
+        { key: "pattern", label: "Filename regex (index only)", value: row.regex || "", placeholder: `${name}-([0-9.]+)\\.tar\\.xz`, mono: true },
+        { key: "track", label: "Version track (optional)", value: row.track || "", placeholder: "{int}.{even}", mono: true },
       ],
     });
     if (v === null) return false;
@@ -11990,7 +11994,7 @@
       h(
         "div",
         { class: "modal-foot" },
-        h("button", { class: "act", onclick: act(() => assignUpstreamRun(u.name)) }, "assign"),
+        h("button", { class: "act", onclick: act(() => assignUpstreamRun(u)) }, "assign"),
         // Regenerate is meaningful only with a candidate in flight (a
         // designer target on the row); the watcher gates the actual
         // re-emit on that target still being in review.
