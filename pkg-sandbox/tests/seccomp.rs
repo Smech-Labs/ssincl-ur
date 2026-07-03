@@ -570,6 +570,48 @@ fn build_profile_allows_restart_syscall_so_interrupted_blocking_calls_resume() {
     );
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn build_profile_allows_rt_sigsuspend_so_altstack_self_tests_survive() {
+    // glibc's sigsuspend(3) -- block until a signal handler runs, then
+    // restore the old mask -- is the standard way a test synchronizes with
+    // its own altstack signal handler. libbsd's explicit_bzero test does
+    // exactly this and died with SIGSYS: rt_sigsuspend's signal-family
+    // siblings (sigaltstack, rt_sigaction, rt_sigprocmask, rt_sigreturn)
+    // were already allowed, but rt_sigsuspend itself was a plain omission.
+    // The probe passes sigsetsize=0, which the kernel rejects with EINVAL
+    // before ever touching the (null) mask pointer -- no actual suspend,
+    // just proof the syscall reached the kernel. Pins the invariant.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = launchable(SyscallProfile::Build);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg("rt_sigsuspend")).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+
+    assert!(
+        stdout.contains("probe_start=rt_sigsuspend"),
+        "probe never reached the syscall; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert!(
+        stdout.contains("probe_returned"),
+        "Build must let rt_sigsuspend through; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert_ne!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "rt_sigsuspend must not be killed by seccomp under Build; status={:?}",
+        o.status,
+    );
+}
+
 #[test]
 fn build_profile_allows_sysv_ipc_so_perl_configure_probes_survive() {
     // perl's Configure compiles+runs probe binaries calling semget/msgget/

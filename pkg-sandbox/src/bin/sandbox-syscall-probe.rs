@@ -60,6 +60,7 @@ fn main() -> std::process::ExitCode {
         "setfsgid" => libc::SYS_setfsgid,
         "times" => libc::SYS_times,
         "restart_syscall" => libc::SYS_restart_syscall,
+        "rt_sigsuspend" => libc::SYS_rt_sigsuspend,
         // benign + neither allowlisted nor denylisted: exercises the gap/TRAP tier
         "getcpu" => libc::SYS_getcpu,
         "semget" => libc::SYS_semget,

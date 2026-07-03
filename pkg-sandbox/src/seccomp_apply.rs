@@ -217,6 +217,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "rt_sigprocmask" => libc::SYS_rt_sigprocmask,
         "rt_sigpending" => libc::SYS_rt_sigpending,
         "rt_sigreturn" => libc::SYS_rt_sigreturn,
+        "rt_sigsuspend" => libc::SYS_rt_sigsuspend,
         "restart_syscall" => libc::SYS_restart_syscall,
         "sigaltstack" => libc::SYS_sigaltstack,
         "prctl" => libc::SYS_prctl,
@@ -536,7 +537,12 @@ const MINIMAL: &[&str] = &[
     // mid-flight dies with SIGSYS -- an intermittent, timing-dependent kill
     // that surfaces under heavy SIGCHLD churn (e.g. `cargo build -j N`
     // reaping many rustc children). Fundamental enough to live in Minimal.
-    "rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "restart_syscall", "sigaltstack",
+    // rt_sigsuspend belongs alongside its sigaltstack/rt_sigaction siblings:
+    // glibc's sigsuspend(3) (block until a handler runs, then restore the
+    // old mask) is the standard way to synchronize with an altstack signal
+    // handler -- omitting it kills any such self-test with SIGSYS.
+    "rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "rt_sigsuspend", "restart_syscall",
+    "sigaltstack",
     "set_tid_address", "set_robust_list", "rseq",
     "prctl", "prlimit64", "getrlimit",
     "getpid", "getppid", "gettid",
