@@ -25,6 +25,10 @@
 //!                                   or build notes, not end-user text
 //!   L12 license-invalid-spdx   WARN -- [recipe].license_hint is present
 //!                                   but not a valid SPDX expression
+//!   L13 deps-bare-package      ERROR -- [deps].extra_requires /
+//!                                   extra_conflicts token is a bare
+//!                                   package name, not a name/subpkg
+//!                                   coordinate
 //!
 //! L9 was born at info severity during the 2026-06 metadata seeding
 //! transition and graduated to a warning once the wave landed. It is
@@ -141,6 +145,7 @@ pub fn lint_recipe_dir(dir: &Path) -> Result<Vec<Diagnostic>, Error> {
     check_homepage(&doc, &mut out);
     check_description(&doc, &mut out);
     check_license(&doc, &mut out);
+    check_deps_coordinates(&doc, &mut out);
     Ok(out)
 }
 
@@ -405,6 +410,39 @@ fn check_license(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     }
 }
 
+/// L13: `[deps].extra_requires` / `extra_conflicts` tokens lower to
+/// `package`-namespace capabilities, and docs/design/format.md requires a
+/// package capability to be a `name/subpkg` coordinate -- never a bare
+/// package name. A bare token (e.g. `expect` instead of `expect/bin`)
+/// emits `package:expect`, which nothing provides, so the edge is
+/// silently unsatisfiable at resolve time (build-dep closure, install).
+/// Error: it cannot be auto-fixed (the right subpkg is the author's call,
+/// though the primary runnable is conventionally `bin`).
+fn check_deps_coordinates(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
+    let Some(deps) = doc.get("deps") else { return };
+    for field in ["extra_requires", "extra_conflicts"] {
+        let Some(arr) = deps.get(field).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for tok in arr {
+            let Some(s) = tok.as_str() else { continue };
+            let is_coordinate = s
+                .split_once('/')
+                .is_some_and(|(name, sub)| !name.is_empty() && !sub.is_empty());
+            if !is_coordinate {
+                out.push(Diagnostic::error(
+                    "deps-bare-package",
+                    format!(
+                        "[deps].{field} entry {s:?} is a bare package name; a \
+                         package capability must be a name/subpkg coordinate \
+                         (e.g. \"{s}/bin\" for the primary runnable)"
+                    ),
+                ));
+            }
+        }
+    }
+}
+
 /// Returns what kind of provenance/build-note content the
 /// description carries, or `None` when it reads clean.
 fn provenance_marker(text: &str) -> Option<&'static str> {
@@ -516,6 +554,62 @@ mod tests {
             dir.path(),
             &format!(
                 "{HEADER}\n[[source]]\nname = \"main\"\nurl = \"https://x/m4-1.4.19.tar.gz\"\nsha256 = \"abc\"\n"
+            ),
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    #[test]
+    fn bare_extra_requires_token_is_error() {
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            &format!(
+                "{HEADER}\n[[source]]\npath = \"source\"\n\n[deps]\nextra_requires = [\n    \"expect\",\n]\n"
+            ),
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert_eq!(codes(&diags), vec!["deps-bare-package"]);
+        assert_eq!(diags[0].severity, Severity::Error);
+        assert!(diags[0].message.contains("expect/bin"), "{}", diags[0].message);
+    }
+
+    #[test]
+    fn bare_extra_conflicts_token_is_error() {
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            &format!(
+                "{HEADER}\n[[source]]\npath = \"source\"\n\n[deps]\nextra_conflicts = [\n    \"oldpkg\",\n]\n"
+            ),
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert_eq!(codes(&diags), vec!["deps-bare-package"]);
+    }
+
+    #[test]
+    fn coordinate_extra_requires_token_is_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            &format!(
+                "{HEADER}\n[[source]]\npath = \"source\"\n\n[deps]\nextra_requires = [\n    \"expect/bin\",\n    \"other/lib\",\n]\n"
+            ),
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    #[test]
+    fn nested_subpkg_coordinate_is_clean() {
+        // A nested subpkg name (lang/bg) is a valid coordinate: the split
+        // is on the FIRST slash, name=pkg, sub=lang/bg.
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            &format!(
+                "{HEADER}\n[[source]]\npath = \"source\"\n\n[deps]\nextra_requires = [\n    \"gettext/lang/bg\",\n]\n"
             ),
         );
         let diags = lint_recipe_dir(dir.path()).unwrap();

@@ -2,8 +2,10 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-06-26"
+last_updated = "2026-07-03"
 notes = """
+2026-07-03: recipe_lint L13 deps-bare-package (ERROR). [deps].extra_requires / extra_conflicts tokens lower to package-namespace capabilities, which docs/design/format.md requires to be name/subpkg coordinates. A bare token (dejagnu extra_requires = ["expect"]) emits package:expect, which nothing provides -> silently unsatisfiable at resolve time (build-dep closure + install). New check_deps_coordinates errors on any bare token, pointing at the name/subpkg fix (conventionally <name>/bin for the primary runnable). Blocks promote (Error severity) and surfaces via designer-mcp recipe_lint. New tests: bare_extra_requires_token_is_error, bare_extra_conflicts_token_is_error, coordinate_extra_requires_token_is_clean, nested_subpkg_coordinate_is_clean.
+
 2026-06-26: test_verdicts -- curator disposition of a package-test
 regression for the Testing review line (migration 0017, SCHEMA_VERSION
 16->17). New test_verdicts table (append-only; newest row per target_id is
