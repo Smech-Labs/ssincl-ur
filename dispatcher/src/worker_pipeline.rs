@@ -2007,7 +2007,18 @@ fn resolve_floor_install(buildroot: &Path, floor_base: &[String]) -> Result<Vec<
         .filter(|e| !e.contains('/'))
         .cloned()
         .collect();
-    let mut out = install_specs_filtered(&bare, &repos, host_subpkg, &no_pins)?;
+    let mut out: Vec<String> = Vec::new();
+    for name in &bare {
+        let specs =
+            install_specs_filtered(std::slice::from_ref(name), &repos, host_subpkg, &no_pins)?;
+        if specs.is_empty() {
+            eprintln!(
+                "worker: floor base '{name}' resolves to no build-relevant subpackages in buildroot {}; skipping",
+                buildroot.display()
+            );
+        }
+        out.extend(specs);
+    }
     for spec in floor_base.iter().filter(|e| e.contains('/')) {
         let (name, subpkg) = spec.split_once('/').unwrap();
         if subpackages_of(buildroot, name, None)?.iter().any(|s| s == subpkg) {
@@ -3691,6 +3702,28 @@ mod tests {
                 "glibc/lib",
                 "gzip/bin",
             ]
+        );
+    }
+
+    #[test]
+    fn resolve_floor_install_bare_name_absent_from_buildroot_is_skipped_not_fatal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (n, s) in [("glibc", "lib"), ("glibc", "dev")] {
+            seed_meta(root, n, s);
+        }
+        // `ripgrep` isn't in the buildroot at all, and `docbook` carries
+        // only a build-irrelevant subpkg -- both resolve to zero host
+        // specs. They no-op (with a stderr warning) rather than aborting
+        // the floor; the present name still resolves.
+        seed_meta(root, "docbook", "doc");
+        let base: Vec<String> = ["glibc", "ripgrep", "docbook"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            resolve_floor_install(root, &base).unwrap(),
+            vec!["glibc/lib"]
         );
     }
 
