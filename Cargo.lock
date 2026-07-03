@@ -3344,6 +3344,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
 [[package]]
+name = "registry-graph"
+version = "0.0.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "repo-layout"
 version = "0.0.0"
 dependencies = [
@@ -4525,6 +4532,7 @@ dependencies = [
  "deploy-env",
  "hex",
  "mcp-stdio",
+ "pkg-lua",
  "regex",
  "repo-layout",
  "rusqlite",

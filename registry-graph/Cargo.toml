@@ -1,19 +1,13 @@
-# Temporary [workspace] block so the crate builds standalone before it
-# joins the root workspace members array (see CLAUDE.md workspace-join
-# rule). The join commit drops this block and switches serde to
-# `{ workspace = true }`.
-[workspace]
-
 [package]
 name = "registry-graph"
-version = "0.0.0"
-edition = "2024"
-license = "GPL-3.0-or-later"
-authors = ["Auke Kok <sofar@foo-projects.org>"]
-rust-version = "1.85"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
 description = "The recipe-registry consume graph: which registries a registry reads build inputs from, and the ordered, deduplicated, consuming-first resolve stack over that DAG. Owns consume-edge schema, acyclicity/dangling/self validation, and stack resolution. Consumed by designer and dispatcher; no daemon or I/O deps."
 
 [lib]
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
+serde = { workspace = true }

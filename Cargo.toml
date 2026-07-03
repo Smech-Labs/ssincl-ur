@@ -56,6 +56,7 @@ members = [
     "pkg-sysroot",
     "pkg-tar",
     "pkg-tuf",
+    "registry-graph",
     "repo-layout",
     "repo-search",
     "repo-server",
