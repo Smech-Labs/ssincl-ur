@@ -1462,6 +1462,17 @@ fn assemble_sysroot_if_needed(
     // to mask it. Runs on the host, outside the sandbox.
     materialize_sysusers(&sysroot_dir)?;
 
+    // sysusers.d snippets are static, per-package data baked at
+    // recipe-authoring time -- they can declare system/service accounts,
+    // but never the build operator's own uid/gid, which isn't known until
+    // this very process is running. Configure/Build/Check/Lua phases
+    // identity-map the sandboxed uid 1:1 onto this worker's real uid (see
+    // pkg_build::uid::current_user_identity), so any program that calls
+    // getpwuid(getuid()) as a startup self-check (openssh, gpg-error's
+    // t-argparse, ...) hits an empty NSS lookup and fatal-exits before its
+    // own test code runs. Append a synthetic passwd/group row for it.
+    ensure_build_operator_passwd_entry(&sysroot_dir)?;
+
     eprintln!(
         "worker: assembled sysroot {} packages, {} bytes -> {} ({} ms):",
         total_pkgs,
@@ -1523,6 +1534,67 @@ fn run_sysusers(bin: &str, sysroot: &Path) -> Result<(), Error> {
         });
     }
     Ok(())
+}
+
+/// Append a passwd/group row for this process's real uid/gid to the
+/// floor's synthesized NSS tables, unless one already exists for that id.
+/// Runs after `materialize_sysusers` so it never fights systemd-sysusers'
+/// own rewrite of those files.
+fn ensure_build_operator_passwd_entry(sysroot: &Path) -> Result<(), Error> {
+    let (uid, gid) = current_uid_gid()?;
+    append_row_if_id_absent(
+        &sysroot.join("etc/passwd"),
+        uid,
+        &format!("build-operator:x:{uid}:{gid}:hermetic build sandbox operator:/build:/bin/false\n"),
+    )?;
+    append_row_if_id_absent(
+        &sysroot.join("etc/group"),
+        gid,
+        &format!("build-operator:x:{gid}:\n"),
+    )
+}
+
+/// Real uid/gid of this process, read from `/proc/self/status` rather than
+/// a libc dependency dispatcher doesn't otherwise need. Matches exactly
+/// what `pkg_build::uid::current_user_identity` maps into the sandbox,
+/// since both run inside the same `dispatch worker` process.
+fn current_uid_gid() -> Result<(u32, u32), Error> {
+    let status = std::fs::read_to_string("/proc/self/status").map_err(|e| Error::Publish {
+        message: format!("reading /proc/self/status: {e}"),
+    })?;
+    let field = |prefix: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(prefix))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or_else(|| Error::Publish {
+                message: format!("could not parse {prefix} from /proc/self/status"),
+            })
+    };
+    Ok((field("Uid:")?, field("Gid:")?))
+}
+
+/// passwd and group rows both carry their id as the third colon-delimited
+/// field; skip the append if a row for `id` is already present (idempotent,
+/// and avoids a duplicate-id row if the operator's uid/gid happens to
+/// collide with a declared sysusers.d account).
+fn append_row_if_id_absent(path: &Path, id: u32, row: &str) -> Result<(), Error> {
+    use std::io::Write;
+    let existing = std::fs::read_to_string(path).map_err(|e| Error::Publish {
+        message: format!("reading {}: {e}", path.display()),
+    })?;
+    let id_str = id.to_string();
+    if existing.lines().any(|l| l.split(':').nth(2) == Some(id_str.as_str())) {
+        return Ok(());
+    }
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(row.as_bytes()))
+        .map_err(|e| Error::Publish {
+            message: format!("appending build-operator row to {}: {e}", path.display()),
+        })
 }
 
 /// Detect the recipe's winning probe and map it to the build-system
@@ -2334,6 +2406,67 @@ mod tests {
             matches!(&err, Error::Publish { message } if message.contains("systemd-sysusers")),
             "got {err:?}"
         );
+    }
+
+    #[test]
+    fn current_uid_gid_matches_coreutils_id() {
+        let (uid, gid) = current_uid_gid().unwrap();
+        let run = |flag: &str| {
+            String::from_utf8(
+                std::process::Command::new("id")
+                    .arg(flag)
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap()
+        };
+        assert_eq!(uid, run("-u"));
+        assert_eq!(gid, run("-g"));
+    }
+
+    #[test]
+    fn ensure_build_operator_passwd_entry_appends_real_uid() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sysroot = tmp.path();
+        std::fs::create_dir_all(sysroot.join("etc")).unwrap();
+        std::fs::write(sysroot.join("etc/passwd"), "root:x:0:0:root:/root:/bin/sh\n").unwrap();
+        std::fs::write(sysroot.join("etc/group"), "root:x:0:\n").unwrap();
+
+        ensure_build_operator_passwd_entry(sysroot).unwrap();
+
+        let (uid, gid) = current_uid_gid().unwrap();
+        let passwd = std::fs::read_to_string(sysroot.join("etc/passwd")).unwrap();
+        assert!(
+            passwd.lines().any(|l| l.split(':').nth(2) == Some(uid.to_string().as_str())),
+            "expected a row for uid {uid} in:\n{passwd}"
+        );
+        let group = std::fs::read_to_string(sysroot.join("etc/group")).unwrap();
+        assert!(
+            group.lines().any(|l| l.split(':').nth(2) == Some(gid.to_string().as_str())),
+            "expected a row for gid {gid} in:\n{group}"
+        );
+    }
+
+    #[test]
+    fn ensure_build_operator_passwd_entry_is_idempotent_when_id_already_present() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sysroot = tmp.path();
+        std::fs::create_dir_all(sysroot.join("etc")).unwrap();
+        let (uid, gid) = current_uid_gid().unwrap();
+        let passwd = format!("root:x:0:0:root:/root:/bin/sh\nalready:x:{uid}:{gid}::/:/bin/sh\n");
+        let group = format!("root:x:0:\nalready:x:{gid}:\n");
+        std::fs::write(sysroot.join("etc/passwd"), &passwd).unwrap();
+        std::fs::write(sysroot.join("etc/group"), &group).unwrap();
+
+        ensure_build_operator_passwd_entry(sysroot).unwrap();
+
+        // No new row appended -- the file is byte-identical to what was written.
+        assert_eq!(std::fs::read_to_string(sysroot.join("etc/passwd")).unwrap(), passwd);
+        assert_eq!(std::fs::read_to_string(sysroot.join("etc/group")).unwrap(), group);
     }
 
     #[test]

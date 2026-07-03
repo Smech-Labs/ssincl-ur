@@ -2,9 +2,9 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-07-01"
+last_updated = "2026-07-03"
 notes = """
-2026-07-01: seccomp_deny_action config key. Config.seccomp_deny_action
+2026-07-03: build-operator passwd/group entry. The floor's synthesized /etc/passwd only ever carried system/service accounts declared via sysusers.d snippets -- never the operator's own uid/gid, which is not knowable until this worker process is actually running (Configure/Build/Check/Lua phases identity-map the sandboxed uid 1:1 onto the worker's real uid via pkg_build::uid::current_user_identity). Anything that calls getpwuid(getuid()) as a startup self-check -- openssh's whole regress suite, one libgpg-error sub-test -- got an empty NSS lookup and fatal-exited before its own code ran. New ensure_build_operator_passwd_entry(sysroot) runs right after materialize_sysusers: reads this process's real uid/gid from /proc/self/status (no new libc dependency), appends a synthetic passwd + group row for it, and is idempotent -- skips the append if a row for that id already exists (avoids a duplicate-id row if the operator happens to collide with a declared sysusers.d account). New tests: current_uid_gid_matches_coreutils_id, ensure_build_operator_passwd_entry_appends_real_uid, ensure_build_operator_passwd_entry_is_idempotent_when_id_already_present. Found via a 51-agent test-health triage over the dispatch-web /tests board. cargo test -p dispatcher --lib: 251 passed. 2026-07-01: seccomp_deny_action config key. Config.seccomp_deny_action
 (SeccompDenyAction; serde default Fatal; parses "fatal"|"softgap"|"errno" from
 dispatch.toml) is threaded into run_real_pipeline's RunConfig so every build
 honors the fleet default; a recipe [build] seccomp still overrides per package.
