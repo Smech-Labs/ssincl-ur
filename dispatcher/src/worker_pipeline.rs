@@ -920,6 +920,23 @@ fn run_real_pipeline(
         record.output.len(),
     );
 
+    // Commit the publish before the advisory check runs. The artifacts are
+    // already on disk (published above); recording them on the job row now is
+    // the build's durable success milestone. The check is advisory and
+    // non-fatal, so anything that kills the worker while it runs -- an
+    // out-of-band cancel, a converger re-dispatch reset, a daemon restart, the
+    // check's own timeout -- must not void an already-successful build. The
+    // executor reads these artifacts on a post-publish Killed exit and lands
+    // the job Succeeded, not Cancelled. Best-effort: a failed milestone write
+    // must not fail the build (the caller re-records the same set on return).
+    let published_artifacts: Vec<ArtifactRef> =
+        items.iter().map(|i| i.artifact.clone()).collect();
+    if !published_artifacts.is_empty() {
+        if let Err(e) = store.update_job_artifacts(&phase_jid, &published_artifacts) {
+            eprintln!("worker: could not record publish milestone before check: {e}");
+        }
+    }
+
     // Package check (Part 1, docs/design/package-testing.md): run the
     // recipe's own test suite ONCE, against the retained build-1 tree --
     // AFTER publish, so a slow, hung, or timed-out suite never blocks the

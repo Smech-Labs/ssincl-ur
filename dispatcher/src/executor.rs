@@ -233,7 +233,27 @@ impl LayerExecutor {
                 let new_state = match &exit {
                     WorkerExit::Ok => JobState::Succeeded,
                     WorkerExit::Failed { .. } => JobState::Failed,
-                    WorkerExit::Killed { .. } => JobState::Cancelled,
+                    // A kill AFTER the artifact published must not void a
+                    // committed build. The worker records artifacts before the
+                    // advisory (non-fatal) check phase, so their presence means
+                    // the publish succeeded and the kill only interrupted the
+                    // check -- an out-of-band cancel, a converger reset, a
+                    // restart, the check timeout. That lands Succeeded. Only a
+                    // kill BEFORE publish (early cancel, crash mid-build) is
+                    // Cancelled.
+                    WorkerExit::Killed { .. } => {
+                        if self.published_before_kill(&job.id) {
+                            eprintln!(
+                                "converge: job {} killed during advisory check after publish; \
+                                 landing Succeeded (see logs/{}.log)",
+                                job.id.as_str(),
+                                job.id.as_str(),
+                            );
+                            JobState::Succeeded
+                        } else {
+                            JobState::Cancelled
+                        }
+                    }
                 };
                 self.transition(&job.id, JobState::Running, new_state)?;
 
@@ -359,6 +379,16 @@ impl LayerExecutor {
             });
         }
         Ok(changed)
+    }
+
+    /// True when the job already recorded published artifacts -- the build's
+    /// durable success milestone, written by the worker before the advisory
+    /// check phase. Used to keep a kill during that phase (out-of-band cancel,
+    /// converger reset, restart, check timeout) from voiding a committed build.
+    /// A read error or unknown job is treated as "not published" so a genuine
+    /// mid-build kill still lands Cancelled.
+    fn published_before_kill(&self, id: &JobId) -> bool {
+        matches!(self.state.get_job(id), Ok(Some(job)) if !job.artifacts.is_empty())
     }
 }
 

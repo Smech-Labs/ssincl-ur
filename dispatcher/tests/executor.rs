@@ -10,10 +10,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use dispatcher::{
-    BuildMode, DispatchKind, DispatchRequest, Error, EventBus, FilesystemPublisher, GcConfig, Job,
-    JobFilter, JobId, JobState, LayerExecutor, LocalScheduler, NoopWorkerHarness, RegistryConfig,
-    RegistryName, Run, RunId, RunSummary, Scheduler, SqliteStateStore, StageRepoName,
-    StageRepoPublisher, StateStore, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
+    ArtifactRef, BuildMode, DispatchKind, DispatchRequest, Error, EventBus, FilesystemPublisher,
+    GcConfig, Job, JobFilter, JobId, JobState, LayerExecutor, LocalScheduler, NoopWorkerHarness,
+    RegistryConfig, RegistryName, Run, RunId, RunSummary, Scheduler, SqliteStateStore,
+    StageRepoName, StageRepoPublisher, StateStore, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
 };
 
 /// Helper: build a LayerExecutor with a fresh EventBus. Tests don't
@@ -139,6 +139,7 @@ fn build_fixture() -> Fixture {
 struct ScriptedWorker {
     state: Arc<SqliteStateStore>,
     outcomes: Mutex<HashMap<String, WorkerExit>>,
+    publish_first: Mutex<std::collections::HashSet<String>>,
 }
 
 impl ScriptedWorker {
@@ -146,6 +147,7 @@ impl ScriptedWorker {
         ScriptedWorker {
             state,
             outcomes: Mutex::new(HashMap::new()),
+            publish_first: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -154,6 +156,16 @@ impl ScriptedWorker {
             .lock()
             .unwrap()
             .insert(recipe.to_string(), exit);
+    }
+
+    /// Mark a recipe as one whose worker records published artifacts before
+    /// its scripted exit -- mirroring the real worker committing the publish
+    /// milestone before the advisory check phase.
+    fn set_publish_first(&self, recipe: &str) {
+        self.publish_first
+            .lock()
+            .unwrap()
+            .insert(recipe.to_string());
     }
 
     fn lookup_recipe(&self, job_id: &JobId) -> Result<String, Error> {
@@ -174,6 +186,18 @@ impl WorkerHarness for ScriptedWorker {
     }
     fn wait(&self, handle: WorkerHandle) -> Result<WorkerExit, Error> {
         let recipe = self.lookup_recipe(&handle.job_id)?;
+        if self.publish_first.lock().unwrap().contains(&recipe) {
+            let artifact = ArtifactRef {
+                name: recipe.clone(),
+                subpkg: "bin".to_string(),
+                version: "1.0".to_string(),
+                release: 1,
+                arch: "x86_64".to_string(),
+                sha256: SHA.to_string(),
+            };
+            self.state
+                .update_job_artifacts(&handle.job_id, std::slice::from_ref(&artifact))?;
+        }
         let exit = self
             .outcomes
             .lock()
@@ -496,6 +520,43 @@ fn killed_worker_marks_job_cancelled() {
     // dedicated cancelled counter lands).
     assert_eq!(run.summary.recipes_skip, 1);
     assert_eq!(run.summary.recipes_ok, 3);
+    assert_eq!(run.summary.recipes_fail, 0);
+}
+
+#[test]
+fn killed_worker_after_publish_marks_job_succeeded() {
+    let fx = build_fixture();
+    let run_id = dispatch(&fx, BuildMode::Bootstrap);
+
+    // The worker published its artifact (the pre-check commit milestone),
+    // then was killed -- an out-of-band cancel / converger reset / restart /
+    // check timeout during the advisory check phase. The committed build must
+    // survive: Succeeded, not Cancelled.
+    let worker = Arc::new(ScriptedWorker::new(fx.state.clone()));
+    worker.set_publish_first("perl");
+    worker.set("perl", WorkerExit::Killed { signal: 9 });
+
+    let exec = make_exec(
+        fx.state.clone() as Arc<dyn StateStore>,
+        worker as Arc<dyn WorkerHarness>,
+    );
+    exec.execute_run(&run_id).expect("execute");
+
+    let jobs = fx
+        .state
+        .list_jobs(&JobFilter {
+            run_id: Some(run_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let by_recipe: HashMap<&str, JobState> =
+        jobs.iter().map(|j| (j.recipe.as_str(), j.state)).collect();
+    assert_eq!(by_recipe.get("perl"), Some(&JobState::Succeeded));
+
+    let run = fx.state.get_run(&run_id).unwrap().unwrap();
+    // A post-publish kill counts as a successful build, not a skip.
+    assert_eq!(run.summary.recipes_skip, 0);
+    assert_eq!(run.summary.recipes_ok, 4);
     assert_eq!(run.summary.recipes_fail, 0);
 }
 
