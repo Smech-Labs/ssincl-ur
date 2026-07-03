@@ -29,6 +29,7 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
             default_stage_repo: "test".into(),
             default_mode: BuildMode::Release,
             buildroot_repo: None,
+            consumes: Vec::new(),
         }],
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),

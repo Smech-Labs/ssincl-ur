@@ -114,6 +114,7 @@ fn build_fixture() -> Fixture {
         default_stage_repo: "test-stage".to_string(),
         default_mode: BuildMode::Release,
         buildroot_repo: None,
+        consumes: Vec::new(),
     }];
 
     let scheduler = LocalScheduler::new(registries, state.clone() as Arc<dyn StateStore>);
@@ -436,6 +437,7 @@ fn dispatch_then_running(
         default_stage_repo: "test-stage".to_string(),
         default_mode: BuildMode::Release,
         buildroot_repo: None,
+        consumes: Vec::new(),
     }];
     let scheduler = LocalScheduler::new(registries, fx.state.clone() as Arc<dyn StateStore>)
         .with_harness(harness);
@@ -496,6 +498,7 @@ fn dispatch_with_missing_registry_path_errors_via_deps() {
         default_stage_repo: "ghost-stage".to_string(),
         default_mode: BuildMode::Release,
         buildroot_repo: None,
+        consumes: Vec::new(),
     }];
     let scheduler = LocalScheduler::new(registries, state as Arc<dyn StateStore>);
     let req = DispatchRequest {

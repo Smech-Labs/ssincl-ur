@@ -110,6 +110,7 @@ mod tests {
             default_stage_repo: "stage0".into(),
             default_mode: autobuilder_api::BuildMode::Release,
             buildroot_repo: None,
+            consumes: Vec::new(),
         }
     }
 

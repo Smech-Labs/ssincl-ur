@@ -187,6 +187,20 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     let buildroot_repo_name =
         resolve_buildroot(scratch, registry_cfg_for_buildroot, &cfg.default_buildroot_repo);
 
+    // Overlay repos of the registries this build's registry consumes
+    // (e.g. `common` consuming `base`): their published packages layer
+    // into the sysroot chain above the buildroot floor, so a build_dep
+    // provided by a lower registry resolves without being rebuilt here.
+    // Scratch/closure runs carry no registry name; recover it from the
+    // publish stage repo (the one-to-one publish invariant).
+    let build_registry: Option<&str> = if scratch {
+        cfg.registry_for_stage_repo(run.stage_repo.as_str())
+    } else {
+        Some(run.registry.as_str())
+    };
+    let consumed_repos: Vec<PathBuf> =
+        build_registry.map(|r| cfg.consumed_repo_roots(r)).unwrap_or_default();
+
     // A per-closure store (designer building one closure member against
     // earlier members not yet in stage-dev). When set, the build both
     // resolves its cross-recipe deps from this store -- ahead of
@@ -245,6 +259,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             &store,
             &dep_pins,
             pins_soft,
+            &consumed_repos,
         )
         .inspect_err(|e| {
             // Classify before propagating so the executor's
@@ -579,6 +594,7 @@ fn run_real_pipeline(
     store: &dyn StateStore,
     dep_pins: &BTreeMap<String, (String, u32)>,
     pins_soft: bool,
+    consumed_repos: &[PathBuf],
 ) -> Result<Vec<ArtifactRef>, Error> {
     // Coarse build-phase progress for the job-detail view. The worker
     // is the only place that sees these boundaries (the daemon spawns
@@ -636,7 +652,7 @@ fn run_real_pipeline(
 
     phase_start("sysroot");
     let sysroot_started = Instant::now();
-    let (sysroot, closure_manifests, buildroot_inputs) = match assemble_sysroot_if_needed(&job_work, &cache_root, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY, &probe_tools, &buildroot_cfg.floor.base, dep_pins, pins_soft)? {
+    let (sysroot, closure_manifests, buildroot_inputs) = match assemble_sysroot_if_needed(&job_work, &cache_root, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY, &probe_tools, &buildroot_cfg.floor.base, dep_pins, pins_soft, consumed_repos)? {
         Some((dir, manifests, inputs)) => (Some(dir), manifests, inputs),
         None => (None, Vec::new(), Vec::new()),
     };
@@ -1118,6 +1134,36 @@ fn effective_strip(
 /// Both reproducibility runs share the same sysroot directory --
 /// content extracted from a stage repo's signed manifests is itself
 /// reproducible, and re-extracting per-run would only add noise.
+/// Overlay repos for a build's sysroot, highest precedence first: the
+/// per-closure store (only when populated -- the first closure member
+/// builds against an empty/absent store, and pkg_sysroot errors on a
+/// chain repo with no `pkgs/` dir), then this registry's stage-dev,
+/// then the repos of the registries it consumes (each guarded on
+/// `pkgs/` the same way). These sit above the buildroot floor, so a
+/// dep provided by a lower registry resolves as an overlay rather than
+/// being rebuilt in this closure.
+fn assemble_overlay_repos<'a>(
+    closure_store: Option<&'a Path>,
+    stage_dev_root: Option<&'a Path>,
+    consumed_repos: &'a [PathBuf],
+) -> Vec<&'a Path> {
+    let mut overlay_repos: Vec<&Path> = Vec::new();
+    if let Some(store) = closure_store {
+        if store.join("pkgs").is_dir() {
+            overlay_repos.push(store);
+        }
+    }
+    if let Some(dev) = stage_dev_root {
+        overlay_repos.push(dev);
+    }
+    for repo in consumed_repos {
+        if repo.join("pkgs").is_dir() {
+            overlay_repos.push(repo.as_path());
+        }
+    }
+    overlay_repos
+}
+
 fn assemble_sysroot_if_needed(
     job_work: &Path,
     cache_root: &Path,
@@ -1131,6 +1177,7 @@ fn assemble_sysroot_if_needed(
     floor_base: &[String],
     pins: &BTreeMap<String, (String, u32)>,
     pins_soft: bool,
+    consumed_repos: &[PathBuf],
 ) -> Result<Option<(PathBuf, Vec<pkg_format::Manifest>, Vec<pkg_format::provenance::InputRef>)>, Error> {
     // The buildroot is installed wholesale: every build's sysroot
     // starts as the full prior-stage set (all of stage0's
@@ -1210,6 +1257,11 @@ fn assemble_sysroot_if_needed(
     if let Some(store) = closure_store {
         repo_labels.push((store, "closure"));
     }
+    for repo in consumed_repos {
+        if let Some(label) = repo.file_name().and_then(|n| n.to_str()) {
+            repo_labels.push((repo.as_path(), label));
+        }
+    }
 
     // Pass 1 is byte-identical for every job built against this
     // buildroot in a round, so extract it once into a content-keyed
@@ -1276,18 +1328,8 @@ fn assemble_sysroot_if_needed(
     // overlay may be absent -- closure_store during ordinary builds,
     // stage-dev during pre-stage-dev bring-up where the closure store
     // is the only cross-recipe source.
-    let mut overlay_repos: Vec<&Path> = Vec::new();
-    if let Some(store) = closure_store {
-        // Skip a store that isn't a populated repo yet: the first
-        // member of a closure builds against an empty/absent store,
-        // and pkg_sysroot errors on a chain repo with no `pkgs/` dir.
-        if store.join("pkgs").is_dir() {
-            overlay_repos.push(store);
-        }
-    }
-    if let Some(dev) = stage_dev {
-        overlay_repos.push(dev.root.as_path());
-    }
+    let overlay_repos =
+        assemble_overlay_repos(closure_store, stage_dev.map(|d| d.root.as_path()), consumed_repos);
     // Cross-recipe BUILD deps (`[build_deps].needed`, transitively): the
     // recipe COMPILES against these, so the floor needs their lib+dev. The
     // install chain is [overlay..., buildroot] (overlay shadows the prior
@@ -2573,6 +2615,34 @@ pub fn pkg_meta_path(stage_repo_root: &Path, artifact: &ArtifactRef) -> PathBuf 
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn assemble_overlay_repos_orders_and_guards_pkgs_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mk = |name: &str, with_pkgs: bool| {
+            let root = tmp.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            if with_pkgs {
+                std::fs::create_dir_all(root.join("pkgs")).unwrap();
+            }
+            root
+        };
+        let store = mk("store", true);
+        let dev = mk("dev", true);
+        let base = mk("Base", true);
+        let empty_consumed = mk("Empty", false); // no pkgs/ -> skipped
+        let consumed = vec![base.clone(), empty_consumed];
+
+        let chain =
+            assemble_overlay_repos(Some(store.as_path()), Some(dev.as_path()), &consumed);
+        // Highest precedence first: store, stage-dev, then consumed Base.
+        // The consumed repo without a pkgs/ dir is dropped.
+        assert_eq!(chain, vec![store.as_path(), dev.as_path(), base.as_path()]);
+
+        // A store without pkgs/ is skipped; no stage-dev, no consumes.
+        let bare = mk("bare", false);
+        assert!(assemble_overlay_repos(Some(bare.as_path()), None, &[]).is_empty());
+    }
 
     #[test]
     fn run_sysusers_creates_group_table_from_floor_snippets() {

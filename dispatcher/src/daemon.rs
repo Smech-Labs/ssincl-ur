@@ -1175,6 +1175,7 @@ mod tests {
             default_stage_repo: "bootstrap-stage1".into(),
             default_mode: mode,
             buildroot_repo: buildroot.map(|s| s.into()),
+            consumes: Vec::new(),
         }
     }
 

@@ -1459,6 +1459,7 @@ dependencies = [
  "pkg-sign",
  "pkg-sysroot",
  "pkg-tuf",
+ "registry-graph",
  "repo-layout",
  "repo-search",
  "repo-server",

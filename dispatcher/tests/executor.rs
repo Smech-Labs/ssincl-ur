@@ -120,6 +120,7 @@ fn build_fixture() -> Fixture {
         default_stage_repo: "test-stage".into(),
         default_mode: BuildMode::Release,
         buildroot_repo: None,
+        consumes: Vec::new(),
     }];
     let scheduler =
         LocalScheduler::new(registries, state.clone() as Arc<dyn StateStore>);

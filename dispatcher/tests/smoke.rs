@@ -378,6 +378,7 @@ fn sample_config() -> Config {
             default_stage_repo: "native".into(),
             default_mode: BuildMode::Release,
             buildroot_repo: None,
+            consumes: Vec::new(),
         }],
         stage_repos: vec![StageRepoConfig {
             name: "native".into(),

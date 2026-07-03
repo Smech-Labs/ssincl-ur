@@ -84,6 +84,7 @@ fn build_state_and_scheduler() -> (Arc<SqliteStateStore>, LocalScheduler, tempfi
             default_stage_repo: "test-stage".into(),
             default_mode: BuildMode::Release,
             buildroot_repo: None,
+            consumes: Vec::new(),
         }],
         store.clone() as Arc<dyn StateStore>,
     );

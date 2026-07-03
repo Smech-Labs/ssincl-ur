@@ -336,6 +336,53 @@ impl Config {
             .map(|p| p.join("repo").join("scratch"))
             .unwrap_or_else(|| self.state_dir.join("scratch-repo"))
     }
+
+    /// The published-repo root for a registry name, via its
+    /// `default_stage_repo` (the one-to-one publish invariant). `None`
+    /// if the registry or its stage repo is not configured.
+    pub fn repo_root_for_registry(&self, registry: &str) -> Option<&Path> {
+        let rc = self.registries.iter().find(|r| r.name == registry)?;
+        self.stage_repos
+            .iter()
+            .find(|s| s.name == rc.default_stage_repo)
+            .map(|s| s.root.as_path())
+    }
+
+    /// The registry whose `default_stage_repo` is `stage_repo`, if any.
+    /// Scratch/closure runs carry no registry name; this recovers it
+    /// from the publish target so their consume stack can be resolved.
+    pub fn registry_for_stage_repo(&self, stage_repo: &str) -> Option<&str> {
+        self.registries
+            .iter()
+            .find(|r| r.default_stage_repo == stage_repo)
+            .map(|r| r.name.as_str())
+    }
+
+    /// The consume DAG over the configured registries. A malformed graph
+    /// degrades to empty (no overlay layering) rather than erroring a
+    /// build; operator config is validated out of band.
+    pub fn consume_graph(&self) -> registry_graph::ConsumeGraph {
+        registry_graph::ConsumeGraph::build(
+            self.registries
+                .iter()
+                .map(|r| registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())),
+        )
+        .unwrap_or_default()
+    }
+
+    /// Ordered published-repo roots a build in `registry` reads as
+    /// overlays from the registries it consumes -- the resolve stack
+    /// minus the build's own registry (already the closure store /
+    /// stage-dev), highest precedence first.
+    pub fn consumed_repo_roots(&self, registry: &str) -> Vec<PathBuf> {
+        self.consume_graph()
+            .resolve_stack(registry)
+            .unwrap_or_default()
+            .into_iter()
+            .skip(1)
+            .filter_map(|n| self.repo_root_for_registry(&n).map(Path::to_path_buf))
+            .collect()
+    }
 }
 
 fn default_worker_run_pipeline() -> bool {
@@ -374,6 +421,13 @@ pub struct RegistryConfig {
     /// faithful stage2 model. `None` for release registries.
     #[serde(default)]
     pub buildroot_repo: Option<String>,
+    /// Registries this one reads build inputs from, in consuming-first
+    /// precedence (see `registry-graph`). Their published stage repos
+    /// are layered into the build's overlay chain above the buildroot
+    /// floor, so a recipe here can resolve build_deps provided by a
+    /// registry it sits on top of. Empty for a root registry.
+    #[serde(default)]
+    pub consumes: registry_graph::Consumes,
 }
 
 fn default_mode() -> BuildMode {
@@ -518,6 +572,70 @@ mod tests {
         );
         let parsed: Config = toml::from_str(&serialised).expect("toml parse");
         assert_eq!(parsed.scratch_repo_root, None);
+    }
+
+    fn reg(name: &str, stage_repo: &str, consumes: &[&str]) -> RegistryConfig {
+        RegistryConfig {
+            name: name.into(),
+            git_url: "https://example.invalid/r".into(),
+            local_path: PathBuf::from("/tmp").join(name),
+            default_stage_repo: stage_repo.into(),
+            default_mode: default_mode(),
+            buildroot_repo: None,
+            consumes: consumes.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn stage(name: &str, root: &str) -> StageRepoConfig {
+        StageRepoConfig {
+            name: name.into(),
+            root: PathBuf::from(root),
+            trust_root_path: PathBuf::from("/tmp/trust"),
+            retention_days: default_retention_days(),
+            kind: StageRepoKind::Native,
+            signing_key_seed_hex: None,
+        }
+    }
+
+    fn layered_config() -> Config {
+        let mut c = cfg_with(PathBuf::from("/x/state"), None);
+        c.registries = vec![reg("base", "Base", &[]), reg("common", "Common", &["base"])];
+        c.stage_repos = vec![stage("Base", "/data/repo/Base"), stage("Common", "/data/repo/Common")];
+        c
+    }
+
+    #[test]
+    fn repo_root_for_registry_maps_via_default_stage_repo() {
+        let c = layered_config();
+        assert_eq!(c.repo_root_for_registry("base"), Some(Path::new("/data/repo/Base")));
+        assert_eq!(c.repo_root_for_registry("common"), Some(Path::new("/data/repo/Common")));
+        assert_eq!(c.repo_root_for_registry("ghost"), None);
+    }
+
+    #[test]
+    fn registry_for_stage_repo_recovers_scratch_registry() {
+        let c = layered_config();
+        assert_eq!(c.registry_for_stage_repo("Common"), Some("common"));
+        assert_eq!(c.registry_for_stage_repo("Base"), Some("base"));
+        assert_eq!(c.registry_for_stage_repo("Nope"), None);
+    }
+
+    #[test]
+    fn consumed_repo_roots_are_the_stack_minus_self() {
+        let c = layered_config();
+        // common consumes base: its own repo is omitted (that is the
+        // closure store / stage-dev), only the consumed repo remains.
+        assert_eq!(c.consumed_repo_roots("common"), vec![PathBuf::from("/data/repo/Base")]);
+        // base is a root registry: nothing consumed.
+        assert!(c.consumed_repo_roots("base").is_empty());
+        // an unknown registry contributes no overlays.
+        assert!(c.consumed_repo_roots("ghost").is_empty());
+    }
+
+    #[test]
+    fn consume_graph_reflects_declared_edges() {
+        let g = layered_config().consume_graph();
+        assert_eq!(g.resolve_stack("common").unwrap(), vec!["common", "base"]);
     }
 
     #[test]

@@ -96,6 +96,7 @@ fn build_fixture() -> Fixture {
             default_stage_repo: "test".into(),
             default_mode: BuildMode::Release,
             buildroot_repo: None,
+            consumes: Vec::new(),
         }],
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
@@ -258,6 +259,7 @@ fn demo_worker_rejects_missing_signing_key() {
             default_stage_repo: "test".into(),
             default_mode: BuildMode::Release,
             buildroot_repo: None,
+            consumes: Vec::new(),
         }],
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
@@ -411,6 +413,7 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
             default_stage_repo: "test".into(),
             default_mode: BuildMode::Release,
             buildroot_repo: None,
+            consumes: Vec::new(),
         }],
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
@@ -493,6 +496,7 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
             default_stage_repo: "test".into(),
             default_mode: BuildMode::Release,
             buildroot_repo: None,
+            consumes: Vec::new(),
         }],
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
@@ -551,6 +555,7 @@ fn demo_worker_real_pipeline_requires_signing_key() {
             default_stage_repo: "test".into(),
             default_mode: BuildMode::Release,
             buildroot_repo: None,
+            consumes: Vec::new(),
         }],
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
@@ -728,6 +733,7 @@ needed = []
             default_stage_repo: "test".into(),
             default_mode: BuildMode::Release,
             buildroot_repo: None,
+            consumes: Vec::new(),
         }],
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
@@ -1009,6 +1015,7 @@ needed = []
             default_stage_repo: "test".into(),
             default_mode: BuildMode::Release,
             buildroot_repo: None,
+            consumes: Vec::new(),
         }],
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
