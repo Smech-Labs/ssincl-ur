@@ -905,22 +905,37 @@ fn enumerate_repo_metadata_dirs(
 ) -> Result<Vec<(String, PathBuf)>, String> {
     let summary = crate::repos::load_view(repo_root)
         .map_err(|e| format!("read repo root {}: {e}", repo_root.display()))?;
-    let mut out: Vec<(String, PathBuf)> = summary
-        .repos
-        .into_iter()
-        .map(|r| (r.name, PathBuf::from(r.metadata_dir)))
-        .collect();
-    if let Some(want) = filter {
-        let before = out.len();
-        out.retain(|(n, _)| n == want);
-        if out.is_empty() {
-            return Err(format!(
-                "not found: no repo '{want}' among {before} enumerated under {}",
-                repo_root.display()
-            ));
+    match filter {
+        // Explicit `?repo=<name>`: retain by name even when pending, so an
+        // operator asking for a freshly-wired-but-unbuilt repo gets the
+        // informative "is the stage repo populated?" error from load_view
+        // rather than a bare "not found".
+        Some(want) => {
+            let before = summary.repos.len();
+            let out: Vec<(String, PathBuf)> = summary
+                .repos
+                .into_iter()
+                .filter(|r| r.name == want)
+                .map(|r| (r.name, PathBuf::from(r.metadata_dir)))
+                .collect();
+            if out.is_empty() {
+                return Err(format!(
+                    "not found: no repo '{want}' among {before} enumerated under {}",
+                    repo_root.display()
+                ));
+            }
+            Ok(out)
         }
+        // Aggregate: drop pending repos (metadata dir exists but no
+        // targets.json). Including one would make load_view fail hard on
+        // its missing targets.json and sink the whole multi-repo catalog.
+        None => Ok(summary
+            .repos
+            .into_iter()
+            .filter(|r| !r.pending)
+            .map(|r| (r.name, PathBuf::from(r.metadata_dir)))
+            .collect()),
     }
-    Ok(out)
 }
 
 /// Resolve which stage repo under `repo_root` the `/contents` view
@@ -1573,6 +1588,28 @@ mod tests {
         let names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, vec!["bootstrap-stage0", "bootstrap-stage1"]);
         assert!(all[0].1.ends_with("bootstrap-stage0/metadata"), "got {:?}", all[0].1);
+    }
+
+    #[test]
+    fn enumerate_repo_metadata_dirs_skips_pending_in_aggregate() {
+        let d = tempfile::tempdir().unwrap();
+        write_empty_repo(d.path(), "Base");
+        // A freshly-wired repo: metadata/ dir exists, no targets.json yet.
+        std::fs::create_dir_all(d.path().join("Common").join("metadata")).unwrap();
+        let all = enumerate_repo_metadata_dirs(d.path(), None).unwrap();
+        let names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["Base"], "pending Common must not sink the aggregate");
+    }
+
+    #[test]
+    fn enumerate_repo_metadata_dirs_filter_keeps_pending_repo() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("Common").join("metadata")).unwrap();
+        // Explicit filter retains the pending repo so load_view can emit
+        // the informative "is the stage repo populated?" error downstream.
+        let one = enumerate_repo_metadata_dirs(d.path(), Some("Common")).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].0, "Common");
     }
 
     #[test]
