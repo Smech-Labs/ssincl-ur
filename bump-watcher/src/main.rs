@@ -10,19 +10,20 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
 
+use bump_watcher::config;
 use bump_watcher::db::Db;
 use bump_watcher::seed::Designer;
-use bump_watcher::watch::Reconciler;
 use bump_watcher::{Drift, DriftKind, RepoAbi, compute_drift, parse_pins};
+use deploy_env::Layout;
 
 const SCAN_USAGE: &str = "usage: bump-watcher scan --repo <repo> [--repo <repo>...] \
                           --pins <pins.toml> [--floor <buildroot>] [--json]";
-const WATCH_USAGE: &str = "usage: bump-watcher watch --repo <repo> [--repo <repo>...] \
-                           --registry-root <dir> --designer-mcp 'CMD [ARGS...]' \
-                           [--registry-name <name>] [--closure <name>] [--floor <buildroot>] \
-                           [--state-root <dir>] [--interval <secs>] [--once] [--dry-run]";
+const WATCH_USAGE: &str = "usage: bump-watcher watch [--config <file>] [--data-root <dir>] \
+                           [--once] [--dry-run]\n  \
+                           Layers, closures, interval, floor and the designer-mcp command are \
+                           read from <data-root>/config/bump-watcher.toml (or --config); every \
+                           path is derived from the data root (--data-root, else URLINUX_DATA_ROOT).";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -113,42 +114,14 @@ fn cmd_scan(mut args: impl Iterator<Item = String>) -> ExitCode {
 }
 
 fn cmd_watch(mut args: impl Iterator<Item = String>) -> ExitCode {
-    let mut chain: Vec<PathBuf> = Vec::new();
-    let mut registry_root: Option<PathBuf> = None;
-    let mut registry_name: Option<String> = None;
-    let mut designer_mcp: Option<Vec<String>> = None;
-    let mut closure = "abi-rebuilds".to_string();
-    let mut floor: Option<PathBuf> = None;
-    let mut state_root: Option<PathBuf> = None;
-    let mut interval_secs: u64 = 900;
+    let mut data_root: Option<PathBuf> = None;
+    let mut config_path: Option<PathBuf> = None;
     let mut once = false;
     let mut dry_run = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--repo" => {
-                if let Some(p) = args.next() {
-                    chain.push(PathBuf::from(p));
-                }
-            }
-            "--registry-root" => registry_root = args.next().map(PathBuf::from),
-            "--registry-name" => registry_name = args.next(),
-            "--designer-mcp" => {
-                designer_mcp = args
-                    .next()
-                    .map(|s| s.split_whitespace().map(str::to_string).collect());
-            }
-            "--closure" => {
-                if let Some(c) = args.next() {
-                    closure = c;
-                }
-            }
-            "--floor" => floor = args.next().map(PathBuf::from),
-            "--state-root" => state_root = args.next().map(PathBuf::from),
-            "--interval" => {
-                if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
-                    interval_secs = v;
-                }
-            }
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--config" => config_path = args.next().map(PathBuf::from),
             "--once" => once = true,
             "--dry-run" => dry_run = true,
             other => {
@@ -158,49 +131,37 @@ fn cmd_watch(mut args: impl Iterator<Item = String>) -> ExitCode {
         }
     }
 
-    if chain.is_empty() {
-        eprintln!("bump-watcher watch: at least one --repo is required\n{WATCH_USAGE}");
-        return ExitCode::from(2);
-    }
-    let Some(registry_root) = registry_root else {
-        eprintln!("bump-watcher watch: --registry-root is required\n{WATCH_USAGE}");
-        return ExitCode::from(2);
-    };
-    // Default the registry name to the registry root's basename, which is the
-    // registry the designer-mcp server resolves it as.
-    let registry_name = registry_name.unwrap_or_else(|| {
-        registry_root
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    });
-    let designer = if dry_run {
-        // No designer contact in dry-run; a placeholder is never called.
-        Designer::new(vec!["true".into()]).unwrap()
-    } else {
-        match designer_mcp {
-            Some(cmd) => match Designer::new(cmd) {
-                Ok(d) => d,
-                Err(e) => {
-                    eprintln!("bump-watcher watch: {e}\n{WATCH_USAGE}");
-                    return ExitCode::from(2);
-                }
-            },
-            None => {
-                eprintln!("bump-watcher watch: --designer-mcp is required (unless --dry-run)\n{WATCH_USAGE}");
+    let layout = match data_root {
+        Some(root) => Layout::new(root),
+        None => match deploy_env::resolve_layout(None) {
+            Ok((layout, _)) => layout,
+            Err(e) => {
+                eprintln!("bump-watcher watch: resolve data root: {e}\n{WATCH_USAGE}");
                 return ExitCode::from(2);
             }
-        }
+        },
     };
-
-    let db_path = match resolve_state_db(state_root) {
-        Ok(p) => p,
+    let resolved = match config::resolve(&layout, config_path.as_deref(), &default_designer_mcp_bin()) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("bump-watcher watch: {e}");
             return ExitCode::from(2);
         }
     };
-    let db = match Db::open(&db_path) {
+
+    // No designer contact in dry-run; a placeholder is never called.
+    let designer = if dry_run {
+        Designer::new(vec!["true".into()]).unwrap()
+    } else {
+        match Designer::new(resolved.designer_command.clone()) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("bump-watcher watch: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    };
+    let db = match Db::open(&resolved.db_path) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("bump-watcher watch: open state db: {e}");
@@ -208,27 +169,21 @@ fn cmd_watch(mut args: impl Iterator<Item = String>) -> ExitCode {
         }
     };
 
-    let recon = Reconciler {
-        chain,
-        registry_root,
-        registry_name,
-        floor,
-        closure,
-    };
-    recon.watch(&designer, &db, Duration::from_secs(interval_secs), once, dry_run);
+    resolved
+        .reconciler
+        .watch(&designer, &db, resolved.interval, once, dry_run);
     ExitCode::SUCCESS
 }
 
-/// `<state-root>/bump-watcher/state.db`. State root is explicit, else
-/// resolved from the deploy environment ($URLINUX_DATA_ROOT + deploy.env).
-fn resolve_state_db(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
-    let state = match explicit {
-        Some(root) => root,
-        None => deploy_env::resolve_layout(None)
-            .map(|(layout, _)| layout.state())
-            .map_err(|e| format!("resolve state root: {e}"))?,
-    };
-    Ok(state.join("bump-watcher").join("state.db"))
+/// The designer-mcp binary shipped alongside this executable
+/// (`<exe-dir>/designer-mcp`), so a `cargo run` / deployed layout finds it
+/// without configuration. Overridable via the config's `designer_mcp`.
+fn default_designer_mcp_bin() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("designer-mcp")))
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "designer-mcp".to_string())
 }
 
 fn format_drift(d: &Drift) -> String {

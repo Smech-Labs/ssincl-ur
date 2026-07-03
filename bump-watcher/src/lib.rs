@@ -22,6 +22,7 @@ use std::path::Path;
 use autobuilder_rebuild::{Soname, classify_provides, classify_requires};
 use pkg_format::Manifest;
 
+pub mod config;
 pub mod db;
 pub mod seed;
 pub mod watch;

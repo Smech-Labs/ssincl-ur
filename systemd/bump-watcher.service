@@ -9,25 +9,22 @@ Environment=RUST_BACKTRACE=1
 Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
 EnvironmentFile=-%h/.config/urlinux/deploy.env
-# The winner set is derived every pass from the base registry pointers
-# (--registry-root's registry.toml + each recipes/<name>/recipe.toml), so
-# reverts are respected and there is no pins file to curate. Provider
-# sonames are read from the published repo chain (--repo, priority order).
-# For each STALE consumer, a release-bumped rebuild is filed into --closure
-# via designer-mcp redo, once per (consumer, provider, provider-nvr) --
-# dedup persisted in ${state-root}/bump-watcher/state.db. --state-root is
-# omitted: it defaults to <root>/state/bump-watcher from URLINUX_DATA_ROOT.
+# Everything is derived from URLINUX_DATA_ROOT and an optional config file
+# at <root>/config/bump-watcher.toml (pass --config to override). With no
+# config, the built-in default watches two layers -- base (<root>/recipes/
+# base -> <root>/repo/Base) and common (<root>/recipes/common ->
+# <root>/repo/Common). Each layer's winner set = its base registry pointers
+# (registry.toml + recipe.toml, reverts respected); providers are read
+# across all layer repos. For each STALE consumer a release-bumped rebuild
+# is filed into that layer's closure (abi-rebuilds-<registry>) via
+# designer-mcp redo, once per (consumer, provider, provider-nvr) -- dedup in
+# <root>/state/bump-watcher/state.db. The designer-mcp binary defaults to
+# the one shipped beside this executable. Seeded rebuilds build and become
+# proposals; landing them stays human-gated (no auto-promote).
 #
-# --registry-name defaults to the basename of --registry-root ("base"),
-# which must match a [[registry]] entry in the designer-mcp server config.
-# The target closure is created active on first need; seeded rebuilds build
-# and become proposals -- landing them stays human-gated (no auto-promote).
-ExecStart=%h/.cargo/bin/cargo run -p bump-watcher -- watch \
-    --repo ${URLINUX_DATA_ROOT}/repo/Base \
-    --registry-root ${URLINUX_DATA_ROOT}/recipes/base \
-    --closure abi-rebuilds \
-    --designer-mcp '%h/git/urlinux/target/debug/designer-mcp serve ${URLINUX_DATA_ROOT}' \
-    --interval 900
+# To watch more/other layers or tune the interval/floor, drop a
+# bump-watcher.toml under <root>/config (see bump-watcher/src/config.rs).
+ExecStart=%h/.cargo/bin/cargo run -p bump-watcher -- watch
 Restart=on-failure
 RestartSec=30
 KillSignal=SIGTERM
@@ -35,8 +32,8 @@ TimeoutStopSec=10
 
 # Opt-in: installed by `make install-units` but NOT in the default
 # `make enable` set. It files rebuilds into the designer continuously, so
-# enable it deliberately (dry-run first to preview: `cargo run -p
-# bump-watcher -- watch ... --once --dry-run`):
+# enable it deliberately (preview first: append `--once --dry-run` to the
+# ExecStart command and run it by hand):
 #   systemctl --user enable --now bump-watcher
 [Install]
 WantedBy=default.target

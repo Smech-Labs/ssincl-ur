@@ -5,9 +5,11 @@
 //! edge-triggered in-process cascade missed, regardless of how the bump
 //! landed.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use crate::Pins;
 
 use crate::db::{Db, SeedRecord};
 use crate::seed::{Designer, RedoReceipt};
@@ -28,20 +30,29 @@ impl Seeder for Designer {
     }
 }
 
-/// Static reconcile inputs.
-pub struct Reconciler {
-    /// Published repos in resolve-priority order (e.g. [Base, Common]).
-    pub chain: Vec<PathBuf>,
-    /// Canonical registry root (registry.toml + recipes/) -- the baseline
-    /// pins source.
+/// One watched layer: a canonical registry paired with its published repo
+/// and the closure its ABI rebuilds are filed into. A recipe's home registry
+/// determines both its baseline pin and where a `redo` clones + lands it, so
+/// each layer owns its own registry-scoped closure.
+pub struct Layer {
+    /// Canonical registry root (registry.toml + recipes/) -- pins source.
     pub registry_root: PathBuf,
     /// Registry name passed to designer-mcp redo/closure_create (must match
     /// the server's configured registry).
     pub registry_name: String,
+    /// This layer's published repo (provider sonames, priority by order).
+    pub repo: PathBuf,
+    /// Closure this layer's seeded rebuilds are filed into.
+    pub closure: String,
+}
+
+/// Static reconcile inputs: the watched layers plus an optional floor.
+pub struct Reconciler {
+    /// Layers in resolve-priority order (e.g. [base/Base, common/Common]).
+    /// Their repos form the provider chain; their registries the pin set.
+    pub layers: Vec<Layer>,
     /// Optional buildroot floor (suppresses toolchain sonames not in chain).
     pub floor: Option<PathBuf>,
-    /// Closure that seeded rebuilds are filed into.
-    pub closure: String,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -62,15 +73,24 @@ impl Reconciler {
         db: &Db,
         dry_run: bool,
     ) -> Result<Summary, String> {
-        let pins = registry_pins(&self.registry_root);
-        if pins.is_empty() {
-            return Err(format!(
-                "no registry pins under {} -- wrong --registry-root?",
-                self.registry_root.display()
-            ));
+        // Merged winner set across every layer's registry pointers; the
+        // first layer that owns a recipe wins, and owns its seeding (which
+        // registry to clone from, which closure to land in).
+        let mut pins = Pins::new();
+        let mut owner: BTreeMap<String, usize> = BTreeMap::new();
+        for (i, layer) in self.layers.iter().enumerate() {
+            for (name, nvr) in registry_pins(&layer.registry_root) {
+                if let std::collections::btree_map::Entry::Vacant(slot) = pins.entry(name.clone()) {
+                    owner.insert(name, i);
+                    slot.insert(nvr);
+                }
+            }
         }
-        let chain_refs: Vec<&Path> = self.chain.iter().map(PathBuf::as_path).collect();
-        let (winners, notes) = RepoAbi::load_pinned_chain(&chain_refs, &pins);
+        if pins.is_empty() {
+            return Err("no registry pins across layers -- wrong data root / config?".to_string());
+        }
+        let chain: Vec<&Path> = self.layers.iter().map(|l| l.repo.as_path()).collect();
+        let (winners, notes) = RepoAbi::load_pinned_chain(&chain, &pins);
         let floor = self.floor.as_deref().map(RepoAbi::load_disk_max).unwrap_or_default();
         let drift = compute_drift(&winners, &floor);
 
@@ -89,14 +109,8 @@ impl Reconciler {
         if stale.is_empty() {
             return Ok(summary);
         }
-        if !dry_run {
-            seeder.ensure_closure(
-                &self.closure,
-                Some(&self.registry_name),
-                "bump-watcher: automatic ABI-drift rebuilds",
-            )?;
-        }
 
+        let mut ensured: HashSet<usize> = HashSet::new();
         let mut redone: HashSet<&str> = HashSet::new();
         for d in &stale {
             let provider = d.bumped_provider.as_deref().unwrap_or("");
@@ -105,18 +119,32 @@ impl Reconciler {
                 summary.skipped += 1;
                 continue;
             }
+            let Some(&li) = owner.get(d.recipe.as_str()) else {
+                summary.notes.push(format!("{}: no owning layer, cannot seed", d.recipe));
+                continue;
+            };
+            let layer = &self.layers[li];
             if dry_run {
                 if redone.insert(d.recipe.as_str()) {
                     summary.seeded += 1;
                 }
                 continue;
             }
+            // Create the owning layer's closure once, lazily (only layers
+            // that actually have drift get a closure).
+            if ensured.insert(li) {
+                seeder.ensure_closure(
+                    &layer.closure,
+                    Some(&layer.registry_name),
+                    "bump-watcher: automatic ABI-drift rebuilds",
+                )?;
+            }
             // Redo the consumer at most once per pass; a second stale soname
             // (or a second provider) of the same consumer piggybacks on it,
             // recording its own signature so future passes skip it.
             let mut receipt = None;
             if !redone.contains(d.recipe.as_str()) {
-                match seeder.redo(&d.recipe, &self.registry_name, &self.closure) {
+                match seeder.redo(&d.recipe, &layer.registry_name, &layer.closure) {
                     Ok(r) => {
                         redone.insert(d.recipe.as_str());
                         summary.seeded += 1;
@@ -133,7 +161,7 @@ impl Reconciler {
                 provider,
                 provider_nvr,
                 soname: d.soname.as_str(),
-                closure: &self.closure,
+                closure: &layer.closure,
                 target_id: receipt.as_ref().map(|r| r.target_id.as_str()).unwrap_or(""),
                 release_bumped_to: receipt.as_ref().and_then(|r| r.release_bumped_to),
             })?;
@@ -278,11 +306,13 @@ mod tests {
         mk("gnutls", "bin", "3.8.13", 9, &[], &["libhogweed.so.6"]);
 
         let recon = Reconciler {
-            chain: vec![repo.path().to_path_buf()],
-            registry_root: reg.path().to_path_buf(),
-            registry_name: "native".into(),
+            layers: vec![Layer {
+                registry_root: reg.path().to_path_buf(),
+                registry_name: "native".into(),
+                repo: repo.path().to_path_buf(),
+                closure: "abi-rebuilds".into(),
+            }],
             floor: None,
-            closure: "abi-rebuilds".into(),
         };
         (reg, repo, recon)
     }

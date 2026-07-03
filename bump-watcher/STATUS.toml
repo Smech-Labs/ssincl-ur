@@ -1,9 +1,34 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/bump-watcher.md"
-progress_pct = 85
+progress_pct = 88
 last_updated = "2026-07-03"
 notes = """
+2026-07-03 (config-driven watch + PROVEN LIVE): `watch` is now config/data-
+root driven -- `watch [--config <file>] [--data-root <dir>] [--once]
+[--dry-run]`; every path derives from URLINUX_DATA_ROOT (deploy-env). It
+watches a LIST of (registry, repo) LAYERS from <root>/config/bump-watcher.
+toml (src/config.rs); with no file the default watches base (recipes/base
+-> repo/Base) + common (recipes/common -> repo/Common). Each recipe's home
+registry is tracked (watch::Layer owner map); a stale consumer is redone
+into its OWN layer's closure (abi-rebuilds-<registry>) with its own registry
+-- because a target's registry is inherited from its closure (fixed at
+create), base and common recipes CANNOT share one closure. designer-mcp
+binary defaults to the sibling of the running exe. `scan` unchanged.
+
+PROVEN LIVE: the service (run by maintainer) seeded gnutls (release ->10)
+into closure abi-rebuilds; it built against nettle 4.0 and is now PROMOTED.
+Full autonomous loop validated end to end. CAVEAT/known transient:
+registry_pins reads canonical recipe.toml release (redo bumps only the
+candidate), so after a redo-rebuild is promoted-but-not-yet-flushed-to-Base
++ not-yet-landed-in-canonical, the report still shows the consumer STALE ->
+but the dedup DB marks it SKIPPED (never re-seeds). Self-clears once the
+new N-V-R lands in Base + canonical recipe.toml catches up. Action is always
+correct (seed once per provider bump); report is briefly pessimistic in the
+promote->flush window. designer's own fresh pins already reflect the bumped
+release (gnutls 3.8.13-10) -- a future refinement could source winners from
+designer pin-generation instead of canonical recipe.toml.
+
 2026-07-03: autonomous reconciler LANDED (scan + watch). Level-triggered:
 recomputes ABI drift from repo state every pass, healing whatever the
 edge-triggered in-process cascade (designer runner.rs::cascade_abi_rebuilds)
