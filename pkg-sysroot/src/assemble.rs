@@ -43,6 +43,14 @@ pub struct AssembleRequest<'a> {
     /// `docs/design/closure-resolution.md`: a superseded higher N-V-R
     /// left on disk is never silently chosen over the named one.
     pub pins: &'a std::collections::BTreeMap<String, (String, u32)>,
+    /// Soft-pin mode. When `false` (closure/scratch default), a pin matched
+    /// nowhere is a hard `PackageNotFound` -- the named build is required.
+    /// When `true` (canonical registry builds), a pin matched nowhere falls
+    /// back to max-over-available, so a bootstrap dep whose registry N-V-R
+    /// is not built yet still resolves from the prior stage at its own
+    /// N-V-R. When the named build IS present it is selected over any
+    /// higher one in both modes -- the bug fix holds either way.
+    pub soft_pins: bool,
     /// Target directory for the assembled sysroot. Created if
     /// absent; pre-existing files are preserved (the user is
     /// responsible for clearing the dir if they want a clean
@@ -165,7 +173,7 @@ pub fn assemble_deferred_dir_chmod(
                     return;
                 }
                 let spec = &req.install[i];
-                match extract_one(spec, req.stage_repos, req.sysroot, req.pins) {
+                match extract_one(spec, req.stage_repos, req.sysroot, req.pins, req.soft_pins) {
                     Ok(r) => results.lock().unwrap().push(r),
                     Err(e) => {
                         let mut slot = first_err.lock().unwrap();
@@ -197,6 +205,7 @@ fn extract_one(
     stage_repos: &[&Path],
     sysroot: &Path,
     pins: &std::collections::BTreeMap<String, (String, u32)>,
+    soft: bool,
 ) -> Result<(InstalledPackage, u64, Vec<(PathBuf, u32)>), Error> {
     let (name, subpkg) = match spec.split_once('/') {
         Some((n, s)) => (n.to_string(), s.to_string()),
@@ -207,7 +216,7 @@ fn extract_one(
     // urlinux-built packages shadow the bootstrap seed. A pin binds
     // the resolution to one N-V-R (named-pointer selection).
     let (resolved_repo, manifest_path) =
-        resolve_manifest(stage_repos, &name, &subpkg, pins.get(&name))?;
+        resolve_manifest(stage_repos, &name, &subpkg, pins.get(&name), soft)?;
     let (manifest, manifest_sha256) = load_manifest(&manifest_path)?;
     let payload = repo_layout::data_path(resolved_repo, &manifest.payload.sha256)
         .map_err(|e| {
@@ -273,7 +282,10 @@ fn resolve_manifest<'a>(
     name: &str,
     subpkg: &str,
     pin: Option<&(String, u32)>,
+    soft: bool,
 ) -> Result<(&'a Path, PathBuf), Error> {
+    // First pass: honor the pin exactly, first repo that has the named
+    // N-V-R wins. A pin matched by no repo drops through to the fallback.
     let mut last_err: Option<Error> = None;
     for repo in stage_repos {
         let pkgs_dir = repo.join("pkgs");
@@ -283,6 +295,23 @@ fn resolve_manifest<'a>(
                 last_err = Some(e);
             }
             Err(e) => return Err(e),
+        }
+    }
+    // Soft fallback: the pinned N-V-R is absent from the WHOLE chain, so
+    // resolve by max-over-available instead (a canonical bootstrap dep not
+    // yet built at its registry N-V-R falls back to the prior stage). This
+    // is chain-level, not per-repo: only reached when no repo had the named
+    // build, so it never lets a higher build shadow a present named one.
+    if soft && pin.is_some() {
+        for repo in stage_repos {
+            let pkgs_dir = repo.join("pkgs");
+            match find_manifest(&pkgs_dir, name, subpkg, None) {
+                Ok(p) => return Ok((repo, p)),
+                Err(e @ Error::PackageNotFound { .. }) => {
+                    last_err = Some(e);
+                }
+                Err(e) => return Err(e),
+            }
         }
     }
     Err(last_err.unwrap_or(Error::PackageNotFound {
@@ -629,6 +658,45 @@ mod tests {
     }
 
     #[test]
+    fn resolve_manifest_soft_pin_falls_back_when_named_absent() {
+        // Canonical/bootstrap mode: the named 3.5.6 is not on disk (only a
+        // prior-stage 4.0.1). Hard pin -> PackageNotFound; soft pin -> the
+        // 4.0.1 fallback (max), so a bootstrap prior-stage dep still resolves.
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let d = repo.join("pkgs/openssl/lib/4.0.1/1/x86_64");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("pkg-meta"), b"x").unwrap();
+        let chain: Vec<&Path> = vec![repo];
+        let pin = ("3.5.6".to_string(), 14u32);
+
+        let hard = resolve_manifest(&chain, "openssl", "lib", Some(&pin), false);
+        assert!(
+            matches!(hard, Err(Error::PackageNotFound { .. })),
+            "hard pin miss must not resolve, got {hard:?}"
+        );
+        let (_, soft) = resolve_manifest(&chain, "openssl", "lib", Some(&pin), true).unwrap();
+        assert_eq!(soft, repo.join("pkgs/openssl/lib/4.0.1/1/x86_64/pkg-meta"));
+    }
+
+    #[test]
+    fn resolve_manifest_soft_pin_still_prefers_named_when_present() {
+        // Soft mode never lets a higher build shadow a present named one:
+        // with both 3.5.6 and 4.0.1 on disk, the pin still selects 3.5.6.
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        for ver in ["3.5.6", "4.0.1"] {
+            let d = repo.join("pkgs/openssl/lib").join(ver).join("14/x86_64");
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("pkg-meta"), b"x").unwrap();
+        }
+        let chain: Vec<&Path> = vec![repo];
+        let pin = ("3.5.6".to_string(), 14u32);
+        let (_, got) = resolve_manifest(&chain, "openssl", "lib", Some(&pin), true).unwrap();
+        assert_eq!(got, repo.join("pkgs/openssl/lib/3.5.6/14/x86_64/pkg-meta"));
+    }
+
+    #[test]
     fn find_manifest_pin_release_distinguishes_same_version() {
         // Same version, two releases; the pin names one exactly. Release is
         // part of the named pointer, so 3.5.6-11 and 3.5.6-14 are distinct.
@@ -658,6 +726,7 @@ mod tests {
             install: &install,
             sysroot: &sysroot,
             pins: &pins,
+            soft_pins: false,
         };
         let err = assemble(&req).unwrap_err();
         assert!(matches!(err, Error::NotADirectory(_)));
@@ -674,6 +743,7 @@ mod tests {
             install: &install,
             sysroot: &sysroot,
             pins: &pins,
+            soft_pins: false,
         };
         let err = assemble(&req).unwrap_err();
         assert!(matches!(err, Error::StageRepoEmpty { .. }));
@@ -774,6 +844,7 @@ mod tests {
             install: &install,
             sysroot: &sysroot,
             pins: &pins,
+            soft_pins: false,
         };
         let summary = assemble(&req).unwrap();
 

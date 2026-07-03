@@ -115,6 +115,12 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     //       single recipe.toml plus optional sidecars). No
     //       registry walk, no closure expansion. The run's
     //       `registry` field carries the sentinel value `_scratch`.
+    // Named-pointer build-dep pins. A canonical registry build pins every
+    // dep to the registry's current N-V-R (the registry is the named
+    // pointer); a scratch/closure build pins from the designer-stamped
+    // <closure_store>/pins.toml (filled below). Either way the worker
+    // selects the named build instead of max-over-available.
+    let mut canonical_pins: BTreeMap<String, (String, u32)> = BTreeMap::new();
     let recipe_owned: autobuilder_deps::RecipeRef = match &run.recipe_path {
         None => {
             let registry_cfg = cfg
@@ -123,6 +129,9 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
                 .find(|r| r.name == run.registry.as_str())
                 .ok_or_else(|| Error::RegistryUnknown(run.registry.as_str().to_string()))?;
             let mut registry = autobuilder_deps::load(&registry_cfg.local_path)?;
+            for (name, r) in &registry.recipes {
+                canonical_pins.insert(name.as_str().to_string(), (r.version.clone(), r.release as u32));
+            }
             let recipe_name = autobuilder_deps::RecipeName::from(job.recipe.as_str());
             registry.recipes.remove(&recipe_name).ok_or_else(|| {
                 Error::Publish {
@@ -185,6 +194,21 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     // scratch-class build (recipe_path is Some), so no TUF is rolled.
     let closure_store: Option<PathBuf> =
         store.run_closure_store(&job.run_id)?.map(PathBuf::from);
+
+    // Resolve the build-dep pins: a scratch/closure build reads the
+    // designer-stamped overlay from the closure store; a canonical build
+    // uses the registry's own N-V-R pointers captured above. Canonical pins
+    // are SOFT (fall back to max when the named N-V-R is not built yet, so a
+    // bootstrap round's prior-stage fallback still works); scratch pins are
+    // HARD (a missing in-flight build must not silently resolve elsewhere --
+    // designer pre-blocks such dependents).
+    let dep_pins: BTreeMap<String, (String, u32)> = if scratch {
+        load_closure_pins(closure_store.as_deref())
+    } else {
+        canonical_pins
+    };
+    let pins_soft = !scratch;
+
     let (publisher, publish_target) = make_publish_target(
         &cfg,
         &args.job_id,
@@ -219,6 +243,8 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             closure_store.as_deref(),
             &buildroot_cfg,
             &store,
+            &dep_pins,
+            pins_soft,
         )
         .inspect_err(|e| {
             // Classify before propagating so the executor's
@@ -551,6 +577,8 @@ fn run_real_pipeline(
     closure_store: Option<&Path>,
     buildroot_cfg: &crate::buildroot_config::BuildrootConfig,
     store: &dyn StateStore,
+    dep_pins: &BTreeMap<String, (String, u32)>,
+    pins_soft: bool,
 ) -> Result<Vec<ArtifactRef>, Error> {
     // Coarse build-phase progress for the job-detail view. The worker
     // is the only place that sees these boundaries (the daemon spawns
@@ -606,15 +634,9 @@ fn run_real_pipeline(
     let (winning_probes, probe_tools) =
         detect_probe_tools(&recipe.tree, &probes, &job_work, &cache_root, buildroot_cfg);
 
-    // Named-pointer build-dep pins for this closure (empty for canonical
-    // registry builds, which resolve against a single-version stage-dev;
-    // pinning those from the registry pointer is a documented follow-up in
-    // docs/design/closure-resolution.md).
-    let dep_pins = load_closure_pins(closure_store);
-
     phase_start("sysroot");
     let sysroot_started = Instant::now();
-    let (sysroot, closure_manifests, buildroot_inputs) = match assemble_sysroot_if_needed(&job_work, &cache_root, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY, &probe_tools, &buildroot_cfg.floor.base, &dep_pins)? {
+    let (sysroot, closure_manifests, buildroot_inputs) = match assemble_sysroot_if_needed(&job_work, &cache_root, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY, &probe_tools, &buildroot_cfg.floor.base, dep_pins, pins_soft)? {
         Some((dir, manifests, inputs)) => (Some(dir), manifests, inputs),
         None => (None, Vec::new(), Vec::new()),
     };
@@ -1091,6 +1113,7 @@ fn assemble_sysroot_if_needed(
     probe_tools: &[String],
     floor_base: &[String],
     pins: &BTreeMap<String, (String, u32)>,
+    pins_soft: bool,
 ) -> Result<Option<(PathBuf, Vec<pkg_format::Manifest>, Vec<pkg_format::provenance::InputRef>)>, Error> {
     // The buildroot is installed wholesale: every build's sysroot
     // starts as the full prior-stage set (all of stage0's
@@ -1274,6 +1297,7 @@ fn assemble_sysroot_if_needed(
                 install: &dev_install,
                 sysroot: &sysroot_dir,
                 pins,
+                soft_pins: pins_soft,
             },
         )
         .map_err(|e| Error::Publish {
@@ -1330,6 +1354,7 @@ fn assemble_sysroot_if_needed(
                     install: &host_install,
                     sysroot: &sysroot_dir,
                     pins,
+                    soft_pins: pins_soft,
                 },
             )
             .map_err(|e| Error::Publish {
@@ -1376,6 +1401,7 @@ fn assemble_sysroot_if_needed(
                     install: &tool_install,
                     sysroot: &sysroot_dir,
                     pins,
+                    soft_pins: pins_soft,
                 },
             )
             .map_err(|e| Error::Publish {

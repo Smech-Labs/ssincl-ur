@@ -117,17 +117,35 @@ Three seams:
    `build_cmp`.** Same: consume the pin map; stop deriving version by
    `max`-over-dirs.
 
-Canonical (non-closure) registry builds resolve deps purely by base
-`registry.toml` pointer -- promoting the pin from a load-time check to the actual
+Canonical (non-closure) registry builds resolve deps by the registry's own
+`name -> N-V-R` pointer -- promoting the pin from a load-time check to the actual
 selection input.
 
-### Open policy: failed-supersede cascade
+### Hard vs soft pins
+
+A pin has two miss behaviours, chosen per build:
+
+- **Hard** (closure/scratch builds): a pinned N-V-R matched by no repo in the
+  chain is a `PackageNotFound`. The named in-flight build is required; its
+  absence must not silently resolve elsewhere. Designer pre-blocks such
+  dependents (see below), so this is a backstop.
+- **Soft** (canonical registry builds): a pinned N-V-R absent from the *whole*
+  chain falls back to max-over-available. This preserves the bootstrap
+  prior-stage fallback -- a registry dep not yet built at its pinned N-V-R
+  resolves from the prior stage at that stage's own N-V-R -- while a named build
+  that *is* present is still selected over any higher one. The fallback is
+  chain-level (only when no repo has the named build), never per-repo, so it can
+  never let a higher build shadow a present named one.
+
+### Failed-supersede cascade (eager reblock)
 
 When a failed supersede drops an in-flight target's option, dependents already
-built in this closure now reference a vanished pointer. **Recommended: eager
-re-block** -- reopen dependent blocks so the closure snapshot stays coherent,
-rather than letting stale-input builds stand until a lazy rebuild. Cheap given
-the blocks machinery already exists; matches the fail-loud posture of the rule.
+built in this closure now reference a vanished pointer. Designer eagerly holds
+each `Proposed` dependent on a `WaitingOnTarget` block pointing at the failed
+target (`runner::reblock_dependents_on_dropped_option`, gated on the target
+having a prior passing attempt). When the target next passes and advances to
+`Proposed`, `auto_resolve_waiters_for` reopens the waiters to rebuild. `Promoted`
+dependents are human-gated -- surfaced, not touched.
 
 ## What does not change
 

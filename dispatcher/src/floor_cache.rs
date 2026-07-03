@@ -123,6 +123,7 @@ pub fn ensure_floor(
         install,
         sysroot: &tmp_tree,
         pins: &no_pins,
+        soft_pins: false,
     })
     .map_err(|e| publish(format!("floor assembly failed: {e}")))?;
 

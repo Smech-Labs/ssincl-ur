@@ -47,6 +47,7 @@ fn assemble_with_nonexistent_stage_repo_errors_cleanly() {
         install: &install,
         sysroot: &sysroot,
         pins: &pins,
+        soft_pins: false,
     };
     let err = assemble(&req).unwrap_err();
     assert!(matches!(err, Error::NotADirectory(_)));
@@ -66,6 +67,7 @@ fn assemble_with_no_packages_creates_empty_sysroot() {
         install: &install,
         sysroot: &sysroot,
         pins: &pins,
+        soft_pins: false,
     };
     let s = assemble(&req).expect("assemble with empty install set should succeed");
     assert!(s.installed.is_empty());
@@ -90,6 +92,7 @@ fn assemble_subpkg_syntax_resolves_to_name_slash_subpkg() {
         install: &install,
         sysroot: &sysroot,
         pins: &pins,
+        soft_pins: false,
     };
     let err = assemble(&req).unwrap_err();
     assert!(
