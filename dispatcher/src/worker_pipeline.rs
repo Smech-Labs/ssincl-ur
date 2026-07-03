@@ -1371,7 +1371,19 @@ fn assemble_sysroot_if_needed(
     if !host_only_names.is_empty() {
         let mut host_chain: Vec<&Path> = overlay_repos.clone();
         host_chain.push(stage0.root.as_path());
-        let host_install = install_specs_filtered(&host_only_names, &host_chain, host_subpkg, pins)?;
+        // Drop the self-pin: a recipe that host_only-depends on itself (rust's
+        // bootstrap snapshot) is stamped in pins.toml at its own target N-V-R,
+        // which is exactly the build that does not exist yet. Honoring it makes
+        // the exact-match pin resolve to nothing and defeats the fall-through
+        // to the prior-stage seed -- the whole point of a self-bootstrapping
+        // host_only. Other host_only names keep their legitimate pins.
+        let host_pins: BTreeMap<String, (String, u32)> = pins
+            .iter()
+            .filter(|(k, _)| k.as_str() != recipe.name.as_str())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let host_install =
+            install_specs_filtered(&host_only_names, &host_chain, host_subpkg, &host_pins)?;
         if !host_install.is_empty() {
             let (summary_host, pending_host) = pkg_sysroot::assemble_deferred_dir_chmod(
                 &pkg_sysroot::AssembleRequest {
@@ -3007,6 +3019,44 @@ mod tests {
         let specs = install_specs_filtered(&names, &chain, host_subpkg, &BTreeMap::new()).unwrap();
 
         assert_eq!(specs, vec!["rust/bin".to_string(), "rust/lib".to_string()]);
+    }
+
+    #[test]
+    fn host_only_self_pin_is_ignored_so_seed_resolves() {
+        // rust host_only-depends on itself. The closure stamps
+        // `rust = <target N-V-R>` in pins.toml (its own in-flight build),
+        // which does not exist on disk yet -- honoring that pin makes the
+        // host_only chain resolve to nothing (no cargo -> bootstrap fails).
+        // The self-pin must be stripped so the prior-stage seed (1.95.0-11)
+        // wins. Mirror the worker's filter here on the resolver primitive.
+        let tmp = tempfile::tempdir().unwrap();
+        let overlay = tmp.path().join("stage2");
+        let buildroot = tmp.path().join("stage1");
+        let seed = |root: &Path, name: &str, subpkg: &str, ver: &str, rel: u64| {
+            let meta = repo_layout::pkgs_path(root, name, subpkg, ver, rel, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        };
+        std::fs::create_dir_all(overlay.join("pkgs")).unwrap();
+        seed(&buildroot, "rust", "bin", "1.95.0", 11);
+        seed(&buildroot, "rust", "lib", "1.95.0", 11);
+
+        let names = vec!["rust".to_string()];
+        let chain: Vec<&Path> = vec![overlay.as_path(), buildroot.as_path()];
+
+        // With the self-pin honored the seed is invisible: the pinned N-V-R
+        // matches nothing on disk.
+        let mut pins = BTreeMap::new();
+        pins.insert("rust".to_string(), ("1.96.1".to_string(), 2));
+        let pinned = install_specs_filtered(&names, &chain, host_subpkg, &pins).unwrap();
+        assert!(pinned.is_empty(), "self-pin should resolve to nothing: {pinned:?}");
+
+        // Stripping the self-pin (what the worker does) falls through to the
+        // seed's run bits.
+        let stripped: BTreeMap<String, (String, u32)> =
+            pins.iter().filter(|(k, _)| k.as_str() != "rust").map(|(k, v)| (k.clone(), v.clone())).collect();
+        let resolved = install_specs_filtered(&names, &chain, host_subpkg, &stripped).unwrap();
+        assert_eq!(resolved, vec!["rust/bin".to_string(), "rust/lib".to_string()]);
     }
 
     #[test]
