@@ -1390,7 +1390,10 @@ fn assemble_sysroot_if_needed(
                     stage_repos: &host_chain,
                     install: &host_install,
                     sysroot: &sysroot_dir,
-                    pins,
+                    // Same self-pin-dropped map the enumeration used: with the
+                    // full pins the assembler would re-resolve the recipe's own
+                    // host_only at its unbuilt target N-V-R and fail hard.
+                    pins: &host_pins,
                     soft_pins: pins_soft,
                 },
             )
