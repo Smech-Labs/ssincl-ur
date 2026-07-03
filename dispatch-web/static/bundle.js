@@ -8921,18 +8921,24 @@
           d.repos.map((r) =>
             h(
               "tr",
-              null,
+              r.pending ? { class: "repo-pending" } : null,
               h(
                 "td",
                 null,
-                h(
-                  "a",
-                  { class: "id-repo", href: repoHref(r.name) },
-                  r.name,
-                ),
+                r.pending
+                  ? h("span", { class: "fg-mute" }, r.name)
+                  : h(
+                      "a",
+                      { class: "id-repo", href: repoHref(r.name) },
+                      r.name,
+                    ),
               ),
-              h("td", null, String(r.tuf_version)),
-              h("td", { class: "expires" }, r.tuf_expires),
+              h("td", null, r.pending ? "--" : String(r.tuf_version)),
+              h(
+                "td",
+                { class: "expires" },
+                r.pending ? h("span", { class: "fg-mute" }, "pending") : r.tuf_expires,
+              ),
               h("td", null, String(r.packages)),
               h("td", null, String(r.subpackages)),
               h("td", null, String(r.versions)),

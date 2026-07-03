@@ -45,6 +45,12 @@ pub struct RepoSummaryView {
     pub packages: u64,
     pub subpackages: u64,
     pub versions: u64,
+    /// True for a repo skeleton that exists (has a `metadata/` or
+    /// `pkgs/` subtree) but has not published TUF metadata yet -- listed
+    /// with zero counts so operators see declared-but-unbuilt repos
+    /// (e.g. a freshly wired `Common`, or the imported `Seed`).
+    #[serde(default)]
+    pub pending: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -160,7 +166,23 @@ pub fn load_view(repo_root: &Path) -> Result<ReposView, String> {
         let metadata_dir = path.join("metadata");
         let targets_path = metadata_dir.join("targets.json");
         if !targets_path.is_file() {
-            skipped.push(name);
+            // A repo skeleton (wired/created but nothing published yet)
+            // still carries a metadata/ or pkgs/ subtree -- surface it as
+            // pending/0-pkgs. A bare directory with neither is not a repo.
+            if metadata_dir.is_dir() || path.join("pkgs").is_dir() {
+                repos.push(RepoSummaryView {
+                    name,
+                    metadata_dir: metadata_dir.display().to_string(),
+                    tuf_version: 0,
+                    tuf_expires: String::new(),
+                    packages: 0,
+                    subpackages: 0,
+                    versions: 0,
+                    pending: true,
+                });
+            } else {
+                skipped.push(name);
+            }
             continue;
         }
         match summarise_repo(&name, &metadata_dir, &targets_path) {
@@ -346,6 +368,7 @@ fn summarise_repo(
         packages,
         subpackages,
         versions,
+        pending: false,
     })
 }
 
@@ -451,6 +474,32 @@ mod tests {
         assert_eq!(v.repos.len(), 1);
         assert_eq!(v.repos[0].name, "stage-dev");
         assert_eq!(v.skipped, vec!["stage0".to_string()]);
+    }
+
+    #[test]
+    fn lists_repo_skeleton_as_pending_with_zero_counts() {
+        let d = tempfile::tempdir().unwrap();
+        // A wired-but-unbuilt repo: has a pkgs/ subtree, no published
+        // targets.json yet. Must appear as pending, not skipped.
+        fs::create_dir_all(d.path().join("Common").join("pkgs")).unwrap();
+        // A bare directory (neither pkgs/ nor metadata/) is not a repo.
+        fs::create_dir_all(d.path().join("junk")).unwrap();
+        write_repo(d.path(), "Base", TARGETS_HELLO);
+
+        let v = load_view(d.path()).unwrap();
+        let names: Vec<&str> = v.repos.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["Base", "Common"]);
+
+        let common = v.repos.iter().find(|r| r.name == "Common").unwrap();
+        assert!(common.pending);
+        assert_eq!(common.packages, 0);
+        assert_eq!(common.tuf_version, 0);
+        assert!(common.tuf_expires.is_empty());
+
+        let base = v.repos.iter().find(|r| r.name == "Base").unwrap();
+        assert!(!base.pending);
+
+        assert_eq!(v.skipped, vec!["junk".to_string()]);
     }
 
     #[test]
