@@ -72,6 +72,11 @@ pub struct ReconcileOutcome {
     /// plus any proposal superseded on a just-promoted target. Each
     /// entry is `(name, proposal_id_str, target_id_str)`.
     pub superseded: Vec<(String, String, String)>,
+    /// Proposed targets we auto-abandoned because their candidate recipe
+    /// was reaped out from under them (the closure GC removed the
+    /// candidate dir while the target stayed `Proposed`, so it can never
+    /// advance). Each entry is `(name, target_id_str, reason)`.
+    pub abandoned: Vec<(String, String, String)>,
 }
 
 /// Walk `<canonical_root>/registry.toml`, and for each
@@ -124,6 +129,17 @@ pub fn reconcile_registry_set(
 /// it (so the multi-registry sweep doesn't advance a target against
 /// the wrong registry's tree). `None` keeps the single-root behaviour
 /// -- every same-named proposed target is a candidate.
+/// What to do with one `Proposed` target during the registry walk.
+enum Verdict {
+    /// Candidate matches canonical -- promote.
+    Promote,
+    /// Candidate was reaped -- self-heal to Abandoned, with a reason.
+    Abandon(String),
+    /// Leave Proposed (redo awaiting approval, or an unreadable side),
+    /// with a reason for the log.
+    Leave(String),
+}
+
 fn advance_proposed_against_registry(
     journal: &Journal,
     canonical_root: &Path,
@@ -155,18 +171,28 @@ fn advance_proposed_against_registry(
         let canonical = recipe_nvr(&canonical_root.join("recipes").join(name));
         for target in &matches {
             let verdict = match (&canonical, target.recipe_path.as_deref()) {
-                (Err(e), _) => Err(format!("canonical recipe unreadable: {e}")),
-                (Ok(_), None) => Err("target has no candidate recipe_path".to_string()),
+                (Err(e), _) => Verdict::Leave(format!("canonical recipe unreadable: {e}")),
+                (Ok(_), None) => {
+                    Verdict::Leave("target has no candidate recipe_path".to_string())
+                }
                 (Ok((_, cv, cr)), Some(dir)) => match recipe_nvr(Path::new(dir)) {
-                    Err(e) => Err(format!("candidate recipe unreadable: {e}")),
-                    Ok((_, v, r)) if v == *cv && r == *cr => Ok(()),
-                    Ok((_, v, r)) => Err(format!(
+                    // The candidate dir was reaped (closure GC) while the
+                    // target stayed Proposed; it can never advance, so
+                    // self-heal to Abandoned instead of re-logging it every
+                    // startup. Only NotFound -- a parse/permission error is
+                    // left Proposed (it may be transient or fixable).
+                    Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Verdict::Abandon(
+                        "candidate recipe reaped (dir gone); auto-abandoned".to_string(),
+                    ),
+                    Err(e) => Verdict::Leave(format!("candidate recipe unreadable: {e}")),
+                    Ok((_, v, r)) if v == *cv && r == *cr => Verdict::Promote,
+                    Ok((_, v, r)) => Verdict::Leave(format!(
                         "candidate {v}-{r} vs canonical {cv}-{cr}: redo awaiting approval"
                     )),
                 },
             };
             match verdict {
-                Ok(()) => {
+                Verdict::Promote => {
                     let withdrawn =
                         journal.promote_target_superseding_proposals(&target.id)?;
                     outcome
@@ -180,7 +206,15 @@ fn advance_proposed_against_registry(
                         ));
                     }
                 }
-                Err(reason) => outcome.left_proposed.push((
+                Verdict::Abandon(reason) => {
+                    journal.abandon_target(&target.id, "system:reconcile", &reason)?;
+                    outcome.abandoned.push((
+                        target.name.clone(),
+                        target.id.as_str().to_string(),
+                        reason,
+                    ));
+                }
+                Verdict::Leave(reason) => outcome.left_proposed.push((
                     target.name.clone(),
                     target.id.as_str().to_string(),
                     reason,
@@ -290,6 +324,11 @@ pub fn reconcile_and_log(
             for (name, id, reason) in &out.left_proposed {
                 eprintln!(
                     "{invocation_tag}: target {name} ({id}) left proposed: {reason}"
+                );
+            }
+            for (name, id, reason) in &out.abandoned {
+                eprintln!(
+                    "{invocation_tag}: target {name} ({id}) auto-abandoned: {reason}"
                 );
             }
             for (name, pid, tid) in &out.superseded {
@@ -545,6 +584,74 @@ mod tests {
     }
 
     #[test]
+    fn reaped_candidate_proposed_target_is_auto_abandoned() {
+        // The candidate dir was reaped (closure GC) while the target
+        // stayed Proposed. It can never advance, so reconcile self-heals
+        // it to Abandoned instead of re-logging it every startup.
+        let tmp = tempdir().unwrap();
+        let j = open_journal(tmp.path());
+        let c = seed_closure(&j, "stage1");
+        let canon = tmp.path().join("canonical");
+        write_recipe(&canon.join("recipes").join("bzip2"), "bzip2", "1.0", 1);
+        // Candidate path points at a dir that does not exist (reaped).
+        let gone = tmp.path().join("cand").join("bzip2");
+        let tid =
+            seed_target_at(&j, &c, "bzip2", TargetState::Proposed, gone.to_str().unwrap());
+        write_registry(&canon, &["bzip2"]);
+
+        let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
+        assert!(outcome.advanced.is_empty());
+        assert!(outcome.left_proposed.is_empty(), "{outcome:?}");
+        assert_eq!(outcome.abandoned.len(), 1);
+        assert_eq!(outcome.abandoned[0].0, "bzip2");
+        assert!(
+            outcome.abandoned[0].2.contains("reaped"),
+            "reason: {}",
+            outcome.abandoned[0].2
+        );
+
+        let t = j
+            .get_target(&crate::id::TargetId::from(tid.as_str()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(t.state, TargetState::Abandoned);
+
+        // Idempotent: a second pass finds no Proposed target and does
+        // not touch the now-Abandoned one.
+        let again = reconcile_registry_with_targets(&j, &canon).unwrap();
+        assert!(again.abandoned.is_empty(), "{again:?}");
+        assert!(again.left_proposed.is_empty(), "{again:?}");
+    }
+
+    #[test]
+    fn unreadable_but_present_candidate_stays_proposed() {
+        // A candidate whose recipe.toml exists but does not parse is a
+        // read error that is NOT NotFound -- leave it Proposed (it may be
+        // transient or fixable), do not abandon.
+        let tmp = tempdir().unwrap();
+        let j = open_journal(tmp.path());
+        let c = seed_closure(&j, "stage1");
+        let canon = tmp.path().join("canonical");
+        write_recipe(&canon.join("recipes").join("m4"), "m4", "1.0", 1);
+        let cand = tmp.path().join("cand").join("m4");
+        fs::create_dir_all(&cand).unwrap();
+        fs::write(cand.join("recipe.toml"), "this is not valid toml {{").unwrap();
+        let tid = seed_target_at(&j, &c, "m4", TargetState::Proposed, cand.to_str().unwrap());
+        write_registry(&canon, &["m4"]);
+
+        let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
+        assert!(outcome.abandoned.is_empty(), "{outcome:?}");
+        assert_eq!(outcome.left_proposed.len(), 1);
+        assert!(outcome.left_proposed[0].2.contains("unreadable"));
+
+        let t = j
+            .get_target(&crate::id::TargetId::from(tid.as_str()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(t.state, TargetState::Proposed);
+    }
+
+    #[test]
     fn promote_withdraws_the_targets_pending_proposal() {
         // NVR-equal advance must not strand the proposal it promotes
         // past -- the target ends Promoted with the proposal Withdrawn.
@@ -606,21 +713,25 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_recipes_leave_target_proposed() {
+    fn unreadable_recipes_leave_or_abandon_by_which_side_is_missing() {
         let tmp = tempdir().unwrap();
         let j = open_journal(tmp.path());
         let c = seed_closure(&j, "stage1");
         let canon = tmp.path().join("canonical");
-        // Registry lists both, but neither canonical recipe.toml
-        // exists; one target also has a dangling candidate path.
+        // m4: canonical recipe.toml missing -> no proof either way ->
+        // left proposed. zlib: canonical readable but candidate reaped
+        // -> can never advance -> auto-abandoned.
         write_recipe(&canon.join("recipes").join("zlib"), "zlib", "1.3", 1);
-        seed_target(&j, &c, "m4", TargetState::Proposed); // /abs/m4 missing
+        seed_target(&j, &c, "m4", TargetState::Proposed); // /abs/m4 missing (canonical too)
         seed_target(&j, &c, "zlib", TargetState::Proposed); // canonical ok, candidate missing
         write_registry(&canon, &["m4", "zlib"]);
 
         let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
         assert!(outcome.advanced.is_empty());
-        assert_eq!(outcome.left_proposed.len(), 2);
+        assert_eq!(outcome.left_proposed.len(), 1);
+        assert_eq!(outcome.left_proposed[0].0, "m4");
+        assert_eq!(outcome.abandoned.len(), 1);
+        assert_eq!(outcome.abandoned[0].0, "zlib");
     }
 
     #[test]
