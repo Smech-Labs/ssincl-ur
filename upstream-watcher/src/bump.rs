@@ -143,6 +143,19 @@ pub fn plan(recipe_text: &str, path: &Path, observed_raw: &str) -> Result<Option
     plan_inner(recipe_text, path, observed_raw, None)
 }
 
+/// [`plan`] with the per-recipe version `pack` snippet applied. The
+/// submit pipeline plans twice -- once to assess the version transition,
+/// once inside `bump_recipe` to rewrite the file -- and both must carry
+/// the pack so a packed-url recipe (sqlite) plans without erroring.
+pub fn plan_with_pack(
+    recipe_text: &str,
+    path: &Path,
+    observed_raw: &str,
+    pack: Option<&str>,
+) -> Result<Option<BumpPlan>, Error> {
+    plan_inner(recipe_text, path, observed_raw, pack)
+}
+
 /// [`plan`] with an optional per-recipe version `pack` transform: a Lua
 /// snippet that repacks a dotted version into the form the download url
 /// spells it (sqlite's `3.53.2` -> `3530200`). When set, the packed

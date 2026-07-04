@@ -255,7 +255,8 @@ fn submit_observed_store(
         path: recipe.clone(),
         source,
     })?;
-    let Some(plan) = bump::plan(&text, &recipe, &observed.raw)? else {
+    let Some(plan) = bump::plan_with_pack(&text, &recipe, &observed.raw, entry.pack.as_deref())?
+    else {
         store.set_last_seen(name, &observed.raw)?;
         return Ok(Outcome::AlreadyCurrent {
             observed: observed.raw,
