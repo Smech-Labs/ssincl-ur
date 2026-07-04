@@ -557,7 +557,10 @@ fn serve_data_dir_local_stages_derives_chain_from_repo_root() {
     let tmp = tempfile::tempdir().expect("tmp");
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
-    for repo in ["bootstrap-stage0", "bootstrap-stage1"] {
+    // Native-base chain naming (Seed -> Buildroot-N.M -> Base -> Common),
+    // per the seed/buildroot/base rework. Seed floors on the upstream RPMs
+    // (no repo buildroot); Buildroot-1.1 floors on Seed.
+    for repo in ["Seed", "Buildroot-1.1"] {
         let meta = tmp.path().join("repo").join(repo).join("metadata");
         std::fs::create_dir_all(&meta).unwrap();
         std::fs::write(
@@ -577,9 +580,10 @@ fn serve_data_dir_local_stages_derives_chain_from_repo_root() {
     let _ = child.wait();
     let (status, body) = result.expect("/local/stages");
     assert_eq!(status, 200, "body = {body}");
-    assert!(body.contains("\"stage0\""), "body = {body}");
-    assert!(body.contains("\"stage1\""), "body = {body}");
-    assert!(body.contains("\"buildroot_repo\":\"bootstrap-stage0\""), "body = {body}");
+    assert!(body.contains("\"repo_name\":\"Seed\""), "body = {body}");
+    assert!(body.contains("\"repo_name\":\"Buildroot-1.1\""), "body = {body}");
+    // The edge Buildroot-1.1 draws: it floors on Seed.
+    assert!(body.contains("\"buildroot_repo\":\"Seed\""), "body = {body}");
     assert!(body.contains("\"fixed_point\":null"), "body = {body}");
 }
 
