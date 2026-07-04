@@ -1462,6 +1462,7 @@ recipe_path = "{}"
                 name: "common".into(),
                 root: common_root.to_str().unwrap().into(),
                 consumes: vec!["base".into()],
+                ..Default::default()
             },
             crate::config::RegistryRoot {
                 name: "base".into(),

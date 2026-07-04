@@ -134,6 +134,14 @@ pub struct RegistryRoot {
     pub root: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub consumes: registry_graph::Consumes,
+    /// Stage repo scratch/closure builds in this registry publish to
+    /// (the dispatcher `[[stage_repos]].name`). When set, a build for a
+    /// closure in this registry uses it instead of the global
+    /// `scratch_stage_repo`, so the dispatcher can recover the build's
+    /// registry from its publish target and layer the consumed overlays.
+    /// Falls back to the global when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_repo: Option<String>,
 }
 
 /// Resolved name -> canonical-root map plus the default registry,
@@ -149,6 +157,10 @@ pub struct RegistrySet {
     /// return a closure's full build-input registry stack. Empty for
     /// legacy single-registry deployments (no consume edges).
     graph: registry_graph::ConsumeGraph,
+    /// Per-registry scratch publish stage repo (name -> stage repo), for
+    /// the registries that declare one. Empty means every registry falls
+    /// back to the global `scratch_stage_repo`.
+    stage_repos: Vec<(String, String)>,
 }
 
 impl RegistrySet {
@@ -165,7 +177,19 @@ impl RegistrySet {
             entries: vec![(name.clone(), root.into())],
             default: Some(name),
             graph,
+            stage_repos: Vec::new(),
         }
+    }
+
+    /// The scratch publish stage repo a closure in `closure_registry`
+    /// (`None` -> default) should use, if its registry declares one.
+    /// `None` means fall back to the global `scratch_stage_repo`.
+    pub fn stage_repo_for(&self, closure_registry: Option<&str>) -> Option<&str> {
+        let name = self.name_for(closure_registry)?;
+        self.stage_repos
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, s)| s.as_str())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -470,7 +494,12 @@ impl Config {
                 registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())
             }))
             .unwrap_or_default();
-            return RegistrySet { entries, default, graph };
+            let stage_repos = self
+                .registries
+                .iter()
+                .filter_map(|r| r.stage_repo.clone().map(|s| (r.name.clone(), s)))
+                .collect();
+            return RegistrySet { entries, default, graph, stage_repos };
         }
         match (
             self.effective_canonical_registry_name(),
@@ -485,6 +514,7 @@ impl Config {
                     entries: vec![(name.clone(), PathBuf::from(root))],
                     default: Some(name),
                     graph,
+                    stage_repos: Vec::new(),
                 }
             }
             _ => RegistrySet::default(),
@@ -936,6 +966,19 @@ mod tests {
             RegistrySet::single("base", "/r/base").resolve_stack(None),
             vec![PathBuf::from("/r/base")]
         );
+    }
+
+    #[test]
+    fn stage_repo_for_uses_declared_else_none() {
+        let mut cfg = consume_registry_config();
+        cfg.registries[1].stage_repo = Some("Staging".into()); // "staging"
+        let set = cfg.registry_set();
+        assert_eq!(set.stage_repo_for(Some("staging")), Some("Staging"));
+        // "dev" declares none -> None (caller falls back to the global).
+        assert_eq!(set.stage_repo_for(Some("dev")), None);
+        // default (dev) also None; unknown None.
+        assert_eq!(set.stage_repo_for(None), None);
+        assert_eq!(set.stage_repo_for(Some("ghost")), None);
     }
 
     #[test]

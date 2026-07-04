@@ -799,7 +799,7 @@ impl Runner {
                 eprintln!("designer: could not stamp closure pins: {e}");
             }
         }
-        match self.submit_build(&recipe_path, closure_store.as_deref()) {
+        match self.submit_build(target, &recipe_path, closure_store.as_deref()) {
             Ok((run_id, job_id)) => {
                 // Persist the run-id onto the attempt row before we
                 // begin waiting. If designer restarts mid-build, this
@@ -978,16 +978,36 @@ impl Runner {
         Ok(())
     }
 
+    /// The scratch publish stage repo for `target`'s closure: its
+    /// registry's declared `stage_repo`, else the global
+    /// `scratch_stage_repo`. Publishing to the registry's own stage repo
+    /// is what lets the dispatcher recover the build's registry (from
+    /// the publish target) and layer the consumed-registry overlays.
+    fn scratch_stage_repo_for(&self, target: &Target) -> Result<String, Error> {
+        let registry = self
+            .journal
+            .get_closure(&target.closure_id)?
+            .and_then(|c| c.registry);
+        Ok(self
+            .config
+            .registry_set()
+            .stage_repo_for(registry.as_deref())
+            .map(str::to_string)
+            .unwrap_or_else(|| self.config.scratch_stage_repo.clone()))
+    }
+
     /// Submit one scratch build and resolve its single job id. No
     /// waiting.
     fn submit_build(
         &self,
+        target: &Target,
         recipe_path: &Path,
         closure_store: Option<&Path>,
     ) -> Result<(String, JobId), Error> {
+        let stage_repo = self.scratch_stage_repo_for(target)?;
         let run = self.dispatcher.submit_scratch(
             recipe_path,
-            &self.config.scratch_stage_repo,
+            &stage_repo,
             closure_store,
             BuildMode::Release,
         )?;
@@ -3637,6 +3657,7 @@ recipe_path = "/abs/libxcrypt"
                 name: "common".into(),
                 root: common_canon.to_string_lossy().into(),
                 consumes: vec!["base".into()],
+                ..Default::default()
             },
             crate::config::RegistryRoot {
                 name: "base".into(),
@@ -3665,6 +3686,45 @@ recipe_path = "/abs/libxcrypt"
             pins.contains("openssl = \"4.0.1-1\""),
             "consuming registry (common) openssl must win over base 3.5.6-14, got:\n{pins}"
         );
+    }
+
+    #[test]
+    fn scratch_stage_repo_for_prefers_registry_stage_repo_over_global() {
+        let tmp = tempdir().unwrap();
+        let cand = tmp.path().join("cand/clang");
+        std::fs::create_dir_all(&cand).unwrap();
+        std::fs::write(
+            cand.join("recipe.toml"),
+            "[recipe]\nname = \"clang\"\nversion = \"21\"\nrelease = 1\nlicense_hint = \"MIT\"\n",
+        )
+        .unwrap();
+        let spec_body = format!(
+            "[closure]\nname = \"c\"\n\
+             [[seeds]]\nname = \"clang\"\nupstream = \"https://llvm.org/c.tar.xz\"\nrecipe_path = {:?}\n",
+            cand.to_string_lossy(),
+        );
+        let spec = ClosureSpec::parse_str(&spec_body).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", &spec_body);
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+
+        let closure = runner.journal.closure_by_name("c").unwrap().unwrap();
+        let clang =
+            runner.journal.target_by_name_in_closure(&closure.id, "clang").unwrap().unwrap();
+
+        // No registries configured -> the global scratch_stage_repo.
+        runner.config.scratch_stage_repo = "GlobalRepo".into();
+        assert_eq!(runner.scratch_stage_repo_for(&clang).unwrap(), "GlobalRepo");
+
+        // Default registry declares its own stage repo -> used instead.
+        runner.config.canonical_recipes_root = None;
+        runner.config.canonical_registry_name = None;
+        runner.config.registries = vec![crate::config::RegistryRoot {
+            name: "common".into(),
+            root: "/r/common".into(),
+            stage_repo: Some("Common".into()),
+            ..Default::default()
+        }];
+        assert_eq!(runner.scratch_stage_repo_for(&clang).unwrap(), "Common");
     }
 
     /// Build a closure with `openssl` and a `python` that build-deps it.
