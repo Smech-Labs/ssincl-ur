@@ -83,6 +83,11 @@ pub struct WatchEntry {
     /// (e.g. `return v.minor % 2 == 0` keeps a recipe on a stable
     /// even-minor series).
     pub track: Option<Track>,
+    /// Optional per-recipe version pack Lua snippet: repacks a dotted
+    /// version into the form the download url spells it (sqlite `3.53.2`
+    /// -> `3530200`) so the bump url deriver can rewrite it. A validated
+    /// snippet string; `None` for the dotted-url majority.
+    pub pack: Option<String>,
     pub config: WatchConfig,
     /// Designer `origin` for filed candidates. "upstream-watcher" for the
     /// watch loop; the on-demand `bump` subcommand overrides it (e.g.
@@ -278,6 +283,9 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
             closure,
             upstream_note: source_kind.provenance(),
             track,
+            // The watch-config file format does not carry pack/unpack;
+            // the live path is the DB (reconcile from the registry).
+            pack: None,
             config: WatchConfig {
                 source_kind,
                 upstream_url,

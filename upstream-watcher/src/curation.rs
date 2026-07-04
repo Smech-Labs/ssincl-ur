@@ -32,6 +32,12 @@ pub struct CurationEntry {
     pub pattern: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track: Option<String>,
+    /// Per-recipe version pack Lua snippet (dotted -> url form).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
+    /// Per-recipe version unpack Lua snippet (url form -> dotted).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unpack: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distro: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -77,6 +83,8 @@ pub fn export_curation(db: &Db) -> Result<String, Error> {
                 _ => {}
             }
             e.track = r.track.clone();
+            e.pack = r.pack.clone();
+            e.unpack = r.unpack.clone();
         }
         if disabled {
             e.disabled = true;
@@ -121,6 +129,20 @@ pub fn import_curation(db: &Db, text: &str, path: &Path) -> Result<ImportReport,
             db.set_backend(&name, "index", Some(url), e.pattern.as_deref(), e.track.as_deref())?;
         } else if let Some(t) = &e.track {
             db.set_track(&name, t)?;
+        }
+        if e.pack.is_some() || e.unpack.is_some() {
+            let check = |field: &str, src: &Option<String>| -> Result<(), Error> {
+                if let Some(s) = src {
+                    crate::lua::validate(s).map_err(|m| Error::WatchFile {
+                        path: path.to_path_buf(),
+                        message: format!("{name} {field}: {m}"),
+                    })?;
+                }
+                Ok(())
+            };
+            check("pack", &e.pack)?;
+            check("unpack", &e.unpack)?;
+            db.set_transforms(&name, e.pack.as_deref(), e.unpack.as_deref())?;
         }
         if e.disabled {
             db.disable(&name, e.reason.as_deref().unwrap_or(""))?;
@@ -215,5 +237,34 @@ mod tests {
         assert_eq!(cat["gnupg"].anitya.as_deref(), Some("gnupg2"));
         assert_eq!(cat["isl"].pattern.as_deref(), Some("isl-(.+)\\.tar"));
         assert!(cat["filesystem"].disabled);
+    }
+
+    #[test]
+    fn pack_unpack_round_trip_through_the_catalog() {
+        let db = Db::open_in_memory().unwrap();
+        watched(&db, "sqlite");
+        db.set_backend("sqlite", "anitya", Some("sqlite"), Some("Fedora"), None)
+            .unwrap();
+        let pack = "return string.format('%d%02d%02d00', v.major, v.minor, v.patch)";
+        db.set_transforms("sqlite", Some(pack), Some("return v.raw"))
+            .unwrap();
+
+        let exported = export_curation(&db).unwrap();
+        let fresh = Db::open_in_memory().unwrap();
+        watched(&fresh, "sqlite");
+        import_curation(&fresh, &exported, Path::new("c.toml")).unwrap();
+        let row = fresh.get("sqlite").unwrap().unwrap();
+        assert_eq!(row.pack.as_deref(), Some(pack));
+        assert_eq!(row.unpack.as_deref(), Some("return v.raw"));
+        assert_eq!(row.source, RowSource::Manual);
+    }
+
+    #[test]
+    fn import_rejects_a_syntactically_broken_pack() {
+        let db = Db::open_in_memory().unwrap();
+        watched(&db, "sqlite");
+        let catalog = "[sqlite]\nanitya = \"sqlite\"\npack = \"return v.major ==\"\n";
+        let err = import_curation(&db, catalog, Path::new("c.toml")).unwrap_err();
+        assert!(format!("{err}").contains("pack"), "{err}");
     }
 }

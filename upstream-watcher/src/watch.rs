@@ -62,12 +62,13 @@ pub struct SyncReport {
 /// unchanged slot's backoff and next-due alone.
 fn entry_sig(e: &WatchEntry) -> String {
     format!(
-        "{:?}|{}|{}|{}|{}",
+        "{:?}|{}|{}|{}|{}|{}",
         e.config.source_kind,
         e.config.upstream_url,
         e.track.as_ref().map(|t| t.to_string()).unwrap_or_default(),
         e.closure,
         e.config.poll_interval.as_secs(),
+        e.pack.as_deref().unwrap_or_default(),
     )
 }
 
@@ -282,7 +283,7 @@ fn submit_observed_store(
 
     let work = config.state_root.join("work").join(name);
     handoff::stage_candidate(&config.recipe_dir, &work)?;
-    bump::bump_recipe(&work, &observed, &sha, None)?;
+    bump::bump_recipe(&work, &observed, &sha, entry.pack.as_deref())?;
     let release = release_override.unwrap_or(1);
     if release != 1 {
         bump::set_release(&work, release)?;
@@ -1286,6 +1287,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             closure: "upstream-bumps".into(),
             upstream_note: "https://github.com/owner/repo (releases)".into(),
             track: None,
+            pack: None,
             config: github_cfg(base),
             origin: "upstream-watcher".into(),
         }
@@ -1399,6 +1401,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             closure: "c".into(),
             upstream_note: "n".into(),
             track: None,
+            pack: None,
             config: WatchConfig {
                 source_kind: SourceKind::ReleaseMonitoringOrg {
                     distro: "Fedora".into(),

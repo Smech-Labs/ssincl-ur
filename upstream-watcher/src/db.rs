@@ -18,13 +18,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::Error;
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
     (2, include_str!("../migrations/0002_events.sql")),
     (3, include_str!("../migrations/0003_regeneration.sql")),
     (4, include_str!("../migrations/0004_base_release.sql")),
+    (5, include_str!("../migrations/0005_version_transforms.sql")),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +128,12 @@ pub struct UpstreamRow {
     /// Release the in-flight candidate was stamped with; a regenerate
     /// re-submits at `base_release + 1`. None when none is in flight.
     pub base_release: Option<u32>,
+    /// Optional per-recipe Lua snippet packing a dotted version into the
+    /// url's form (sqlite `3.53.2` -> `3530200`); feeds the bump deriver.
+    pub pack: Option<String>,
+    /// Optional per-recipe Lua snippet unpacking the url's form back to
+    /// dotted; the reverse of `pack`, for an upstream reporting packed.
+    pub unpack: Option<String>,
 }
 
 impl UpstreamRow {
@@ -169,6 +176,8 @@ impl UpstreamRow {
             base_recipe_hash: None,
             regenerate_requested: false,
             base_release: None,
+            pack: None,
+            unpack: None,
         }
     }
 }
@@ -195,7 +204,7 @@ pub struct Db {
 const COLS: &str = "name, state, backend, backend_param, backend_extra, track, closure, \
      poll_interval, api_base, source, disable_reason, recipe_dir, added_at, last_seen, \
      last_poll, outcome, detail, flagged, consecutive_failures, available, behind_since, target, \
-     base_recipe_hash, regenerate_requested, base_release";
+     base_recipe_hash, regenerate_requested, base_release, pack, unpack";
 
 impl Db {
     pub fn open_or_init(path: &Path) -> Result<Self, Error> {
@@ -266,7 +275,7 @@ impl Db {
             &format!(
                 "INSERT OR IGNORE INTO upstreams ({COLS}) VALUES \
                  (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,\
-                  ?23,?24,?25)"
+                  ?23,?24,?25,?26,?27)"
             ),
             params![
                 row.name,
@@ -294,6 +303,8 @@ impl Db {
                 row.base_recipe_hash,
                 row.regenerate_requested as i64,
                 row.base_release.map(|v| v as i64),
+                row.pack,
+                row.unpack,
             ],
         )?;
         Ok(n > 0)
@@ -382,6 +393,22 @@ impl Db {
         self.conn.execute(
             "UPDATE upstreams SET track = ?2, source = 'manual' WHERE name = ?1",
             params![name, track],
+        )?;
+        Ok(())
+    }
+
+    /// Set the per-recipe version pack/unpack snippets (either may be
+    /// `None` to clear it), marking the row `manual` so `make export`
+    /// carries them.
+    pub fn set_transforms(
+        &self,
+        name: &str,
+        pack: Option<&str>,
+        unpack: Option<&str>,
+    ) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE upstreams SET pack = ?2, unpack = ?3, source = 'manual' WHERE name = ?1",
+            params![name, pack, unpack],
         )?;
         Ok(())
     }
@@ -549,6 +576,8 @@ fn row_from(r: &rusqlite::Row) -> rusqlite::Result<UpstreamRow> {
         base_recipe_hash: r.get(22)?,
         regenerate_requested: regenerate_requested != 0,
         base_release: base_release.map(|v| v as u32),
+        pack: r.get(25)?,
+        unpack: r.get(26)?,
     })
 }
 

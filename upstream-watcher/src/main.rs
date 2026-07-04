@@ -409,6 +409,7 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
         closure: closure.to_string(),
         upstream_note: config.source_kind.provenance(),
         track: None,
+        pack: None,
         config,
         origin: "upstream-watcher".to_string(),
     };
@@ -648,6 +649,7 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
         closure: opts.closure.clone(),
         upstream_note,
         track,
+        pack: None,
         config,
         origin: opts.origin.clone(),
     };

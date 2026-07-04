@@ -169,6 +169,13 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
         Some(t) => Some(Track::parse(t).map_err(|e| bad(e))?),
         None => None,
     };
+    let pack = match &row.pack {
+        Some(p) => {
+            crate::lua::validate(p).map_err(|e| bad(format!("version pack: {e}")))?;
+            Some(p.clone())
+        }
+        None => None,
+    };
     let poll_interval = row
         .poll_interval
         .map(Duration::from_secs)
@@ -182,6 +189,7 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
         closure: row.closure.clone().unwrap_or_else(|| defaults.closure.clone()),
         upstream_note: source_kind.provenance(),
         track,
+        pack,
         config: WatchConfig {
             source_kind,
             upstream_url,
