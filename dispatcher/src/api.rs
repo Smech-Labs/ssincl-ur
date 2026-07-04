@@ -773,6 +773,11 @@ async fn converge_status(
                             &reg.name,
                             &reg.default_stage_repo,
                         );
+                        let consumed_roots = crate::config::consumed_repo_roots_for(
+                            &registries,
+                            &stage_repos,
+                            &reg.name,
+                        );
                         crate::convergence::convergence_status(
                             &reg.name,
                             &registry,
@@ -781,6 +786,7 @@ async fn converge_status(
                             &guards,
                             now,
                             &backoff,
+                            &consumed_roots,
                         )
                     }
                     Err(e) => crate::convergence::ConvergenceStatus {

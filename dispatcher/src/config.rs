@@ -375,14 +375,39 @@ impl Config {
     /// minus the build's own registry (already the closure store /
     /// stage-dev), highest precedence first.
     pub fn consumed_repo_roots(&self, registry: &str) -> Vec<PathBuf> {
-        self.consume_graph()
-            .resolve_stack(registry)
-            .unwrap_or_default()
-            .into_iter()
-            .skip(1)
-            .filter_map(|n| self.repo_root_for_registry(&n).map(Path::to_path_buf))
-            .collect()
+        consumed_repo_roots_for(&self.registries, &self.stage_repos, registry)
     }
+}
+
+/// Ordered published-repo roots the registries `registry` consumes,
+/// highest precedence first, resolved from bare config slices (so both
+/// [`Config`] and the API layer's `AppState`, which holds the slices
+/// but not a whole `Config`, share one implementation). The build's own
+/// registry is dropped -- callers already have its stage-dev / store.
+pub fn consumed_repo_roots_for(
+    registries: &[RegistryConfig],
+    stage_repos: &[StageRepoConfig],
+    registry: &str,
+) -> Vec<PathBuf> {
+    let graph = registry_graph::ConsumeGraph::build(
+        registries
+            .iter()
+            .map(|r| registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())),
+    )
+    .unwrap_or_default();
+    graph
+        .resolve_stack(registry)
+        .unwrap_or_default()
+        .into_iter()
+        .skip(1)
+        .filter_map(|n| {
+            let rc = registries.iter().find(|r| r.name == n)?;
+            stage_repos
+                .iter()
+                .find(|s| s.name == rc.default_stage_repo)
+                .map(|s| s.root.clone())
+        })
+        .collect()
 }
 
 fn default_worker_run_pipeline() -> bool {

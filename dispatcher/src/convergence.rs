@@ -11,7 +11,7 @@
 //! adapter the daemon driver and `dispatch-cli converge` actually call.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use autobuilder_api::JobState;
 use autobuilder_deps::{RecipeName, Registry};
@@ -94,9 +94,30 @@ pub struct ConvergencePlan {
 /// build order that produces the urlinux tool first; the edge is
 /// dropped and the seed copy stands in, rather than deadlocking
 /// convergence.
+/// [`plan_with_available`] with no consumed repos -- the root-registry
+/// case. Retained as a test convenience; production always resolves a
+/// registry's consume stack and calls `plan_with_available` directly.
+#[cfg(test)]
 pub fn plan<F>(recipes: &[PlanInput<'_>], is_built: F) -> ConvergencePlan
 where
     F: Fn(&RecipeName) -> bool,
+{
+    plan_with_available(recipes, is_built, |_| false)
+}
+
+/// Like [`plan`], but a `needed`/`host` dep also counts as satisfied
+/// when `is_available` says so -- used for a registry that `consumes`
+/// another: a dep provided by a lower registry's repo (and so absent
+/// from this registry's recipe set and its own stage repo) is not a
+/// blocker. `is_available` is only consulted for deps not built here.
+pub fn plan_with_available<F, G>(
+    recipes: &[PlanInput<'_>],
+    is_built: F,
+    is_available: G,
+) -> ConvergencePlan
+where
+    F: Fn(&RecipeName) -> bool,
+    G: Fn(&RecipeName) -> bool,
 {
     let built_set: BTreeSet<&RecipeName> = recipes
         .iter()
@@ -106,17 +127,19 @@ where
     let by_name: BTreeMap<&RecipeName, &PlanInput<'_>> =
         recipes.iter().map(|r| (r.name, r)).collect();
 
+    let satisfied = |d: &RecipeName| built_set.contains(d) || is_available(d);
+
     let mut plan = ConvergencePlan::default();
     for r in recipes {
         if built_set.contains(r.name) {
             plan.built.push(r.name.clone());
             continue;
         }
-        let needed_ok = r.build_deps.iter().all(|d| built_set.contains(d));
+        let needed_ok = r.build_deps.iter().all(&satisfied);
         let host_ok = r
             .host_deps
             .iter()
-            .all(|d| host_dep_satisfied(d, r.name, &by_name, &built_set));
+            .all(|d| host_dep_satisfied(d, r.name, &by_name, &built_set, &is_available));
         if needed_ok && host_ok {
             plan.buildable.push(r.name.clone());
         } else {
@@ -133,13 +156,16 @@ where
 /// built, or it is part of a build cycle through `target` and so
 /// covered by the stage0 seed copy of the tool (the edge is dropped).
 /// Only host-only edges are relaxed this way; `needed` deps stay hard.
-fn host_dep_satisfied(
+fn host_dep_satisfied<G: Fn(&RecipeName) -> bool>(
     dep: &RecipeName,
     target: &RecipeName,
     by_name: &BTreeMap<&RecipeName, &PlanInput<'_>>,
     built_set: &BTreeSet<&RecipeName>,
+    is_available: &G,
 ) -> bool {
-    built_set.contains(dep) || dep_reaches(dep, target, by_name, built_set)
+    built_set.contains(dep)
+        || is_available(dep)
+        || dep_reaches(dep, target, by_name, built_set)
 }
 
 /// True when `dep` transitively build-depends on `target` through the
@@ -221,10 +247,39 @@ pub fn recipe_built_at_nvr(
     false
 }
 
+/// Whether some build of `name` exists in `root` -- any subpackage at
+/// any N-V-R. A consumed dep (e.g. `filesystem` from `base` when planning
+/// `common`) has no N-V-R in the consuming registry, so this presence
+/// check, not [`recipe_built_at_nvr`], is what proves it available. A
+/// missing / empty `pkgs/<name>/` reads as absent (same safe direction).
+pub fn pkg_name_present(root: &Path, name: &str) -> bool {
+    let pkgs_dir = root.join("pkgs").join(name);
+    let Ok(entries) = std::fs::read_dir(&pkgs_dir) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .any(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+}
+
+/// True when `dep` is provided by any of the `consumed` repos (the
+/// registries this one reads build inputs from). Used to relax the
+/// convergence planner's needed/host checks for a layered registry.
+fn available_in_consumed(consumed: &[PathBuf], dep: &RecipeName) -> bool {
+    consumed.iter().any(|root| pkg_name_present(root, dep.as_str()))
+}
+
 /// Adapter the driver calls: build the planner inputs + built-state
 /// set from a loaded `Registry` and the on-disk stage repo, then run
 /// [`plan`]. `arch` is the target architecture (e.g. "x86_64").
-pub fn plan_registry(registry: &Registry, stage_root: &Path, arch: &str) -> ConvergencePlan {
+/// `consumed_roots` are the published repos of the registries this one
+/// consumes; deps they provide don't block (empty for a root registry).
+pub fn plan_registry(
+    registry: &Registry,
+    stage_root: &Path,
+    arch: &str,
+    consumed_roots: &[PathBuf],
+) -> ConvergencePlan {
     let built: BTreeSet<&RecipeName> = registry
         .recipes
         .values()
@@ -240,7 +295,11 @@ pub fn plan_registry(registry: &Registry, stage_root: &Path, arch: &str) -> Conv
             host_deps: &r.build_deps_host_only,
         })
         .collect();
-    plan(&inputs, |n| built.contains(n))
+    plan_with_available(
+        &inputs,
+        |n| built.contains(n),
+        |n| available_in_consumed(consumed_roots, n),
+    )
 }
 
 /// A blocked recipe and the build-deps it is still waiting on.
@@ -282,7 +341,9 @@ pub struct ConvergenceStatus {
 /// Compute the convergence status of `registry` against `stage_root`.
 /// `guards` / `now` / `backoff` drive the `suppressed` set (the same
 /// inputs the driver's [`select_dispatch`] uses, so the read view never
-/// disagrees with what the daemon dispatches).
+/// disagrees with what the daemon dispatches). `consumed_roots` relaxes
+/// the blocked check for deps a consumed registry provides.
+#[allow(clippy::too_many_arguments)]
 pub fn convergence_status(
     registry_name: &str,
     registry: &Registry,
@@ -291,6 +352,7 @@ pub fn convergence_status(
     guards: &JobGuards,
     now: i64,
     backoff: &BackoffCfg,
+    consumed_roots: &[PathBuf],
 ) -> ConvergenceStatus {
     let built: BTreeSet<&RecipeName> = registry
         .recipes
@@ -307,7 +369,8 @@ pub fn convergence_status(
             host_deps: &r.build_deps_host_only,
         })
         .collect();
-    let plan = plan(&inputs, |n| built.contains(n));
+    let avail = |n: &RecipeName| available_in_consumed(consumed_roots, n);
+    let plan = plan_with_available(&inputs, |n| built.contains(n), avail);
     let by_name: BTreeMap<&RecipeName, &PlanInput<'_>> =
         inputs.iter().map(|r| (r.name, r)).collect();
     let names = |v: &[RecipeName]| v.iter().map(|n| n.as_str().to_string()).collect();
@@ -319,11 +382,11 @@ pub fn convergence_status(
             let needed = r
                 .build_deps_needed
                 .iter()
-                .filter(|d| !built.contains(d));
+                .filter(|d| !built.contains(d) && !avail(d));
             let host = r
                 .build_deps_host_only
                 .iter()
-                .filter(|d| !host_dep_satisfied(d, &r.name, &by_name, &built));
+                .filter(|d| !host_dep_satisfied(d, &r.name, &by_name, &built, &avail));
             let waiting_on = needed
                 .chain(host)
                 .map(|d| d.as_str().to_string())
@@ -762,6 +825,40 @@ mod tests {
 
     fn names(v: &[&str]) -> Vec<RecipeName> {
         v.iter().map(|s| RecipeName::from(*s)).collect()
+    }
+
+    #[test]
+    fn consumed_dep_does_not_block_a_layered_registry() {
+        // `clang` needs `llvm` + `filesystem`, neither of which is a
+        // recipe of this registry (they live in a consumed one). Without
+        // availability they block; marked available (present downstairs)
+        // clang is buildable, matching the sysroot the worker assembles.
+        let clang = RecipeName::from("clang");
+        let deps = names(&["llvm", "filesystem"]);
+        let empty: Vec<RecipeName> = Vec::new();
+        let inputs = vec![PlanInput { name: &clang, build_deps: &deps, host_deps: &empty }];
+
+        let blocked = plan_with_available(&inputs, |_| false, |_| false);
+        assert_eq!(blocked.blocked, names(&["clang"]));
+        assert!(blocked.buildable.is_empty());
+
+        let ok = plan_with_available(&inputs, |_| false, |_| true);
+        assert_eq!(ok.buildable, names(&["clang"]));
+        assert!(ok.blocked.is_empty());
+    }
+
+    #[test]
+    fn pkg_name_present_detects_built_package_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        // filesystem is built (a subpkg dir under pkgs/); zlib is not.
+        std::fs::create_dir_all(root.join("pkgs/filesystem/data")).unwrap();
+        std::fs::create_dir_all(root.join("pkgs/empty")).unwrap(); // dir, no subpkg
+        assert!(pkg_name_present(root, "filesystem"));
+        assert!(!pkg_name_present(root, "zlib")); // absent
+        assert!(!pkg_name_present(root, "empty")); // present dir, no subpkg
+        assert!(available_in_consumed(&[root.to_path_buf()], &RecipeName::from("filesystem")));
+        assert!(!available_in_consumed(&[root.to_path_buf()], &RecipeName::from("zlib")));
     }
 
     /// Build a `PlanInput` list from (name, build_deps) pairs; no

@@ -929,7 +929,10 @@ fn compute_pass_plan(
             .collect();
         let guards = registry_guards(&rows, &reg_run_ids);
         let plan_started = std::time::Instant::now();
-        let registry_plan = crate::convergence::plan_registry(&registry, &stage.root, &cfg.arch);
+        let consumed_roots =
+            crate::config::consumed_repo_roots_for(registries, stage_repos, &reg.name);
+        let registry_plan =
+            crate::convergence::plan_registry(&registry, &stage.root, &cfg.arch, &consumed_roots);
         deploy_env::perf_log(&format!(
             "dispatcher: [converge] {} recipes={} load={load_ms} ms plan={} ms",
             reg.name,

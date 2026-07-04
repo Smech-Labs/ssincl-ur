@@ -172,7 +172,9 @@ impl<'a> DispatcherRoundEnv<'a> {
 
     fn progress(&self, repo: &str) -> Result<StageProgress, Error> {
         let root = self.repo_root(repo)?;
-        let plan = crate::convergence::plan_registry(self.registry, root, self.arch);
+        // The buildroot round forges the base registry, which consumes
+        // nothing -- no overlay repos to relax convergence against.
+        let plan = crate::convergence::plan_registry(self.registry, root, self.arch, &[]);
         Ok(StageProgress {
             built: plan.built.len(),
             remaining: plan.buildable.len() + plan.blocked.len(),
