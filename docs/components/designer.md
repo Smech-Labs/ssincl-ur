@@ -339,17 +339,36 @@ canonical_recipes_root = "data/recipes/dev"   # -> registry "dev"
 ```
 
 The multi-registry form lists each registry explicitly and names
-the default a closure with no `registry` uses:
+the default a closure with no `registry` uses. `default_registry`
+is a top-level key, so it precedes the `[[registries]]`
+array-of-tables (a bare key after them would parse into the last
+entry):
 
 ```toml
-[[registry]]
+default_registry = "dev"
+
+[[registries]]
 name = "dev"
 root = "data/recipes/dev"
-[[registry]]
+
+[[registries]]
 name = "staging"
 root = "data/recipes/staging"
-default_registry = "dev"
+consumes    = ["dev"]     # optional: also resolve build_deps against dev's outputs
+stage_repo  = "Staging"   # optional: publish this registry's scratch/closure builds here
 ```
+
+`consumes` names the registries whose published packages also
+satisfy this registry's build_deps (the shared `registry-graph`
+consume DAG; see [`../design/catalog.md`](../design/catalog.md)):
+a closure in `staging` resolves against `[staging, dev]`, so a dep
+built only in `dev` is not seeded as an unbuildable target.
+`stage_repo` is the dispatcher stage repo scratch/closure builds
+publish to; when set it overrides the global `scratch_stage_repo`
+for that registry's closures, so the dispatcher can recover the
+build's registry from its publish target and layer the consumed
+overlays. Both default off (no consume edges; the global stage
+repo).
 
 `Config::registry_set()` resolves either form into a `RegistrySet`
 (an empty `registries` list synthesizes a one-entry set from
