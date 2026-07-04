@@ -202,6 +202,11 @@ whose closure escapes the registry is a registry error.
 
 ## Orchestration
 
+The operator runbook for driving a full generation rollover -- decouple the
+blessed generation, update the registry, fill the wave, prove the
+triple-double, swap `base`/`common` -- is
+[`buildroot-rollover.md`](buildroot-rollover.md).
+
 At a glance, a wave forges one generation `N` of the native base by
 re-building the subset round over round until convergence:
 
