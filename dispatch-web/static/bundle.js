@@ -9182,11 +9182,7 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const [data, jobs] = await Promise.all([
-        api("/api/v1/converge/status"),
-        // Only running jobs feed buildingRecipeSet.
-        api("/api/v1/jobs?state=running").catch(() => []),
-      ]);
+      const data = await api("/api/v1/converge/status");
       clear(slot);
       if (!data || !data.length) {
         slot.appendChild(h("p", { class: "empty" }, "no registries configured"));
@@ -9197,10 +9193,21 @@
         slot.appendChild(h("p", { class: "empty" }, `no registry named ${registry}`));
         return root;
       }
-      const building = buildingRecipeSet(jobs);
-      for (const reg of shown) {
-        slot.appendChild(renderConvergenceRegistry(reg, building));
-      }
+      // "building now" is scoped to each registry's OWN converge builds:
+      // filter running jobs by registry server-side so a recipe's scratch
+      // build (registry "_scratch") or another registry's build -- which
+      // share the recipe name and may share the stage repo -- never read
+      // as building here.
+      const buildingSets = await Promise.all(
+        shown.map((reg) =>
+          api(`/api/v1/jobs?state=running&registry=${encodeURIComponent(reg.registry)}`)
+            .then(buildingRecipeSet)
+            .catch(() => new Set()),
+        ),
+      );
+      shown.forEach((reg, i) => {
+        slot.appendChild(renderConvergenceRegistry(reg, buildingSets[i]));
+      });
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
