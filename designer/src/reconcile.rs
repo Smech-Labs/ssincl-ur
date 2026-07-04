@@ -53,9 +53,6 @@ use crate::rows::Target;
 /// to the caller so the startup log can show each advance.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReconcileOutcome {
-    /// Targets we advanced from `Proposed` to `Promoted`. Each
-    /// entry is `(name, target_id_str)`.
-    pub advanced: Vec<(String, String)>,
     /// Registry entries with no matching `Proposed` target. Not an
     /// error -- could be a recipe whose target is already
     /// `Promoted` (the common case), a recipe scoped to a closure
@@ -80,14 +77,14 @@ pub struct ReconcileOutcome {
 }
 
 /// Walk `<canonical_root>/registry.toml`, and for each
-/// `[[recipe]] path = "recipes/<name>"` entry, advance any matching
-/// target in `Proposed` state to `Promoted` -- but only when the
-/// target's candidate recipe and the canonical recipe agree on
-/// version+release, i.e. the candidate demonstrably landed. A
-/// mismatch (redo awaiting approval) or an unreadable recipe on
-/// either side leaves the target Proposed. Idempotent: re-running
-/// against a journal where every target is already `Promoted` is a
-/// no-op.
+/// `[[recipe]] path = "recipes/<name>"` entry, resolve its matching
+/// `Proposed` targets. The reconcile NEVER promotes -- only a direct
+/// human approval may set a target `promoted`. It only auto-abandons a
+/// target that can never advance: its candidate was reaped, or its
+/// N-V-R already ships in canonical (obsolete/superseded). A candidate
+/// that disagrees with canonical (redo awaiting approval) or an
+/// unreadable recipe on either side leaves the target Proposed.
+/// Idempotent.
 ///
 /// Missing or empty `registry.toml` is not an error -- a fresh
 /// deployment may not have written one yet.
@@ -129,11 +126,14 @@ pub fn reconcile_registry_set(
 /// it (so the multi-registry sweep doesn't advance a target against
 /// the wrong registry's tree). `None` keeps the single-root behaviour
 /// -- every same-named proposed target is a candidate.
-/// What to do with one `Proposed` target during the registry walk.
+/// What to do with one `Proposed` target during the registry walk. The
+/// reconcile NEVER promotes -- only a direct human approval may set a
+/// target `promoted` -- so the only automated actions are abandon or
+/// leave.
 enum Verdict {
-    /// Candidate matches canonical -- promote.
-    Promote,
-    /// Candidate was reaped -- self-heal to Abandoned, with a reason.
+    /// Obsolete -- candidate reaped, or its N-V-R already ships in
+    /// canonical. Abandon it (superseding any pending proposal), with a
+    /// reason.
     Abandon(String),
     /// Leave Proposed (redo awaiting approval, or an unreadable side),
     /// with a reason for the log.
@@ -185,19 +185,30 @@ fn advance_proposed_against_registry(
                         "candidate recipe reaped (dir gone); auto-abandoned".to_string(),
                     ),
                     Err(e) => Verdict::Leave(format!("candidate recipe unreadable: {e}")),
-                    Ok((_, v, r)) if v == *cv && r == *cr => Verdict::Promote,
+                    // The candidate's N-V-R already ships in canonical. This
+                    // is NOT proof the operator accepted THIS candidate -- it
+                    // may be a coincidental N-V-R match or a seed aliasing the
+                    // canonical recipe -- so it must NEVER be promoted. Only a
+                    // direct human approval (promote::promote_proposal) may set
+                    // a target `promoted`. Auto-abandon it as obsolete instead.
+                    Ok((_, v, r)) if v == *cv && r == *cr => Verdict::Abandon(format!(
+                        "superseded: canonical already ships {v}-{r}; \
+                         auto-abandoned (promotion is human-only)"
+                    )),
                     Ok((_, v, r)) => Verdict::Leave(format!(
                         "candidate {v}-{r} vs canonical {cv}-{cr}: redo awaiting approval"
                     )),
                 },
             };
             match verdict {
-                Verdict::Promote => {
+                Verdict::Abandon(reason) => {
                     let withdrawn =
-                        journal.promote_target_superseding_proposals(&target.id)?;
-                    outcome
-                        .advanced
-                        .push((target.name.clone(), target.id.as_str().to_string()));
+                        journal.obsolete_target_superseding_proposals(&target.id, &reason)?;
+                    outcome.abandoned.push((
+                        target.name.clone(),
+                        target.id.as_str().to_string(),
+                        reason,
+                    ));
                     for pid in withdrawn {
                         outcome.superseded.push((
                             target.name.clone(),
@@ -205,14 +216,6 @@ fn advance_proposed_against_registry(
                             target.id.as_str().to_string(),
                         ));
                     }
-                }
-                Verdict::Abandon(reason) => {
-                    journal.abandon_target(&target.id, "system:reconcile", &reason)?;
-                    outcome.abandoned.push((
-                        target.name.clone(),
-                        target.id.as_str().to_string(),
-                        reason,
-                    ));
                 }
                 Verdict::Leave(reason) => outcome.left_proposed.push((
                     target.name.clone(),
@@ -297,10 +300,10 @@ pub fn read_registered_recipe_names(registry: &Path) -> Result<Option<Vec<String
 
 /// Convenience wrapper for binary startup paths: runs
 /// [`reconcile_registry_with_targets`] and emits a stderr line per
-/// advance. Swallows the result; reconciliation is best-effort at
-/// startup and never blocks the binary from running. Returns the
-/// number of advances so callers can decide whether to also log a
-/// summary.
+/// auto-abandon / left-proposed / superseded repair. Swallows the
+/// result; reconciliation is best-effort at startup and never blocks
+/// the binary from running. Returns the number of auto-abandons so
+/// callers can decide whether to also log a summary.
 ///
 /// `set` may be empty because not every deployment configures a
 /// registry; an empty set is a clean no-op (no reconcile possible, no
@@ -316,11 +319,6 @@ pub fn reconcile_and_log(
     }
     match reconcile_registry_set(journal, set) {
         Ok(out) => {
-            for (name, id) in &out.advanced {
-                eprintln!(
-                    "{invocation_tag}: reconciled target {name} ({id}): proposed -> promoted (canonical recipe matches candidate)"
-                );
-            }
             for (name, id, reason) in &out.left_proposed {
                 eprintln!(
                     "{invocation_tag}: target {name} ({id}) left proposed: {reason}"
@@ -333,10 +331,10 @@ pub fn reconcile_and_log(
             }
             for (name, pid, tid) in &out.superseded {
                 eprintln!(
-                    "{invocation_tag}: withdrew superseded proposal {pid} on promoted target {name} ({tid})"
+                    "{invocation_tag}: withdrew superseded proposal {pid} on target {name} ({tid})"
                 );
             }
-            out.advanced.len()
+            out.abandoned.len()
         }
         Err(e) => {
             eprintln!("{invocation_tag}: reconcile failed: {e}");
@@ -520,16 +518,20 @@ mod tests {
         let set = cfg.registry_set();
 
         let outcome = reconcile_registry_set(&j, &set).unwrap();
-        // Both advance, each against its own registry's tree. A single
-        // shared root would have stranded staging (2.0-1 vs dev's
-        // 1.0-1) in left_proposed -- the per-closure filter is what
-        // lets each advance correctly.
-        assert_eq!(outcome.advanced.len(), 2, "{outcome:?}");
+        // Both auto-abandon as superseded, each against its own registry's
+        // tree (candidate N-V-R already ships there). A single shared root
+        // would have stranded staging (2.0-1 vs dev's 1.0-1) in
+        // left_proposed -- the per-closure filter is what resolves each
+        // against the right tree.
+        assert_eq!(outcome.abandoned.len(), 2, "{outcome:?}");
         assert!(outcome.left_proposed.is_empty(), "{outcome:?}");
     }
 
     #[test]
-    fn advances_proposed_target_for_registered_recipe() {
+    fn obsoletes_proposed_target_whose_nvr_already_ships() {
+        // Candidate N-V-R already ships in canonical. The reconcile must
+        // NEVER promote (that reads as human acceptance) -- it auto-abandons
+        // the target as obsolete/superseded. Promotion is human-only.
         let tmp = tempdir().unwrap();
         let j = open_journal(tmp.path());
         let c = seed_closure(&j, "stage1");
@@ -538,9 +540,10 @@ mod tests {
         write_registry(&canon, &["m4"]);
 
         let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
-        assert_eq!(outcome.advanced.len(), 1);
-        assert_eq!(outcome.advanced[0].0, "m4");
-        assert_eq!(outcome.advanced[0].1, tid);
+        assert_eq!(outcome.abandoned.len(), 1);
+        assert_eq!(outcome.abandoned[0].0, "m4");
+        assert_eq!(outcome.abandoned[0].1, tid);
+        assert!(outcome.abandoned[0].2.contains("superseded"));
         assert!(outcome.no_proposed_target.is_empty());
         assert!(outcome.left_proposed.is_empty());
 
@@ -548,7 +551,7 @@ mod tests {
             .get_target(&crate::id::TargetId::from(tid.as_str()))
             .unwrap()
             .unwrap();
-        assert_eq!(t.state, TargetState::Promoted);
+        assert_eq!(t.state, TargetState::Abandoned);
     }
 
     #[test]
@@ -567,7 +570,7 @@ mod tests {
         write_registry(&canon, &["m4"]);
 
         let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
-        assert!(outcome.advanced.is_empty());
+        assert!(outcome.abandoned.is_empty());
         assert_eq!(outcome.left_proposed.len(), 1);
         assert_eq!(outcome.left_proposed[0].0, "m4");
         assert!(
@@ -600,7 +603,6 @@ mod tests {
         write_registry(&canon, &["bzip2"]);
 
         let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
-        assert!(outcome.advanced.is_empty());
         assert!(outcome.left_proposed.is_empty(), "{outcome:?}");
         assert_eq!(outcome.abandoned.len(), 1);
         assert_eq!(outcome.abandoned[0].0, "bzip2");
@@ -652,9 +654,10 @@ mod tests {
     }
 
     #[test]
-    fn promote_withdraws_the_targets_pending_proposal() {
-        // NVR-equal advance must not strand the proposal it promotes
-        // past -- the target ends Promoted with the proposal Withdrawn.
+    fn obsoleting_a_target_withdraws_its_pending_proposal() {
+        // Auto-abandoning an N-V-R-superseded target must not strand its
+        // pending proposal -- the target ends Abandoned (never Promoted)
+        // with the proposal Withdrawn.
         let tmp = tempdir().unwrap();
         let j = open_journal(tmp.path());
         let c = seed_closure(&j, "stage1");
@@ -664,10 +667,15 @@ mod tests {
         write_registry(&canon, &["m4"]);
 
         let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
-        assert_eq!(outcome.advanced.len(), 1);
+        assert_eq!(outcome.abandoned.len(), 1);
         assert_eq!(outcome.superseded.len(), 1);
         assert_eq!(outcome.superseded[0].1, pid);
         assert_eq!(proposal_state(&j, &pid), crate::model::ProposalState::Withdrawn);
+        let t = j
+            .get_target(&crate::id::TargetId::from(tid.as_str()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(t.state, TargetState::Abandoned);
     }
 
     #[test]
@@ -684,7 +692,7 @@ mod tests {
         write_registry(&canon, &["util-linux"]);
 
         let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
-        assert!(outcome.advanced.is_empty());
+        assert!(outcome.abandoned.is_empty());
         assert_eq!(outcome.superseded.len(), 1);
         assert_eq!(outcome.superseded[0].0, "util-linux");
         assert_eq!(outcome.superseded[0].1, pid);
@@ -727,7 +735,6 @@ mod tests {
         write_registry(&canon, &["m4", "zlib"]);
 
         let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
-        assert!(outcome.advanced.is_empty());
         assert_eq!(outcome.left_proposed.len(), 1);
         assert_eq!(outcome.left_proposed[0].0, "m4");
         assert_eq!(outcome.abandoned.len(), 1);
@@ -759,15 +766,15 @@ mod tests {
 
         let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
         assert!(
-            outcome.advanced.is_empty(),
-            "no Proposed target -> no advance; got {:?}",
-            outcome.advanced
+            outcome.abandoned.is_empty(),
+            "no Proposed target -> nothing auto-abandoned; got {:?}",
+            outcome.abandoned
         );
         assert_eq!(outcome.no_proposed_target.len(), 5);
     }
 
     #[test]
-    fn idempotent_on_already_promoted() {
+    fn idempotent_on_already_obsoleted() {
         let tmp = tempdir().unwrap();
         let j = open_journal(tmp.path());
         let c = seed_closure(&j, "stage1");
@@ -776,9 +783,9 @@ mod tests {
         write_registry(&canon, &["m4"]);
 
         let first = reconcile_registry_with_targets(&j, &canon).unwrap();
-        assert_eq!(first.advanced.len(), 1);
+        assert_eq!(first.abandoned.len(), 1);
         let second = reconcile_registry_with_targets(&j, &canon).unwrap();
-        assert!(second.advanced.is_empty());
+        assert!(second.abandoned.is_empty());
         assert_eq!(second.no_proposed_target.len(), 1);
     }
 
@@ -788,7 +795,7 @@ mod tests {
         let j = open_journal(tmp.path());
         let canon = tmp.path().join("missing");
         let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
-        assert!(outcome.advanced.is_empty());
+        assert!(outcome.abandoned.is_empty());
         assert!(outcome.no_proposed_target.is_empty());
     }
 
@@ -800,7 +807,7 @@ mod tests {
         fs::create_dir_all(&canon).unwrap();
         fs::write(canon.join("registry.toml"), "").unwrap();
         let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
-        assert!(outcome.advanced.is_empty());
+        assert!(outcome.abandoned.is_empty());
     }
 
     #[test]
@@ -821,12 +828,12 @@ mod tests {
         )
         .unwrap();
         let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
-        assert_eq!(outcome.advanced.len(), 1);
-        assert_eq!(outcome.advanced[0].0, "m4");
+        assert_eq!(outcome.abandoned.len(), 1);
+        assert_eq!(outcome.abandoned[0].0, "m4");
     }
 
     #[test]
-    fn multiple_closures_each_promoted() {
+    fn multiple_closures_each_obsoleted() {
         let tmp = tempdir().unwrap();
         let j = open_journal(tmp.path());
         let c1 = seed_closure(&j, "stage1");
@@ -837,8 +844,8 @@ mod tests {
         write_registry(&canon, &["m4"]);
 
         let outcome = reconcile_registry_with_targets(&j, &canon).unwrap();
-        assert_eq!(outcome.advanced.len(), 2);
-        let ids: Vec<&String> = outcome.advanced.iter().map(|(_, id)| id).collect();
+        assert_eq!(outcome.abandoned.len(), 2);
+        let ids: Vec<&String> = outcome.abandoned.iter().map(|(_, id, _)| id).collect();
         assert!(ids.contains(&&t1));
         assert!(ids.contains(&&t2));
     }

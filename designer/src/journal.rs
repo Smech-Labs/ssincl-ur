@@ -1812,6 +1812,29 @@ impl Journal {
         Ok(withdrawn)
     }
 
+    /// Auto-abandon a `proposed` target the reconcile found obsolete --
+    /// its candidate was reaped, or its N-V-R already ships in canonical
+    /// -- withdrawing any pending proposal in the same transaction with
+    /// `note`. This NEVER sets `promoted`: only a direct human approval
+    /// (`promote::promote_proposal`) may promote a target. Returns the
+    /// withdrawn proposal ids so the caller can log the repair.
+    pub fn obsolete_target_superseding_proposals(
+        &self,
+        id: &TargetId,
+        note: &str,
+    ) -> Result<Vec<ProposalId>, Error> {
+        let now = now_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
+            params![TargetState::Abandoned.as_str(), &now, id],
+        )?;
+        let withdrawn =
+            Self::withdraw_pending_for_target_tx(&tx, id, &now, "system:reconcile", note)?;
+        tx.commit()?;
+        Ok(withdrawn)
+    }
+
     /// Heal pass: withdraw every `pending` proposal whose target is
     /// already `promoted`. That pairing is never legitimate -- the
     /// only route to a fresh proposal is the runner pushing a target
