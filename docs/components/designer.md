@@ -130,6 +130,21 @@ The cleanest invariant: **designer never writes a Rust file**,
 **designer never runs `git`**. Three mechanical bans, three
 distinct human gates.
 
+**Only a direct human interaction may set a target to `promoted`.**
+No automated path -- not the startup registry reconcile, the
+converger, a watcher handoff, nor the runner loop -- may promote a
+target. The single promote code path is `promote::promote_proposal`,
+reached only from a human `proposal_decide` approve. In particular the
+startup reconcile (`reconcile::advance_proposed_against_registry`)
+**never promotes**: when a proposed target's candidate N-V-R already
+equals canonical's, that is *not* proof the operator accepted this
+candidate (it can be a coincidental match, or a seed aliasing the
+canonical recipe), so the target is auto-abandoned as
+obsolete/superseded -- a terminal state that does not read as
+acceptance -- never promoted. The reconcile's only automated actions
+are abandon-obsolete (a reaped candidate, or an N-V-R already in
+canonical) and leave-proposed (a genuine redo awaiting human review).
+
 ## Closures as the planning unit
 
 A **closure** is a long-lived goal: a named set of packages
@@ -156,6 +171,22 @@ upstream = "..."
 # Optional pin -- if absent, designer takes upstream latest matching
 # the version policy in the catalog.
 ```
+
+A seed may carry an optional `recipe_path` (an operator-provided
+starting recipe dir), and `candidate_submit` takes one too. **That
+path must resolve OUTSIDE `URLINUX_DATA_ROOT`; a path inside it is a
+hard error** (`reject_recipe_path_in_data_root`). A seed's `recipe_path`
+is used verbatim as the target's recipe path -- it is not copied -- so a
+path inside the data root would make the "candidate" *be*, or alias, a
+recipe in the canonical tree (`data/recipes/.../recipes/<name>`).
+Designer would then dispatch and reconcile the canonical recipe in
+place instead of an isolated copy: an unreviewed in-tree edit would be
+picked up as a build target. Seeds come from outside the data tree
+(a git checkout, an export dir); `redo` is the separate path that
+re-files an *existing* canonical recipe, and it clones into a fresh
+candidate under `data/designer/candidates/` rather than pointing at the
+canonical tree. There is no exemption for a "test" or "verify" closure
+-- every closure is real.
 
 Designer's planner expands seeds into a full transitive closure by
 asking each candidate target for its `build_deps.needed` (which
@@ -380,7 +411,9 @@ dispatch, and the startup reconcile sweep all resolve a closure's
 registry through this set; the reconcile sweep walks each
 registry's `registry.toml` against only the proposed targets whose
 closure resolves to it, so a same-named recipe proposed in two
-registries advances in the right one. A closure naming a registry
+registries is reconciled against the right one (the reconcile never
+promotes -- see [Autonomy tiers](#autonomy-tiers); it only
+auto-abandons an obsolete target or leaves it proposed). A closure naming a registry
 with no config entry is refused at approve time, and
 `closure_create`'s optional `registry` is validated against the
 set on the way in.
