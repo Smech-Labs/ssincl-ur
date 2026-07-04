@@ -679,7 +679,7 @@ fn load_closure<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         }
     };
     let registry_set = Config::read(&dirs.config_path).ok().map(|c| c.registry_set());
-    match closure::load_to_journal(&j, &spec, spec_path, registry_set.as_ref()) {
+    match closure::load_to_journal(&j, &spec, spec_path, &dirs.root, registry_set.as_ref()) {
         Ok(id) => {
             println!(
                 "designer load-closure: ok\n  closure:      {} (id {id})\n  seeds:        {}\n  data dir:     {}",

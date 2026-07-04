@@ -3288,7 +3288,7 @@ mod tests {
         let dirs = DataDirs::at(tmp_root.join("designer"));
         crate::init_data_dir(&dirs).unwrap();
         let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
-        let _cid = crate::closure::load_to_journal(&journal, spec, &spec_path, None).unwrap();
+        let _cid = crate::closure::load_to_journal(&journal, spec, &spec_path, Path::new("/nonexistent-data-root"), None).unwrap();
         Runner {
             journal,
             dispatcher: DispatcherClient::new(socket, "tok"),
@@ -4607,7 +4607,7 @@ recipe_path = "/abs/b"
 "#;
         let spec_path = write_spec(tmp.path(), "stage1-core", spec_body);
         let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let _cid = crate::closure::load_to_journal(&journal, &spec, &spec_path, None).unwrap();
+        let _cid = crate::closure::load_to_journal(&journal, &spec, &spec_path, Path::new("/nonexistent-data-root"), None).unwrap();
 
         let socket = tmp.path().join("d.sock");
         // Two targets x (POST + list-jobs + get-job)
@@ -4662,7 +4662,7 @@ recipe_path = "/abs/b"
         let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
         let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
         let spec = ClosureSpec::parse(&spec_path).unwrap();
-        let cid = crate::closure::load_to_journal(&journal, &spec, &spec_path, None).unwrap();
+        let cid = crate::closure::load_to_journal(&journal, &spec, &spec_path, Path::new("/nonexistent-data-root"), None).unwrap();
         journal
             .conn()
             .execute(

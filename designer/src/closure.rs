@@ -156,17 +156,54 @@ fn is_valid_closure_name(s: &str) -> bool {
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
 }
 
+/// Hard guard: a closure seed or operator-submitted candidate must
+/// point at a recipe OUTSIDE the data root. A path inside
+/// `URLINUX_DATA_ROOT` means the "candidate" is, or aliases, a recipe in
+/// the canonical tree (`data/recipes/.../recipes/<name>`), so designer
+/// would dispatch and reconcile the canonical recipe in place instead of
+/// an isolated copy -- exactly the footgun that let an unreviewed in-tree
+/// edit get treated as a build candidate and auto-advanced. There is no
+/// exemption (no "just a test / verify closure"): every closure is real.
+pub fn reject_recipe_path_in_data_root(recipe_path: &str, data_root: &Path) -> Result<(), Error> {
+    let root = data_root
+        .canonicalize()
+        .unwrap_or_else(|_| data_root.to_path_buf());
+    let candidate = Path::new(recipe_path);
+    let candidate_abs = candidate
+        .canonicalize()
+        .unwrap_or_else(|_| candidate.to_path_buf());
+    if candidate_abs.starts_with(&root) {
+        return Err(Error::ConfigInvalid {
+            field: "seed.recipe_path",
+            reason: format!(
+                "recipe path {recipe_path:?} is inside the data root {}; a closure seed or \
+                 submitted candidate must point at a recipe OUTSIDE URLINUX_DATA_ROOT -- \
+                 designer works on an isolated copy, never the canonical tree in place",
+                root.display()
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Apply a parsed spec to the journal: insert one `closures` row +
 /// one `targets` row per seed (at `topo_rank = 0`). Refuses if a
 /// closure with this name already exists; the operator should
-/// abandon-and-recreate explicitly to avoid silent overwrites.
+/// abandon-and-recreate explicitly to avoid silent overwrites. Every
+/// seed `recipe_path` is hard-checked to be outside `data_root`.
 pub fn load_to_journal(
     journal: &Journal,
     spec: &ClosureSpec,
     spec_path: &Path,
+    data_root: &Path,
     registry_set: Option<&RegistrySet>,
 ) -> Result<ClosureId, Error> {
     spec.validate()?;
+    for seed in &spec.seeds {
+        if let Some(rp) = seed.recipe_path.as_deref() {
+            reject_recipe_path_in_data_root(rp, data_root)?;
+        }
+    }
     if journal.closure_by_name(&spec.closure.name)?.is_some() {
         return Err(Error::ConfigInvalid {
             field: "closure.name",
@@ -886,6 +923,10 @@ pub fn submit_candidate_into_closure(
     origin: crate::model::Origin,
     registry_set: Option<&RegistrySet>,
 ) -> Result<SubmitOutcome, Error> {
+    // A submitted candidate is externally produced -- it must live outside
+    // the data root, never inside the canonical tree. (redo, which clones a
+    // canonical recipe into a fresh candidate, is a separate path.)
+    reject_recipe_path_in_data_root(&src_recipe_dir.to_string_lossy(), &dirs.root)?;
     let (recipe_name, version, release) = recipe_nvr(src_recipe_dir)?;
     if recipe_name != name {
         return Err(Error::ConfigInvalid {
@@ -1256,11 +1297,53 @@ upstream = "u2"
     }
 
     #[test]
+    fn reject_recipe_path_in_data_root_catches_in_tree_paths() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let inside = root.join("recipes/common/recipes/clang");
+        std::fs::create_dir_all(&inside).unwrap();
+        let err = reject_recipe_path_in_data_root(inside.to_str().unwrap(), root).unwrap_err();
+        assert!(format!("{err}").contains("inside the data root"), "{err}");
+        // A path outside the data root is fine.
+        assert!(reject_recipe_path_in_data_root("/home/dev/external/clang", root).is_ok());
+    }
+
+    #[test]
+    fn load_to_journal_rejects_a_seed_pointing_inside_the_data_root() {
+        // The exact footgun: a closure seeded against a recipe in the
+        // canonical tree (data/recipes/.../recipes/clang). Hard error,
+        // nothing written to the journal.
+        let tmp = tempdir().unwrap();
+        let data_root = tmp.path().join("data");
+        let inside = data_root.join("recipes/common/recipes/clang");
+        std::fs::create_dir_all(&inside).unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let spec = ClosureSpec {
+            closure: ClosureHeader {
+                name: "verify-common-clang".into(),
+                description: String::new(),
+                base_stage: String::new(),
+            },
+            seeds: vec![ClosureSeed {
+                name: "clang".into(),
+                upstream: "https://github.com/llvm/llvm-project".into(),
+                recipe_path: Some(inside.to_str().unwrap().to_string()),
+            }],
+        };
+        let err = load_to_journal(&j, &spec, Path::new("p"), &data_root, None).unwrap_err();
+        assert!(format!("{err}").contains("inside the data root"), "{err}");
+        assert!(
+            j.closure_by_name("verify-common-clang").unwrap().is_none(),
+            "guard must fire before any journal write"
+        );
+    }
+
+    #[test]
     fn load_to_journal_creates_closure_and_targets() {
         let j = Journal::open_in_memory().unwrap();
         let spec = ClosureSpec::parse_str(GNOME_TOML).unwrap();
         let cid =
-            load_to_journal(&j, &spec, Path::new("data/designer/closures/gnome/closure.toml"), None)
+            load_to_journal(&j, &spec, Path::new("data/designer/closures/gnome/closure.toml"), Path::new("/nonexistent-data-root"), None)
                 .unwrap();
 
         let closure = j.get_closure(&cid).unwrap().unwrap();
@@ -1283,8 +1366,8 @@ upstream = "u2"
         let j = Journal::open_in_memory().unwrap();
         let spec = ClosureSpec::parse_str(GNOME_TOML).unwrap();
         let path = Path::new("p");
-        load_to_journal(&j, &spec, path, None).unwrap();
-        let err = load_to_journal(&j, &spec, path, None).unwrap_err();
+        load_to_journal(&j, &spec, path, Path::new("/nonexistent-data-root"), None).unwrap();
+        let err = load_to_journal(&j, &spec, path, Path::new("/nonexistent-data-root"), None).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("already exists"), "{msg}");
     }
@@ -1293,7 +1376,7 @@ upstream = "u2"
     fn next_pending_target_works_against_loaded_closure() {
         let j = Journal::open_in_memory().unwrap();
         let spec = ClosureSpec::parse_str(GNOME_TOML).unwrap();
-        let cid = load_to_journal(&j, &spec, Path::new("p"), None).unwrap();
+        let cid = load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root"), None).unwrap();
         let next = j.next_pending_target(&cid).unwrap().unwrap();
         // Order is topo_rank ASC, name ASC -- "gnome-shell" < "mutter"
         assert_eq!(next.name, "gnome-shell");
@@ -1331,7 +1414,7 @@ recipe_path = "{}"
         );
         let spec = ClosureSpec::parse_str(&toml).unwrap();
         let j = Journal::open_in_memory().unwrap();
-        let cid = load_to_journal(&j, &spec, Path::new("p"), None).unwrap();
+        let cid = load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root"), None).unwrap();
 
         let pending = j
             .list_suggestions_by_state(crate::model::SuggestionState::Pending)
@@ -1380,7 +1463,7 @@ recipe_path = "{}"
         );
         let spec = ClosureSpec::parse_str(&toml).unwrap();
         let j = Journal::open_in_memory().unwrap();
-        let _cid = load_to_journal(&j, &spec, Path::new("p"), None).unwrap();
+        let _cid = load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root"), None).unwrap();
         let pending = j
             .list_suggestions_by_state(crate::model::SuggestionState::Pending)
             .unwrap();
@@ -1429,7 +1512,7 @@ recipe_path = "{}"
         let spec = ClosureSpec::parse_str(&toml).unwrap();
         let j = Journal::open_in_memory().unwrap();
         // Closure registry is unset -> resolves to the single set's default.
-        load_to_journal(&j, &spec, Path::new("p"), Some(&registry_set)).unwrap();
+        load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root"), Some(&registry_set)).unwrap();
 
         let pending = j
             .list_suggestions_by_state(crate::model::SuggestionState::Pending)
@@ -1501,7 +1584,7 @@ recipe_path = "{}"
         let spec = ClosureSpec::parse_str(&toml).unwrap();
         let j = Journal::open_in_memory().unwrap();
         // Closure registry unset -> resolves to the default ("common").
-        load_to_journal(&j, &spec, Path::new("p"), Some(&registry_set)).unwrap();
+        load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root"), Some(&registry_set)).unwrap();
 
         let pending = j
             .list_suggestions_by_state(crate::model::SuggestionState::Pending)
@@ -1532,7 +1615,7 @@ recipe_path = "{}"
         );
         let spec = ClosureSpec::parse_str(&toml).unwrap();
         let j = Journal::open_in_memory().unwrap();
-        let cid = load_to_journal(&j, &spec, Path::new("p"), None).unwrap();
+        let cid = load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root"), None).unwrap();
         // Closure + target inserted; suggestions empty.
         assert!(j.get_closure(&cid).unwrap().is_some());
         assert!(
