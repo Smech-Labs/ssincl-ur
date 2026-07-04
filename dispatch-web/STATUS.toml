@@ -3,8 +3,31 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-06-28"
+last_updated = "2026-07-03"
 notes = """
+2026-07-03: reference library (#/reference). New in-app viewer for the
+recipe-author design docs. src/reference.rs embeds docs/design/{recipes,
+dependency-kinds,probe-config,buildroot,naming,closure-resolution,trust}.md
+verbatim via include_str! (compile-time, so the served text can never drift
+from the tree -- no generated asset, no make target, no drift test; a renamed
+doc is a loud compile error in reference.rs). GET /reference.json
+(serve_reference) returns {docs:[{slug,title,markdown}]}, unauthenticated like
+recipe-schema.json (static public design text). SPA: a "reference" nav link
+(after topology), #/reference[/<slug>[/<anchor>]] routes, viewReference with a
+left doc rail + rendered article + right h2/h3 TOC rail. A small vanilla
+markdown renderer (mdRender/mdInline/mdParseList/mdSplitRow) covers exactly the
+subset the docs use -- ATX headings (id-anchored), fenced code, pipe tables,
+blockquotes, nested lists with wrapped-continuation-line merge, thematic
+breaks, inline code/bold/italic/links -- building real DOM via h() (no
+innerHTML, no injection surface). Doc-relative foo.md#anchor links reroute into
+the viewer; http links open _blank; in-page #anchor links scroll. style.css
+gains a .reference 3-column grid + .ref-* / .md-* prose rules (light-only,
+Dark-Reader-friendly), collapsing to one column under 60em. 2 reference unit
+tests + 211 lib green; bundle.js node --check clean; renderer validated in node
+over all 7 real docs (<10ms each, no hang). Deployed + verified live on
+localhost:8081 (restarted the dispatch-web user unit); dependency-kinds page
+screenshot-checked (sidebar/tables/lists/inline/TOC render correctly).
+
 2026-06-28: per-package tests view (#/tests, under the supply-chain nav menu
 beneath upstreams). New read-only endpoint GET /local/tests (src/package_tests.rs,
 LocalTests + load_tests_view) opens the dispatcher's orchestrator.db

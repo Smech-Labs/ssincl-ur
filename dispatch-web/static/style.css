@@ -1807,3 +1807,99 @@ button.chip mark.booked-term { font-size: inherit; }
 .search-hit .search-repo-tag { font-size: 0.85em; }
 .search-hit .search-recipe-reg { flex: 0 0 auto; font-size: 0.9em; }
 .search-hit .search-recipe-vr { flex: 0 0 auto; font-family: var(--mono); font-size: 0.9em; }
+
+/* -- Reference library (#/reference): embedded design-doc viewer -------- */
+.reference {
+  display: grid;
+  grid-template-columns: 14em minmax(0, 1fr) 14em;
+  gap: 1.5em;
+  align-items: start;
+}
+.ref-side, .ref-toc {
+  position: sticky;
+  top: 0.5em;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15em;
+  font-size: 0.9em;
+  max-height: calc(100vh - 1em);
+  overflow: auto;
+}
+.ref-side a, .ref-toc a {
+  color: var(--link);
+  text-decoration: none;
+  padding: 0.15em 0.4em;
+  border-radius: 3px;
+  border-left: 2px solid transparent;
+}
+.ref-side a:hover, .ref-toc a:hover { background: var(--bg-panel); }
+.ref-side a.ref-side-active {
+  border-left-color: var(--link);
+  background: var(--bg-panel);
+  font-weight: 600;
+}
+.ref-toc { font-family: var(--mono); font-size: 0.8em; }
+.ref-toc a { color: var(--fg-mute); }
+.ref-toc a.ref-toc-sub { padding-left: 1.2em; }
+
+/* Prose body: override the terminal-dense global table/heading defaults. */
+.ref-body { max-width: 52em; line-height: 1.5; }
+.ref-body h1 { font-size: 1.4em; margin: 0 0 0.5em; }
+.ref-body h2 {
+  font-size: 1.15em;
+  margin: 1.4em 0 0.4em;
+  padding-bottom: 0.2em;
+  border-bottom: 1px solid var(--border);
+}
+.ref-body h3 { font-size: 1.0em; margin: 1.1em 0 0.3em; }
+.ref-body h4, .ref-body h5, .ref-body h6 { font-size: 0.95em; margin: 1em 0 0.3em; }
+.ref-body p { margin: 0.6em 0; }
+.ref-body .md-list { margin: 0.5em 0; padding-left: 1.6em; }
+.ref-body .md-list li { margin: 0.2em 0; }
+.ref-body code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  background: #f1f1f1;
+  padding: 0.05em 0.3em;
+  border-radius: 3px;
+}
+.ref-body pre.md-pre {
+  font-family: var(--mono);
+  font-size: 0.85em;
+  background: #fcfcfc;
+  border: 1px solid var(--border);
+  padding: 0.6em 0.8em;
+  overflow-x: auto;
+  margin: 0.7em 0;
+}
+.ref-body pre.md-pre code { background: none; padding: 0; font-size: 1em; }
+.ref-body .md-quote {
+  margin: 0.7em 0;
+  padding: 0.1em 0.9em;
+  border-left: 3px solid var(--border);
+  color: var(--fg-mute);
+}
+.ref-body table.md-table {
+  table-layout: auto;
+  width: auto;
+  max-width: 100%;
+  margin: 0.8em 0;
+  display: block;
+  overflow-x: auto;
+}
+.ref-body table.md-table th,
+.ref-body table.md-table td {
+  font-family: inherit;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  vertical-align: top;
+}
+.ref-body hr { border: none; border-top: 1px solid var(--border); margin: 1.2em 0; }
+.ref-body a { color: var(--link); }
+
+@media (max-width: 60em) {
+  .reference { grid-template-columns: 1fr; }
+  .ref-side, .ref-toc { position: static; max-height: none; }
+  .ref-toc { display: none; }
+}

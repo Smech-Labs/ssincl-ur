@@ -11561,6 +11561,11 @@
         view = await viewUpstreams();
       } else if (parts[0] === "tests") {
         view = await viewTests();
+      } else if (parts[0] === "reference") {
+        view = await viewReference(
+          parts[1] ? decodeURIComponent(parts[1]) : undefined,
+          parts[2] ? decodeURIComponent(parts[2]) : undefined,
+        );
       } else {
         view = h(
           "section",
@@ -12364,6 +12369,7 @@
         ["#/cve", "cve"],
       ]),
       h("a", { href: "#/topology" }, "topology"),
+      h("a", { href: "#/reference" }, "reference"),
     );
   }
 
@@ -12396,6 +12402,390 @@
     );
     const body = await active[2]();
     return h("section", { class: "topology" }, bar, body);
+  }
+
+  // -- Reference library (docs/design markdown, rendered client-side) -
+
+  // The SPA ships no markdown dependency, so this is a small, deliberately
+  // partial CommonMark subset covering exactly what the design docs use:
+  // ATX headings, fenced code, pipe tables, blockquotes, nested lists,
+  // thematic breaks, paragraphs, and inline code/bold/italic/links. It
+  // builds real DOM via h() -- never innerHTML -- so there is no injection
+  // surface even though the source is trusted, embedded design text.
+
+  function slugifyAnchor(s) {
+    return String(s)
+      .toLowerCase()
+      .replace(/[^\w\s-]/g, "")
+      .trim()
+      .replace(/\s+/g, "-");
+  }
+
+  function mdLink(label, url) {
+    const kids = mdInline(label);
+    if (/^https?:\/\//.test(url)) {
+      return h(
+        "a",
+        { href: url, target: "_blank", rel: "noopener noreferrer" },
+        kids,
+      );
+    }
+    // A sibling design doc (foo.md or foo.md#anchor, possibly path-prefixed)
+    // routes into this same viewer when the slug is one we carry; otherwise
+    // it still forms a stable #/reference link (a Not-found body is clearer
+    // than a dead <a>).
+    const md = url.match(/([\w.-]+)\.md(?:#(.+))?$/);
+    if (md) {
+      const slug = md[1];
+      const anchor = md[2] ? `/${encodeURIComponent(slugifyAnchor(md[2]))}` : "";
+      return h(
+        "a",
+        { href: `#/reference/${encodeURIComponent(slug)}${anchor}` },
+        kids,
+      );
+    }
+    if (url.startsWith("#")) {
+      const id = slugifyAnchor(url.slice(1));
+      return h(
+        "a",
+        {
+          href: "#",
+          onclick: (e) => {
+            e.preventDefault();
+            const t = document.getElementById(id);
+            if (t) t.scrollIntoView();
+          },
+        },
+        kids,
+      );
+    }
+    return h("a", { href: url }, kids);
+  }
+
+  function mdInline(text) {
+    const nodes = [];
+    let buf = "";
+    let i = 0;
+    const flush = () => {
+      if (buf) {
+        nodes.push(buf);
+        buf = "";
+      }
+    };
+    while (i < text.length) {
+      const c = text[i];
+      if (c === "`") {
+        const end = text.indexOf("`", i + 1);
+        if (end !== -1) {
+          flush();
+          nodes.push(h("code", null, text.slice(i + 1, end)));
+          i = end + 1;
+          continue;
+        }
+      }
+      if (c === "[") {
+        const close = text.indexOf("]", i + 1);
+        if (close !== -1 && text[close + 1] === "(") {
+          const paren = text.indexOf(")", close + 2);
+          if (paren !== -1) {
+            flush();
+            nodes.push(
+              mdLink(text.slice(i + 1, close), text.slice(close + 2, paren)),
+            );
+            i = paren + 1;
+            continue;
+          }
+        }
+      }
+      if (c === "*" && text[i + 1] === "*") {
+        const end = text.indexOf("**", i + 2);
+        if (end !== -1) {
+          flush();
+          nodes.push(h("strong", null, mdInline(text.slice(i + 2, end))));
+          i = end + 2;
+          continue;
+        }
+      }
+      if ((c === "*" || c === "_") && text[i + 1] !== c && text[i + 1] !== " ") {
+        const end = text.indexOf(c, i + 1);
+        if (end !== -1 && end > i + 1 && text[end - 1] !== " ") {
+          flush();
+          nodes.push(h("em", null, mdInline(text.slice(i + 1, end))));
+          i = end + 1;
+          continue;
+        }
+      }
+      buf += c;
+      i++;
+    }
+    flush();
+    return nodes;
+  }
+
+  function mdSplitRow(row) {
+    let s = row.trim();
+    if (s.startsWith("|")) s = s.slice(1);
+    if (s.endsWith("|")) s = s.slice(0, -1);
+    const cells = [];
+    let cur = "";
+    for (let k = 0; k < s.length; k++) {
+      if (s[k] === "\\" && s[k + 1] === "|") {
+        cur += "|";
+        k++;
+        continue;
+      }
+      if (s[k] === "|") {
+        cells.push(cur);
+        cur = "";
+        continue;
+      }
+      cur += s[k];
+    }
+    cells.push(cur);
+    return cells.map((x) => x.trim());
+  }
+
+  const MD_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+
+  function mdIsTableDelim(line) {
+    return (
+      line != null &&
+      line.includes("-") &&
+      /^\s*\|?[\s:|-]+\|?\s*$/.test(line) &&
+      line.includes("|")
+    );
+  }
+
+  function mdIsBlockStart(line, next) {
+    if (line == null) return false;
+    if (/^\s*(#{1,6})\s+/.test(line)) return true;
+    if (/^\s*(```+|~~~+)/.test(line)) return true;
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) return true;
+    if (MD_ITEM.test(line)) return true;
+    if (/^\s*>/.test(line)) return true;
+    if (line.includes("|") && mdIsTableDelim(next)) return true;
+    return false;
+  }
+
+  function mdParseList(lines, start) {
+    const first = lines[start].match(MD_ITEM);
+    const baseIndent = first[1].length;
+    const ordered = /\d/.test(first[2]);
+    const listEl = h(ordered ? "ol" : "ul", { class: "md-list" });
+    let i = start;
+    while (i < lines.length) {
+      const m = lines[i].match(MD_ITEM);
+      if (!m || m[1].length < baseIndent) break;
+      if (m[1].length > baseIndent) {
+        const [sub, next] = mdParseList(lines, i);
+        (listEl.lastChild || listEl.appendChild(h("li"))).appendChild(sub);
+        i = next;
+        continue;
+      }
+      // Gather the item text plus any indented continuation lines (wrapped
+      // prose under a list marker). A more-indented item line starts a
+      // nested list; a same/shallower item line or a blank ends this item.
+      const parts = [m[3]];
+      i++;
+      let nestAt = -1;
+      while (i < lines.length) {
+        if (lines[i].trim() === "") {
+          if (MD_ITEM.test(lines[i + 1] || "")) i++;
+          break;
+        }
+        const cm = lines[i].match(MD_ITEM);
+        if (cm && cm[1].length <= baseIndent) break;
+        if (cm && cm[1].length > baseIndent) {
+          nestAt = i;
+          break;
+        }
+        parts.push(lines[i].trim());
+        i++;
+      }
+      const li = h("li", null, mdInline(parts.join(" ")));
+      listEl.appendChild(li);
+      if (nestAt !== -1) {
+        const [sub, next] = mdParseList(lines, nestAt);
+        li.appendChild(sub);
+        i = next;
+      }
+    }
+    return [listEl, i];
+  }
+
+  function mdRender(src) {
+    const lines = String(src).replace(/\r\n?/g, "\n").split("\n");
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (line.trim() === "") {
+        i++;
+        continue;
+      }
+      const fence = line.match(/^\s*(```+|~~~+)/);
+      if (fence) {
+        const marker = fence[1][0];
+        const buf = [];
+        i++;
+        const close = new RegExp("^\\s*" + "\\" + marker + "{3,}\\s*$");
+        while (i < lines.length && !close.test(lines[i])) {
+          buf.push(lines[i]);
+          i++;
+        }
+        i++;
+        out.push(h("pre", { class: "md-pre" }, h("code", null, buf.join("\n"))));
+        continue;
+      }
+      const hd = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/);
+      if (hd) {
+        const level = hd[1].length;
+        out.push(
+          h(
+            "h" + level,
+            { id: slugifyAnchor(hd[2]), class: "md-h" },
+            mdInline(hd[2]),
+          ),
+        );
+        i++;
+        continue;
+      }
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+        out.push(h("hr"));
+        i++;
+        continue;
+      }
+      if (line.includes("|") && mdIsTableDelim(lines[i + 1])) {
+        const head = mdSplitRow(line);
+        i += 2;
+        const rows = [];
+        while (
+          i < lines.length &&
+          lines[i].trim() !== "" &&
+          lines[i].includes("|")
+        ) {
+          rows.push(mdSplitRow(lines[i]));
+          i++;
+        }
+        out.push(
+          h(
+            "table",
+            { class: "md-table" },
+            h(
+              "thead",
+              null,
+              h("tr", null, head.map((c) => h("th", null, mdInline(c)))),
+            ),
+            h(
+              "tbody",
+              null,
+              rows.map((r) =>
+                h(
+                  "tr",
+                  null,
+                  head.map((_, k) => h("td", null, mdInline(r[k] || ""))),
+                ),
+              ),
+            ),
+          ),
+        );
+        continue;
+      }
+      if (/^\s*>/.test(line)) {
+        const buf = [];
+        while (i < lines.length && /^\s*>/.test(lines[i])) {
+          buf.push(lines[i].replace(/^\s*>\s?/, ""));
+          i++;
+        }
+        out.push(h("blockquote", { class: "md-quote" }, mdRender(buf.join("\n"))));
+        continue;
+      }
+      if (MD_ITEM.test(line)) {
+        const [listEl, next] = mdParseList(lines, i);
+        out.push(listEl);
+        i = next;
+        continue;
+      }
+      const para = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() !== "" &&
+        !mdIsBlockStart(lines[i], lines[i + 1])
+      ) {
+        para.push(lines[i].trim());
+        i++;
+      }
+      out.push(h("p", null, mdInline(para.join(" "))));
+    }
+    return out;
+  }
+
+  // #/reference and #/reference/<slug>[/<anchor>]: the embedded design-doc
+  // library from /reference.json (dispatch-web-local, unauthenticated). Left
+  // rail = doc list; right rail = in-doc h2/h3 table of contents.
+  async function viewReference(slug, anchor) {
+    const data = await api("/reference.json");
+    const docs = (data && data.docs) || [];
+    if (docs.length === 0) {
+      return h(
+        "section",
+        { class: "reference" },
+        h("h1", null, "Reference"),
+        h("p", null, "No reference docs are available."),
+      );
+    }
+    const active = docs.find((d) => d.slug === slug) || docs[0];
+
+    const side = h(
+      "nav",
+      { class: "ref-side" },
+      docs.map((d) =>
+        h(
+          "a",
+          {
+            href: `#/reference/${encodeURIComponent(d.slug)}`,
+            class: d.slug === active.slug ? "ref-side-active" : null,
+          },
+          d.title,
+        ),
+      ),
+    );
+
+    const body = h("article", { class: "ref-body md" });
+    appendChildren(body, mdRender(active.markdown));
+
+    const toc = h("nav", { class: "ref-toc" });
+    body.querySelectorAll("h2, h3").forEach((el) => {
+      toc.appendChild(
+        h(
+          "a",
+          {
+            href: "#",
+            class: el.tagName === "H3" ? "ref-toc-sub" : null,
+            onclick: (e) => {
+              e.preventDefault();
+              el.scrollIntoView();
+            },
+          },
+          el.textContent,
+        ),
+      );
+    });
+
+    if (anchor) {
+      setTimeout(() => {
+        const t = document.getElementById(anchor);
+        if (t) t.scrollIntoView();
+      }, 0);
+    }
+
+    return h(
+      "section",
+      { class: "reference" },
+      side,
+      body,
+      toc.childElementCount ? toc : null,
+    );
   }
 
   // -- Header disk-free indicator ------------------------------------

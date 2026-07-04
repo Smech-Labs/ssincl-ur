@@ -469,6 +469,7 @@ fn router(
         .route("/bundle.js", get(serve_bundle_js))
         .route("/editor.js", get(serve_editor_js))
         .route("/recipe-schema.json", get(serve_recipe_schema))
+        .route("/reference.json", get(serve_reference))
         .route("/style.css", get(serve_style_css))
         .merge(api)
         .merge(local_cat)
@@ -1464,6 +1465,26 @@ async fn serve_recipe_schema() -> Response {
 
 async fn serve_style_css() -> Response {
     static_asset(assets::STYLE_CSS, assets::STYLE_CSS_CONTENT_TYPE)
+}
+
+// The recipe-author reference library: the docs/design/*.md set embedded by
+// the reference module, as a JSON index the SPA renders client-side. Served
+// unauthenticated like the schema -- it is static, public design text.
+async fn serve_reference() -> Response {
+    let body = serde_json::to_vec(&crate::reference::index_json())
+        .expect("reference index serializes");
+    (
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json; charset=utf-8"),
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 fn static_asset(bytes: &'static [u8], content_type: &'static str) -> Response {

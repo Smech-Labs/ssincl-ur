@@ -19,6 +19,7 @@ mod package_tests;
 mod packages;
 mod proxy;
 mod recipe_nvr;
+mod reference;
 mod repos;
 mod scratch;
 mod search;
