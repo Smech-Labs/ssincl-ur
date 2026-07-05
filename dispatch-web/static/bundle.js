@@ -7076,6 +7076,21 @@
       h("dd", null, h("span", { class: stateClass(t.state) }, t.state)),
       h("dt", null, "closure"),
       h("dd", null, h("a", { class: "id-closure", href: closureHref(d.closure_name) }, d.closure_name)),
+      h("dt", null, "target registry"),
+      h(
+        "dd",
+        { class: d.test_registry ? null : "empty" },
+        d.test_registry
+          ? h(
+              "a",
+              {
+                class: "id-registry",
+                href: `#/registries/${encodeURIComponent(d.test_registry)}/recipes`,
+              },
+              d.test_registry,
+            )
+          : "(default)",
+      ),
       h("dt", null, "topo rank"),
       h("dd", null, String(t.topo_rank)),
       renderUpstreamRows(t.upstream),
