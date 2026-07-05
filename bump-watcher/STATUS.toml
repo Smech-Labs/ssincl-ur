@@ -4,6 +4,21 @@ spec = "docs/components/bump-watcher.md"
 progress_pct = 88
 last_updated = "2026-07-05"
 notes = """
+2026-07-05 (deploy: stale installed unit reinstalled): the live
+~/.config/systemd/user/bump-watcher.service still carried the retired
+flag-based ExecStart (watch --repo .../repo/Base --registry-root .../recipes
+/base --closure abi-rebuilds --designer-mcp ... --interval 900). After the
+config-driven `watch` landed, that invocation exit-2'd on `unknown argument
+'--repo'` and systemd auto-restart-looped it (counter reached 39; the usage
+banner filling the journal was this error path, not a runtime warning).
+Fixed by reinstalling the current repo unit (systemd/bump-watcher.service,
+plain `watch`) into ~/.config/systemd/user + daemon-reload + restart of
+ONLY bump-watcher (dispatcher and peers left untouched; no `make install-
+units`, which would rewrite deploy.env + reinstall every unit). Live now:
+active, NRestarts=0, first pass 131 winners / 0 stale. Reminder: the
+installed unit is a per-machine COPY -- redeploy via install after any unit
+change; the repo unit was already correct.
+
 2026-07-05 (active-repo discovery -- kill the hardcoded layer default):
 `watch` no longer defaults to a frozen base+common layer list. With no
 [[layer]] in bump-watcher.toml (the default), the watched layers are now
