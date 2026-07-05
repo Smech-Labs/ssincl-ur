@@ -284,6 +284,36 @@ impl Journal {
         Ok(rows)
     }
 
+    /// Set a target's `topo_rank` (the closure planner's layer index).
+    /// A no-op-safe field update; callers only write when the rank moves.
+    pub fn set_target_topo_rank(&self, id: &TargetId, rank: i64) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE targets SET topo_rank = ?1, updated_at = ?2 WHERE id = ?3",
+            params![rank, now_rfc3339(), id],
+        )?;
+        Ok(())
+    }
+
+    /// True if `target` already carries an open block of `kind` -- the
+    /// idempotency guard so a re-plan does not pile duplicate blocks
+    /// (e.g. a fresh `DepCycle` every pass) onto a target already flagged.
+    pub fn has_open_block_of_kind(
+        &self,
+        target: &TargetId,
+        kind: BlockKind,
+    ) -> Result<bool, Error> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM blocks \
+                 WHERE target_id = ?1 AND kind = ?2 AND state = 'open' LIMIT 1",
+                params![target, kind.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
     /// Operator-initiated target abandonment. If the target has an
     /// open block (via `blocked_on`), it gets resolved with the
     /// reason; otherwise we just transition the target's state

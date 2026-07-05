@@ -11,7 +11,7 @@
 //! transitive closure lands in a follow-up; the journal schema
 //! supports it now (the planner only needs to fill `topo_rank`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -21,8 +21,8 @@ use crate::error::Error;
 use crate::id::{ClosureId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
-use crate::model::{ClosureState, SuggestionConfidence, SuggestionSource, TargetState};
-use crate::rows::{NewClosure, NewSeedSuggestion, NewTarget};
+use crate::model::{BlockKind, ClosureState, SuggestionConfidence, SuggestionSource, TargetState};
+use crate::rows::{NewBlock, NewClosure, NewSeedSuggestion, NewTarget, Target};
 
 /// The on-disk TOML shape. Free-form `description` and `base_stage`
 /// are advisory metadata for the operator + future planner; designer
@@ -241,7 +241,219 @@ pub fn load_to_journal(
             );
         }
     }
+    let _ = replan_closure_ranks(journal, &closure_id);
     Ok(closure_id)
+}
+
+/// A closure's targets ranked over their `needed` build edges, plus any
+/// dependency cycles found. `ranks` maps target name -> layer index
+/// (0 = no in-closure needed deps); a name missing from `ranks` sits in
+/// or behind a cycle. `cycles` lists each needed-edge cycle (rotated to
+/// its smallest name) -- the deadlocks a closure can neither order nor
+/// converge.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TopoPlan {
+    pub ranks: BTreeMap<String, i64>,
+    pub cycles: Vec<Vec<String>>,
+}
+
+/// Topologically rank `names` over the `needed` edges `deps_of` returns,
+/// restricted to edges between members of `names` (a dep resolved from a
+/// lower registry is not an in-closure ordering edge). Kahn layering
+/// gives each orderable node its layer index; nodes still unplaced when
+/// the frontier empties are in cycles, extracted by DFS. Pure and
+/// deterministic: identical input yields identical output.
+pub fn topo_plan<F>(names: &BTreeSet<String>, deps_of: &F) -> TopoPlan
+where
+    F: Fn(&str) -> Vec<String>,
+{
+    let deps: BTreeMap<&str, BTreeSet<String>> = names
+        .iter()
+        .map(|n| {
+            let d = deps_of(n)
+                .into_iter()
+                .filter(|x| x != n && names.contains(x))
+                .collect();
+            (n.as_str(), d)
+        })
+        .collect();
+
+    let mut ranks: BTreeMap<String, i64> = BTreeMap::new();
+    let mut placed: BTreeSet<&str> = BTreeSet::new();
+    let mut layer = 0i64;
+    loop {
+        let frontier: Vec<&str> = deps
+            .iter()
+            .filter(|(n, d)| !placed.contains(**n) && d.iter().all(|x| placed.contains(x.as_str())))
+            .map(|(n, _)| *n)
+            .collect();
+        if frontier.is_empty() {
+            break;
+        }
+        for n in frontier {
+            ranks.insert(n.to_string(), layer);
+            placed.insert(n);
+        }
+        layer += 1;
+    }
+
+    let unplaced: BTreeSet<&str> = deps.keys().copied().filter(|n| !placed.contains(n)).collect();
+    let cycles = find_dep_cycles(&unplaced, &deps);
+    TopoPlan { ranks, cycles }
+}
+
+/// DFS cycle extraction over the `needed` subgraph restricted to
+/// `nodes`, following `deps` (node -> its in-set needed deps). Each
+/// back edge yields a cycle; results are rotated to their smallest name
+/// and deduplicated for stable output.
+fn find_dep_cycles(
+    nodes: &BTreeSet<&str>,
+    deps: &BTreeMap<&str, BTreeSet<String>>,
+) -> Vec<Vec<String>> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Color {
+        Gray,
+        Black,
+    }
+    fn walk<'a>(
+        node: &'a str,
+        nodes: &BTreeSet<&'a str>,
+        deps: &BTreeMap<&'a str, BTreeSet<String>>,
+        color: &mut BTreeMap<&'a str, Color>,
+        path: &mut Vec<&'a str>,
+        cycles: &mut Vec<Vec<String>>,
+    ) {
+        color.insert(node, Color::Gray);
+        path.push(node);
+        if let Some(ds) = deps.get(node) {
+            for d in ds {
+                let ds = d.as_str();
+                if !nodes.contains(ds) {
+                    continue;
+                }
+                let Some((&key, _)) = deps.get_key_value(ds) else {
+                    continue;
+                };
+                match color.get(ds) {
+                    None => walk(key, nodes, deps, color, path, cycles),
+                    Some(Color::Gray) => {
+                        if let Some(pos) = path.iter().position(|n| *n == ds) {
+                            cycles.push(path[pos..].iter().map(|s| s.to_string()).collect());
+                        }
+                    }
+                    Some(Color::Black) => {}
+                }
+            }
+        }
+        path.pop();
+        color.insert(node, Color::Black);
+    }
+
+    let mut color: BTreeMap<&str, Color> = BTreeMap::new();
+    let mut path: Vec<&str> = Vec::new();
+    let mut cycles: Vec<Vec<String>> = Vec::new();
+    for &n in nodes {
+        if !color.contains_key(n) {
+            walk(n, nodes, deps, &mut color, &mut path, &mut cycles);
+        }
+    }
+
+    let mut norm: BTreeSet<Vec<String>> = BTreeSet::new();
+    for c in cycles {
+        let Some(min) = (0..c.len()).min_by(|&a, &b| c[a].cmp(&c[b])) else {
+            continue;
+        };
+        norm.insert(c[min..].iter().chain(c[..min].iter()).cloned().collect());
+    }
+    norm.into_iter().collect()
+}
+
+/// Read a target's `[build_deps].needed` off its recipe.toml. A target
+/// with no recipe path, or an unreadable/unparseable recipe, contributes
+/// no edges (best-effort, same direction as the seed-expansion parse).
+fn recipe_needed(recipe_path: Option<&str>) -> Vec<String> {
+    let Some(dir) = recipe_path else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(Path::new(dir).join("recipe.toml")) else {
+        return Vec::new();
+    };
+    let Ok(doc) = toml::from_str::<toml::Value>(&text) else {
+        return Vec::new();
+    };
+    doc.get("build_deps")
+        .and_then(|b| b.get("needed"))
+        .and_then(|n| n.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| e.as_str())
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Re-rank a closure's non-abandoned targets over their `needed` edges
+/// and write each `topo_rank`. Any needed-dep cycle among the targets is
+/// surfaced as a `DepCycle` block on every member (idempotent -- a member
+/// already carrying an open `DepCycle` is left alone), so a deadlock
+/// announces itself instead of the closure silently never converging.
+/// Returns the cycles found. Best-effort per target-recipe read.
+pub fn replan_closure_ranks(
+    journal: &Journal,
+    closure_id: &ClosureId,
+) -> Result<Vec<Vec<String>>, Error> {
+    let targets: Vec<Target> = journal
+        .all_targets_in_closure(closure_id)?
+        .into_iter()
+        .filter(|t| !matches!(t.state, TargetState::Abandoned))
+        .collect();
+    let names: BTreeSet<String> = targets.iter().map(|t| t.name.clone()).collect();
+    let deps: BTreeMap<String, Vec<String>> = targets
+        .iter()
+        .map(|t| (t.name.clone(), recipe_needed(t.recipe_path.as_deref())))
+        .collect();
+
+    let plan = topo_plan(&names, &|n: &str| deps.get(n).cloned().unwrap_or_default());
+
+    for t in &targets {
+        let rank = plan.ranks.get(&t.name).copied().unwrap_or(0);
+        if t.topo_rank != rank {
+            journal.set_target_topo_rank(&t.id, rank)?;
+        }
+    }
+
+    let by_name: BTreeMap<&str, &Target> = targets.iter().map(|t| (t.name.as_str(), t)).collect();
+    for cycle in &plan.cycles {
+        let rendered = {
+            let mut c: Vec<&str> = cycle.iter().map(|s| s.as_str()).collect();
+            if let Some(first) = c.first().copied() {
+                c.push(first);
+            }
+            c.join(" -> ")
+        };
+        for name in cycle {
+            let Some(t) = by_name.get(name.as_str()) else {
+                continue;
+            };
+            if journal.has_open_block_of_kind(&t.id, BlockKind::DepCycle)? {
+                continue;
+            }
+            journal.open_block(&NewBlock {
+                target_id: Some(t.id.clone()),
+                closure_id: None,
+                kind: BlockKind::DepCycle,
+                summary: format!("dependency cycle: {rendered}"),
+                detail: format!(
+                    "this target is in a needed-dep cycle ({rendered}); no build order exists -- break the loop (make an edge host_only, or split a library out) before the closure can converge"
+                ),
+                attempts_ladder: "[]".into(),
+                waiting_for_target_id: None,
+            })?;
+        }
+    }
+    Ok(plan.cycles)
 }
 
 /// Read `recipe_dir/recipe.toml`, parse its `[build_deps].needed`,
@@ -560,6 +772,8 @@ pub fn import_registry_tree(
         )?;
     }
 
+    let _ = replan_closure_ranks(journal, &closure_id);
+
     Ok(ImportOutcome {
         closure_id,
         closure_name: closure_name.to_string(),
@@ -840,6 +1054,8 @@ pub fn redo_into_closure(
     )
     .unwrap_or(0);
 
+    let _ = replan_closure_ranks(journal, &closure_id);
+
     Ok(RedoOutcome {
         closure_id,
         target_id,
@@ -1058,6 +1274,98 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
     /// `[recipe].release` of the recipe.toml in `dir`.
     fn release_of(dir: &Path) -> i64 {
         recipe_nvr(dir).unwrap().2
+    }
+
+    fn nameset(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn topo_plan_ranks_a_dag_by_layer() {
+        let names = nameset(&["a", "b", "c"]);
+        let deps = |n: &str| match n {
+            "b" => vec!["a".to_string()],
+            "c" => vec!["b".to_string()],
+            _ => vec![],
+        };
+        let p = topo_plan(&names, &deps);
+        assert_eq!(p.ranks.get("a"), Some(&0));
+        assert_eq!(p.ranks.get("b"), Some(&1));
+        assert_eq!(p.ranks.get("c"), Some(&2));
+        assert!(p.cycles.is_empty());
+    }
+
+    #[test]
+    fn topo_plan_flags_a_needed_cycle_and_leaves_it_unranked() {
+        let names = nameset(&["util-linux", "systemd"]);
+        let deps = |n: &str| match n {
+            "util-linux" => vec!["systemd".to_string()],
+            "systemd" => vec!["util-linux".to_string()],
+            _ => vec![],
+        };
+        let p = topo_plan(&names, &deps);
+        assert_eq!(p.cycles, vec![vec!["systemd".to_string(), "util-linux".to_string()]]);
+        assert!(p.ranks.is_empty(), "cyclic nodes get no rank");
+    }
+
+    #[test]
+    fn topo_plan_ignores_deps_outside_the_closure() {
+        // `a` needs zlib, which is not a target here (resolved from a
+        // lower registry) -> no in-closure edge, so `a` ranks at 0.
+        let names = nameset(&["a"]);
+        let deps = |_n: &str| vec!["zlib".to_string()];
+        let p = topo_plan(&names, &deps);
+        assert_eq!(p.ranks.get("a"), Some(&0));
+        assert!(p.cycles.is_empty());
+    }
+
+    #[test]
+    fn import_ranks_the_dag_and_opens_dep_cycle_blocks() {
+        let tmp = tempdir().unwrap();
+        // b -> a is a clean DAG; x <-> y is a needed cycle.
+        let tree = make_registry_tree(
+            tmp.path(),
+            &[("a", &[]), ("b", &["a"]), ("x", &["y"]), ("y", &["x"])],
+            &[],
+        );
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+        let out =
+            import_registry_tree(&j, &dirs, &tree, None, "imp", None, true, None).unwrap();
+
+        let targets = j.all_targets_in_closure(&out.closure_id).unwrap();
+        let t = |n: &str| targets.iter().find(|t| t.name == n).unwrap();
+        // DAG ranked by layer.
+        assert_eq!(t("a").topo_rank, 0);
+        assert_eq!(t("b").topo_rank, 1);
+        // Cycle members each carry an open DepCycle block.
+        assert!(j.has_open_block_of_kind(&t("x").id, BlockKind::DepCycle).unwrap());
+        assert!(j.has_open_block_of_kind(&t("y").id, BlockKind::DepCycle).unwrap());
+        // The clean DAG members do not.
+        assert!(!j.has_open_block_of_kind(&t("a").id, BlockKind::DepCycle).unwrap());
+    }
+
+    #[test]
+    fn replan_is_idempotent_and_does_not_pile_cycle_blocks() {
+        let tmp = tempdir().unwrap();
+        let tree = make_registry_tree(tmp.path(), &[("x", &["y"]), ("y", &["x"])], &[]);
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+        let out =
+            import_registry_tree(&j, &dirs, &tree, None, "imp", None, true, None).unwrap();
+        // Import already replanned once; a second explicit pass must not
+        // open a duplicate DepCycle block.
+        replan_closure_ranks(&j, &out.closure_id).unwrap();
+        let x = j
+            .all_targets_in_closure(&out.closure_id)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.name == "x")
+            .unwrap();
+        let open = j.count("blocks").unwrap();
+        // 2 cycle members -> exactly 2 blocks, not 4.
+        assert_eq!(open, 2);
+        assert!(j.has_open_block_of_kind(&x.id, BlockKind::DepCycle).unwrap());
     }
 
     #[test]
