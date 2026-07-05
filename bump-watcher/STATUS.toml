@@ -2,8 +2,28 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/bump-watcher.md"
 progress_pct = 88
-last_updated = "2026-07-03"
+last_updated = "2026-07-05"
 notes = """
+2026-07-05 (version-strict publish-lag fallback -- phantom-bump fix): the
+load_pinned_chain fallback used when a pin is not yet published now stays on
+the PINNED VERSION (newest published release of that version) instead of the
+disk-max N-V-R across all versions. A urlinux release bump is soname-stable,
+so a same-version older release yields the right provides; a DIFFERENT (higher)
+on-disk version is a reverted-away or never-promoted candidate carrying an
+unpromoted soname and is NOT a winner. Root cause of a live incident: during a
+mass base release-bump, EVERY pin was ahead of published; openssl's pin
+(3.5.6-15, unbuilt) fell back to a stray never-promoted openssl 4.0.1-1 on disk
+(libcrypto/libssl .so.4), inventing a .so.3 -> .so.4 bump and seeding 11 doomed
+openssl-consumer rebuilds (curl/git/openssh/libssh2/linux-pam/rsync/cmake/...).
+Fix: fallback = newest_release_of_version (version-strict); if the pinned
+version is published at no release, the recipe is treated as ABSENT and any
+non-pinned on-disk orphan is named in a note (never adopted). Two regression
+tests added (tests/scan.rs): unpublished_pin_release_ignores_higher_on_disk_
+orphan, pin_version_absent_flags_orphan_and_skips. 24 tests green.
+NOTE: the deeper leak -- how un-promoted openssl 4.0.1 subpackages reached the
+live Base/pkgs at all -- is a separate publish-path bug (surfaced to maintainer,
+out of this lane).
+
 2026-07-03 (config-driven watch + PROVEN LIVE): `watch` is now config/data-
 root driven -- `watch [--config <file>] [--data-root <dir>] [--once]
 [--dry-run]`; every path derives from URLINUX_DATA_ROOT (deploy-env). It
@@ -47,10 +67,11 @@ WINNER SET = base registry pointers (lib::registry_pins reads
 the promoted baseline and respects reverts (a reverted recipe.toml IS the
 pointer). Preferred over a live closure's pins.toml (which carries that
 closure's in-flight overrides). Provider sonames read from the published
---repo CHAIN (first repo wins; publish-lag fallback to newest-in-chain when
-a pin is unpublished). Drift precedence: same-base bumped provider -> STALE
-(checked before floor, so a stale frozen floor cannot mask a real bump);
-else floor-satisfied -> skip; else MISSING.
+--repo CHAIN (first repo wins; publish-lag fallback to newest published
+RELEASE OF THE PINNED VERSION when a pin is unpublished -- never crosses to a
+different on-disk version). Drift precedence: same-base bumped provider ->
+STALE (checked before floor, so a stale frozen floor cannot mask a real
+bump); else floor-satisfied -> skip; else MISSING.
 
 SEEDING (src/seed.rs + src/db.rs + src/watch.rs): for each STALE consumer
 with a bumped provider, designer-mcp `closure_create` (idempotent, active)

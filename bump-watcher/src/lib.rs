@@ -140,11 +140,16 @@ impl RepoAbi {
     /// - Read exactly its pinned N-V-R's subpackages; the first chain repo
     ///   carrying that build wins (the resolver's discipline).
     /// - If no chain repo has the pinned N-V-R (the pin points at an
-    ///   in-flight build not yet published to the chain -- e.g. a toolchain
-    ///   rebuild living only in a closure store), fall back to the newest
-    ///   *published* build of that recipe in the chain. Its soname set is
-    ///   release-stable, so the fallback yields the right provides while
-    ///   surfacing the pin/publish gap as a note.
+    ///   in-flight build not yet published -- e.g. a mass release-bump whose
+    ///   builds have not landed), fall back to the newest published *release
+    ///   of the pinned version*. A release bump is soname-stable, so this
+    ///   yields the right provides; the fallback never crosses to a different
+    ///   version, which could carry an unpromoted soname (a reverted-away or
+    ///   never-promoted higher build left on disk).
+    /// - If the pinned version is published at no release, the recipe is
+    ///   treated as absent -- a note flags any non-pinned on-disk orphan.
+    ///   Selecting that orphan would invent a phantom soname bump (the
+    ///   openssl 3.5.6-pin / on-disk 4.0.1 cascade).
     ///
     /// Returns the winner ABI plus human-readable notes (fallbacks and
     /// recipes absent from the chain entirely).
@@ -160,18 +165,32 @@ impl RepoAbi {
                     break;
                 }
             }
-            let (v, r, metas) = match hit.or_else(|| newest_in_chain(chain, name)) {
+            let (v, r, metas) = match hit
+                .or_else(|| newest_release_of_version(chain, name, version))
+            {
                 Some(found) => {
-                    if found.0 != *version || found.1 != *release {
+                    if found.1 != *release {
                         notes.push(format!(
-                            "{name}: pinned {version}-{release} not in chain, using published {}-{}",
-                            found.0, found.1
+                            "{name}: pinned {version}-{release} not in chain, using published {version}-{}",
+                            found.1
                         ));
                     }
                     found
                 }
                 None => {
-                    notes.push(format!("{name}: pinned {version}-{release} absent from chain"));
+                    // The pinned version is published at no release. A higher
+                    // (or otherwise different) version may sit on disk -- a
+                    // reverted-away or never-promoted build. It is NOT a
+                    // winner; crossing to it invents a phantom soname bump.
+                    // Flag the orphan and treat the recipe as absent.
+                    match newest_in_chain(chain, name) {
+                        Some((ov, orr)) => notes.push(format!(
+                            "{name}: pinned {version}-{release} absent from chain; \
+                             ignoring non-pinned on-disk {ov}-{orr}"
+                        )),
+                        None => notes
+                            .push(format!("{name}: pinned {version}-{release} absent from chain")),
+                    }
                     continue;
                 }
             };
@@ -224,10 +243,8 @@ fn read_pinned_metas(dir: &Path, version: &str, release: u32) -> Vec<Manifest> {
         .collect()
 }
 
-/// The newest N-V-R of `recipe` present anywhere in the `chain`, with its
-/// subpackage manifests. Used as the publish-lag fallback when a pin points
-/// at an unpublished build.
-fn newest_in_chain(chain: &[&Path], recipe: &str) -> Option<(String, u32, Vec<Manifest>)> {
+/// Every pkg-meta for `recipe` across the whole `chain`, unfiltered.
+fn collect_chain_metas(chain: &[&Path], recipe: &str) -> Vec<Manifest> {
     let mut all: Vec<Manifest> = Vec::new();
     for repo in chain {
         let dir = repo.join("pkgs").join(recipe);
@@ -239,12 +256,41 @@ fn newest_in_chain(chain: &[&Path], recipe: &str) -> Option<(String, u32, Vec<Ma
             }
         }
     }
-    let best = all.iter().map(nvr_of).max_by(cmp_nvr)?;
-    let metas = all
+    all
+}
+
+/// The newest published *release* of `recipe` at exactly `version` across the
+/// chain, with its subpackage manifests. A urlinux release bump is
+/// soname-stable, so this is the publish-lag fallback when the pin's exact
+/// release has not yet landed: it yields the pinned version's provides
+/// without ever crossing to a different version. Crossing versions is the bug
+/// this replaces -- a higher on-disk version (a revert left behind, or a
+/// never-promoted candidate) carries a different, unpromoted soname.
+fn newest_release_of_version(
+    chain: &[&Path],
+    recipe: &str,
+    version: &str,
+) -> Option<(String, u32, Vec<Manifest>)> {
+    let matching: Vec<Manifest> = collect_chain_metas(chain, recipe)
         .into_iter()
-        .filter(|m| cmp_nvr(&nvr_of(m), &best) == std::cmp::Ordering::Equal)
+        .filter(|m| m.package.version == version)
         .collect();
-    Some((best.0, best.1, metas))
+    let best_rel = matching.iter().map(|m| m.package.release).max()?;
+    let metas = matching
+        .into_iter()
+        .filter(|m| m.package.release == best_rel)
+        .collect();
+    Some((version.to_string(), best_rel, metas))
+}
+
+/// The newest N-V-R of `recipe` present anywhere in the `chain`, across all
+/// versions. Used only to describe an ignored non-pinned orphan in a note --
+/// never as a winner.
+fn newest_in_chain(chain: &[&Path], recipe: &str) -> Option<(String, u32)> {
+    collect_chain_metas(chain, recipe)
+        .iter()
+        .map(nvr_of)
+        .max_by(cmp_nvr)
 }
 
 fn union_abi(recipe: &str, version: &str, release: u32, metas: &[Manifest]) -> RecipeAbi {

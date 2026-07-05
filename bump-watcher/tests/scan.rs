@@ -147,6 +147,58 @@ fn unpublished_pin_falls_back_to_newest_in_chain() {
 }
 
 #[test]
+fn unpublished_pin_release_ignores_higher_on_disk_orphan() {
+    // The mass-release-bump incident: openssl's pin is 3.5.6-15, whose build
+    // has not landed yet. On disk: the prior 3.5.6-14 (libcrypto.so.3) AND a
+    // never-promoted 4.0.1-1 orphan (libcrypto.so.4). The fallback must stay
+    // on the pinned version (3.5.6-14), NOT cross to the higher 4.0.1 -- else
+    // it invents a .so.3 -> .so.4 bump and stampedes every openssl consumer.
+    let base = tempfile::tempdir().unwrap();
+    write_pkg(base.path(), &manifest("openssl", "lib", "3.5.6", 14, &["libcrypto.so.3"], &[]));
+    write_pkg(base.path(), &manifest("openssl", "lib", "4.0.1", 1, &["libcrypto.so.4"], &[]));
+    write_pkg(base.path(), &manifest("curl", "bin", "8.21.0", 3, &[], &["libcrypto.so.3"]));
+
+    let winners = pins(&[("openssl", "3.5.6-15"), ("curl", "8.21.0-3")]);
+    let (repo_abi, notes) = RepoAbi::load_pinned_chain(&[base.path()], &winners);
+
+    assert_eq!(repo_abi.recipes["openssl"].version, "3.5.6");
+    assert_eq!(repo_abi.recipes["openssl"].release, 14);
+    assert!(repo_abi.recipes["openssl"].provides.iter().any(|s| s.as_str() == "libcrypto.so.3"));
+    assert!(!repo_abi.recipes["openssl"].provides.iter().any(|s| s.as_str() == "libcrypto.so.4"));
+    // A publish-lag note on the same version, not a cross-version jump.
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("using published 3.5.6-14"), "{notes:?}");
+    // No phantom drift: curl is satisfied by the pinned openssl 3.5.6.
+    assert!(compute_drift(&repo_abi, &RepoAbi::default()).is_empty(), "phantom drift");
+}
+
+#[test]
+fn pin_version_absent_flags_orphan_and_skips() {
+    // openssl pinned at 3.5.6-15, but ONLY a never-promoted 4.0.1-1 is on
+    // disk (no 3.5.6 at any release). The pinned version cannot be resolved,
+    // so openssl is dropped from the winner set -- with a note naming the
+    // ignored orphan -- rather than adopting 4.0.1 as a phantom winner.
+    let base = tempfile::tempdir().unwrap();
+    write_pkg(base.path(), &manifest("openssl", "lib", "4.0.1", 1, &["libcrypto.so.4"], &[]));
+    write_pkg(base.path(), &manifest("curl", "bin", "8.21.0", 3, &[], &["libcrypto.so.3"]));
+
+    let winners = pins(&[("openssl", "3.5.6-15"), ("curl", "8.21.0-3")]);
+    let (repo_abi, notes) = RepoAbi::load_pinned_chain(&[base.path()], &winners);
+
+    assert!(!repo_abi.recipes.contains_key("openssl"), "orphan must not become a winner");
+    assert!(
+        notes.iter().any(|n| n.contains("openssl") && n.contains("absent") && n.contains("4.0.1-1")),
+        "expected orphan-ignored note: {notes:?}"
+    );
+    // curl now has no libcrypto provider at all -> Missing (informational),
+    // never a phantom Stale that would seed a rebuild.
+    let drift = compute_drift(&repo_abi, &RepoAbi::default());
+    assert_eq!(drift.len(), 1);
+    assert_eq!(drift[0].recipe, "curl");
+    assert_eq!(drift[0].kind, DriftKind::Missing);
+}
+
+#[test]
 fn chain_priority_first_repo_wins() {
     let base = tempfile::tempdir().unwrap();
     let common = tempfile::tempdir().unwrap();
