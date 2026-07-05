@@ -96,7 +96,7 @@ UNITS       := dispatcher.service designer-run.service dispatch-web.service desi
 # curated cve-watcher.toml and a full refresh downloads the OSV dumps
 # (hundreds of MB). Start them with `systemctl --user enable --now
 # upstream-watcher` / `... cve-watcher`.
-UNIT_NAMES  := dispatcher designer-run dispatch-web designer-api license-api cve-api upstream-resolver-api upstream-watcher cve-watcher
+UNIT_NAMES  := dispatcher designer-run dispatch-web designer-api license-api cve-api upstream-resolver-api upstream-watcher cve-watcher bump-watcher
 
 # Designer dispatcher token: long-lived (10y) operator-role token,
 # verified by the daemon against the auth pubkey baked into
