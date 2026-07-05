@@ -939,6 +939,17 @@ fn compute_pass_plan(
             registry.recipes.len(),
             plan_started.elapsed().as_millis()
         ));
+        for cycle in &registry_plan.cycles {
+            let mut chain: Vec<&str> = cycle.iter().map(|n| n.as_str()).collect();
+            if let Some(first) = chain.first().copied() {
+                chain.push(first);
+            }
+            eprintln!(
+                "dispatcher: [converge] WARN {} needed-dep cycle (never converges without breaking a link edge): {}",
+                reg.name,
+                chain.join(" -> ")
+            );
+        }
         plan.built += registry_plan.built.len();
         plan.buildable += registry_plan.buildable.len();
         plan.blocked += registry_plan.blocked.len();

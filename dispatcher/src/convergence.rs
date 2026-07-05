@@ -72,6 +72,12 @@ pub struct ConvergencePlan {
     pub blocked: Vec<RecipeName>,
     /// Already built at current N-V-R; nothing to do.
     pub built: Vec<RecipeName>,
+    /// Deadlock cycles over `needed` (link) edges among not-yet-built
+    /// recipes. Only host-only edges relax ([`dep_reaches`]); a cycle of
+    /// pure needed edges has no valid order and never converges, so it is
+    /// surfaced here rather than left as a silent `blocked` stall. Each
+    /// inner vec is one cycle, rotated to start at its smallest name.
+    pub cycles: Vec<Vec<RecipeName>>,
 }
 
 /// Partition `recipes` using `is_built`. A recipe is *buildable now*
@@ -146,10 +152,81 @@ where
             plan.blocked.push(r.name.clone());
         }
     }
+    plan.cycles = find_needed_cycles(&by_name, &satisfied);
     plan.buildable.sort();
     plan.blocked.sort();
     plan.built.sort();
     plan
+}
+
+/// Deadlock cycles in the `needed` (link) subgraph among recipes that
+/// are not yet `satisfied` (built or available from a consumed repo).
+/// Only needed edges are followed: a host-only edge inside a cycle is
+/// relaxed by [`dep_reaches`] (the seed copy stands in), so a cycle
+/// survives to deadlock only when every edge is a hard link dep. A
+/// satisfied or absent dep terminates a path (it can't loop back). Each
+/// cycle is rotated to start at its smallest name and the set is
+/// deduplicated, so identical input yields identical, stable output.
+fn find_needed_cycles<G: Fn(&RecipeName) -> bool>(
+    by_name: &BTreeMap<&RecipeName, &PlanInput<'_>>,
+    satisfied: &G,
+) -> Vec<Vec<RecipeName>> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Color {
+        Gray,
+        Black,
+    }
+    fn walk<'a, G: Fn(&RecipeName) -> bool>(
+        node: &'a RecipeName,
+        by_name: &BTreeMap<&'a RecipeName, &PlanInput<'a>>,
+        satisfied: &G,
+        color: &mut BTreeMap<&'a RecipeName, Color>,
+        path: &mut Vec<&'a RecipeName>,
+        cycles: &mut Vec<Vec<RecipeName>>,
+    ) {
+        color.insert(node, Color::Gray);
+        path.push(node);
+        if let Some(input) = by_name.get(node) {
+            for dep in input.build_deps.iter() {
+                if satisfied(dep) {
+                    continue;
+                }
+                let Some((&key, _)) = by_name.get_key_value(dep) else {
+                    continue;
+                };
+                match color.get(dep) {
+                    None => walk(key, by_name, satisfied, color, path, cycles),
+                    Some(Color::Gray) => {
+                        if let Some(pos) = path.iter().position(|n| *n == dep) {
+                            cycles.push(path[pos..].iter().map(|n| (*n).clone()).collect());
+                        }
+                    }
+                    Some(Color::Black) => {}
+                }
+            }
+        }
+        path.pop();
+        color.insert(node, Color::Black);
+    }
+
+    let mut color: BTreeMap<&RecipeName, Color> = BTreeMap::new();
+    let mut cycles: Vec<Vec<RecipeName>> = Vec::new();
+    let mut path: Vec<&RecipeName> = Vec::new();
+    for &node in by_name.keys() {
+        if satisfied(node) || color.contains_key(node) {
+            continue;
+        }
+        walk(node, by_name, satisfied, &mut color, &mut path, &mut cycles);
+    }
+
+    let mut norm: BTreeSet<Vec<RecipeName>> = BTreeSet::new();
+    for c in cycles {
+        let Some(min) = (0..c.len()).min_by(|&a, &b| c[a].cmp(&c[b])) else {
+            continue;
+        };
+        norm.insert(c[min..].iter().chain(c[..min].iter()).cloned().collect());
+    }
+    norm.into_iter().collect()
 }
 
 /// Whether a host-only (tool) dep no longer gates its consumer: it is
@@ -336,6 +413,12 @@ pub struct ConvergenceStatus {
     /// each with its reason. The "why is X not converging?" surface;
     /// empty when `error` is set or the registry is fully healthy.
     pub suppressed: Vec<SuppressedRecipe>,
+    /// Deadlock cycles over `needed` edges: each inner list is a cycle
+    /// (`a -> b -> a`) that can never converge without breaking a link
+    /// dependency. Empty when healthy; the "why is this whole set stuck?"
+    /// surface, distinct from `blocked` (which is transient waiting).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cycles: Vec<Vec<String>>,
 }
 
 /// Compute the convergence status of `registry` against `stage_root`.
@@ -418,6 +501,11 @@ pub fn convergence_status(
         buildable: names(&plan.buildable),
         blocked,
         suppressed,
+        cycles: plan
+            .cycles
+            .iter()
+            .map(|c| c.iter().map(|n| n.as_str().to_string()).collect())
+            .collect(),
     }
 }
 
@@ -957,6 +1045,9 @@ mod tests {
         let p = plan(&inputs, |n| built.contains(n));
         assert_eq!(p.buildable, names(&["libxcrypt"]));
         assert_eq!(p.blocked, names(&["perl", "util-linux"]));
+        // The loop runs through a host-only edge (libxcrypt->perl), which
+        // relaxes -- so it must NOT be reported as a deadlock cycle.
+        assert!(p.cycles.is_empty());
 
         // Next pass: libxcrypt landed -> the link consumers unblock.
         let built2: BTreeSet<RecipeName> =
@@ -976,6 +1067,37 @@ mod tests {
         let p = plan(&g.inputs(), |_| false);
         assert!(p.buildable.is_empty());
         assert_eq!(p.blocked, names(&["a", "b"]));
+        // ... and it is now reported as a cycle rather than a silent stall.
+        assert_eq!(p.cycles, vec![names(&["a", "b"])]);
+    }
+
+    #[test]
+    fn dag_reports_no_cycles() {
+        let g = Graph::new(&[("a", &[]), ("b", &["a"]), ("c", &["b"])]);
+        let p = plan(&g.inputs(), |_| false);
+        assert!(p.cycles.is_empty());
+    }
+
+    #[test]
+    fn three_node_needed_cycle_reported_once_rotated() {
+        // a -> b -> c -> a, all needed edges. One cycle, rotated to its
+        // smallest name regardless of the DFS entry point.
+        let g = Graph::new(&[("a", &["b"]), ("b", &["c"]), ("c", &["a"])]);
+        let p = plan(&g.inputs(), |_| false);
+        assert!(p.buildable.is_empty());
+        assert_eq!(p.cycles, vec![names(&["a", "b", "c"])]);
+    }
+
+    #[test]
+    fn cycle_with_a_built_member_is_not_a_deadlock() {
+        // a -> b -> a, but b is already built: a's edge to b is satisfied
+        // and b has nothing unbuilt to loop back through, so a is
+        // buildable and nothing is reported.
+        let g = Graph::new(&[("a", &["b"]), ("b", &["a"])]);
+        let built: BTreeSet<RecipeName> = [RecipeName::from("b")].into_iter().collect();
+        let p = plan(&g.inputs(), |n| built.contains(n));
+        assert_eq!(p.buildable, names(&["a"]));
+        assert!(p.cycles.is_empty());
     }
 
     #[test]
