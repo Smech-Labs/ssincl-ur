@@ -2,9 +2,11 @@
 //!
 //! `scan`  -- report-only: list every winner requiring a soname no winner
 //!            provides (STALE = rebuild-due, MISSING = broken/absent dep).
-//! `watch` -- reconcile loop: seed a release-bumped rebuild of each stranded
-//!            consumer via designer-mcp, once per (consumer, provider,
-//!            provider-nvr), dedup persisted in SQLite.
+//! `watch` -- reconcile loop over the dispatcher's active release registries
+//!            (discovered from dispatch.toml, not a hardcoded list): seed a
+//!            release-bumped rebuild of each stranded consumer via
+//!            designer-mcp, once per (consumer, provider, provider-nvr),
+//!            dedup persisted in SQLite.
 //!
 //! See lib docs and docs/design/abi-rebuild.md.
 
@@ -21,9 +23,12 @@ const SCAN_USAGE: &str = "usage: bump-watcher scan --repo <repo> [--repo <repo>.
                           --pins <pins.toml> [--floor <buildroot>] [--json]";
 const WATCH_USAGE: &str = "usage: bump-watcher watch [--config <file>] [--data-root <dir>] \
                            [--once] [--dry-run]\n  \
-                           Layers, closures, interval, floor and the designer-mcp command are \
-                           read from <data-root>/config/bump-watcher.toml (or --config); every \
-                           path is derived from the data root (--data-root, else URLINUX_DATA_ROOT).";
+                           The watched repos are the dispatcher's ACTIVE release registries, \
+                           discovered from <data-root>/config/dispatch.toml -- not a hardcoded \
+                           list. Closures, interval, floor, the designer-mcp command and an \
+                           optional explicit [[layer]] override are read from \
+                           <data-root>/config/bump-watcher.toml (or --config); every path is \
+                           derived from the data root (--data-root, else URLINUX_DATA_ROOT).";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);

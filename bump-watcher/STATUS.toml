@@ -4,6 +4,28 @@ spec = "docs/components/bump-watcher.md"
 progress_pct = 88
 last_updated = "2026-07-05"
 notes = """
+2026-07-05 (active-repo discovery -- kill the hardcoded layer default):
+`watch` no longer defaults to a frozen base+common layer list. With no
+[[layer]] in bump-watcher.toml (the default), the watched layers are now
+DISCOVERED from the dispatcher's <root>/config/dispatch.toml: every
+release-mode [[registries]] entry becomes a layer (registry_root =
+local_path, provider repo = its default_stage_repo root, closure =
+<closure_prefix>-<name>); bootstrap registries (Fedora-seed floors) are
+skipped, and a registry whose default_stage_repo names no [[stage_repos]]
+row is skipped with a stderr note. So adding/renaming a release registry in
+dispatch.toml is picked up automatically -- no bump-watcher edit. Explicit
+[[layer]] still overrides (pin/restrict); optional dispatch_config knob
+overrides the dispatch.toml path. Missing dispatch.toml with no [[layer]]
+now fails loud (exit 2, points at the file) instead of silently seeding
+base+common. Minimal serde slice of dispatch.toml (name/local_path/
+default_stage_repo/default_mode + stage_repos name/root); unknown fields
+ignored so dispatcher-config growth won't break us. Motivation: live watch
+was invoked with a `--repo` flag that watch never accepted -- the watched
+set must track active build repos, not a list frozen here. 21 tests green
+(4 new config tests). NOTE: designer-mcp's configured registries must cover
+every discovered release registry (redo targets them by name); mismatch
+would surface as a redo error in the reconcile notes.
+
 2026-07-05 (version-strict publish-lag fallback -- phantom-bump fix): the
 load_pinned_chain fallback used when a pin is not yet published now stays on
 the PINNED VERSION (newest published release of that version) instead of the
