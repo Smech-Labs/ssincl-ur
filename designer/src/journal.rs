@@ -237,6 +237,37 @@ impl Journal {
             .ok_or(Error::NotImplemented("closure disappeared between update and read"))
     }
 
+    /// Resurrect a closure that fresh work is being filed into. Clears
+    /// any `reaped_at` stamp and, if the closure is terminal
+    /// (`abandoned` / `completed`), returns it to `active` so the runner
+    /// picks it up again. `paused` (a deliberate operator hold) and
+    /// `active` are left as-is -- an edit clears the reclamation marker
+    /// but never silently un-pauses.
+    ///
+    /// This is what makes reaping non-terminal: a reap reclaims disk and
+    /// stamps `reaped_at`, but re-editing a recipe into the closure (the
+    /// `redo` / candidate-submit paths) revives it here. Idempotent for a
+    /// closure that is already `active` and unreaped.
+    pub fn revive_closure(&self, name: &str) -> Result<Closure, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE closures \
+             SET state = CASE WHEN state IN ('abandoned', 'completed') THEN 'active' ELSE state END, \
+                 reaped_at = NULL, \
+                 updated_at = ?1 \
+             WHERE name = ?2",
+            params![&now, name],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "closure",
+                reason: format!("closure {name:?} not found"),
+            });
+        }
+        self.closure_by_name(name)?
+            .ok_or(Error::NotImplemented("closure disappeared between update and read"))
+    }
+
     /// Every target in a closure, regardless of state, in topo order.
     /// `reap` walks this to find the per-attempt on-disk artifacts to
     /// reclaim; unlike [`list_targets_by_state`] it does not filter.
@@ -3852,6 +3883,60 @@ mod tests {
             j.get_suggestion(&sid).unwrap().unwrap().state,
             SuggestionState::Pending
         );
+    }
+
+    #[test]
+    fn revive_closure_resurrects_terminal_and_clears_reaped() {
+        let j = open();
+        seed_closure(&j); // "gnome", active
+        j.set_closure_state(
+            "gnome",
+            ClosureState::Abandoned,
+            &[ClosureState::Active],
+            Some("done"),
+        )
+        .unwrap();
+        j.mark_closure_reaped("gnome").unwrap();
+        let reaped = j.closure_by_name("gnome").unwrap().unwrap();
+        assert_eq!(reaped.state, ClosureState::Abandoned);
+        assert!(reaped.reaped_at.is_some());
+
+        let revived = j.revive_closure("gnome").unwrap();
+        assert_eq!(revived.state, ClosureState::Active);
+        assert!(revived.reaped_at.is_none(), "reaped stamp cleared on revive");
+    }
+
+    #[test]
+    fn revive_closure_leaves_paused_paused() {
+        let j = open();
+        seed_closure(&j);
+        j.set_closure_state(
+            "gnome",
+            ClosureState::Paused,
+            &[ClosureState::Active],
+            Some("hold"),
+        )
+        .unwrap();
+        // An edit clears the reclamation marker but must not silently
+        // un-pause a deliberate operator hold.
+        let after = j.revive_closure("gnome").unwrap();
+        assert_eq!(after.state, ClosureState::Paused);
+    }
+
+    #[test]
+    fn revive_closure_is_a_noop_on_active_unreaped() {
+        let j = open();
+        seed_closure(&j);
+        let after = j.revive_closure("gnome").unwrap();
+        assert_eq!(after.state, ClosureState::Active);
+        assert!(after.reaped_at.is_none());
+    }
+
+    #[test]
+    fn revive_closure_unknown_errors() {
+        let j = open();
+        let err = j.revive_closure("ghost").unwrap_err();
+        assert!(format!("{err}").contains("not found"));
     }
 
     #[test]

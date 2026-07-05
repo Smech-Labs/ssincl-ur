@@ -9,6 +9,13 @@
 //! stamped. This preserves full history and the failure corpus that
 //! rule mining depends on while freeing the bytes that actually grow.
 //!
+//! Reaping is not terminal. `reaped_at` is a reclamation marker, never a
+//! tombstone: re-editing a recipe into the closure (the `redo` /
+//! candidate-submit paths, via [`crate::journal::Journal::revive_closure`])
+//! clears the stamp and returns the closure to `active`. A reaped closure
+//! that gets fresh work simply comes back to life -- the runner recreates
+//! any per-closure store it needs on demand.
+//!
 //! Reclamation is journal-driven, per the crate invariant that the
 //! journal -- not the filesystem -- is the source of truth for which
 //! files belong to which attempt. Every path removed is gated to live

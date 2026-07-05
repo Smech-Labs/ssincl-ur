@@ -24,7 +24,8 @@ pub struct Closure {
     /// `closure_reap` has reclaimed the closure's on-disk iteration
     /// artifacts; `None` while they are still present (or never
     /// existed). Journal rows survive a reap, so this is a marker,
-    /// not a tombstone.
+    /// not a tombstone -- and re-editing a recipe into the closure
+    /// clears it via `revive_closure`, so a reaped closure comes back.
     pub reaped_at: Option<String>,
     /// Canonical registry this closure's promotions land in, resolved
     /// against the `[[registry]]` map in designer config at promote /

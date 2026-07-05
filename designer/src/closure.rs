@@ -764,9 +764,11 @@ pub struct RedoMeta {
 /// closure if absent. If a same-name target already exists in the
 /// closure -- including a terminal `promoted` one -- it is reopened
 /// against the new candidate rather than inserted (which would collide
-/// on the `(closure_id, name)` unique key). This is the journal half
-/// of `designer redo`; both the CLI and the `redo` MCP tool call it so
-/// the two paths stay byte-for-byte identical.
+/// on the `(closure_id, name)` unique key). A closure that had gone
+/// terminal (`abandoned` / `completed`) and/or been reaped is revived to
+/// `active` here, since filing a fresh candidate is an edit. This is the
+/// journal half of `designer redo`; both the CLI and the `redo` MCP tool
+/// call it so the two paths stay byte-for-byte identical.
 #[allow(clippy::too_many_arguments)]
 pub fn redo_into_closure(
     dirs: &DataDirs,
@@ -793,6 +795,12 @@ pub fn redo_into_closure(
         .closure_by_name(closure_name)?
         .ok_or_else(|| Error::ClosureNotFound { name: closure_name.to_string() })?
         .id;
+
+    // Filing a fresh candidate is an edit: resurrect a closure that was
+    // driven terminal and/or reaped so the runner works it again. Reaping
+    // is a disk-reclamation marker, not a tombstone -- re-editing a recipe
+    // brings the closure back to `active`.
+    journal.revive_closure(closure_name)?;
 
     let recipe_path_str = candidate_dir.display().to_string();
     let upstream_for_row = upstream
@@ -1706,5 +1714,60 @@ recipe_path = "{}"
         member(&j, tmp.path(), &cid, "mutter", &["glib"], TargetState::Proposed);
         let out = cascade_abandoned_dependents(&j, &cid, "gtk4").unwrap();
         assert_eq!(out, CascadeOutcome::default());
+    }
+
+    #[test]
+    fn redo_revives_a_terminal_reaped_closure() {
+        // The web-edit-bc footgun: the closure was abandoned + reaped,
+        // and re-editing bc must bring it back to life so the runner
+        // (which only sees `active`) rebuilds the new candidate.
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+
+        // Canonical-ish source recipe living OUTSIDE the data root.
+        let src = tmp.path().join("src/bc");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("recipe.toml"),
+            "[recipe]\nname = \"bc\"\nversion = \"1.07\"\nrelease = 1\n",
+        )
+        .unwrap();
+
+        j.insert_closure(&NewClosure {
+            name: "web-edit-bc".into(),
+            spec_path: String::new(),
+        })
+        .unwrap();
+        j.set_closure_state(
+            "web-edit-bc",
+            ClosureState::Abandoned,
+            &[ClosureState::Active],
+            Some("done editing"),
+        )
+        .unwrap();
+        j.mark_closure_reaped("web-edit-bc").unwrap();
+
+        let out = redo_into_closure(
+            &dirs,
+            &j,
+            "web-edit-bc",
+            "bc",
+            &src,
+            None,
+            true,
+            &RedoMeta::default(),
+            crate::model::Origin::Operator,
+            None,
+        )
+        .unwrap();
+
+        // Closure is back to active with the reap stamp cleared.
+        let closure = j.get_closure(&out.closure_id).unwrap().unwrap();
+        assert_eq!(closure.state, ClosureState::Active);
+        assert!(closure.reaped_at.is_none());
+        // The bc target is a fresh Pending candidate the runner will pick.
+        let t = j.get_target(&out.target_id).unwrap().unwrap();
+        assert_eq!(t.state, TargetState::Pending);
     }
 }

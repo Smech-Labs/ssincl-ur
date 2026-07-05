@@ -1264,7 +1264,9 @@ fn path_escapes(rel: &std::path::Path) -> bool {
 
 /// POST /designer/v1/recipes/redo -- clone a canonical recipe into a
 /// fresh editable candidate (release bumped) filed against a closure,
-/// creating a paused `web-edit-<name>` closure when none is named. The
+/// creating an active `web-edit-<name>` closure when none is named. When
+/// the named closure already exists but had gone terminal and/or been
+/// reaped, filing the candidate revives it (see `redo_into_closure`). The
 /// canonical tree is never touched; the candidate is the editable copy.
 fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
     let name = match req_str(body, "name") {
