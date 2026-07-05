@@ -1354,6 +1354,18 @@ impl<W: std::io::Write> std::io::Write for HashingWriter<W> {
     }
 }
 
+/// Whether a subpackage should mint shebang-interpreter requires. Interp
+/// deps are program-payload semantics: only buckets carrying executable
+/// program content should pull their script interpreters. The
+/// documentation/metadata buckets ship example scripts and generated text
+/// whose shebangs are illustrative, not runtime edges -- deriving an
+/// interp require there forces an interpreter (e.g. tcsh) onto anything
+/// installing docs. `data` is kept in: it is the catch-all and can hold a
+/// real helper script a `bin` execs.
+fn interp_requires_apply(subpkg: &str) -> bool {
+    !matches!(subpkg, "doc" | "man" | "lang" | "license" | "source" | "debug")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_manifests(
     identity: &PackageIdentity,
@@ -1537,11 +1549,14 @@ fn emit_manifests(
                     // Shebang interpreter requires. No self-provide
                     // elision: a package shebanging an interpreter it ships
                     // is satisfied by its own manifest entry at closure
-                    // time, like any other path.
-                    for interp in &needed_interps {
-                        requires
-                            .entry(Capability::interp(interp.clone()))
-                            .or_default();
+                    // time, like any other path. Skipped for doc-class
+                    // subpackages, whose shebangs are illustrative.
+                    if interp_requires_apply(subpkg) {
+                        for interp in &needed_interps {
+                            requires
+                                .entry(Capability::interp(interp.clone()))
+                                .or_default();
+                        }
                     }
                     // Implicit bin -> data edge: a program's non-code
                     // payload (the `data` catch-all) installs with it.
@@ -3181,6 +3196,28 @@ mod shebang_autodep_tests {
         place(root, "usr/bin/padded", &body);
         let needed = scan_shebangs(&[exec("/usr/bin/padded")], root);
         assert!(needed.is_empty());
+    }
+
+    #[test]
+    fn interp_requires_skipped_for_documentation_subpackages() {
+        // A tcsh example shipped as doc/man/lang/license/source/debug must
+        // not mint an interp:/usr/bin/tcsh runtime require.
+        for sp in ["doc", "man", "lang", "license", "source", "debug"] {
+            assert!(
+                !interp_requires_apply(sp),
+                "{sp} is documentation/metadata; must not mint interp requires"
+            );
+        }
+    }
+
+    #[test]
+    fn interp_requires_kept_for_program_payload_subpackages() {
+        for sp in ["bin", "lib", "dev", "data"] {
+            assert!(
+                interp_requires_apply(sp),
+                "{sp} carries executable payload; must mint interp requires"
+            );
+        }
     }
 }
 
