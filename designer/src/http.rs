@@ -1153,9 +1153,14 @@ fn lint_in_scratch(
     result
 }
 
-/// Read a candidate dir into a flat file list for the editor: top-level
-/// files plus the `patches/` series. Text blobs carry `text`; binary
-/// (non-UTF-8) blobs carry `text: null` and just their byte count.
+/// Read a candidate dir into a flat file list for the editor: every
+/// file in the tree, keyed by its path relative to the recipe root
+/// (`patches/0001-x.patch`, `source/Makefile`, ...). At each level
+/// files come before subdirectories, both sorted, so a recipe carrying
+/// only `patches/` keeps its historical order and in-tree sources
+/// (`[[source]] path = "source"`) surface as editable siblings. Text
+/// blobs carry `text`; binary (non-UTF-8) blobs carry `text: null` and
+/// just their byte count.
 fn read_candidate_files(dir: &std::path::Path) -> Vec<Value> {
     fn push_file(out: &mut Vec<Value>, dir: &std::path::Path, rel: &str) {
         let path = dir.join(rel);
@@ -1171,33 +1176,39 @@ fn read_candidate_files(dir: &std::path::Path) -> Vec<Value> {
         }));
     }
 
-    let mut out = Vec::new();
-    let mut top: Vec<String> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().is_file())
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
-    top.sort();
-    for name in top {
-        push_file(&mut out, dir, &name);
-    }
-
-    let patches = dir.join("patches");
-    if patches.is_dir() {
-        let mut blobs: Vec<String> = std::fs::read_dir(&patches)
+    fn walk(out: &mut Vec<Value>, base: &std::path::Path, rel_dir: &str) {
+        let abs = if rel_dir.is_empty() {
+            base.to_path_buf()
+        } else {
+            base.join(rel_dir)
+        };
+        let mut entries: Vec<(String, bool)> = std::fs::read_dir(&abs)
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|e| e.path().is_file())
-            .filter_map(|e| e.file_name().into_string().ok())
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                Some((name, e.path().is_dir()))
+            })
             .collect();
-        blobs.sort();
-        for b in blobs {
-            push_file(&mut out, dir, &format!("patches/{b}"));
+        entries.sort();
+        let rel = |name: &str| {
+            if rel_dir.is_empty() {
+                name.to_string()
+            } else {
+                format!("{rel_dir}/{name}")
+            }
+        };
+        for (name, _) in entries.iter().filter(|(_, is_dir)| !is_dir) {
+            push_file(out, base, &rel(name));
+        }
+        for (name, _) in entries.iter().filter(|(_, is_dir)| *is_dir) {
+            walk(out, base, &rel(name));
         }
     }
+
+    let mut out = Vec::new();
+    walk(&mut out, dir, "");
     out
 }
 
@@ -2559,6 +2570,44 @@ mod tests {
             j.get_proposal(&pid).unwrap().unwrap().state,
             ProposalState::Withdrawn
         );
+    }
+
+    #[test]
+    fn candidate_files_lists_in_tree_source_subdir() {
+        let st = state_with_canonical("dev");
+        post(&st, "/designer/v1/recipes/redo", Role::Curator, r#"{"name":"foo"}"#);
+
+        // A recipe like `filesystem` carries its build content as an
+        // in-tree source under `source/`, not `patches/`. The editor must
+        // list those files or an edit round-trip silently drops them.
+        let add = json!({ "files": [
+            { "name": "recipe.toml", "text": "[recipe]\nname = \"foo\"\nversion = \"1.0\"\nrelease = 2\nlicense_hint = \"MIT\"\n" },
+            { "name": "source/Makefile", "text": "all:\n\ttrue\n" },
+            { "name": "source/sub/os-release", "text": "NAME=foo\n" }
+        ]}).to_string();
+        let r = post(&st, "/designer/v1/candidates/web-edit-foo/foo/save", Role::Curator, &add);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let g = handle_request(
+            &st,
+            "GET",
+            "/designer/v1/candidates/web-edit-foo/foo/files",
+            Some(&format!("Bearer {tok}")),
+            "",
+        );
+        let names: Vec<String> = g.body["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap().to_string())
+            .collect();
+        assert!(names.contains(&"source/Makefile".to_string()), "{names:?}");
+        assert!(names.contains(&"source/sub/os-release".to_string()), "{names:?}");
+        // Top-level files precede subdirectory files.
+        let top = names.iter().position(|n| n == "recipe.toml").unwrap();
+        let nested = names.iter().position(|n| n == "source/Makefile").unwrap();
+        assert!(top < nested, "{names:?}");
     }
 
     #[test]
