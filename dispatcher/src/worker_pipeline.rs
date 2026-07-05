@@ -128,6 +128,11 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
                 .iter()
                 .find(|r| r.name == run.registry.as_str())
                 .ok_or_else(|| Error::RegistryUnknown(run.registry.as_str().to_string()))?;
+            // Fold in named-pointer pins from consumed registries first, so
+            // the build's own registry pointers below win on any shared name.
+            // The runtime-requires closure needs these to find providers for a
+            // host_only tool's downstack runtime libs (erofs-utils -> liblz4).
+            canonical_pins.extend(consumed_registry_pins(&cfg.registries, run.registry.as_str()));
             let mut registry = autobuilder_deps::load(&registry_cfg.local_path)?;
             for (name, r) in &registry.recipes {
                 canonical_pins.insert(name.as_str().to_string(), (r.version.clone(), r.release as u32));
@@ -2211,6 +2216,48 @@ fn build_dep_install_specs(
     install_specs_filtered(cross_deps, repos, is_build_relevant_subpkg, pins)
 }
 
+/// Named-pointer pins contributed by the registries `registry` consumes
+/// (its own registry excluded -- the caller pins that at higher
+/// precedence). Consuming-first order: a nearer consumer's pointer wins on
+/// a shared recipe name.
+///
+/// Without these, a canonical build's pin map spans only its own registry,
+/// so the runtime-requires closure -- which draws candidates strictly from
+/// the pin keys -- has no provider for a `host_only` tool's runtime libs
+/// that live downstack (the kernel's `erofs-utils` needing `liblz4.so.1`
+/// from `base`), and sysroot assembly fails even though the package sits in
+/// the consumed repo. A consumed registry that fails to load is skipped
+/// rather than failing the build: operator config is validated out of band,
+/// and the build's own registry (loaded by the caller) is the hard input.
+fn consumed_registry_pins(
+    registries: &[RegistryConfig],
+    registry: &str,
+) -> BTreeMap<String, (String, u32)> {
+    let mut pins: BTreeMap<String, (String, u32)> = BTreeMap::new();
+    let graph = registry_graph::ConsumeGraph::build(
+        registries
+            .iter()
+            .map(|r| registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())),
+    )
+    .unwrap_or_default();
+    let stack = graph.resolve_stack(registry).unwrap_or_default();
+    // `resolve_stack` is consuming-first (own registry at index 0); skip it,
+    // then insert base-most first so a nearer consumer overwrites on a
+    // shared name.
+    for reg_name in stack.iter().skip(1).rev() {
+        let Some(rc) = registries.iter().find(|r| &r.name == reg_name) else {
+            continue;
+        };
+        let Ok(reg) = autobuilder_deps::load(&rc.local_path) else {
+            continue;
+        };
+        for (name, r) in &reg.recipes {
+            pins.insert(name.as_str().to_string(), (r.version.clone(), r.release as u32));
+        }
+    }
+    pins
+}
+
 /// Load the closure's build-dep version pins from `<closure_store>/pins.toml`.
 ///
 /// Designer stamps this file with the named-pointer overlay for the closure:
@@ -2818,6 +2865,88 @@ mod tests {
     fn registry_without_buildroot_repo_defaults() {
         let reg = test_registry("");
         assert_eq!(resolve_buildroot(false, Some(&reg), DEF_BUILDROOT), DEF_BUILDROOT);
+    }
+
+    fn write_registry(root: &Path, name: &str, recipes: &[(&str, &str, &str, u32)]) {
+        let mut toml = format!("[registry]\nname = \"{name}\"\nseed = \"stub\"\n");
+        for (dir, ..) in recipes {
+            toml.push_str(&format!("\n[[recipe]]\npath = \"{dir}\"\n"));
+        }
+        std::fs::write(root.join("registry.toml"), toml).unwrap();
+        for (dir, rname, version, release) in recipes {
+            let d = root.join(dir);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(
+                d.join("recipe.toml"),
+                format!(
+                    "[recipe]\nname = \"{rname}\"\nversion = \"{version}\"\nrelease = {release}\n\
+                     license_hint = \"MIT\"\n\n[[source]]\nname = \"main\"\n\
+                     url = \"https://example.invalid/{rname}.tar.gz\"\n\
+                     sha256 = \"{}\"\nunpack_to = \".\"\n",
+                    "0".repeat(64),
+                ),
+            )
+            .unwrap();
+        }
+    }
+
+    fn reg_cfg_at(name: &str, path: &Path, consumes: &[&str]) -> RegistryConfig {
+        let consumes_toml = if consumes.is_empty() {
+            String::new()
+        } else {
+            let items: Vec<String> = consumes.iter().map(|c| format!("\"{c}\"")).collect();
+            format!("consumes = [{}]\n", items.join(", "))
+        };
+        let toml = format!(
+            "name = \"{name}\"\ngit_url = \"\"\nlocal_path = \"{}\"\n\
+             default_stage_repo = \"{name}-stage\"\n{consumes_toml}",
+            path.display(),
+        );
+        toml::from_str(&toml).unwrap()
+    }
+
+    #[test]
+    fn consumed_registry_pins_span_the_consume_graph() {
+        // The erofs/liblz4 incident: `common` consumes `base`. A canonical
+        // `common` build's pin map must carry `base`'s recipes, or the
+        // runtime-requires closure (candidates drawn strictly from pin keys)
+        // has no provider for a host_only tool's downstack runtime libs.
+        let base_dir = tempfile::tempdir().unwrap();
+        let common_dir = tempfile::tempdir().unwrap();
+        write_registry(
+            base_dir.path(),
+            "base",
+            &[
+                ("recipes/lz4", "lz4", "1.10.0", 8),
+                ("recipes/erofs-utils", "erofs-utils", "1.9.2", 3),
+            ],
+        );
+        write_registry(
+            common_dir.path(),
+            "common",
+            &[("recipes/linux-kernel-stable", "linux-kernel-stable", "7.0.11", 14)],
+        );
+        let registries = vec![
+            reg_cfg_at("common", common_dir.path(), &["base"]),
+            reg_cfg_at("base", base_dir.path(), &[]),
+        ];
+
+        let pins = consumed_registry_pins(&registries, "common");
+
+        assert_eq!(pins.get("lz4"), Some(&("1.10.0".to_string(), 8)));
+        assert_eq!(pins.get("erofs-utils"), Some(&("1.9.2".to_string(), 3)));
+        // The build's own registry is excluded -- the caller pins it at
+        // higher precedence.
+        assert!(!pins.contains_key("linux-kernel-stable"));
+    }
+
+    #[test]
+    fn consumed_registry_pins_empty_without_consume_edges() {
+        let base_dir = tempfile::tempdir().unwrap();
+        write_registry(base_dir.path(), "base", &[("recipes/lz4", "lz4", "1.10.0", 8)]);
+        let registries = vec![reg_cfg_at("base", base_dir.path(), &[])];
+        // A root registry consumes nothing -> no foreign pins.
+        assert!(consumed_registry_pins(&registries, "base").is_empty());
     }
 
     #[test]
