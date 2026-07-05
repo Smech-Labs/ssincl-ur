@@ -99,6 +99,12 @@ pub struct Attempt {
     pub log_path: Option<String>,
     pub budget_class: Option<String>,
     pub created_at: String,
+    /// Content digest of the candidate recipe directory captured when a
+    /// `Pass` verdict was stamped -- the bytes that actually built. `None`
+    /// for non-Pass verdicts and pre-migration attempts. The promote gate
+    /// recomputes it over the current candidate and refuses a drift, so a
+    /// post-build in-place edit cannot promote never-built content.
+    pub recipe_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -53,6 +53,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (15, include_str!("../migrations/0015_build_metrics.sql")),
     (16, include_str!("../migrations/0016_closure_registry.sql")),
     (17, include_str!("../migrations/0017_test_verdicts.sql")),
+    (18, include_str!("../migrations/0018_attempt_recipe_digest.sql")),
 ];
 
 pub struct Journal {
@@ -1012,7 +1013,7 @@ impl Journal {
             .query_row(
                 "SELECT id, target_id, parent_id, recipe_path, mutation, rule_id, run_id, \
                         job_id, started_at, finished_at, verdict, error_excerpt, log_path, \
-                        budget_class, created_at \
+                        budget_class, created_at, recipe_digest \
                  FROM attempts WHERE id = ?1",
                 params![id],
                 row_to_attempt,
@@ -1059,7 +1060,7 @@ impl Journal {
         let mut stmt = self.conn.prepare(
             "SELECT id, target_id, parent_id, recipe_path, mutation, rule_id, run_id, \
                     job_id, started_at, finished_at, verdict, error_excerpt, log_path, \
-                    budget_class, created_at \
+                    budget_class, created_at, recipe_digest \
              FROM attempts WHERE target_id = ?1 ORDER BY created_at ASC",
         )?;
         let rows = stmt
@@ -1097,11 +1098,31 @@ impl Journal {
         log_path: Option<&str>,
     ) -> Result<(), Error> {
         let now = now_rfc3339();
+        // Snapshot the candidate directory's content digest at the moment
+        // a Pass verdict is stamped -- the bytes that actually built.
+        // Promotion refuses a candidate whose current digest has drifted
+        // from this, so a post-build in-place edit cannot promote
+        // never-built content. Best-effort: an unreadable recipe dir (a
+        // synthetic test attempt) stores NULL, and the promote gate then
+        // cannot verify rather than blocking.
+        let recipe_digest = if verdict == AttemptVerdict::Pass {
+            self.conn
+                .query_row(
+                    "SELECT recipe_path FROM attempts WHERE id = ?1",
+                    params![id],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|p| crate::promote::recipe_dir_digest(std::path::Path::new(&p)).ok())
+        } else {
+            None
+        };
         self.conn.execute(
             "UPDATE attempts \
-             SET finished_at = ?1, verdict = ?2, error_excerpt = ?3, log_path = ?4 \
-             WHERE id = ?5",
-            params![&now, verdict.as_str(), error_excerpt, log_path, id],
+             SET finished_at = ?1, verdict = ?2, error_excerpt = ?3, log_path = ?4, \
+                 recipe_digest = ?5 \
+             WHERE id = ?6",
+            params![&now, verdict.as_str(), error_excerpt, log_path, recipe_digest, id],
         )?;
         Ok(())
     }
@@ -2686,6 +2707,7 @@ fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<Attempt> {
         log_path: row.get(12)?,
         budget_class: row.get(13)?,
         created_at: row.get(14)?,
+        recipe_digest: row.get(15)?,
     })
 }
 
@@ -4264,12 +4286,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_seventeen() {
+    fn schema_version_is_eighteen() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(17));
+        assert_eq!(j.schema_version().unwrap(), Some(18));
     }
 
     #[test]

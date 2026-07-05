@@ -1381,7 +1381,7 @@ fn candidate_save(state: &ApiState, closure: &str, name: &str, body: &Value) -> 
     }
 
     let journal = state.journal();
-    let (dir, _target_id) = match candidate_dir_for(&journal, closure, name) {
+    let (dir, target_id) = match candidate_dir_for(&journal, closure, name) {
         Ok(d) => d,
         Err(r) => return r,
     };
@@ -1419,9 +1419,31 @@ fn candidate_save(state: &ApiState, closure: &str, name: &str, body: &Value) -> 
         }
     }
 
+    // A save that lands on a `proposed` target has replaced the bytes its
+    // pending proposal was built from. Reopen it: withdraw that proposal
+    // and return the target to `pending`, so the edited candidate must
+    // rebuild before it can be proposed (and promoted) again. Without
+    // this an operator could approve a proposal whose artifact came from
+    // now-overwritten content. The promote-time content-drift gate
+    // (migration 0018) is the hard backstop; this keeps the editor state
+    // honest so no stale "promote" affordance is ever shown.
+    let journal = state.journal();
+    let reopened = match journal.get_target(&target_id) {
+        Ok(Some(t)) if t.state == crate::model::TargetState::Proposed => {
+            match journal.reopen_target(&target_id, &dir.display().to_string()) {
+                Ok(_) => true,
+                Err(e) => return HttpResponse::err(500, e.to_string()),
+            }
+        }
+        Ok(_) => false,
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    };
+    drop(journal);
+
     HttpResponse::ok(json!({
         "saved": true,
         "dir": dir.display().to_string(),
+        "reopened": reopened,
         "diagnostics": diagnostics_for_dir(&dir),
     }))
 }
@@ -2484,6 +2506,59 @@ mod tests {
         let r2 = post(&st, "/designer/v1/candidates/web-edit-foo/foo/save", Role::Curator, &rm);
         assert_eq!(r2.status, 200, "{:?}", r2.body);
         assert!(!names_now().contains(&"patches/0001-fix.patch".to_string()));
+    }
+
+    #[test]
+    fn candidate_save_on_proposed_target_reopens_and_withdraws_proposal() {
+        use crate::model::{AttemptVerdict, ProposalState, TargetState};
+        use crate::rows::{NewAttempt, NewProposal};
+
+        let st = state_with_canonical("dev");
+        let r = post(&st, "/designer/v1/recipes/redo", Role::Curator, r#"{"name":"foo"}"#);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let tid = TargetId::from(r.body["target_id"].as_str().unwrap());
+        let cand_dir = r.body["candidate_dir"].as_str().unwrap().to_string();
+
+        // Drive the target to `proposed` with a pending proposal, as a
+        // successful build & preview would.
+        let j = st.journal();
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: tid.clone(),
+                parent_id: None,
+                recipe_path: cand_dir,
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(&a, AttemptVerdict::Pass, None, None).unwrap();
+        let pid = j
+            .propose_promotion(&NewProposal {
+                target_id: tid.clone(),
+                winning_attempt_id: a,
+                rationale: "clean".into(),
+            })
+            .unwrap();
+        j.advance_target_state(&tid, TargetState::Proposed).unwrap();
+        drop(j);
+
+        // A save now overwrites the bytes the proposal built from, so it
+        // must withdraw the proposal and reopen the target to `pending` --
+        // no promotion of never-built content.
+        let edited =
+            "[recipe]\nname = \"foo\"\nversion = \"1.0\"\nrelease = 2\nlicense_hint = \"MIT\"\n";
+        let body = json!({ "files": [{ "name": "recipe.toml", "text": edited }] }).to_string();
+        let s = post(&st, "/designer/v1/candidates/web-edit-foo/foo/save", Role::Curator, &body);
+        assert_eq!(s.status, 200, "{:?}", s.body);
+        assert_eq!(s.body["reopened"], json!(true));
+
+        let j = st.journal();
+        assert_eq!(j.get_target(&tid).unwrap().unwrap().state, TargetState::Pending);
+        assert_eq!(
+            j.get_proposal(&pid).unwrap().unwrap().state,
+            ProposalState::Withdrawn
+        );
     }
 
     #[test]

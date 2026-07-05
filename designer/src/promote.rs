@@ -236,6 +236,15 @@ pub fn accept_or_flush(
             ),
         });
     }
+    // Content-drift gate: the winning attempt captured a digest of the
+    // candidate directory when it earned its Pass. Refuse if the current
+    // candidate no longer matches -- an in-place edit after the build
+    // (the web editor writes onto the candidate dir) would otherwise
+    // promote bytes that were never built, reproduced, or reviewed. A
+    // legacy attempt with no captured digest cannot be verified; the gate
+    // skips it rather than blocking an in-flight proposal. See
+    // docs/design/abi-rebuild.md and migration 0018.
+    refuse_on_content_drift(&attempt, &candidate_dir)?;
     // Build-side guard: a non-stage0 recipe with no build_deps would
     // build against the host and fabricate FHS directories the
     // registry's baseline recipe owns, then collide at compose. The
@@ -593,6 +602,37 @@ fn refuse_on_lint_errors(candidate_dir: &Path) -> Result<(), Error> {
     })
 }
 
+/// Promotion gate: refuse a candidate whose current on-disk content no
+/// longer matches the digest captured when the winning attempt passed.
+/// The winning build's bytes are the reviewed, reproduced bytes; an
+/// in-place edit after the build must rebuild before it can promote. A
+/// `None` captured digest (a pre-migration attempt, or one whose recipe
+/// dir was unreadable at finish) cannot be verified -- skip rather than
+/// block an in-flight proposal.
+fn refuse_on_content_drift(
+    attempt: &crate::rows::Attempt,
+    candidate_dir: &Path,
+) -> Result<(), Error> {
+    let Some(built) = attempt.recipe_digest.as_deref() else {
+        return Ok(());
+    };
+    let current = recipe_dir_digest(candidate_dir)?;
+    if current == built {
+        return Ok(());
+    }
+    Err(Error::ConfigInvalid {
+        field: "attempt.recipe_digest",
+        reason: format!(
+            "promote: the candidate has been edited since it built -- its content \
+             digest ({:.12}) does not match the winning attempt's ({:.12}). The build, \
+             reproducibility gate, and review all attest to the earlier bytes; rebuild \
+             the edited candidate (the editor's build & preview, or a fresh `designer \
+             redo`) so a new attempt vouches for what lands, then promote.",
+            current, built,
+        ),
+    })
+}
+
 /// The candidate's source sha-set: every `[[source]].sha256`, plus
 /// a `path:<sha256>` content digest per `path =` source (hashing
 /// the payload tree -- relative paths and bytes, sorted walk), all
@@ -652,6 +692,53 @@ pub fn remote_sources(recipe_toml: &Path) -> Result<Vec<(String, String)>, Error
         }
     }
     Ok(out)
+}
+
+/// Deterministic sha256 over an entire candidate recipe directory:
+/// every regular file's relative path and bytes, in sorted-walk order.
+/// Covers `recipe.toml`, `patches/`, `upstream-key.asc`, and any
+/// path-source payloads -- the whole authored surface, not just the
+/// upstream source shas. Symlinks are skipped, matching
+/// `copy_recipe_tree`'s promote-time copy (so the digest describes
+/// exactly what would land). Errors if `dir` is not a readable
+/// directory; callers that snapshot opportunistically use `.ok()`.
+///
+/// This is the content key the promote gate compares against the
+/// digest captured when the winning attempt earned its Pass -- a
+/// post-build in-place edit changes the bytes and thus the digest,
+/// so never-built content cannot promote.
+pub fn recipe_dir_digest(dir: &Path) -> Result<String, Error> {
+    use sha2::{Digest, Sha256};
+    if !dir.is_dir() {
+        return Err(Error::ConfigInvalid {
+            field: "attempt.recipe_path",
+            reason: format!("recipe_dir_digest: {} is not a directory", dir.display()),
+        });
+    }
+    let mut hasher = Sha256::new();
+    fn walk(root: &Path, dir: &Path, hasher: &mut sha2::Sha256) -> Result<(), Error> {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .map_err(io_err("read_dir", dir))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io_err("read_dir entry", dir))?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let ft = entry.file_type().map_err(io_err("file_type", &path))?;
+            if ft.is_dir() {
+                walk(root, &path, hasher)?;
+            } else if ft.is_file() {
+                let rel = path.strip_prefix(root).unwrap_or(&path);
+                hasher.update(rel.to_string_lossy().as_bytes());
+                hasher.update([0u8]);
+                hasher.update(fs::read(&path).map_err(io_err("read", &path))?);
+                hasher.update([0u8]);
+            }
+        }
+        Ok(())
+    }
+    walk(dir, dir, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Deterministic sha256 over a path-source payload: relative paths
@@ -1704,6 +1791,69 @@ mod tests {
             }
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+
+    #[test]
+    fn attempt_finish_captures_recipe_digest_on_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let candidate = write_candidate(tmp.path(), "m4");
+        let j = Journal::open_in_memory().unwrap();
+        let (_pid, _tid, aid, _cid) = seed_journal(&j, "m4", &candidate);
+        let a = j.get_attempt(&aid).unwrap().unwrap();
+        // The Pass verdict snapshotted a digest of exactly the built dir.
+        assert_eq!(
+            a.recipe_digest.as_deref(),
+            Some(recipe_dir_digest(&candidate).unwrap().as_str())
+        );
+    }
+
+    #[test]
+    fn promote_refuses_candidate_edited_after_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let candidate = write_candidate(tmp.path(), "m4");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, _aid, _cid) = seed_journal(&j, "m4", &candidate);
+
+        // Tamper after the build captured its digest: edit a patch blob --
+        // a build-affecting file the license sha-set does not even cover,
+        // so only the content-drift gate can catch it.
+        fs::write(candidate.join("patches/fix-1.patch"), "--- a/x\n+++ b/x\nEVIL\n").unwrap();
+
+        let err = promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap_err();
+        assert!(format!("{err}").contains("edited since it built"), "{err}");
+        // Nothing landed; the refused promote left the proposal pending and
+        // did not advance the target (seed_journal leaves it Pending).
+        assert!(!canon.join("recipes/m4").exists());
+        assert_eq!(
+            j.get_proposal(&pid).unwrap().unwrap().state,
+            ProposalState::Pending
+        );
+        assert_eq!(j.get_target(&tid).unwrap().unwrap().state, TargetState::Pending);
+    }
+
+    #[test]
+    fn content_drift_gate_skips_legacy_null_digest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let candidate = write_candidate(tmp.path(), "m4");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _tid, aid, _cid) = seed_journal(&j, "m4", &candidate);
+
+        // Simulate a pre-migration attempt with no captured digest.
+        j.conn()
+            .execute(
+                "UPDATE attempts SET recipe_digest = NULL WHERE id = ?1",
+                rusqlite::params![&aid],
+            )
+            .unwrap();
+
+        // An edit now cannot be verified -> the gate skips rather than
+        // block, so promotion proceeds (backward compat for in-flight
+        // proposals built before the digest column existed).
+        fs::write(candidate.join("patches/fix-1.patch"), "changed\n").unwrap();
+        promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
+        assert!(canon.join("recipes/m4/recipe.toml").is_file());
     }
 
     #[test]

@@ -2,8 +2,31 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-07-03"
+last_updated = "2026-07-05"
 notes = """
+2026-07-05: promote content-drift gate + state-aware candidate save
+(closes the web-editor "build once, edit again, promote unbuilt bytes"
+hole). The winning attempt only pointed at a mutable candidate dir;
+nothing bound the Pass verdict to the bytes that earned it, so a second
+in-place editor save after a passing build could swap content while the
+proposal kept vouching for the old one -- and the license gate is
+content-addressed only over the source sha-set, so build-logic/patch
+edits slipped past. (A) migration 0018 (SCHEMA_VERSION 17->18) adds
+attempts.recipe_digest; attempt_finish snapshots a whole-candidate-dir
+digest (recipe.toml + patches/ + path payloads, via new public
+promote::recipe_dir_digest) on a Pass verdict; new promote gate
+refuse_on_content_drift recomputes it over the current candidate and
+refuses a mismatch (NULL digest = pre-migration/unreadable -> skip, not
+block). (B) candidate_save reopens a `proposed` target (reopen_target:
+withdraw pending proposal + back to pending) so an edited candidate must
+rebuild before it can be proposed/promoted again; response carries
+`reopened`. +4 tests (attempt_finish_captures_recipe_digest_on_pass,
+promote_refuses_candidate_edited_after_build,
+content_drift_gate_skips_legacy_null_digest,
+candidate_save_on_proposed_target_reopens_and_withdraws_proposal). 892
+lib tests green. Deploy: rebuild + restart designer-api; 0018 auto-
+applies on next journal open.
+
 2026-07-03: recipe_lint L13 deps-bare-package (ERROR). [deps].extra_requires / extra_conflicts tokens lower to package-namespace capabilities, which docs/design/format.md requires to be name/subpkg coordinates. A bare token (dejagnu extra_requires = ["expect"]) emits package:expect, which nothing provides -> silently unsatisfiable at resolve time (build-dep closure + install). New check_deps_coordinates errors on any bare token, pointing at the name/subpkg fix (conventionally <name>/bin for the primary runnable). Blocks promote (Error severity) and surfaces via designer-mcp recipe_lint. New tests: bare_extra_requires_token_is_error, bare_extra_conflicts_token_is_error, coordinate_extra_requires_token_is_clean, nested_subpkg_coordinate_is_clean.
 
 2026-06-26: test_verdicts -- curator disposition of a package-test

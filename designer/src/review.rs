@@ -2364,6 +2364,7 @@ mod tests {
             log_path: None,
             budget_class: None,
             created_at: "".into(),
+            recipe_digest: None,
         };
         let (title, body) = build_recipe_view(&a);
         assert!(title.contains("recipe view"));
@@ -2394,6 +2395,7 @@ mod tests {
             log_path: None,
             budget_class: None,
             created_at: "".into(),
+            recipe_digest: None,
         };
         let (_, body) = build_recipe_view(&a);
         assert!(body.contains("=== recipe.toml ==="));
@@ -2423,6 +2425,7 @@ mod tests {
             log_path: Some(p.to_str().unwrap().into()),
             budget_class: None,
             created_at: "".into(),
+            recipe_digest: None,
         };
         let (title, body) = build_log_view(&a);
         assert!(title.contains("log view"));
@@ -2450,6 +2453,7 @@ mod tests {
             log_path: None,
             budget_class: None,
             created_at: "".into(),
+            recipe_digest: None,
         };
         let (_, body) = build_log_view(&a);
         assert!(body.contains("attempt has no log_path"), "{body}");
@@ -2474,6 +2478,7 @@ mod tests {
             log_path: Some("/definitely/does/not/exist.log".into()),
             budget_class: None,
             created_at: "".into(),
+            recipe_digest: None,
         };
         let (_, body) = build_log_view(&a);
         assert!(body.contains("(read failed"), "{body}");
