@@ -7128,16 +7128,17 @@
     // now lives in the review overview above (Code and outputs row). The
     // review diff stays here -- it's the code-review detail the overview's
     // "diff" link scrolls to. NEW recipes degenerate to "everything added"
-    // (the recipe-files section below shows that), so the diff is only for
-    // an UPDATE; auto-open it (toggle starts the lazy fetch). Unknown kind
-    // keeps the collapsed lazy disclosure.
+    // (the recipe-files section below shows that), so we only render the
+    // diff for an UPDATE or an unknown kind. Whenever it's shown it's
+    // relevant, so auto-open it by default (the toggle starts the lazy
+    // fetch); operators can collapse it manually.
     if (d.pending_proposal && d.recipe_kind !== "new") {
       const diff = renderLazyDiff(
         "review diff (vs target repo)",
         "proposals",
         d.pending_proposal.id,
       );
-      if (d.recipe_kind === "update") diff.open = true;
+      diff.open = true;
       wrap.appendChild(diff);
     }
 
