@@ -645,6 +645,33 @@ fn serve_data_dir_designer_route_is_mounted_and_proxied() {
 }
 
 #[test]
+fn serve_data_dir_review_diff_routes_are_mounted_and_proxied() {
+    // The read-only review-diff routes are mounted with the viewer
+    // token injected, ahead of the catch-all /designer/v1/* proxy.
+    // They must still reach the proxy (502 with designer-api down),
+    // proving the more-specific routes coexist with the wildcard and
+    // did not shadow into a 404.
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let mut cmd = Command::new(bin());
+    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
+
+    let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
+    let attempt = try_get(&listen, "/designer/v1/attempts/01J-PLACEHOLDER/diff");
+    let proposal = try_get(&listen, "/designer/v1/proposals/01J-PLACEHOLDER/diff");
+    let _ = child.kill();
+    let _ = child.wait();
+    let (status, body) = attempt.expect("attempts diff");
+    assert_eq!(status, 502, "attempts diff should reach the proxy; body = {body}");
+    assert!(body.contains("designer-api.sock"), "body = {body}");
+    let (status, body) = proposal.expect("proposals diff");
+    assert_eq!(status, 502, "proposals diff should reach the proxy; body = {body}");
+    assert!(body.contains("designer-api.sock"), "body = {body}");
+}
+
+#[test]
 fn serve_explicit_config_local_diskfree_404() {
     // Explicit-config form has no data-dir -> /local/diskfree 404,
     // and the header indicator stays hidden.

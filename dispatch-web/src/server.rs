@@ -272,18 +272,30 @@ impl Server {
         } else {
             ""
         };
+        let viewer_token = self.viewer_token;
         let target = ProxyTarget {
             socket_path: Arc::new(self.config.socket_path.clone()),
-            viewer_token: self.viewer_token,
+            viewer_token: viewer_token.clone(),
         };
         // The operator's own bearer token is forwarded unchanged to
         // the designer-api -- no viewer-token injection. Designer
         // decisions are RBAC-gated and must carry a real per-user
         // token; an unauthenticated request gets a clean 401 from
         // designer-api rather than a silent Viewer downgrade.
-        let designer_target = self.designer_api_socket.map(|p| ProxyTarget {
-            socket_path: Arc::new(p),
+        let designer_socket = self.designer_api_socket.map(Arc::new);
+        let designer_target = designer_socket.clone().map(|socket_path| ProxyTarget {
+            socket_path,
             viewer_token: None,
+        });
+        // Exception: the read-only review-diff endpoints are Viewer-gated
+        // in designer-api. They are view-only and must not require an
+        // operator token, so the viewer token is injected here on the
+        // same trust-bridge as the dispatcher proxy. A Viewer token can
+        // never satisfy the Curator/Admin decision endpoints, so this
+        // grants no write capability.
+        let designer_diff_target = designer_socket.map(|socket_path| ProxyTarget {
+            socket_path,
+            viewer_token: viewer_token.clone(),
         });
         let license_target = self.license_api_socket.map(|p| ProxyTarget {
             socket_path: Arc::new(p),
@@ -297,6 +309,7 @@ impl Server {
         let app = router(
             target,
             designer_target,
+            designer_diff_target,
             license_target,
             cve_target,
             self.local_catalog,
@@ -373,6 +386,7 @@ fn read_viewer_token(p: &Path) -> Result<String, Error> {
 fn router(
     target: ProxyTarget,
     designer_target: Option<ProxyTarget>,
+    designer_diff_target: Option<ProxyTarget>,
     license_target: Option<ProxyTarget>,
     cve_target: Option<ProxyTarget>,
     local_catalog: LocalCatalog,
@@ -454,6 +468,15 @@ fn router(
             .route("/designer/v1/{*rest}", any(proxy::handler))
             .with_state(t)
     });
+    // Read-only review-diff routes, mounted ahead of the catch-all
+    // designer proxy with the viewer token injected. More specific than
+    // `/designer/v1/{*rest}`, so matchit routes these here first.
+    let designer_diff_api: Option<Router> = designer_diff_target.map(|t| {
+        Router::new()
+            .route("/designer/v1/attempts/{id}/diff", any(proxy::handler))
+            .route("/designer/v1/proposals/{id}/diff", any(proxy::handler))
+            .with_state(t)
+    });
     let license_api = license_target.map(|t| {
         Router::new()
             .route("/license/v1/{*rest}", any(proxy::handler))
@@ -484,6 +507,9 @@ fn router(
         .merge(local_ups)
         .merge(local_srch)
         .merge(local_tst2);
+    if let Some(designer_diff_api) = designer_diff_api {
+        app = app.merge(designer_diff_api);
+    }
     if let Some(designer_api) = designer_api {
         app = app.merge(designer_api);
     }
