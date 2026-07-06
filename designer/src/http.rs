@@ -495,6 +495,41 @@ fn diff_roots(state: &ApiState) -> crate::proposal_diff::DiffRoots<'_> {
     }
 }
 
+/// `diff_roots` with the destination (registry name, canonical root,
+/// publish stage repo) resolved for `closure_registry` through the
+/// multi-registry `registry_set`, so a review diff names the registry a
+/// promotion actually lands in. Mirrors `resolve_registry_for_proposal`
+/// and the approve routing, which already resolve per-closure. A legacy
+/// single-registry deployment (empty `registry_set`) is unchanged: the
+/// instance defaults stand. An unknown closure registry keeps the
+/// defaults too -- a read-only diff degrades rather than erroring.
+fn diff_roots_for<'a>(
+    state: &'a ApiState,
+    closure_registry: Option<&str>,
+) -> crate::proposal_diff::DiffRoots<'a> {
+    let mut roots = diff_roots(state);
+    if state.registry_set.is_empty() {
+        return roots;
+    }
+    if let Some(name) = state.registry_set.name_for(closure_registry) {
+        roots.registry_name = Some(name);
+        if let Some(root) = state.registry_set.root_by_name(name) {
+            roots.canonical_root = Some(root);
+        }
+    }
+    if let Some(stage_repo) = state.registry_set.stage_repo_for(closure_registry) {
+        roots.stage_repo_name = Some(stage_repo);
+    }
+    roots
+}
+
+/// The `registry` column of the closure owning `target_id`, if any.
+fn closure_registry_for_target(journal: &Journal, target_id: &TargetId) -> Option<String> {
+    let target = journal.get_target(target_id).ok().flatten()?;
+    let closure = journal.get_closure(&target.closure_id).ok().flatten()?;
+    closure.registry
+}
+
 fn diff_response<T: serde::Serialize>(r: Result<T, String>) -> HttpResponse {
     match r {
         Ok(v) => match serde_json::to_value(&v) {
@@ -509,9 +544,14 @@ fn diff_response<T: serde::Serialize>(r: Result<T, String>) -> HttpResponse {
 fn attempt_diff(state: &ApiState, id: &str) -> HttpResponse {
     let journal = state.journal();
     let id = crate::id::AttemptId::from(id);
+    let closure_registry = journal
+        .get_attempt(&id)
+        .ok()
+        .flatten()
+        .and_then(|a| closure_registry_for_target(&journal, &a.target_id));
     diff_response(crate::proposal_diff::build_attempt_diff(
         &journal,
-        &diff_roots(state),
+        &diff_roots_for(state, closure_registry.as_deref()),
         &id,
     ))
 }
@@ -519,9 +559,14 @@ fn attempt_diff(state: &ApiState, id: &str) -> HttpResponse {
 fn proposal_diff(state: &ApiState, id: &str) -> HttpResponse {
     let journal = state.journal();
     let id = ProposalId::from(id);
+    let closure_registry = journal
+        .get_proposal(&id)
+        .ok()
+        .flatten()
+        .and_then(|p| closure_registry_for_target(&journal, &p.target_id));
     diff_response(crate::proposal_diff::build_proposal_diff(
         &journal,
-        &diff_roots(state),
+        &diff_roots_for(state, closure_registry.as_deref()),
         &id,
     ))
 }
@@ -1772,6 +1817,66 @@ mod tests {
             stage_repo: None,
             data_dirs: None,
         }
+    }
+
+    fn two_registry_set() -> crate::config::RegistrySet {
+        let mut cfg = crate::config::Config::default_for_init();
+        cfg.registries = vec![
+            crate::config::RegistryRoot {
+                name: "base".into(),
+                root: "/data/recipes/base".into(),
+                consumes: vec![],
+                stage_repo: Some("Base".into()),
+            },
+            crate::config::RegistryRoot {
+                name: "common".into(),
+                root: "/data/recipes/common".into(),
+                consumes: vec!["base".into()],
+                stage_repo: Some("Common".into()),
+            },
+        ];
+        cfg.registry_set()
+    }
+
+    #[test]
+    fn diff_roots_resolve_destination_per_closure_registry() {
+        use std::path::Path;
+        let mut st = state_with(Some("base"));
+        st.registry_set = two_registry_set();
+        st.canonical_recipes_root = Some(std::path::PathBuf::from("/data/recipes/base"));
+        st.stage_repo = Some("Base".into());
+
+        // A closure homed in "common" resolves to common's root + stage
+        // repo, not the instance default (base) -- the review diff names
+        // the registry a promotion actually lands in.
+        let r = diff_roots_for(&st, Some("common"));
+        assert_eq!(r.registry_name, Some("common"));
+        assert_eq!(r.canonical_root, Some(Path::new("/data/recipes/common")));
+        assert_eq!(r.stage_repo_name, Some("Common"));
+
+        // No explicit registry -> the set default (first entry, base).
+        let r = diff_roots_for(&st, None);
+        assert_eq!(r.registry_name, Some("base"));
+        assert_eq!(r.canonical_root, Some(Path::new("/data/recipes/base")));
+        assert_eq!(r.stage_repo_name, Some("Base"));
+
+        // An unknown registry keeps the instance defaults rather than
+        // erroring a read-only diff.
+        let r = diff_roots_for(&st, Some("ghost"));
+        assert_eq!(r.registry_name, Some("base"));
+        assert_eq!(r.stage_repo_name, Some("Base"));
+    }
+
+    #[test]
+    fn diff_roots_for_single_registry_keeps_instance_defaults() {
+        let mut st = state_with(Some("dev"));
+        st.canonical_recipes_root = Some(std::path::PathBuf::from("/r/dev"));
+        st.stage_repo = Some("stage-dev".into());
+        // Empty registry_set (legacy single-registry) -> defaults stand
+        // regardless of the closure's registry.
+        let r = diff_roots_for(&st, Some("anything"));
+        assert_eq!(r.registry_name, Some("dev"));
+        assert_eq!(r.stage_repo_name, Some("stage-dev"));
     }
 
     #[test]
