@@ -755,47 +755,52 @@ async fn converge_status(
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         registries
             .iter()
-            .map(|reg| {
-                let Some(stage) = stage_repos.iter().find(|s| s.name == reg.default_stage_repo)
-                else {
-                    return crate::convergence::ConvergenceStatus {
+            .flat_map(|reg| {
+                let repos = crate::config::repos_realizing_for(&registries, &stage_repos, &reg.name);
+                if repos.is_empty() {
+                    return vec![crate::convergence::ConvergenceStatus {
                         registry: reg.name.clone(),
                         error: Some(format!(
-                            "default_stage_repo '{}' is not configured",
-                            reg.default_stage_repo
+                            "no stage repo realizes registry '{}'",
+                            reg.name
                         )),
                         ..Default::default()
-                    };
-                };
-                match autobuilder_deps::load(&reg.local_path) {
-                    Ok(registry) => {
-                        let guards = crate::daemon::registry_backoff_guards(
-                            &*store,
-                            &reg.name,
-                            &reg.default_stage_repo,
-                        );
-                        let consumed_roots = crate::config::consumed_repo_roots_for(
-                            &registries,
-                            &stage_repos,
-                            &reg.name,
-                        );
-                        crate::convergence::convergence_status(
-                            &reg.name,
-                            &registry,
-                            &stage.root,
-                            &arch,
-                            &guards,
-                            now,
-                            &backoff,
-                            &consumed_roots,
-                        )
-                    }
-                    Err(e) => crate::convergence::ConvergenceStatus {
-                        registry: reg.name.clone(),
-                        error: Some(e.to_string()),
-                        ..Default::default()
-                    },
+                    }];
                 }
+                // Load the registry once; every realizing repo shares it,
+                // partitioning against its own outputs.
+                let loaded = autobuilder_deps::load(&reg.local_path);
+                let consumed_roots =
+                    crate::config::consumed_repo_roots_for(&registries, &stage_repos, &reg.name);
+                repos
+                    .iter()
+                    .map(|stage| match &loaded {
+                        Ok(registry) => {
+                            let guards = crate::daemon::registry_backoff_guards(
+                                &*store,
+                                &reg.name,
+                                &stage.name,
+                            );
+                            crate::convergence::convergence_status(
+                                &reg.name,
+                                &stage.name,
+                                registry,
+                                &stage.root,
+                                &arch,
+                                &guards,
+                                now,
+                                &backoff,
+                                &consumed_roots,
+                            )
+                        }
+                        Err(e) => crate::convergence::ConvergenceStatus {
+                            registry: reg.name.clone(),
+                            repo: stage.name.clone(),
+                            error: Some(e.to_string()),
+                            ..Default::default()
+                        },
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>()
     })

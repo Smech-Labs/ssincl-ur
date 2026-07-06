@@ -25,6 +25,11 @@ use time::format_description::well_known::Rfc3339;
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct DispatchedRun {
     pub registry: String,
+    /// The realizing repo this run targets. A registry realized by
+    /// several repos dispatches the same recipe once per repo; the
+    /// repo disambiguates which leg each run built.
+    #[serde(default)]
+    pub repo: String,
     pub recipe: String,
     pub run_id: String,
 }
@@ -403,6 +408,12 @@ pub struct SuppressedRecipe {
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct ConvergenceStatus {
     pub registry: String,
+    /// The stage repo this status is computed against. A registry
+    /// realized by several repos yields one status per repo, each with
+    /// its own built/buildable/blocked partition; the `(registry, repo)`
+    /// pair is the identity, not the registry alone.
+    #[serde(default)]
+    pub repo: String,
     /// Set when the registry failed to load; the lists are then empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -429,6 +440,7 @@ pub struct ConvergenceStatus {
 #[allow(clippy::too_many_arguments)]
 pub fn convergence_status(
     registry_name: &str,
+    repo_name: &str,
     registry: &Registry,
     stage_root: &Path,
     arch: &str,
@@ -496,6 +508,7 @@ pub fn convergence_status(
         .collect();
     ConvergenceStatus {
         registry: registry_name.to_string(),
+        repo: repo_name.to_string(),
         error: None,
         built: names(&plan.built),
         buildable: names(&plan.buildable),

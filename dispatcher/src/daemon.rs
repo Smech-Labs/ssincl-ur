@@ -4,7 +4,9 @@ use std::sync::Arc;
 use time::OffsetDateTime;
 use tokio::net::UnixListener;
 
-use autobuilder_api::{BuildMode, JobFailureKind, JobState, RecipeName, RegistryName, RunId, Trigger};
+use autobuilder_api::{
+    BuildMode, JobFailureKind, JobState, RecipeName, RegistryName, RunId, StageRepoName, Trigger,
+};
 
 use crate::api::{AppState, routes};
 use crate::auth_paseto::PasetoTokenVerifier;
@@ -600,12 +602,12 @@ pub(crate) async fn converge_once(
         suppressed: plan.suppressed,
         dispatched: Vec::new(),
     };
-    for (registry, recipe, mode, fingerprint) in plan.dispatch {
+    for (registry, recipe, mode, fingerprint, stage_repo) in plan.dispatch {
         let req = DispatchRequest {
             kind: DispatchKind::Registry {
                 registry: registry.clone(),
                 recipe: Some(recipe.clone()),
-                stage_repo: None,
+                stage_repo: Some(stage_repo.clone()),
             },
             mode,
             trigger: Trigger::Scheduled,
@@ -636,6 +638,7 @@ pub(crate) async fn converge_once(
                 });
                 report.dispatched.push(crate::convergence::DispatchedRun {
                     registry: registry.as_str().to_string(),
+                    repo: stage_repo.as_str().to_string(),
                     recipe: recipe.as_str().to_string(),
                     run_id: run_id.as_str().to_string(),
                 });
@@ -805,7 +808,7 @@ pub(crate) fn registry_backoff_guards(
 /// for it, so the caller can stamp it on the minted job for the failure
 /// backoff to compare against later.
 struct PassPlan {
-    dispatch: Vec<(RegistryName, RecipeName, BuildMode, String)>,
+    dispatch: Vec<(RegistryName, RecipeName, BuildMode, String, StageRepoName)>,
     buildable: usize,
     blocked: usize,
     built: usize,
@@ -891,13 +894,20 @@ fn compute_pass_plan(
         if only.is_some_and(|name| name != reg.name) {
             continue;
         }
-        let Some(stage) = stage_repos.iter().find(|s| s.name == reg.default_stage_repo) else {
+        // A registry may be realized by more than one repo (successive
+        // buildroot legs flooring on one another). Each converges
+        // independently against its own outputs, so the driver plans and
+        // dispatches per repo -- one bumped recipe reconverges in every
+        // leg. `repos_realizing_for` includes the primary
+        // (default_stage_repo) plus any repo declaring `realizes`.
+        let repos = crate::config::repos_realizing_for(registries, stage_repos, &reg.name);
+        if repos.is_empty() {
             eprintln!(
-                "converge: registry {} default_stage_repo {} is not configured",
+                "converge: registry {} has no realizing stage repo (default_stage_repo {} not configured)",
                 reg.name, reg.default_stage_repo
             );
             continue;
-        };
+        }
         let load_started = std::time::Instant::now();
         let registry = match autobuilder_deps::load(&reg.local_path) {
             Ok(r) => r,
@@ -910,98 +920,109 @@ fn compute_pass_plan(
         if let Some(warning) = bootstrap_closed_preflight(reg, &registry, stage_repos) {
             eprintln!("converge: [closed-set pre-flight] registry {}: {warning}", reg.name);
         }
-        // Guard scoped to THIS registry: the run ids whose `registry`
-        // is `reg` (a stage repo may host more than one registry, and
-        // _scratch runs can share it). Jobs outside this set -- scratch
-        // builds, other registries -- are invisible to the guard, so
-        // they can neither suppress nor unblock this registry's
-        // convergence.
-        let reg_run_ids: std::collections::BTreeSet<String> = store
-            .list_runs(&autobuilder_api::StageRepoName::from(
-                reg.default_stage_repo.as_str(),
-            ))
-            .unwrap_or_else(|e| {
-                eprintln!("converge: list_runs for {} failed: {e}", reg.name);
-                Vec::new()
-            })
-            .into_iter()
-            .filter(|run| run.registry.as_str() == reg.name)
-            .map(|run| run.id.as_str().to_string())
-            .collect();
-        let guards = registry_guards(&rows, &reg_run_ids);
-        let plan_started = std::time::Instant::now();
         let consumed_roots =
             crate::config::consumed_repo_roots_for(registries, stage_repos, &reg.name);
-        let registry_plan =
-            crate::convergence::plan_registry(&registry, &stage.root, &cfg.arch, &consumed_roots);
-        deploy_env::perf_log(&format!(
-            "dispatcher: [converge] {} recipes={} load={load_ms} ms plan={} ms",
-            reg.name,
-            registry.recipes.len(),
-            plan_started.elapsed().as_millis()
-        ));
-        for cycle in &registry_plan.cycles {
-            let mut chain: Vec<&str> = cycle.iter().map(|n| n.as_str()).collect();
-            if let Some(first) = chain.first().copied() {
-                chain.push(first);
-            }
-            eprintln!(
-                "dispatcher: [converge] WARN {} needed-dep cycle (never converges without breaking a link edge): {}",
-                reg.name,
-                chain.join(" -> ")
-            );
-        }
-        plan.built += registry_plan.built.len();
-        plan.buildable += registry_plan.buildable.len();
-        plan.blocked += registry_plan.blocked.len();
-        let current_nvr = |r: &autobuilder_deps::RecipeName| {
-            registry
-                .recipes
-                .get(r)
-                .map(|rec| (rec.version.clone(), rec.release))
-        };
-        // Lazily evaluated -- select_dispatch only calls it for a
-        // recipe with a same-N-V-R failed guard, so the dep-closure
-        // hash runs for suppression candidates, not every buildable.
-        let current_fingerprint = |r: &autobuilder_deps::RecipeName| {
-            Some(crate::convergence::dep_fingerprint(
+        for stage in repos {
+            // Guard scoped to THIS (registry, repo): the run ids whose
+            // `registry` is `reg` and that target this stage repo (a repo
+            // may host more than one registry, and _scratch runs can share
+            // it; a registry may target more than one repo). Jobs outside
+            // this set are invisible to the guard, so they can neither
+            // suppress nor unblock this leg's convergence.
+            let reg_run_ids: std::collections::BTreeSet<String> = store
+                .list_runs(&autobuilder_api::StageRepoName::from(stage.name.as_str()))
+                .unwrap_or_else(|e| {
+                    eprintln!("converge: list_runs for {}/{} failed: {e}", reg.name, stage.name);
+                    Vec::new()
+                })
+                .into_iter()
+                .filter(|run| run.registry.as_str() == reg.name)
+                .map(|run| run.id.as_str().to_string())
+                .collect();
+            let guards = registry_guards(&rows, &reg_run_ids);
+            let plan_started = std::time::Instant::now();
+            let registry_plan = crate::convergence::plan_registry(
                 &registry,
-                r,
                 &stage.root,
                 &cfg.arch,
-            ))
-        };
-        plan.suppressed += crate::convergence::suppressed_recipes(
-            &registry_plan,
-            &guards,
-            now,
-            &backoff_cfg,
-            current_nvr,
-            current_fingerprint,
-        )
-        .len();
-        for recipe in crate::convergence::select_dispatch(
-            &registry_plan,
-            &guards,
-            budget,
-            now,
-            &backoff_cfg,
-            current_nvr,
-            current_fingerprint,
-        ) {
-            // Recompute the fingerprint for the recipe we are about to
-            // dispatch (it had no failed guard, so select_dispatch did
-            // not compute one) and carry it so the minted job records
-            // the dep state this build consumes.
-            let fingerprint =
-                crate::convergence::dep_fingerprint(&registry, &recipe, &stage.root, &cfg.arch);
-            plan.dispatch.push((
-                RegistryName::from(reg.name.as_str()),
-                RecipeName::from(recipe.as_str()),
-                reg.default_mode,
-                fingerprint,
+                &consumed_roots,
+            );
+            deploy_env::perf_log(&format!(
+                "dispatcher: [converge] {}/{} recipes={} load={load_ms} ms plan={} ms",
+                reg.name,
+                stage.name,
+                registry.recipes.len(),
+                plan_started.elapsed().as_millis()
             ));
-            budget -= 1;
+            for cycle in &registry_plan.cycles {
+                let mut chain: Vec<&str> = cycle.iter().map(|n| n.as_str()).collect();
+                if let Some(first) = chain.first().copied() {
+                    chain.push(first);
+                }
+                eprintln!(
+                    "dispatcher: [converge] WARN {}/{} needed-dep cycle (never converges without breaking a link edge): {}",
+                    reg.name,
+                    stage.name,
+                    chain.join(" -> ")
+                );
+            }
+            plan.built += registry_plan.built.len();
+            plan.buildable += registry_plan.buildable.len();
+            plan.blocked += registry_plan.blocked.len();
+            let current_nvr = |r: &autobuilder_deps::RecipeName| {
+                registry
+                    .recipes
+                    .get(r)
+                    .map(|rec| (rec.version.clone(), rec.release))
+            };
+            // Lazily evaluated -- select_dispatch only calls it for a
+            // recipe with a same-N-V-R failed guard, so the dep-closure
+            // hash runs for suppression candidates, not every buildable.
+            let current_fingerprint = |r: &autobuilder_deps::RecipeName| {
+                Some(crate::convergence::dep_fingerprint(
+                    &registry,
+                    r,
+                    &stage.root,
+                    &cfg.arch,
+                ))
+            };
+            plan.suppressed += crate::convergence::suppressed_recipes(
+                &registry_plan,
+                &guards,
+                now,
+                &backoff_cfg,
+                current_nvr,
+                current_fingerprint,
+            )
+            .len();
+            for recipe in crate::convergence::select_dispatch(
+                &registry_plan,
+                &guards,
+                budget,
+                now,
+                &backoff_cfg,
+                current_nvr,
+                current_fingerprint,
+            ) {
+                // Recompute the fingerprint for the recipe we are about to
+                // dispatch (it had no failed guard, so select_dispatch did
+                // not compute one) and carry it so the minted job records
+                // the dep state this build consumes.
+                let fingerprint = crate::convergence::dep_fingerprint(
+                    &registry,
+                    &recipe,
+                    &stage.root,
+                    &cfg.arch,
+                );
+                plan.dispatch.push((
+                    RegistryName::from(reg.name.as_str()),
+                    RecipeName::from(recipe.as_str()),
+                    reg.default_mode,
+                    fingerprint,
+                    autobuilder_api::StageRepoName::from(stage.name.as_str()),
+                ));
+                budget -= 1;
+            }
         }
     }
     deploy_env::perf_log(&format!(

@@ -714,6 +714,115 @@ async fn converge_status_reports_built_buildable_blocked() {
 }
 
 #[tokio::test]
+async fn converge_realizes_two_repos_independently() {
+    // The "test" registry is realized by two repos: test-stage (its
+    // default/primary) and test-leg-2 (a second leg declaring
+    // `realizes = "test"`). Both are empty, so one convergence pass
+    // dispatches m4 into EACH repo -- the 1:N fan-out -- and the status
+    // endpoint reports one partition per repo, not one collapsed line.
+    let tmp = tempfile::tempdir().unwrap();
+    let registry_path = tmp.path().join("registry");
+    fs::create_dir_all(&registry_path).unwrap();
+    write_registry(&registry_path);
+    let leg1_root = tmp.path().join("leg1");
+    let leg2_root = tmp.path().join("leg2");
+    fs::create_dir_all(&leg1_root).unwrap();
+    fs::create_dir_all(&leg2_root).unwrap();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let registries = vec![RegistryConfig {
+        name: "test".into(),
+        git_url: "https://example.invalid/test".into(),
+        local_path: registry_path,
+        default_stage_repo: "test-stage".into(),
+        default_mode: BuildMode::Release,
+        buildroot_repo: None,
+        consumes: Vec::new(),
+    }];
+    let scheduler =
+        Arc::new(LocalScheduler::new(registries.clone(), store.clone() as Arc<dyn StateStore>));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let stage = |name: &str, root: std::path::PathBuf, realizes: Option<&str>| StageRepoConfig {
+        name: name.into(),
+        trust_root_path: root.join("metadata/1.root.json"),
+        root,
+        retention_days: 30,
+        kind: dispatcher::StageRepoKind::Native,
+        signing_key_seed_hex: None,
+        realizes: realizes.map(|s| s.to_string()),
+    };
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        registries: Arc::new(registries),
+        stage_repos: Arc::new(vec![
+            stage("test-stage", leg1_root, None),
+            stage("test-leg-2", leg2_root, Some("test")),
+        ]),
+        converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
+        search_index: None,
+        state_dir,
+    };
+    let router = routes(app_state);
+
+    // One pass dispatches m4 into both repos.
+    let (status, body) = send(router.clone(), converge_request(Some("test"))).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let report: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let dispatched = report["dispatched"].as_array().unwrap();
+    assert_eq!(dispatched.len(), 2, "m4 dispatched once per realizing repo: {report}");
+    assert!(dispatched.iter().all(|d| d["recipe"] == "m4"));
+    let repos: std::collections::BTreeSet<&str> =
+        dispatched.iter().map(|d| d["repo"].as_str().unwrap()).collect();
+    assert_eq!(
+        repos,
+        ["test-leg-2", "test-stage"].into_iter().collect(),
+        "each leg is a distinct dispatch target: {report}"
+    );
+
+    // Status reports one partition per (registry, repo).
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/v1/converge/status")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(router, req).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let test_entries: Vec<&serde_json::Value> =
+        v.as_array().unwrap().iter().filter(|r| r["registry"] == "test").collect();
+    let status_repos: std::collections::BTreeSet<&str> =
+        test_entries.iter().map(|r| r["repo"].as_str().unwrap()).collect();
+    assert_eq!(
+        status_repos,
+        ["test-leg-2", "test-stage"].into_iter().collect(),
+        "one status per realizing repo: {v}"
+    );
+    for r in test_entries {
+        let buildable: Vec<&str> =
+            r["buildable"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+        assert!(buildable.contains(&"m4"), "m4 buildable in {}: {r}", r["repo"]);
+    }
+}
+
+#[tokio::test]
 async fn submit_job_with_single_recipe_accepts_and_persists_one_job() {
     // LocalScheduler::dispatch_registry now handles
     // `recipe: Some(name)` by minting a single-job run (no
