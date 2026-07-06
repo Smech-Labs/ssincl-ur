@@ -9306,17 +9306,20 @@
   // pasted operator token unchanged, so a missing/insufficient token
   // reads back as 401/403 in the alert. Server-side this routes to
   // dispatch_single_recipe, which never consults the backoff.
-  function rebuildBtn(registry, recipe) {
+  function rebuildBtn(registry, recipe, repo) {
     return decideBtn("rebuild now", null, async () => {
+      const into = repo ? ` into ${repo}` : "";
       const go = await modalConfirm({
         title: `rebuild ${recipe}`,
         message:
           `Dispatch a single-recipe release build of ${recipe} from ` +
-          `registry ${registry}, bypassing the convergence backoff.`,
+          `registry ${registry}${into}, bypassing the convergence backoff.`,
         confirmLabel: "rebuild",
       });
       if (!go) return false;
-      const run = await apiPost("/api/v1/jobs", { registry, recipe, mode: "release" });
+      const body = { registry, recipe, mode: "release" };
+      if (repo) body.stage_repo = repo;
+      const run = await apiPost("/api/v1/jobs", body);
       await modalInfo(
         "rebuild dispatched",
         `run ${(run && run.id) || "?"} -- ${recipe} building now.`,
@@ -9341,6 +9344,7 @@
           "h2",
           null,
           h("span", { class: "id-registry" }, reg.registry),
+          ...(reg.repo ? [" / ", h("span", { class: "id-repo" }, reg.repo)] : []),
           h("span", { class: "health health-red" }, "error"),
         ),
       );
@@ -9364,6 +9368,7 @@
         "h2",
         null,
         h("span", { class: "id-registry" }, reg.registry),
+        ...(reg.repo ? [" / ", h("span", { class: "id-repo" }, reg.repo)] : []),
         ` -- ${stats}`,
         healthBadge(reg),
       ),
@@ -9395,7 +9400,7 @@
                 null,
                 h("td", null, h("span", { class: "id-recipe" }, s.name)),
                 h("td", { class: r.cls }, r.text),
-                h("td", null, rebuildBtn(reg.registry, s.name)),
+                h("td", null, rebuildBtn(reg.registry, s.name, reg.repo)),
               );
             }),
           ),
@@ -12880,7 +12885,9 @@
   // -- Header per-registry convergence badge -------------------------
 
   // GET /api/v1/converge/status + /api/v1/jobs (proxied): one chip per
-  // registry, linking to the convergence view. Circles per state, at
+  // realizing repo (a registry realized by several repos gets one chip
+  // each, labelled by leg), linking to the convergence view. Circles
+  // per state, at
   // most CONV_DOTS_MAX of a color with a `+` overflow marker, ordered
   // left to right: red = failing (held by the failure backoff), purple
   // = blocked on unbuilt deps, yellow = building now, hollow =
@@ -12919,14 +12926,19 @@
       clear(el);
       const running = buildingRecipeSet(jobs);
       for (const reg of active) {
+        // Identity is (registry, repo): when a registry is realized by
+        // more than one repo the chip is labelled by its leg so the
+        // sibling chips are distinguishable; the link still opens the
+        // registry view, which lists every leg.
+        const label = reg.repo || reg.registry;
         const chip = h(
           "a",
           { class: "conv-reg", href: `#/convergence/${encodeURIComponent(reg.registry)}` },
-          h("span", { class: "conv-name" }, reg.registry),
+          h("span", { class: "conv-name" }, label),
         );
         if (reg.error) {
           chip.appendChild(h("span", { class: "conv-err" }, "err"));
-          chip.title = `${reg.registry}: registry failed to load`;
+          chip.title = `${label}: registry failed to load`;
         } else {
           const failing = (reg.suppressed || []).length;
           const building =
@@ -12946,7 +12958,7 @@
             ),
           );
           chip.title =
-            `${reg.registry}: ${failing} failing, ${blocked} blocked, ` +
+            `${label}: ${failing} failing, ${blocked} blocked, ` +
             `${building} building, ${buildable} buildable`;
         }
         chip.setAttribute("aria-label", chip.title);
