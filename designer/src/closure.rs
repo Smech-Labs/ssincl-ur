@@ -102,7 +102,7 @@ impl ClosureSpec {
                 reason: "must not be empty".into(),
             });
         }
-        if !is_valid_closure_name(&self.closure.name) {
+        if !is_valid_name(&self.closure.name) {
             return Err(Error::ConfigInvalid {
                 field: "closure.name",
                 reason: format!(
@@ -125,6 +125,22 @@ impl ClosureSpec {
                     reason: "must not be empty".into(),
                 });
             }
+            // A seed name becomes a target name, which is joined into
+            // filesystem paths verbatim (canonical recipes/<name>, the
+            // per-closure store, license/manifest scan dirs). Constrain
+            // it to the same path-safe charset as the closure name so a
+            // name like "../x" can never escape those roots. The closure
+            // name is checked above; its members must be held to the
+            // same bar.
+            if !is_valid_name(&seed.name) {
+                return Err(Error::ConfigInvalid {
+                    field: "seed.name",
+                    reason: format!(
+                        "{:?} must match [a-z0-9][a-z0-9._-]*",
+                        seed.name
+                    ),
+                });
+            }
             if seed.upstream.is_empty() {
                 return Err(Error::ConfigInvalid {
                     field: "seed.upstream",
@@ -142,8 +158,10 @@ impl ClosureSpec {
     }
 }
 
-/// Reject names that would be awkward in a path or in a CLI argument.
-fn is_valid_closure_name(s: &str) -> bool {
+/// Reject names that would be awkward -- or unsafe -- in a path or in a
+/// CLI argument. Used for both the closure name and every seed (target)
+/// name, since both are joined into filesystem paths verbatim.
+fn is_valid_name(s: &str) -> bool {
     let mut chars = s.chars();
     let first = match chars.next() {
         Some(c) => c,
@@ -619,7 +637,7 @@ pub fn import_registry_tree(
     activate: bool,
     registry_set: Option<&RegistrySet>,
 ) -> Result<ImportOutcome, Error> {
-    if !is_valid_closure_name(closure_name) {
+    if !is_valid_name(closure_name) {
         return Err(Error::ConfigInvalid {
             field: "closure.name",
             reason: format!("{closure_name:?} must match [a-z0-9][a-z0-9._-]*"),
@@ -1581,6 +1599,20 @@ name     = ""
 upstream = "u"
 "#;
         assert!(ClosureSpec::parse_str(toml).is_err());
+    }
+
+    #[test]
+    fn path_unsafe_seed_name_rejected() {
+        // A seed name is joined into filesystem paths verbatim, so it
+        // must be held to the same path-safe charset as the closure
+        // name. Traversal / separator / uppercase forms all fail.
+        for bad in &["../x", "a/b", "..", "Gnome", "gn!", "-gn"] {
+            let toml = format!(
+                "[closure]\nname=\"x\"\n[[seeds]]\nname=\"{bad}\"\nupstream=\"u\"\n"
+            );
+            let err = ClosureSpec::parse_str(&toml).unwrap_err();
+            assert!(matches!(err, Error::ConfigInvalid { .. }), "{bad}: {err:?}");
+        }
     }
 
     #[test]
