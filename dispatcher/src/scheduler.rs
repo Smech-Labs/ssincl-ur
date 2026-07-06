@@ -24,12 +24,16 @@ pub struct DispatchRequest {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum DispatchKind {
     /// Walk a registry's recipes (whole-registry or rooted at one
-    /// recipe via `recipe = Some(...)`). The stage repo comes from
-    /// the registry's `default_stage_repo`.
+    /// recipe via `recipe = Some(...)`). The run publishes to
+    /// `stage_repo` when set, else the registry's `default_stage_repo`.
+    /// Convergence sets it explicitly when a registry is realized by
+    /// more than one repo, so each leg's build lands in its own repo.
     Registry {
         registry: RegistryName,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recipe: Option<RecipeName>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stage_repo: Option<StageRepoName>,
     },
     /// Build one recipe rooted at `recipe_path` on the daemon host,
     /// publishing to `stage_repo`. No registry walk, no closure

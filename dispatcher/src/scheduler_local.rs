@@ -112,16 +112,19 @@ impl LocalScheduler {
         &self,
         registry: RegistryName,
         recipe: Option<RecipeName>,
+        stage_repo: Option<StageRepoName>,
         mode: BuildMode,
         trigger: Trigger,
     ) -> Result<RunId, Error> {
         if let Some(name) = recipe {
-            return self.dispatch_single_recipe(registry, name, mode, trigger);
+            return self.dispatch_single_recipe(registry, name, stage_repo, mode, trigger);
         }
 
         let cfg = self.lookup_registry(&registry)?;
         let parsed = load_registry(&cfg.local_path)?;
         let order = compute_order(&parsed, Stage::Native)?;
+        let stage_repo = stage_repo
+            .unwrap_or_else(|| StageRepoName::from(cfg.default_stage_repo.as_str()));
 
         let run_id = mint_run_id();
         let recipes_total: usize = order.layers.iter().map(|l| l.len()).sum();
@@ -133,7 +136,7 @@ impl LocalScheduler {
             mode,
             registry: registry.clone(),
             registry_sha: String::new(),
-            stage_repo: StageRepoName::from(cfg.default_stage_repo.as_str()),
+            stage_repo,
             started_at: now_rfc3339(),
             finished_at: None,
             summary: RunSummary {
@@ -193,11 +196,14 @@ impl LocalScheduler {
         &self,
         registry: RegistryName,
         recipe: RecipeName,
+        stage_repo: Option<StageRepoName>,
         mode: BuildMode,
         trigger: Trigger,
     ) -> Result<RunId, Error> {
         let cfg = self.lookup_registry(&registry)?;
         let parsed = load_registry(&cfg.local_path)?;
+        let stage_repo = stage_repo
+            .unwrap_or_else(|| StageRepoName::from(cfg.default_stage_repo.as_str()));
         let recipe_deps = autobuilder_deps::RecipeName::from(recipe.as_str());
         if !parsed.recipes.contains_key(&recipe_deps) {
             return Err(Error::ConfigInvalid {
@@ -216,7 +222,7 @@ impl LocalScheduler {
             mode,
             registry: registry.clone(),
             registry_sha: String::new(),
-            stage_repo: StageRepoName::from(cfg.default_stage_repo.as_str()),
+            stage_repo,
             started_at: now_rfc3339(),
             finished_at: None,
             summary: RunSummary {
@@ -371,9 +377,11 @@ impl Scheduler for LocalScheduler {
     fn dispatch_run(&self, req: DispatchRequest) -> Result<RunId, Error> {
         let DispatchRequest { kind, mode, trigger } = req;
         match kind {
-            DispatchKind::Registry { registry, recipe } => {
-                self.dispatch_registry(registry, recipe, mode, trigger)
-            }
+            DispatchKind::Registry {
+                registry,
+                recipe,
+                stage_repo,
+            } => self.dispatch_registry(registry, recipe, stage_repo, mode, trigger),
             DispatchKind::Scratch {
                 recipe_path,
                 stage_repo,

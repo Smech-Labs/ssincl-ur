@@ -605,6 +605,7 @@ pub(crate) async fn converge_once(
             kind: DispatchKind::Registry {
                 registry: registry.clone(),
                 recipe: Some(recipe.clone()),
+                stage_repo: None,
             },
             mode,
             trigger: Trigger::Scheduled,

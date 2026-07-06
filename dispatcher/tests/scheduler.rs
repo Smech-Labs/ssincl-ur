@@ -133,6 +133,7 @@ fn dispatch_full_registry_persists_run_and_jobs() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
+            stage_repo: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Manual {
@@ -179,12 +180,47 @@ fn dispatch_full_registry_persists_run_and_jobs() {
 }
 
 #[test]
+fn dispatch_registry_stage_repo_override_targets_named_repo() {
+    // A registry realized by more than one repo: convergence names the
+    // target explicitly so the run publishes into that leg, not the
+    // registry's default_stage_repo.
+    let fx = build_fixture();
+    let req = DispatchRequest {
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("test"),
+            recipe: None,
+            stage_repo: Some(StageRepoName::from("test-leg-2")),
+        },
+        mode: BuildMode::Release,
+        trigger: Trigger::Scheduled,
+    };
+    let run_id = fx.scheduler.dispatch_run(req).expect("dispatch");
+    let run = fx.state.get_run(&run_id).unwrap().expect("run present");
+    assert_eq!(run.stage_repo, StageRepoName::from("test-leg-2"));
+
+    // Single-recipe dispatch honours the override too.
+    let req = DispatchRequest {
+        kind: DispatchKind::Registry {
+            registry: RegistryName::from("test"),
+            recipe: Some(RecipeName::from("m4")),
+            stage_repo: Some(StageRepoName::from("test-leg-2")),
+        },
+        mode: BuildMode::Release,
+        trigger: Trigger::Scheduled,
+    };
+    let run_id = fx.scheduler.dispatch_run(req).expect("dispatch");
+    let run = fx.state.get_run(&run_id).unwrap().expect("run present");
+    assert_eq!(run.stage_repo, StageRepoName::from("test-leg-2"));
+}
+
+#[test]
 fn dispatch_unknown_registry_errors() {
     let fx = build_fixture();
     let req = DispatchRequest {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("not-there"),
             recipe: None,
+            stage_repo: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -203,6 +239,7 @@ fn dispatch_single_recipe_persists_one_pending_job() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: Some(RecipeName::from("m4")),
+            stage_repo: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Manual {
@@ -247,6 +284,7 @@ fn dispatch_single_recipe_unknown_recipe_errors_config_invalid() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: Some(RecipeName::from("not-a-real-recipe")),
+            stage_repo: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -267,6 +305,7 @@ fn dispatch_single_recipe_unknown_registry_errors() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("not-there"),
             recipe: Some(RecipeName::from("m4")),
+            stage_repo: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -285,6 +324,7 @@ fn cancel_run_marks_pending_jobs_cancelled() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
+            stage_repo: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -331,6 +371,7 @@ fn cancel_run_already_finished_is_conflict() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
+            stage_repo: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -352,6 +393,7 @@ fn cancel_run_emits_state_change_events() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
+            stage_repo: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -418,6 +460,7 @@ fn dispatch_then_running(
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
+            stage_repo: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -505,6 +548,7 @@ fn dispatch_with_missing_registry_path_errors_via_deps() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("ghost"),
             recipe: None,
+            stage_repo: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,
@@ -529,6 +573,7 @@ fn dispatch_round_trips_each_trigger_variant() {
             kind: DispatchKind::Registry {
                 registry: RegistryName::from("test"),
                 recipe: None,
+                stage_repo: None,
             },
             mode: BuildMode::Release,
             trigger: trigger.clone(),
@@ -547,6 +592,7 @@ fn dispatch_round_trips_both_modes() {
             kind: DispatchKind::Registry {
                 registry: RegistryName::from("test"),
                 recipe: None,
+                stage_repo: None,
             },
             mode,
             trigger: Trigger::Scheduled,
@@ -564,6 +610,7 @@ fn two_dispatches_get_distinct_run_ids() {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
+            stage_repo: None,
         },
         mode: BuildMode::Release,
         trigger: Trigger::Scheduled,

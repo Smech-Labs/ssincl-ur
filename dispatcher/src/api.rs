@@ -519,6 +519,7 @@ async fn submit_job(
                 crate::scheduler::DispatchKind::Registry {
                     registry: reg.clone(),
                     recipe: req.recipe.clone(),
+                    stage_repo: req.stage_repo.clone(),
                 },
             )
         }
