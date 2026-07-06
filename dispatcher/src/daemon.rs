@@ -99,8 +99,12 @@ impl Daemon {
         // cancel_run can SIGKILL a Running job's worker; the executor's
         // wait() then transitions it to Cancelled.
         let scheduler: Arc<dyn Scheduler> = Arc::new(
-            LocalScheduler::new(config.registries.clone(), store.clone())
-                .with_harness(harness.clone()),
+            LocalScheduler::new(
+                config.registries.clone(),
+                config.stage_repos.clone(),
+                store.clone(),
+            )
+            .with_harness(harness.clone()),
         );
         let run_record_sink: Arc<dyn crate::publisher::StageRepoPublisher> = Arc::new(
             crate::publisher_fs::FilesystemPublisher::from_stage_repo_configs(&config.stage_repos),
@@ -790,11 +794,11 @@ fn registry_guards(
 pub(crate) fn registry_backoff_guards(
     store: &dyn StateStore,
     registry_name: &str,
-    default_stage_repo: &str,
+    stage_repo: &str,
 ) -> crate::convergence::JobGuards {
     let rows = store.list_backoff_rows().unwrap_or_default();
     let reg_run_ids: std::collections::BTreeSet<String> = store
-        .list_runs(&autobuilder_api::StageRepoName::from(default_stage_repo))
+        .list_runs(&autobuilder_api::StageRepoName::from(stage_repo))
         .unwrap_or_default()
         .into_iter()
         .filter(|run| run.registry.as_str() == registry_name)
@@ -823,11 +827,12 @@ struct PassPlan {
 /// caller logs the string and proceeds; the round-driver runs the same
 /// gate (`check_round_closed`) hard.
 ///
-/// Resolves against the registry's `default_stage_repo` -- its native
+/// Resolves against the registry's primary realizing repo -- its native
 /// output set -- which is the faithful stage2 buildroot, NOT the seed.
-/// Skips (returns `None`) for release registries and when the output
-/// repo isn't populated yet (`ClosedCheck` -- nothing to resolve
-/// against), so an empty repo early in a round doesn't warn-spam.
+/// Skips (returns `None`) for release registries, when no primary repo
+/// is configured, and when the output repo isn't populated yet
+/// (`ClosedCheck` -- nothing to resolve against), so an empty repo early
+/// in a round doesn't warn-spam.
 fn bootstrap_closed_preflight(
     reg: &RegistryConfig,
     registry: &autobuilder_deps::Registry,
@@ -836,7 +841,8 @@ fn bootstrap_closed_preflight(
     if reg.default_mode != BuildMode::Bootstrap {
         return None;
     }
-    match crate::closed_check::check_round_closed(registry, stage_repos, &reg.default_stage_repo) {
+    let primary = crate::config::primary_repo_for(stage_repos, &reg.name)?;
+    match crate::closed_check::check_round_closed(registry, stage_repos, &primary.name) {
         Ok(()) => None,
         // Output repo absent / unpopulated: nothing to check yet.
         Err(crate::Error::ClosedCheck { .. }) => None,
@@ -898,13 +904,12 @@ fn compute_pass_plan(
         // buildroot legs flooring on one another). Each converges
         // independently against its own outputs, so the driver plans and
         // dispatches per repo -- one bumped recipe reconverges in every
-        // leg. `repos_realizing_for` includes the primary
-        // (default_stage_repo) plus any repo declaring `realizes`.
-        let repos = crate::config::repos_realizing_for(registries, stage_repos, &reg.name);
+        // leg. `repos_realizing_for` is every repo declaring `realizes`.
+        let repos = crate::config::repos_realizing_for(stage_repos, &reg.name);
         if repos.is_empty() {
             eprintln!(
-                "converge: registry {} has no realizing stage repo (default_stage_repo {} not configured)",
-                reg.name, reg.default_stage_repo
+                "converge: registry {} has no realizing stage repo (no repo declares realizes = {})",
+                reg.name, reg.name
             );
             continue;
         }
@@ -1208,13 +1213,14 @@ mod tests {
             name: "bootstrap".into(),
             git_url: "https://example.invalid/b".into(),
             local_path: PathBuf::from("/tmp/b"),
-            default_stage_repo: "bootstrap-stage1".into(),
             default_mode: mode,
             buildroot_repo: buildroot.map(|s| s.into()),
             consumes: Vec::new(),
         }
     }
 
+    // The bootstrap registry's primary realizing repo, so the preflight
+    // resolves against it (`primary_repo_for` finds it).
     fn stage_cfg(name: &str, root: PathBuf) -> StageRepoConfig {
         StageRepoConfig {
             name: name.into(),
@@ -1223,7 +1229,10 @@ mod tests {
             retention_days: 30,
             kind: crate::config::StageRepoKind::Native,
             signing_key_seed_hex: None,
-            realizes: None,        buildroot_repo: None,        }
+            realizes: Some("bootstrap".into()),
+            primary: true,
+            buildroot_repo: None,
+        }
     }
 
     #[test]

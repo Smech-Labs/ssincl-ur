@@ -718,7 +718,18 @@ async fn closed_check(
                 format!("registry {}", q.registry),
             )
         })?;
-    let repo = q.repo.clone().unwrap_or_else(|| reg.default_stage_repo.clone());
+    let repo = match q.repo.clone() {
+        Some(r) => r,
+        None => crate::config::primary_repo_for(&app.stage_repos, &reg.name)
+            .map(|s| s.name.clone())
+            .ok_or_else(|| {
+                ApiErr::new(
+                    StatusCode::NOT_FOUND,
+                    ERR_NOT_FOUND,
+                    format!("registry {} has no primary stage repo", q.registry),
+                )
+            })?,
+    };
     let local_path = reg.local_path.clone();
     let stage_repos = app.stage_repos.clone();
     let report = tokio::task::spawn_blocking(move || {
@@ -756,7 +767,7 @@ async fn converge_status(
         registries
             .iter()
             .flat_map(|reg| {
-                let repos = crate::config::repos_realizing_for(&registries, &stage_repos, &reg.name);
+                let repos = crate::config::repos_realizing_for(&stage_repos, &reg.name);
                 if repos.is_empty() {
                     return vec![crate::convergence::ConvergenceStatus {
                         registry: reg.name.clone(),
@@ -1415,15 +1426,21 @@ async fn list_registries(
 ) -> Result<Json<Vec<RegistrySummary>>, ApiErr> {
     let _ = require_role(&app, &headers, Role::Viewer)?;
     let registries = app.registries.clone();
+    let stage_repos = app.stage_repos.clone();
     let out = tokio::task::spawn_blocking(move || {
         registries
             .iter()
-            .map(|cfg| RegistrySummary {
-                name: RegistryName::from(cfg.name.as_str()),
-                seed: String::new(),
-                stage_repo: autobuilder_api::StageRepoName::from(cfg.default_stage_repo.as_str()),
-                recipes_total: count_registry_recipes(&cfg.local_path),
-                git_sha: None,
+            .map(|cfg| {
+                let primary = crate::config::primary_repo_for(&stage_repos, &cfg.name)
+                    .map(|s| s.name.as_str())
+                    .unwrap_or_default();
+                RegistrySummary {
+                    name: RegistryName::from(cfg.name.as_str()),
+                    seed: String::new(),
+                    stage_repo: autobuilder_api::StageRepoName::from(primary),
+                    recipes_total: count_registry_recipes(&cfg.local_path),
+                    git_sha: None,
+                }
             })
             .collect::<Vec<_>>()
     })

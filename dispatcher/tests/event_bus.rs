@@ -12,7 +12,7 @@ use std::time::Duration;
 use dispatcher::{
     BuildMode, DispatchKind, DispatchRequest, EventBus, EventMessage, JobEvent, JobFilter, JobState,
     LayerExecutor, LocalScheduler, NoopWorkerHarness, RegistryConfig, RegistryName, Scheduler,
-    SqliteStateStore, StateStore, Trigger,
+    StageRepoConfig, StageRepoKind, SqliteStateStore, StateStore, Trigger,
 };
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -81,10 +81,20 @@ fn build_state_and_scheduler() -> (Arc<SqliteStateStore>, LocalScheduler, tempfi
             name: "test".into(),
             git_url: "https://example.invalid/test".into(),
             local_path: registry_path,
-            default_stage_repo: "test-stage".into(),
             default_mode: BuildMode::Release,
             buildroot_repo: None,
             consumes: Vec::new(),
+        }],
+        vec![StageRepoConfig {
+            name: "test-stage".into(),
+            root: tmp.path().join("stage"),
+            trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
+            retention_days: 30,
+            kind: StageRepoKind::Native,
+            signing_key_seed_hex: None,
+            realizes: Some("test".into()),
+            primary: true,
+            buildroot_repo: None,
         }],
         store.clone() as Arc<dyn StateStore>,
     );

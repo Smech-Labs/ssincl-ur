@@ -25,7 +25,7 @@ pub struct DispatchRequest {
 pub enum DispatchKind {
     /// Walk a registry's recipes (whole-registry or rooted at one
     /// recipe via `recipe = Some(...)`). The run publishes to
-    /// `stage_repo` when set, else the registry's `default_stage_repo`.
+    /// `stage_repo` when set, else the registry's primary realizing repo.
     /// Convergence sets it explicitly when a registry is realized by
     /// more than one repo, so each leg's build lands in its own repo.
     Registry {

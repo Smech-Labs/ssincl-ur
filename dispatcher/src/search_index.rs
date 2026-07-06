@@ -99,7 +99,7 @@ mod tests {
             retention_days: 30,
             kind: crate::config::StageRepoKind::Native,
             signing_key_seed_hex: None,
-            realizes: None,        buildroot_repo: None,        }
+            realizes: None, primary: false,        buildroot_repo: None,        }
     }
 
     fn reg_cfg(local_path: PathBuf) -> RegistryConfig {
@@ -107,7 +107,6 @@ mod tests {
             name: "local".into(),
             git_url: "https://example.invalid/r".into(),
             local_path,
-            default_stage_repo: "stage0".into(),
             default_mode: autobuilder_api::BuildMode::Release,
             buildroot_repo: None,
             consumes: Vec::new(),

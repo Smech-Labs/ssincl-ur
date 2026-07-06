@@ -13,7 +13,8 @@ use dispatcher::{
     ArtifactRef, BuildMode, DispatchKind, DispatchRequest, Error, EventBus, FilesystemPublisher,
     GcConfig, Job, JobFilter, JobId, JobState, LayerExecutor, LocalScheduler, NoopWorkerHarness,
     RegistryConfig, RegistryName, Run, RunId, RunSummary, Scheduler, SqliteStateStore,
-    StageRepoName, StageRepoPublisher, StateStore, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
+    StageRepoConfig, StageRepoKind, StageRepoName, StageRepoPublisher, StateStore, Trigger,
+    WorkerExit, WorkerHandle, WorkerHarness,
 };
 
 /// Helper: build a LayerExecutor with a fresh EventBus. Tests don't
@@ -117,13 +118,23 @@ fn build_fixture() -> Fixture {
         name: "test".into(),
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
-        default_stage_repo: "test-stage".into(),
         default_mode: BuildMode::Release,
         buildroot_repo: None,
         consumes: Vec::new(),
     }];
+    let stage_repos = vec![StageRepoConfig {
+        name: "test-stage".into(),
+        root: dir.path().join("stage"),
+        trust_root_path: dir.path().join("stage/metadata/1.root.json"),
+        retention_days: 30,
+        kind: StageRepoKind::Native,
+        signing_key_seed_hex: None,
+        realizes: Some("test".into()),
+        primary: true,
+        buildroot_repo: None,
+    }];
     let scheduler =
-        LocalScheduler::new(registries, state.clone() as Arc<dyn StateStore>);
+        LocalScheduler::new(registries, stage_repos, state.clone() as Arc<dyn StateStore>);
     Fixture {
         _dir: dir,
         state_dir,

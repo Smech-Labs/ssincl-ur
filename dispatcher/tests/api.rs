@@ -134,13 +134,16 @@ fn build_fixture() -> Fixture {
         name: "test".into(),
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
-        default_stage_repo: "test-stage".into(),
         default_mode: BuildMode::Release,
         buildroot_repo: None,
         consumes: Vec::new(),
     }];
-    let scheduler =
-        Arc::new(LocalScheduler::new(registries.clone(), store.clone() as Arc<dyn StateStore>));
+    let stage_repos = vec![api_stage_repo("test-stage", tmp.path().join("stage"), "test", true)];
+    let scheduler = Arc::new(LocalScheduler::new(
+        registries.clone(),
+        stage_repos.clone(),
+        store.clone() as Arc<dyn StateStore>,
+    ));
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
@@ -157,7 +160,7 @@ fn build_fixture() -> Fixture {
         executor,
         events: bus,
         registries: Arc::new(registries),
-        stage_repos: Arc::new(Vec::new()),
+        stage_repos: Arc::new(stage_repos),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
@@ -170,6 +173,22 @@ fn build_fixture() -> Fixture {
         router,
         state: store,
         state_dir,
+    }
+}
+
+/// A stage repo realizing `realizes`; `primary` marks it the registry's
+/// primary target (what a dispatch with no named repo resolves to).
+fn api_stage_repo(name: &str, root: std::path::PathBuf, realizes: &str, primary: bool) -> StageRepoConfig {
+    StageRepoConfig {
+        name: name.into(),
+        trust_root_path: root.join("metadata/1.root.json"),
+        root,
+        retention_days: 30,
+        kind: dispatcher::StageRepoKind::Native,
+        signing_key_seed_hex: None,
+        realizes: Some(realizes.into()),
+        primary,
+        buildroot_repo: None,
     }
 }
 
@@ -567,13 +586,12 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         name: "test".into(),
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
-        default_stage_repo: "test-stage".into(),
         default_mode: BuildMode::Release,
         buildroot_repo: None,
         consumes: Vec::new(),
     }];
     let scheduler =
-        Arc::new(LocalScheduler::new(registries.clone(), store.clone() as Arc<dyn StateStore>));
+        Arc::new(LocalScheduler::new(registries.clone(), Vec::new(), store.clone() as Arc<dyn StateStore>));
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
@@ -597,7 +615,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: None,
-            realizes: None,        buildroot_repo: None,        }]),
+            realizes: Some("test".into()), primary: true,        buildroot_repo: None,        }]),
             converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
@@ -635,13 +653,12 @@ async fn converge_status_reports_built_buildable_blocked() {
         name: "test".into(),
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
-        default_stage_repo: "test-stage".into(),
         default_mode: BuildMode::Release,
         buildroot_repo: None,
         consumes: Vec::new(),
     }];
     let scheduler =
-        Arc::new(LocalScheduler::new(registries.clone(), store.clone() as Arc<dyn StateStore>));
+        Arc::new(LocalScheduler::new(registries.clone(), Vec::new(), store.clone() as Arc<dyn StateStore>));
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
@@ -665,7 +682,7 @@ async fn converge_status_reports_built_buildable_blocked() {
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: None,
-            realizes: None,        buildroot_repo: None,        }]),
+            realizes: Some("test".into()), primary: true,        buildroot_repo: None,        }]),
             converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
@@ -736,13 +753,12 @@ async fn converge_realizes_two_repos_independently() {
         name: "test".into(),
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
-        default_stage_repo: "test-stage".into(),
         default_mode: BuildMode::Release,
         buildroot_repo: None,
         consumes: Vec::new(),
     }];
     let scheduler =
-        Arc::new(LocalScheduler::new(registries.clone(), store.clone() as Arc<dyn StateStore>));
+        Arc::new(LocalScheduler::new(registries.clone(), Vec::new(), store.clone() as Arc<dyn StateStore>));
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
@@ -752,14 +768,15 @@ async fn converge_realizes_two_repos_independently() {
         bus.clone(),
         usize::MAX,
     ));
-    let stage = |name: &str, root: std::path::PathBuf, realizes: Option<&str>| StageRepoConfig {
+    let stage = |name: &str, root: std::path::PathBuf, primary: bool| StageRepoConfig {
         name: name.into(),
         trust_root_path: root.join("metadata/1.root.json"),
         root,
         retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: None,
-        realizes: realizes.map(|s| s.to_string()),
+        realizes: Some("test".to_string()),
+        primary,
         buildroot_repo: None,
     };
     let app_state = AppState {
@@ -770,8 +787,8 @@ async fn converge_realizes_two_repos_independently() {
         events: bus,
         registries: Arc::new(registries),
         stage_repos: Arc::new(vec![
-            stage("test-stage", leg1_root, None),
-            stage("test-leg-2", leg2_root, Some("test")),
+            stage("test-stage", leg1_root, true),
+            stage("test-leg-2", leg2_root, false),
         ]),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
@@ -1134,13 +1151,14 @@ unpack_to = "."
         name: "test".into(),
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
-        default_stage_repo: "test-stage".into(),
         default_mode: BuildMode::Release,
         buildroot_repo: None,
         consumes: Vec::new(),
     }];
+    let stage_repos = vec![api_stage_repo("test-stage", tmp.path().join("stage"), "test", true)];
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
+        stage_repos.clone(),
         store.clone() as Arc<dyn StateStore>,
     ));
     let (_, pk) = keypair();
@@ -1159,7 +1177,7 @@ unpack_to = "."
         executor,
         events: bus,
         registries: Arc::new(registries),
-        stage_repos: Arc::new(Vec::new()),
+        stage_repos: Arc::new(stage_repos),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,

@@ -9,11 +9,27 @@ use std::sync::{Arc, Mutex};
 
 use dispatcher::{
     BuildMode, DispatchKind, DispatchRequest, Error, JobFilter, JobId, JobState, LocalScheduler,
-    RecipeName, RegistryConfig, RegistryName, Scheduler, SqliteStateStore, StageRepoName, StateStore,
-    Trigger, WorkerExit, WorkerHandle, WorkerHarness,
+    RecipeName, RegistryConfig, RegistryName, Scheduler, SqliteStateStore, StageRepoConfig,
+    StageRepoKind, StageRepoName, StateStore, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
 };
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// A stage repo realizing `realizes`; `primary` marks it the primary,
+/// so a registry dispatch that names no target resolves to it.
+fn test_stage_repo(name: &str, realizes: &str, primary: bool) -> StageRepoConfig {
+    StageRepoConfig {
+        name: name.into(),
+        root: PathBuf::from("/tmp").join(name),
+        trust_root_path: PathBuf::from("/tmp/trust"),
+        retention_days: 30,
+        kind: StageRepoKind::Native,
+        signing_key_seed_hex: None,
+        realizes: Some(realizes.into()),
+        primary,
+        buildroot_repo: None,
+    }
+}
 
 fn write(path: &Path, body: &str) {
     if let Some(parent) = path.parent() {
@@ -111,13 +127,19 @@ fn build_fixture() -> Fixture {
         name: "test".to_string(),
         git_url: "https://example.invalid/test".to_string(),
         local_path: registry_path.clone(),
-        default_stage_repo: "test-stage".to_string(),
         default_mode: BuildMode::Release,
         buildroot_repo: None,
         consumes: Vec::new(),
     }];
+    // "test-stage" is the registry's primary realizing repo, so a
+    // dispatch that names no target resolves to it.
+    let stage_repos = vec![test_stage_repo("test-stage", "test", true)];
 
-    let scheduler = LocalScheduler::new(registries, state.clone() as Arc<dyn StateStore>);
+    let scheduler = LocalScheduler::new(
+        registries,
+        stage_repos,
+        state.clone() as Arc<dyn StateStore>,
+    );
 
     Fixture {
         _dir: dir,
@@ -477,12 +499,11 @@ fn dispatch_then_running(
         name: "test".to_string(),
         git_url: "https://example.invalid/test".to_string(),
         local_path: fx._dir.path().join("registry"),
-        default_stage_repo: "test-stage".to_string(),
         default_mode: BuildMode::Release,
         buildroot_repo: None,
         consumes: Vec::new(),
     }];
-    let scheduler = LocalScheduler::new(registries, fx.state.clone() as Arc<dyn StateStore>)
+    let scheduler = LocalScheduler::new(registries, vec![test_stage_repo("test-stage", "test", true)], fx.state.clone() as Arc<dyn StateStore>)
         .with_harness(harness);
     scheduler.cancel_run(&run_id).expect("cancel");
     (run_id, running)
@@ -538,12 +559,11 @@ fn dispatch_with_missing_registry_path_errors_via_deps() {
         name: "ghost".to_string(),
         git_url: "https://example.invalid/ghost".to_string(),
         local_path: PathBuf::from("/nonexistent/ghost-registry"),
-        default_stage_repo: "ghost-stage".to_string(),
         default_mode: BuildMode::Release,
         buildroot_repo: None,
         consumes: Vec::new(),
     }];
-    let scheduler = LocalScheduler::new(registries, state as Arc<dyn StateStore>);
+    let scheduler = LocalScheduler::new(registries, vec![test_stage_repo("test-stage", "test", true)], state as Arc<dyn StateStore>);
     let req = DispatchRequest {
         kind: DispatchKind::Registry {
             registry: RegistryName::from("ghost"),

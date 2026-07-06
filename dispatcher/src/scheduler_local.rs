@@ -38,7 +38,7 @@ use autobuilder_deps::{Stage, load as load_registry, order as compute_order};
 
 use crate::Error;
 use crate::clock::now_rfc3339;
-use crate::config::RegistryConfig;
+use crate::config::{RegistryConfig, StageRepoConfig};
 use crate::scheduler::{DispatchKind, DispatchRequest, Scheduler};
 use crate::state::{JobFilter, StateStore};
 use crate::worker::WorkerHarness;
@@ -47,6 +47,9 @@ use crate::worker::WorkerHarness;
 /// and a shared [`StateStore`].
 pub struct LocalScheduler {
     registries: BTreeMap<String, RegistryConfig>,
+    /// Stage-repo configs, used to resolve a registry dispatch that
+    /// names no target to the registry's primary realizing repo.
+    stage_repos: Vec<StageRepoConfig>,
     state: Arc<dyn StateStore>,
     /// Shared with the [`LayerExecutor`] so `cancel_run` can interrupt
     /// the in-flight worker of a `Running` job. `None` (the default,
@@ -65,13 +68,18 @@ impl std::fmt::Debug for LocalScheduler {
 }
 
 impl LocalScheduler {
-    pub fn new(registries: Vec<RegistryConfig>, state: Arc<dyn StateStore>) -> Self {
+    pub fn new(
+        registries: Vec<RegistryConfig>,
+        stage_repos: Vec<StageRepoConfig>,
+        state: Arc<dyn StateStore>,
+    ) -> Self {
         let map: BTreeMap<String, RegistryConfig> = registries
             .into_iter()
             .map(|r| (r.name.clone(), r))
             .collect();
         LocalScheduler {
             registries: map,
+            stage_repos,
             state,
             harness: None,
         }
@@ -90,6 +98,25 @@ impl LocalScheduler {
         self.registries
             .get(name.as_str())
             .ok_or_else(|| Error::RegistryUnknown(name.as_str().to_string()))
+    }
+
+    /// The stage repo a registry dispatch targets: the caller-named one,
+    /// else the registry's primary realizing repo. A registry with no
+    /// configured primary is a config error (the load-time validation
+    /// rejects it, but a hand-built scheduler in a test could hit this).
+    fn resolve_target_repo(
+        &self,
+        stage_repo: Option<StageRepoName>,
+        registry: &str,
+    ) -> Result<StageRepoName, Error> {
+        if let Some(s) = stage_repo {
+            return Ok(s);
+        }
+        crate::config::primary_repo_for(&self.stage_repos, registry)
+            .map(|s| StageRepoName::from(s.name.as_str()))
+            .ok_or_else(|| Error::ConfigInvalid {
+                message: format!("registry '{registry}' has no primary stage repo"),
+            })
     }
 
     /// Transition a job to `Cancelled` and record the `StateChange`
@@ -123,8 +150,7 @@ impl LocalScheduler {
         let cfg = self.lookup_registry(&registry)?;
         let parsed = load_registry(&cfg.local_path)?;
         let order = compute_order(&parsed, Stage::Native)?;
-        let stage_repo = stage_repo
-            .unwrap_or_else(|| StageRepoName::from(cfg.default_stage_repo.as_str()));
+        let stage_repo = self.resolve_target_repo(stage_repo, registry.as_str())?;
 
         let run_id = mint_run_id();
         let recipes_total: usize = order.layers.iter().map(|l| l.len()).sum();
@@ -202,8 +228,7 @@ impl LocalScheduler {
     ) -> Result<RunId, Error> {
         let cfg = self.lookup_registry(&registry)?;
         let parsed = load_registry(&cfg.local_path)?;
-        let stage_repo = stage_repo
-            .unwrap_or_else(|| StageRepoName::from(cfg.default_stage_repo.as_str()));
+        let stage_repo = self.resolve_target_repo(stage_repo, registry.as_str())?;
         let recipe_deps = autobuilder_deps::RecipeName::from(recipe.as_str());
         if !parsed.recipes.contains_key(&recipe_deps) {
             return Err(Error::ConfigInvalid {
@@ -476,7 +501,7 @@ mod tests {
 
     fn scheduler() -> LocalScheduler {
         let store = Arc::new(crate::SqliteStateStore::open_in_memory().unwrap());
-        LocalScheduler::new(vec![], store)
+        LocalScheduler::new(vec![], vec![], store)
     }
 
     fn trigger() -> Trigger {

@@ -81,8 +81,8 @@ pub struct Config {
     /// One entry per recipe registry the daemon knows about.
     #[serde(default)]
     pub registries: Vec<RegistryConfig>,
-    /// One entry per stage repo. Names referenced from
-    /// [`RegistryConfig::default_stage_repo`] must resolve here.
+    /// One entry per stage repo. A repo's `realizes` names the registry
+    /// it converges; exactly one realizer per registry is `primary`.
     #[serde(default)]
     pub stage_repos: Vec<StageRepoConfig>,
     /// Buildroot stage repo for builds that don't name one: scratch /
@@ -337,42 +337,69 @@ impl Config {
             .unwrap_or_else(|| self.state_dir.join("scratch-repo"))
     }
 
-    /// The published-repo root for a registry name, via its
-    /// `default_stage_repo` (the one-to-one publish invariant). `None`
-    /// if the registry or its stage repo is not configured.
+    /// The published-repo root for a registry name: its primary
+    /// realizing repo's root. `None` if no repo is the registry's primary.
     pub fn repo_root_for_registry(&self, registry: &str) -> Option<&Path> {
-        let rc = self.registries.iter().find(|r| r.name == registry)?;
-        self.stage_repos
-            .iter()
-            .find(|s| s.name == rc.default_stage_repo)
-            .map(|s| s.root.as_path())
+        primary_repo_for(&self.stage_repos, registry).map(|s| s.root.as_path())
     }
 
-    /// The registry a stage repo realizes: its own `realizes` when set,
-    /// else the registry whose `default_stage_repo` is `stage_repo`.
+    /// The registry a stage repo realizes, from its `realizes` field.
     /// Scratch/closure runs carry no registry name; this recovers it
     /// from the publish target so their consume stack can be resolved.
     pub fn registry_for_stage_repo(&self, stage_repo: &str) -> Option<&str> {
-        if let Some(realizes) = self
-            .stage_repos
+        self.stage_repos
             .iter()
             .find(|s| s.name == stage_repo)
             .and_then(|s| s.realizes.as_deref())
-        {
-            return Some(realizes);
-        }
-        self.registries
-            .iter()
-            .find(|r| r.default_stage_repo == stage_repo)
-            .map(|r| r.name.as_str())
     }
 
-    /// Every stage repo that realizes `registry`: its `default_stage_repo`
-    /// (the primary target) plus any repo declaring `realizes = registry`.
+    /// Every stage repo that realizes `registry` (its `realizes` field).
     /// The convergence driver and the status endpoint iterate this set so
     /// a registry realized by several repos converges each independently.
     pub fn repos_realizing(&self, registry: &str) -> Vec<&StageRepoConfig> {
-        repos_realizing_for(&self.registries, &self.stage_repos, registry)
+        repos_realizing_for(&self.stage_repos, registry)
+    }
+
+    /// The primary realizing repo of `registry` (the one with
+    /// `primary = true`). The target when a caller names no repo.
+    pub fn primary_repo(&self, registry: &str) -> Option<&StageRepoConfig> {
+        primary_repo_for(&self.stage_repos, registry)
+    }
+
+    /// Cross-field validation run after parse. Every registry must have
+    /// exactly one realizing repo marked `primary` (the target for
+    /// callers that name no repo). Zero is a footgun (no default target,
+    /// nothing to consume-resolve against); more than one is ambiguous.
+    /// A repo whose `realizes` names an unknown registry is also flagged
+    /// -- it would silently never converge.
+    pub fn validate(&self) -> Result<(), Error> {
+        for reg in &self.registries {
+            let realizers = repos_realizing_for(&self.stage_repos, &reg.name);
+            let primaries = realizers.iter().filter(|s| s.primary).count();
+            if primaries != 1 {
+                return Err(Error::ConfigInvalid {
+                    message: format!(
+                        "registry '{}' must have exactly one realizing stage repo with `primary = true`, found {} (of {} realizing repos)",
+                        reg.name,
+                        primaries,
+                        realizers.len()
+                    ),
+                });
+            }
+        }
+        for s in &self.stage_repos {
+            if let Some(reg) = s.realizes.as_deref() {
+                if !self.registries.iter().any(|r| r.name == reg) {
+                    return Err(Error::ConfigInvalid {
+                        message: format!(
+                            "stage repo '{}' realizes unknown registry '{}'",
+                            s.name, reg
+                        ),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The consume DAG over the configured registries. A malformed graph
@@ -417,36 +444,36 @@ pub fn consumed_repo_roots_for(
         .unwrap_or_default()
         .into_iter()
         .skip(1)
-        .filter_map(|n| {
-            let rc = registries.iter().find(|r| r.name == n)?;
-            stage_repos
-                .iter()
-                .find(|s| s.name == rc.default_stage_repo)
-                .map(|s| s.root.clone())
-        })
+        .filter_map(|n| primary_repo_for(stage_repos, &n).map(|s| s.root.clone()))
         .collect()
 }
 
-/// Every stage repo that realizes `registry`, from bare config slices
-/// (so both [`Config`] and the API's `AppState`, which holds the slices
-/// but not a whole `Config`, share one implementation). The set is the
-/// registry's `default_stage_repo` (primary target) plus any repo whose
-/// `realizes` names this registry. Config order is preserved; a repo is
-/// never returned twice. Empty when the registry is unknown and no repo
-/// names it.
+/// Every stage repo that realizes `registry` (its `realizes` field), from
+/// bare config slices (so both [`Config`] and the API's `AppState`, which
+/// holds the slices but not a whole `Config`, share one implementation).
+/// Config order is preserved. Empty when no repo realizes the registry.
 pub fn repos_realizing_for<'a>(
-    registries: &[RegistryConfig],
     stage_repos: &'a [StageRepoConfig],
     registry: &str,
 ) -> Vec<&'a StageRepoConfig> {
-    let default = registries
-        .iter()
-        .find(|r| r.name == registry)
-        .map(|r| r.default_stage_repo.as_str());
     stage_repos
         .iter()
-        .filter(|s| s.realizes.as_deref() == Some(registry) || Some(s.name.as_str()) == default)
+        .filter(|s| s.realizes.as_deref() == Some(registry))
         .collect()
+}
+
+/// The primary realizing repo of `registry`: the one that both realizes
+/// it and sets `primary = true`. `None` when no such repo is configured
+/// (a state [`Config::validate`] rejects at load). If more than one is
+/// marked primary the first in config order wins here; validation flags
+/// the ambiguity separately.
+pub fn primary_repo_for<'a>(
+    stage_repos: &'a [StageRepoConfig],
+    registry: &str,
+) -> Option<&'a StageRepoConfig> {
+    stage_repos
+        .iter()
+        .find(|s| s.primary && s.realizes.as_deref() == Some(registry))
 }
 
 fn default_worker_run_pipeline() -> bool {
@@ -474,14 +501,13 @@ pub struct RegistryConfig {
     pub name: String,
     pub git_url: String,
     pub local_path: PathBuf,
-    /// The registry's **primary** stage repo: the default publish
-    /// target when a caller names none (ad-hoc jobs, the closed-check
-    /// default, the consume-stack root), and always a member of the
-    /// registry's realizing set. A registry may be realized by further
-    /// repos that declare `realizes = <this registry>` (see
-    /// [`StageRepoConfig::realizes`] / [`repos_realizing_for`]); those
-    /// converge independently, but this one is the primary.
-    pub default_stage_repo: String,
+    /// The registry references no stage repo directly. Which repos
+    /// realize it is declared repo-side (`StageRepoConfig::realizes`),
+    /// and exactly one of those is the primary (`StageRepoConfig::primary`)
+    /// -- the target when a caller names none (ad-hoc jobs, closed-check
+    /// default, the consume-stack root). See [`primary_repo_for`] /
+    /// [`repos_realizing_for`] and the load-time validation in
+    /// [`Config::validate`].
     #[serde(default = "default_mode")]
     pub default_mode: BuildMode,
     /// For a bootstrap registry (`default_mode = "bootstrap"`): the name
@@ -559,6 +585,14 @@ pub struct StageRepoConfig {
     /// repo not driven by convergence. See [`repos_realizing_for`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub realizes: Option<String>,
+    /// Whether this repo is the **primary** realization of the registry
+    /// it `realizes`: the target chosen when a caller names no repo (ad-hoc
+    /// jobs, closed-check default, consume-stack resolution). Exactly one
+    /// realizing repo per registry must set this; the load-time check in
+    /// [`Config::validate`] enforces it. A repo that realizes nothing
+    /// leaves it `false`.
+    #[serde(default)]
+    pub primary: bool,
     /// The stage repo this one floors on when it is a build target,
     /// overriding the realized registry's `buildroot_repo`. This is what
     /// lets the legs of one registry floor differently: `Buildroot-2.1`
@@ -596,6 +630,7 @@ pub fn load_config(path: &Path) -> Result<Config, Error> {
         path: path.display().to_string(),
         source,
     })?;
+    cfg.validate()?;
     Ok(cfg)
 }
 
@@ -663,12 +698,11 @@ mod tests {
         assert_eq!(parsed.scratch_repo_root, None);
     }
 
-    fn reg(name: &str, stage_repo: &str, consumes: &[&str]) -> RegistryConfig {
+    fn reg(name: &str, consumes: &[&str]) -> RegistryConfig {
         RegistryConfig {
             name: name.into(),
             git_url: "https://example.invalid/r".into(),
             local_path: PathBuf::from("/tmp").join(name),
-            default_stage_repo: stage_repo.into(),
             default_mode: default_mode(),
             buildroot_repo: None,
             consumes: consumes.iter().map(|s| s.to_string()).collect(),
@@ -684,20 +718,26 @@ mod tests {
             kind: StageRepoKind::Native,
             signing_key_seed_hex: None,
             realizes: None,
+            primary: false,
             buildroot_repo: None,
         }
     }
 
-    fn stage_realizing(name: &str, root: &str, realizes: &str) -> StageRepoConfig {
+    /// A stage repo realizing `realizes`; `primary` marks it the primary.
+    fn stage_realizing(name: &str, root: &str, realizes: &str, primary: bool) -> StageRepoConfig {
         let mut s = stage(name, root);
         s.realizes = Some(realizes.into());
+        s.primary = primary;
         s
     }
 
     fn layered_config() -> Config {
         let mut c = cfg_with(PathBuf::from("/x/state"), None);
-        c.registries = vec![reg("base", "Base", &[]), reg("common", "Common", &["base"])];
-        c.stage_repos = vec![stage("Base", "/data/repo/Base"), stage("Common", "/data/repo/Common")];
+        c.registries = vec![reg("base", &[]), reg("common", &["base"])];
+        c.stage_repos = vec![
+            stage_realizing("Base", "/data/repo/Base", "base", true),
+            stage_realizing("Common", "/data/repo/Common", "common", true),
+        ];
         c
     }
 
@@ -730,24 +770,58 @@ mod tests {
     }
 
     #[test]
-    fn repos_realizing_includes_primary_and_extra_realizers() {
+    fn realizing_set_is_realizes_only_primary_selects_one() {
         let mut c = layered_config();
-        // buildroot registry, primary repo Buildroot-2.1, plus a second
-        // leg Buildroot-2.2 that declares `realizes = "buildroot"`.
-        c.registries.push(reg("buildroot", "Buildroot-2.1", &[]));
-        c.stage_repos.push(stage("Buildroot-2.1", "/data/repo/Buildroot-2.1"));
+        // buildroot registry realized by two legs: 2.1 (primary) + 2.2.
+        c.registries.push(reg("buildroot", &[]));
         c.stage_repos
-            .push(stage_realizing("Buildroot-2.2", "/data/repo/Buildroot-2.2", "buildroot"));
+            .push(stage_realizing("Buildroot-2.1", "/data/repo/Buildroot-2.1", "buildroot", true));
+        c.stage_repos
+            .push(stage_realizing("Buildroot-2.2", "/data/repo/Buildroot-2.2", "buildroot", false));
 
         let names: Vec<&str> = c.repos_realizing("buildroot").iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["Buildroot-2.1", "Buildroot-2.2"]);
-        // A single-repo registry still returns exactly its primary.
+        // The primary is the one flagged, not merely the first realizer.
+        assert_eq!(c.primary_repo("buildroot").map(|s| s.name.as_str()), Some("Buildroot-2.1"));
+        // A single-repo registry's realizing set is just its one repo.
         let base: Vec<&str> = c.repos_realizing("base").iter().map(|s| s.name.as_str()).collect();
         assert_eq!(base, vec!["Base"]);
-        // The extra leg resolves back to the registry it realizes.
+        // Each leg resolves back to the registry it realizes.
         assert_eq!(c.registry_for_stage_repo("Buildroot-2.2"), Some("buildroot"));
-        // Unknown registry: no realizing repos.
+        // Unknown registry: no realizing repos, no primary.
         assert!(c.repos_realizing("ghost").is_empty());
+        assert!(c.primary_repo("ghost").is_none());
+        // The whole thing validates: one primary per registry.
+        assert!(c.validate().is_ok(), "{:?}", c.validate());
+    }
+
+    #[test]
+    fn validate_rejects_zero_or_multiple_primaries() {
+        let mut c = layered_config();
+        c.registries.push(reg("buildroot", &[]));
+        // No primary among buildroot's realizers -> rejected.
+        c.stage_repos
+            .push(stage_realizing("Buildroot-2.1", "/r/2.1", "buildroot", false));
+        c.stage_repos
+            .push(stage_realizing("Buildroot-2.2", "/r/2.2", "buildroot", false));
+        assert!(c.validate().is_err(), "zero primaries must fail");
+
+        // Two primaries -> also rejected.
+        c.stage_repos[2].primary = true;
+        c.stage_repos[3].primary = true;
+        assert!(c.validate().is_err(), "two primaries must fail");
+
+        // Exactly one -> ok.
+        c.stage_repos[3].primary = false;
+        assert!(c.validate().is_ok(), "{:?}", c.validate());
+    }
+
+    #[test]
+    fn validate_rejects_realizes_unknown_registry() {
+        let mut c = layered_config();
+        c.stage_repos
+            .push(stage_realizing("Ghostly", "/r/ghost", "no-such-registry", false));
+        assert!(c.validate().is_err(), "realizing an unknown registry must fail");
     }
 
     #[test]
