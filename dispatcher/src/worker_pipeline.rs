@@ -189,8 +189,12 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     } else {
         cfg.registries.iter().find(|r| r.name == run.registry.as_str())
     };
-    let buildroot_repo_name =
-        resolve_buildroot(scratch, registry_cfg_for_buildroot, &cfg.default_buildroot_repo);
+    let buildroot_repo_name = resolve_buildroot(
+        scratch,
+        stage_cfg.buildroot_repo.as_deref(),
+        registry_cfg_for_buildroot,
+        &cfg.default_buildroot_repo,
+    );
 
     // Overlay repos of the registries this build's registry consumes
     // (e.g. `common` consuming `base`): their published packages layer
@@ -1054,20 +1058,24 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Resolve the buildroot stage repo name for a build. Scratch/closure
 /// designer attempts floor on `default_buildroot` (the config's
-/// `default_buildroot_repo`); a registry build takes its registry's
-/// `buildroot_repo`, falling back to `default_buildroot` when unset. A
-/// bootstrap round's later legs are exactly registries whose
-/// `buildroot_repo` names the prior round.
+/// `default_buildroot_repo`). A registry build prefers the *target
+/// repo's* `buildroot_repo` (so the legs of one registry can floor
+/// differently -- `Buildroot-2.1` on `Buildroot-1.5`, `Buildroot-2.2` on
+/// `Buildroot-2.1`), falling back to the registry's `buildroot_repo`,
+/// then `default_buildroot`. A bootstrap round's later legs are exactly
+/// targets whose `buildroot_repo` names the prior round.
 fn resolve_buildroot(
     scratch: bool,
+    target_repo_buildroot: Option<&str>,
     registry_cfg: Option<&RegistryConfig>,
     default_buildroot: &str,
 ) -> String {
     if scratch {
         return default_buildroot.to_string();
     }
-    registry_cfg
-        .and_then(|r| r.buildroot_repo.clone())
+    target_repo_buildroot
+        .map(str::to_string)
+        .or_else(|| registry_cfg.and_then(|r| r.buildroot_repo.clone()))
         .unwrap_or_else(|| default_buildroot.to_string())
 }
 
@@ -2851,20 +2859,32 @@ mod tests {
         // Even handed a registry with an explicit buildroot, a scratch
         // attempt floors on the configured default.
         let reg = test_registry("buildroot_repo = \"bootstrap-stage1\"");
-        assert_eq!(resolve_buildroot(true, Some(&reg), DEF_BUILDROOT), DEF_BUILDROOT);
-        assert_eq!(resolve_buildroot(true, None, DEF_BUILDROOT), DEF_BUILDROOT);
+        assert_eq!(resolve_buildroot(true, None, Some(&reg), DEF_BUILDROOT), DEF_BUILDROOT);
+        assert_eq!(resolve_buildroot(true, None, None, DEF_BUILDROOT), DEF_BUILDROOT);
     }
 
     #[test]
     fn registry_buildroot_repo_is_honored() {
         let reg = test_registry("buildroot_repo = \"bootstrap-stage1\"");
-        assert_eq!(resolve_buildroot(false, Some(&reg), DEF_BUILDROOT), "bootstrap-stage1");
+        assert_eq!(resolve_buildroot(false, None, Some(&reg), DEF_BUILDROOT), "bootstrap-stage1");
     }
 
     #[test]
     fn registry_without_buildroot_repo_defaults() {
         let reg = test_registry("");
-        assert_eq!(resolve_buildroot(false, Some(&reg), DEF_BUILDROOT), DEF_BUILDROOT);
+        assert_eq!(resolve_buildroot(false, None, Some(&reg), DEF_BUILDROOT), DEF_BUILDROOT);
+    }
+
+    #[test]
+    fn target_repo_buildroot_overrides_the_registry() {
+        // The realizing leg's own floor wins over the registry default,
+        // so Buildroot-2.1 (floor 1.5) and Buildroot-2.2 (floor 2.1) can
+        // realize one registry yet floor differently.
+        let reg = test_registry("buildroot_repo = \"Buildroot-2.1\"");
+        assert_eq!(
+            resolve_buildroot(false, Some("Buildroot-1.5"), Some(&reg), DEF_BUILDROOT),
+            "Buildroot-1.5"
+        );
     }
 
     fn write_registry(root: &Path, name: &str, recipes: &[(&str, &str, &str, u32)]) {
@@ -2951,7 +2971,7 @@ mod tests {
 
     #[test]
     fn unknown_registry_defaults() {
-        assert_eq!(resolve_buildroot(false, None, DEF_BUILDROOT), DEF_BUILDROOT);
+        assert_eq!(resolve_buildroot(false, None, None, DEF_BUILDROOT), DEF_BUILDROOT);
     }
 
     fn test_stage_cfg(seed: &str) -> StageRepoConfig {
@@ -2962,7 +2982,7 @@ mod tests {
             retention_days: 30,
             kind: crate::config::StageRepoKind::Native,
             signing_key_seed_hex: Some(seed.to_string()),
-            realizes: None,        }
+            realizes: None,        buildroot_repo: None,        }
     }
 
     const DIR_META: &str =

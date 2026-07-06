@@ -559,6 +559,15 @@ pub struct StageRepoConfig {
     /// repo not driven by convergence. See [`repos_realizing_for`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub realizes: Option<String>,
+    /// The stage repo this one floors on when it is a build target,
+    /// overriding the realized registry's `buildroot_repo`. This is what
+    /// lets the legs of one registry floor differently: `Buildroot-2.1`
+    /// floors on `Buildroot-1.5` while `Buildroot-2.2` floors on
+    /// `Buildroot-2.1`, both realizing the one `buildroot` registry.
+    /// `None` means fall back to the registry's `buildroot_repo` (the
+    /// single-leg case). See [`crate::worker_pipeline`] `resolve_buildroot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buildroot_repo: Option<String>,
 }
 
 fn default_retention_days() -> u32 {
@@ -675,6 +684,7 @@ mod tests {
             kind: StageRepoKind::Native,
             signing_key_seed_hex: None,
             realizes: None,
+            buildroot_repo: None,
         }
     }
 

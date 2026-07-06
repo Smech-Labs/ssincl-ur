@@ -1223,7 +1223,7 @@ mod tests {
             retention_days: 30,
             kind: crate::config::StageRepoKind::Native,
             signing_key_seed_hex: None,
-            realizes: None,        }
+            realizes: None,        buildroot_repo: None,        }
     }
 
     #[test]
