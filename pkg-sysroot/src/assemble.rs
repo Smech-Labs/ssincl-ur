@@ -129,10 +129,13 @@ pub fn assemble_deferred_dir_chmod(
         if !repo.is_dir() {
             return Err(Error::NotADirectory((*repo).to_path_buf()));
         }
-        if !repo.join("pkgs").is_dir() {
-            return Err(Error::StageRepoEmpty {
-                root: (*repo).to_path_buf(),
-            });
+        // An absent `pkgs/` is treated the same as an empty one: the
+        // repo contributes no manifests and resolution falls through
+        // to the next repo (or to PackageNotFound). Only a `pkgs`
+        // entry that exists but is not a directory is malformed.
+        let pkgs = repo.join("pkgs");
+        if pkgs.exists() && !pkgs.is_dir() {
+            return Err(Error::NotADirectory(pkgs));
         }
     }
     fs::create_dir_all(req.sysroot)?;
@@ -733,7 +736,10 @@ mod tests {
     }
 
     #[test]
-    fn assemble_errors_when_stage_repo_has_no_pkgs_dir() {
+    fn assemble_treats_absent_pkgs_dir_as_empty() {
+        // A stage repo with no pkgs/ contributes no manifests, exactly
+        // like an empty pkgs/ dir: resolution falls through to
+        // PackageNotFound rather than a StageRepoEmpty error.
         let tmp = tempfile::tempdir().unwrap();
         let sysroot = tmp.path().join("sysroot");
         let install = vec!["x".to_string()];
@@ -746,7 +752,25 @@ mod tests {
             soft_pins: false,
         };
         let err = assemble(&req).unwrap_err();
-        assert!(matches!(err, Error::StageRepoEmpty { .. }));
+        assert!(matches!(err, Error::PackageNotFound { .. }));
+    }
+
+    #[test]
+    fn assemble_errors_when_pkgs_is_not_a_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("pkgs"), b"not a dir").unwrap();
+        let sysroot = tmp.path().join("sysroot");
+        let install = vec!["x".to_string()];
+        let pins = std::collections::BTreeMap::new();
+        let req = AssembleRequest {
+            stage_repos: &[tmp.path()],
+            install: &install,
+            sysroot: &sysroot,
+            pins: &pins,
+            soft_pins: false,
+        };
+        let err = assemble(&req).unwrap_err();
+        assert!(matches!(err, Error::NotADirectory(_)));
     }
 
     // ---- end-to-end extraction over a real payload ----
