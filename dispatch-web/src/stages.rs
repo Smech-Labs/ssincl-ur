@@ -273,7 +273,12 @@ fn build_link(
         Role::Seed => ("upstream Fedora RPMs (seed)".to_string(), None),
         Role::Buildroot { generation, round } => {
             if round <= 1 {
-                ("Seed".to_string(), Some("Seed".to_string()))
+                if generation <= 1 {
+                    ("Seed".to_string(), Some("Seed".to_string()))
+                } else {
+                    let pred = format!("Buildroot-{}.5", generation - 1);
+                    (pred.clone(), Some(pred))
+                }
             } else {
                 let pred = format!("Buildroot-{generation}.{}", round - 1);
                 (pred.clone(), Some(pred))
@@ -478,6 +483,22 @@ mod tests {
         // Common floors on Base.
         assert_eq!(v.stages[5].kind, "common");
         assert_eq!(v.stages[5].buildroot_repo.as_deref(), Some("Base"));
+    }
+
+    #[test]
+    fn regen_round_one_floors_on_prior_generation_dotfive() {
+        let d = tempfile::tempdir().unwrap();
+        for r in ["Buildroot-1.5", "Buildroot-2.1", "Buildroot-2.2"] {
+            write_repo(d.path(), r, 3);
+        }
+        let v = load_view(None, None, Some(d.path()));
+        let two_one = v.stages.iter().find(|s| s.repo_name == "Buildroot-2.1").unwrap();
+        // Only the very first wave floors on Seed; a re-bless generation's round 1
+        // floors on the prior generation's converged .5.
+        assert_eq!(two_one.buildroot_repo.as_deref(), Some("Buildroot-1.5"));
+        assert_eq!(two_one.buildroot_label, "Buildroot-1.5");
+        let two_two = v.stages.iter().find(|s| s.repo_name == "Buildroot-2.2").unwrap();
+        assert_eq!(two_two.buildroot_repo.as_deref(), Some("Buildroot-2.1"));
     }
 
     #[test]
