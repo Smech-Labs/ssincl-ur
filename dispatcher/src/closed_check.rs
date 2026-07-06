@@ -451,7 +451,7 @@ mod tests {
             retention_days: 7,
             kind: crate::config::StageRepoKind::Native,
             signing_key_seed_hex: None,
-        }
+            realizes: None,        }
     }
 
     /// A one-recipe registry whose build-dep `bar` has no provider in

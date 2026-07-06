@@ -256,7 +256,7 @@ fn from_stage_repo_configs_builds_publisher() {
         retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: None,
-    }];
+        realizes: None,    }];
     let p = FilesystemPublisher::from_stage_repo_configs(&cfg);
     let err = p
         .publish_layer(
@@ -661,7 +661,7 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("11".repeat(32)),
-        },
+            realizes: None,        },
         StageRepoConfig {
             name: "without-key".into(),
             root: root.join("without-key"),
@@ -669,7 +669,7 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: None,
-        },
+            realizes: None,        },
     ];
     let p = FilesystemPublisher::new(
         configs
@@ -713,7 +713,7 @@ fn with_tuf_signers_from_configs_rejects_invalid_seed() {
         retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: Some("not-hex".into()),
-    }];
+        realizes: None,    }];
     let err = FilesystemPublisher::new([("bad".to_string(), dir.path().to_path_buf())])
         .with_tuf_signers_from_configs(&configs)
         .expect_err("bad hex");

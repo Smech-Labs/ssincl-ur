@@ -2962,7 +2962,7 @@ mod tests {
             retention_days: 30,
             kind: crate::config::StageRepoKind::Native,
             signing_key_seed_hex: Some(seed.to_string()),
-        }
+            realizes: None,        }
     }
 
     const DIR_META: &str =

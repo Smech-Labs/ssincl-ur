@@ -348,14 +348,31 @@ impl Config {
             .map(|s| s.root.as_path())
     }
 
-    /// The registry whose `default_stage_repo` is `stage_repo`, if any.
+    /// The registry a stage repo realizes: its own `realizes` when set,
+    /// else the registry whose `default_stage_repo` is `stage_repo`.
     /// Scratch/closure runs carry no registry name; this recovers it
     /// from the publish target so their consume stack can be resolved.
     pub fn registry_for_stage_repo(&self, stage_repo: &str) -> Option<&str> {
+        if let Some(realizes) = self
+            .stage_repos
+            .iter()
+            .find(|s| s.name == stage_repo)
+            .and_then(|s| s.realizes.as_deref())
+        {
+            return Some(realizes);
+        }
         self.registries
             .iter()
             .find(|r| r.default_stage_repo == stage_repo)
             .map(|r| r.name.as_str())
+    }
+
+    /// Every stage repo that realizes `registry`: its `default_stage_repo`
+    /// (the primary target) plus any repo declaring `realizes = registry`.
+    /// The convergence driver and the status endpoint iterate this set so
+    /// a registry realized by several repos converges each independently.
+    pub fn repos_realizing(&self, registry: &str) -> Vec<&StageRepoConfig> {
+        repos_realizing_for(&self.registries, &self.stage_repos, registry)
     }
 
     /// The consume DAG over the configured registries. A malformed graph
@@ -410,6 +427,28 @@ pub fn consumed_repo_roots_for(
         .collect()
 }
 
+/// Every stage repo that realizes `registry`, from bare config slices
+/// (so both [`Config`] and the API's `AppState`, which holds the slices
+/// but not a whole `Config`, share one implementation). The set is the
+/// registry's `default_stage_repo` (primary target) plus any repo whose
+/// `realizes` names this registry. Config order is preserved; a repo is
+/// never returned twice. Empty when the registry is unknown and no repo
+/// names it.
+pub fn repos_realizing_for<'a>(
+    registries: &[RegistryConfig],
+    stage_repos: &'a [StageRepoConfig],
+    registry: &str,
+) -> Vec<&'a StageRepoConfig> {
+    let default = registries
+        .iter()
+        .find(|r| r.name == registry)
+        .map(|r| r.default_stage_repo.as_str());
+    stage_repos
+        .iter()
+        .filter(|s| s.realizes.as_deref() == Some(registry) || Some(s.name.as_str()) == default)
+        .collect()
+}
+
 fn default_worker_run_pipeline() -> bool {
     true
 }
@@ -435,6 +474,13 @@ pub struct RegistryConfig {
     pub name: String,
     pub git_url: String,
     pub local_path: PathBuf,
+    /// The registry's **primary** stage repo: the default publish
+    /// target when a caller names none (ad-hoc jobs, the closed-check
+    /// default, the consume-stack root), and always a member of the
+    /// registry's realizing set. A registry may be realized by further
+    /// repos that declare `realizes = <this registry>` (see
+    /// [`StageRepoConfig::realizes`] / [`repos_realizing_for`]); those
+    /// converge independently, but this one is the primary.
     pub default_stage_repo: String,
     #[serde(default = "default_mode")]
     pub default_mode: BuildMode,
@@ -504,6 +550,15 @@ pub struct StageRepoConfig {
     /// [`SigningService`]: crate::signing::SigningService
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing_key_seed_hex: Option<String>,
+    /// The registry this repo is a realization of. A registry may be
+    /// realized by more than one repo (e.g. successive buildroot legs
+    /// flooring on one another); each such repo converges independently
+    /// against its own outputs. `None` means this repo is not an
+    /// additional realization -- it is reached only as some registry's
+    /// `default_stage_repo` (the primary target) or is a seed/scratch
+    /// repo not driven by convergence. See [`repos_realizing_for`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realizes: Option<String>,
 }
 
 fn default_retention_days() -> u32 {
@@ -619,7 +674,14 @@ mod tests {
             retention_days: default_retention_days(),
             kind: StageRepoKind::Native,
             signing_key_seed_hex: None,
+            realizes: None,
         }
+    }
+
+    fn stage_realizing(name: &str, root: &str, realizes: &str) -> StageRepoConfig {
+        let mut s = stage(name, root);
+        s.realizes = Some(realizes.into());
+        s
     }
 
     fn layered_config() -> Config {
@@ -655,6 +717,27 @@ mod tests {
         assert!(c.consumed_repo_roots("base").is_empty());
         // an unknown registry contributes no overlays.
         assert!(c.consumed_repo_roots("ghost").is_empty());
+    }
+
+    #[test]
+    fn repos_realizing_includes_primary_and_extra_realizers() {
+        let mut c = layered_config();
+        // buildroot registry, primary repo Buildroot-2.1, plus a second
+        // leg Buildroot-2.2 that declares `realizes = "buildroot"`.
+        c.registries.push(reg("buildroot", "Buildroot-2.1", &[]));
+        c.stage_repos.push(stage("Buildroot-2.1", "/data/repo/Buildroot-2.1"));
+        c.stage_repos
+            .push(stage_realizing("Buildroot-2.2", "/data/repo/Buildroot-2.2", "buildroot"));
+
+        let names: Vec<&str> = c.repos_realizing("buildroot").iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["Buildroot-2.1", "Buildroot-2.2"]);
+        // A single-repo registry still returns exactly its primary.
+        let base: Vec<&str> = c.repos_realizing("base").iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(base, vec!["Base"]);
+        // The extra leg resolves back to the registry it realizes.
+        assert_eq!(c.registry_for_stage_repo("Buildroot-2.2"), Some("buildroot"));
+        // Unknown registry: no realizing repos.
+        assert!(c.repos_realizing("ghost").is_empty());
     }
 
     #[test]
