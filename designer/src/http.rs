@@ -55,7 +55,15 @@ pub struct ApiState {
     /// (`Config::scratch_stage_repo_root`). Used by the read-only
     /// review-diff endpoints to locate published `pkg-meta`. `None`
     /// disables the binary half of the diff (recipe diff still works).
+    /// This is the default registry's stage repo; per-registry roots
+    /// live in `stage_repo_roots`.
     pub scratch_stage_repo_root: Option<PathBuf>,
+    /// Per-registry on-disk stage repo roots (registry name -> root),
+    /// for the review diff's baseline `pkg-meta`. A `common` proposal's
+    /// baseline lives in `repo/Common`, not the default `repo/Base`.
+    /// Empty for a single-registry instance -- the baseline then always
+    /// uses `scratch_stage_repo_root`.
+    pub stage_repo_roots: Vec<(String, PathBuf)>,
     /// Dispatcher per-job scratch publish root (`<...>/repo/scratch`),
     /// where a not-yet-promoted build's `pkg-meta` lives keyed by
     /// job_id. Used by the review-diff endpoints for the "new" side.
@@ -515,6 +523,14 @@ fn diff_roots_for<'a>(
         roots.registry_name = Some(name);
         if let Some(root) = state.registry_set.root_by_name(name) {
             roots.canonical_root = Some(root);
+        }
+        if let Some(root) = state
+            .stage_repo_roots
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, p)| p.as_path())
+        {
+            roots.stage_root = Some(root);
         }
     }
     if let Some(stage_repo) = state.registry_set.stage_repo_for(closure_registry) {
@@ -1813,6 +1829,7 @@ mod tests {
             canonical_recipes_root: None,
             registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
+            stage_repo_roots: Vec::new(),
             scratch_root: None,
             stage_repo: None,
             data_dirs: None,
@@ -1845,26 +1862,36 @@ mod tests {
         st.registry_set = two_registry_set();
         st.canonical_recipes_root = Some(std::path::PathBuf::from("/data/recipes/base"));
         st.stage_repo = Some("Base".into());
+        st.scratch_stage_repo_root = Some(std::path::PathBuf::from("/data/repo/Base"));
+        st.stage_repo_roots = vec![
+            ("base".into(), std::path::PathBuf::from("/data/repo/Base")),
+            ("common".into(), std::path::PathBuf::from("/data/repo/Common")),
+        ];
 
-        // A closure homed in "common" resolves to common's root + stage
-        // repo, not the instance default (base) -- the review diff names
-        // the registry a promotion actually lands in.
+        // A closure homed in "common" resolves to common's root, stage
+        // repo, and on-disk baseline stage root -- not the instance
+        // default (base). The review diff names the registry a promotion
+        // actually lands in and reads its baseline pkg-meta from the
+        // right stage repo.
         let r = diff_roots_for(&st, Some("common"));
         assert_eq!(r.registry_name, Some("common"));
         assert_eq!(r.canonical_root, Some(Path::new("/data/recipes/common")));
         assert_eq!(r.stage_repo_name, Some("Common"));
+        assert_eq!(r.stage_root, Some(Path::new("/data/repo/Common")));
 
         // No explicit registry -> the set default (first entry, base).
         let r = diff_roots_for(&st, None);
         assert_eq!(r.registry_name, Some("base"));
         assert_eq!(r.canonical_root, Some(Path::new("/data/recipes/base")));
         assert_eq!(r.stage_repo_name, Some("Base"));
+        assert_eq!(r.stage_root, Some(Path::new("/data/repo/Base")));
 
         // An unknown registry keeps the instance defaults rather than
         // erroring a read-only diff.
         let r = diff_roots_for(&st, Some("ghost"));
         assert_eq!(r.registry_name, Some("base"));
         assert_eq!(r.stage_repo_name, Some("Base"));
+        assert_eq!(r.stage_root, Some(Path::new("/data/repo/Base")));
     }
 
     #[test]
@@ -2065,6 +2092,7 @@ mod tests {
             canonical_recipes_root: None,
             registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
+            stage_repo_roots: Vec::new(),
             scratch_root: None,
             stage_repo: None,
             data_dirs: Some(dirs),
@@ -2529,6 +2557,7 @@ mod tests {
             canonical_recipes_root: Some(canon_root),
             registry_set,
             scratch_stage_repo_root: None,
+            stage_repo_roots: Vec::new(),
             scratch_root: None,
             stage_repo: None,
             data_dirs: Some(dirs),

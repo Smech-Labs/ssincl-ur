@@ -111,6 +111,26 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         .as_deref()
         .and_then(|p| p.parent())
         .map(|p| p.join("scratch"));
+    // Per-registry stage repo roots for the review-diff baseline: each
+    // registry's declared stage repo lives beside the default one
+    // (repo/Base, repo/Common, ...). Without this a common proposal's
+    // baseline is read from the default (base) stage repo. Empty for a
+    // single-registry instance -- the diff falls back to
+    // `scratch_stage_repo_root`.
+    let stage_repo_roots: Vec<(String, PathBuf)> = scratch_stage_repo_root
+        .as_deref()
+        .and_then(|p| p.parent())
+        .map(|repo_dir| {
+            registry_set
+                .roots()
+                .filter_map(|(name, _)| {
+                    registry_set
+                        .stage_repo_for(Some(name))
+                        .map(|sr| (name.to_string(), repo_dir.join(sr)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     // Socket: explicit override, else the canonical
     // <root>/state/designer-api.sock from the resolved data root
@@ -134,6 +154,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         canonical_recipes_root,
         registry_set,
         scratch_stage_repo_root,
+        stage_repo_roots,
         scratch_root,
         stage_repo,
         data_dirs: Some(dirs.clone()),
