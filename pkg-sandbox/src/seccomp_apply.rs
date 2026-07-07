@@ -180,6 +180,10 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "writev" => libc::SYS_writev,
         "pread64" => libc::SYS_pread64,
         "pwrite64" => libc::SYS_pwrite64,
+        "preadv" => libc::SYS_preadv,
+        "pwritev" => libc::SYS_pwritev,
+        "preadv2" => libc::SYS_preadv2,
+        "pwritev2" => libc::SYS_pwritev2,
         "close" => libc::SYS_close,
         "close_range" => libc::SYS_close_range,
         "openat" => libc::SYS_openat,
@@ -510,6 +514,12 @@ const MINIMAL: &[&str] = &[
 
     // stdin/stdout/stderr I/O
     "read", "write", "readv", "writev", "pread64", "pwrite64", "lseek",
+    // positioned vectored I/O. pwrite64 is allowlisted but its iovec siblings
+    // were not; erofs-utils' multi-threaded mkfs.erofs drains each worker's
+    // compression diskbuf with pwritev, so a hermetic image build gets ENOSYS
+    // under SoftGap (and silently writes a superblock-less image) or SIGSYS
+    // under Fatal without these.
+    "preadv", "pwritev", "preadv2", "pwritev2",
     #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))] "fadvise64",
     "close", "close_range",
 

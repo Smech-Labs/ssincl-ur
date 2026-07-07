@@ -53,6 +53,7 @@ fn main() -> std::process::ExitCode {
         "getrusage" => libc::SYS_getrusage,
         "getgroups" => libc::SYS_getgroups,
         "splice" => libc::SYS_splice,
+        "pwritev" => libc::SYS_pwritev,
         "io_uring_setup" => libc::SYS_io_uring_setup,
         "landlock_create_ruleset" => libc::SYS_landlock_create_ruleset,
         "alarm" => libc::SYS_alarm,
