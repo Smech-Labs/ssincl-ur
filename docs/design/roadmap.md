@@ -89,6 +89,7 @@ Goal: maintainer lands a bump -> signed bytes on CDN within minutes.
 - **Manifest-diff UI** (frontend; biggest UX investment of the project).
 - Signing build farm, separate from PR validation.
 - Submission / removal workflows.
+- SBOM emission (SPDX / CycloneDX) projected from the attestation DAG; see [`sbom.md`](sbom.md).
 
 Deliverable: end-to-end -- upstream releases -> bot PR -> CI autobuilder -> maintainer reviews diff -> merge -> CDN within 30 minutes.
 
