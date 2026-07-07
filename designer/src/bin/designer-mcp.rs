@@ -78,10 +78,28 @@ fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         .as_deref()
         .and_then(|p| p.parent())
         .map(|p| p.join("scratch"));
+    // Per-registry stage repo roots for the inspect diff's baseline: each
+    // registry's declared stage repo lives beside the default one
+    // (repo/Base, repo/Common, ...). Empty for a single-registry instance.
+    let stage_repo_roots: Vec<(String, PathBuf)> = stage_root
+        .as_deref()
+        .and_then(|p| p.parent())
+        .map(|repo_dir| {
+            registry_set
+                .roots()
+                .filter_map(|(name, _)| {
+                    registry_set
+                        .stage_repo_for(Some(name))
+                        .map(|sr| (name.to_string(), repo_dir.join(sr)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     designer::reconcile_and_log(&journal, &registry_set, "designer-mcp serve");
     let mut ctx = mcp::Context::with_pidfile(&journal, dirs.pid_path.clone())
         .with_data_dirs(dirs.clone())
-        .with_registry_set(registry_set);
+        .with_registry_set(registry_set)
+        .with_stage_repo_roots(stage_repo_roots);
     // Thread the canonical root into Context so the
     // proposal_decide approve path can run the full promote
     // ceremony. Absent root -> approve via MCP refuses with a

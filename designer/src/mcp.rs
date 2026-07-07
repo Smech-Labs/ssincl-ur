@@ -74,6 +74,12 @@ pub struct Context<'a> {
     /// Dispatcher per-job scratch publish root (`<...>/repo/scratch`),
     /// where a not-yet-promoted build's pkg-meta lives keyed by job_id.
     pub scratch_root: Option<PathBuf>,
+    /// Per-registry on-disk stage repo roots (registry name -> root), so
+    /// a proposal's inspect diff reads its baseline pkg-meta from the
+    /// registry it lands in (repo/Common for a common closure), not the
+    /// default (`scratch_stage_repo_root`). Empty for a single-registry
+    /// instance -- the baseline then always uses `scratch_stage_repo_root`.
+    pub stage_repo_roots: Vec<(String, PathBuf)>,
 }
 
 impl<'a> Context<'a> {
@@ -88,6 +94,7 @@ impl<'a> Context<'a> {
             registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
             scratch_root: None,
+            stage_repo_roots: Vec::new(),
         }
     }
 
@@ -103,6 +110,7 @@ impl<'a> Context<'a> {
             registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
             scratch_root: None,
+            stage_repo_roots: Vec::new(),
         }
     }
 
@@ -132,6 +140,14 @@ impl<'a> Context<'a> {
     /// can resolve the "new" side of a not-yet-promoted build's diff.
     pub fn with_scratch_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.scratch_root = Some(root.into());
+        self
+    }
+
+    /// Attach the per-registry stage repo roots so the inspect diff
+    /// reads a proposal's baseline pkg-meta from the registry it lands
+    /// in, not the default stage repo.
+    pub fn with_stage_repo_roots(mut self, roots: Vec<(String, PathBuf)>) -> Self {
+        self.stage_repo_roots = roots;
         self
     }
 
@@ -1194,19 +1210,56 @@ fn tool_closure_test_diff(journal: &Journal, args: &Value) -> Result<Value, Stri
     }))
 }
 
-/// Project a [`Context`]'s recipe + stage roots into [`DiffRoots`].
-/// Registry / stage-repo names are derived from the path basenames
-/// (cosmetic, for the diff's destination block).
-fn diff_roots<'a>(ctx: &'a Context<'a>) -> crate::proposal_diff::DiffRoots<'a> {
+/// Project a [`Context`]'s recipe + stage roots into [`DiffRoots`],
+/// resolving the destination (registry name, canonical root, publish
+/// stage repo, baseline stage root) for `closure_registry` through the
+/// multi-registry `registry_set`. Mirrors designer-api's `diff_roots_for`
+/// so the MCP inspect diff names the registry a promotion lands in and
+/// reads its baseline pkg-meta from the right stage repo. A single-
+/// registry instance (empty `registry_set`) keeps the default-root
+/// behaviour, with registry / stage-repo names taken from the path
+/// basenames (cosmetic).
+fn diff_roots<'a>(
+    ctx: &'a Context<'a>,
+    closure_registry: Option<&str>,
+) -> crate::proposal_diff::DiffRoots<'a> {
     let basename = |p: &'a std::path::Path| p.file_name().and_then(|s| s.to_str());
-    crate::proposal_diff::DiffRoots {
+    let mut roots = crate::proposal_diff::DiffRoots {
         canonical_root: ctx.canonical_recipes_root.as_deref(),
         stage_root: ctx.scratch_stage_repo_root.as_deref(),
         scratch_root: ctx.scratch_root.as_deref(),
         closures_dir: ctx.data_dirs.as_ref().map(|d| d.closures.as_path()),
         registry_name: ctx.canonical_recipes_root.as_deref().and_then(basename),
         stage_repo_name: ctx.scratch_stage_repo_root.as_deref().and_then(basename),
+    };
+    if ctx.registry_set.is_empty() {
+        return roots;
     }
+    if let Some(name) = ctx.registry_set.name_for(closure_registry) {
+        roots.registry_name = Some(name);
+        if let Some(root) = ctx.registry_set.root_by_name(name) {
+            roots.canonical_root = Some(root);
+        }
+        if let Some(root) = ctx
+            .stage_repo_roots
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, p)| p.as_path())
+        {
+            roots.stage_root = Some(root);
+        }
+    }
+    if let Some(stage_repo) = ctx.registry_set.stage_repo_for(closure_registry) {
+        roots.stage_repo_name = Some(stage_repo);
+    }
+    roots
+}
+
+/// The `registry` column of the closure owning `target_id`, if any.
+fn closure_registry_for_target(journal: &Journal, target_id: &TargetId) -> Option<String> {
+    let target = journal.get_target(target_id).ok().flatten()?;
+    let closure = journal.get_closure(&target.closure_id).ok().flatten()?;
+    closure.registry
 }
 
 fn tool_attempt_inspect(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
@@ -1217,7 +1270,9 @@ fn tool_attempt_inspect(ctx: &Context<'_>, args: &Value) -> Result<Value, String
         .get_attempt(&id)
         .map_err(|e| format!("sqlite: {e}"))?
         .ok_or_else(|| format!("attempt {id_str:?} not found"))?;
-    let diff = match crate::proposal_diff::build_attempt_diff(journal, &diff_roots(ctx), &id) {
+    let closure_registry = closure_registry_for_target(journal, &a.target_id);
+    let roots = diff_roots(ctx, closure_registry.as_deref());
+    let diff = match crate::proposal_diff::build_attempt_diff(journal, &roots, &id) {
         Ok(d) => serde_json::to_value(&d).unwrap_or(Value::Null),
         Err(e) => json!({ "error": e }),
     };
@@ -1366,7 +1421,9 @@ fn tool_proposal_inspect(ctx: &Context<'_>, args: &Value) -> Result<Value, Strin
     let attempt = journal
         .get_attempt(&p.winning_attempt_id)
         .map_err(|e| format!("sqlite: {e}"))?;
-    let diff = match crate::proposal_diff::build_proposal_diff(journal, &diff_roots(ctx), &id) {
+    let closure_registry = closure_registry_for_target(journal, &p.target_id);
+    let roots = diff_roots(ctx, closure_registry.as_deref());
+    let diff = match crate::proposal_diff::build_proposal_diff(journal, &roots, &id) {
         Ok(d) => serde_json::to_value(&d).unwrap_or(Value::Null),
         Err(e) => json!({ "error": e }),
     };
@@ -3879,6 +3936,58 @@ mod tests {
             j.closure_by_name("edge").unwrap().unwrap().registry.as_deref(),
             Some("staging")
         );
+    }
+
+    #[test]
+    fn diff_roots_resolve_baseline_from_per_closure_stage_repo() {
+        use std::path::Path;
+        let j = fresh();
+        let mut cfg = crate::config::Config::default_for_init();
+        cfg.registries = vec![
+            crate::config::RegistryRoot {
+                name: "base".into(),
+                root: "/data/recipes/base".into(),
+                consumes: vec![],
+                stage_repo: Some("Base".into()),
+            },
+            crate::config::RegistryRoot {
+                name: "common".into(),
+                root: "/data/recipes/common".into(),
+                consumes: vec!["base".into()],
+                stage_repo: Some("Common".into()),
+            },
+        ];
+        let ctx = Context::read_only(&j)
+            .with_canonical_root("/data/recipes/base")
+            .with_stage_root("/data/repo/Base")
+            .with_registry_set(cfg.registry_set())
+            .with_stage_repo_roots(vec![
+                ("base".into(), std::path::PathBuf::from("/data/repo/Base")),
+                ("common".into(), std::path::PathBuf::from("/data/repo/Common")),
+            ]);
+
+        // A common closure's inspect diff names common and reads its
+        // baseline pkg-meta from repo/Common, not the default repo/Base.
+        let r = diff_roots(&ctx, Some("common"));
+        assert_eq!(r.registry_name, Some("common"));
+        assert_eq!(r.canonical_root, Some(Path::new("/data/recipes/common")));
+        assert_eq!(r.stage_repo_name, Some("Common"));
+        assert_eq!(r.stage_root, Some(Path::new("/data/repo/Common")));
+
+        // No explicit registry -> the set default (first entry, base).
+        let r = diff_roots(&ctx, None);
+        assert_eq!(r.registry_name, Some("base"));
+        assert_eq!(r.stage_root, Some(Path::new("/data/repo/Base")));
+
+        // A single-registry instance (empty set) keeps the basename-
+        // derived defaults regardless of the closure's registry.
+        let ctx2 = Context::read_only(&j)
+            .with_canonical_root("/r/dev")
+            .with_stage_root("/repo/stage-dev");
+        let r = diff_roots(&ctx2, Some("anything"));
+        assert_eq!(r.registry_name, Some("dev"));
+        assert_eq!(r.stage_repo_name, Some("stage-dev"));
+        assert_eq!(r.stage_root, Some(Path::new("/repo/stage-dev")));
     }
 
     #[test]
