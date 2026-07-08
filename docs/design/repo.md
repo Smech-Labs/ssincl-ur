@@ -11,9 +11,12 @@ repo.example.com/
   metadata/                                    # TUF -- short TTL
     1.root.json
     2.root.json                                # if rotated
-    targets.json
+    targets.json                               # signed CURRENT set + archive pointer
     snapshot.json
     timestamp.json
+  pins.json                                    # name -> current N-V-R; release-key; TUF target
+  provisional_pins.json                        # same schema; dispatcher/stage-key; pre-curation
+  archive.json                                 # full N-V-R enumeration (history); TUF target; cold
   pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/
     pkg-meta                                   # immutable; long-cache
   data/<sha[:2]>/<sha[2:4]>/<sha>             # content-addressed; immutable
@@ -47,9 +50,67 @@ This decouples the manifest's `subpkg` field (logical, POSIX-locale-friendly) fr
 
 `data/<first-2-hex>/<next-2-hex>/<full-sha>` gives 65,536 directories at the leaf level. Prevents flat-dir blowup (filesystem and CDN perform poorly with millions of entries in one directory).
 
+## Pins, the current set, and the archive split
+
+`targets.json` originally enumerated *every* published `<name>/<subpkg>/<ver>/<rel>/<arch>` as a signed target. That set grows without bound: every rebuild bumps a release and appends a key (acl alone reached ~150). Because `targets.json` sits on the client's update hot path, unbounded growth there is a scaling defect. The layout therefore splits the signed target set into a small hot **current set** and a cold **archive**, and adds an explicit **pins** pointer.
+
+### The pin is a named pointer
+
+A **pin** is the single current `N-V-R` for a package name `N` within one repo. It is authoritative -- a named pointer set by the producer, *not* derived by max-over-repo. The current version *is* the pin; older versions still exist (in the archive) but are never "current". Consequences:
+
+- **Downgrade and upgrade are one operation: "move to current".** A client follows the pin wherever it points, up or down. A pin that resolves below an installed version is a legitimate move, never refused.
+- **One pin per (name, repo).** No "latest stable / latest dev" fan-out; a repo has exactly one current `N-V-R` per name. Stream/channel semantics, if ever wanted, are a higher composition-layer concern, not a repo concept.
+- **Pins never cross repos.** A repo's pins describe only its own contents; the pins file never resolves `consume_from` or the registry consume graph. Cross-repo layering (a stack where one repo overlays another) is resolved by the *consumer* reading each configured repo's pins, not baked into any single repo's file.
+- **The repo lags the registry, deliberately.** The pinned version is authoritative from the registry and may name a version the repo has not built yet. Until that build publishes, the repo's pin stays on the previous built version. The pin honestly reflects "the registry-pinned version that actually has a build here, at its latest release". The lag closes when the build lands.
+
+### `targets.json` (current) vs `archive.json` (history)
+
+- **`targets.json` -- the signed current set.** Its target entries are exactly the pinned current `N-V-R` per `(name, subpkg, arch)`, with hashes. Bounded by the size of the current distribution surface; it does *not* grow with rebuild churn (a release bump replaces a package's current keys, it does not append).
+- **`archive.json` -- the full enumeration.** Every `N-V-R` ever published, with hashes -- structurally the old unbounded target map, demoted to a single hash-pinned target entry inside `targets.json`. Clients fetch it only for history-spanning work (cross-version search, audit, provenance, rollback to a specific old release).
+
+This makes the update path cheap and the search path expensive, by design:
+
+```
+update  (hot):  timestamp -> snapshot -> targets(current)           # bounded, cacheable
+search  (cold): ... + fetch archive.json, verify vs its pinned hash # unbounded, on demand
+```
+
+`archive.json` needs no separate signature or TUF role: its hash sits in the re-signed `targets.json` on every roll, so it inherits integrity (hash) and freshness / rollback-resistance (targets version bump + timestamp/snapshot) from the small signed role. This works within the four-role TUF model (`root`/`targets`/`snapshot`/`timestamp`); no delegated-targets support is required in `pkg-tuf`.
+
+### `pins.json` and `provisional_pins.json`
+
+The pin pointers are also materialized as a compact `name -> N-V-R` map so a client can answer "what is current?" without parsing the current set's per-target hashes:
+
+- **`pins.json`** -- the curated pin set, standing behind the **release** key (its hash is a target in `targets.json`). Produced by the promotion / full-signer path.
+- **`provisional_pins.json`** -- the same schema, produced by the **dispatcher** and standing behind the **stage hot key**. It exists so consumers have a working "current" answer before a release signer has curated `pins.json`.
+
+Both are hash-pinned targets; a client trusts them only after verifying `targets.json` and hash-checking the blob. Client preference order (see "Read model"):
+
+```
+pins.json  ->  provisional_pins.json  ->  derive from targets.json / archive.json
+```
+
+The final tier always works because the pin set is a subset of what `targets.json` + `archive.json` already prove; the pin files are an accelerator (and, for `pins.json`, a curation), never an authority exceeding the signed target set.
+
+### Producing the provisional set (reconcile, not max)
+
+`repo-server` is the write primitive: it records a *supplied* pin map into `provisional_pins.json` and the current `targets.json`, and hash-pins `archive.json`. It does **not** choose versions -- max-over-repo is wrong (a repo may hold `2.4.0-3` while the registry deliberately pins the name at `2.3.2`).
+
+The **dispatcher** supplies the pins, because it holds the registry context. Each name's value is level-triggered:
+
+```
+version(N) = registry_version(N)              if the repo has a build of it
+           = last built registry-pinned ver   otherwise                # the lag
+release(N) = latest built release of version(N)                        # monotonic
+```
+
+Because a pin can move with no new build (re-pin to a version already present, including a downgrade to an existing `N-V-R`), the provisional set and the `targets.json` re-roll are re-emitted on a **registry-pin change**, not only on a publish. This is a reconcile over `(registry pin AND built set)` -- the same shape as the bump-watcher ABI reconciler.
+
 ## CDN configuration
 
 - `metadata/*` -- short TTL (30s-5min). Updated regularly when targets/snapshot/timestamp roll forward.
+- `pins.json`, `provisional_pins.json` -- short TTL + `must-revalidate` (ETag). They roll forward with the pins; on the hot path, so must not be pinned stale.
+- `archive.json` -- short-to-medium TTL + `must-revalidate` (ETag). Not content-addressed (it changes as history grows), but cold: only refetched when a client actually spans versions.
 - `pkgs/**/pkg-meta` -- `Cache-Control: public, immutable, max-age=31536000`. Once published, never changes.
 - `data/**` -- same as `pkgs/`. Content-addressed -> cannot mutate.
 
@@ -63,11 +124,11 @@ For air-gapped sites: produce a `.pkgtar` containing the closure of interest, co
 
 ## Future: `latest/` symlinks
 
-Optional `pkgs/<name>/<subpkg>/latest/` symlink to the most recent version. Useful for human convenience and CI references that don't pin versions. Defer until catalog has enough entries to make searches painful otherwise.
+Optional `pkgs/<name>/<subpkg>/latest/` symlink to the most recent version. The machine-readable "current" pointer is now `pins.json` (see "Pins, the current set, and the archive split"); a `latest/` symlink would remain only a human-browse convenience and MUST NOT be treated as the authoritative pin. Defer.
 
 ## Future: per-package version index
 
-Optional `pkgs/<name>/<subpkg>/versions.json` (signed) listing all versions of that subpkg. Enables clients to check "is there a newer version?" without walking directories. Defer.
+The motivation for a per-subpkg `versions.json` ("is there a newer version?" without walking directories) is largely subsumed: `pins.json` answers "what is current?" cheaply and `archive.json` answers "what versions exist?" over the whole repo. A per-subpkg index is only worth adding if history queries become common enough that scanning `archive.json` per package is too coarse. Defer.
 
 ## What's deliberately not in the layout
 
@@ -83,7 +144,7 @@ The on-disk shape is identical between [`stage-repo.md`](stage-repo.md) and this
 2. For each artifact:
    - Copy `data/<sha[:2]>/<sha[2:4]>/<sha>` byte-for-byte into the release repo's `data/` tree. Content-addressed -- already-present blobs are no-ops (idempotent).
    - Read the stage `pkg-meta`, **re-sign the contained signature block** with the release key (per [`trust.md`](trust.md)), and write to the release repo's `pkgs/<...>/pkg-meta` path. The path is identical; only the signature changes.
-3. Roll release-side `targets.json` to add the new pkg-meta hashes, then re-sign `snapshot.json` and `timestamp.json`. The `timestamp.json` rename is the visibility commit point.
+3. Roll release-side `targets.json` to carry the promoted names' current-set hashes, fold any superseded keys into `archive.json`, update `pins.json` (release-key) for the promoted names, then re-sign `snapshot.json` and `timestamp.json`. The `timestamp.json` rename is the visibility commit point.
 
 Promotion does NOT carry forward TUF metadata from the stage. The release repo has its own offline-rooted TUF; the stage's hot-key signatures are out of band by the time bytes land here.
 
@@ -117,18 +178,25 @@ Future: direct S3-Multipart-PutObject from repo-server, gated behind a feature f
 
 ## Read model
 
-Clients are dumb -- they fetch static files over HTTPS and verify locally:
+Clients are dumb -- they fetch static files over HTTPS and verify locally. Two paths, hot and cold.
 
-1. Fetch `metadata/timestamp.json`, verify signature against the local trust root.
-2. Follow snapshot -> targets -> per-pkg-meta entries.
-3. Fetch the `pkg-meta` for the resolved version; verify hash from `targets.json` + signature inside the manifest.
-4. For each `payload.sha256` referenced, fetch `data/<sha[:2]>/<sha[2:4]>/<sha>` via `pkg-fetch-blob`; the streaming verifier ensures the body hashes to the URL's sha before pkg-payload extracts.
+**Update / install (hot path):**
 
-No "list packages" endpoint, no "search" endpoint. Catalog metadata (search index, dependency closure precomputation) lives in a separate compose-time artifact, signed and distributed alongside; see [`catalog.md`](../components/catalog.md).
+1. Fetch `metadata/timestamp.json`, verify against the local trust root; follow snapshot -> targets.
+2. Resolve "current" from the pin files, preferring `pins.json` (release-signed) over `provisional_pins.json` (stage-signed); if neither is present, derive current from `targets.json`. Each pin file is hash-checked against its entry in the verified `targets.json` before use.
+3. Following a pin is symmetric: move to the current `N-V-R` whether it is higher or lower than what is installed. A pin resolving below the installed version is a normal move, not refused.
+4. Fetch the resolved `pkg-meta`; verify its hash from `targets.json` (current set) + the signature inside the manifest.
+5. For each `payload.sha256` referenced, fetch `data/<sha[:2]>/<sha[2:4]>/<sha>` via `pkg-fetch-blob`; the streaming verifier ensures the body hashes to the URL's sha before pkg-payload extracts.
+
+**History-spanning (cold path):** cross-version search, audit, provenance, or install/rollback to a specific *non-current* `N-V-R` additionally fetch `archive.json`, verify it against its pinned hash in `targets.json`, and resolve the wanted key there before step 4.
+
+No "list packages" endpoint, no "search" endpoint on the server. Catalog metadata (search index, dependency closure precomputation) lives in a separate compose-time artifact, signed and distributed alongside; see [`catalog.md`](../components/catalog.md).
 
 ## What's still open
 
-- **Per-pkg `versions.json` index.** Listed in the "Future" section above; concrete acceptance criteria TBD.
+- **`archive.json` regeneration cost.** The current set stays bounded, but `archive.json` is rewritten as history grows (an O(all-history) producer-side write, off the client hot path). Mitigations, cheapest first: regenerate lazily / on a cadence rather than every publish; make it append-structured. If either `archive.json` regeneration or the current-`targets.json` re-sign becomes too costly, the scaling escape hatch is TUF **hashed-bin delegation** in `pkg-tuf` (shard history by name-hash so each publish touches one small bin). Gated on measurement; `pkg-tuf` has no delegation support today.
+- **Provisional-to-final handoff.** When a release signer first publishes `pins.json` for a repo that already carries `provisional_pins.json`, both may coexist; clients prefer `pins.json`. Whether the provisional file is then retired or kept as a stage-tier record is a producer-policy decision; see [`stage-repo.md`](stage-repo.md).
+- **Per-pkg `versions.json` index.** Largely subsumed by `pins.json` + `archive.json`; see the "Future" section above. Concrete acceptance criteria TBD only if reintroduced.
 - **Mirror selection by clients.** Today clients use one base URL; future may add `mirrors.json` listing pull-through-cache mirrors with priority. Defer until the mirror network is wider than one CDN.
 - **Air-gap export shape.** `.pkgtar` exists (`format.md`); the release repo does not currently emit one. Likely a `Repo::export_bundle(closure)` API on repo-server.
 - **Atomic multi-pkg promotion.** Today's `publish_layer` is per-call atomic; a promotion that wants "this entire snapshot or nothing" across many calls needs a higher-level transaction shape. Defer until the promoter is automated.
