@@ -570,3 +570,22 @@ fn mixed_tree_split_sanity() {
     let total_out: usize = out.values().map(Vec::len).sum();
     assert_eq!(total_in, total_out);
 }
+
+#[test]
+fn rustlib_crate_tree_routes_to_rustlib_not_data() {
+    // .rlib/.rmeta under the rustlib sysroot are non-ELF (an .rlib is an ar
+    // archive), so before the dedicated rule they fell to the data catch-all.
+    let c = default_classifier();
+    let files = vec![
+        reg("/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libserde-8e10780bb61636e1.rlib"),
+        reg("/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libserde-8e10780bb61636e1.rmeta"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        out.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["rustlib"],
+        "crate tree lands only in rustlib"
+    );
+    assert_eq!(paths_in(&out, "rustlib").len(), 2);
+    assert!(paths_in(&out, "data").is_empty());
+}

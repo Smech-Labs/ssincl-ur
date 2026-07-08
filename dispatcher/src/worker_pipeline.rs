@@ -1931,7 +1931,11 @@ fn runtime_closure_specs(
         })
         .collect();
 
-    let resolver = Resolver::from_both(&index, &state);
+    // Build-time sysroot assembly: honor build-provenance requires (rustlib:)
+    // so a Rust consumer's crate .rlibs are staged for the compile. The
+    // install/runtime resolver skips them (statically-linked binaries).
+    let resolver =
+        Resolver::from_both(&index, &state).with_mode(pkg_resolve::ResolveMode::Build);
     let closure = resolver.resolve(&goals).map_err(|e| Error::Publish {
         message: format!(
             "buildroot runtime-requires closure failed: {}",

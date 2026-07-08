@@ -46,22 +46,52 @@ pub struct Closure {
     pub upgrade: Vec<(Selected, Selected)>,
 }
 
+/// Whether a resolution is assembling an install/runtime transaction or a
+/// build-time sysroot. The two differ only on **build-provenance** namespaces
+/// (`rustlib`): a shipped Rust binary is statically linked, so `rustlib:`
+/// requires must NOT pull crate packages at install time, but the build
+/// closure that compiles a consumer MUST stage the crate `.rlib`s it links.
+/// See docs/design/rustlib-capability.md.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ResolveMode {
+    /// Install/runtime transaction: skip build-provenance requires.
+    #[default]
+    Install,
+    /// Build-time sysroot assembly: honor build-provenance requires.
+    Build,
+}
+
+/// True for a namespace whose requires are build-time provenance only --
+/// walked when assembling a build sysroot, skipped at install/runtime.
+fn is_build_provenance_ns(ns: &str) -> bool {
+    ns == "rustlib"
+}
+
 pub struct Resolver<'a> {
     repo: Option<&'a RepoIndex>,
     state: Option<&'a StateView>,
+    mode: ResolveMode,
 }
 
 impl<'a> Resolver<'a> {
     pub fn from_repo(repo: &'a RepoIndex) -> Self {
-        Self { repo: Some(repo), state: None }
+        Self { repo: Some(repo), state: None, mode: ResolveMode::Install }
     }
 
     pub fn from_state(state: &'a StateView) -> Self {
-        Self { repo: None, state: Some(state) }
+        Self { repo: None, state: Some(state), mode: ResolveMode::Install }
     }
 
     pub fn from_both(repo: &'a RepoIndex, state: &'a StateView) -> Self {
-        Self { repo: Some(repo), state: Some(state) }
+        Self { repo: Some(repo), state: Some(state), mode: ResolveMode::Install }
+    }
+
+    /// Select the resolution mode (default [`ResolveMode::Install`]). Build
+    /// closures assembling a compile sysroot use [`ResolveMode::Build`] so
+    /// `rustlib:` requires stage the crate `.rlib`s the compile links.
+    pub fn with_mode(mut self, mode: ResolveMode) -> Self {
+        self.mode = mode;
+        self
     }
 
     pub fn explain_failure(&self, err: &ResolutionError) -> String {
@@ -72,7 +102,7 @@ impl<'a> Resolver<'a> {
     }
 
     pub fn resolve(&self, goals: &[Goal]) -> Result<Closure, ResolutionError> {
-        let mut session = Session::new(self.repo, self.state);
+        let mut session = Session::new(self.repo, self.state, self.mode);
         session.apply_goals(goals)?;
         session.walk_dependencies()?;
         session.check_global_conflicts()?;
@@ -100,6 +130,7 @@ struct Session<'a> {
     /// remainder of the resolver works at instance granularity.
     explicit_remove: BTreeSet<Selected>,
     queue: VecDeque<DepWork>,
+    mode: ResolveMode,
 }
 
 struct DepWork {
@@ -109,7 +140,7 @@ struct DepWork {
 }
 
 impl<'a> Session<'a> {
-    fn new(repo: Option<&'a RepoIndex>, state: Option<&'a StateView>) -> Self {
+    fn new(repo: Option<&'a RepoIndex>, state: Option<&'a StateView>, mode: ResolveMode) -> Self {
         let mut initial_installed: BTreeMap<PackageId, Vec<&Manifest>> = BTreeMap::new();
         if let Some(s) = state {
             for m in s.manifests() {
@@ -126,6 +157,7 @@ impl<'a> Session<'a> {
             initial_installed,
             explicit_remove: BTreeSet::new(),
             queue: VecDeque::new(),
+            mode,
         }
     }
 
@@ -336,6 +368,13 @@ impl<'a> Session<'a> {
     fn enqueue_requires(&mut self, m: &Manifest) {
         let requirer = PackageId::from_manifest(m);
         for (key, constraint) in &m.deps.requires {
+            // Build-provenance requires (rustlib:) drive the rebuild graph and
+            // the compile sysroot, but a statically-linked shipped binary needs
+            // no crate at run time -- so an install/runtime resolution skips
+            // them. A build-closure resolution (ResolveMode::Build) honors them.
+            if self.mode == ResolveMode::Install && is_build_provenance_ns(key.namespace.as_str()) {
+                continue;
+            }
             self.queue.push_back(DepWork {
                 requirer: requirer.clone(),
                 key: key.clone(),
@@ -720,6 +759,17 @@ fn provides(m: &Manifest, cap: &Capability, constraint: &VersionConstraint) -> b
         return match pkg_format::provided_abi_token(m, &cap.name) {
             Some(abi) => constraint.matches(&abi),
             None => true,
+        };
+    }
+    // A `rustlib` require's constraint is the exact rustc metadata hash the
+    // consumer linked, carried as the provide's `abi` attribute. Rust has no
+    // partial-ABI compatibility, so this is exact-hash equality (a bare hash
+    // parses as `= <hash>`), NOT the soname floor. A provide without a hash
+    // satisfies only an unconstrained require.
+    if cap.namespace.as_str() == "rustlib" {
+        return match m.deps.provides.get(cap).and_then(|a| a.abi.as_deref()) {
+            Some(abi) => constraint.matches(abi),
+            None => matches!(constraint, VersionConstraint::Any),
         };
     }
     constraint.matches(&m.package.version)

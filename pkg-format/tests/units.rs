@@ -159,6 +159,36 @@ fn provide_abi_token_round_trips_and_emits_inline() {
 }
 
 #[test]
+fn rustlib_capability_round_trips_with_hash_abi_token() {
+    // A crate package provides rustlib:<crate> carrying the rustc metadata
+    // hash in the abi attr; a consumer requires it at that exact hash. Both
+    // sides must survive canonical write -> parse unchanged, under the
+    // generic [deps.<rel>.rustlib] grouping (no format change for a new ns).
+    let mut m = sample_manifest();
+    m.deps.provides.insert(
+        Capability::rustlib("serde"),
+        ProvideAttrs {
+            abi: Some("8e10780bb61636e1".into()),
+        },
+    );
+    m.deps.requires.insert(
+        Capability::rustlib("cfg-if"),
+        "3c0f1a2b4d5e6f70".into(),
+    );
+    let bytes = pkg_format::write(&m);
+    let s = std::str::from_utf8(&bytes).unwrap();
+    assert!(s.contains("[deps.provides.rustlib]"), "got: {s}");
+    assert!(
+        s.contains("serde = { abi = \"8e10780bb61636e1\" }\n"),
+        "got: {s}"
+    );
+    assert!(s.contains("[deps.requires.rustlib]"), "got: {s}");
+    assert!(s.contains("cfg-if = \"3c0f1a2b4d5e6f70\"\n"), "got: {s}");
+    let parsed = pkg_format::parse(&bytes).expect("re-parses");
+    assert_eq!(m, parsed);
+}
+
+#[test]
 fn abi_absent_is_byte_identical_to_pre_abi_form() {
     // A provide with no abi serializes exactly as before (`= {}`), so existing
     // manifests and golden vectors stay byte-identical.

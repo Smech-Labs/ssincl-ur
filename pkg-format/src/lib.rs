@@ -99,6 +99,15 @@ impl Namespace {
         Namespace("interp".to_string())
     }
 
+    /// The compiled Rust crate namespace. A crate package provides
+    /// `rustlib:<crate>` with an `abi` attribute carrying rustc's metadata
+    /// hash; a consumer requires it at that exact hash. Build-provenance
+    /// only -- honored by the build closure, skipped by the install
+    /// resolver. See docs/design/rustlib-capability.md.
+    pub fn rustlib() -> Self {
+        Namespace("rustlib".to_string())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -136,6 +145,12 @@ impl Capability {
     /// `#!/usr/bin/env` indirection).
     pub fn interp(name: impl Into<String>) -> Self {
         Capability::new(Namespace::interp(), name)
+    }
+
+    /// A capability in the compiled Rust crate namespace. `name` is the
+    /// crate name; the metadata hash lives in the provide's `ProvideAttrs.abi`.
+    pub fn rustlib(name: impl Into<String>) -> Self {
+        Capability::new(Namespace::rustlib(), name)
     }
 }
 

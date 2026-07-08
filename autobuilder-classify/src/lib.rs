@@ -124,6 +124,15 @@ pub fn default_classifier() -> Classifier {
             // pass; see docs/design/debuginfo.md), symmetric to the
             // /usr/lib/debug rule above. Opt-in subpackage like debug.
             Rule::fixed("/usr/src/debug/**", "debugsrc"),
+            // Compiled Rust crate tree (.rlib/.rmeta, proc-macro .so) under
+            // the rustlib sysroot. Build-time only (link inputs for other
+            // builds, never runtime), so a dedicated rustlib subpackage.
+            // Ordered before the /usr/lib* rules, which would otherwise claim
+            // it (lib* matches lib); a .rlib is an ar archive, not ELF, so it
+            // would otherwise fall to the data catch-all. See
+            // docs/design/rust-packaging.md. rust-std-static's own std .rlibs
+            // route here too -- intended and consistent.
+            Rule::fixed("/usr/lib/rustlib/**", "rustlib"),
             Rule::fixed("/usr/lib*/lib*.so.*", "lib"),
             Rule::fixed("/usr/include/**", "dev"),
             // Static archives anywhere in a libdir subtree (top-level
