@@ -100,8 +100,17 @@ optional `AbiSymbolsFilter` before dispatch.
 Some ABI breaks don't change a soname:
 
 - C++ STL ABI changes (gcc-libcxx flip, libstdc++ dual ABI).
-- Rust crate metadata changes (no soname concept at all; crates link
-  by exact hash, but the recipe-level rebuild problem is identical).
+- Rust crate metadata changes. Crates carry no soname; they link by an
+  exact metadata hash. This now has a first-class signal -- the `rustlib:`
+  capability, whose `abi` token is that hash (see
+  [`rustlib-capability.md`](rustlib-capability.md) and
+  [`rust-packaging.md`](rust-packaging.md)) -- so a crate bump, a
+  transitive-dep hash ripple, or a rustc-toolchain upgrade ("epoch") is
+  caught by the same reverse-dependency drift scan as a soname break, not
+  by the blunt knob below. The one exception is the rustc epoch itself: a
+  toolchain upgrade flips every crate hash at once, which has no finer
+  signal than "rebuild everything downstream," so it uses
+  `force_rebuild_consumers` on the `rust` recipe.
 - Kernel modules (kABI -- separate problem; out of scope here).
 - Header-only library bumps (binary size unchanged, but inlined
   contents differ).

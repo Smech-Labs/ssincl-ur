@@ -1,0 +1,220 @@
+# Rust crate packaging (compiled `.rlib` model)
+
+How urlinux builds, packages, and reuses Rust library crates -- and how a
+change to a crate propagates a rebuild to everything that links it.
+
+This document supersedes `cargo-vendoring.md`. That earlier design pinned
+each crate as a per-application source and recompiled the whole dependency
+graph, from source, inside every consumer's build sandbox (transient
+vendoring). That model shipped nothing reusable: the same `serde` was
+fetched, verified, and recompiled once per Rust package in the distro, and
+the packaging layer could not name, track, or rebuild a crate as a
+first-class thing. This document replaces it with **compiled crate
+packages**: a crate is built once to a `.rlib`/`.rmeta` artifact, packaged,
+and *linked* by every downstream crate.
+
+## Principle: a crate is a build-time library package
+
+A crate package is the Rust analogue of a C `-devel` package's link
+surface, except the linked artifact is a compiled Rust library
+(`.rlib` + `.rmeta`), not a header + `.so` stub. It is:
+
+- **Compiled once, reused everywhere.** `serde` is built to
+  `libserde-<hash>.rlib` once; ca-trust, designer, and every other Rust
+  tool link that same artifact rather than each recompiling serde from
+  source.
+- **Build-time only.** The `.rlib`/`.rmeta` are link inputs for *other*
+  builds. A shipped Rust binary is statically linked and carries no crate
+  at runtime, so crate packages never install on an end-user system. They
+  live in a dedicated `rustlib` subpackage that the build sysroot pulls and
+  runtime images drop (like `dev`/`staticdev`; see
+  [`autobuilder-classify`](../components/autobuilder-classify.md)).
+- **Content-addressed by an ABI hash.** rustc stamps every `.rlib`/`.rmeta`
+  with a strict-version-hash over the exact rustc version, the crate
+  source, the compile flags, and the *hashes of its own dependencies*. That
+  hash is the crate's ABI identity (see [The metadata hash is the
+  ABI](#the-metadata-hash-is-the-abi)).
+
+This is the model Bazel `rules_rust`, Buck2, and Nix
+`crate2nix`/`buildRustCrate` use: resolve the dependency graph from
+`Cargo.lock`, then drive `rustc` directly per crate, **not** `cargo build`
+per project. Cargo remains the resolver (it produces the lockfile and, in
+v0, the feature resolution); it is not the build driver.
+
+## Why compiled, not source
+
+The rejected alternative (Fedora rust2rpm / Debian: ship crate *source*,
+let every consumer's `cargo build` recompile it) is simpler but recompiles
+the identical crate graph inside every Rust package's build -- N packages
+times M crates of wasted, unshared compilation, and no first-class crate
+artifact to track. Compiled packages amortize each crate to one build
+action shared across the whole distro epoch. The cost -- a rustc bump
+invalidates every crate at once -- is acceptable: the farm rebuilds
+mechanically, and the invalidation is *detectable* rather than silent (see
+[The rustc epoch](#the-rustc-epoch)).
+
+The other rejected alternative (a farm-level compiler cache, sccache-style)
+gets the reuse but produces opaque cache blobs, not packages, and cannot
+answer "which packages link the vulnerable crate" at package granularity.
+
+## The metadata hash is the ABI
+
+Rust has no stable ABI. A `.rlib` is valid only against the exact rustc
+that built it and the exact dependency artifacts it was compiled against.
+rustc encodes this as the metadata hash -- the `8e10780bb61636e1` suffix on
+`libserde-8e10780bb61636e1.rlib`. It is a hash over:
+
+- the rustc version,
+- the crate name + version + source,
+- the enabled feature set and compile flags,
+- the metadata hashes of every dependency (transitively).
+
+This is exactly the shape of an ABI token, so it rides in the existing
+`ProvideAttrs.abi` field that already carries libtool soname interface
+tokens (see [`format.md`](format.md)). Two consequences fall out for free:
+
+- **A leaf change ripples upward.** Bump a leaf crate and its hash changes;
+  every crate that links it recompiles to a new hash; the ripple climbs the
+  graph to the final binaries. The hash *is* the Merkle root of the
+  subgraph beneath it.
+- **Obsolete linkage is a graph fact.** A consumer records
+  `requires rustlib:serde` at `abi=<hash>`. The instant no crate package
+  provides that hash, the consumer's linkage is stale -- detectable by the
+  same reverse-dependency drift scan that catches soname breaks. See
+  [`rustlib-capability.md`](rustlib-capability.md) and
+  [`abi-rebuild.md`](abi-rebuild.md).
+
+## The build engine
+
+A crate build engine (a urlinux build-time tool) turns a `Cargo.lock` into
+compiled crate artifacts:
+
+1. **Resolve.** Parse `Cargo.lock` (and, in v0, `cargo metadata` for
+   feature resolution). Registry (crates.io) sources only; a `git+` or
+   `path` lock entry is a hard error naming the offending crate -- a
+   deliberate later extension, not a silent gap. Topo-order the graph.
+2. **Per crate, in order:**
+   - Gather the resolved dependencies' `.rlib`/`.rmeta` from the build
+     sysroot (staged from their `rustlib` packages via the build-dep
+     closure).
+   - Resolve the enabled feature set.
+   - If the crate has a `build.rs`, compile it (with its build-deps) and
+     run it in the hermetic sandbox (no network), capturing its `cargo::`
+     directives into `--cfg` flags, env, and link args.
+   - Compile proc-macro crates as host dynamic libraries, consumed by
+     dependents via `--extern`.
+   - Invoke `rustc --crate-type=lib|proc-macro -C metadata=<pin>
+     --remap-path-prefix /build=. --extern <dep>=<path>.rlib
+     -L dependency=<dir> --cfg ...` to emit `.rlib` + `.rmeta`.
+3. **Emit capabilities.** `provides rustlib:<name>=<version>` with
+   `abi=<metadata-hash>`; `requires rustlib:<dep>` with `abi=<dep-hash>`
+   for each resolved dependency.
+4. **Package.** Stage `.rlib`/`.rmeta` under
+   `/usr/lib/rustlib/<target>/lib/` into the `rustlib` subpackage.
+
+A crate package's `[build_deps]` are its dependency crates' packages plus
+the rust toolchain -- nothing else; crates have no runtime deps of their
+own.
+
+### Determinism
+
+The metadata hash must be byte-reproducible or both the reproducibility
+gate and the ABI token break. The engine pins `-C metadata`, applies
+`--remap-path-prefix` to erase build paths, honors `SOURCE_DATE_EPOCH`,
+sorts inputs, and forbids the ambient path/host leakage that otherwise
+makes a default rustc hash vary between builds. A crate built twice from
+the same pinned inputs produces byte-identical `.rlib`/`.rmeta`.
+
+### Feature sets
+
+A crate's `.rlib` is specific to its enabled feature set: `serde` with
+`derive` is a different artifact -- different hash -- from `serde` without.
+The hash disambiguates them, so two consumers needing different feature
+sets get two crate builds; consumers whose feature sets match share one.
+Crate packages are therefore feature-set-qualified (the package identity
+encodes the variant), the way `crate2nix`/`rules_rust` resolve features per
+build target. The exact naming of the feature variant is settled in the
+implementation.
+
+## The rustc epoch
+
+A rustc upgrade changes the rustc-version input to every metadata hash, so
+every crate `.rlib` in the distro is invalidated at once -- a new "epoch."
+This is modeled as `[abi] force_rebuild_consumers = true` on the `rust`
+recipe (see [`recipes.md`](recipes.md) and
+[`abi-rebuild.md`](abi-rebuild.md)); the `rustlib:` reverse-dependency graph
+then propagates the rebuild crate-by-crate, leaves first, up to the final
+binaries. The rebuild is large but mechanical and fully ordered by the
+pinned `Cargo.lock` graph. The cascade-depth cap that guards soname
+rebuilds must tolerate a full-graph epoch rebuild.
+
+## Consumers: urlinux Rust tools
+
+A urlinux Rust *tool* (ca-trust's splitter, designer, the crate build
+engine itself) is just the top crate of such a graph -- a `crate-type=bin`.
+It declares its dependency crate packages in `[build_deps]`, links their
+prebuilt `.rlib`s, ships its binary in the `bin` subpackage, and records
+its compiled-in `rustlib:` requires (with hashes) as **build-provenance**
+in its pkg-meta. Those requires drive the rebuild graph but never gate
+*install* -- the binary is statically linked and needs no crate at run time
+(see [`rustlib-capability.md`](rustlib-capability.md)).
+
+## Version freshness and overrides
+
+The distro tracks newest-compatible crates: crates.io is watched (see
+[`../components/upstream-watcher.md`](../components/upstream-watcher.md)),
+and a newer crate version bumps its crate package like any other upstream.
+A consumer adopts the newer crate by updating its pinned lock and
+rebuilding; the hash ripple then keeps the transitive graph consistent.
+
+A recipe pins or excludes a specific crate version with a recorded
+override:
+
+```toml
+[rust]
+crate_overrides = [
+    { name = "openssl", version = "0.10.66", reason = "RUSTSEC-2026-xxxx" },
+]
+```
+
+The engine applies overrides when resolving the lock; the `reason` is
+retained for audit. A recipe lint checks that an override names a real
+dependency.
+
+## Bootstrap
+
+The crate build engine is itself a Rust tool with crate dependencies, so it
+cannot build crate packages until it exists. It is bootstrapped the
+interim way -- a maintainer-hosted pre-vendored tarball pinned by
+`url` + `sha256`, the path ca-trust uses today -- then rebuilt against
+crate packages once those exist (self-hosting). A rustc bump must rebuild
+the engine before the crates the engine must then rebuild.
+
+## Relationship to existing components
+
+- [`pkg-format`](../components/pkg-format.md) -- the generic capability
+  namespace carries `rustlib:`; the metadata hash rides in the existing
+  `ProvideAttrs.abi`.
+- [`pkg-resolve`](../components/pkg-resolve.md) -- matches a `rustlib:`
+  require against a provider by exact hash; the install/runtime resolver
+  ignores `rustlib:` entirely.
+- [`autobuilder-classify`](../components/autobuilder-classify.md) -- routes
+  `/usr/lib/rustlib/<target>/lib/**` to the `rustlib` subpackage.
+- [`autobuilder-rebuild`](../components/autobuilder-rebuild.md) and
+  `bump-watcher` -- the generalized (soname + rustlib) drift scan detects
+  obsolete `.rlib` linkage and rebuilds consumers.
+- [`upstream-watcher`](../components/upstream-watcher.md) -- the crates.io
+  source kind bumps crate packages.
+- [`pkg-sandbox`](../components/pkg-sandbox.md) -- crate compiles and
+  `build.rs` execution run under `NetMode::None`.
+
+## What this is not
+
+- **Not** a runtime crate registry. Crate packages are build inputs; they
+  never install on end-user systems.
+- **Not** a way to ship two ABIs of one crate simultaneously to consumers.
+  A consumer links exactly one crate build (one hash); the rebuild cascade
+  keeps the graph consistent rather than keeping old artifacts alive.
+- **Not** per-crate packaging of the toolchain's own std. std ships whole
+  in `rust-std-static`, versioned lockstep with its rustc, with no external
+  consumers to package for.

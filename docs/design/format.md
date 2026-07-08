@@ -121,6 +121,18 @@ value       = "..."   # over canonical-form bytes of the rest of the document
   bare `soname` provide keyed on that basename, and the consumer's
   filename require resolves. The provide is gated on a `.so` name so a PIE
   executable (also `ET_DYN`, also sonameless) never self-provides.
+- **`rustlib`** -- a compiled Rust crate library. A crate package provides
+  `rustlib:<crate>` with its version constraint for legibility and an `abi`
+  attribute carrying rustc's metadata hash (the strict-version-hash over
+  rustc version + crate source + flags + feature set + transitive
+  dependency hashes). A consumer requires `rustlib:<crate>` at that exact
+  hash. Unlike the soname `>=<abi>` floor, `rustlib` matches by **exact
+  hash equality** -- Rust has no partial-ABI compatibility. `rustlib`
+  requires are build-provenance only: the build closure honors them (to
+  stage the linked `.rlib`), the install/runtime resolver skips them (a
+  statically-linked binary needs no crate at run time). See
+  [`rustlib-capability.md`](rustlib-capability.md) and
+  [`rust-packaging.md`](rust-packaging.md).
 - Reserved future namespaces: `python`, `lua`, `perl`, `pkgconfig`, ...
   The set is **open** -- a namespace is a validated lowercase identifier
   `[a-z][a-z0-9_]*`; an unknown-but-well-formed namespace parses, a

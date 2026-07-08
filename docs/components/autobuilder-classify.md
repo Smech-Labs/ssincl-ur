@@ -6,7 +6,7 @@
 
 ## Purpose
 
-Path-glob -> subpackage classification. Default ruleset (debug/debugsrc/lib/dev/staticdev/doc/man/info/lang/bin/data) plus per-package override support. Emits the file-set per subpackage that the autobuilder turns into manifests. The separated debug tree under `/usr/lib/debug` (written by the strip pass, see `docs/design/debuginfo.md`) routes to a single `debug` subpackage, and the DWARF-referenced sources under `/usr/src/debug` (written by the same pass via `debugedit`) route to a `debugsrc` subpackage. The `lib` subpackage also collects dlopen modules in libdir subtrees and any otherwise-unclassified ELF, so an arch object never reaches the `data` catch-all (which is meant to be noarch). When a package emits both `bin` and `data`, an implicit same-version Requires from `bin` to `data` keeps a program's non-code payload installed with it.
+Path-glob -> subpackage classification. Default ruleset (debug/debugsrc/rustlib/lib/dev/staticdev/doc/man/info/lang/bin/data) plus per-package override support. Emits the file-set per subpackage that the autobuilder turns into manifests. The separated debug tree under `/usr/lib/debug` (written by the strip pass, see `docs/design/debuginfo.md`) routes to a single `debug` subpackage, and the DWARF-referenced sources under `/usr/src/debug` (written by the same pass via `debugedit`) route to a `debugsrc` subpackage. The `lib` subpackage also collects dlopen modules in libdir subtrees and any otherwise-unclassified ELF, so an arch object never reaches the `data` catch-all (which is meant to be noarch). When a package emits both `bin` and `data`, an implicit same-version Requires from `bin` to `data` keeps a program's non-code payload installed with it.
 
 ## Position in architecture
 
@@ -32,6 +32,7 @@ Default ruleset (initial):
 /usr/lib/debug/**                 -> debug
 /usr/lib*/lib*-gdb.py             -> debug
 /usr/src/debug/**                 -> debugsrc
+/usr/lib/rustlib/**               -> rustlib
 /usr/lib*/lib*.so.*               -> lib
 /usr/include/**                   -> dev
 /usr/lib*/**/lib*.a               -> staticdev
@@ -51,6 +52,20 @@ Default ruleset (initial):
 **                     [elf]      -> lib
 default                           -> data
 ```
+
+The `rustlib` rule routes the compiled Rust crate tree under
+`/usr/lib/rustlib/<target>/lib/` (`.rlib`/`.rmeta`, and any proc-macro
+`.so` a crate build stages there) to the `rustlib` subpackage. It is
+ordered high, before the general `/usr/lib*` rules (which would otherwise
+claim it, since `lib*` matches `lib`), and it captures artifacts that carry
+no distinguishing extension rule of their own -- a `.rlib` is an `ar`
+archive, not ELF, so it would otherwise fall to the `data` catch-all. The
+subpackage is build-time only: crate libraries are link inputs for other
+builds, never runtime payload, so `rustlib` stages into a build sysroot but
+is dropped from runtime images (see `docs/design/rust-packaging.md`). NOTE:
+`rust-std-static` also installs under `/usr/lib/rustlib/`, so this rule
+routes std's own `.rlib`/`.rmeta` to a `rustlib` subpackage too -- the
+intended, consistent outcome.
 
 The `.a` and `.o` rules are depth-aware (`**`): a libdir subtree, not
 just its top level, holds link-time inputs. glibc ships `crt1.o` and

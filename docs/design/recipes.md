@@ -70,7 +70,7 @@ Sections appear in exactly this order, top to bottom:
 1. [recipe]      identity (name, version, release, license)
 2. [[source]]    where the bytes come from               <- churn
 3. [[patch]]     patch series, in apply order             <- churn
-4. the rest      [build_deps], [stage], [abi], [deps],
+4. the rest      [build_deps], [stage], [abi], [rust], [deps],
                  [probes], [probe_args], [build],
                  [classify], [env]  -- stable
 ```
@@ -440,6 +440,18 @@ max = "stage2"
 # `reason` is recorded verbatim in the rebuild jobs' audit trail.
 force_rebuild_consumers = true
 reason = "C++ STL ABI flip; see upstream NEWS for 14.0.0"
+
+[rust]
+# Rust crate build controls (see rust-packaging.md). Only Rust recipes
+# (crate packages and Rust tools) set this. `crate_overrides` pins or
+# excludes a specific crate version away from what the resolved Cargo.lock
+# would otherwise pick -- the escape hatch when newest-compatible is wrong
+# (a yanked crate, a CVE fix ahead of the lock, an incompatible bump). The
+# engine applies each override at lock-resolution time; `reason` is retained
+# for audit. The recipe linter checks each override names a real dependency.
+crate_overrides = [
+    { name = "openssl", version = "0.10.66", reason = "RUSTSEC-2026-xxxx" },
+]
 
 [deps]
 # Extra runtime relationships the autodep pass cannot infer.

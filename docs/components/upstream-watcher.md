@@ -6,7 +6,7 @@
 
 ## Purpose
 
-Polls upstream release feeds (release-monitoring.org, GitHub/GitLab releases, FTP indices, RSS) and, on an observed new version, produces a bumped `recipe.toml` candidate (the `[recipe]` version + release and the primary `[[source]]` url + sha256, all in one contiguous diff at the top of the file) and submits it to the designer through the designer-mcp tool surface. The designer's existing machinery takes it from there: candidate build in a closure, license scan gate, curator review in dispatch-web, human-gated promotion into the canonical recipe tree. Fully automated up to the handoff; humans review where they already review everything else.
+Polls upstream release feeds (release-monitoring.org, GitHub/GitLab releases, FTP indices, RSS, crates.io) and, on an observed new version, produces a bumped `recipe.toml` candidate (the `[recipe]` version + release and the primary `[[source]]` url + sha256, all in one contiguous diff at the top of the file) and submits it to the designer through the designer-mcp tool surface. The designer's existing machinery takes it from there: candidate build in a closure, license scan gate, curator review in dispatch-web, human-gated promotion into the canonical recipe tree. Fully automated up to the handoff; humans review where they already review everything else.
 
 The watcher never writes the canonical recipe tree. Its bump output is candidate content for the designer; promotion is the designer's job and stays human-gated.
 
@@ -20,7 +20,7 @@ The watcher never writes the canonical recipe tree. Its bump output is candidate
 **Watch everything by default. Coverage is opt-out, not opt-in.**
 
 - The watched set lives in a watcher-owned **SQLite DB** (one row per registry recipe), not a hand-maintained config file. There is no config generator, no generated watch-config TOML, and **no "drift"** -- a recipe absent from the watch set is a bug, not a state.
-- **Auto-population by backfill reconcile.** On startup and on a timer, the watcher scans the canonical recipe registry and upserts a row for every recipe it does not yet track. A newly promoted package is watched within one backfill interval, with no coupling to the promotion path. Backend is inferred at insert time (a github.com source url -> GitHub releases; else Anitya by recipe name); a source-less recipe (a synthetic package, e.g. `filesystem`) is recorded **`unwatchable`**, never silently dropped.
+- **Auto-population by backfill reconcile.** On startup and on a timer, the watcher scans the canonical recipe registry and upserts a row for every recipe it does not yet track. A newly promoted package is watched within one backfill interval, with no coupling to the promotion path. Backend is inferred at insert time (a github.com source url -> GitHub releases; a crates.io / static.crates.io source url -> crates.io; else Anitya by recipe name); a source-less recipe (a synthetic package, e.g. `filesystem`) is recorded **`unwatchable`**, never silently dropped.
 - **Opt-out, surfaced.** `unwatchable` rows and operator-disabled rows are the only items that need a human. dispatch-web surfaces them at the top of the Upstreams view; a curator either assigns a backend (or index + pattern) to make a row watchable, or disables it with a reason. Disabled rows neither poll nor nag.
 - **Curation is the only durable human input.** `make export` carries only the non-derivable decisions -- manual backend assignments, track constraints, and disable + reason. Auto-inserted rows are rebuilt by backfill on each machine and are never exported.
 
@@ -40,6 +40,7 @@ pub enum SourceKind {
     ReleaseMonitoringOrg { distro: String, package: String },
     FtpIndex { url: Url, version_regex: Regex },
     Rss { url: Url, version_xpath: String },
+    CratesIo { crate_name: String },
 }
 
 pub fn watch(config: WatchConfig) -> Result<(), Error>;     // long-running service

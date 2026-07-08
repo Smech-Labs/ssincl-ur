@@ -43,6 +43,19 @@ and pins live elsewhere (see [Boundaries](#boundaries-what-lives-where)).
 | X is the build system itself (cmake/meson) for the detected probe | `[probe_tools]` in `buildroot.toml` | Injected when that probe wins; usually already in the floor |
 | X is this recipe itself, as a bootstrap snapshot (rust needs a prior rustc/cargo) | `[build_deps].host_only = ["<self>"]` | Cycle-relaxed DAG edge; the self-pin is dropped at resolution so the prior seed is used |
 
+### Rust crate deps are a build-closure-only capability
+
+A Rust recipe's crate dependencies are a fifth shape that does not fit the
+table above: they are staged into the build sysroot (their `.rlib`/`.rmeta`
+must be present to link) but must never become a runtime Requires or reach
+an end-user system, because a shipped Rust binary is statically linked. They
+are carried by the `rustlib:` capability, whose requires the **build closure
+honors** (to stage the linked crate artifacts) and the **install/runtime
+resolver skips**. Their `.rlib`/`.rmeta` live in a build-relevant-but-not-
+runtime `rustlib` subpackage. See [`rust-packaging.md`](rust-packaging.md)
+and [`rustlib-capability.md`](rustlib-capability.md); the subpackage routing
+is [`autobuilder-classify`](../components/autobuilder-classify.md).
+
 ## `needed` vs `host_only`: the four axes
 
 Both are `Vec<String>` of urlinux recipe names under `[build_deps]`
