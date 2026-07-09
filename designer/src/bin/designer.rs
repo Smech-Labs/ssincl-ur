@@ -11,8 +11,9 @@ use std::process::ExitCode;
 use std::path::{Path, PathBuf};
 
 use designer::{
-    Config, DataDirs, DispatcherClient, Journal, NewSeedSuggestion, Runner, RebuildDispatcher,
-    SCHEMA_VERSION, Step, SuggestionConfidence, SuggestionSource, closure, format_recipe,
+    ClosureState, Config, DataDirs, DispatcherClient, Journal, NewSeedSuggestion, Runner,
+    RebuildDispatcher, SCHEMA_VERSION, Step, SuggestionConfidence, SuggestionSource, closure,
+    format_recipe,
     init_data_dir, lint_recipe, lint_recipe_dir, parse_name_version_from_url,
 };
 use designer::rows::{NewClosure, NewTarget};
@@ -26,6 +27,10 @@ fn main() -> ExitCode {
         Some("load-closure") => load_closure(args),
         Some("import-registry") => import_registry(args),
         Some("add-seed") => add_seed(args),
+        Some("create") => create(args),
+        Some("pause") => set_state(args, "pause", ClosureState::Paused, &[ClosureState::Active]),
+        Some("resume") => set_state(args, "resume", ClosureState::Active, &[ClosureState::Paused]),
+        Some("abandon") => abandon(args),
         Some("redo") => redo(args),
         Some("reap") => reap(args),
         Some("suggest") => suggest(args),
@@ -91,6 +96,29 @@ usage:
                                                       instead. A synthesized closure.toml is
                                                       written under data/designer/closures/<closure>/.
                                                       Refuses if the closure name already exists.
+    designer create       <data-root> <closure> [--registry REPO] [--active] [--note TEXT]
+                                                      allocate a new, empty closure. --registry
+                                                      names the canonical registry every target
+                                                      promotes and lands into (must match a
+                                                      [[registry]] entry in config.toml); omit
+                                                      to use the default. Starts paused so every
+                                                      target can be filed (add-seed / redo /
+                                                      candidate_submit) before the runner claims
+                                                      any; pass --active to start building at
+                                                      once. Refuses if the name already exists.
+    designer pause        <data-root> <closure> [--note TEXT]
+                                                      pause an active closure (Active -> Paused)
+                                                      so the runner ignores it. Fails loud if the
+                                                      closure is not active. Use to break a
+                                                      converger/approve race, then resume.
+    designer resume       <data-root> <closure>       resume a paused closure (Paused -> Active)
+                                                      so the runner claims its targets again.
+    designer abandon      <data-root> <closure> --reason TEXT
+                                                      drive a closure terminal (Active|Paused ->
+                                                      Abandoned) so its on-disk artifacts become
+                                                      reapable. --reason is recorded on the row;
+                                                      stranded pending seed suggestions are
+                                                      rejected. Follow with `designer reap`.
     designer add-seed     <data-root> <closure> <name>
                           [--upstream URL] [--recipe-path PATH]
                           [--from-url URL --license SPDX
@@ -479,6 +507,262 @@ fn reap<I: Iterator<Item = String>>(args: I) -> ExitCode {
                 eprintln!("designer reap: {e}");
                 ExitCode::FAILURE
             }
+        }
+    }
+}
+
+/// Split `[<data-root>] <closure>` off the front of an arg vector,
+/// mirroring `reap`'s form: two leading positionals means the data
+/// root was given, one means it was implied (guarded by
+/// `reject_pathlike`). Returns `(data_dir, closure, consumed)` where
+/// `consumed` is the count of positionals eaten, so the caller can
+/// parse trailing flags from `args[consumed..]`.
+fn split_root_closure(
+    args: &[String],
+    ctx: &str,
+) -> Result<(String, String, usize), ExitCode> {
+    match leading_count(args, 2) {
+        2 => {
+            let dir = resolve_data_dir(Some(args[0].clone()), ctx)?;
+            Ok((dir, args[1].clone(), 2))
+        }
+        1 => {
+            reject_pathlike(ctx, "<closure>", &args[0])?;
+            let dir = resolve_data_dir(None, ctx)?;
+            Ok((dir, args[0].clone(), 1))
+        }
+        _ => {
+            eprintln!("designer {ctx}: missing <closure> argument");
+            Err(ExitCode::from(2))
+        }
+    }
+}
+
+/// `designer create [<data-root>] <closure> [--registry REPO]
+/// [--active] [--note TEXT]`. Allocate a new, empty closure -- the CLI
+/// twin of the `closure_create` MCP tool. `--registry` names the
+/// canonical registry every target promotes and lands into (must match
+/// a `[[registry]]` in config.toml); omit to use the default. Starts
+/// paused so targets can be filed before the runner claims any; pass
+/// `--active` to start building immediately. Refuses if the name exists.
+fn create<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    let (data_dir, closure, consumed) = match split_root_closure(&args, "create") {
+        Ok(t) => t,
+        Err(code) => return code,
+    };
+    let mut registry: Option<String> = None;
+    let mut note: Option<String> = None;
+    let mut active = false;
+    let mut it = args[consumed..].iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--registry" => match it.next() {
+                Some(v) => registry = Some(v.clone()),
+                None => {
+                    eprintln!("designer create: --registry needs a value");
+                    return ExitCode::from(2);
+                }
+            },
+            "--note" => match it.next() {
+                Some(v) => note = Some(v.clone()),
+                None => {
+                    eprintln!("designer create: --note needs a value");
+                    return ExitCode::from(2);
+                }
+            },
+            "--active" => active = true,
+            "--paused" => active = false,
+            other => {
+                eprintln!("designer create: unknown flag {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let dirs = DataDirs::at(&data_dir);
+    let j = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer create: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if let Some(ref r) = registry {
+        let set = Config::read(&dirs.config_path).map(|c| c.registry_set());
+        match set {
+            Ok(s) if s.contains(r) => {}
+            Ok(s) => {
+                let known: Vec<&str> = s.roots().map(|(n, _)| n).collect();
+                eprintln!(
+                    "designer create: registry {r:?} is not configured (known: {known:?}); \
+                     add a [[registry]] entry to {} or omit --registry to use the default",
+                    dirs.config_path.display()
+                );
+                return ExitCode::from(2);
+            }
+            Err(e) => {
+                eprintln!(
+                    "designer create: cannot read {} to validate --registry {r:?}: {e}",
+                    dirs.config_path.display()
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    match j.closure_by_name(&closure) {
+        Ok(Some(_)) => {
+            eprintln!("designer create: closure {closure:?} already exists; abandon it first to recreate");
+            return ExitCode::FAILURE;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("designer create: lookup closure: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let state = if active { ClosureState::Active } else { ClosureState::Paused };
+    match j.insert_closure_with_state(
+        &NewClosure { name: closure.clone(), spec_path: String::new() },
+        state,
+        note.as_deref(),
+        registry.as_deref(),
+    ) {
+        Ok(_) => {
+            println!(
+                "designer create: ok\n  closure:      {closure}\n  state:        {}\n  registry:     {}",
+                state.as_str(),
+                registry.as_deref().unwrap_or("(default)"),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("designer create: insert closure: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Shared body for `designer pause` and `designer resume`: transition a
+/// closure by name between Active and Paused. `next` is the target
+/// state, `allowed_from` the states the transition is legal from (so a
+/// terminal or already-in-state closure fails loud rather than silently
+/// no-ops). CLI twin of the `closure_pause` / `closure_resume` MCP tools.
+fn set_state<I: Iterator<Item = String>>(
+    args: I,
+    ctx: &str,
+    next: ClosureState,
+    allowed_from: &[ClosureState],
+) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    let (data_dir, closure, consumed) = match split_root_closure(&args, ctx) {
+        Ok(t) => t,
+        Err(code) => return code,
+    };
+    let mut note: Option<String> = None;
+    let mut it = args[consumed..].iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--note" => match it.next() {
+                Some(v) => note = Some(v.clone()),
+                None => {
+                    eprintln!("designer {ctx}: --note needs a value");
+                    return ExitCode::from(2);
+                }
+            },
+            other => {
+                eprintln!("designer {ctx}: unexpected argument {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let dirs = DataDirs::at(&data_dir);
+    let j = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer {ctx}: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match j.set_closure_state(&closure, next, allowed_from, note.as_deref()) {
+        Ok(after) => {
+            println!(
+                "designer {ctx}: ok\n  closure:      {closure}\n  state:        {}",
+                after.state.as_str(),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("designer {ctx}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `designer abandon [<data-root>] <closure> --reason TEXT`. Drive a
+/// closure terminal (from Active or Paused) so its disk artifacts
+/// become reapable via `designer reap`. CLI twin of the
+/// `closure_abandon` MCP tool. `--reason` is required and recorded on
+/// the row; stranded pending seed suggestions are reaped to `rejected`.
+fn abandon<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    let (data_dir, closure, consumed) = match split_root_closure(&args, "abandon") {
+        Ok(t) => t,
+        Err(code) => return code,
+    };
+    let mut reason: Option<String> = None;
+    let mut it = args[consumed..].iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--reason" => match it.next() {
+                Some(v) => reason = Some(v.clone()),
+                None => {
+                    eprintln!("designer abandon: --reason needs a value");
+                    return ExitCode::from(2);
+                }
+            },
+            other => {
+                eprintln!("designer abandon: unexpected argument {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let reason = match reason {
+        Some(r) => r,
+        None => {
+            eprintln!("designer abandon: --reason TEXT is required");
+            return ExitCode::from(2);
+        }
+    };
+
+    let dirs = DataDirs::at(&data_dir);
+    let j = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer abandon: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match j.set_closure_state(
+        &closure,
+        ClosureState::Abandoned,
+        &[ClosureState::Active, ClosureState::Paused],
+        Some(&reason),
+    ) {
+        Ok(after) => {
+            println!(
+                "designer abandon: ok\n  closure:      {closure}\n  state:        {}\n  reap with:    designer reap {closure}",
+                after.state.as_str(),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("designer abandon: {e}");
+            ExitCode::FAILURE
         }
     }
 }

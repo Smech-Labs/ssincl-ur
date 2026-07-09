@@ -146,3 +146,114 @@ fn redo_rejects_relative_recipe_path() {
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("must be absolute"), "{}", stderr(&out));
 }
+
+// --- closure lifecycle: create / pause / resume / abandon ---
+
+#[test]
+fn create_with_no_args_exits_2() {
+    let out = run(&["create"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("missing <closure>"), "{}", stderr(&out));
+}
+
+#[test]
+fn create_rejects_unknown_flag() {
+    let t = tempfile::tempdir().unwrap();
+    let out = run(&["create", t.path().to_str().unwrap(), "c", "--bogus"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("unknown flag"), "{}", stderr(&out));
+}
+
+#[test]
+fn create_registry_without_value_exits_2() {
+    // Exercises the `--registry` branch index bump: a wrong `i += 1`
+    // mutation either spins (timeout) or skips the missing-value report.
+    let t = tempfile::tempdir().unwrap();
+    let out = run(&["create", t.path().to_str().unwrap(), "c", "--registry"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("--registry needs a value"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn pause_with_no_args_exits_2() {
+    let out = run(&["pause"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("missing <closure>"), "{}", stderr(&out));
+}
+
+#[test]
+fn resume_rejects_unexpected_argument() {
+    let t = tempfile::tempdir().unwrap();
+    let out = run(&["resume", t.path().to_str().unwrap(), "c", "--bogus"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("unexpected argument"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn abandon_requires_reason() {
+    // Pins the required-`--reason` guard: without it the closure would
+    // go terminal carrying no operator note.
+    let t = tempfile::tempdir().unwrap();
+    let out = run(&["abandon", t.path().to_str().unwrap(), "c"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("--reason TEXT is required"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn abandon_reason_without_value_exits_2() {
+    let t = tempfile::tempdir().unwrap();
+    let out = run(&["abandon", t.path().to_str().unwrap(), "c", "--reason"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("--reason needs a value"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn closure_lifecycle_create_resume_pause_abandon_reap() {
+    // End-to-end state machine over the real binary: create (paused) ->
+    // resume (active) -> pause (paused) -> abandon (terminal) -> reap.
+    // Pins every transition's exit code and the allowed_from gating.
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().to_str().unwrap();
+
+    assert!(run(&["init", root]).status.success());
+
+    let created = run(&["create", root, "life", "--note", "n"]);
+    assert!(created.status.success(), "{}", stderr(&created));
+    assert!(
+        String::from_utf8_lossy(&created.stdout).contains("state:        paused"),
+        "{}",
+        String::from_utf8_lossy(&created.stdout)
+    );
+
+    // Duplicate create fails (exit 1), not a silent success.
+    assert_eq!(run(&["create", root, "life"]).status.code(), Some(1));
+
+    assert!(run(&["resume", root, "life"]).status.success());
+    // Resuming an already-active closure is illegal (not in [paused]).
+    assert_eq!(run(&["resume", root, "life"]).status.code(), Some(1));
+
+    assert!(run(&["pause", root, "life"]).status.success());
+
+    let abandoned = run(&["abandon", root, "life", "--reason", "done"]);
+    assert!(abandoned.status.success(), "{}", stderr(&abandoned));
+
+    // Terminal closure is now reapable; a non-terminal one is refused
+    // above by construction (never abandoned).
+    assert!(run(&["reap", root, "life", "--dry-run"]).status.success());
+}
