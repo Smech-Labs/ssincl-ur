@@ -78,11 +78,22 @@ fn failing_plan(source_tree: &Path, env: &BuildEnv, message: String) -> BuildPla
                 .arg("-c")
                 .arg(format!("echo 'rustcrate probe: {message}' >&2; exit 1")),
         )],
-        env: Vec::new(),
+        env: canonical_env(env),
         net: NetMode::None,
         sysroot: env.sysroot.clone(),
         work_dir: None,
     }
+}
+
+/// The plan env: SOURCE_DATE_EPOCH (a required reproducibility invariant the
+/// runner enforces) plus any recipe `[env]` extras.
+fn canonical_env(env: &BuildEnv) -> Vec<(String, String)> {
+    let mut out = vec![(
+        "SOURCE_DATE_EPOCH".to_string(),
+        env.source_date_epoch.to_string(),
+    )];
+    out.extend(env.extra_env.iter().cloned());
+    out
 }
 
 impl Probe for RustcrateProbe {
@@ -105,7 +116,11 @@ impl Probe for RustcrateProbe {
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
-        let manifest_path = source_tree.join("Cargo.toml");
+        // `source_tree` is the in-sandbox path (/build), correct for baking
+        // into the rustc command but not readable on the host at plan time.
+        // Read Cargo.toml from the host source tree instead.
+        let host_src = env.host_source_tree.as_deref().unwrap_or(source_tree);
+        let manifest_path = host_src.join("Cargo.toml");
         let text = match fs::read_to_string(&manifest_path) {
             Ok(t) => t,
             Err(e) => return failing_plan(source_tree, env, format!("read Cargo.toml: {e}")),
@@ -164,7 +179,7 @@ impl Probe for RustcrateProbe {
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
             phases: vec![Phase::Configure(mkdir), Phase::Build(rustc)],
-            env: env.extra_env.clone(),
+            env: canonical_env(env),
             net: NetMode::None,
             sysroot: env.sysroot.clone(),
             work_dir: None,
@@ -276,6 +291,8 @@ mod tests {
         }
         assert_eq!(plan.net, NetMode::None);
         assert_eq!(plan.sysroot, Some(sysroot.path().to_path_buf()));
+        // SOURCE_DATE_EPOCH is a required plan.env reproducibility invariant.
+        assert!(plan.env.iter().any(|(k, _)| k == "SOURCE_DATE_EPOCH"), "{:?}", plan.env);
     }
 
     #[test]

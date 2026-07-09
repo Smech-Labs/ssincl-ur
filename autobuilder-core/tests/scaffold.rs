@@ -1299,6 +1299,7 @@ fn probe_trait_object_safe_and_usable() {
         libdir: "lib64".into(),
         serial: false,
         hardening: true,
+        host_source_tree: None,
     };
     let plan = p.build_plan(tmp.path(), &env);
     assert_eq!(plan.source_tree, tmp.path());

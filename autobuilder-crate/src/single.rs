@@ -101,10 +101,19 @@ pub fn plan_single_crate(
     // ident (the form the .rlib filename carries).
     let mut linked: Vec<DepArtifact> = Vec::new();
     for dep in &manifest.deps {
+        // v0: optional deps are gated behind features we do not yet resolve
+        // (cargo-metadata feature unification is a follow-on). Linking one
+        // just because its crate is staged is wrong -- cfg-if's optional
+        // compiler_builtins / rustc_std_workspace_core (the rustc-dep-of-std
+        // feature, off in a normal build) are present in the std sysroot but
+        // must NOT link. So skip every optional dep until features are
+        // resolved.
+        if dep.optional {
+            continue;
+        }
         let ident = crate_ident(&dep.crate_name);
         match available.get(&ident) {
             Some(art) => linked.push(art.clone()),
-            None if dep.optional => {} // feature off -> not staged, skip
             None => {
                 return Err(Error::UnresolvedDependency {
                     of: manifest.name.clone(),
@@ -141,6 +150,12 @@ pub fn plan_single_crate(
             _ => "lib".into(),
         },
     ];
+    // Emit BOTH the .rlib (full, for linking) and the .rmeta (metadata, for
+    // pipelined downstream compilation): a crate package that others link via
+    // --extern must ship the .rmeta alongside the .rlib, exactly as rustc's
+    // own std does. Default --emit=link produces only the .rlib.
+    args.push("--emit".into());
+    args.push("metadata,link".into());
     if let Some(edition) = &manifest.edition {
         args.push("--edition".into());
         args.push(edition.clone());
@@ -347,6 +362,9 @@ serde_derive = "1.0.200"
         let extern_arg = "serde_derive=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libserde_derive-abcd1234abcd1234.rlib";
         assert!(plan.args.iter().any(|a| a == extern_arg), "args: {:?}", plan.args);
         assert!(plan.args.iter().any(|a| a == "--edition"));
+        // Emits both .rlib and .rmeta so downstream --extern can pipeline.
+        let emit = plan.args.iter().position(|a| a == "--emit").unwrap();
+        assert_eq!(plan.args[emit + 1], "metadata,link");
         assert_eq!(plan.lib_stem, format!("libserde-{}", plan.token));
     }
 
@@ -393,22 +411,32 @@ serde = "1"
     }
 
     #[test]
-    fn optional_dep_absent_is_skipped_not_linked() {
+    fn optional_dep_is_skipped_even_when_staged() {
+        // The cfg-if bug: an optional dep that happens to be staged in the
+        // sysroot (compiler_builtins in the std toolchain) must NOT link when
+        // its feature is off. v0 skips every optional dep.
         let m = parse_manifest(
             r#"
 [package]
-name = "serde"
-version = "1.0.200"
+name = "cfg-if"
+version = "1.0.0"
 
 [dependencies]
-serde_derive = { version = "1", optional = true }
+compiler_builtins = { version = "0.1", optional = true }
 "#,
         )
         .unwrap();
-        // serde_derive not staged -> feature off -> not linked, no error.
-        let plan = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], &opts()).unwrap();
-        assert!(plan.requires.is_empty());
-        assert!(!plan.args.iter().any(|a| a == "--extern"));
+        let plan = plan_single_crate(
+            &m,
+            &avail(&[("compiler_builtins", "b1336f9ea1de9ce3")]),
+            "1.90.0",
+            None,
+            &[],
+            &opts(),
+        )
+        .unwrap();
+        assert!(plan.requires.is_empty(), "optional dep must not be a require");
+        assert!(!plan.args.iter().any(|a| a == "--extern"), "no extern for an optional dep");
     }
 
     #[test]

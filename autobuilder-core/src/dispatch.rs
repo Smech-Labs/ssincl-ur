@@ -197,6 +197,7 @@ mod tests {
             libdir: "lib64".into(),
             serial: false,
             hardening: true,
+            host_source_tree: None,
         }
     }
 

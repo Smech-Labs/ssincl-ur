@@ -102,6 +102,15 @@ pub struct BuildEnv {
     /// fills this from the recipe; it defaults to off only for bare
     /// `BuildEnv` literals that predate the field.
     pub hardening: bool,
+
+    /// The **host** path to the unpacked source tree. `source_tree` passed to
+    /// `build_plan` is the *in-sandbox* view (`/build`), correct for baking
+    /// into build commands but not readable on the host at plan time. A probe
+    /// that must READ source content while planning (the rustcrate probe reads
+    /// `Cargo.toml`) uses this host path instead. `None` for bare `BuildEnv`
+    /// literals and detect-only contexts. Data read here (crate name, deps)
+    /// must not leak host paths into the emitted plan.
+    pub host_source_tree: Option<PathBuf>,
 }
 
 /// Decide the libdir name for the assembled sysroot, by reading the

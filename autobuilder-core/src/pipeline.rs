@@ -2348,6 +2348,7 @@ fn collect_build_plans(
                 libdir: libdir.clone(),
                 serial: tree.overrides.build.serial,
                 hardening: tree.overrides.build.hardening,
+                host_source_tree: Some(work_root.clone()),
             };
             // Probes default to `work_dir: None`; the pipeline
             // owns the mapping (work_root host -> /build in-ns),
