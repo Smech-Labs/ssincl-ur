@@ -91,6 +91,106 @@ fn shq(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// The build-script path relative to the crate root, or `None` if the crate has
+/// none: an explicit `[package].build`, else the default `build.rs` when it
+/// exists on disk (checked against the host source tree at plan time).
+fn build_script_rel(manifest: &autobuilder_crate::CargoManifest, host_src: &Path) -> Option<String> {
+    if let Some(p) = &manifest.build_script {
+        return Some(p.clone());
+    }
+    if host_src.join("build.rs").is_file() {
+        return Some("build.rs".to_string());
+    }
+    None
+}
+
+/// The cargo environment a build script reads. v0 targets x86_64-linux-gnu
+/// (aarch64 deferred); `arch` comes from the build env, the rest of the target
+/// triple's facets are the linux-gnu constants. `RUSTC` is required -- some
+/// scripts (libc) run `$RUSTC --version` and panic without it.
+fn cargo_build_env(
+    manifest: &autobuilder_crate::CargoManifest,
+    arch: &str,
+    triple: &str,
+) -> Vec<(String, String)> {
+    let mut v: Vec<(&str, String)> = vec![
+        ("RUSTC", "/usr/bin/rustc".into()),
+        ("RUSTDOC", "/usr/bin/rustdoc".into()),
+        ("TARGET", triple.to_string()),
+        ("HOST", triple.to_string()),
+        ("CARGO_CFG_TARGET_ARCH", arch.to_string()),
+        ("CARGO_CFG_TARGET_OS", "linux".into()),
+        ("CARGO_CFG_TARGET_ENV", "gnu".into()),
+        ("CARGO_CFG_TARGET_FAMILY", "unix".into()),
+        ("CARGO_CFG_UNIX", String::new()),
+        ("CARGO_CFG_TARGET_POINTER_WIDTH", "64".into()),
+        ("CARGO_CFG_TARGET_ENDIAN", "little".into()),
+        ("CARGO_CFG_TARGET_VENDOR", "unknown".into()),
+        ("CARGO_MANIFEST_DIR", "/build".into()),
+        ("CARGO_PKG_NAME", manifest.name.clone()),
+        ("CARGO_PKG_VERSION", manifest.version.clone()),
+        ("OPT_LEVEL", "3".into()),
+        ("PROFILE", "release".into()),
+        ("DEBUG", "false".into()),
+        ("NUM_JOBS", "1".into()),
+    ];
+    let mut parts = manifest.version.split('.');
+    for key in ["CARGO_PKG_VERSION_MAJOR", "CARGO_PKG_VERSION_MINOR", "CARGO_PKG_VERSION_PATCH"] {
+        v.push((key, parts.next().unwrap_or("0").to_string()));
+    }
+    v.into_iter().map(|(k, val)| (k.to_string(), val)).collect()
+}
+
+/// The `sh -c` orchestration for a build-script crate: compile the script,
+/// run it (cargo env, cwd = manifest dir) capturing its `cargo:` directives,
+/// turn `rustc-cfg` into an `@argfile` and `rustc-env` into exports, then
+/// compile the crate with the base args plus those. rustc-check-cfg is ignored
+/// -- `--cap-lints=allow` (already in the base args) silences unexpected-cfg.
+/// v0: the build script is compiled std-only (no build-dependencies).
+fn buildrs_script(
+    base_args: &[String],
+    manifest: &autobuilder_crate::CargoManifest,
+    arch: &str,
+    triple: &str,
+    bs_path: &str,
+    out_dir: &str,
+    crate_root: &str,
+) -> String {
+    let edition = manifest.edition.as_deref().unwrap_or("2015");
+    let mut s = String::new();
+    s.push_str("set -eu\n");
+    s.push_str("BS=/build/rustcrate-buildrs\n");
+    s.push_str("mkdir -p \"$BS/out\"\n");
+    // 1. Compile the build script (std-only).
+    s.push_str(&format!(
+        "/usr/bin/rustc --edition {} --crate-name build_script_build -o \"$BS/script\" {}\n",
+        shq(edition),
+        shq(bs_path),
+    ));
+    // 2. Export the cargo env, then run the script (cwd = /build), capturing stdout.
+    for (k, val) in cargo_build_env(manifest, arch, triple) {
+        s.push_str(&format!("export {}={}\n", k, shq(&val)));
+    }
+    s.push_str("export OUT_DIR=\"$BS/out\"\n");
+    s.push_str("cd /build\n");
+    s.push_str("\"$BS/script\" > \"$BS/stdout\"\n");
+    // 3. rustc-cfg -> @argfile (--cfg <val> per pair of lines).
+    s.push_str(": > \"$BS/cfg.args\"\n");
+    s.push_str("awk '/^cargo::?rustc-cfg=/ { v=$0; sub(/^cargo::?rustc-cfg=/,\"\",v); print \"--cfg\"; print v }' \"$BS/stdout\" >> \"$BS/cfg.args\"\n");
+    // 4. rustc-env -> exports (env!() reads process env).
+    s.push_str("awk '/^cargo::?rustc-env=/ { v=$0; sub(/^cargo::?rustc-env=/,\"\",v); print v }' \"$BS/stdout\" > \"$BS/env.list\"\n");
+    s.push_str("while IFS= read -r kv; do export \"$kv\"; done < \"$BS/env.list\"\n");
+    // 5. Compile the crate with the base args + captured cfgs.
+    let base = base_args.iter().map(|a| shq(a)).collect::<Vec<_>>().join(" ");
+    s.push_str(&format!(
+        "/usr/bin/rustc {} @\"$BS/cfg.args\" --out-dir {} {}\n",
+        base,
+        shq(out_dir),
+        shq(crate_root),
+    ));
+    s
+}
+
 /// The plan env: SOURCE_DATE_EPOCH (a required reproducibility invariant the
 /// runner enforces) plus any recipe `[env]` extras.
 fn canonical_env(env: &BuildEnv) -> Vec<(String, String)> {
@@ -176,15 +276,29 @@ impl Probe for RustcrateProbe {
         let crate_root = source_tree.join("src/lib.rs").display().to_string();
 
         let mkdir = Command::new("/usr/bin/mkdir").arg("-p").arg(out_dir.clone());
-        let rustc = Command::new("/usr/bin/rustc")
-            .args(plan.args)
-            .arg("--out-dir")
-            .arg(out_dir)
-            .arg(crate_root);
+
+        // A crate with a build script (`[package].build` or a build.rs at the
+        // root) needs its script compiled + run before the crate compile, with
+        // its emitted rustc-cfg/rustc-env fed into rustc. Static phases can't
+        // pipe output between commands, so this becomes one sh orchestration.
+        let build_phase = match build_script_rel(&manifest, host_src) {
+            Some(bs_rel) => {
+                let bs_path = source_tree.join(&bs_rel).display().to_string();
+                let script = buildrs_script(&plan.args, &manifest, &env.arch, &triple, &bs_path, &out_dir, &crate_root);
+                Phase::Build(Command::new("/bin/sh").arg("-c").arg(script))
+            }
+            None => Phase::Build(
+                Command::new("/usr/bin/rustc")
+                    .args(plan.args)
+                    .arg("--out-dir")
+                    .arg(out_dir)
+                    .arg(crate_root),
+            ),
+        };
 
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
-            phases: vec![Phase::Configure(mkdir), Phase::Build(rustc)],
+            phases: vec![Phase::Configure(mkdir), build_phase],
             env: canonical_env(env),
             net: NetMode::None,
             sysroot: env.sysroot.clone(),

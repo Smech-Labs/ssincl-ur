@@ -45,6 +45,10 @@ pub struct CargoManifest {
     pub edition: Option<String>,
     pub proc_macro: bool,
     pub deps: Vec<CargoDep>,
+    /// `[package].build` -- an explicit build-script path. `None` means cargo's
+    /// default (a `build.rs` at the crate root, if present). The probe combines
+    /// this with a file-existence check.
+    pub build_script: Option<String>,
 }
 
 /// One `[dependencies]` entry. `crate_name` is the real crate name (the
@@ -255,6 +259,16 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
         version: String,
         #[serde(default)]
         edition: Option<String>,
+        #[serde(default)]
+        build: Option<BuildField>,
+    }
+    // `[package].build` is either a path string or `false` (disable the default
+    // build.rs). Anything else is treated as "no explicit script".
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum BuildField {
+        Path(String),
+        Disabled(#[allow(dead_code)] bool),
     }
     #[derive(Deserialize)]
     struct RawLib {
@@ -288,12 +302,18 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
             },
         })
         .collect();
+    let build_script = match raw.package.build {
+        Some(BuildField::Path(p)) => Some(p),
+        // `build = false` disables the script; a bare bool is not a path.
+        Some(BuildField::Disabled(_)) | None => None,
+    };
     Ok(CargoManifest {
         name: raw.package.name,
         version: raw.package.version,
         edition: raw.package.edition,
         proc_macro: raw.lib.map(|l| l.proc_macro).unwrap_or(false),
         deps,
+        build_script,
     })
 }
 
@@ -346,6 +366,22 @@ rename_me = { version = "1", package = "actual-crate" }
         assert_eq!(by_name.get("serde_derive"), Some(&true));
         // The rename resolves to the real crate name, not the key.
         assert_eq!(by_name.get("actual-crate"), Some(&false));
+    }
+
+    #[test]
+    fn build_field_parses_path_and_false() {
+        let with = parse_manifest(
+            "[package]\nname = \"libc\"\nversion = \"0.2.186\"\nbuild = \"build.rs\"\n",
+        )
+        .unwrap();
+        assert_eq!(with.build_script.as_deref(), Some("build.rs"));
+        let disabled = parse_manifest(
+            "[package]\nname = \"x\"\nversion = \"1\"\nbuild = false\n",
+        )
+        .unwrap();
+        assert_eq!(disabled.build_script, None);
+        let none = parse_manifest("[package]\nname = \"y\"\nversion = \"1\"\n").unwrap();
+        assert_eq!(none.build_script, None);
     }
 
     #[test]
