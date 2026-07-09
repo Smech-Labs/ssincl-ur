@@ -1,0 +1,43 @@
+phase = "mvp"
+api_stable = false
+spec = "docs/design/rust-packaging.md"
+progress_pct = 40
+last_updated = "2026-07-09"
+notes = """
+2026-07-09 (scaffold: decision layer LANDED). The engine's deterministic
+core is in place and unit-tested (19 tests, clippy clean):
+- lockfile.rs: parse Cargo.lock; registry sources only, hard-error naming any
+  git+/path entry; dep-string forms (bare / name+version / name+version+source).
+- graph.rs: resolve to a topo-ordered graph (deps before dependents), cycle
+  detection (iterative DFS), per-crate feature input (FeatureMap).
+- token.rs: the deterministic Merkle ABI token -- sha256 over length-prefixed
+  (rustc_version, name, version, source_checksum, sorted features, sorted dep
+  tokens) -> 16 hex chars. Passed to rustc as `-C metadata` so it IS the ABI
+  identity. Ripple + rustc-epoch + feature sensitivity all tested.
+- plan.rs: the per-crate rustc argv (--crate-name, --crate-type, -C metadata,
+  -C extra-filename, --remap-path-prefix, -L dependency, --extern
+  <dep>=<lib_dir>/lib<dep>-<token>.rlib, --cfg feature=...).
+- lib.rs: build_graph() + rustlib_provide()/rustlib_requires() emitting
+  pkg_format capabilities (provide rustlib:<name> abi=<token>; require
+  rustlib:<dep> at the dep's exact token).
+
+REMAINING (execution layer, not yet built):
+1. Sandbox executor: run the compile plans through pkg-build/pkg-sandbox
+   (NetMode::None), in topo order, staging each crate's output for its
+   dependents. Wire as a probe (autobuilder-probe-rustcrate) or a pkg-build
+   phase driver.
+2. build.rs: compile + run build scripts in the sandbox, capturing cargo::
+   directives into --cfg/env/link args.
+3. proc-macro crates: build as host dylibs, consume via --extern; CrateType
+   detection (needs Cargo.toml, not the lockfile).
+4. Feature resolution: v0 takes features as an input; a `cargo metadata`
+   integration must compute the per-crate enabled set (feature unification).
+   Feature-set-qualified crate-package naming is an open sub-decision.
+5. Edition: not in the lockfile; source from Cargo.toml.
+6. Actual determinism validation: build a real multi-dep crate twice and assert
+   byte-identical .rlib (the repro gate) -- pending the executor.
+
+Not a workspace member yet; the isolated members-add is a separate commit.
+"""
+
+[blockers]
