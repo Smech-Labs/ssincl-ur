@@ -31,6 +31,7 @@ pub fn stub_tree(root: &str, name: &str) -> UpstreamTree {
         build_deps: BuildDeps::default(),
         stage: StageRange::default(),
         abi: Abi::default(),
+        rust: Default::default(),
         deps: ExtraDeps::default(),
         probes: Probes {
             disabled: BTreeSet::new(),

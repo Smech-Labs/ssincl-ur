@@ -36,6 +36,7 @@ pub struct RecipeToml {
     pub build_deps: BuildDeps,
     pub stage: StageRange,
     pub abi: Abi,
+    pub rust: Rust,
     pub deps: ExtraDeps,
     pub probes: Probes,
     pub probe_args: BTreeMap<String, Vec<String>>,
@@ -127,6 +128,21 @@ pub struct StageRange {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Abi {
     pub force_rebuild_consumers: bool,
+    pub reason: Option<String>,
+}
+
+/// `[rust]`: Rust crate build controls. Only Rust recipes set this.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rust {
+    pub crate_overrides: Vec<CrateOverride>,
+}
+
+/// One `[rust].crate_overrides` entry: pin a crate to a specific version away
+/// from the resolved lock, with an audit `reason`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrateOverride {
+    pub name: String,
+    pub version: String,
     pub reason: Option<String>,
 }
 
@@ -251,6 +267,9 @@ struct RawRecipeToml {
     /// `[abi]`: ABI-break controls (force consumer rebuilds).
     #[serde(default)]
     abi: RawAbi,
+    /// `[rust]`: Rust crate build controls (crate_overrides).
+    #[serde(default)]
+    rust: RawRust,
     /// `[deps]`: manual runtime dependency overrides.
     #[serde(default)]
     deps: RawExtraDeps,
@@ -401,6 +420,24 @@ struct RawAbi {
     #[serde(default)]
     force_rebuild_consumers: bool,
     /// Why the ABI break / forced rebuild is needed.
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+struct RawRust {
+    /// Pin/exclude specific crate versions away from what the resolved
+    /// Cargo.lock would otherwise pick (see docs/design/rust-packaging.md).
+    #[serde(default)]
+    crate_overrides: Vec<RawCrateOverride>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RawCrateOverride {
+    name: String,
+    version: String,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -727,6 +764,18 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         abi: Abi {
             force_rebuild_consumers: raw.abi.force_rebuild_consumers,
             reason: raw.abi.reason,
+        },
+        rust: Rust {
+            crate_overrides: raw
+                .rust
+                .crate_overrides
+                .into_iter()
+                .map(|o| CrateOverride {
+                    name: o.name,
+                    version: o.version,
+                    reason: o.reason,
+                })
+                .collect(),
         },
         deps: ExtraDeps {
             extra_requires: raw.deps.extra_requires,
@@ -1637,6 +1686,63 @@ reason = "STL flip"
         assert_eq!(r.stage.max.as_deref(), Some("stage2"));
         assert!(r.abi.force_rebuild_consumers);
         assert_eq!(r.abi.reason.as_deref(), Some("STL flip"));
+    }
+
+    #[test]
+    fn rust_crate_overrides_parse_in_recipe_file() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "ca-trust"
+version = "1"
+release = 1
+license_hint = "MIT OR Apache-2.0"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[rust]
+crate_overrides = [
+    {{ name = "openssl", version = "0.10.66", reason = "RUSTSEC-2026-xxxx" }},
+    {{ name = "cfg-if", version = "1.0.0" }},
+]
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.rust.crate_overrides.len(), 2);
+        assert_eq!(r.rust.crate_overrides[0].name, "openssl");
+        assert_eq!(r.rust.crate_overrides[0].version, "0.10.66");
+        assert_eq!(r.rust.crate_overrides[0].reason.as_deref(), Some("RUSTSEC-2026-xxxx"));
+        assert_eq!(r.rust.crate_overrides[1].name, "cfg-if");
+        assert_eq!(r.rust.crate_overrides[1].reason, None);
+    }
+
+    #[test]
+    fn rust_table_defaults_empty_when_absent() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "hello"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert!(r.rust.crate_overrides.is_empty());
     }
 
     #[test]
@@ -2720,6 +2826,7 @@ path = "source"
             "build_deps",
             "stage",
             "abi",
+            "rust",
             "deps",
             "probes",
             "probe_args",
