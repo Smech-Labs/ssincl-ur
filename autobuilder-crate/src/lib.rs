@@ -20,15 +20,17 @@ mod lockfile;
 mod plan;
 mod single;
 mod sysroot;
+mod target_cfg;
 mod token;
 
 pub use error::Error;
 pub use features::{ResolvedFeatures, resolve_features};
+pub use target_cfg::{TargetFacts, facts_for, spec_matches};
 pub use graph::{CrateGraph, FeatureMap, ResolvedCrate, resolve};
 pub use lockfile::{CrateSource, DepRef, LockedCrate, parse as parse_lockfile};
 pub use plan::{CompilePlan, CrateType, PlanOptions, compile_plan, lib_stem};
 pub use single::{
-    BinCratePlan, CargoDep, CargoManifest, DepArtifact, SingleCratePlan, parse_manifest,
+    BinCratePlan, CargoDep, CargoManifest, DepArtifact, SingleCratePlan, TargetDeps, parse_manifest,
     plan_bin_crate, plan_single_crate,
 };
 pub use sysroot::{

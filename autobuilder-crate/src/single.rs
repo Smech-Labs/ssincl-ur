@@ -66,6 +66,19 @@ pub struct CargoManifest {
     /// `[features]` -- feature name -> the features/deps it enables. Drives the
     /// `--cfg feature="X"` set and which optional deps link (see `features`).
     pub features: BTreeMap<String, Vec<String>>,
+    /// `[target.<spec>.dependencies]` / `.build-dependencies` -- deps gated on a
+    /// target triple or `cfg(...)` predicate. Unresolved as parsed; fold the
+    /// matching ones into `deps`/`build_deps` with `resolve_target`.
+    pub target_deps: Vec<TargetDeps>,
+}
+
+/// One `[target.<spec>]` table: its condition and the deps it contributes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetDeps {
+    /// The target spec: a triple or a `cfg(...)` expression.
+    pub spec: String,
+    pub deps: Vec<CargoDep>,
+    pub build_deps: Vec<CargoDep>,
 }
 
 impl CargoManifest {
@@ -73,6 +86,24 @@ impl CargoManifest {
     /// set, else cargo's default `src/lib.rs`.
     pub fn crate_root_rel(&self) -> &str {
         self.lib_path.as_deref().unwrap_or("src/lib.rs")
+    }
+
+    /// Fold the `[target.<spec>]` deps whose condition holds for `arch` into
+    /// `deps`/`build_deps`, returning a target-resolved manifest (its
+    /// `target_deps` emptied). This is what the planner links against: on
+    /// x86_64-linux, errno's `cfg(unix)` libc joins its deps; a
+    /// `cfg(windows)` dep is dropped.
+    pub fn resolve_target(&self, arch: &str) -> CargoManifest {
+        let facts = crate::target_cfg::facts_for(arch);
+        let mut out = self.clone();
+        for t in &self.target_deps {
+            if crate::target_cfg::spec_matches(&t.spec, &facts) {
+                out.deps.extend(t.deps.iter().cloned());
+                out.build_deps.extend(t.build_deps.iter().cloned());
+            }
+        }
+        out.target_deps.clear();
+        out
     }
 }
 
@@ -411,6 +442,15 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
         lib: Option<RawLib>,
         #[serde(default)]
         features: BTreeMap<String, Vec<String>>,
+        #[serde(default)]
+        target: BTreeMap<String, RawTarget>,
+    }
+    #[derive(Deserialize, Default)]
+    struct RawTarget {
+        #[serde(default)]
+        dependencies: BTreeMap<String, RawDep>,
+        #[serde(default, rename = "build-dependencies")]
+        build_dependencies: BTreeMap<String, RawDep>,
     }
     #[derive(Deserialize)]
     struct RawPackage {
@@ -469,6 +509,15 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
     let raw: Raw = toml::from_str(text).map_err(|e| Error::Parse(e.to_string()))?;
     let deps = to_deps(raw.dependencies);
     let build_deps = to_deps(raw.build_dependencies);
+    let target_deps: Vec<TargetDeps> = raw
+        .target
+        .into_iter()
+        .map(|(spec, t)| TargetDeps {
+            spec,
+            deps: to_deps(t.dependencies),
+            build_deps: to_deps(t.build_dependencies),
+        })
+        .collect();
     let build_script = match raw.package.build {
         Some(BuildField::Path(p)) => Some(p),
         // `build = false` disables the script; a bare bool is not a path.
@@ -484,6 +533,7 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
         build_script,
         lib_path: raw.lib.and_then(|l| l.path),
         features: raw.features,
+        target_deps,
     })
 }
 
@@ -724,6 +774,40 @@ std = ["serde"]
         assert!(off.requires.is_empty());
         // Different feature set -> different token.
         assert_ne!(on.token, off.token, "the feature set must fold into the token");
+    }
+
+    #[test]
+    fn target_deps_resolve_for_the_build_arch() {
+        // errno-shaped: libc gated on cfg(unix), windows-sys on cfg(windows).
+        let m = parse_manifest(
+            r#"
+[package]
+name = "errno"
+version = "0.3.14"
+
+[target."cfg(unix)".dependencies]
+libc = "0.2"
+
+[target."cfg(windows)".dependencies]
+windows-sys = "0.59"
+
+[target.'cfg(all(target_arch = "aarch64", target_os = "linux"))'.dependencies]
+only-aarch64 = "1"
+"#,
+        )
+        .unwrap();
+        assert_eq!(m.target_deps.len(), 3);
+        // On x86_64-linux only the cfg(unix) table applies.
+        let r = m.resolve_target("x86_64");
+        let names: Vec<&str> = r.deps.iter().map(|d| d.crate_name.as_str()).collect();
+        assert_eq!(names, vec!["libc"], "only cfg(unix) libc links on x86_64");
+        assert!(r.target_deps.is_empty(), "resolve empties the target tables");
+
+        // A resolved manifest links the target dep for real.
+        let plan =
+            plan_single_crate(&r, &avail(&[("libc", "1111aaaa1111aaaa")]), "1.90.0", None, &[], true, &opts())
+                .unwrap();
+        assert!(plan.requires.contains(&(Capability::rustlib("libc"), "1111aaaa1111aaaa".to_string())));
     }
 
     #[test]

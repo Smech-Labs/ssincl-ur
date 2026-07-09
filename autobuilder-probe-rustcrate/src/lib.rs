@@ -308,7 +308,7 @@ impl Probe for RustcrateProbe {
             Err(e) => return failing_plan(source_tree, env, format!("read Cargo.toml: {e}")),
         };
         let manifest = match parse_manifest(&text) {
-            Ok(m) => m,
+            Ok(m) => m.resolve_target(&env.arch),
             Err(e) => return failing_plan(source_tree, env, format!("parse Cargo.toml: {e}")),
         };
 
@@ -403,7 +403,7 @@ impl Probe for RustcrateProbe {
         if produces_binary(host_src, &text) {
             return None;
         }
-        let manifest = parse_manifest(&text).ok()?;
+        let manifest = parse_manifest(&text).ok()?.resolve_target(&env.arch);
         let triple = target_triple(&env.arch);
         let available = match &env.sysroot {
             Some(root) => scan_staged_deps(&rustlib_lib_dir(root, &triple)),

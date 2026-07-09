@@ -36,7 +36,7 @@ pub fn apply_rustlib_autodep(
     default_features: bool,
 ) {
     let triple = target_triple(arch);
-    let requires = compute_requires(source_root, sysroot, &triple, requested, default_features);
+    let requires = compute_requires(source_root, sysroot, &triple, arch, requested, default_features);
 
     let mut stamped_provide = false;
     for m in manifests.iter_mut() {
@@ -106,6 +106,7 @@ fn compute_requires(
     source_root: &Path,
     sysroot: Option<&Path>,
     triple: &str,
+    arch: &str,
     requested: &[String],
     default_features: bool,
 ) -> Vec<(Capability, String)> {
@@ -115,6 +116,7 @@ fn compute_requires(
     let Ok(manifest) = parse_manifest(&text) else {
         return Vec::new();
     };
+    let manifest = manifest.resolve_target(arch);
     let available = sysroot
         .map(|s| scan_staged_deps(&rustlib_lib_dir(s, triple)))
         .unwrap_or_default();
