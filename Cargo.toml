@@ -5,6 +5,7 @@ members = [
     "autobuilder-classify",
     "autobuilder-core",
     "autobuilder-cve",
+    "autobuilder-crate",
     "autobuilder-deps",
     "autobuilder-license",
     "autobuilder-patch",

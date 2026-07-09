@@ -278,6 +278,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "autobuilder-crate"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "pkg-format",
+ "serde",
+ "sha2",
+ "thiserror 1.0.69",
+ "toml",
+]
+
+[[package]]
 name = "autobuilder-cve"
 version = "0.0.0"
 dependencies = [
