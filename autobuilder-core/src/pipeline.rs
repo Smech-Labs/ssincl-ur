@@ -341,6 +341,7 @@ pub fn run_with_progress(
         &config.work_root,
         config.sysroot.as_deref(),
         source_date_epoch,
+        rust_toolchain_version(&config.closure_manifests),
     );
 
     if allow_multiple {
@@ -2325,12 +2326,26 @@ fn make_probe_args(tree: &UpstreamTree, probe: &str) -> Vec<String> {
     args
 }
 
+/// The staged Rust toolchain's identity, folded into every crate's metadata
+/// token so a `rust` recipe bump (a rustc "epoch") flips every crate's ABI --
+/// see docs/design/rustlib-capability.md. Deterministic: it is the pinned
+/// `rust` package `version-release` from the closure, not a runtime probe.
+/// Empty when no `rust` package is staged (host-toolchain builds).
+fn rust_toolchain_version(closure_manifests: &[Manifest]) -> String {
+    closure_manifests
+        .iter()
+        .find(|m| m.package.name == "rust")
+        .map(|m| format!("{}-{}", m.package.version, m.package.release))
+        .unwrap_or_default()
+}
+
 fn collect_build_plans(
     applying: &[&dyn Probe],
     tree: &UpstreamTree,
     work_root: &PathBuf,
     sysroot: Option<&Path>,
     source_date_epoch: u64,
+    rustc_version: String,
 ) -> Vec<ProbePlan> {
     // pkg-sandbox surfaces `work_root` (host) at `/build` inside
     // the sandbox via pivot_root. Every probe-visible path is
@@ -2361,6 +2376,7 @@ fn collect_build_plans(
                 host_source_tree: Some(work_root.clone()),
                 rust_features: tree.recipe.rust.features.clone(),
                 rust_no_default_features: !tree.recipe.rust.default_features,
+                rustc_version: rustc_version.clone(),
             };
             // Probes default to `work_dir: None`; the pipeline
             // owns the mapping (work_root host -> /build in-ns),
@@ -3306,6 +3322,17 @@ mod skeleton_prune_tests {
                 value: "0".repeat(128),
             },
         }
+    }
+
+    #[test]
+    fn rust_toolchain_version_reads_the_staged_rust_nvr() {
+        // No rust staged -> empty (host-toolchain build).
+        assert_eq!(rust_toolchain_version(&[closure_manifest("gcc", &[])]), "");
+        // rust staged -> its version-release, the token's epoch ingredient.
+        let mut rust = closure_manifest("rust", &[]);
+        rust.package.version = "1.96.1".into();
+        rust.package.release = 3;
+        assert_eq!(rust_toolchain_version(&[rust]), "1.96.1-3");
     }
 
     #[test]

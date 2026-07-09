@@ -30,13 +30,6 @@ use autobuilder_crate::{
 };
 use pkg_build::{BuildPlan, Command, NetMode, Phase};
 
-/// rustc-version ingredient for the metadata token. v0 placeholder: a rustc
-/// upgrade (epoch) is handled by `[abi] force_rebuild_consumers` on the `rust`
-/// recipe (see docs/design/abi-rebuild.md), so a stable value here is
-/// consistent. Thread the real toolchain version when the pipeline wiring
-/// lands, if hash-level epoch differentiation is wanted in addition.
-const RUSTC_TOKEN_VERSION: &str = "";
-
 #[derive(Debug, Clone, Copy)]
 pub struct RustcrateProbe;
 
@@ -269,7 +262,7 @@ impl Probe for RustcrateProbe {
         let plan = match plan_single_crate(
             &manifest,
             &available,
-            RUSTC_TOKEN_VERSION,
+            &env.rustc_version,
             None,
             &env.rust_features,
             !env.rust_no_default_features,
@@ -345,7 +338,7 @@ impl Probe for RustcrateProbe {
         let plan = plan_single_crate(
             &manifest,
             &available,
-            RUSTC_TOKEN_VERSION,
+            &env.rustc_version,
             None,
             &env.rust_features,
             !env.rust_no_default_features,
@@ -433,6 +426,33 @@ mod tests {
     fn does_not_apply_without_cargo_toml() {
         let td = TempDir::new().unwrap();
         assert!(!RustcrateProbe.applies(td.path()));
+    }
+
+    #[test]
+    fn rustc_version_flows_into_the_metadata_token() {
+        // The staged toolchain version (env.rustc_version) folds into the
+        // crate's -C metadata token: a rust bump (epoch) flips every crate.
+        let staging = TempDir::new().unwrap();
+        let crate_td = lib_crate("");
+
+        let meta_for = |ver: &str| -> String {
+            let env = BuildEnv {
+                arch: "x86_64".to_string(),
+                staging: staging.path().to_path_buf(),
+                sysroot: None,
+                libdir: "lib64".to_string(),
+                rustc_version: ver.to_string(),
+                ..Default::default()
+            };
+            let plan = RustcrateProbe.build_plan(crate_td.path(), &env);
+            let Phase::Build(c) = plan.phases.last().unwrap() else { panic!("no build phase") };
+            let i = c.args.iter().position(|a| a == "-C").unwrap();
+            c.args[i + 1].strip_prefix("metadata=").unwrap().to_string()
+        };
+
+        let a = meta_for("1.96.1-3");
+        let b = meta_for("1.97.0-1");
+        assert_ne!(a, b, "a rustc epoch must flip the metadata token");
     }
 
     #[test]

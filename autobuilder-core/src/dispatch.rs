@@ -200,6 +200,7 @@ mod tests {
             host_source_tree: None,
             rust_features: Vec::new(),
             rust_no_default_features: false,
+            rustc_version: String::new(),
         }
     }
 

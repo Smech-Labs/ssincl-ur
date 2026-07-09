@@ -120,6 +120,11 @@ pub struct BuildEnv {
     /// (all-`Default`) keeps cargo's default-features-on behavior. `true` only
     /// when a recipe set `[rust] default_features = false`.
     pub rust_no_default_features: bool,
+
+    /// The staged Rust toolchain's `version-release`, folded into every crate's
+    /// metadata token so a `rust` bump (rustc epoch) flips every crate's ABI.
+    /// Empty for non-Rust builds and bare `BuildEnv` literals.
+    pub rustc_version: String,
 }
 
 /// Decide the libdir name for the assembled sysroot, by reading the
