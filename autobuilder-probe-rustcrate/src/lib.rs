@@ -287,9 +287,9 @@ impl Probe for RustcrateProbe {
             .join("lib")
             .display()
             .to_string();
-        // v0 crate root: src/lib.rs (cargo's default lib target). A `[lib]
-        // path = ` override is a follow-on.
-        let crate_root = source_tree.join("src/lib.rs").display().to_string();
+        // Crate root: `[lib].path` when the manifest sets one, else cargo's
+        // default src/lib.rs.
+        let crate_root = source_tree.join(manifest.crate_root_rel()).display().to_string();
 
         let mkdir = Command::new("/usr/bin/mkdir").arg("-p").arg(out_dir.clone());
 
@@ -344,7 +344,7 @@ impl Probe for RustcrateProbe {
             plan_single_crate(&manifest, &available, RUSTC_TOKEN_VERSION, None, &[], &opts).ok()?;
 
         let testbin = source_tree.join("rustcrate-check-testbin").display().to_string();
-        let crate_root = source_tree.join("src/lib.rs").display().to_string();
+        let crate_root = source_tree.join(manifest.crate_root_rel()).display().to_string();
         // rustc --test <args> -o <bin> <root>; then run <bin> (libstd.so lives
         // in the rustlib dir, so point the loader there).
         let mut compile: Vec<String> = vec!["/usr/bin/rustc".to_string()];
@@ -527,6 +527,39 @@ mod tests {
             script.contains("autocfg=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libautocfg-0badcafe0badcafe.rlib"),
             "build script must link the build-dep: {script}"
         );
+    }
+
+    #[test]
+    fn lib_path_override_sets_the_crate_root() {
+        // A crate whose [lib].path points away from src/lib.rs -- the rustc
+        // compile must use that root, and applies() must still recognize it.
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[lib]\npath = \"lib/entry.rs\"\n",
+        );
+        write(&td.path().join("lib/entry.rs"), "pub fn f() {}\n");
+        assert!(RustcrateProbe.applies(td.path()), "[lib] block marks a lib crate");
+
+        let staging = TempDir::new().unwrap();
+        let env = BuildEnv {
+            arch: "x86_64".to_string(),
+            staging: staging.path().to_path_buf(),
+            sysroot: None,
+            libdir: "lib64".to_string(),
+            ..Default::default()
+        };
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+        match plan.phases.last().unwrap() {
+            Phase::Build(c) => {
+                assert!(
+                    c.args.last().unwrap().ends_with("lib/entry.rs"),
+                    "crate root must honor [lib].path: {:?}",
+                    c.args.last()
+                );
+            }
+            other => panic!("expected Build(rustc), got {other:?}"),
+        }
     }
 
     #[test]

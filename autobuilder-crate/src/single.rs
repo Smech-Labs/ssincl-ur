@@ -57,6 +57,18 @@ pub struct CargoManifest {
     /// default (a `build.rs` at the crate root, if present). The probe combines
     /// this with a file-existence check.
     pub build_script: Option<String>,
+    /// `[lib].path` -- an explicit library source root, relative to the crate
+    /// dir. `None` means cargo's default (`src/lib.rs`). Resolve with
+    /// `crate_root_rel`.
+    pub lib_path: Option<String>,
+}
+
+impl CargoManifest {
+    /// The library source root relative to the crate dir: `[lib].path` when
+    /// set, else cargo's default `src/lib.rs`.
+    pub fn crate_root_rel(&self) -> &str {
+        self.lib_path.as_deref().unwrap_or("src/lib.rs")
+    }
 }
 
 /// One `[dependencies]` entry. `crate_name` is the real crate name (the
@@ -317,6 +329,8 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
     struct RawLib {
         #[serde(default, rename = "proc-macro")]
         proc_macro: bool,
+        #[serde(default)]
+        path: Option<String>,
     }
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -357,10 +371,11 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
         name: raw.package.name,
         version: raw.package.version,
         edition: raw.package.edition,
-        proc_macro: raw.lib.map(|l| l.proc_macro).unwrap_or(false),
+        proc_macro: raw.lib.as_ref().map(|l| l.proc_macro).unwrap_or(false),
         deps,
         build_deps,
         build_script,
+        lib_path: raw.lib.and_then(|l| l.path),
     })
 }
 
@@ -432,6 +447,25 @@ rename_me = { version = "1", package = "actual-crate" }
         assert_eq!(disabled.build_script, None);
         let none = parse_manifest("[package]\nname = \"y\"\nversion = \"1\"\n").unwrap();
         assert_eq!(none.build_script, None);
+    }
+
+    #[test]
+    fn lib_path_override_is_read_else_defaults() {
+        let overridden = parse_manifest(
+            "[package]\nname = \"x\"\nversion = \"1\"\n\n[lib]\npath = \"src/core.rs\"\n",
+        )
+        .unwrap();
+        assert_eq!(overridden.lib_path.as_deref(), Some("src/core.rs"));
+        assert_eq!(overridden.crate_root_rel(), "src/core.rs");
+
+        let default = parse_manifest("[package]\nname = \"x\"\nversion = \"1\"\n").unwrap();
+        assert_eq!(default.lib_path, None);
+        assert_eq!(default.crate_root_rel(), "src/lib.rs");
+
+        // A `[lib]` block without `path` still defaults.
+        let lib_no_path =
+            parse_manifest("[package]\nname = \"x\"\nversion = \"1\"\n\n[lib]\nproc-macro = true\n").unwrap();
+        assert_eq!(lib_no_path.crate_root_rel(), "src/lib.rs");
     }
 
     #[test]
