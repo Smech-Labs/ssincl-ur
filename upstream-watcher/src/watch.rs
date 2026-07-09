@@ -368,6 +368,9 @@ fn poll_history(
         }
         SourceKind::FtpIndex { url, version_regex } => index::history(url, version_regex, fetcher),
         SourceKind::GithubReleases { repo } => github::history(upstream_url, repo, fetcher),
+        SourceKind::CratesIo { crate_name } => {
+            crate::cratesio::history(upstream_url, crate_name, fetcher)
+        }
         // The parked backends never reach a planned bump; no history
         // -> no flag (degraded, not an error).
         SourceKind::GitlabReleases { .. } | SourceKind::Rss { .. } => Ok(Vec::new()),
@@ -933,6 +936,9 @@ fn poll_source(
         }
         SourceKind::FtpIndex { url, version_regex } => {
             crate::index::poll(url, version_regex, fetcher)
+        }
+        SourceKind::CratesIo { crate_name } => {
+            crate::cratesio::poll(upstream_url, crate_name, fetcher)
         }
         SourceKind::GitlabReleases { .. } | SourceKind::Rss { .. } => Err(Error::NotImplemented),
     }

@@ -45,6 +45,10 @@ pub enum SourceKind {
     FtpIndex { url: String, version_regex: String },
     /// RSS feed with an XPath expression picking the version field.
     Rss { url: String, version_xpath: String },
+    /// crates.io registry entry for a crate. The API reports the crate's
+    /// newest stable version directly (like GitHub's `releases/latest`), so
+    /// no history comparator is needed.
+    CratesIo { crate_name: String },
 }
 
 impl SourceKind {
@@ -55,6 +59,7 @@ impl SourceKind {
             SourceKind::GithubReleases { .. } => "https://api.github.com",
             SourceKind::GitlabReleases { .. } => "https://gitlab.com",
             SourceKind::ReleaseMonitoringOrg { .. } => "https://release-monitoring.org",
+            SourceKind::CratesIo { .. } => "https://crates.io",
             SourceKind::FtpIndex { url, .. } | SourceKind::Rss { url, .. } => url,
         }
     }
@@ -74,6 +79,9 @@ impl SourceKind {
             }
             SourceKind::FtpIndex { url, .. } => format!("{url} (directory index)"),
             SourceKind::Rss { url, .. } => format!("{url} (rss)"),
+            SourceKind::CratesIo { crate_name } => {
+                format!("https://crates.io/crates/{crate_name} (crates.io)")
+            }
         }
     }
 }

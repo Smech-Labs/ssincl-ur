@@ -2,8 +2,25 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-06-24"
+last_updated = "2026-07-09"
 notes = """
+2026-07-09 (crates.io backend): new SourceKind::CratesIo { crate_name }.
+src/cratesio.rs mirrors the GitHub backend -- GET {api}/api/v1/crates/{name},
+reads crate.max_stable_version (null = prerelease-only -> Ok(None)), artifact
+url {api}/api/v1/crates/{name}/{ver}/download; history() reads the versions[]
+nums. Wired into poll_source + poll_history (watch.rs), reconcile watch_entry
+(backend "cratesio", backend_param = crate name; no migration -- columns are
+generic), GenKind::CratesIo + generate::infer (recognizes crates.io /
+static.crates.io / crates.io-api source urls), watchfile crates= key +
+selector, and the on-demand bump path. Default api_base https://crates.io.
+For the compiled-.rlib crate-packaging work ([[rustlib-crate-packaging]]):
+each crate package recipe pins its .crate source at a crates.io/static.crates.io
+url, so watch-by-default auto-infers this backend and bumps crate packages like
+any upstream. 7 backend unit tests + infer test; 267 lib tests + clippy green.
+NOTE: crates.io requires a User-Agent (the shared UreqFetcher already sets one
+for GitHub); explicit-override support in the overrides catalog (an ov.crates
+field) is a small follow-on -- URL inference covers the common case.
+
 2026-06-24: net since 06-18. Service default state root now resolves
 from deploy-env ($URLINUX_DATA_ROOT + ~/.config/urlinux/deploy.env),
 not the ~/.local XDG path, so the DB lands beside the rest of the

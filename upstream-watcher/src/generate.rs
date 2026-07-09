@@ -65,6 +65,9 @@ pub fn load_overrides(path: &Path) -> Result<Overrides, Error> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GenKind {
     Github(String),
+    /// A crates.io crate, inferred from a crates.io / static.crates.io source
+    /// URL. The string is the crate name.
+    CratesIo(String),
     Anitya { distro: Option<String>, package: String },
     Index { url: String, pattern: Option<String> },
     /// Deliberately excluded (`watch = false`). Recorded in the
@@ -145,14 +148,30 @@ pub fn infer(recipe_root: &Path, name: &str) -> Result<GenKind, Error> {
     };
     match bump::primary_source_url(&text, &recipe)? {
         None => Ok(GenKind::Skipped("source-less (synthetic package)".into())),
-        Some(url) => Ok(match github_repo(&url) {
-            Some(repo) => GenKind::Github(repo),
-            None => GenKind::Anitya {
+        Some(url) => Ok(if let Some(repo) = github_repo(&url) {
+            GenKind::Github(repo)
+        } else if let Some(crate_name) = cratesio_crate(&url) {
+            GenKind::CratesIo(crate_name)
+        } else {
+            GenKind::Anitya {
                 distro: None,
                 package: name.to_string(),
-            },
+            }
         }),
     }
+}
+
+/// The crate name from a crates.io / static.crates.io source url, else `None`.
+/// Handles the API download form
+/// (`https://crates.io/api/v1/crates/<name>/<ver>/download`) and the static
+/// CDN forms (`https://static.crates.io/crates/<name>/...`).
+fn cratesio_crate(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://crates.io/api/v1/crates/")
+        .or_else(|| url.strip_prefix("https://static.crates.io/crates/"))
+        .or_else(|| url.strip_prefix("https://crates.io/crates/"))?;
+    let name = rest.split('/').find(|s| !s.is_empty())?;
+    Some(name.to_string())
 }
 
 /// `OWNER/REPO` from a github.com source url, else `None`.
@@ -211,6 +230,9 @@ pub fn render(header: &Header, entries: &[GenEntry]) -> String {
         s.push_str(&format!("name = {}\n", quote(&e.name)));
         match &e.kind {
             GenKind::Github(repo) => s.push_str(&format!("github = {}\n", quote(repo))),
+            GenKind::CratesIo(crate_name) => {
+                s.push_str(&format!("crates = {}\n", quote(crate_name)))
+            }
             GenKind::Anitya { distro, package } => {
                 s.push_str(&format!("anitya = {}\n", quote(package)));
                 if let Some(d) = distro {
@@ -410,5 +432,24 @@ mod tests {
             Some("rhash/RHash")
         );
         assert_eq!(github_repo("https://gnupg.org/x.tar.gz"), None);
+    }
+
+    #[test]
+    fn cratesio_crate_extraction() {
+        assert_eq!(
+            cratesio_crate("https://crates.io/api/v1/crates/serde/1.0.200/download").as_deref(),
+            Some("serde")
+        );
+        assert_eq!(
+            cratesio_crate("https://static.crates.io/crates/serde/serde-1.0.200.crate").as_deref(),
+            Some("serde")
+        );
+        // A hyphenated crate name survives.
+        assert_eq!(
+            cratesio_crate("https://static.crates.io/crates/cfg-if/cfg-if-1.0.0.crate").as_deref(),
+            Some("cfg-if")
+        );
+        assert_eq!(cratesio_crate("https://github.com/x/y/z.tar.gz"), None);
+        assert_eq!(cratesio_crate("https://gnupg.org/x.tar.gz"), None);
     }
 }

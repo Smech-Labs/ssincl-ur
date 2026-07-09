@@ -564,6 +564,7 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
     use upstream_watcher::generate::{self, GenKind};
     let source_kind = match generate::infer(&opts.recipe_root, &opts.recipe).map_err(runtime)? {
         GenKind::Github(repo) => SourceKind::GithubReleases { repo },
+        GenKind::CratesIo(crate_name) => SourceKind::CratesIo { crate_name },
         GenKind::Anitya { distro, package } => SourceKind::ReleaseMonitoringOrg {
             distro: distro.unwrap_or_else(|| "Fedora".to_string()),
             package,

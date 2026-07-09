@@ -116,6 +116,7 @@ struct RawUpstream {
     github: Option<String>,
     anitya: Option<String>,
     index: Option<String>,
+    crates: Option<String>,
     distro: Option<String>,
     pattern: Option<String>,
     tree: Option<PathBuf>,
@@ -218,8 +219,8 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
             )));
         }
         // `distro` is anitya-only; `pattern` is index-only.
-        let source_kind = match (u.github, u.anitya, u.index) {
-            (Some(repo), None, None) => {
+        let source_kind = match (u.github, u.anitya, u.index, u.crates) {
+            (Some(repo), None, None, None) => {
                 if repo.split('/').filter(|p| !p.is_empty()).count() != 2 {
                     return Err(bad(format!(
                         "upstream {:?}: github wants OWNER/REPO, got {repo:?}",
@@ -230,14 +231,14 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
                 reject_field(&u.name, "pattern", u.pattern.is_some(), "index", &bad)?;
                 SourceKind::GithubReleases { repo }
             }
-            (None, Some(package), None) => {
+            (None, Some(package), None, None) => {
                 reject_field(&u.name, "pattern", u.pattern.is_some(), "index", &bad)?;
                 SourceKind::ReleaseMonitoringOrg {
                     distro: u.distro.unwrap_or_else(|| "Fedora".into()),
                     package,
                 }
             }
-            (None, None, Some(index_url)) => {
+            (None, None, Some(index_url), None) => {
                 reject_field(&u.name, "distro", u.distro.is_some(), "anitya", &bad)?;
                 let pattern = match u.pattern.clone() {
                     Some(p) => p,
@@ -250,9 +251,14 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
                     version_regex: pattern,
                 }
             }
+            (None, None, None, Some(crate_name)) => {
+                reject_field(&u.name, "distro", u.distro.is_some(), "anitya", &bad)?;
+                reject_field(&u.name, "pattern", u.pattern.is_some(), "index", &bad)?;
+                SourceKind::CratesIo { crate_name }
+            }
             _ => {
                 return Err(bad(format!(
-                    "upstream {:?}: exactly one of github / anitya / index is required",
+                    "upstream {:?}: exactly one of github / anitya / index / crates is required",
                     u.name
                 )));
             }

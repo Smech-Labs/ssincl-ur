@@ -24,6 +24,7 @@ pub mod artifact;
 pub mod branch;
 pub mod bump;
 mod config;
+mod cratesio;
 pub mod curation;
 pub mod db;
 mod error;

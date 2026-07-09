@@ -59,6 +59,9 @@ pub fn reconcile(db: &Db, recipe_root: &Path, now: &str) -> Result<ReconcileRepo
         let recipe_dir = recipe_root.join(&name).display().to_string();
         let (state, backend, param, extra) = match infer(recipe_root, &name)? {
             GenKind::Github(repo) => (WatchState::Watched, "github", Some(repo), None),
+            GenKind::CratesIo(crate_name) => {
+                (WatchState::Watched, "cratesio", Some(crate_name), None)
+            }
             GenKind::Anitya { distro, package } => {
                 (WatchState::Watched, "anitya", Some(package), distro)
             }
@@ -147,6 +150,7 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
     let param = || row.backend_param.clone().ok_or_else(|| bad(format!("{} backend has no param", row.backend)));
     let source_kind = match row.backend.as_str() {
         "github" => SourceKind::GithubReleases { repo: param()? },
+        "cratesio" => SourceKind::CratesIo { crate_name: param()? },
         "anitya" => SourceKind::ReleaseMonitoringOrg {
             distro: row.backend_extra.clone().unwrap_or_else(|| "Fedora".into()),
             package: param()?,
@@ -166,7 +170,7 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
         other => return Err(bad(format!("unknown backend {other:?}"))),
     };
     let track = match &row.track {
-        Some(t) => Some(Track::parse(t).map_err(|e| bad(e))?),
+        Some(t) => Some(Track::parse(t).map_err(&bad)?),
         None => None,
     };
     let pack = match &row.pack {
