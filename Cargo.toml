@@ -18,6 +18,7 @@ members = [
     "autobuilder-probe-maven",
     "autobuilder-probe-meson",
     "autobuilder-probe-npm",
+    "autobuilder-probe-rustcrate",
     "autobuilder-probe-pep517",
     "autobuilder-probe-setuptools",
     "autobuilder-probe-yarn",

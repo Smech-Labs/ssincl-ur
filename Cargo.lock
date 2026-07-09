@@ -244,6 +244,7 @@ name = "autobuilder-core"
 version = "0.0.0"
 dependencies = [
  "autobuilder-classify",
+ "autobuilder-crate",
  "autobuilder-cve",
  "autobuilder-license",
  "autobuilder-patch",
@@ -285,6 +286,7 @@ dependencies = [
  "pkg-format",
  "serde",
  "sha2",
+ "tempfile",
  "thiserror 1.0.69",
  "toml",
 ]
@@ -437,6 +439,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "autobuilder-probe-rustcrate"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-core",
+ "autobuilder-crate",
+ "pkg-build",
+ "pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
 name = "autobuilder-probe-setuptools"
 version = "0.0.0"
 dependencies = [
@@ -471,6 +484,7 @@ dependencies = [
  "autobuilder-probe-meson",
  "autobuilder-probe-npm",
  "autobuilder-probe-pep517",
+ "autobuilder-probe-rustcrate",
  "autobuilder-probe-setuptools",
  "autobuilder-probe-yarn",
 ]
