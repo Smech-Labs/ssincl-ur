@@ -25,9 +25,10 @@ use std::path::Path;
 
 use autobuilder_core::{BuildEnv, PathPattern, Probe};
 use autobuilder_crate::{
-    PlanOptions, insandbox_rustlib_lib_dir, parse_manifest, plan_single_crate, rustlib_lib_dir,
-    scan_staged_deps, target_triple,
+    CargoManifest, DepArtifact, PlanOptions, insandbox_rustlib_lib_dir, parse_manifest,
+    plan_bin_crate, plan_single_crate, rustlib_lib_dir, scan_staged_deps, target_triple,
 };
+use std::collections::BTreeMap;
 use pkg_build::{BuildPlan, Command, NetMode, Phase};
 
 #[derive(Debug, Clone, Copy)]
@@ -212,6 +213,58 @@ fn canonical_env(env: &BuildEnv) -> Vec<(String, String)> {
     out
 }
 
+impl RustcrateProbe {
+    /// Build plan for a binary crate: compile `--crate-type bin` linking the
+    /// staged dependency crates, output the executable to `/usr/bin/<name>`.
+    /// `build.rs` in a bin crate is not yet supported (a failing plan surfaces
+    /// it) -- ca-trust, the first consumer, has none.
+    #[allow(clippy::too_many_arguments)]
+    fn bin_build_plan(
+        &self,
+        source_tree: &Path,
+        env: &BuildEnv,
+        manifest: &CargoManifest,
+        available: &BTreeMap<String, DepArtifact>,
+        _triple: &str,
+        opts: &PlanOptions,
+        host_src: &Path,
+    ) -> BuildPlan {
+        let plan = match plan_bin_crate(
+            manifest,
+            available,
+            &env.rust_features,
+            !env.rust_no_default_features,
+            opts,
+        ) {
+            Ok(p) => p,
+            Err(e) => return failing_plan(source_tree, env, format!("plan bin crate: {e}")),
+        };
+        if build_script_rel(manifest, host_src).is_some() {
+            return failing_plan(
+                source_tree,
+                env,
+                "bin crate with a build.rs is not yet supported".to_string(),
+            );
+        }
+        let bindir = env.staging.join("usr/bin");
+        let binpath = bindir.join(&plan.bin_name).display().to_string();
+        let mkdir = Command::new("/usr/bin/mkdir").arg("-p").arg(bindir.display().to_string());
+        // v1 bin crate root: src/main.rs (cargo's default bin target).
+        let crate_root = source_tree.join("src/main.rs").display().to_string();
+        let build = Phase::Build(
+            Command::new("/usr/bin/rustc").args(plan.args).arg("-o").arg(binpath).arg(crate_root),
+        );
+        BuildPlan {
+            source_tree: source_tree.to_path_buf(),
+            phases: vec![Phase::Configure(mkdir), build],
+            env: canonical_env(env),
+            net: NetMode::None,
+            sysroot: env.sysroot.clone(),
+            work_dir: None,
+        }
+    }
+}
+
 impl Probe for RustcrateProbe {
     fn name(&self) -> &str {
         "rustcrate"
@@ -222,13 +275,26 @@ impl Probe for RustcrateProbe {
         let Ok(text) = fs::read_to_string(&manifest) else {
             return false;
         };
+        // Any cargo crate: a pure library (rustcrate is the sole applicant, so
+        // it wins) or a binary (the cargo probe also applies and wins by
+        // precedence, unless a recipe prefers rustcrate -- the Model R opt-in).
         has_package_block(&text)
-            && has_lib_target(source_tree, &text)
-            && !produces_binary(source_tree, &text)
+            && (has_lib_target(source_tree, &text) || produces_binary(source_tree, &text))
     }
 
-    fn owned_files(&self, _source_tree: &Path) -> Vec<PathPattern> {
-        vec![PathPattern::new("/usr/lib/rustlib/**")]
+    fn owned_files(&self, source_tree: &Path) -> Vec<PathPattern> {
+        // A bin crate owns its /usr/bin executable; a library owns the rustlib
+        // tree. When the manifest can't be read, claim both (the safe superset
+        // for overlap detection).
+        match fs::read_to_string(source_tree.join("Cargo.toml")) {
+            Ok(text) if produces_binary(source_tree, &text) => {
+                vec![PathPattern::new("/usr/bin/**")]
+            }
+            Ok(_) => vec![PathPattern::new("/usr/lib/rustlib/**")],
+            Err(_) => {
+                vec![PathPattern::new("/usr/lib/rustlib/**"), PathPattern::new("/usr/bin/**")]
+            }
+        }
     }
 
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
@@ -257,6 +323,13 @@ impl Probe for RustcrateProbe {
             lib_dir: insandbox_rustlib_lib_dir(&triple),
             remap_prefix: "/build=.".to_string(),
         };
+        // A binary crate (a urlinux tool at the top of the graph) emits an
+        // executable into /usr/bin, not an .rlib. The rustcrate probe only wins
+        // a bin over the cargo probe when a recipe prefers it (Model R); a pure
+        // library falls through to the lib path below.
+        if produces_binary(host_src, &text) {
+            return self.bin_build_plan(source_tree, env, &manifest, &available, &triple, &opts, host_src);
+        }
         // Features: the recipe's selection over the crate's [features] closure
         // (default features on unless the recipe opts out).
         let plan = match plan_single_crate(
@@ -324,6 +397,12 @@ impl Probe for RustcrateProbe {
         // an option; this is the rustc-driven equivalent.
         let host_src = env.host_source_tree.as_deref().unwrap_or(source_tree);
         let text = fs::read_to_string(host_src.join("Cargo.toml")).ok()?;
+        // A bin crate has no `rustc --test` lib target here (its tests live in
+        // integration files needing the built binary + fixtures); skip the
+        // check rather than fail it. Library crates get the harness below.
+        if produces_binary(host_src, &text) {
+            return None;
+        }
         let manifest = parse_manifest(&text).ok()?;
         let triple = target_triple(&env.arch);
         let available = match &env.sysroot {
@@ -368,7 +447,6 @@ impl Probe for RustcrateProbe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use tempfile::TempDir;
 
     fn write(p: &Path, s: &str) {
@@ -408,18 +486,20 @@ mod tests {
     }
 
     #[test]
-    fn does_not_apply_to_a_binary_crate() {
+    fn applies_to_a_bin_only_crate() {
+        // rustcrate now applies to a bin (the cargo probe still wins by
+        // precedence; a recipe opts into Model R by preferring rustcrate).
         let td = TempDir::new().unwrap();
         write(&td.path().join("Cargo.toml"), "[package]\nname=\"t\"\nversion=\"1\"\n");
         write(&td.path().join("src/main.rs"), "fn main() {}\n");
-        assert!(!RustcrateProbe.applies(td.path()));
+        assert!(RustcrateProbe.applies(td.path()));
     }
 
     #[test]
-    fn does_not_apply_to_lib_plus_bin() {
+    fn applies_to_lib_plus_bin() {
         let td = lib_crate("");
         write(&td.path().join("src/main.rs"), "fn main() {}\n");
-        assert!(!RustcrateProbe.applies(td.path()), "lib+bin is the cargo probe's");
+        assert!(RustcrateProbe.applies(td.path()));
     }
 
     #[test]
@@ -593,10 +673,72 @@ mod tests {
     }
 
     #[test]
-    fn owned_files_claims_the_rustlib_tree() {
+    fn applies_to_a_binary_crate_too() {
+        // rustcrate now applies to bins as well (the cargo probe wins by
+        // precedence unless a recipe prefers rustcrate).
+        let td = TempDir::new().unwrap();
+        write(&td.path().join("Cargo.toml"), "[package]\nname=\"tool\"\nversion=\"1\"\n");
+        write(&td.path().join("src/main.rs"), "fn main() {}\n");
+        assert!(RustcrateProbe.applies(td.path()));
+        assert_eq!(RustcrateProbe.owned_files(td.path()), vec![PathPattern::new("/usr/bin/**")]);
+    }
+
+    #[test]
+    fn bin_build_plan_compiles_to_usr_bin_linking_deps() {
+        // Stage a dependency crate, build a bin that links it.
+        let sysroot = TempDir::new().unwrap();
+        let rustlib = sysroot.path().join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib");
+        fs::create_dir_all(&rustlib).unwrap();
+        fs::write(rustlib.join("libcfg_if-deadbeefdeadbeef.rlib"), b"").unwrap();
+
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname = \"my-tool\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[dependencies]\ncfg-if = \"1\"\n",
+        );
+        write(&td.path().join("src/main.rs"), "fn main() {}\n");
+
+        let staging = TempDir::new().unwrap();
+        let env = env_with_sysroot(sysroot.path(), staging.path());
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+        assert_eq!(plan.phases.len(), 2);
+        // Configure = mkdir -p <staging>/usr/bin
+        match &plan.phases[0] {
+            Phase::Configure(c) => assert!(c.args.iter().any(|a| a.ends_with("usr/bin"))),
+            other => panic!("expected Configure(mkdir), got {other:?}"),
+        }
+        // Build = rustc --crate-type bin ... -o <staging>/usr/bin/my-tool <root>
+        match &plan.phases[1] {
+            Phase::Build(c) => {
+                assert!(c.program.ends_with("rustc"));
+                let joined = c.args.join(" ");
+                assert!(joined.contains("--crate-type bin"), "{joined}");
+                assert!(c.args.iter().any(|a| a.ends_with("usr/bin/my-tool")), "{joined}");
+                assert!(c.args.iter().any(|a| a.ends_with("src/main.rs")));
+                // Output goes to /usr/bin, not the rustlib staging dir.
+                assert!(!c.args.iter().any(|a| a == "--out-dir"), "a bin uses -o, not --out-dir: {joined}");
+                assert!(!joined.contains("--emit"), "a bin emits no rlib/rmeta: {joined}");
+            }
+            other => panic!("expected Build(rustc), got {other:?}"),
+        }
+        // A bin gets no rustc --test check harness.
+        assert!(RustcrateProbe.check_command(td.path(), &env).is_none());
+    }
+
+    #[test]
+    fn owned_files_claims_the_rustlib_tree_for_a_lib() {
+        let td = lib_crate("");
         assert_eq!(
-            RustcrateProbe.owned_files(&PathBuf::from("/x")),
+            RustcrateProbe.owned_files(td.path()),
             vec![PathPattern::new("/usr/lib/rustlib/**")]
         );
+    }
+
+    #[test]
+    fn owned_files_claims_usr_bin_for_a_bin() {
+        let td = TempDir::new().unwrap();
+        write(&td.path().join("Cargo.toml"), "[package]\nname=\"t\"\nversion=\"1\"\n");
+        write(&td.path().join("src/main.rs"), "fn main() {}\n");
+        assert_eq!(RustcrateProbe.owned_files(td.path()), vec![PathPattern::new("/usr/bin/**")]);
     }
 }

@@ -317,6 +317,87 @@ pub fn plan_single_crate(
     })
 }
 
+/// The plan for building a Rust *binary* crate package -- a urlinux tool at the
+/// top of a crate graph (docs/design/rust-packaging.md). Unlike a library, it
+/// emits an executable (no `.rlib`, no `rustlib:` provide, no ABI token to
+/// share), installed to `/usr/bin`; its `rustlib:` requires are recorded as
+/// build-provenance only (WS1: the install resolver skips them -- the binary is
+/// statically linked).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinCratePlan {
+    /// The output binary's basename (the package name, e.g. `ca-trust`).
+    pub bin_name: String,
+    /// The rustc argument vector, minus `-o <path>` and the source path the
+    /// executor supplies.
+    pub args: Vec<String>,
+    /// Dep-link args for a `build.rs`, as in `SingleCratePlan`.
+    pub build_script_args: Vec<String>,
+    /// `rustlib:<dep>` build-provenance requires, each at the dep's exact token.
+    pub requires: Vec<(Capability, String)>,
+}
+
+/// Plan a binary crate package build. Resolves features and links dependency
+/// crates exactly like [`plan_single_crate`], but emits a `--crate-type bin`
+/// invocation (no `--emit`/`-C metadata`) and no provide.
+pub fn plan_bin_crate(
+    manifest: &CargoManifest,
+    available: &BTreeMap<String, DepArtifact>,
+    requested: &[String],
+    default_features: bool,
+    opts: &PlanOptions,
+) -> Result<BinCratePlan, Error> {
+    let optional_deps: BTreeSet<String> =
+        manifest.deps.iter().filter(|d| d.optional).map(|d| d.key.clone()).collect();
+    let resolved = resolve_features(&manifest.features, &optional_deps, requested, default_features);
+    let linked = link_deps(&manifest.name, &manifest.deps, available, &resolved.enabled_deps)?;
+    let build_linked =
+        link_deps(&manifest.name, &manifest.build_deps, available, &BTreeSet::new())?;
+
+    let mut args: Vec<String> = vec![
+        "--crate-name".into(),
+        crate_ident(&manifest.name),
+        "--crate-type".into(),
+        "bin".into(),
+        "--cap-lints".into(),
+        "allow".into(),
+    ];
+    if let Some(edition) = &manifest.edition {
+        args.push("--edition".into());
+        args.push(edition.clone());
+    }
+    args.push("--remap-path-prefix".into());
+    args.push(opts.remap_prefix.clone());
+    args.push("-L".into());
+    args.push(format!("dependency={}", opts.lib_dir));
+    let mut feats = resolved.features.clone();
+    feats.sort();
+    for f in &feats {
+        args.push("--cfg".into());
+        args.push(format!("feature=\"{f}\""));
+    }
+    for d in &linked {
+        args.push("--extern".into());
+        args.push(dep_extern(d, &opts.lib_dir));
+    }
+
+    let mut build_script_args: Vec<String> = Vec::new();
+    if !build_linked.is_empty() {
+        build_script_args.push("-L".into());
+        build_script_args.push(format!("dependency={}", opts.lib_dir));
+        for d in &build_linked {
+            build_script_args.push("--extern".into());
+            build_script_args.push(dep_extern(d, &opts.lib_dir));
+        }
+    }
+
+    let requires: Vec<(Capability, String)> = linked
+        .iter()
+        .map(|d| (Capability::rustlib(&d.ident), d.token.clone()))
+        .collect();
+
+    Ok(BinCratePlan { bin_name: manifest.name.clone(), args, build_script_args, requires })
+}
+
 /// Parse the planner-relevant subset of a `Cargo.toml`.
 pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
     #[derive(Deserialize)]
@@ -643,6 +724,27 @@ std = ["serde"]
         assert!(off.requires.is_empty());
         // Different feature set -> different token.
         assert_ne!(on.token, off.token, "the feature set must fold into the token");
+    }
+
+    #[test]
+    fn plan_bin_crate_emits_a_binary_with_extern_deps_no_provide() {
+        // A tool crate depending on cfg-if: crate-type bin, links the dep, no
+        // --emit/-C metadata, no rustlib provide, requires the dep.
+        let m = parse_manifest(
+            "[package]\nname = \"my-tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ncfg-if = \"1\"\n",
+        )
+        .unwrap();
+        let plan =
+            plan_bin_crate(&m, &avail(&[("cfg_if", "deadbeefdeadbeef")]), &[], true, &opts()).unwrap();
+        assert_eq!(plan.bin_name, "my-tool");
+        // crate-type bin, capped lints, links cfg-if by its rlib.
+        assert!(plan.args.windows(2).any(|w| w[0] == "--crate-type" && w[1] == "bin"));
+        assert!(plan.args.iter().any(|a| a.starts_with("cfg_if=") && a.ends_with("libcfg_if-deadbeefdeadbeef.rlib")));
+        // No library-only flags.
+        assert!(!plan.args.iter().any(|a| a == "--emit"));
+        assert!(!plan.args.iter().any(|a| a.starts_with("metadata=")));
+        // Build-provenance require on the dep, no provide (bins provide none).
+        assert_eq!(plan.requires, vec![(Capability::rustlib("cfg_if"), "deadbeefdeadbeef".to_string())]);
     }
 
     #[test]

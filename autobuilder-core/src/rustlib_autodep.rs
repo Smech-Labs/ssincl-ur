@@ -38,6 +38,7 @@ pub fn apply_rustlib_autodep(
     let triple = target_triple(arch);
     let requires = compute_requires(source_root, sysroot, &triple, requested, default_features);
 
+    let mut stamped_provide = false;
     for m in manifests.iter_mut() {
         let provides: Vec<(Capability, ProvideAttrs)> = m
             .files
@@ -47,6 +48,7 @@ pub fn apply_rustlib_autodep(
         if provides.is_empty() {
             continue;
         }
+        stamped_provide = true;
         for (cap, attrs) in provides {
             m.deps.provides.insert(cap, attrs);
         }
@@ -56,6 +58,31 @@ pub fn apply_rustlib_autodep(
             m.deps.requires.entry(cap.clone()).or_insert_with(|| tok.clone());
         }
     }
+
+    // Binary crate (a urlinux tool): no rustlib artifact provides anything, so
+    // the compiled-in requires attach to the subpackage shipping the crate's
+    // /usr/bin executable instead (build-provenance -- the install resolver
+    // skips them; the binary is statically linked).
+    if !stamped_provide && !requires.is_empty() {
+        if let Some(bin_name) = crate_bin_name(source_root) {
+            let bin_path = format!("/usr/bin/{bin_name}");
+            for m in manifests.iter_mut() {
+                if m.files.iter().any(|f| f.path() == bin_path) {
+                    for (cap, tok) in &requires {
+                        m.deps.requires.entry(cap.clone()).or_insert_with(|| tok.clone());
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// The crate's binary basename (the package name), read from `Cargo.toml`.
+/// `None` when the manifest is missing/unparseable.
+fn crate_bin_name(source_root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(source_root.join("Cargo.toml")).ok()?;
+    parse_manifest(&text).ok().map(|m| m.name)
 }
 
 /// A `rustlib:` provide from a staged artifact path, or `None` if the path is
@@ -192,6 +219,36 @@ mod tests {
             manifests[0].deps.provides.get(&Capability::rustlib("paste")).and_then(|a| a.abi.as_deref()),
             Some("2037430dc7c7660e")
         );
+    }
+
+    #[test]
+    fn bin_crate_requires_stamped_on_the_usr_bin_subpkg() {
+        // A tool crate (bin) links serde_derive; no rustlib artifact is
+        // produced, so the build-provenance require attaches to the subpkg
+        // shipping /usr/bin/<name>.
+        let src = TempDir::new().unwrap();
+        std::fs::write(
+            src.path().join("Cargo.toml"),
+            "[package]\nname=\"my-tool\"\nversion=\"0.1.0\"\n\n[dependencies]\nserde_derive=\"1\"\n",
+        )
+        .unwrap();
+        let sysroot = TempDir::new().unwrap();
+        let rl = sysroot.path().join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib");
+        std::fs::create_dir_all(&rl).unwrap();
+        std::fs::write(rl.join("libserde_derive-bbbb2222bbbb2222.rlib"), b"").unwrap();
+
+        // The bin subpkg ships the executable; a data subpkg ships a doc.
+        let mut manifests =
+            vec![manifest("bin", &["/usr/bin/my-tool"]), manifest("data", &["/usr/share/doc/x"])];
+        apply_rustlib_autodep(&mut manifests, src.path(), Some(sysroot.path()), "x86_64", &[], true);
+
+        // No provides (it's a bin); the require lands on the bin subpkg only.
+        assert!(manifests[0].deps.provides.is_empty());
+        assert_eq!(
+            manifests[0].deps.requires.get(&Capability::rustlib("serde_derive")).map(String::as_str),
+            Some("bbbb2222bbbb2222")
+        );
+        assert!(manifests[1].deps.requires.is_empty());
     }
 
     #[test]
