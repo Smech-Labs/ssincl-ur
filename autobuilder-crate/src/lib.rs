@@ -17,12 +17,16 @@ mod error;
 mod graph;
 mod lockfile;
 mod plan;
+mod single;
 mod token;
 
 pub use error::Error;
 pub use graph::{CrateGraph, FeatureMap, ResolvedCrate, resolve};
 pub use lockfile::{CrateSource, DepRef, LockedCrate, parse as parse_lockfile};
 pub use plan::{CompilePlan, CrateType, PlanOptions, compile_plan, lib_stem};
+pub use single::{
+    CargoDep, CargoManifest, DepArtifact, SingleCratePlan, parse_manifest, plan_single_crate,
+};
 pub use token::compute_token;
 
 use pkg_format::{Capability, ProvideAttrs};

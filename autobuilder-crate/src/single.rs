@@ -1,0 +1,414 @@
+//! Single-crate build planning.
+//!
+//! [`crate::graph`] resolves a whole `Cargo.lock` at once -- the app-level
+//! view used to derive the crate-package set and their tokens. A *crate
+//! package build* is the other view: one crate compiled against its
+//! dependencies' already-built `.rlib`s, which are staged in the build
+//! sysroot by their own `rustlib` packages. This module turns "this crate's
+//! `Cargo.toml` + the dep artifacts present in the sysroot" into the token,
+//! the `rustc` invocation, and the `rustlib:` capabilities the produced
+//! package advertises.
+//!
+//! A staged dependency's token rides in its artifact filename
+//! (`lib<dep>-<token>.rlib`), so the caller (the rustcrate probe) discovers
+//! the available set by globbing the rustlib dir -- no pkg-meta parse needed
+//! to plan the compile.
+
+use std::collections::BTreeMap;
+
+use pkg_format::{Capability, ProvideAttrs};
+use serde::Deserialize;
+
+use crate::error::Error;
+use crate::plan::{CrateType, PlanOptions};
+use crate::token::compute_token;
+
+/// A dependency crate already built and staged in the sysroot: its crate name
+/// and the metadata-hash token from its `.rlib` filename.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DepArtifact {
+    pub name: String,
+    pub token: String,
+}
+
+/// The parsed subset of a crate's `Cargo.toml` the planner needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CargoManifest {
+    pub name: String,
+    pub version: String,
+    pub edition: Option<String>,
+    pub proc_macro: bool,
+    pub deps: Vec<CargoDep>,
+}
+
+/// One `[dependencies]` entry. `crate_name` is the real crate name (the
+/// `package = ` rename if present, else the key); `optional` gates it behind
+/// a feature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CargoDep {
+    pub crate_name: String,
+    pub optional: bool,
+}
+
+/// The plan for building one crate package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SingleCratePlan {
+    pub crate_name: String,
+    pub crate_type: CrateType,
+    /// This crate's metadata-hash ABI token.
+    pub token: String,
+    /// `lib<ident>-<token>` output stem (empty for a bin).
+    pub lib_stem: String,
+    /// The rustc argument vector, minus the trailing source path and
+    /// `-o`/`--out-dir` the executor supplies.
+    pub args: Vec<String>,
+    /// `rustlib:<name>` provide with the token in `abi`.
+    pub provide: (Capability, ProvideAttrs),
+    /// `rustlib:<dep>` requires, each at the dep's exact token.
+    pub requires: Vec<(Capability, String)>,
+}
+
+fn crate_ident(name: &str) -> String {
+    name.replace('-', "_")
+}
+
+/// Plan a single crate package build.
+///
+/// `available` is every dependency crate staged in the sysroot (keyed by crate
+/// name -> token). `features` is the enabled feature set (v0: supplied by the
+/// caller; a `cargo metadata` integration will compute it). `source_checksum`
+/// is the pinned `.crate` sha256, folded into the token.
+///
+/// A `Cargo.toml` dependency is linked when it is non-optional, or when it is
+/// optional but present in `available` (the distro only stages an optional dep
+/// when a feature enabled it). A **non-optional** dependency absent from
+/// `available` is a hard error -- its `rustlib` package was not staged.
+pub fn plan_single_crate(
+    manifest: &CargoManifest,
+    available: &BTreeMap<String, DepArtifact>,
+    rustc_version: &str,
+    source_checksum: Option<&str>,
+    features: &[String],
+    opts: &PlanOptions,
+) -> Result<SingleCratePlan, Error> {
+    // Resolve each Cargo.toml dependency to a staged artifact.
+    let mut linked: Vec<DepArtifact> = Vec::new();
+    for dep in &manifest.deps {
+        match available.get(&dep.crate_name) {
+            Some(art) => linked.push(art.clone()),
+            None if dep.optional => {} // feature off -> not staged, skip
+            None => {
+                return Err(Error::UnresolvedDependency {
+                    of: manifest.name.clone(),
+                    dep: dep.crate_name.clone(),
+                });
+            }
+        }
+    }
+    linked.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let dep_tokens: Vec<String> = linked.iter().map(|d| d.token.clone()).collect();
+    let token = compute_token(
+        rustc_version,
+        &manifest.name,
+        &manifest.version,
+        source_checksum,
+        features,
+        &dep_tokens,
+    );
+
+    let crate_type = if manifest.proc_macro {
+        CrateType::ProcMacro
+    } else {
+        CrateType::Lib
+    };
+
+    let ident = crate_ident(&manifest.name);
+    let mut args: Vec<String> = vec![
+        "--crate-name".into(),
+        ident,
+        "--crate-type".into(),
+        match crate_type {
+            CrateType::ProcMacro => "proc-macro".into(),
+            _ => "lib".into(),
+        },
+    ];
+    if let Some(edition) = &manifest.edition {
+        args.push("--edition".into());
+        args.push(edition.clone());
+    }
+    args.push("-C".into());
+    args.push(format!("metadata={token}"));
+    args.push("-C".into());
+    args.push(format!("extra-filename=-{token}"));
+    args.push("--remap-path-prefix".into());
+    args.push(opts.remap_prefix.clone());
+    args.push("-L".into());
+    args.push(format!("dependency={}", opts.lib_dir));
+    let mut feats = features.to_vec();
+    feats.sort();
+    for f in &feats {
+        args.push("--cfg".into());
+        args.push(format!("feature=\"{f}\""));
+    }
+    for d in &linked {
+        args.push("--extern".into());
+        args.push(format!(
+            "{}={}/lib{}-{}.rlib",
+            crate_ident(&d.name),
+            opts.lib_dir,
+            crate_ident(&d.name),
+            d.token,
+        ));
+    }
+
+    let lib_stem = format!("lib{}-{}", crate_ident(&manifest.name), token);
+    let provide = (
+        Capability::rustlib(&manifest.name),
+        ProvideAttrs { abi: Some(token.clone()) },
+    );
+    let requires: Vec<(Capability, String)> = linked
+        .iter()
+        .map(|d| (Capability::rustlib(&d.name), d.token.clone()))
+        .collect();
+
+    Ok(SingleCratePlan {
+        crate_name: manifest.name.clone(),
+        crate_type,
+        token,
+        lib_stem,
+        args,
+        provide,
+        requires,
+    })
+}
+
+/// Parse the planner-relevant subset of a `Cargo.toml`.
+pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
+    #[derive(Deserialize)]
+    struct Raw {
+        package: RawPackage,
+        #[serde(default)]
+        dependencies: BTreeMap<String, RawDep>,
+        #[serde(default)]
+        lib: Option<RawLib>,
+    }
+    #[derive(Deserialize)]
+    struct RawPackage {
+        name: String,
+        version: String,
+        #[serde(default)]
+        edition: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct RawLib {
+        #[serde(default, rename = "proc-macro")]
+        proc_macro: bool,
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum RawDep {
+        // The `dep = "1.2"` shorthand: a version string, never optional. The
+        // value itself is irrelevant to planning (the staged artifact decides
+        // the version), only the shape matters.
+        Version(#[allow(dead_code)] String),
+        Table {
+            #[serde(default)]
+            package: Option<String>,
+            #[serde(default)]
+            optional: bool,
+        },
+    }
+
+    let raw: Raw = toml::from_str(text).map_err(|e| Error::Parse(e.to_string()))?;
+    let deps = raw
+        .dependencies
+        .into_iter()
+        .map(|(key, d)| match d {
+            RawDep::Version(_) => CargoDep { crate_name: key, optional: false },
+            RawDep::Table { package, optional } => CargoDep {
+                crate_name: package.unwrap_or(key),
+                optional,
+            },
+        })
+        .collect();
+    Ok(CargoManifest {
+        name: raw.package.name,
+        version: raw.package.version,
+        edition: raw.package.edition,
+        proc_macro: raw.lib.map(|l| l.proc_macro).unwrap_or(false),
+        deps,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts() -> PlanOptions {
+        PlanOptions {
+            lib_dir: "/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib".into(),
+            remap_prefix: "/build=.".into(),
+        }
+    }
+
+    fn avail(pairs: &[(&str, &str)]) -> BTreeMap<String, DepArtifact> {
+        pairs
+            .iter()
+            .map(|(n, t)| {
+                (n.to_string(), DepArtifact { name: n.to_string(), token: t.to_string() })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn parses_string_and_table_and_renamed_deps() {
+        let m = parse_manifest(
+            r#"
+[package]
+name = "serde"
+version = "1.0.200"
+edition = "2021"
+
+[dependencies]
+libc = "0.2"
+serde_derive = { version = "1.0.200", optional = true }
+rename_me = { version = "1", package = "actual-crate" }
+"#,
+        )
+        .unwrap();
+        assert_eq!(m.name, "serde");
+        assert_eq!(m.edition.as_deref(), Some("2021"));
+        assert!(!m.proc_macro);
+        let by_name: BTreeMap<_, _> = m.deps.iter().map(|d| (d.crate_name.as_str(), d.optional)).collect();
+        assert_eq!(by_name.get("libc"), Some(&false));
+        assert_eq!(by_name.get("serde_derive"), Some(&true));
+        // The rename resolves to the real crate name, not the key.
+        assert_eq!(by_name.get("actual-crate"), Some(&false));
+    }
+
+    #[test]
+    fn proc_macro_flag_is_read() {
+        let m = parse_manifest(
+            r#"
+[package]
+name = "serde_derive"
+version = "1.0.200"
+
+[lib]
+proc-macro = true
+"#,
+        )
+        .unwrap();
+        assert!(m.proc_macro);
+    }
+
+    #[test]
+    fn links_deps_by_token_and_emits_capabilities() {
+        let m = parse_manifest(
+            r#"
+[package]
+name = "serde"
+version = "1.0.200"
+edition = "2021"
+
+[dependencies]
+serde_derive = "1.0.200"
+"#,
+        )
+        .unwrap();
+        let plan = plan_single_crate(
+            &m,
+            &avail(&[("serde_derive", "abcd1234abcd1234")]),
+            "1.90.0",
+            Some("cafe"),
+            &[],
+            &opts(),
+        )
+        .unwrap();
+
+        assert_eq!(plan.crate_type, CrateType::Lib);
+        // Provide carries this crate's token; a require carries the dep token.
+        assert_eq!(plan.provide.0, Capability::rustlib("serde"));
+        assert_eq!(plan.provide.1.abi.as_deref(), Some(plan.token.as_str()));
+        assert_eq!(plan.requires, vec![(Capability::rustlib("serde_derive"), "abcd1234abcd1234".to_string())]);
+        // rustc links the dep by its exact token-stamped rlib.
+        let extern_arg = "serde_derive=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libserde_derive-abcd1234abcd1234.rlib";
+        assert!(plan.args.iter().any(|a| a == extern_arg), "args: {:?}", plan.args);
+        assert!(plan.args.iter().any(|a| a == "--edition"));
+        assert_eq!(plan.lib_stem, format!("libserde-{}", plan.token));
+    }
+
+    #[test]
+    fn missing_nonoptional_dep_is_an_error() {
+        let m = parse_manifest(
+            r#"
+[package]
+name = "app"
+version = "1.0.0"
+
+[dependencies]
+serde = "1"
+"#,
+        )
+        .unwrap();
+        let err = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], &opts()).unwrap_err();
+        assert!(matches!(err, Error::UnresolvedDependency { .. }), "got: {err:?}");
+    }
+
+    #[test]
+    fn optional_dep_absent_is_skipped_not_linked() {
+        let m = parse_manifest(
+            r#"
+[package]
+name = "serde"
+version = "1.0.200"
+
+[dependencies]
+serde_derive = { version = "1", optional = true }
+"#,
+        )
+        .unwrap();
+        // serde_derive not staged -> feature off -> not linked, no error.
+        let plan = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], &opts()).unwrap();
+        assert!(plan.requires.is_empty());
+        assert!(!plan.args.iter().any(|a| a == "--extern"));
+    }
+
+    #[test]
+    fn proc_macro_crate_type_is_emitted() {
+        let m = parse_manifest(
+            r#"
+[package]
+name = "serde_derive"
+version = "1.0.200"
+
+[lib]
+proc-macro = true
+"#,
+        )
+        .unwrap();
+        let plan = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], &opts()).unwrap();
+        assert_eq!(plan.crate_type, CrateType::ProcMacro);
+        let ct = plan.args.iter().position(|a| a == "--crate-type").unwrap();
+        assert_eq!(plan.args[ct + 1], "proc-macro");
+    }
+
+    #[test]
+    fn token_matches_the_graph_planner_for_the_same_inputs() {
+        // A single-crate plan and the whole-graph resolver must agree on a
+        // crate's token given identical inputs (same rustc, name, version,
+        // checksum, features, dep tokens) -- both call compute_token.
+        let m = parse_manifest(
+            r#"
+[package]
+name = "leaf"
+version = "2.0.0"
+"#,
+        )
+        .unwrap();
+        let plan = plan_single_crate(&m, &avail(&[]), "1.90.0", Some("beef"), &[], &opts()).unwrap();
+        let direct = crate::compute_token("1.90.0", "leaf", "2.0.0", Some("beef"), &[], &[]);
+        assert_eq!(plan.token, direct);
+    }
+}
