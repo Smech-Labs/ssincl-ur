@@ -23,11 +23,17 @@ use crate::error::Error;
 use crate::plan::{CrateType, PlanOptions};
 use crate::token::compute_token;
 
-/// A dependency crate already built and staged in the sysroot: its crate name
-/// and the metadata-hash token from its `.rlib` filename.
+/// A dependency crate already built and staged in the sysroot. `ident` is the
+/// crate's rustc identifier (underscored), recovered from its `.rlib`
+/// filename `lib<ident>-<token>.rlib`; `token` is that metadata hash. The
+/// ident is the canonical key: a crate's real name may carry hyphens
+/// (`cfg-if`) that rustc normalizes to underscores (`cfg_if`), and only the
+/// ident survives in the filename -- so `rustlib:` capability names are
+/// ident-normalized throughout, keeping provide and require matchable and
+/// filename-derivable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DepArtifact {
-    pub name: String,
+    pub ident: String,
     pub token: String,
 }
 
@@ -91,10 +97,12 @@ pub fn plan_single_crate(
     features: &[String],
     opts: &PlanOptions,
 ) -> Result<SingleCratePlan, Error> {
-    // Resolve each Cargo.toml dependency to a staged artifact.
+    // Resolve each Cargo.toml dependency to a staged artifact by its rustc
+    // ident (the form the .rlib filename carries).
     let mut linked: Vec<DepArtifact> = Vec::new();
     for dep in &manifest.deps {
-        match available.get(&dep.crate_name) {
+        let ident = crate_ident(&dep.crate_name);
+        match available.get(&ident) {
             Some(art) => linked.push(art.clone()),
             None if dep.optional => {} // feature off -> not staged, skip
             None => {
@@ -105,7 +113,7 @@ pub fn plan_single_crate(
             }
         }
     }
-    linked.sort_by(|a, b| a.name.cmp(&b.name));
+    linked.sort_by(|a, b| a.ident.cmp(&b.ident));
 
     let dep_tokens: Vec<String> = linked.iter().map(|d| d.token.clone()).collect();
     let token = compute_token(
@@ -155,21 +163,19 @@ pub fn plan_single_crate(
         args.push("--extern".into());
         args.push(format!(
             "{}={}/lib{}-{}.rlib",
-            crate_ident(&d.name),
-            opts.lib_dir,
-            crate_ident(&d.name),
-            d.token,
+            d.ident, opts.lib_dir, d.ident, d.token,
         ));
     }
 
-    let lib_stem = format!("lib{}-{}", crate_ident(&manifest.name), token);
+    let self_ident = crate_ident(&manifest.name);
+    let lib_stem = format!("lib{self_ident}-{token}");
     let provide = (
-        Capability::rustlib(&manifest.name),
+        Capability::rustlib(&self_ident),
         ProvideAttrs { abi: Some(token.clone()) },
     );
     let requires: Vec<(Capability, String)> = linked
         .iter()
-        .map(|d| (Capability::rustlib(&d.name), d.token.clone()))
+        .map(|d| (Capability::rustlib(&d.ident), d.token.clone()))
         .collect();
 
     Ok(SingleCratePlan {
@@ -252,11 +258,16 @@ mod tests {
         }
     }
 
+    /// Build an availability map keyed by crate ident (as recovered from a
+    /// `.rlib` filename).
     fn avail(pairs: &[(&str, &str)]) -> BTreeMap<String, DepArtifact> {
         pairs
             .iter()
-            .map(|(n, t)| {
-                (n.to_string(), DepArtifact { name: n.to_string(), token: t.to_string() })
+            .map(|(ident, t)| {
+                (
+                    ident.to_string(),
+                    DepArtifact { ident: ident.to_string(), token: t.to_string() },
+                )
             })
             .collect()
     }
@@ -337,6 +348,31 @@ serde_derive = "1.0.200"
         assert!(plan.args.iter().any(|a| a == extern_arg), "args: {:?}", plan.args);
         assert!(plan.args.iter().any(|a| a == "--edition"));
         assert_eq!(plan.lib_stem, format!("libserde-{}", plan.token));
+    }
+
+    #[test]
+    fn hyphenated_dep_matches_underscored_rlib_ident() {
+        // Cargo.toml depends on "cfg-if"; the staged artifact is
+        // libcfg_if-<token>.rlib. They must match via the ident, and the
+        // emitted require capability is ident-normalized.
+        let m = parse_manifest(
+            r#"
+[package]
+name = "want-cfg"
+version = "0.1.0"
+
+[dependencies]
+cfg-if = "1"
+"#,
+        )
+        .unwrap();
+        let plan = plan_single_crate(&m, &avail(&[("cfg_if", "deadbeefdeadbeef")]), "1.90.0", None, &[], &opts()).unwrap();
+        assert_eq!(plan.provide.0, Capability::rustlib("want_cfg"));
+        assert_eq!(
+            plan.requires,
+            vec![(Capability::rustlib("cfg_if"), "deadbeefdeadbeef".to_string())]
+        );
+        assert!(plan.args.iter().any(|a| a.starts_with("cfg_if=") && a.ends_with("libcfg_if-deadbeefdeadbeef.rlib")));
     }
 
     #[test]
