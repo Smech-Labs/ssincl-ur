@@ -1,9 +1,20 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
-progress_pct = 70
+progress_pct = 80
 last_updated = "2026-07-09"
 notes = """
+2026-07-09 (VALIDATED LIVE -- crate WITH a dependency): instant 0.1.13
+(depends on cfg-if, non-optional) built first-try in the same closure, NO new
+fixes. cfg-if staged via [build_deps].host_only=["cfg-if"] (its rustlib subpkg
+into the sysroot, no package: Requires); probe found libcfg_if-<token>.rlib,
+emitted --extern cfg_if=..., linked it. instant pkg-meta: requires
+rustlib:cfg_if = "78699737f495ca33" (EXACTLY cfg-if's provide token -> pkg-
+resolve exact-hash match + bump-watcher drift both satisfied by construction);
+provides rustlib:instant (abi d673b81a4c7747b1, folds cfg-if's token in -- the
+Merkle chain). Ships libinstant-*.{rlib,rmeta}. host_only is the right knob for
+a crate dep (stage rustlib subpkg, no install-gating package: Requires; the
+autodep supplies the rustlib: build-provenance requires).
 2026-07-09 (VALIDATED LIVE on pc-dad -- leaf crate): cfg-if 1.0.0 built
 end-to-end through a scratch closure against Common. rustcrate probe selected,
 compiled cfg_if to .rlib + .rmeta, classify -> rustlib subpkg, autodep stamped
