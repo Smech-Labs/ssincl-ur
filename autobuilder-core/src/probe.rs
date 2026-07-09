@@ -111,6 +111,15 @@ pub struct BuildEnv {
     /// literals and detect-only contexts. Data read here (crate name, deps)
     /// must not leak host paths into the emitted plan.
     pub host_source_tree: Option<PathBuf>,
+
+    /// Recipe `[rust].features` -- crate features the rustcrate probe enables
+    /// on top of the default set. Empty for non-Rust recipes.
+    pub rust_features: Vec<String>,
+
+    /// Recipe `[rust].default_features` INVERTED, so a bare `BuildEnv` literal
+    /// (all-`Default`) keeps cargo's default-features-on behavior. `true` only
+    /// when a recipe set `[rust] default_features = false`.
+    pub rust_no_default_features: bool,
 }
 
 /// Decide the libdir name for the assembled sysroot, by reading the

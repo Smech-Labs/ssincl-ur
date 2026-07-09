@@ -132,9 +132,21 @@ pub struct Abi {
 }
 
 /// `[rust]`: Rust crate build controls. Only Rust recipes set this.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rust {
     pub crate_overrides: Vec<CrateOverride>,
+    /// `[rust].features` -- crate features to enable on top of (or instead of,
+    /// when `default_features = false`) the crate's default set.
+    pub features: Vec<String>,
+    /// `[rust].default_features` -- seed the crate's `default` feature. Cargo's
+    /// default is `true`; a recipe sets `false` for a no-default-features build.
+    pub default_features: bool,
+}
+
+impl Default for Rust {
+    fn default() -> Self {
+        Rust { crate_overrides: Vec::new(), features: Vec::new(), default_features: true }
+    }
 }
 
 /// One `[rust].crate_overrides` entry: pin a crate to a specific version away
@@ -424,13 +436,26 @@ struct RawAbi {
     reason: Option<String>,
 }
 
-#[derive(Deserialize, JsonSchema, Default)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawRust {
     /// Pin/exclude specific crate versions away from what the resolved
     /// Cargo.lock would otherwise pick (see docs/design/rust-packaging.md).
     #[serde(default)]
     crate_overrides: Vec<RawCrateOverride>,
+    /// Crate features to enable (on top of the default set unless
+    /// `default_features = false`).
+    #[serde(default)]
+    features: Vec<String>,
+    /// Seed the crate's `default` feature. Cargo's default is true.
+    #[serde(default = "default_true")]
+    default_features: bool,
+}
+
+impl Default for RawRust {
+    fn default() -> Self {
+        RawRust { crate_overrides: Vec::new(), features: Vec::new(), default_features: true }
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -776,6 +801,8 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
                     reason: o.reason,
                 })
                 .collect(),
+            features: raw.rust.features,
+            default_features: raw.rust.default_features,
         },
         deps: ExtraDeps {
             extra_requires: raw.deps.extra_requires,
@@ -1743,6 +1770,37 @@ sha256 = "{SHA}"
         );
         let r = parse_recipe(&root).unwrap();
         assert!(r.rust.crate_overrides.is_empty());
+        // Cargo's default: features empty, default features ON.
+        assert!(r.rust.features.is_empty());
+        assert!(r.rust.default_features);
+    }
+
+    #[test]
+    fn rust_features_and_default_features_parse() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "thing"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[rust]
+features = ["serde", "std"]
+default_features = false
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.rust.features, vec!["serde", "std"]);
+        assert!(!r.rust.default_features);
     }
 
     #[test]

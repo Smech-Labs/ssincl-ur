@@ -609,6 +609,8 @@ pub fn run_with_progress(
         &config.work_root,
         config.sysroot.as_deref(),
         &identity.arch,
+        &tree.recipe.rust.features,
+        tree.recipe.rust.default_features,
     );
 
     eprintln!("autobuilder-core: emitted {} manifest(s):", manifests.len());
@@ -2357,6 +2359,8 @@ fn collect_build_plans(
                 serial: tree.overrides.build.serial,
                 hardening: tree.overrides.build.hardening,
                 host_source_tree: Some(work_root.clone()),
+                rust_features: tree.recipe.rust.features.clone(),
+                rust_no_default_features: !tree.recipe.rust.default_features,
             };
             // Probes default to `work_dir: None`; the pipeline
             // owns the mapping (work_root host -> /build in-ns),

@@ -147,6 +147,7 @@ fn cargo_build_env(
 /// compile the crate with the base args plus those. rustc-check-cfg is ignored
 /// -- `--cap-lints=allow` (already in the base args) silences unexpected-cfg.
 /// v0: the build script is compiled std-only (no build-dependencies).
+#[allow(clippy::too_many_arguments)]
 fn buildrs_script(
     base_args: &[String],
     build_script_args: &[String],
@@ -263,14 +264,15 @@ impl Probe for RustcrateProbe {
             lib_dir: insandbox_rustlib_lib_dir(&triple),
             remap_prefix: "/build=.".to_string(),
         };
-        // Features: v0 builds the default (empty) set; cargo-metadata feature
-        // unification is a documented follow-on.
+        // Features: the recipe's selection over the crate's [features] closure
+        // (default features on unless the recipe opts out).
         let plan = match plan_single_crate(
             &manifest,
             &available,
             RUSTC_TOKEN_VERSION,
             None,
-            &[],
+            &env.rust_features,
+            !env.rust_no_default_features,
             &opts,
         ) {
             Ok(p) => p,
@@ -340,8 +342,16 @@ impl Probe for RustcrateProbe {
             lib_dir: libdir.clone(),
             remap_prefix: "/build=.".to_string(),
         };
-        let plan =
-            plan_single_crate(&manifest, &available, RUSTC_TOKEN_VERSION, None, &[], &opts).ok()?;
+        let plan = plan_single_crate(
+            &manifest,
+            &available,
+            RUSTC_TOKEN_VERSION,
+            None,
+            &env.rust_features,
+            !env.rust_no_default_features,
+            &opts,
+        )
+        .ok()?;
 
         let testbin = source_tree.join("rustcrate-check-testbin").display().to_string();
         let crate_root = source_tree.join(manifest.crate_root_rel()).display().to_string();

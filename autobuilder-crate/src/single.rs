@@ -14,10 +14,12 @@
 //! the available set by globbing the rustlib dir -- no pkg-meta parse needed
 //! to plan the compile.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pkg_format::{Capability, ProvideAttrs};
 use serde::Deserialize;
+
+use crate::features::resolve_features;
 
 use crate::error::Error;
 use crate::plan::{CrateType, PlanOptions};
@@ -61,6 +63,9 @@ pub struct CargoManifest {
     /// dir. `None` means cargo's default (`src/lib.rs`). Resolve with
     /// `crate_root_rel`.
     pub lib_path: Option<String>,
+    /// `[features]` -- feature name -> the features/deps it enables. Drives the
+    /// `--cfg feature="X"` set and which optional deps link (see `features`).
+    pub features: BTreeMap<String, Vec<String>>,
 }
 
 impl CargoManifest {
@@ -71,11 +76,13 @@ impl CargoManifest {
     }
 }
 
-/// One `[dependencies]` entry. `crate_name` is the real crate name (the
-/// `package = ` rename if present, else the key); `optional` gates it behind
-/// a feature.
+/// One `[dependencies]` entry. `key` is the `[dependencies]` table key -- the
+/// name feature edges (`dep:key`, `key/sub`) refer to. `crate_name` is the real
+/// crate name (the `package = ` rename if present, else the key); `optional`
+/// gates it behind a feature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CargoDep {
+    pub key: String,
     pub crate_name: String,
     pub optional: bool,
 }
@@ -119,18 +126,21 @@ fn dep_extern(d: &DepArtifact, lib_dir: &str) -> String {
 }
 
 /// Resolve a `[dependencies]`/`[build-dependencies]` list to the staged
-/// artifacts, by rustc ident. Optional deps are skipped (v0: no feature
-/// resolution -- linking one just because its crate is staged is wrong, e.g.
-/// cfg-if's rustc-dep-of-std optionals sit in the std sysroot). A non-optional
-/// dep absent from `available` is a hard error. Result is sorted by ident.
+/// artifacts, by rustc ident. An optional dep is linked only when a resolved
+/// feature enabled it (its key is in `enabled`); otherwise it is skipped --
+/// linking one just because its crate is staged is wrong (e.g. cfg-if's
+/// rustc-dep-of-std optionals sit in the std sysroot but no feature turns them
+/// on). A dep that must link but is absent from `available` is a hard error.
+/// Result is sorted by ident.
 fn link_deps(
     of: &str,
     deps: &[CargoDep],
     available: &BTreeMap<String, DepArtifact>,
+    enabled: &BTreeSet<String>,
 ) -> Result<Vec<DepArtifact>, Error> {
     let mut linked: Vec<DepArtifact> = Vec::new();
     for dep in deps {
-        if dep.optional {
+        if dep.optional && !enabled.contains(&dep.key) {
             continue;
         }
         match available.get(&crate_ident(&dep.crate_name)) {
@@ -150,26 +160,37 @@ fn link_deps(
 /// Plan a single crate package build.
 ///
 /// `available` is every dependency crate staged in the sysroot (keyed by crate
-/// name -> token). `features` is the enabled feature set (v0: supplied by the
-/// caller; a `cargo metadata` integration will compute it). `source_checksum`
-/// is the pinned `.crate` sha256, folded into the token.
+/// name -> token). `requested` is the recipe's explicit feature selection and
+/// `default_features` seeds the crate's `default` feature; together they expand
+/// (via `resolve_features`) over the manifest's `[features]` into the enabled
+/// feature set. `source_checksum` is the pinned `.crate` sha256, folded into
+/// the token.
 ///
-/// A `Cargo.toml` dependency is linked when it is non-optional, or when it is
-/// optional but present in `available` (the distro only stages an optional dep
-/// when a feature enabled it). A **non-optional** dependency absent from
+/// A `Cargo.toml` dependency is linked when it is non-optional, or when a
+/// resolved feature enabled it. A dependency that must link but is absent from
 /// `available` is a hard error -- its `rustlib` package was not staged.
 pub fn plan_single_crate(
     manifest: &CargoManifest,
     available: &BTreeMap<String, DepArtifact>,
     rustc_version: &str,
     source_checksum: Option<&str>,
-    features: &[String],
+    requested: &[String],
+    default_features: bool,
     opts: &PlanOptions,
 ) -> Result<SingleCratePlan, Error> {
+    // Expand the feature selection to its closure: the `--cfg feature="X"` set
+    // and which optional deps that turns on.
+    let optional_deps: BTreeSet<String> =
+        manifest.deps.iter().filter(|d| d.optional).map(|d| d.key.clone()).collect();
+    let resolved = resolve_features(&manifest.features, &optional_deps, requested, default_features);
+    let features = &resolved.features;
+
     // Resolve the crate's dependencies and (separately) the build script's
-    // dependencies to staged artifacts by rustc ident.
-    let linked = link_deps(&manifest.name, &manifest.deps, available)?;
-    let build_linked = link_deps(&manifest.name, &manifest.build_deps, available)?;
+    // dependencies to staged artifacts by rustc ident. Feature-enabled optional
+    // deps link; build-deps do not participate in the crate's feature set.
+    let linked = link_deps(&manifest.name, &manifest.deps, available, &resolved.enabled_deps)?;
+    let build_linked =
+        link_deps(&manifest.name, &manifest.build_deps, available, &BTreeSet::new())?;
 
     let dep_tokens: Vec<String> = linked.iter().map(|d| d.token.clone()).collect();
     let token = compute_token(
@@ -307,6 +328,8 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
         build_dependencies: BTreeMap<String, RawDep>,
         #[serde(default)]
         lib: Option<RawLib>,
+        #[serde(default)]
+        features: BTreeMap<String, Vec<String>>,
     }
     #[derive(Deserialize)]
     struct RawPackage {
@@ -350,9 +373,12 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
     fn to_deps(raw: BTreeMap<String, RawDep>) -> Vec<CargoDep> {
         raw.into_iter()
             .map(|(key, d)| match d {
-                RawDep::Version(_) => CargoDep { crate_name: key, optional: false },
+                RawDep::Version(_) => {
+                    CargoDep { crate_name: key.clone(), key, optional: false }
+                }
                 RawDep::Table { package, optional } => CargoDep {
-                    crate_name: package.unwrap_or(key),
+                    crate_name: package.unwrap_or_else(|| key.clone()),
+                    key,
                     optional,
                 },
             })
@@ -376,6 +402,7 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
         build_deps,
         build_script,
         lib_path: raw.lib.and_then(|l| l.path),
+        features: raw.features,
     })
 }
 
@@ -503,7 +530,7 @@ serde_derive = "1.0.200"
             &avail(&[("serde_derive", "abcd1234abcd1234")]),
             "1.90.0",
             Some("cafe"),
-            &[],
+            &[], true,
             &opts(),
         )
         .unwrap();
@@ -544,7 +571,7 @@ cfg-if = "1"
 "#,
         )
         .unwrap();
-        let plan = plan_single_crate(&m, &avail(&[("cfg_if", "deadbeefdeadbeef")]), "1.90.0", None, &[], &opts()).unwrap();
+        let plan = plan_single_crate(&m, &avail(&[("cfg_if", "deadbeefdeadbeef")]), "1.90.0", None, &[], true, &opts()).unwrap();
         assert_eq!(plan.provide.0, Capability::rustlib("want_cfg"));
         assert_eq!(
             plan.requires,
@@ -564,7 +591,7 @@ cfg-if = "1"
             "paste".to_string(),
             DepArtifact { ident: "paste".into(), token: "cafe1234".into(), proc_macro: true },
         );
-        let plan = plan_single_crate(&m, &available, "1.90.0", None, &[], &opts()).unwrap();
+        let plan = plan_single_crate(&m, &available, "1.90.0", None, &[], true, &opts()).unwrap();
         assert!(
             plan.args.iter().any(|a| a
                 == "paste=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libpaste-cafe1234.so"),
@@ -575,6 +602,47 @@ cfg-if = "1"
             plan.requires,
             vec![(Capability::rustlib("paste"), "cafe1234".to_string())]
         );
+    }
+
+    #[test]
+    fn default_feature_enables_optional_dep_and_emits_cfgs() {
+        // serde-style: an optional `serde` dep behind a default feature. With
+        // default features on, the optional dep links, its rustlib: require is
+        // emitted, and the feature cfgs are passed. Off, it is skipped.
+        let src = r#"
+[package]
+name = "thing"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", optional = true }
+
+[features]
+default = ["std"]
+std = ["serde"]
+"#;
+        let m = parse_manifest(src).unwrap();
+        let avail = avail(&[("serde", "5e5e5e5e5e5e5e5e")]);
+
+        // default features on -> std -> serde linked + required.
+        let on = plan_single_crate(&m, &avail, "1.90.0", None, &[], true, &opts()).unwrap();
+        assert!(
+            on.args.iter().any(|a| a.starts_with("serde=") && a.ends_with("libserde-5e5e5e5e5e5e5e5e.rlib")),
+            "default feature must link the optional serde: {:?}",
+            on.args
+        );
+        assert!(on.requires.contains(&(Capability::rustlib("serde"), "5e5e5e5e5e5e5e5e".to_string())));
+        // Both cfgs emitted.
+        assert!(on.args.windows(2).any(|w| w[0] == "--cfg" && w[1] == "feature=\"std\""));
+        assert!(on.args.windows(2).any(|w| w[0] == "--cfg" && w[1] == "feature=\"default\""));
+
+        // default features off -> serde not linked, not required.
+        let off = plan_single_crate(&m, &avail, "1.90.0", None, &[], false, &opts()).unwrap();
+        assert!(!off.args.iter().any(|a| a.starts_with("serde=")), "no-default-features must skip serde");
+        assert!(off.requires.is_empty());
+        // Different feature set -> different token.
+        assert_ne!(on.token, off.token, "the feature set must fold into the token");
     }
 
     #[test]
@@ -597,7 +665,7 @@ autocfg = "1"
         assert_eq!(m.build_deps.len(), 1);
         assert_eq!(m.build_deps[0].crate_name, "autocfg");
         let plan =
-            plan_single_crate(&m, &avail(&[("autocfg", "0badcafe0badcafe")]), "1.90.0", None, &[], &opts())
+            plan_single_crate(&m, &avail(&[("autocfg", "0badcafe0badcafe")]), "1.90.0", None, &[], true, &opts())
                 .unwrap();
         // The build script links autocfg...
         assert!(
@@ -616,7 +684,7 @@ autocfg = "1"
     fn no_build_dependencies_means_empty_build_script_args() {
         let m = parse_manifest("[package]\nname = \"x\"\nversion = \"1\"\nbuild = \"build.rs\"\n").unwrap();
         assert!(m.build_deps.is_empty());
-        let plan = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], &opts()).unwrap();
+        let plan = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], true, &opts()).unwrap();
         assert!(plan.build_script_args.is_empty());
     }
 
@@ -626,7 +694,7 @@ autocfg = "1"
             "[package]\nname = \"x\"\nversion = \"1\"\nbuild = \"build.rs\"\n\n[build-dependencies]\nautocfg = \"1\"\n",
         )
         .unwrap();
-        let err = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], &opts()).unwrap_err();
+        let err = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], true, &opts()).unwrap_err();
         assert!(matches!(err, Error::UnresolvedDependency { .. }), "got: {err:?}");
     }
 
@@ -643,7 +711,7 @@ serde = "1"
 "#,
         )
         .unwrap();
-        let err = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], &opts()).unwrap_err();
+        let err = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], true, &opts()).unwrap_err();
         assert!(matches!(err, Error::UnresolvedDependency { .. }), "got: {err:?}");
     }
 
@@ -668,7 +736,7 @@ compiler_builtins = { version = "0.1", optional = true }
             &avail(&[("compiler_builtins", "b1336f9ea1de9ce3")]),
             "1.90.0",
             None,
-            &[],
+            &[], true,
             &opts(),
         )
         .unwrap();
@@ -689,7 +757,7 @@ proc-macro = true
 "#,
         )
         .unwrap();
-        let plan = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], &opts()).unwrap();
+        let plan = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], true, &opts()).unwrap();
         assert_eq!(plan.crate_type, CrateType::ProcMacro);
         let ct = plan.args.iter().position(|a| a == "--crate-type").unwrap();
         assert_eq!(plan.args[ct + 1], "proc-macro");
@@ -708,7 +776,7 @@ version = "2.0.0"
 "#,
         )
         .unwrap();
-        let plan = plan_single_crate(&m, &avail(&[]), "1.90.0", Some("beef"), &[], &opts()).unwrap();
+        let plan = plan_single_crate(&m, &avail(&[]), "1.90.0", Some("beef"), &[], true, &opts()).unwrap();
         let direct = crate::compute_token("1.90.0", "leaf", "2.0.0", Some("beef"), &[], &[]);
         assert_eq!(plan.token, direct);
     }

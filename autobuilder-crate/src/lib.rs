@@ -14,6 +14,7 @@
 //! top; see STATUS.toml for the remaining work.
 
 mod error;
+mod features;
 mod graph;
 mod lockfile;
 mod plan;
@@ -22,6 +23,7 @@ mod sysroot;
 mod token;
 
 pub use error::Error;
+pub use features::{ResolvedFeatures, resolve_features};
 pub use graph::{CrateGraph, FeatureMap, ResolvedCrate, resolve};
 pub use lockfile::{CrateSource, DepRef, LockedCrate, parse as parse_lockfile};
 pub use plan::{CompilePlan, CrateType, PlanOptions, compile_plan, lib_stem};

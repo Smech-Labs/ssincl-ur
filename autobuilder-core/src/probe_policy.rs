@@ -1294,6 +1294,8 @@ args = ["check"]
             serial: false,
             hardening: false,
             host_source_tree: None,
+            rust_features: Vec::new(),
+            rust_no_default_features: false,
         };
         let plan = policy.build_plan_for("demo", &PathBuf::from("/src"), &env);
         assert!(
@@ -1315,6 +1317,8 @@ args = ["check"]
             serial: false,
             hardening: false,
             host_source_tree: None,
+            rust_features: Vec::new(),
+            rust_no_default_features: false,
         }
     }
 
@@ -1462,6 +1466,8 @@ command = "/usr/bin/make"
             serial: false,
             hardening: false,
             host_source_tree: None,
+            rust_features: Vec::new(),
+            rust_no_default_features: false,
         };
         let plan = policy.build_plan_for("floory", &PathBuf::from("/src"), &env);
         let cflags = plan.env.iter().find(|(k, _)| k == "CFLAGS");
@@ -1503,6 +1509,8 @@ command = "/usr/bin/make"
             serial: false,
             hardening,
             host_source_tree: None,
+            rust_features: Vec::new(),
+            rust_no_default_features: false,
         };
         let cflags = |env: &BuildEnv| {
             ProbePolicy::builtin()
@@ -1541,6 +1549,8 @@ command = "/usr/bin/make"
             serial: false,
             hardening: true,
             host_source_tree: None,
+            rust_features: Vec::new(),
+            rust_no_default_features: false,
         };
         let plan = ProbePolicy::builtin().build_plan_for("autotools", &PathBuf::from("/src"), &env);
         let script = plan
@@ -1591,6 +1601,8 @@ command = "/usr/bin/make"
             serial: false,
             hardening: true,
             host_source_tree: None,
+            rust_features: Vec::new(),
+            rust_no_default_features: false,
         };
         let plan = ProbePolicy::builtin().build_plan_for("autotools", &PathBuf::from("/src"), &env);
         let get = |key: &str| {
@@ -1638,6 +1650,8 @@ command = "/usr/bin/make"
             serial: false,
             hardening: true,
             host_source_tree: None,
+            rust_features: Vec::new(),
+            rust_no_default_features: false,
         }
     }
 
@@ -1768,6 +1782,8 @@ command = "/usr/bin/make"
             serial: false,
             hardening: true,
             host_source_tree: None,
+            rust_features: Vec::new(),
+            rust_no_default_features: false,
         };
         let cflags = ProbePolicy::builtin()
             .build_plan_for("autotools", &PathBuf::from("/src"), &env)
@@ -1832,6 +1848,8 @@ command = "/usr/bin/make"
             serial: false,
             hardening: true,
             host_source_tree: None,
+            rust_features: Vec::new(),
+            rust_no_default_features: false,
         };
         let plan = ProbePolicy::builtin().build_plan_for("make", &PathBuf::from("/src"), &env);
         let args_of = |want: &str| -> Vec<String> {

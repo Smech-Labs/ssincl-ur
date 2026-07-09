@@ -22,5 +22,7 @@ pub fn build_env() -> BuildEnv {
         serial: false,
         hardening: true,
         host_source_tree: None,
+        rust_features: Vec::new(),
+        rust_no_default_features: false,
     }
 }

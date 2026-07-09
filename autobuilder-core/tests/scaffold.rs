@@ -1300,6 +1300,8 @@ fn probe_trait_object_safe_and_usable() {
         serial: false,
         hardening: true,
         host_source_tree: None,
+        rust_features: Vec::new(),
+        rust_no_default_features: false,
     };
     let plan = p.build_plan(tmp.path(), &env);
     assert_eq!(plan.source_tree, tmp.path());
