@@ -68,6 +68,10 @@ pub struct SingleCratePlan {
     /// The rustc argument vector, minus the trailing source path and
     /// `-o`/`--out-dir` the executor supplies.
     pub args: Vec<String>,
+    /// The rustc argument vector to compile the crate's test harness
+    /// (`rustc --test ...`), minus `-o <bin>` and the source path. The check
+    /// phase runs `<bin>` after compiling it.
+    pub test_args: Vec<String>,
     /// `rustlib:<name>` provide with the token in `abi`.
     pub provide: (Capability, ProvideAttrs),
     /// `rustlib:<dep>` requires, each at the dep's exact token.
@@ -150,6 +154,12 @@ pub fn plan_single_crate(
             _ => "lib".into(),
         },
     ];
+    // Cap upstream lints to `allow`: a crate's own #![deny(warnings)] (or
+    // similar) must not break the distro build/check on a newer rustc than the
+    // crate was written for. This is standard distro posture -- cargo caps
+    // lints for dependencies the same way.
+    args.push("--cap-lints".into());
+    args.push("allow".into());
     // Emit BOTH the .rlib (full, for linking) and the .rmeta (metadata, for
     // pipelined downstream compilation): a crate package that others link via
     // --extern must ship the .rmeta alongside the .rlib, exactly as rustc's
@@ -193,12 +203,37 @@ pub fn plan_single_crate(
         .map(|d| (Capability::rustlib(&d.ident), d.token.clone()))
         .collect();
 
+    // Args to compile the crate's own test harness (`rustc --test`), used by
+    // the check phase. `--test` produces a runnable test executable, so it
+    // takes NO --crate-type / --emit / -C metadata; it keeps the same
+    // edition, dep links, and features as the build.
+    let mut test_args: Vec<String> = vec!["--test".into(), "--crate-name".into(), self_ident.clone()];
+    test_args.push("--cap-lints".into());
+    test_args.push("allow".into());
+    if let Some(edition) = &manifest.edition {
+        test_args.push("--edition".into());
+        test_args.push(edition.clone());
+    }
+    test_args.push("--remap-path-prefix".into());
+    test_args.push(opts.remap_prefix.clone());
+    test_args.push("-L".into());
+    test_args.push(format!("dependency={}", opts.lib_dir));
+    for f in &feats {
+        test_args.push("--cfg".into());
+        test_args.push(format!("feature=\"{f}\""));
+    }
+    for d in &linked {
+        test_args.push("--extern".into());
+        test_args.push(format!("{}={}/lib{}-{}.rlib", d.ident, opts.lib_dir, d.ident, d.token));
+    }
+
     Ok(SingleCratePlan {
         crate_name: manifest.name.clone(),
         crate_type,
         token,
         lib_stem,
         args,
+        test_args,
         provide,
         requires,
     })
@@ -366,6 +401,11 @@ serde_derive = "1.0.200"
         let emit = plan.args.iter().position(|a| a == "--emit").unwrap();
         assert_eq!(plan.args[emit + 1], "metadata,link");
         assert_eq!(plan.lib_stem, format!("libserde-{}", plan.token));
+        // The test harness args: --test, no --emit/-C metadata, same deps.
+        assert!(plan.test_args.iter().any(|a| a == "--test"));
+        assert!(!plan.test_args.iter().any(|a| a == "--emit"));
+        assert!(!plan.test_args.iter().any(|a| a == "--crate-type"));
+        assert!(plan.test_args.iter().any(|a| a.starts_with("serde_derive=")));
     }
 
     #[test]

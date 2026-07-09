@@ -2368,11 +2368,11 @@ fn collect_build_plans(
                         &source_tree_in_sandbox,
                         &env,
                     )),
-                    None => ProbePolicy::active().check_phase_for(
-                        p.name(),
-                        &source_tree_in_sandbox,
-                        &env,
-                    ),
+                    None => ProbePolicy::active()
+                        .check_phase_for(p.name(), &source_tree_in_sandbox, &env)
+                        // Fall back to a probe-provided dynamic check (rustcrate's
+                        // `rustc --test`) when no config check exists.
+                        .or_else(|| p.check_command(&source_tree_in_sandbox, &env)),
                 }
             } else {
                 None

@@ -35,7 +35,10 @@ pub fn probe_default_parser(probe_name: &str) -> &'static str {
     match probe_name {
         "cmake" => "cmake",
         "meson" => "meson",
-        "cargo" => "cargo",
+        // rustcrate's `rustc --test` emits the same libtest output as
+        // `cargo test` ("test result: ok. N passed; ..."), so it parses
+        // with the cargo runner.
+        "cargo" | "rustcrate" => "cargo",
         // autotools, make, and anything else route through the make chain.
         _ => "make",
     }
@@ -186,6 +189,7 @@ mod tests {
         assert_eq!(probe_default_parser("cmake"), "cmake");
         assert_eq!(probe_default_parser("meson"), "meson");
         assert_eq!(probe_default_parser("cargo"), "cargo");
+        assert_eq!(probe_default_parser("rustcrate"), "cargo");
     }
 
     #[test]

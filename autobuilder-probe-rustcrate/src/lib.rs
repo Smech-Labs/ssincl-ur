@@ -85,6 +85,12 @@ fn failing_plan(source_tree: &Path, env: &BuildEnv, message: String) -> BuildPla
     }
 }
 
+/// Single-quote a shell word (wrap in `'...'`, escaping embedded quotes) so a
+/// `sh -c` script passes rustc args -- including `--cfg feature="std"` -- verbatim.
+fn shq(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 /// The plan env: SOURCE_DATE_EPOCH (a required reproducibility invariant the
 /// runner enforces) plus any recipe `[env]` extras.
 fn canonical_env(env: &BuildEnv) -> Vec<(String, String)> {
@@ -184,6 +190,45 @@ impl Probe for RustcrateProbe {
             sysroot: env.sysroot.clone(),
             work_dir: None,
         }
+    }
+
+    fn check_command(&self, source_tree: &Path, env: &BuildEnv) -> Option<Command> {
+        // The check (post-gate, non-fatal): compile the crate's own test
+        // harness with `rustc --test` -- same edition/deps/features as the
+        // build -- then run it. There is no cargo here, so `cargo test` is not
+        // an option; this is the rustc-driven equivalent.
+        let host_src = env.host_source_tree.as_deref().unwrap_or(source_tree);
+        let text = fs::read_to_string(host_src.join("Cargo.toml")).ok()?;
+        let manifest = parse_manifest(&text).ok()?;
+        let triple = target_triple(&env.arch);
+        let available = match &env.sysroot {
+            Some(root) => scan_staged_deps(&rustlib_lib_dir(root, &triple)),
+            None => Default::default(),
+        };
+        let libdir = insandbox_rustlib_lib_dir(&triple);
+        let opts = PlanOptions {
+            lib_dir: libdir.clone(),
+            remap_prefix: "/build=.".to_string(),
+        };
+        let plan =
+            plan_single_crate(&manifest, &available, RUSTC_TOKEN_VERSION, None, &[], &opts).ok()?;
+
+        let testbin = source_tree.join("rustcrate-check-testbin").display().to_string();
+        let crate_root = source_tree.join("src/lib.rs").display().to_string();
+        // rustc --test <args> -o <bin> <root>; then run <bin> (libstd.so lives
+        // in the rustlib dir, so point the loader there).
+        let mut compile: Vec<String> = vec!["/usr/bin/rustc".to_string()];
+        compile.extend(plan.test_args);
+        compile.push("-o".into());
+        compile.push(testbin.clone());
+        compile.push(crate_root);
+        let compile_str = compile.iter().map(|a| shq(a)).collect::<Vec<_>>().join(" ");
+        let script = format!(
+            "{compile_str} && LD_LIBRARY_PATH={} {}",
+            shq(&libdir),
+            shq(&testbin)
+        );
+        Some(Command::new("/bin/sh").arg("-c").arg(script))
     }
 }
 

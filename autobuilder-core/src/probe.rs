@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use pkg_build::BuildPlan;
+use pkg_build::{BuildPlan, Command};
 
 /// A glob-shaped owned-file claim. Pattern shape mirrors the
 /// `autobuilder-classify` glob alphabet (`*`, `**`, literal segments)
@@ -175,6 +175,16 @@ pub trait Probe: Send + Sync {
     /// Must be deterministic: identical inputs -> identical output
     /// bytes when serialized.
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan;
+
+    /// A post-gate, non-fatal check command for a probe whose test harness is
+    /// dynamic and cannot be expressed as static `[probe.<name>.check]` config
+    /// -- the rustcrate probe's `rustc --test`, which needs the same computed
+    /// `--extern` links as the build. Default `None`; config-driven probes
+    /// keep using their config table. The pipeline consults this only when
+    /// neither a recipe `[check].command` nor a config check applies.
+    fn check_command(&self, _source_tree: &Path, _env: &BuildEnv) -> Option<Command> {
+        None
+    }
 }
 
 #[cfg(test)]
