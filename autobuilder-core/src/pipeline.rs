@@ -614,6 +614,16 @@ pub fn run_with_progress(
         tree.recipe.rust.default_features,
     );
 
+    // Naming gate: a rustlib-only crate library package (a `rustlib` subpackage
+    // and no `bin`) must carry the `rust-` prefix so compiled crate packages are
+    // namespaced away from non-Rust ones (rust-libc the crate vs a libc C
+    // library). A tool that ships a binary (ca-trust) is exempt. The crate's own
+    // name -- and thus its rustlib: capability and .rlib -- is unaffected; only
+    // the package name is prefixed. See docs/design/rust-packaging.md.
+    if is_rustlib_only(&manifests) && !identity.name.starts_with("rust-") {
+        return Err(Error::RustlibPackageNaming { name: identity.name.clone() });
+    }
+
     eprintln!("autobuilder-core: emitted {} manifest(s):", manifests.len());
     for m in &manifests {
         let p = &m.package;
@@ -2331,6 +2341,17 @@ fn make_probe_args(tree: &UpstreamTree, probe: &str) -> Vec<String> {
 /// see docs/design/rustlib-capability.md. Deterministic: it is the pinned
 /// `rust` package `version-release` from the closure, not a runtime probe.
 /// Empty when no `rust` package is staged (host-toolchain builds).
+/// Whether the built package is a rustlib-only crate library: it ships a
+/// `rustlib` subpackage and no `bin`. Such a package is a compiled dependency
+/// crate (or proc-macro), never a user-facing tool, so the naming gate requires
+/// the `rust-` prefix. A package that also produces a `bin` (a Rust tool like
+/// ca-trust) is exempt.
+fn is_rustlib_only(manifests: &[Manifest]) -> bool {
+    let has_rustlib = manifests.iter().any(|m| m.package.subpkg == "rustlib");
+    let has_bin = manifests.iter().any(|m| m.package.subpkg == "bin");
+    has_rustlib && !has_bin
+}
+
 fn rust_toolchain_version(closure_manifests: &[Manifest]) -> String {
     closure_manifests
         .iter()
@@ -3322,6 +3343,25 @@ mod skeleton_prune_tests {
                 value: "0".repeat(128),
             },
         }
+    }
+
+    #[test]
+    fn is_rustlib_only_flags_libraries_not_tools() {
+        let mut lib = closure_manifest("sha2", &[]);
+        lib.package.subpkg = "rustlib".into();
+        // A rustlib subpkg with no bin -> rustlib-only (needs rust- prefix).
+        assert!(is_rustlib_only(&[lib.clone()]));
+
+        // A rustlib alongside a bin (a tool) is exempt.
+        let mut bin = closure_manifest("ca-trust", &[]);
+        bin.package.subpkg = "bin".into();
+        assert!(!is_rustlib_only(&[lib.clone(), bin.clone()]));
+        assert!(!is_rustlib_only(&[bin]));
+
+        // No rustlib at all -> not a crate package.
+        let mut data = closure_manifest("thing", &[]);
+        data.package.subpkg = "data".into();
+        assert!(!is_rustlib_only(&[data]));
     }
 
     #[test]

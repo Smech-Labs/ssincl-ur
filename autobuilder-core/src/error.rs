@@ -202,6 +202,11 @@ pub enum Error {
     )]
     EmptyInstall { probes: Vec<String> },
 
+    #[error(
+        "package {name:?} builds a rustlib-only crate library (a `rustlib` subpackage, no `bin`) so it must be named with a `rust-` prefix (e.g. `rust-{name}`) to namespace it away from non-Rust packages -- see docs/design/rust-packaging.md"
+    )]
+    RustlibPackageNaming { name: String },
+
     #[error("license discovery failed: {message}")]
     LicenseDiscovery { message: String },
 
