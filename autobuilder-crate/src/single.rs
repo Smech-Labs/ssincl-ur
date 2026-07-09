@@ -49,6 +49,10 @@ pub struct CargoManifest {
     pub edition: Option<String>,
     pub proc_macro: bool,
     pub deps: Vec<CargoDep>,
+    /// `[build-dependencies]` -- crates the build SCRIPT links (e.g. autocfg),
+    /// distinct from `deps` (the crate's own). Staged + `--extern`ed for the
+    /// build-script compile only, not the crate.
+    pub build_deps: Vec<CargoDep>,
     /// `[package].build` -- an explicit build-script path. `None` means cargo's
     /// default (a `build.rs` at the crate root, if present). The probe combines
     /// this with a file-existence check.
@@ -80,6 +84,10 @@ pub struct SingleCratePlan {
     /// (`rustc --test ...`), minus `-o <bin>` and the source path. The check
     /// phase runs `<bin>` after compiling it.
     pub test_args: Vec<String>,
+    /// Dep-link args for compiling the build SCRIPT (`-L dependency=...` plus
+    /// `--extern <build-dep>=...` per resolved `[build-dependencies]`). Empty
+    /// when the script has no build-dependencies.
+    pub build_script_args: Vec<String>,
     /// `rustlib:<name>` provide with the token in `abi`.
     pub provide: (Capability, ProvideAttrs),
     /// `rustlib:<dep>` requires, each at the dep's exact token.
@@ -96,6 +104,35 @@ fn crate_ident(name: &str) -> String {
 fn dep_extern(d: &DepArtifact, lib_dir: &str) -> String {
     let ext = if d.proc_macro { "so" } else { "rlib" };
     format!("{}={}/lib{}-{}.{}", d.ident, lib_dir, d.ident, d.token, ext)
+}
+
+/// Resolve a `[dependencies]`/`[build-dependencies]` list to the staged
+/// artifacts, by rustc ident. Optional deps are skipped (v0: no feature
+/// resolution -- linking one just because its crate is staged is wrong, e.g.
+/// cfg-if's rustc-dep-of-std optionals sit in the std sysroot). A non-optional
+/// dep absent from `available` is a hard error. Result is sorted by ident.
+fn link_deps(
+    of: &str,
+    deps: &[CargoDep],
+    available: &BTreeMap<String, DepArtifact>,
+) -> Result<Vec<DepArtifact>, Error> {
+    let mut linked: Vec<DepArtifact> = Vec::new();
+    for dep in deps {
+        if dep.optional {
+            continue;
+        }
+        match available.get(&crate_ident(&dep.crate_name)) {
+            Some(art) => linked.push(art.clone()),
+            None => {
+                return Err(Error::UnresolvedDependency {
+                    of: of.to_string(),
+                    dep: dep.crate_name.clone(),
+                });
+            }
+        }
+    }
+    linked.sort_by(|a, b| a.ident.cmp(&b.ident));
+    Ok(linked)
 }
 
 /// Plan a single crate package build.
@@ -117,32 +154,10 @@ pub fn plan_single_crate(
     features: &[String],
     opts: &PlanOptions,
 ) -> Result<SingleCratePlan, Error> {
-    // Resolve each Cargo.toml dependency to a staged artifact by its rustc
-    // ident (the form the .rlib filename carries).
-    let mut linked: Vec<DepArtifact> = Vec::new();
-    for dep in &manifest.deps {
-        // v0: optional deps are gated behind features we do not yet resolve
-        // (cargo-metadata feature unification is a follow-on). Linking one
-        // just because its crate is staged is wrong -- cfg-if's optional
-        // compiler_builtins / rustc_std_workspace_core (the rustc-dep-of-std
-        // feature, off in a normal build) are present in the std sysroot but
-        // must NOT link. So skip every optional dep until features are
-        // resolved.
-        if dep.optional {
-            continue;
-        }
-        let ident = crate_ident(&dep.crate_name);
-        match available.get(&ident) {
-            Some(art) => linked.push(art.clone()),
-            None => {
-                return Err(Error::UnresolvedDependency {
-                    of: manifest.name.clone(),
-                    dep: dep.crate_name.clone(),
-                });
-            }
-        }
-    }
-    linked.sort_by(|a, b| a.ident.cmp(&b.ident));
+    // Resolve the crate's dependencies and (separately) the build script's
+    // dependencies to staged artifacts by rustc ident.
+    let linked = link_deps(&manifest.name, &manifest.deps, available)?;
+    let build_linked = link_deps(&manifest.name, &manifest.build_deps, available)?;
 
     let dep_tokens: Vec<String> = linked.iter().map(|d| d.token.clone()).collect();
     let token = compute_token(
@@ -240,6 +255,22 @@ pub fn plan_single_crate(
         test_args.push(dep_extern(d, &opts.lib_dir));
     }
 
+    // Args to compile the crate's `build.rs` (when it has one). A build script
+    // is a plain host binary; it links its own `[build-dependencies]` via
+    // --extern (e.g. num-traits' build.rs links autocfg). It carries NO
+    // -C metadata / --emit / --crate-type beyond the probe's `--crate-name
+    // build_script_build`; the probe adds those. This is only the dep-linkage
+    // (-L + --extern per build-dep), empty when the script has no build-deps.
+    let mut build_script_args: Vec<String> = Vec::new();
+    if !build_linked.is_empty() {
+        build_script_args.push("-L".into());
+        build_script_args.push(format!("dependency={}", opts.lib_dir));
+        for d in &build_linked {
+            build_script_args.push("--extern".into());
+            build_script_args.push(dep_extern(d, &opts.lib_dir));
+        }
+    }
+
     Ok(SingleCratePlan {
         crate_name: manifest.name.clone(),
         crate_type,
@@ -247,6 +278,7 @@ pub fn plan_single_crate(
         lib_stem,
         args,
         test_args,
+        build_script_args,
         provide,
         requires,
     })
@@ -259,6 +291,8 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
         package: RawPackage,
         #[serde(default)]
         dependencies: BTreeMap<String, RawDep>,
+        #[serde(default, rename = "build-dependencies")]
+        build_dependencies: BTreeMap<String, RawDep>,
         #[serde(default)]
         lib: Option<RawLib>,
     }
@@ -299,18 +333,21 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
         },
     }
 
+    fn to_deps(raw: BTreeMap<String, RawDep>) -> Vec<CargoDep> {
+        raw.into_iter()
+            .map(|(key, d)| match d {
+                RawDep::Version(_) => CargoDep { crate_name: key, optional: false },
+                RawDep::Table { package, optional } => CargoDep {
+                    crate_name: package.unwrap_or(key),
+                    optional,
+                },
+            })
+            .collect()
+    }
+
     let raw: Raw = toml::from_str(text).map_err(|e| Error::Parse(e.to_string()))?;
-    let deps = raw
-        .dependencies
-        .into_iter()
-        .map(|(key, d)| match d {
-            RawDep::Version(_) => CargoDep { crate_name: key, optional: false },
-            RawDep::Table { package, optional } => CargoDep {
-                crate_name: package.unwrap_or(key),
-                optional,
-            },
-        })
-        .collect();
+    let deps = to_deps(raw.dependencies);
+    let build_deps = to_deps(raw.build_dependencies);
     let build_script = match raw.package.build {
         Some(BuildField::Path(p)) => Some(p),
         // `build = false` disables the script; a bare bool is not a path.
@@ -322,6 +359,7 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
         edition: raw.package.edition,
         proc_macro: raw.lib.map(|l| l.proc_macro).unwrap_or(false),
         deps,
+        build_deps,
         build_script,
     })
 }
@@ -503,6 +541,59 @@ cfg-if = "1"
             plan.requires,
             vec![(Capability::rustlib("paste"), "cafe1234".to_string())]
         );
+    }
+
+    #[test]
+    fn build_dependencies_link_the_build_script_not_the_crate() {
+        // num-traits' build.rs links autocfg (a [build-dependencies] entry).
+        // That dep must appear in build_script_args (-L + --extern) and MUST
+        // NOT contaminate the crate's own compile args, requires, or token.
+        let m = parse_manifest(
+            r#"
+[package]
+name = "num-traits"
+version = "0.2.19"
+build = "build.rs"
+
+[build-dependencies]
+autocfg = "1"
+"#,
+        )
+        .unwrap();
+        assert_eq!(m.build_deps.len(), 1);
+        assert_eq!(m.build_deps[0].crate_name, "autocfg");
+        let plan =
+            plan_single_crate(&m, &avail(&[("autocfg", "0badcafe0badcafe")]), "1.90.0", None, &[], &opts())
+                .unwrap();
+        // The build script links autocfg...
+        assert!(
+            plan.build_script_args.iter().any(|a| a
+                == "autocfg=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libautocfg-0badcafe0badcafe.rlib"),
+            "build_script_args: {:?}",
+            plan.build_script_args
+        );
+        assert!(plan.build_script_args.iter().any(|a| a == "--extern"));
+        // ...but the crate itself does not link or require it (build-dep only).
+        assert!(!plan.args.iter().any(|a| a.starts_with("autocfg=")));
+        assert!(plan.requires.is_empty());
+    }
+
+    #[test]
+    fn no_build_dependencies_means_empty_build_script_args() {
+        let m = parse_manifest("[package]\nname = \"x\"\nversion = \"1\"\nbuild = \"build.rs\"\n").unwrap();
+        assert!(m.build_deps.is_empty());
+        let plan = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], &opts()).unwrap();
+        assert!(plan.build_script_args.is_empty());
+    }
+
+    #[test]
+    fn missing_nonoptional_build_dep_is_an_error() {
+        let m = parse_manifest(
+            "[package]\nname = \"x\"\nversion = \"1\"\nbuild = \"build.rs\"\n\n[build-dependencies]\nautocfg = \"1\"\n",
+        )
+        .unwrap();
+        let err = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], &opts()).unwrap_err();
+        assert!(matches!(err, Error::UnresolvedDependency { .. }), "got: {err:?}");
     }
 
     #[test]

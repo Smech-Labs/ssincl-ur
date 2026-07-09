@@ -149,6 +149,7 @@ fn cargo_build_env(
 /// v0: the build script is compiled std-only (no build-dependencies).
 fn buildrs_script(
     base_args: &[String],
+    build_script_args: &[String],
     manifest: &autobuilder_crate::CargoManifest,
     arch: &str,
     triple: &str,
@@ -163,10 +164,18 @@ fn buildrs_script(
     s.push_str("set -eux\n");
     s.push_str("BS=/build/rustcrate-buildrs\n");
     s.push_str("mkdir -p \"$BS/out\"\n");
-    // 1. Compile the build script (std-only).
+    // 1. Compile the build script. It links its own [build-dependencies]
+    //    (build_script_args = -L + --extern per staged build-dep), otherwise
+    //    std-only.
+    let bs_deps = build_script_args
+        .iter()
+        .map(|a| shq(a))
+        .collect::<Vec<_>>()
+        .join(" ");
     s.push_str(&format!(
-        "/usr/bin/rustc --edition {} --crate-name build_script_build -o \"$BS/script\" {}\n",
+        "/usr/bin/rustc --edition {} --crate-name build_script_build {} -o \"$BS/script\" {}\n",
         shq(edition),
+        bs_deps,
         shq(bs_path),
     ));
     // 2. Export the cargo env, then run the script (cwd = /build), capturing stdout.
@@ -291,7 +300,7 @@ impl Probe for RustcrateProbe {
         let build_phase = match build_script_rel(&manifest, host_src) {
             Some(bs_rel) => {
                 let bs_path = source_tree.join(&bs_rel).display().to_string();
-                let script = buildrs_script(&plan.args, &manifest, &env.arch, &triple, &bs_path, &out_dir, &crate_root);
+                let script = buildrs_script(&plan.args, &plan.build_script_args, &manifest, &env.arch, &triple, &bs_path, &out_dir, &crate_root);
                 Phase::Build(Command::new("/bin/sh").arg("-c").arg(script))
             }
             None => Phase::Build(
@@ -482,6 +491,42 @@ mod tests {
             }
             other => panic!("expected a failing Build, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn build_rs_with_build_deps_links_the_script_against_the_dep() {
+        // A crate whose build.rs itself links a [build-dependencies] crate
+        // (num-traits' build.rs -> autocfg). The staged build-dep must appear
+        // on the build-script compile line, not the crate compile.
+        let sysroot = TempDir::new().unwrap();
+        let rustlib = sysroot.path().join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib");
+        fs::create_dir_all(&rustlib).unwrap();
+        fs::write(rustlib.join("libautocfg-0badcafe0badcafe.rlib"), b"").unwrap();
+
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n\n[build-dependencies]\nautocfg = \"1\"\n",
+        );
+        write(&td.path().join("src/lib.rs"), "pub fn f() {}\n");
+        write(&td.path().join("build.rs"), "fn main() {}\n");
+
+        let staging = TempDir::new().unwrap();
+        let env = env_with_sysroot(sysroot.path(), staging.path());
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+
+        // The orchestrated build phase is `sh -c <script>`; the script's
+        // build_script_build rustc line links autocfg via --extern.
+        let build = plan.phases.iter().find_map(|p| match p {
+            Phase::Build(c) => Some(c),
+            _ => None,
+        });
+        let script = build.and_then(|c| c.args.last()).cloned().unwrap_or_default();
+        assert!(script.contains("build_script_build"), "not a build.rs plan: {script}");
+        assert!(
+            script.contains("autocfg=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libautocfg-0badcafe0badcafe.rlib"),
+            "build script must link the build-dep: {script}"
+        );
     }
 
     #[test]
