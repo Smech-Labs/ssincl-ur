@@ -53,9 +53,13 @@ pub fn apply_rustlib_autodep(
 }
 
 /// A `rustlib:` provide from a staged artifact path, or `None` if the path is
-/// not a token-stamped crate `.rlib` under the rustlib tree.
+/// not a token-stamped crate link artifact under the rustlib tree -- a library
+/// crate's `.rlib` or a proc-macro crate's `.so` (proc-macros compile to a host
+/// dylib). The `.rmeta` is skipped: the `.rlib`/`.so` carries the same ident +
+/// token, so matching it too would just re-insert the identical provide.
 fn rustlib_provide_from_path(path: &str) -> Option<(Capability, ProvideAttrs)> {
-    if !path.contains("/lib/rustlib/") || !path.ends_with(".rlib") {
+    let is_artifact = path.ends_with(".rlib") || path.ends_with(".so");
+    if !path.contains("/lib/rustlib/") || !is_artifact {
         return None;
     }
     let fname = path.rsplit('/').next()?;
@@ -164,6 +168,22 @@ mod tests {
         // The data subpkg is untouched.
         assert!(manifests[1].deps.provides.is_empty());
         assert!(manifests[1].deps.requires.is_empty());
+    }
+
+    #[test]
+    fn proc_macro_so_emits_a_rustlib_provide() {
+        // A proc-macro crate compiles to lib<ident>-<token>.so (a host dylib),
+        // not an .rlib; it must still provide rustlib:<crate>.
+        let src = TempDir::new().unwrap();
+        let mut manifests = vec![manifest(
+            "rustlib",
+            &["/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libpaste-2037430dc7c7660e.so"],
+        )];
+        apply_rustlib_autodep(&mut manifests, src.path(), None, "x86_64");
+        assert_eq!(
+            manifests[0].deps.provides.get(&Capability::rustlib("paste")).and_then(|a| a.abi.as_deref()),
+            Some("2037430dc7c7660e")
+        );
     }
 
     #[test]

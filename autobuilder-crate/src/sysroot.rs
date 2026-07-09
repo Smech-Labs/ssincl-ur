@@ -33,14 +33,17 @@ pub fn insandbox_rustlib_lib_dir(triple: &str) -> String {
     format!("/usr/lib/rustlib/{triple}/lib")
 }
 
-/// Parse a crate `.rlib`/`.rmeta` filename into its ident and token.
-/// `lib<ident>-<token>.rlib` -> `DepArtifact { ident, token }`. An ident is
-/// `[a-z0-9_]` (rustc-normalized, no hyphens), so the *last* `-` separates it
-/// from the token. Returns `None` for anything not shaped like a token-
-/// stamped crate artifact (std ships some, e.g. `libstd-<hash>.rlib`, which
-/// parse fine and are legitimately available).
+/// Parse a crate artifact filename into its ident and token. Handles a library
+/// crate's `.rlib`/`.rmeta` and a **proc-macro** crate's `.so` (proc-macros
+/// compile to a host dylib, not an rlib): `lib<ident>-<token>.<ext>` ->
+/// `DepArtifact { ident, token }`. An ident is `[a-z0-9_]` (rustc-normalized,
+/// no hyphens), so the *last* `-` separates it from the token. Returns `None`
+/// for anything not shaped like a token-stamped crate artifact.
 pub fn parse_rlib_filename(fname: &str) -> Option<DepArtifact> {
-    let stem = fname.strip_suffix(".rlib").or_else(|| fname.strip_suffix(".rmeta"))?;
+    let stem = fname
+        .strip_suffix(".rlib")
+        .or_else(|| fname.strip_suffix(".rmeta"))
+        .or_else(|| fname.strip_suffix(".so"))?;
     let rest = stem.strip_prefix("lib")?;
     let (ident, token) = rest.rsplit_once('-')?;
     if ident.is_empty() || token.is_empty() {
@@ -94,6 +97,11 @@ mod tests {
         assert_eq!(
             parse_rlib_filename("libcfg_if-deadbeef.rmeta"),
             Some(DepArtifact { ident: "cfg_if".into(), token: "deadbeef".into() })
+        );
+        // A proc-macro crate's host dylib.
+        assert_eq!(
+            parse_rlib_filename("libpaste-2037430dc7c7660e.so"),
+            Some(DepArtifact { ident: "paste".into(), token: "2037430dc7c7660e".into() })
         );
     }
 

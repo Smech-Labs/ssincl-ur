@@ -853,6 +853,14 @@ fn scan_sonames(
     let mut provided = BTreeSet::new();
     let mut needed = BTreeSet::new();
     for entry in files {
+        // Rust crate artifacts under the rustlib tree (a proc-macro `.so`, an
+        // `.rlib`) are NOT system shared libraries: their ABI is the `rustlib:`
+        // capability (metadata hash), emitted by the rustlib autodep. Skip them
+        // here so a proc-macro `.so` never emits a spurious `soname:` provide or
+        // pulls host `soname:` requires (libc/libgcc_s/...).
+        if entry.path().starts_with("/usr/lib/rustlib/") {
+            continue;
+        }
         match entry {
             FileEntry::Regular(r) => {
                 let on_disk = merged_root.join(r.path.trim_start_matches('/'));
