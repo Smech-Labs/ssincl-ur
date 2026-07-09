@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use autobuilder_rebuild::{Soname, classify_provides, classify_requires};
+use autobuilder_rebuild::{AbiCap, classify_provides_caps, classify_requires_caps};
 use pkg_format::Manifest;
 
 pub mod config;
@@ -27,15 +27,16 @@ pub mod db;
 pub mod seed;
 pub mod watch;
 
-/// A recipe's soname surface at its latest N-V-R in a repo: the union of
-/// provides and requires across every subpackage of that build.
+/// A recipe's ABI-capability surface at its latest N-V-R in a repo: the union
+/// of provides and requires (soname + rustlib) across every subpackage of that
+/// build.
 #[derive(Debug, Clone)]
 pub struct RecipeAbi {
     pub recipe: String,
     pub version: String,
     pub release: u32,
-    pub provides: BTreeSet<Soname>,
-    pub requires: BTreeSet<Soname>,
+    pub provides: BTreeSet<AbiCap>,
+    pub requires: BTreeSet<AbiCap>,
 }
 
 impl RecipeAbi {
@@ -223,8 +224,8 @@ impl RepoAbi {
         Self { recipes }
     }
 
-    /// Union of every soname provided by any winner in this repo.
-    pub fn provided_sonames(&self) -> BTreeSet<Soname> {
+    /// Union of every ABI capability provided by any winner in this repo.
+    pub fn provided_caps(&self) -> BTreeSet<AbiCap> {
         self.recipes
             .values()
             .flat_map(|r| r.provides.iter().cloned())
@@ -297,8 +298,8 @@ fn union_abi(recipe: &str, version: &str, release: u32, metas: &[Manifest]) -> R
     let mut provides = BTreeSet::new();
     let mut requires = BTreeSet::new();
     for m in metas {
-        provides.extend(classify_provides(m));
-        requires.extend(classify_requires(m));
+        provides.extend(classify_provides_caps(m));
+        requires.extend(classify_requires_caps(m));
     }
     RecipeAbi {
         recipe: recipe.to_string(),
@@ -338,35 +339,37 @@ fn cmp_nvr(a: &(String, u32), b: &(String, u32)) -> std::cmp::Ordering {
     pkg_resolve::cmp_nvr(&a.0, a.1 as u64, &b.0, b.1 as u64)
 }
 
-/// Why a required soname is unsatisfied by the repo winner set.
+/// Why a required ABI capability is unsatisfied by the repo winner set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DriftKind {
-    /// A pinned winner provides a same-base soname at a *different* version
-    /// than the consumer requires -- the dependency's soname was bumped and
-    /// the old one is gone from the winner set. This is the actionable
-    /// signal: rebuild the consumer (release bump) against the new ABI. It
-    /// takes precedence over floor-satisfaction, because the frozen floor
-    /// can still list the pre-bump provider that the pin has superseded.
+    /// A pinned winner provides a same-base capability at a *different* token
+    /// than the consumer requires -- the dependency's soname was bumped, or a
+    /// crate was rebuilt to a new metadata hash (a rustlib bump / rustc
+    /// epoch), and the old token is gone from the winner set. This is the
+    /// actionable signal: rebuild the consumer (release bump) against the new
+    /// ABI. It takes precedence over floor-satisfaction, because the frozen
+    /// floor can still list the pre-bump provider that the pin has superseded.
     Stale,
-    /// No winner provides the soname, no winner provides a same-base bumped
-    /// one, and the floor does not provide it either. The provider is either
-    /// genuinely missing/broken or lives in a repo not scanned here (e.g. a
-    /// toolchain runtime lib outside the given --repo). Informational, not
-    /// rebuild-due -- widen the scanned chain or the floor to resolve it.
+    /// No winner provides the capability, no winner provides a same-base
+    /// bumped one, and the floor does not provide it either. The provider is
+    /// either genuinely missing/broken or lives in a repo not scanned here
+    /// (e.g. a toolchain runtime lib outside the given --repo). Informational,
+    /// not rebuild-due -- widen the scanned chain or the floor to resolve it.
     Missing,
 }
 
-/// One unsatisfied soname requirement of one repo winner.
+/// One unsatisfied ABI-capability requirement of one repo winner.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Drift {
     pub recipe: String,
     pub nvr: String,
-    pub soname: Soname,
+    pub cap: AbiCap,
     pub kind: DriftKind,
-    /// A repo winner providing a same-base soname at a *different* version
-    /// (e.g. `nettle` provides `libhogweed.so.7` when the unsatisfied
-    /// require is `libhogweed.so.6`) -- the likely rebuild-ABI source.
+    /// A repo winner providing a same-base capability at a *different* token
+    /// (e.g. `nettle` provides `libhogweed.so.7` when the unsatisfied require
+    /// is `libhogweed.so.6`; or a crate rebuilt to a new hash) -- the likely
+    /// rebuild-ABI source.
     pub bumped_provider: Option<String>,
     /// The current N-V-R of `bumped_provider` in the winner set (the bump
     /// that stranded this consumer) -- the dedup key a seeder rebuilds
@@ -376,25 +379,28 @@ pub struct Drift {
 }
 
 /// Compute ABI drift over the pinned winner set. For each winner's required
-/// soname `S` not provided by any winner:
+/// capability `C` (soname or rustlib) not provided by any winner:
 ///
-/// 1. If a winner provides a same-base soname at a different version, `S`
+/// 1. If a winner provides a same-base capability at a different token, `C`
 ///    was bumped out -> STALE (rebuild-due). Checked first, so a floor that
-///    still lists the pre-bump provider cannot mask a real bump.
-/// 2. Else if the floor provides `S`, it is satisfied at build time by an
+///    still lists the pre-bump provider cannot mask a real bump. For a
+///    soname this is a `.so.` major move; for a rustlib it is a crate rebuilt
+///    to a new metadata hash (a crate bump, a dep-hash ripple, or a rustc
+///    epoch) -- the obsolete-`.rlib` signal.
+/// 2. Else if the floor provides `C`, it is satisfied at build time by an
 ///    unbumped toolchain/floor library -> not drift (skipped).
 /// 3. Else -> MISSING (provider absent from the scanned winners and floor).
 ///
 /// Result is sorted for determinism.
 pub fn compute_drift(repo: &RepoAbi, floor: &RepoAbi) -> Vec<Drift> {
-    let repo_provides = repo.provided_sonames();
-    let floor_provides = floor.provided_sonames();
+    let repo_provides = repo.provided_caps();
+    let floor_provides = floor.provided_caps();
 
-    let mut providers_by_base: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut providers_by_base: BTreeMap<(String, String), BTreeSet<&str>> = BTreeMap::new();
     for r in repo.recipes.values() {
-        for s in &r.provides {
+        for c in &r.provides {
             providers_by_base
-                .entry(soname_base(s))
+                .entry(c.base_key())
                 .or_default()
                 .insert(r.recipe.as_str());
         }
@@ -402,20 +408,20 @@ pub fn compute_drift(repo: &RepoAbi, floor: &RepoAbi) -> Vec<Drift> {
 
     let mut out = Vec::new();
     for r in repo.recipes.values() {
-        for s in &r.requires {
-            if repo_provides.contains(s) {
+        for c in &r.requires {
+            if repo_provides.contains(c) {
                 continue;
             }
-            // A same-base provider at a different version means the base
-            // library exists but its soname moved -- the definitive bump
-            // signal. A self-provide (the recipe providing S's base in
+            // A same-base provider at a different token means the base
+            // capability exists but its ABI moved -- the definitive bump
+            // signal. A self-provide (the recipe providing C's base in
             // another subpackage) was already excluded by repo_provides.
             let bumped_provider = providers_by_base
-                .get(soname_base(s))
+                .get(&c.base_key())
                 .and_then(|set| set.iter().next().map(|p| p.to_string()));
             let kind = if bumped_provider.is_some() {
                 DriftKind::Stale
-            } else if floor_provides.contains(s) {
+            } else if floor_provides.contains(c) {
                 continue; // satisfied by an unbumped floor/toolchain library
             } else {
                 DriftKind::Missing
@@ -427,7 +433,7 @@ pub fn compute_drift(repo: &RepoAbi, floor: &RepoAbi) -> Vec<Drift> {
             out.push(Drift {
                 recipe: r.recipe.clone(),
                 nvr: r.nvr(),
-                soname: s.clone(),
+                cap: c.clone(),
                 kind,
                 bumped_provider,
                 provider_nvr,
@@ -437,16 +443,9 @@ pub fn compute_drift(repo: &RepoAbi, floor: &RepoAbi) -> Vec<Drift> {
     out.sort_by(|a, b| {
         a.recipe
             .cmp(&b.recipe)
-            .then_with(|| a.soname.as_str().cmp(b.soname.as_str()))
+            .then_with(|| a.cap.wire().cmp(&b.cap.wire()))
     });
     out
-}
-
-/// The base of a soname: everything before `.so.<version>`
-/// (`libhogweed.so.6` -> `libhogweed`). Whole string if it has no `.so.`.
-fn soname_base(s: &Soname) -> &str {
-    let raw = s.as_str();
-    raw.rsplit_once(".so.").map(|(b, _)| b).unwrap_or(raw)
 }
 
 #[cfg(test)]
@@ -464,8 +463,26 @@ mod tests {
             recipe: recipe.into(),
             version: version.into(),
             release,
-            provides: provides.iter().map(|s| Soname::from(*s)).collect(),
-            requires: requires.iter().map(|s| Soname::from(*s)).collect(),
+            provides: provides.iter().map(|s| AbiCap::soname(s)).collect(),
+            requires: requires.iter().map(|s| AbiCap::soname(s)).collect(),
+        }
+    }
+
+    /// A recipe whose ABI surface is rustlib crate capabilities: `(crate,
+    /// hash)` pairs for provides and requires.
+    fn abi_rustlib(
+        recipe: &str,
+        version: &str,
+        release: u32,
+        provides: &[(&str, &str)],
+        requires: &[(&str, &str)],
+    ) -> RecipeAbi {
+        RecipeAbi {
+            recipe: recipe.into(),
+            version: version.into(),
+            release,
+            provides: provides.iter().map(|(n, h)| AbiCap::rustlib(n, h)).collect(),
+            requires: requires.iter().map(|(n, h)| AbiCap::rustlib(n, h)).collect(),
         }
     }
 
@@ -486,7 +503,7 @@ mod tests {
         let drift = compute_drift(&base, &floor);
         assert_eq!(drift.len(), 1);
         assert_eq!(drift[0].recipe, "gnutls");
-        assert_eq!(drift[0].soname.as_str(), "libhogweed.so.6");
+        assert_eq!(drift[0].cap.wire(), "libhogweed.so.6");
         assert_eq!(drift[0].kind, DriftKind::Stale);
         assert_eq!(drift[0].bumped_provider.as_deref(), Some("nettle"));
     }
@@ -560,10 +577,48 @@ mod tests {
     }
 
     #[test]
-    fn soname_base_strips_version() {
-        assert_eq!(soname_base(&Soname::from("libhogweed.so.6")), "libhogweed");
-        assert_eq!(soname_base(&Soname::from("libc.so.6")), "libc");
-        assert_eq!(soname_base(&Soname::from("libfoo.so.1.2.3")), "libfoo");
-        assert_eq!(soname_base(&Soname::from("weird")), "weird");
+    fn rustlib_hash_bump_flags_stale_consumer() {
+        // serde was rebuilt to a new metadata hash (a crate bump, a dep-hash
+        // ripple, or a rustc epoch); the app still links the old hash. Same
+        // (rustlib, serde) base, different token -> STALE, exactly like a
+        // soname bump. This is the obsolete-.rlib detector.
+        let base = repo(vec![
+            abi_rustlib("serde", "1.0.200", 2, &[("serde", "bbbb")], &[]),
+            abi_rustlib("app", "1.0", 1, &[], &[("serde", "aaaa")]),
+        ]);
+        let drift = compute_drift(&base, &RepoAbi::default());
+        assert_eq!(drift.len(), 1);
+        assert_eq!(drift[0].recipe, "app");
+        assert_eq!(drift[0].cap.wire(), "rustlib:serde@aaaa");
+        assert_eq!(drift[0].kind, DriftKind::Stale);
+        assert_eq!(drift[0].bumped_provider.as_deref(), Some("serde"));
+    }
+
+    #[test]
+    fn rustlib_exact_hash_match_is_not_drift() {
+        // The app links exactly the hash serde currently provides -> clean.
+        let base = repo(vec![
+            abi_rustlib("serde", "1.0.200", 2, &[("serde", "aaaa")], &[]),
+            abi_rustlib("app", "1.0", 1, &[], &[("serde", "aaaa")]),
+        ]);
+        assert!(compute_drift(&base, &RepoAbi::default()).is_empty());
+    }
+
+    #[test]
+    fn rustlib_and_soname_drift_coexist() {
+        // A mixed graph: one soname bump and one rustlib hash bump both flag.
+        let base = repo(vec![
+            abi("nettle", "4.0", 2, &["libhogweed.so.7"], &[]),
+            abi("gnutls", "3.8.13", 9, &[], &["libhogweed.so.6"]),
+            abi_rustlib("serde", "1.0.200", 2, &[("serde", "bbbb")], &[]),
+            abi_rustlib("app", "1.0", 1, &[], &[("serde", "aaaa")]),
+        ]);
+        let drift = compute_drift(&base, &RepoAbi::default());
+        let stale: Vec<&str> = drift
+            .iter()
+            .filter(|d| d.kind == DriftKind::Stale)
+            .map(|d| d.recipe.as_str())
+            .collect();
+        assert_eq!(stale, vec!["app", "gnutls"]);
     }
 }

@@ -156,11 +156,12 @@ impl Reconciler {
                     }
                 }
             }
+            let cap_wire = d.cap.wire();
             db.record(&SeedRecord {
                 consumer: &d.recipe,
                 provider,
                 provider_nvr,
-                soname: d.soname.as_str(),
+                soname: &cap_wire,
                 closure: &layer.closure,
                 target_id: receipt.as_ref().map(|r| r.target_id.as_str()).unwrap_or(""),
                 release_bumped_to: receipt.as_ref().and_then(|r| r.release_bumped_to),

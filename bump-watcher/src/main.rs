@@ -197,8 +197,8 @@ fn format_drift(d: &Drift) -> String {
         DriftKind::Missing => "MISSING",
     };
     let hint = match &d.bumped_provider {
-        Some(p) => format!(" (repo provides bumped soname via {p})"),
+        Some(p) => format!(" (repo provides bumped capability via {p})"),
         None => String::new(),
     };
-    format!("{tag} {}-{} requires {}{}", d.recipe, d.nvr, d.soname.as_str(), hint)
+    format!("{tag} {}-{} requires {}{}", d.recipe, d.nvr, d.cap.wire(), hint)
 }

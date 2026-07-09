@@ -44,6 +44,7 @@ macro_rules! str_newtype {
     )+};
 }
 
+mod cap;
 mod diff;
 mod error;
 mod filter;
@@ -53,6 +54,7 @@ mod propagate;
 mod soname;
 mod types;
 
+pub use cap::{AbiCap, classify_provides_caps, classify_requires_caps};
 pub use diff::{AbiDiff, diff_abi, is_abi_break};
 pub use error::Error;
 pub use filter::{AbiSymbolsFilter, FilterCtx, NoopFilter};

@@ -1,9 +1,30 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/bump-watcher.md"
-progress_pct = 88
-last_updated = "2026-07-05"
+progress_pct = 90
+last_updated = "2026-07-09"
 notes = """
+2026-07-09 (rustlib drift -- generalized from soname to any ABI capability):
+the drift core no longer speaks only soname. autobuilder-rebuild gained
+`AbiCap { namespace, base, token }` + `classify_provides_caps`/
+`classify_requires_caps` (soname + rustlib), and bump-watcher's RecipeAbi/
+RepoAbi/compute_drift now key on AbiCap. For rustlib the base is the crate
+name and the token is the rustc metadata hash (carried in a provide's
+ProvideAttrs.abi, and in a require's constraint value): same crate rebuilt to
+a new hash = same base_key, different token = STALE, mechanically identical to
+a soname major bump. This is the obsolete-.rlib detector -- a consumer linking
+crate serde@<hash> is flagged the instant serde's winner provides a different
+hash (crate bump, dep-hash ripple, or rustc epoch). Drift.soname -> Drift.cap:
+AbiCap (JSON shape changed: {namespace,base,token}; the SeedRecord `soname`
+column now carries cap.wire()). soname drift behavior is unchanged (base+token
+reconstruct the wire soname; is_soname filter preserved). designer's
+edge-triggered abi_index/cascade still speaks Soname -- generalizing that
+path is a documented follow-on; the LEVEL-triggered reconciler (this crate)
+heals rustlib drift regardless. Inert until crate packages exist (WS2
+execution + WS3). See docs/design/rustlib-capability.md, [[rustlib-crate-packaging]].
+3 new unit tests (rustlib bump / exact-hash-clean / mixed soname+rustlib), 8
+scan tests + clippy green.
+
 2026-07-05 (deploy: stale installed unit reinstalled): the live
 ~/.config/systemd/user/bump-watcher.service still carried the retired
 flag-based ExecStart (watch --repo .../repo/Base --registry-root .../recipes

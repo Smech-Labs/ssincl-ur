@@ -107,7 +107,7 @@ fn pinned_selection_flags_real_bump_and_ignores_reverted_build() {
     assert!(notes.is_empty(), "unexpected notes: {notes:?}");
     // Pinned openssl is 3.5.6 (provides .so.3), not the on-disk 4.0.1.
     assert_eq!(repo_abi.recipes["openssl"].version, "3.5.6");
-    assert!(repo_abi.recipes["openssl"].provides.iter().any(|s| s.as_str() == "libcrypto.so.3"));
+    assert!(repo_abi.recipes["openssl"].provides.iter().any(|s| s.wire() == "libcrypto.so.3"));
 
     let drift = compute_drift(&repo_abi, &RepoAbi::load_disk_max(floor.path()));
     // Only gnutls drifts. curl/openssl is satisfied by the pinned openssl.
@@ -163,8 +163,8 @@ fn unpublished_pin_release_ignores_higher_on_disk_orphan() {
 
     assert_eq!(repo_abi.recipes["openssl"].version, "3.5.6");
     assert_eq!(repo_abi.recipes["openssl"].release, 14);
-    assert!(repo_abi.recipes["openssl"].provides.iter().any(|s| s.as_str() == "libcrypto.so.3"));
-    assert!(!repo_abi.recipes["openssl"].provides.iter().any(|s| s.as_str() == "libcrypto.so.4"));
+    assert!(repo_abi.recipes["openssl"].provides.iter().any(|s| s.wire() == "libcrypto.so.3"));
+    assert!(!repo_abi.recipes["openssl"].provides.iter().any(|s| s.wire() == "libcrypto.so.4"));
     // A publish-lag note on the same version, not a cross-version jump.
     assert_eq!(notes.len(), 1);
     assert!(notes[0].contains("using published 3.5.6-14"), "{notes:?}");
@@ -208,7 +208,7 @@ fn chain_priority_first_repo_wins() {
     let winners = pins(&[("zlib", "1.3.1-5")]);
     let (repo_abi, notes) = RepoAbi::load_pinned_chain(&[base.path(), common.path()], &winners);
     assert!(notes.is_empty());
-    assert!(repo_abi.recipes["zlib"].provides.iter().any(|s| s.as_str() == "libz.so.1"));
+    assert!(repo_abi.recipes["zlib"].provides.iter().any(|s| s.wire() == "libz.so.1"));
 }
 
 #[test]
