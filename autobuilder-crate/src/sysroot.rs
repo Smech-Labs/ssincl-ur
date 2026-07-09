@@ -40,6 +40,7 @@ pub fn insandbox_rustlib_lib_dir(triple: &str) -> String {
 /// no hyphens), so the *last* `-` separates it from the token. Returns `None`
 /// for anything not shaped like a token-stamped crate artifact.
 pub fn parse_rlib_filename(fname: &str) -> Option<DepArtifact> {
+    let proc_macro = fname.ends_with(".so");
     let stem = fname
         .strip_suffix(".rlib")
         .or_else(|| fname.strip_suffix(".rmeta"))
@@ -54,13 +55,15 @@ pub fn parse_rlib_filename(fname: &str) -> Option<DepArtifact> {
     if !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    Some(DepArtifact { ident: ident.to_string(), token: token.to_string() })
+    Some(DepArtifact { ident: ident.to_string(), token: token.to_string(), proc_macro })
 }
 
 /// Scan a rustlib lib directory for staged dependency crates, keyed by ident.
 /// Missing/unreadable directory -> empty (a leaf crate with no deps, or a
-/// stage without a rustlib tree). When both a `.rlib` and `.rmeta` name the
-/// same ident, the first seen wins (identical ident+token).
+/// stage without a rustlib tree). Only the LINK artifacts are considered --
+/// `.rlib` (library) and `.so` (proc-macro); the `.rmeta` is skipped, since it
+/// rides alongside and would otherwise mis-set the proc-macro flag (a
+/// proc-macro ships `.so` + `.rmeta`).
 pub fn scan_staged_deps(rustlib_lib_dir: &Path) -> BTreeMap<String, DepArtifact> {
     let mut out: BTreeMap<String, DepArtifact> = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(rustlib_lib_dir) else {
@@ -69,6 +72,9 @@ pub fn scan_staged_deps(rustlib_lib_dir: &Path) -> BTreeMap<String, DepArtifact>
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
+        if name.ends_with(".rmeta") {
+            continue;
+        }
         if let Some(art) = parse_rlib_filename(name) {
             out.entry(art.ident.clone()).or_insert(art);
         }
@@ -92,16 +98,24 @@ mod tests {
     fn parses_token_stamped_rlib_and_rmeta() {
         assert_eq!(
             parse_rlib_filename("libserde_derive-8e10780bb61636e1.rlib"),
-            Some(DepArtifact { ident: "serde_derive".into(), token: "8e10780bb61636e1".into() })
+            Some(DepArtifact {
+                ident: "serde_derive".into(),
+                token: "8e10780bb61636e1".into(),
+                proc_macro: false,
+            })
         );
         assert_eq!(
             parse_rlib_filename("libcfg_if-deadbeef.rmeta"),
-            Some(DepArtifact { ident: "cfg_if".into(), token: "deadbeef".into() })
+            Some(DepArtifact { ident: "cfg_if".into(), token: "deadbeef".into(), proc_macro: false })
         );
-        // A proc-macro crate's host dylib.
+        // A proc-macro crate's host dylib -> proc_macro = true.
         assert_eq!(
             parse_rlib_filename("libpaste-2037430dc7c7660e.so"),
-            Some(DepArtifact { ident: "paste".into(), token: "2037430dc7c7660e".into() })
+            Some(DepArtifact {
+                ident: "paste".into(),
+                token: "2037430dc7c7660e".into(),
+                proc_macro: true,
+            })
         );
     }
 

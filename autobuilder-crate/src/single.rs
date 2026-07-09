@@ -35,6 +35,10 @@ use crate::token::compute_token;
 pub struct DepArtifact {
     pub ident: String,
     pub token: String,
+    /// True when the artifact is a proc-macro crate's host dylib
+    /// (`lib<ident>-<token>.so`) rather than a library crate's `.rlib`. A
+    /// consumer links a proc-macro via `--extern <name>=<...>.so`.
+    pub proc_macro: bool,
 }
 
 /// The parsed subset of a crate's `Cargo.toml` the planner needs.
@@ -84,6 +88,14 @@ pub struct SingleCratePlan {
 
 fn crate_ident(name: &str) -> String {
     name.replace('-', "_")
+}
+
+/// The `--extern` value for a dependency: `<ident>=<lib_dir>/lib<ident>-<token>
+/// .<ext>`, where a proc-macro links its `.so` (a host dylib) and a library
+/// crate its `.rlib`.
+fn dep_extern(d: &DepArtifact, lib_dir: &str) -> String {
+    let ext = if d.proc_macro { "so" } else { "rlib" };
+    format!("{}={}/lib{}-{}.{}", d.ident, lib_dir, d.ident, d.token, ext)
 }
 
 /// Plan a single crate package build.
@@ -190,10 +202,7 @@ pub fn plan_single_crate(
     }
     for d in &linked {
         args.push("--extern".into());
-        args.push(format!(
-            "{}={}/lib{}-{}.rlib",
-            d.ident, opts.lib_dir, d.ident, d.token,
-        ));
+        args.push(dep_extern(d, &opts.lib_dir));
     }
 
     let self_ident = crate_ident(&manifest.name);
@@ -228,7 +237,7 @@ pub fn plan_single_crate(
     }
     for d in &linked {
         test_args.push("--extern".into());
-        test_args.push(format!("{}={}/lib{}-{}.rlib", d.ident, opts.lib_dir, d.ident, d.token));
+        test_args.push(dep_extern(d, &opts.lib_dir));
     }
 
     Ok(SingleCratePlan {
@@ -328,15 +337,18 @@ mod tests {
         }
     }
 
-    /// Build an availability map keyed by crate ident (as recovered from a
-    /// `.rlib` filename).
+    /// Build an availability map of library crates (`.rlib`), keyed by ident.
     fn avail(pairs: &[(&str, &str)]) -> BTreeMap<String, DepArtifact> {
         pairs
             .iter()
             .map(|(ident, t)| {
                 (
                     ident.to_string(),
-                    DepArtifact { ident: ident.to_string(), token: t.to_string() },
+                    DepArtifact {
+                        ident: ident.to_string(),
+                        token: t.to_string(),
+                        proc_macro: false,
+                    },
                 )
             })
             .collect()
@@ -467,6 +479,30 @@ cfg-if = "1"
             vec![(Capability::rustlib("cfg_if"), "deadbeefdeadbeef".to_string())]
         );
         assert!(plan.args.iter().any(|a| a.starts_with("cfg_if=") && a.ends_with("libcfg_if-deadbeefdeadbeef.rlib")));
+    }
+
+    #[test]
+    fn proc_macro_dep_links_by_so_not_rlib() {
+        let m = parse_manifest(
+            "[package]\nname = \"user\"\nversion = \"0.1.0\"\n\n[dependencies]\npaste = \"1\"\n",
+        )
+        .unwrap();
+        let mut available = BTreeMap::new();
+        available.insert(
+            "paste".to_string(),
+            DepArtifact { ident: "paste".into(), token: "cafe1234".into(), proc_macro: true },
+        );
+        let plan = plan_single_crate(&m, &available, "1.90.0", None, &[], &opts()).unwrap();
+        assert!(
+            plan.args.iter().any(|a| a
+                == "paste=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libpaste-cafe1234.so"),
+            "proc-macro dep links .so, not .rlib: {:?}",
+            plan.args
+        );
+        assert_eq!(
+            plan.requires,
+            vec![(Capability::rustlib("paste"), "cafe1234".to_string())]
+        );
     }
 
     #[test]

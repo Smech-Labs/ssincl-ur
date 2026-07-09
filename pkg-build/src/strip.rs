@@ -96,7 +96,17 @@ pub(crate) fn strip_staging(
     require_tool: bool,
     debugsrc: Option<&DebugsrcRequest>,
 ) -> Result<StripStep, Error> {
-    let entries = pkg_strip::scan(staging_host).map_err(Error::Strip)?;
+    // Rust crate artifacts under the rustlib tree must NOT be stripped: a
+    // proc-macro crate's `.so` (and a dylib crate's) carries its crate metadata
+    // in a non-alloc `.rustc` ELF section that a consumer's rustc reads via
+    // `--extern`; eu-strip removes it, and rustc then rejects the crate with
+    // "no `.rustc` section" (E0786). (`.rlib` are `ar` archives, not ELF, so
+    // scan never sees them.) See docs/design/rust-packaging.md.
+    let entries: Vec<_> = pkg_strip::scan(staging_host)
+        .map_err(Error::Strip)?
+        .into_iter()
+        .filter(|e| !e.install_path.starts_with("/usr/lib/rustlib/"))
+        .collect();
     let mut step = StripStep { build_ids: BTreeMap::new(), warnings: Vec::new() };
     if entries.is_empty() {
         return Ok(step);
