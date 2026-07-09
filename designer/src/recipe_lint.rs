@@ -29,6 +29,11 @@
 //!                                   extra_conflicts token is a bare
 //!                                   package name, not a name/subpkg
 //!                                   coordinate
+//!   L14 rust-name              WARN  -- a crates.io-sourced recipe not
+//!                                   named `rust-*` (crate library
+//!                                   packages must carry the prefix;
+//!                                   binary tools are exempt, and the
+//!                                   build enforces the exact rule)
 //!
 //! L9 was born at info severity during the 2026-06 metadata seeding
 //! transition and graduated to a warning once the wave landed. It is
@@ -146,7 +151,37 @@ pub fn lint_recipe_dir(dir: &Path) -> Result<Vec<Diagnostic>, Error> {
     check_description(&doc, &mut out);
     check_license(&doc, &mut out);
     check_deps_coordinates(&doc, &mut out);
+    check_rust_name(&doc, &mut out);
     Ok(out)
+}
+
+/// L14 rust-name: a recipe that packages a published crate (a
+/// `crates.io` `.crate` source) but is not named with a `rust-` prefix.
+/// Compiled crate library packages must be namespaced `rust-<crate>` so
+/// they don't collide with non-Rust packages (rust-libc the crate vs a
+/// libc C library); the `autobuilder-core` build enforces the exact rule
+/// (a rustlib-only package must be `rust-*`). This is the advisory
+/// pre-build half: heuristic (a crates.io crate could be a binary tool,
+/// which is exempt), hence a warning. See docs/design/rust-packaging.md.
+fn check_rust_name(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
+    let Some(name) = doc.get("recipe").and_then(|r| str_field(r, "name")) else {
+        return;
+    };
+    if name.starts_with("rust-") {
+        return;
+    }
+    let from_crates_io = sources(doc)
+        .iter()
+        .filter_map(|s| str_field(s, "url"))
+        .any(|u| u.contains("crates.io/crates/"));
+    if from_crates_io {
+        out.push(Diagnostic::warn(
+            "rust-name",
+            format!(
+                "recipe {name:?} packages a crates.io crate but is not named `rust-{name}`; a compiled crate library package must carry the `rust-` prefix (a binary tool is exempt -- the build enforces the exact rule)"
+            ),
+        ));
+    }
 }
 
 fn sources(doc: &toml::Value) -> Vec<&toml::Value> {
@@ -563,6 +598,37 @@ mod tests {
         );
         let diags = lint_recipe_dir(dir.path()).unwrap();
         assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    #[test]
+    fn crates_io_recipe_without_rust_prefix_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            "[recipe]\nname = \"sha2\"\nversion = \"0.10.9\"\nrelease = 1\ndescription = \"SHA-2 hash functions\"\nhomepage = \"https://github.com/RustCrypto/hashes\"\nlicense_hint = \"MIT OR Apache-2.0\"\n\n[[source]]\nname = \"main\"\nurl = \"https://static.crates.io/crates/sha2/sha2-0.10.9.crate\"\nsha256 = \"abc\"\n",
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert!(codes(&diags).contains(&"rust-name"), "{diags:?}");
+        assert_eq!(diags.iter().find(|d| d.code == "rust-name").unwrap().severity, Severity::Warn);
+    }
+
+    #[test]
+    fn rust_prefixed_crate_and_non_crate_tool_do_not_warn() {
+        // rust- prefixed crate library: clean.
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            "[recipe]\nname = \"rust-sha2\"\nversion = \"0.10.9\"\nrelease = 1\ndescription = \"SHA-2 hash functions\"\nhomepage = \"https://github.com/RustCrypto/hashes\"\nlicense_hint = \"MIT OR Apache-2.0\"\n\n[[source]]\nname = \"main\"\nurl = \"https://static.crates.io/crates/sha2/sha2-0.10.9.crate\"\nsha256 = \"abc\"\n",
+        );
+        assert!(!codes(&lint_recipe_dir(dir.path()).unwrap()).contains(&"rust-name"));
+
+        // A tool from a non-crates.io source (github archive) is exempt.
+        let dir2 = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir2.path(),
+            "[recipe]\nname = \"ca-trust\"\nversion = \"1.0.0\"\nrelease = 1\ndescription = \"TLS trust store tool\"\nhomepage = \"https://github.com/sofar/ca-trust\"\nlicense_hint = \"GPL-3.0-or-later\"\n\n[[source]]\nname = \"main\"\nurl = \"https://github.com/sofar/ca-trust/archive/refs/tags/v1.0.0.tar.gz\"\nsha256 = \"abc\"\n",
+        );
+        assert!(!codes(&lint_recipe_dir(dir2.path()).unwrap()).contains(&"rust-name"));
     }
 
     #[test]
