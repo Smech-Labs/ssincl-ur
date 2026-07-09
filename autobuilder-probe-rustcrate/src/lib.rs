@@ -158,7 +158,9 @@ fn buildrs_script(
 ) -> String {
     let edition = manifest.edition.as_deref().unwrap_or("2015");
     let mut s = String::new();
-    s.push_str("set -eu\n");
+    // `set -x` traces each step to stderr; the log then shows the build-script
+    // compile, the run, the parse, and the crate compile as they happen.
+    s.push_str("set -eux\n");
     s.push_str("BS=/build/rustcrate-buildrs\n");
     s.push_str("mkdir -p \"$BS/out\"\n");
     // 1. Compile the build script (std-only).
@@ -174,9 +176,14 @@ fn buildrs_script(
     s.push_str("export OUT_DIR=\"$BS/out\"\n");
     s.push_str("cd /build\n");
     s.push_str("\"$BS/script\" > \"$BS/stdout\"\n");
+    // Surface what the build script emitted -- otherwise this is invisible.
+    s.push_str("echo '--- build.rs output (cargo directives) ---' >&2\n");
+    s.push_str("cat \"$BS/stdout\" >&2\n");
     // 3. rustc-cfg -> @argfile (--cfg <val> per pair of lines).
     s.push_str(": > \"$BS/cfg.args\"\n");
     s.push_str("awk '/^cargo::?rustc-cfg=/ { v=$0; sub(/^cargo::?rustc-cfg=/,\"\",v); print \"--cfg\"; print v }' \"$BS/stdout\" >> \"$BS/cfg.args\"\n");
+    s.push_str("echo '--- build.rs applied rustc-cfg ---' >&2\n");
+    s.push_str("cat \"$BS/cfg.args\" >&2\n");
     // 4. rustc-env -> exports (env!() reads process env).
     s.push_str("awk '/^cargo::?rustc-env=/ { v=$0; sub(/^cargo::?rustc-env=/,\"\",v); print v }' \"$BS/stdout\" > \"$BS/env.list\"\n");
     s.push_str("while IFS= read -r kv; do export \"$kv\"; done < \"$BS/env.list\"\n");
