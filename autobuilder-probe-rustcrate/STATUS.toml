@@ -1,9 +1,25 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
-progress_pct = 50
+progress_pct = 70
 last_updated = "2026-07-09"
 notes = """
+2026-07-09 (VALIDATED LIVE on pc-dad -- leaf crate): cfg-if 1.0.0 built
+end-to-end through a scratch closure against Common. rustcrate probe selected,
+compiled cfg_if to .rlib + .rmeta, classify -> rustlib subpkg, autodep stamped
+provides rustlib:cfg_if (abi 78699737f495ca33), NO spurious requires, repro
+gate passed, published + signed. Four fixes the live loop surfaced (committed
+282396a2): SOURCE_DATE_EPOCH in plan.env; read Cargo.toml from the host path
+(new BuildEnv.host_source_tree -- build_plan's source_tree is the in-sandbox
+/build); skip optional deps (cfg-if optional compiler_builtins/rustc_std_
+workspace_core were wrongly linked, and are rmeta-only stubs); --emit=metadata,
+link so the .rmeta ships. A build-code change that alters output needs a recipe
+release bump (path-immutability) -- expected.
+
+STILL PENDING (why 70, not done): a crate WITH real (non-optional) deps -- to
+prove --extern linkage against a staged rustlib package end-to-end; build.rs
+crates; proc-macro crates; [lib] path override; feature unification via
+cargo-metadata; rustc-version in the token (v0 empty).
 2026-07-09 (scaffold): the Rust library-crate probe. applies() = a Cargo.toml
 with [package] + a lib target (src/lib.rs or [lib]) that does NOT produce a
 binary (the cargo probe owns bins; the Rust-tool bin case is WS3). build_plan()
