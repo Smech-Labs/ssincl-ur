@@ -26,6 +26,7 @@ pub fn default_probes() -> Vec<Box<dyn Probe>> {
         Box::new(autobuilder_probe_cmake::probe()),
         Box::new(autobuilder_probe_meson::probe()),
         Box::new(autobuilder_probe_cargo::probe()),
+        Box::new(autobuilder_probe_rustcrate::probe()),
         Box::new(autobuilder_probe_go::probe()),
         Box::new(autobuilder_probe_setuptools::probe()),
         Box::new(autobuilder_probe_pep517::probe()),
@@ -42,10 +43,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn set_is_the_twelve_build_system_probes_with_make_last() {
+    fn set_is_the_build_system_probes_with_make_last() {
         let probes = default_probes();
-        assert_eq!(probes.len(), 12);
+        assert_eq!(probes.len(), 13);
         assert_eq!(probes.last().unwrap().name(), "make");
+        assert!(probes.iter().any(|p| p.name() == "rustcrate"));
         // Names are unique -- no probe listed twice.
         let mut names: Vec<&str> = probes.iter().map(|p| p.name()).collect();
         names.sort();

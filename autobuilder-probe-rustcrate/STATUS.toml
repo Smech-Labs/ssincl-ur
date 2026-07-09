@@ -1,0 +1,38 @@
+phase = "mvp"
+api_stable = false
+spec = "docs/design/rust-packaging.md"
+progress_pct = 50
+last_updated = "2026-07-09"
+notes = """
+2026-07-09 (scaffold): the Rust library-crate probe. applies() = a Cargo.toml
+with [package] + a lib target (src/lib.rs or [lib]) that does NOT produce a
+binary (the cargo probe owns bins; the Rust-tool bin case is WS3). build_plan()
+parses the Cargo.toml, scans the sysroot rustlib dir for staged dependency
+crates (ident -> token from lib<ident>-<token>.rlib filenames), calls
+autobuilder_crate::plan_single_crate, and emits Configure(mkdir the staging
+rustlib dir) + Build(rustc <args> --out-dir <staging-rustlib> src/lib.rs). A
+parse/plan failure yields a loud failing plan, not a panic. Registered in the
+autobuilder-probes aggregator; needs NO default_probes.toml [order] entry --
+it builds its plan programmatically (not via build_plan_for) and is the sole
+applying probe for a pure library crate, so select_winner picks it.
+
+The rustlib: capabilities are emitted by the pipeline's post-build autodep
+(autobuilder-core/src/rustlib_autodep.rs), not the probe (a BuildPlan carries
+no capabilities).
+
+7 unit tests (applies cases + emitted plan shape + failing-plan). clippy clean.
+
+UNVALIDATED against a live sandbox build -- the reason this is 50%, not done.
+Confirm on a real build (a leaf crate like cfg-if first, then one with a dep):
+- rustc --out-dir semantics + whether the mkdir Configure phase is needed;
+- crate-root path: v0 assumes src/lib.rs; a [lib] path= override is a follow-on;
+- rust toolchain availability in the build sysroot (rustc at /usr/bin/rustc);
+- in-sandbox vs host paths (work_dir None -> host paths; verify staging is
+  writable at that path in the sandbox);
+- build.rs execution + proc-macro host dylibs (not yet handled);
+- feature set: v0 builds the default (empty) set; cargo-metadata feature
+  unification is a follow-on;
+- rustc-version token ingredient: v0 empty (epoch via force_rebuild on rust).
+"""
+
+[blockers]

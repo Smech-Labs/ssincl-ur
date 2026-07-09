@@ -600,6 +600,17 @@ pub fn run_with_progress(
         &config.closure_manifests,
         config.sysroot.as_deref(),
     )?;
+    // rustlib autodep: stamp rustlib: provides/requires onto crate-package
+    // manifests (the soname-autodep analogue for compiled Rust crates). A
+    // no-op unless the build produced /usr/lib/rustlib artifacts. See
+    // docs/design/rustlib-capability.md.
+    crate::rustlib_autodep::apply_rustlib_autodep(
+        &mut manifests,
+        &config.work_root,
+        config.sysroot.as_deref(),
+        &identity.arch,
+    );
+
     eprintln!("autobuilder-core: emitted {} manifest(s):", manifests.len());
     for m in &manifests {
         let p = &m.package;

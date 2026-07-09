@@ -17,6 +17,7 @@ fixtures = []
 [dependencies]
 pkg-format = { path = "../pkg-format" }
 pkg-build = { path = "../pkg-build" }
+autobuilder-crate = { path = "../autobuilder-crate" }
 pkg-sandbox = { path = "../pkg-sandbox" }
 pkg-lua = { path = "../pkg-lua" }
 autobuilder-classify = { path = "../autobuilder-classify" }

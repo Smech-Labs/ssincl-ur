@@ -25,6 +25,7 @@ mod pipeline;
 mod probe;
 mod probe_policy;
 mod recipe;
+mod rustlib_autodep;
 mod repro_delta;
 mod result;
 mod sources;

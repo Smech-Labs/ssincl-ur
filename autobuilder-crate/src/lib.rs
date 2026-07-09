@@ -18,6 +18,7 @@ mod graph;
 mod lockfile;
 mod plan;
 mod single;
+mod sysroot;
 mod token;
 
 pub use error::Error;
@@ -26,6 +27,10 @@ pub use lockfile::{CrateSource, DepRef, LockedCrate, parse as parse_lockfile};
 pub use plan::{CompilePlan, CrateType, PlanOptions, compile_plan, lib_stem};
 pub use single::{
     CargoDep, CargoManifest, DepArtifact, SingleCratePlan, parse_manifest, plan_single_crate,
+};
+pub use sysroot::{
+    insandbox_rustlib_lib_dir, parse_rlib_filename, rustlib_lib_dir, scan_staged_deps,
+    target_triple,
 };
 pub use token::compute_token;
 

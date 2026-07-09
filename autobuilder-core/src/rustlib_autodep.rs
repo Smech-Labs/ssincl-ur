@@ -1,0 +1,194 @@
+//! Post-build autodep for the `rustlib` namespace -- the soname-autodep
+//! analogue for compiled Rust crate packages (docs/design/rustlib-capability.md).
+//!
+//! After manifests are emitted, this stamps:
+//! - **provides** `rustlib:<ident>` (abi = the metadata token) onto whichever
+//!   subpackage ships each `/usr/lib/rustlib/.../lib<ident>-<token>.rlib`,
+//!   derived from the artifact filename alone; and
+//! - **requires** `rustlib:<dep>` (at each dep's exact token) onto that same
+//!   subpackage, computed from the crate's `Cargo.toml` and the dependency
+//!   crates staged in the sysroot.
+//!
+//! Best-effort: a manifest with no rustlib artifact is untouched, and a
+//! missing/unparseable `Cargo.toml` yields provides-only. Without this pass a
+//! crate package carries no `rustlib:` capabilities, so the drift machinery
+//! (bump-watcher) and the build closure cannot see it.
+
+use std::path::Path;
+
+use autobuilder_crate::{
+    PlanOptions, insandbox_rustlib_lib_dir, parse_manifest, parse_rlib_filename, plan_single_crate,
+    rustlib_lib_dir, scan_staged_deps, target_triple,
+};
+use pkg_format::{Capability, Manifest, ProvideAttrs};
+
+/// Stamp `rustlib:` provides/requires onto the crate-package manifests.
+pub fn apply_rustlib_autodep(
+    manifests: &mut [Manifest],
+    source_root: &Path,
+    sysroot: Option<&Path>,
+    arch: &str,
+) {
+    let triple = target_triple(arch);
+    let requires = compute_requires(source_root, sysroot, &triple);
+
+    for m in manifests.iter_mut() {
+        let provides: Vec<(Capability, ProvideAttrs)> = m
+            .files
+            .iter()
+            .filter_map(|f| rustlib_provide_from_path(f.path()))
+            .collect();
+        if provides.is_empty() {
+            continue;
+        }
+        for (cap, attrs) in provides {
+            m.deps.provides.insert(cap, attrs);
+        }
+        // This subpackage ships crate artifacts -> it is the one that links
+        // the dependency crates, so its build-provenance requires go here.
+        for (cap, tok) in &requires {
+            m.deps.requires.entry(cap.clone()).or_insert_with(|| tok.clone());
+        }
+    }
+}
+
+/// A `rustlib:` provide from a staged artifact path, or `None` if the path is
+/// not a token-stamped crate `.rlib` under the rustlib tree.
+fn rustlib_provide_from_path(path: &str) -> Option<(Capability, ProvideAttrs)> {
+    if !path.contains("/lib/rustlib/") || !path.ends_with(".rlib") {
+        return None;
+    }
+    let fname = path.rsplit('/').next()?;
+    let art = parse_rlib_filename(fname)?;
+    Some((Capability::rustlib(&art.ident), ProvideAttrs { abi: Some(art.token) }))
+}
+
+/// The crate's `rustlib:` requires: its `Cargo.toml` deps resolved to the
+/// tokens staged in the sysroot. Best-effort (empty on any failure).
+fn compute_requires(
+    source_root: &Path,
+    sysroot: Option<&Path>,
+    triple: &str,
+) -> Vec<(Capability, String)> {
+    let Ok(text) = std::fs::read_to_string(source_root.join("Cargo.toml")) else {
+        return Vec::new();
+    };
+    let Ok(manifest) = parse_manifest(&text) else {
+        return Vec::new();
+    };
+    let available = sysroot
+        .map(|s| scan_staged_deps(&rustlib_lib_dir(s, triple)))
+        .unwrap_or_default();
+    let opts = PlanOptions {
+        lib_dir: insandbox_rustlib_lib_dir(triple),
+        remap_prefix: "/build=.".to_string(),
+    };
+    match plan_single_crate(&manifest, &available, "", None, &[], &opts) {
+        Ok(p) => p.requires,
+        Err(_) => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pkg_format::{
+        Deps, Drops, FileEntry, License, MultiInstallable, PackageHeader, PayloadRef, RegularFile,
+        Signature,
+    };
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn manifest(subpkg: &str, files: &[&str]) -> Manifest {
+        Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: "serde".into(),
+                subpkg: subpkg.into(),
+                version: "1.0.200".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef { algorithm: "tar.zst".into(), sha256: "0".repeat(64), size: 0 },
+            deps: Deps::default(),
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: files
+                .iter()
+                .map(|p| FileEntry::Regular(RegularFile { path: p.to_string(), ..Default::default() }))
+                .collect(),
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "0".repeat(64),
+                value: "0".repeat(128),
+            },
+        }
+    }
+
+    #[test]
+    fn stamps_provide_from_rlib_and_requires_from_cargo_toml() {
+        // Source tree with a Cargo.toml depending on serde_derive.
+        let src = TempDir::new().unwrap();
+        std::fs::write(
+            src.path().join("Cargo.toml"),
+            "[package]\nname=\"serde\"\nversion=\"1.0.200\"\n\n[dependencies]\nserde_derive=\"1\"\n",
+        )
+        .unwrap();
+        // Sysroot staging the dep crate.
+        let sysroot = TempDir::new().unwrap();
+        let rl = sysroot.path().join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib");
+        std::fs::create_dir_all(&rl).unwrap();
+        std::fs::write(rl.join("libserde_derive-bbbb2222bbbb2222.rlib"), b"").unwrap();
+
+        // The rustlib subpackage ships serde's own compiled rlib.
+        let mut manifests = vec![
+            manifest(
+                "rustlib",
+                &["/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libserde-aaaa1111aaaa1111.rlib"],
+            ),
+            manifest("data", &["/usr/share/doc/serde/README"]),
+        ];
+        apply_rustlib_autodep(&mut manifests, src.path(), Some(sysroot.path()), "x86_64");
+
+        // rustlib subpkg: provide serde@its-token + require serde_derive@dep-token.
+        let rustlib = &manifests[0];
+        assert_eq!(
+            rustlib.deps.provides.get(&Capability::rustlib("serde")).and_then(|a| a.abi.as_deref()),
+            Some("aaaa1111aaaa1111")
+        );
+        assert_eq!(
+            rustlib.deps.requires.get(&Capability::rustlib("serde_derive")).map(String::as_str),
+            Some("bbbb2222bbbb2222")
+        );
+        // The data subpkg is untouched.
+        assert!(manifests[1].deps.provides.is_empty());
+        assert!(manifests[1].deps.requires.is_empty());
+    }
+
+    #[test]
+    fn no_rustlib_files_is_a_no_op() {
+        let src = TempDir::new().unwrap();
+        let mut manifests = vec![manifest("bin", &["/usr/bin/tool"])];
+        apply_rustlib_autodep(&mut manifests, src.path(), None, "x86_64");
+        assert!(manifests[0].deps.provides.is_empty());
+        assert!(manifests[0].deps.requires.is_empty());
+    }
+
+    #[test]
+    fn provide_without_cargo_toml_still_emitted_requires_empty() {
+        // No Cargo.toml (source_root empty) -> provides from the artifact,
+        // requires empty.
+        let src = TempDir::new().unwrap();
+        let mut manifests = vec![manifest(
+            "rustlib",
+            &["/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcfg_if-deadbeefdeadbeef.rlib"],
+        )];
+        apply_rustlib_autodep(&mut manifests, src.path(), None, "x86_64");
+        assert_eq!(
+            manifests[0].deps.provides.get(&Capability::rustlib("cfg_if")).and_then(|a| a.abi.as_deref()),
+            Some("deadbeefdeadbeef")
+        );
+        assert!(manifests[0].deps.requires.is_empty());
+    }
+}
