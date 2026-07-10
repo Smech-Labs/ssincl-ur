@@ -1,9 +1,44 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
-progress_pct = 72
-last_updated = "2026-06-30"
+progress_pct = 76
+last_updated = "2026-07-10"
 notes = """
+2026-07-10: per-repo sources/ tree -- upstream source archives served for
+offline reproduction, `pkg provenance download-sources`, and GPL
+corresponding-source. A 4th content-addressed sibling of data/ / provenance/
+/ license-refs/ (repo_layout::sources_path). The dispatcher reflink-publishes
+each remote source from its fetch cache into sources/<sha> (publisher_fs::
+publish_sources) and records the set in the provenance record's schema-3
+[[source]] (pkg-format); pkg-cli gains `provenance download-sources`
+(local-repo, sha-verified, reusing the signed-record trust prologue).
+validate() walks sources/ and reports source_blobs / referenced_sources /
+orphan_sources / missing_sources; source GC roots = records' [[source]].sha256
+plus the primary [recipe].source_sha256.
+
+Source retention is extremely lazy and LICENSE-DIFFERENTIATED (maintainer
+policy): 2 years for copyleft (all copyleft families, via is_copyleft), 6
+months for everything else (permissive / unknown / unparseable). The long
+window rides the provenance RECORD, not the blob mtime: a stub-less
+(retracted) record is held past the short window while it still roots a source
+inside that source's window, so the source survives; when the window elapses
+the record reaps and the source orphans and reaps on the next pass. Anchor =
+the new [buildroot].published wall-clock field (source_date_epoch is an
+artificial reproducibility epoch and cannot time retention); classifier input
+= the new [[source]].spdx (the package license, captured at publish so it
+outlives every package built from the source). New API:
+Repo::gc_with_source_retention(min_age, copyleft, other); Repo::gc keeps its
+signature, defaulting to DEFAULT_SOURCES_COPYLEFT (2y) / DEFAULT_SOURCES_OTHER
+(6mo). Both new record fields are serde(default) for back-compat.
+
+Still NOT wired live (no gc/validate caller in production -- a separate
+deliberate decision) and NOT deployed (the dispatcher that stamps published /
+spdx and publishes sources needs a farm-idle rebuild+restart). Commits
+a9578af4 / 80e45db3 / 3f253af4 / 989fba23 / 9b381fde / b1ce3a24 / b993b472.
+Tests: repo-server +7 (source validate/gc, license-window retention,
+is_copyleft); pkg-format, repo-layout, dispatcher, pkg-cli suites green.
+Follow-ups: Repo::promote_from must copy sources/ once it exists; remote/TUF
+download-sources; backfill legacy (schema < 3) packages.
 2026-06-30: buildroot-attestation completeness reporting (WS2 slice 2c).
 validate now also surfaces reproduction-completeness gaps alongside the 2b
 GC-rooting: missing_records (a provenance.toml stub pointing at a record sha
