@@ -2,8 +2,20 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-06-30"
+last_updated = "2026-07-10"
 notes = """
+2026-07-10: provenance schema 3 -- [[source]] (part of the per-repo sources
+tree; see repo-server/STATUS.toml 2026-07-10 for the full feature). Record
+gains sources: Vec<SourceEntry { name, sha256, spdx }> -- the upstream source
+archives a build consumed, each content-addressed under sources/<sha>; spdx
+is the built package license, carried so the source store's GC can classify
+retention (copyleft 2y / other 6mo) after the packages are gone. Header gains
+published, a wall-clock publish time -- the retention anchor, distinct from
+source_date_epoch (an artificial reproducibility epoch that cannot time it).
+SCHEMA 2 -> 3; canonical_bytes sorts [[source]] by (name, sha256). Both new
+fields serde(default), so schema 1/2 records still round-trip. Additive,
+api_stable unaffected. +3 tests (source sort/optional/signed, schema-2
+back-compat parse, no-source omits the section).
 2026-06-30: new `pkg_format::provenance` module -- the buildroot-attestation
 record wire types (Header/RecipeSection/InputRef/OutputRef/Record + Signature/
 Stub/StubBody) with canonical_bytes() (signed body), signed_bytes() (stored

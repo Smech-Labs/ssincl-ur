@@ -2,8 +2,17 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/repo-layout.md"
 progress_pct = 95
-last_updated = "2026-06-30"
+last_updated = "2026-07-10"
 notes = """
+2026-07-10: sources/ path helpers (additive; part of the per-repo sources
+tree -- see repo-server/STATUS.toml 2026-07-10 for the full feature). Four
+new pub fns mirroring the data_* family: sources_path / sources_path_for /
+sources_target_key / sources_target_key_for -> <root>/sources/<sha[:2]>/
+<sha[2:4]>/<sha>, the 4th content-addressed sibling of data/ / provenance/ /
+license-refs/, storing the upstream source archives a build consumed. Fails
+closed like data_path; zero-dep invariant holds. +4 tests (shard shape,
+target-key parity, fail-closed rejection, digest _for forms). Additive,
+api_stable unaffected.
 2026-06-30: buildroot-attestation path helpers (additive, see
 docs/design/buildroot-attestation.md). Three new pub fns:
   - provenance_path(root, sha256)        -> Result<PathBuf, LayoutError>
