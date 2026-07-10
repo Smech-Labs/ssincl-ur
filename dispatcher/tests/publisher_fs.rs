@@ -930,17 +930,23 @@ fn publish_provisional_pins_writes_pointer_and_targets_it() {
     )
     .unwrap();
 
-    let pins_path = root.join("provisional_pins.json");
+    let pins_path = root.join(repo_server::PROVISIONAL_PINS_FILE);
     let doc: serde_json::Value =
         serde_json::from_slice(&fs::read(&pins_path).unwrap()).unwrap();
     assert_eq!(doc["pins"]["acl"]["version"].as_str(), Some("2.3.2"));
     assert_eq!(doc["pins"]["acl"]["release"].as_u64(), Some(7));
     assert_eq!(doc["pins"]["attr"]["release"].as_u64(), Some(3));
 
-    // Hash-pinned as a TUF target.
+    // Hash-pinned as a TUF target, keyed by its metadata/-relative path.
     let bytes = fs::read(root.join("metadata/targets.json")).unwrap();
     let signed: pkg_tuf::Signed<pkg_tuf::Targets> = pkg_tuf::Signed::parse(&bytes).unwrap();
-    assert!(signed.signed.targets.get("provisional_pins.json").is_some());
+    assert!(
+        signed
+            .signed
+            .targets
+            .get(repo_server::PROVISIONAL_PINS_FILE)
+            .is_some()
+    );
 }
 
 #[test]
@@ -950,7 +956,7 @@ fn publish_provisional_pins_without_signer_is_a_noop() {
     let p = publisher_with("test", &root);
     p.publish_provisional_pins(&StageRepoName::from("test"), &pin_map(&[("acl", "2.3.2", 7)]))
         .unwrap();
-    assert!(!root.join("provisional_pins.json").exists());
+    assert!(!root.join(repo_server::PROVISIONAL_PINS_FILE).exists());
 }
 
 #[test]
@@ -961,5 +967,5 @@ fn publish_provisional_pins_empty_map_writes_nothing() {
         .with_tuf_signer("test", make_signer(7));
     p.publish_provisional_pins(&StageRepoName::from("test"), &BTreeMap::new())
         .unwrap();
-    assert!(!root.join("provisional_pins.json").exists());
+    assert!(!root.join(repo_server::PROVISIONAL_PINS_FILE).exists());
 }

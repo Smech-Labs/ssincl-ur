@@ -17,12 +17,14 @@ pub const DEFAULT_SOURCES_COPYLEFT: Duration = Duration::from_secs(2 * 365 * 24 
 /// permissive, unknown, or unclassifiable licenses.
 pub const DEFAULT_SOURCES_OTHER: Duration = Duration::from_secs(183 * 24 * 60 * 60);
 
-/// Root-relative name (and TUF target key) of the current-version pointer a
+/// Root-relative path (and TUF target key) of the current-version pointer a
 /// stage repo publishes: a compact `name -> current N-V-R` map, stage-key-
-/// signed by way of its hash in `targets.json`. The curated, release-key
-/// `pins.json` is a promotion-side artifact and is not written here. See
-/// docs/design/repo.md and docs/design/stage-repo.md.
-pub const PROVISIONAL_PINS_FILE: &str = "provisional_pins.json";
+/// signed by way of its hash in `targets.json`. It lives under `metadata/`
+/// with the TUF role files (all `.json` control files share that home; the
+/// repo root stays directories-only) even though it is a target, not a role.
+/// The curated, release-key `pins.json` is a promotion-side artifact and is
+/// not written here. See docs/design/repo.md and docs/design/stage-repo.md.
+pub const PROVISIONAL_PINS_FILE: &str = "metadata/provisional_pins.json";
 use pkg_format::Manifest;
 use pkg_tuf::{MetaFile, RoleName, Root, Signed, Snapshot, TargetFile, Targets, Timestamp};
 use sha2::{Digest, Sha256};

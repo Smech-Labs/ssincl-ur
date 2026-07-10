@@ -212,11 +212,9 @@ mod tests {
             );
         }
         let doc = serde_json::json!({ "schema": 1, "pins": pins });
-        std::fs::write(
-            root.join(repo_server::PROVISIONAL_PINS_FILE),
-            serde_json::to_vec(&doc).unwrap(),
-        )
-        .unwrap();
+        let path = root.join(repo_server::PROVISIONAL_PINS_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(&doc).unwrap()).unwrap();
     }
 
     #[test]
@@ -238,11 +236,9 @@ mod tests {
     #[test]
     fn observed_pins_malformed_json_is_empty() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join(repo_server::PROVISIONAL_PINS_FILE),
-            b"{not json",
-        )
-        .unwrap();
+        let path = tmp.path().join(repo_server::PROVISIONAL_PINS_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"{not json").unwrap();
         assert!(observed_pins(tmp.path()).is_empty());
     }
 
