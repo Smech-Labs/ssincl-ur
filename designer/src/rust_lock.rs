@@ -45,6 +45,12 @@ pub struct CratePkgPlan {
     /// `host_only` package names (`rust-<dep>`) -- the normal + build deps,
     /// dev-deps excluded.
     pub host_only: Vec<String>,
+    /// One-line end-user description (cargo `description`), empty if absent.
+    pub description: String,
+    /// Project homepage (cargo `homepage`, else `repository`), empty if absent.
+    pub homepage: String,
+    /// SPDX license expression (cargo `license`), empty if absent.
+    pub license: String,
 }
 
 /// The planned crate-package set for one app, in topo order (dependencies
@@ -78,6 +84,14 @@ struct PkgMeta {
     /// `null` for a path/workspace member (the root app).
     source: Option<String>,
     targets: Vec<Target>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    homepage: Option<String>,
+    #[serde(default)]
+    repository: Option<String>,
+    #[serde(default)]
+    license: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -215,6 +229,9 @@ pub fn plan_from_metadata(
             is_proc_macro,
             features,
             host_only,
+            description: pkg.description.clone().unwrap_or_default(),
+            homepage: pkg.homepage.clone().or_else(|| pkg.repository.clone()).unwrap_or_default(),
+            license: pkg.license.clone().unwrap_or_default(),
         });
     }
 
@@ -252,6 +269,65 @@ pub fn parse_lock_checksums(lock_text: &str) -> Result<BTreeMap<String, String>,
     Ok(out)
 }
 
+/// Render a dependency crate-package `recipe.toml` (as a typed toml document --
+/// no string templating, matching `recipe_gen::write_stub`) for one plan entry.
+/// Emits the crates.io `.crate` source, `host_only` edges, and `[rust]
+/// default_features = false` + the unified feature set. The root binary tool is
+/// NOT rendered here -- its source is operator-provided; only its `host_only` +
+/// `[probes] preferred` are planner-derived. Intended for the `rust-<crate>`
+/// library packages.
+pub fn render_recipe(plan: &CratePkgPlan) -> toml::Value {
+    let s = |v: &str| toml::Value::String(v.to_string());
+    let arr = |xs: &[String]| toml::Value::Array(xs.iter().map(|x| s(x)).collect());
+
+    let mut recipe = toml::value::Table::new();
+    recipe.insert("name".into(), s(&plan.package_name));
+    recipe.insert("version".into(), s(&plan.version));
+    recipe.insert("release".into(), toml::Value::Integer(1));
+    if !plan.description.is_empty() {
+        recipe.insert("description".into(), s(&plan.description));
+    }
+    if !plan.homepage.is_empty() {
+        recipe.insert("homepage".into(), s(&plan.homepage));
+    }
+    if !plan.license.is_empty() {
+        recipe.insert("license_hint".into(), s(&plan.license));
+    }
+
+    let mut source = toml::value::Table::new();
+    source.insert("name".into(), s("main"));
+    source.insert(
+        "url".into(),
+        s(&format!(
+            "https://static.crates.io/crates/{c}/{c}-{v}.crate",
+            c = plan.crate_name,
+            v = plan.version
+        )),
+    );
+    source.insert("sha256".into(), s(&plan.sha256));
+    source.insert("unpack_to".into(), s("."));
+
+    let mut build_deps = toml::value::Table::new();
+    build_deps.insert("needed".into(), toml::Value::Array(Vec::new()));
+    build_deps.insert("host_only".into(), arr(&plan.host_only));
+
+    let mut rust = toml::value::Table::new();
+    rust.insert("default_features".into(), toml::Value::Boolean(false));
+    rust.insert("features".into(), arr(&plan.features));
+
+    let mut doc = toml::value::Table::new();
+    doc.insert("recipe".into(), toml::Value::Table(recipe));
+    doc.insert("source".into(), toml::Value::Array(vec![toml::Value::Table(source)]));
+    doc.insert("build_deps".into(), toml::Value::Table(build_deps));
+    doc.insert("rust".into(), toml::Value::Table(rust));
+    if plan.is_bin {
+        let mut probes = toml::value::Table::new();
+        probes.insert("preferred".into(), s("rustcrate"));
+        doc.insert("probes".into(), toml::Value::Table(probes));
+    }
+    toml::Value::Table(doc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +340,7 @@ mod tests {
         {"name":"myapp","version":"1.0.0","id":"myapp 1.0.0 (path+file:///x)","source":null,
          "targets":[{"kind":["bin"],"name":"myapp"}]},
         {"name":"sha2","version":"0.10.9","id":"sha2 0.10.9 (registry+https://github.com/rust-lang/crates.io-index)","source":"registry+https://github.com/rust-lang/crates.io-index",
+         "description":"SHA-2 hash functions","homepage":"https://github.com/RustCrypto/hashes","license":"MIT OR Apache-2.0",
          "targets":[{"kind":["lib"],"name":"sha2"}]},
         {"name":"cfg-if","version":"1.0.4","id":"cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)","source":"registry+https://github.com/rust-lang/crates.io-index",
          "targets":[{"kind":["lib"],"name":"cfg_if"}]},
@@ -351,11 +428,46 @@ mod tests {
     #[test]
     fn git_or_path_dependency_is_rejected() {
         let bad = META.replace(
-            "\"source\":\"registry+https://github.com/rust-lang/crates.io-index\",\n         \"targets\":[{\"kind\":[\"lib\"],\"name\":\"sha2\"}]",
-            "\"source\":\"git+https://example/sha2\",\n         \"targets\":[{\"kind\":[\"lib\"],\"name\":\"sha2\"}]",
+            "\"source\":\"registry+https://github.com/rust-lang/crates.io-index\",\n         \"description\":\"SHA-2 hash functions\"",
+            "\"source\":\"git+https://example/sha2\",\n         \"description\":\"SHA-2 hash functions\"",
         );
         let err = plan_from_metadata(&bad, &sums()).unwrap_err();
         assert!(matches!(&err, Error::RustLock(m) if m.contains("not a registry crate")), "got: {err:?}");
+    }
+
+    #[test]
+    fn render_recipe_emits_crate_source_features_and_hostonly() {
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let sha2 = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
+        let doc = render_recipe(sha2);
+        let get = |path: &[&str]| -> Option<&toml::Value> {
+            let mut v = &doc;
+            for k in path {
+                v = v.get(k)?;
+            }
+            Some(v)
+        };
+        assert_eq!(get(&["recipe", "name"]).unwrap().as_str(), Some("rust-sha2"));
+        assert_eq!(get(&["recipe", "license_hint"]).unwrap().as_str(), Some("MIT OR Apache-2.0"));
+        assert_eq!(get(&["recipe", "description"]).unwrap().as_str(), Some("SHA-2 hash functions"));
+        let url = get(&["source"]).unwrap().as_array().unwrap()[0].get("url").unwrap().as_str().unwrap();
+        assert_eq!(url, "https://static.crates.io/crates/sha2/sha2-0.10.9.crate");
+        assert_eq!(get(&["rust", "default_features"]).unwrap().as_bool(), Some(false));
+        assert_eq!(get(&["rust", "features"]).unwrap().as_array().unwrap().len(), 1); // "std"
+        let ho = get(&["build_deps", "host_only"]).unwrap().as_array().unwrap();
+        assert_eq!(ho.len(), 2); // rust-cfg-if, rust-derive_thing
+        // A library gets no [probes] preferred (rustcrate wins as sole applicant).
+        assert!(get(&["probes"]).is_none());
+    }
+
+    #[test]
+    fn render_recipe_bin_gets_probes_preferred() {
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let doc = render_recipe(plan.root().unwrap());
+        assert_eq!(
+            doc.get("probes").and_then(|p| p.get("preferred")).and_then(|v| v.as_str()),
+            Some("rustcrate")
+        );
     }
 
     #[test]
