@@ -122,6 +122,32 @@ pub fn license_ref_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
     license_ref_path(root, &sha).expect("hex of a 32-byte digest is always valid")
 }
 
+/// Compute `<root>/sources/<sha[:2]>/<sha[2:4]>/<sha>` -- a content-addressed
+/// upstream source-archive blob, the exact tarball a build consumed (see
+/// `docs/design/repo.md` "Sources tree"). A fourth sibling of `data/`,
+/// `provenance/`, and `license-refs/`: sources are neither installable
+/// payloads nor per-build records, they carry the source a package was built
+/// from (offline repro, GPL corresponding-source), so they keep their own
+/// namespace and GC roots (the provenance records' declared source shas).
+/// The blob's sha256 is its content address AND its integrity check, the same
+/// sha the recipe `[[source]]` and the signed provenance record pin. Validates
+/// the sha spelling and fails closed, exactly like [`data_path`].
+pub fn sources_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError> {
+    if !is_valid_sha256_hex(sha256) {
+        return Err(LayoutError::InvalidSha256(sha256.to_string()));
+    }
+    Ok(root.join("sources")
+        .join(&sha256[..2])
+        .join(&sha256[2..4])
+        .join(sha256))
+}
+
+/// Infallible [`sources_path`] from a raw 32-byte digest.
+pub fn sources_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
+    let sha = hex_lower(digest);
+    sources_path(root, &sha).expect("hex of a 32-byte digest is always valid")
+}
+
 /// Compute `<root>/pkgs/<name>/<encoded subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
 ///
 /// Independent of any specific `ArtifactRef` shape -- callers
@@ -374,6 +400,28 @@ pub fn data_target_key(sha256: &str) -> Result<String, LayoutError> {
 pub fn data_target_key_for(digest: &[u8; 32]) -> String {
     let sha = hex_lower(digest);
     data_target_key(&sha).expect("hex of a 32-byte digest is always valid")
+}
+
+/// Compute the URL-path form of [`sources_path`]: `sources/<sha[:2]>/<sha[2:4]>/<sha>`.
+/// The relative key a fetcher joins under a repo base URL to pull a source
+/// blob. Validates like [`sources_path`]; raw-digest callers use
+/// [`sources_target_key_for`].
+pub fn sources_target_key(sha256: &str) -> Result<String, LayoutError> {
+    if !is_valid_sha256_hex(sha256) {
+        return Err(LayoutError::InvalidSha256(sha256.to_string()));
+    }
+    Ok(format!(
+        "sources/{}/{}/{}",
+        &sha256[..2],
+        &sha256[2..4],
+        sha256
+    ))
+}
+
+/// Infallible [`sources_target_key`] from a raw 32-byte digest.
+pub fn sources_target_key_for(digest: &[u8; 32]) -> String {
+    let sha = hex_lower(digest);
+    sources_target_key(&sha).expect("hex of a 32-byte digest is always valid")
 }
 
 /// `<path>.tmp` sibling for staged writes. Bare-name appends
@@ -643,6 +691,56 @@ mod tests {
             license_ref_path_for(Path::new("/srv/repo"), &digest),
             license_ref_path(Path::new("/srv/repo"), SHA).unwrap()
         );
+    }
+
+    #[test]
+    fn sources_path_shards_and_is_a_fourth_sibling() {
+        let sp = sources_path(Path::new("/srv/repo"), SHA).unwrap();
+        assert_eq!(
+            sp,
+            PathBuf::from(format!("/srv/repo/sources/00/11/{}", SHA))
+        );
+        assert!(!sp.starts_with("/srv/repo/data"));
+        assert!(!sp.starts_with("/srv/repo/provenance"));
+        assert!(!sp.starts_with("/srv/repo/license-refs"));
+    }
+
+    #[test]
+    fn sources_target_key_matches_sources_path_minus_root() {
+        let key = sources_target_key(SHA).unwrap();
+        let path = sources_path(Path::new("/srv/repo"), SHA).unwrap();
+        let suffix = path
+            .strip_prefix(Path::new("/srv/repo"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(suffix, key);
+    }
+
+    #[test]
+    fn sources_path_rejects_malformed_sha_fail_closed() {
+        for bad in ["", "00", "zz", &SHA[..63], &format!("{}A", &SHA[..63])] {
+            assert_eq!(
+                sources_path(Path::new("/srv/repo"), bad),
+                Err(LayoutError::InvalidSha256(bad.to_string())),
+                "expected rejection for {bad:?}"
+            );
+            assert!(sources_target_key(bad).is_err());
+        }
+        assert!(sources_path(Path::new("/srv/repo"), &LETTER_SHA.to_uppercase()).is_err());
+    }
+
+    #[test]
+    fn sources_path_and_target_key_for_match_string_form() {
+        let mut digest = [0u8; 32];
+        for (i, chunk) in SHA.as_bytes().chunks(2).enumerate() {
+            digest[i] = u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap();
+        }
+        assert_eq!(
+            sources_path_for(Path::new("/srv/repo"), &digest),
+            sources_path(Path::new("/srv/repo"), SHA).unwrap()
+        );
+        assert_eq!(sources_target_key_for(&digest), sources_target_key(SHA).unwrap());
     }
 
     #[test]
