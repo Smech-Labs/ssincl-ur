@@ -106,6 +106,12 @@ release       = 13
 arch          = "x86_64"
 payload_sha256 = "..."
 
+# The upstream source archives this build consumed (schema 3). Each is
+# published content-addressed under sources/<sha>. sorted by (name, sha256).
+[[source]]
+name          = "main"
+sha256        = "..."                        # = the recipe [[source]].sha256
+
 [signature]
 algorithm     = "ed25519"
 public_key    = "..."                        # stage hot key
@@ -119,9 +125,10 @@ rebuilt is installed by the `build_dep` pass (`origin = "build_dep"`) but
 resolves from the overlay (`repo = "bootstrap-stage5"`).
 
 Canonical-bytes form: the `[signature]` block is excluded, `[[input]]`
-rows are sorted by `(repo, name, subpkg, version, release, arch)` and
-`[[output]]` rows by `(name, subpkg, version, release, arch)`, struct
-field order fixed. The same scheme `pkg-sign` already uses.
+rows are sorted by `(repo, name, subpkg, version, release, arch)`,
+`[[output]]` rows by `(name, subpkg, version, release, arch)`, and
+`[[source]]` rows by `(name, sha256)`, struct field order fixed. The same
+scheme `pkg-sign` already uses.
 
 `schema = 1` is the landed shape above. A few fields the design reserves
 -- `finished_at`, `sandbox_profile`, and `floor_policy_sha` (a hash of the
@@ -130,7 +137,11 @@ added when a consumer needs them; none are load-bearing for replay, which
 uses the pinned `[[input]]` set. `schema = 2` adds `[[license_ref]]` (see
 "License references" below) -- the first consumer-driven bump, surfaced when
 `pkg build` reproduction showed the license-reference corpus is an
-unpinned input that perturbs output.
+unpinned input that perturbs output. `schema = 3` adds `[[source]]` (see
+"Source archives" below) -- the upstream source archives the build consumed,
+so a consumer can fetch the exact source it was built from. Older records
+carry no `[[source]]` and parse back with an empty set, so schema 1/2 blobs
+still round-trip.
 
 ### Replay uses the input list, not the policy
 
@@ -208,6 +219,44 @@ needs a matching corpus supplied out-of-band. Schema-2 records are
 self-contained. (An alternative that would shrink what needs pinning --
 decoupling pkg-licenses *emission* from *identification* so a package's
 own COPYING always ships -- is tracked under open questions.)
+
+### Source archives (schema 3)
+
+The `[[input]]` set pins every *package* the build installed, but not the
+*upstream source archive* the recipe unpacked and compiled. `[[source]]`
+(schema 3) records that source by content hash: one row per remote source
+the recipe declared, each `sha256` equal to the recipe's `[[source]].sha256`
+and the content address of a published blob.
+
+**Storage.** Each source archive is stored content-addressed in a
+`sources/<sha[:2]>/<sha[2:4]>/<sha>` shard -- a fourth sibling of `data/`,
+`provenance/`, and `license-refs/`, same `repo-layout` sharding (see
+[`repo.md`](repo.md) "Sources tree"). The dispatcher publishes it by reflink
+from its fetch cache (whose layout matches), so a source that is unchanged
+across rebuilds costs one blob. Only remote-fetched sources are stored;
+in-tree recipe files (patches, local sources) live in the recipe tree.
+
+**GC roots and retention.** The source store is GC-rooted on the records'
+declared source shas -- each build's `[[source]]` plus the primary
+`[recipe].source_sha256`. A `sources/<sha>` blob no record names is an
+orphan, reaped on the same DAG-following retention as payloads and records.
+A source is therefore kept as long as any published package's provenance
+record still names it.
+
+**Consumer.** `pkg provenance download-sources` anchors on the signed,
+output-bound record, reads its source shas (schema-3 `[[source]]`, falling
+back to the primary `[recipe].source_sha256` for schema 1/2), fetches each
+blob from `sources/`, verifies bytes-hash-to-sha, and writes them out. This
+serves offline reproduction and GPL corresponding-source. Integrity is the
+content address inside the signed body; the store is not a TUF target (a
+signed source index could layer on later, as `pins.json` did onto `data/`).
+
+**Back-compat.** Schema 1/2 records carry no `[[source]]` and their builds
+predate the store, so no source blob exists for them; they are not flagged
+as missing. Their primary `[recipe].source_sha256` is still honored as a GC
+root (harmless: it protects a blob only once one is backfilled). Backfilling
+sources for already-published packages is future work; natural rebuild churn
+fills the store in meanwhile.
 
 ## The content-hash DAG
 

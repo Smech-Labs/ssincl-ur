@@ -84,6 +84,7 @@ Identical to [`repo.md`](repo.md):
   pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/
     pkg-meta                                   # immutable per path
   data/<sha[:2]>/<sha[2:4]>/<sha>             # content-addressed; immutable
+  sources/<sha[:2]>/<sha[2:4]>/<sha>          # upstream source archives; content-addressed; immutable
   runs/<run-id>/
     manifest.toml                              # provenance record (see below)
     manifest.sig
@@ -278,6 +279,9 @@ Default policy (per stage repo, configurable):
 - A `data/<sha-shard>/<sha>` blob is retained as long as any retained
   manifest references it (mark-and-sweep against the union of retained
   `pkgs/` plus retained `runs/`).
+- A `sources/<sha-shard>/<sha>` blob is retained as long as any retained
+  provenance record names it (its `[[source]]` or primary
+  `[recipe].source_sha256`); it rides the same sweep and lock as `data/`.
 - A `runs/<run-id>/` is retained for at least P days regardless of
   package GC.
 

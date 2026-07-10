@@ -20,6 +20,7 @@ repo.example.com/
   pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/
     pkg-meta                                   # immutable; long-cache
   data/<sha[:2]>/<sha[2:4]>/<sha>             # content-addressed; immutable
+  sources/<sha[:2]>/<sha[2:4]>/<sha>          # upstream source archives; content-addressed; immutable
 ```
 
 ## Path-safe encoding of `<subpkg>`
@@ -49,6 +50,16 @@ This decouples the manifest's `subpkg` field (logical, POSIX-locale-friendly) fr
 ## Why two-level shard prefix on `data/`
 
 `data/<first-2-hex>/<next-2-hex>/<full-sha>` gives 65,536 directories at the leaf level. Prevents flat-dir blowup (filesystem and CDN perform poorly with millions of entries in one directory).
+
+## Sources tree
+
+`sources/<sha[:2]>/<sha[2:4]>/<sha>` is a fourth content-addressed store, holding the exact upstream source archives each package was built from. It exists to (1) aid offline reproduction builds, (2) back a `pkg provenance download-sources` consumer command, and (3) satisfy the GPL "provide the corresponding source" obligation without depending on upstream URLs staying live.
+
+- **Content-addressed, self-verifying.** The blob's sha256 is both its address and its integrity check -- the same sha the recipe `[[source]]` pins and the signed provenance record carries. A consumer fetches `sources/<sha>` and trusts it once the bytes hash to the sha named in a signature-verified record.
+- **Not a TUF target.** Like `provenance/` and `license-refs/`, the source store is stage-key-provenanced by content address, not enumerated in `targets.json`. A signed source index could layer on later (as `pins.json` layered onto `data/`); it is not required for integrity.
+- **A separate namespace from `data/`, deliberately.** Sources are not installable payloads and are never referenced by a `pkg-meta`'s `payload.sha256`, so folding them into `data/` would break the "every `data/` blob is manifest-referenced" invariant that `data/` GC relies on. They keep their own GC roots and retention.
+- **GC roots = the provenance records' declared source shas** (each build's schema-3 `[[source]]` plus the primary `[recipe].source_sha256`). A `sources/` blob no record pins is an orphan, reaped under the same retention window as `data/` and `provenance/` orphans. Effect: a source is retained as long as any build that consumed it still has a provenance record -- which is as long as any package built from it is published.
+- **Published by reflink.** The dispatcher's fetch cache is already `<sha[:2]>/<sha[2:4]>/<sha>`-sharded, so publishing a source is a reflink-or-copy of an identical relative path (near-free on a CoW filesystem, a full copy otherwise). In-tree recipe sources (patches, local files) are not published here; they live in the recipe tree.
 
 ## Pins, the current set, and the archive split
 
@@ -113,6 +124,7 @@ Because a pin can move with no new build (re-pin to a version already present, i
 - `archive.json` -- short-to-medium TTL + `must-revalidate` (ETag). Not content-addressed (it changes as history grows), but cold: only refetched when a client actually spans versions.
 - `pkgs/**/pkg-meta` -- `Cache-Control: public, immutable, max-age=31536000`. Once published, never changes.
 - `data/**` -- same as `pkgs/`. Content-addressed -> cannot mutate.
+- `sources/**` -- same as `data/`. Content-addressed -> immutable, long-cache.
 
 CDN origin is any S3-compatible object store (Garage as the Rust-native open-source option, SeaweedFS, R2, Backblaze B2, plain S3, ...) OR any plain static-files HTTP server. The repo is just files; the deployment chooses the serving layer. urlinux does not depend on any specific implementation. HTTPS, no other protocol assumed.
 
