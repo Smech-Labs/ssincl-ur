@@ -625,3 +625,22 @@ fn ecosystem_authority_classification() {
     assert!(ecosystem_is_authoritative("PyPI"));
     assert!(ecosystem_is_authoritative("crates.io"));
 }
+
+#[test]
+fn applicable_count_is_distinct_cves_not_records() {
+    let conn = open_in_memory().unwrap();
+    // One higher-branch-only CVE flagged by three distro feeds -- three
+    // records, one live CVE. applicable_count must be 1, never 3.
+    for (id, eco) in [
+        ("DEBIAN-CVE-2026-1", "Debian"),
+        ("ALMA-CVE-2026-1", "AlmaLinux"),
+        ("ALPINE-CVE-2026-1", "Alpine"),
+    ] {
+        osv_eco(&conn, id, "CVE-2026-1", "openssl", eco, Some("0"), Some("3.6.2"), 7.5);
+    }
+    let res = scan(&conn, "openssl", "3.5.7", &purl("openssl", "3.5.7")).unwrap();
+    let g = res.group.unwrap();
+    assert_eq!(g.cve_ids.len(), 1);
+    assert_eq!(g.applicable_count, 1, "distinct CVEs, not the 3 records");
+    assert!(g.applicable_count <= g.cve_ids.len() as u32);
+}

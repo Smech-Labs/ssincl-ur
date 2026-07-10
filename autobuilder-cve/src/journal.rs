@@ -304,12 +304,22 @@ pub fn scan(
     let max_severity = Severity::from_score(max_cvss);
     let summary = summaries.into_iter().collect::<Vec<_>>().join("; ");
 
-    let applicable_count = matches.iter().filter(|m| m.applicability.is_live()).count() as u32;
+    // Count distinct live CVEs, not records: one CVE often has several OSV
+    // records (Debian + AlmaLinux + Alpine), so counting rows would exceed
+    // the group's cve_ids total. A CVE is live if any of its records is.
+    let live_cve_ids: BTreeSet<&String> = matches
+        .iter()
+        .filter(|m| m.applicability.is_live())
+        .flat_map(|m| &m.cve_aliases)
+        .collect();
+    let applicable_count = live_cve_ids.len() as u32;
 
     // A group auto-clears to FixedOnBranch only when nothing is live: no
-    // Applicable/HigherBranchOnly CVE and no KEV entry (KEV is never
-    // branch-suppressed). Otherwise it needs a human.
-    let scanner_status = if applicable_count == 0 && kev_count == 0 {
+    // Applicable/HigherBranchOnly record and no KEV entry (KEV is never
+    // branch-suppressed). A live record with no CVE alias still blocks, so
+    // gate on the record predicate, not the (alias-derived) count.
+    let has_live = matches.iter().any(|m| m.applicability.is_live());
+    let scanner_status = if !has_live && kev_count == 0 {
         CveStatus::FixedOnBranch
     } else {
         CveStatus::NeedsReview
