@@ -17,10 +17,16 @@
 //! generation / dispatch are thin layers on top.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::closure::{SubmitOutcome, submit_candidate_into_closure};
+use crate::config::RegistrySet;
 use crate::error::Error;
+use crate::journal::Journal;
+use crate::layout::DataDirs;
+use crate::rows::NewClosure;
 
 /// One planned crate package derived from the resolved graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,14 +275,14 @@ pub fn parse_lock_checksums(lock_text: &str) -> Result<BTreeMap<String, String>,
     Ok(out)
 }
 
-/// Render a dependency crate-package `recipe.toml` (as a typed toml document --
-/// no string templating, matching `recipe_gen::write_stub`) for one plan entry.
-/// Emits the crates.io `.crate` source, `host_only` edges, and `[rust]
-/// default_features = false` + the unified feature set. The root binary tool is
-/// NOT rendered here -- its source is operator-provided; only its `host_only` +
-/// `[probes] preferred` are planner-derived. Intended for the `rust-<crate>`
-/// library packages.
-pub fn render_recipe(plan: &CratePkgPlan) -> toml::Value {
+/// Render a crate-package `recipe.toml` (as a typed toml document -- no string
+/// templating, matching `recipe_gen::write_stub`) for one plan entry. Emits the
+/// source, `host_only` edges, and `[rust] default_features = false` + the
+/// unified feature set; a binary additionally gets `[probes] preferred =
+/// "rustcrate"` (the Model R opt-in). `source_override` supplies the root
+/// binary's operator-provided `(url, sha256)`; `None` synthesizes the crates.io
+/// `.crate` source from the crate name/version + the lockfile sha.
+pub fn render_recipe(plan: &CratePkgPlan, source_override: Option<(&str, &str)>) -> toml::Value {
     let s = |v: &str| toml::Value::String(v.to_string());
     let arr = |xs: &[String]| toml::Value::Array(xs.iter().map(|x| s(x)).collect());
 
@@ -294,17 +300,21 @@ pub fn render_recipe(plan: &CratePkgPlan) -> toml::Value {
         recipe.insert("license_hint".into(), s(&plan.license));
     }
 
+    let (url, sha) = match source_override {
+        Some((u, h)) => (u.to_string(), h.to_string()),
+        None => (
+            format!(
+                "https://static.crates.io/crates/{c}/{c}-{v}.crate",
+                c = plan.crate_name,
+                v = plan.version
+            ),
+            plan.sha256.clone(),
+        ),
+    };
     let mut source = toml::value::Table::new();
     source.insert("name".into(), s("main"));
-    source.insert(
-        "url".into(),
-        s(&format!(
-            "https://static.crates.io/crates/{c}/{c}-{v}.crate",
-            c = plan.crate_name,
-            v = plan.version
-        )),
-    );
-    source.insert("sha256".into(), s(&plan.sha256));
+    source.insert("url".into(), s(&url));
+    source.insert("sha256".into(), s(&sha));
     source.insert("unpack_to".into(), s("."));
 
     let mut build_deps = toml::value::Table::new();
@@ -326,6 +336,126 @@ pub fn render_recipe(plan: &CratePkgPlan) -> toml::Value {
         doc.insert("probes".into(), toml::Value::Table(probes));
     }
     toml::Value::Table(doc)
+}
+
+/// Resolve a Rust app directory into a crate-package plan: run `cargo metadata
+/// --filter-platform <triple>` in `app_dir` (at plan time, outside the hermetic
+/// build) and read its `Cargo.lock` for the `.crate` checksums. Requires cargo
+/// on `PATH`, a `Cargo.lock` in `app_dir`, and network/registry access the
+/// first time (cargo caches thereafter). `--locked` forbids cargo from editing
+/// the lock.
+pub fn plan_app(app_dir: &Path, triple: &str) -> Result<RustLockPlan, Error> {
+    let out = std::process::Command::new("cargo")
+        .args(["metadata", "--format-version", "1", "--filter-platform", triple, "--locked"])
+        .current_dir(app_dir)
+        .output()
+        .map_err(|e| Error::RustLock(format!("run cargo metadata: {e}")))?;
+    if !out.status.success() {
+        return Err(Error::RustLock(format!(
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    let json = String::from_utf8(out.stdout)
+        .map_err(|e| Error::RustLock(format!("cargo metadata output not utf-8: {e}")))?;
+    let lock = std::fs::read_to_string(app_dir.join("Cargo.lock"))
+        .map_err(|e| Error::RustLock(format!("read {}/Cargo.lock: {e}", app_dir.display())))?;
+    let checksums = parse_lock_checksums(&lock)?;
+    plan_from_metadata(&json, &checksums)
+}
+
+/// One recipe written out ready to submit, in topo order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedCandidate {
+    /// Package/recipe name (`rust-<crate>` or the app's bare name).
+    pub name: String,
+    /// External directory holding the rendered `recipe.toml`.
+    pub dir: PathBuf,
+    pub is_bin: bool,
+}
+
+/// Render every plan entry to `staging_dir/<name>/recipe.toml` (canonicalized
+/// via `recipe_fmt::format_recipe`), in topo order. The root binary is written
+/// only when `app_source` supplies its `(url, sha256)`; a dependency library
+/// synthesizes its crates.io source. Returns the ordered candidate list.
+pub fn write_plan_recipes(
+    plan: &RustLockPlan,
+    staging_dir: &Path,
+    app_source: Option<(&str, &str)>,
+) -> Result<Vec<PlannedCandidate>, Error> {
+    let mut out = Vec::new();
+    for entry in &plan.packages {
+        let is_root = !entry.package_name.starts_with("rust-");
+        let source_override = if is_root {
+            match app_source {
+                Some(src) => Some(src),
+                // No source for the root app -> skip it (deps still planned).
+                None => continue,
+            }
+        } else {
+            None
+        };
+        let doc = render_recipe(entry, source_override);
+        let raw = toml::to_string(&doc)
+            .map_err(|e| Error::RustLock(format!("serialize {} recipe: {e}", entry.package_name)))?;
+        let canonical = crate::recipe_fmt::format_recipe(&raw)?;
+
+        let dir = staging_dir.join(&entry.package_name);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("recipe.toml"), canonical.as_bytes())?;
+        out.push(PlannedCandidate {
+            name: entry.package_name.clone(),
+            dir,
+            is_bin: entry.is_bin,
+        });
+    }
+    Ok(out)
+}
+
+/// Plan a Rust app into a closure: ensure the closure exists (created PAUSED and
+/// pinned to `registry` if absent -- the mass-import flow, so the runner sees no
+/// target until every one is filed and it is resumed), then render every crate
+/// recipe to `staging_dir` and file it into the closure in topo order. Returns
+/// the per-package submit outcomes. The caller resumes the closure once this
+/// returns. Dependency libraries are always filed; the root binary is filed
+/// only when `app_source` is given.
+#[allow(clippy::too_many_arguments)]
+pub fn submit_plan(
+    dirs: &DataDirs,
+    journal: &Journal,
+    registry_set: &RegistrySet,
+    plan: &RustLockPlan,
+    closure_name: &str,
+    registry: &str,
+    staging_dir: &Path,
+    app_source: Option<(&str, &str)>,
+    upstream: &str,
+) -> Result<Vec<SubmitOutcome>, Error> {
+    if journal.closure_by_name(closure_name)?.is_none() {
+        journal.insert_closure_with_state(
+            &NewClosure { name: closure_name.to_string(), spec_path: String::new() },
+            crate::model::ClosureState::Paused,
+            Some("rust-lock closure planner"),
+            Some(registry),
+        )?;
+    }
+
+    let candidates = write_plan_recipes(plan, staging_dir, app_source)?;
+    let mut outcomes = Vec::new();
+    for c in &candidates {
+        let outcome = submit_candidate_into_closure(
+            dirs,
+            journal,
+            closure_name,
+            &c.name,
+            &c.dir,
+            upstream,
+            crate::model::Origin::Operator,
+            Some(registry_set),
+        )?;
+        outcomes.push(outcome);
+    }
+    Ok(outcomes)
 }
 
 #[cfg(test)]
@@ -439,7 +569,7 @@ mod tests {
     fn render_recipe_emits_crate_source_features_and_hostonly() {
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let sha2 = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
-        let doc = render_recipe(sha2);
+        let doc = render_recipe(sha2, None);
         let get = |path: &[&str]| -> Option<&toml::Value> {
             let mut v = &doc;
             for k in path {
@@ -463,11 +593,42 @@ mod tests {
     #[test]
     fn render_recipe_bin_gets_probes_preferred() {
         let plan = plan_from_metadata(META, &sums()).unwrap();
-        let doc = render_recipe(plan.root().unwrap());
+        let doc = render_recipe(plan.root().unwrap(), None);
         assert_eq!(
             doc.get("probes").and_then(|p| p.get("preferred")).and_then(|v| v.as_str()),
             Some("rustcrate")
         );
+    }
+
+    #[test]
+    fn write_plan_recipes_writes_topo_ordered_canonical_recipes() {
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+
+        // With an app source, the root is written last (topo).
+        let cands = write_plan_recipes(&plan, tmp.path(), Some(("https://app/myapp-1.0.0.tar.gz", "deedbeef"))).unwrap();
+        let names: Vec<&str> = cands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(*names.last().unwrap(), "myapp", "root binary written last");
+        assert!(names.contains(&"rust-sha2") && names.contains(&"rust-cfg-if"));
+
+        // Each recipe.toml exists and parses; the dep uses crates.io, the root
+        // uses the operator source.
+        let sha2 = cands.iter().find(|c| c.name == "rust-sha2").unwrap();
+        let sha2_toml = std::fs::read_to_string(sha2.dir.join("recipe.toml")).unwrap();
+        assert!(sha2_toml.contains("static.crates.io/crates/sha2/sha2-0.10.9.crate"), "{sha2_toml}");
+        assert!(sha2_toml.contains("default_features = false"));
+
+        let root = cands.iter().find(|c| c.name == "myapp").unwrap();
+        assert!(root.is_bin);
+        let root_toml = std::fs::read_to_string(root.dir.join("recipe.toml")).unwrap();
+        assert!(root_toml.contains("https://app/myapp-1.0.0.tar.gz"), "{root_toml}");
+        assert!(root_toml.contains("preferred = \"rustcrate\""));
+
+        // Without an app source, the root is skipped (deps still written).
+        let tmp2 = tempfile::tempdir().unwrap();
+        let deps_only = write_plan_recipes(&plan, tmp2.path(), None).unwrap();
+        assert!(!deps_only.iter().any(|c| c.name == "myapp"), "root skipped without a source");
+        assert!(deps_only.iter().any(|c| c.name == "rust-sha2"));
     }
 
     #[test]
