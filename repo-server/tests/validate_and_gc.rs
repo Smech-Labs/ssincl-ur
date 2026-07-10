@@ -105,6 +105,7 @@ fn fixture_record(input_payload_sha: &str) -> pkg_format::provenance::Record {
             registry_sha: "s".into(),
             buildroot_repo: "br".into(),
             source_date_epoch: 1,
+            published: 0,
             env_fingerprint: "e".into(),
             winning_probe: "make".into(),
         },
@@ -501,17 +502,40 @@ fn write_source_blob(root: &Path, bytes: &[u8]) -> (String, PathBuf) {
     (sha, p)
 }
 
-/// A schema-3 record that pins one source (by sha), with a stub beside the
-/// output pkg-meta so the record itself is not a provenance-orphan.
-fn publish_record_pinning_source(root: &Path, source_sha: &str) -> String {
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn provenance_blob_path(root: &Path, rsha: &str) -> PathBuf {
+    root.join("provenance")
+        .join(&rsha[..2])
+        .join(&rsha[2..4])
+        .join(rsha)
+}
+
+/// A schema-3 record pinning one source (with a package `spdx` license and a
+/// wall-clock `published` epoch), plus a stub beside its output pkg-meta so the
+/// record is not born a provenance-orphan. Returns (record sha, output pkg-meta
+/// path) -- remove the sibling `provenance.toml` to simulate retraction.
+fn publish_record_pinning_source(
+    root: &Path,
+    source_sha: &str,
+    spdx: &str,
+    published: u64,
+) -> (String, PathBuf) {
     let payload = b"pkg-payload-src";
     let psha = sha256_hex(payload);
     let meta = write_pkg_meta(root, &fixture_manifest("libz", "1.0.0", &psha, payload.len() as u64));
     write_data_blob(root, &psha, payload);
     let mut rec = fixture_record("deadbeef");
+    rec.buildroot.published = published;
     rec.sources = vec![pkg_format::provenance::SourceEntry {
         name: "main".into(),
         sha256: source_sha.into(),
+        spdx: spdx.into(),
     }];
     let (rsha, _rec_blob) = write_provenance_blob(root, &rec.signed_bytes());
     std::fs::write(
@@ -519,7 +543,7 @@ fn publish_record_pinning_source(root: &Path, source_sha: &str) -> String {
         pkg_format::provenance::stub_bytes("b", &format!("sha256:{rsha}")),
     )
     .unwrap();
-    rsha
+    (rsha, meta)
 }
 
 #[test]
@@ -531,7 +555,7 @@ fn record_roots_a_source_blob_and_gc_keeps_it_but_reaps_an_unpinned_one() {
     let src_bytes = b"upstream-tarball";
     let (ssha, src_blob) = write_source_blob(root, src_bytes);
     set_mtime_seconds_ago(&src_blob, 100_000);
-    publish_record_pinning_source(root, &ssha);
+    publish_record_pinning_source(root, &ssha, "GPL-3.0-only", now_secs());
 
     // A second source blob NO record pins -> orphan, old enough to reap.
     let orphan_bytes = b"orphan-source";
@@ -558,10 +582,75 @@ fn record_pinning_an_absent_source_reports_missing() {
     let root = tmp.path();
     // Pin a source whose blob was never published.
     let absent = "ab".repeat(32);
-    publish_record_pinning_source(root, &absent);
+    publish_record_pinning_source(root, &absent, "GPL-3.0-only", now_secs());
 
     let report = Repo::open(root).unwrap().validate().unwrap();
     assert_eq!(report.source_blobs, 0);
     assert_eq!(report.missing_sources.len(), 1);
     assert_eq!(report.missing_sources[0].sha256, absent);
+}
+
+#[test]
+fn stubless_copyleft_record_holds_its_source_within_the_long_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (ssha, src_blob) = write_source_blob(root, b"gpl-src");
+    set_mtime_seconds_ago(&src_blob, 100_000);
+    // Copyleft, published ~7 months ago; then retracted (stub removed).
+    let (rsha, meta) =
+        publish_record_pinning_source(root, &ssha, "GPL-3.0-only", now_secs() - 210 * 86_400);
+    std::fs::remove_file(meta.with_file_name("provenance.toml")).unwrap();
+    let rec_blob = provenance_blob_path(root, &rsha);
+    set_mtime_seconds_ago(&rec_blob, 100_000);
+
+    let repo = Repo::open(root).unwrap();
+    // Default windows: copyleft = 2y. 7 months < 2y -> record held, source kept.
+    let stats = repo.gc(Duration::from_secs(0)).unwrap();
+    assert!(rec_blob.is_file(), "copyleft record held within the 2y window");
+    assert!(src_blob.is_file(), "source held while its record holds it");
+    assert!(stats.kept_recent >= 1);
+    // Reported as a stub-less orphan_record, but not reaped.
+    assert_eq!(repo.validate().unwrap().orphan_records.len(), 1);
+}
+
+#[test]
+fn stubless_copyleft_record_past_2y_reaps_and_source_follows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (ssha, src_blob) = write_source_blob(root, b"old-gpl-src");
+    set_mtime_seconds_ago(&src_blob, 100_000);
+    // Copyleft, published 3 years ago -> window elapsed.
+    let (rsha, meta) =
+        publish_record_pinning_source(root, &ssha, "GPL-3.0-only", now_secs() - 3 * 365 * 86_400);
+    std::fs::remove_file(meta.with_file_name("provenance.toml")).unwrap();
+    let rec_blob = provenance_blob_path(root, &rsha);
+    set_mtime_seconds_ago(&rec_blob, 100_000);
+
+    let repo = Repo::open(root).unwrap();
+    // Pass 1: record past window -> reaped. The source was still rooted at this
+    // pass's validate(), so it survives pass 1.
+    let s1 = repo.gc(Duration::from_secs(0)).unwrap();
+    assert!(!rec_blob.exists(), "copyleft record past 2y reaped");
+    assert!(s1.deleted >= 1);
+    // Pass 2: source now unrooted -> orphan -> reaped.
+    let s2 = repo.gc(Duration::from_secs(0)).unwrap();
+    assert!(!src_blob.exists(), "source reaped once its last record is gone");
+    assert!(s2.deleted >= 1);
+}
+
+#[test]
+fn stubless_non_copyleft_record_reaps_after_the_short_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (ssha, _src_blob) = write_source_blob(root, b"mit-src");
+    // Permissive, published ~7 months ago -> other window (6mo) elapsed.
+    let (rsha, meta) =
+        publish_record_pinning_source(root, &ssha, "MIT", now_secs() - 210 * 86_400);
+    std::fs::remove_file(meta.with_file_name("provenance.toml")).unwrap();
+    let rec_blob = provenance_blob_path(root, &rsha);
+    set_mtime_seconds_ago(&rec_blob, 100_000);
+
+    let s1 = Repo::open(root).unwrap().gc(Duration::from_secs(0)).unwrap();
+    assert!(!rec_blob.exists(), "non-copyleft record past 6mo reaped");
+    assert!(s1.deleted >= 1);
 }

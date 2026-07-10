@@ -913,6 +913,16 @@ fn run_real_pipeline(
     // recipe tree, not the sources/ store, so they are excluded from both the
     // published blobs and the [[source]] list (keeps GC roots and served
     // blobs in lockstep).
+    // The built package's license classifies the source's GC retention (see
+    // repo-server GC): all subpackages share the recipe-level license, so the
+    // first non-empty SPDX is the source's.
+    let source_spdx = result
+        .manifests
+        .iter()
+        .map(|m| m.license.spdx.as_str())
+        .find(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string();
     let source_entries: Vec<pkg_format::provenance::SourceEntry> = recipe
         .tree
         .sources
@@ -922,6 +932,7 @@ fn run_real_pipeline(
         .map(|s| pkg_format::provenance::SourceEntry {
             name: s.name.clone(),
             sha256: s.sha256.clone(),
+            spdx: source_spdx.clone(),
         })
         .collect();
     let source_blobs: Vec<(String, std::path::PathBuf)> = source_entries
@@ -2029,6 +2040,10 @@ fn build_provenance_record(
             registry_sha: registry_sha.to_string(),
             buildroot_repo: buildroot_repo.to_string(),
             source_date_epoch: epoch,
+            published: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
             env_fingerprint,
             winning_probe: winning_probe.to_string(),
         },
@@ -3868,6 +3883,7 @@ mod tests {
                 registry_sha: "260bac0".into(),
                 buildroot_repo: "bootstrap-stage4".into(),
                 source_date_epoch: 1751155200,
+                published: 1751200000,
                 env_fingerprint: "sha256:e".into(),
                 winning_probe: "make".into(),
             },

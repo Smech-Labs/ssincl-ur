@@ -212,9 +212,10 @@ fn reflink_or_copy(src: &Path, dst: &Path) -> Result<(), Error> {
         })?;
     }
     let tmp = repo_layout::tmp_path(dst);
+    // No --preserve=timestamps: the published blob takes a publish-time mtime,
+    // the clock the source-orphan GC sweep reads once a source is unrooted.
     let status = std::process::Command::new("cp")
         .arg("--reflink=auto")
-        .arg("--preserve=timestamps")
         .arg(src)
         .arg(&tmp)
         .status()

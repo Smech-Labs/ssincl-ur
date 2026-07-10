@@ -66,10 +66,19 @@ pub struct OutputRef {
 /// was built from (offline repro, GPL corresponding-source). `name` is the
 /// recipe's logical source name (e.g. `main`). Only remote-fetched sources
 /// appear here; in-tree recipe files are not published to `sources/`.
+///
+/// `spdx` is the built package's license expression, carried here so the
+/// source store's GC can classify a source's retention window (copyleft ->
+/// long, else -> short) even after every package built from it is gone (see
+/// `docs/design/repo.md` "Sources tree"). Empty on records that predate the
+/// field; a classifier treats empty/unparseable as the short (non-copyleft)
+/// window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceEntry {
     pub name: String,
     pub sha256: String,
+    #[serde(default)]
+    pub spdx: String,
 }
 
 /// One operator SPDX reference text this build used to identify a license
@@ -99,6 +108,14 @@ pub struct Header {
     pub registry_sha: String,
     pub buildroot_repo: String,
     pub source_date_epoch: u64,
+    /// Wall-clock publish time (unix epoch seconds) -- distinct from
+    /// `source_date_epoch`, which is the canonical/artificial epoch pinned for
+    /// reproducibility. This is the real time the build was published, the
+    /// anchor the source-store GC uses to age a retracted build's sources out
+    /// of the retention window. Zero on records that predate the field (GC
+    /// falls back to the record blob's mtime).
+    #[serde(default)]
+    pub published: u64,
     pub env_fingerprint: String,
     pub winning_probe: String,
 }
@@ -288,6 +305,7 @@ mod tests {
                 registry_sha: "260bac0".into(),
                 buildroot_repo: "bootstrap-stage4".into(),
                 source_date_epoch: 1751155200,
+                published: 1751200000,
                 env_fingerprint: "sha256:envfp".into(),
                 winning_probe: "make".into(),
             },
@@ -479,8 +497,8 @@ mod tests {
     fn sources_sort_and_are_optional_and_signed() {
         let mut r = record(vec![], vec![output("lib")]);
         r.sources = vec![
-            SourceEntry { name: "patch".into(), sha256: "b".repeat(64) },
-            SourceEntry { name: "main".into(), sha256: "a".repeat(64) },
+            SourceEntry { name: "patch".into(), sha256: "b".repeat(64), spdx: "GPL-3.0-only".into() },
+            SourceEntry { name: "main".into(), sha256: "a".repeat(64), spdx: "GPL-3.0-only".into() },
         ];
         let body = String::from_utf8(r.canonical_bytes()).unwrap();
         assert!(body.contains("[[source]]"), "{body}");

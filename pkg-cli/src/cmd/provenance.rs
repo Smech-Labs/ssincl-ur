@@ -1048,6 +1048,7 @@ mod tests {
                 registry_sha: "0".into(),
                 buildroot_repo: "Buildroot-1.5".into(),
                 source_date_epoch: 0,
+                published: 0,
                 env_fingerprint: "sha256:0".into(),
                 winning_probe: "make".into(),
             },
@@ -1136,6 +1137,7 @@ mod tests {
         record.sources = vec![pkg_format::provenance::SourceEntry {
             name: "main".into(),
             sha256: src_sha.clone(),
+            spdx: "GPL-3.0-only".into(),
         }];
         let (pk, sk) = pkg_sign::generate();
         let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
@@ -1248,6 +1250,7 @@ mod tests {
                 registry_sha: "0".into(),
                 buildroot_repo: "Buildroot-1.5".into(),
                 source_date_epoch: 0,
+                published: 0,
                 env_fingerprint: "sha256:0".into(),
                 winning_probe: "make".into(),
             },

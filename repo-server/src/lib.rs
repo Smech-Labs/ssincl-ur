@@ -4,9 +4,18 @@ pub mod error;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use error::Error;
+
+/// Default source-retention window for copyleft-licensed packages (~2 years):
+/// the corresponding source of a copyleft binary must stay available well
+/// beyond the binary's own lifetime. See `docs/design/repo.md` "Sources tree".
+pub const DEFAULT_SOURCES_COPYLEFT: Duration = Duration::from_secs(2 * 365 * 24 * 60 * 60);
+
+/// Default source-retention window for everything else (~6 months):
+/// permissive, unknown, or unclassifiable licenses.
+pub const DEFAULT_SOURCES_OTHER: Duration = Duration::from_secs(183 * 24 * 60 * 60);
 use pkg_format::Manifest;
 use pkg_tuf::{MetaFile, RoleName, Root, Signed, Snapshot, TargetFile, Targets, Timestamp};
 use sha2::{Digest, Sha256};
@@ -119,8 +128,9 @@ pub struct GcStats {
     /// attestation records under `provenance/`, and source archives under
     /// `sources/`).
     pub deleted: usize,
-    /// Number of orphan blobs kept because their mtime was newer
-    /// than the retention window.
+    /// Number of orphan blobs kept: either newer than the short retention
+    /// window, or a stub-less provenance record still inside a rooted source's
+    /// license window (holding that source alive).
     pub kept_recent: usize,
     /// Total bytes freed.
     pub bytes_freed: u64,
@@ -632,6 +642,28 @@ impl Repo {
     /// `provenance/` fresh on every call -- refcount drift is impossible
     /// because there is no persistent refcount file.
     pub fn gc(&self, min_age: Duration) -> Result<GcStats, Error> {
+        self.gc_with_source_retention(min_age, DEFAULT_SOURCES_COPYLEFT, DEFAULT_SOURCES_OTHER)
+    }
+
+    /// Like [`gc`](Self::gc), but with explicit source-retention windows.
+    ///
+    /// `data/` and truly-orphan `sources/` blobs reap on the short `min_age`
+    /// window. The long, license-differentiated retention rides the provenance
+    /// RECORD: a stub-less (retracted) record is held past `min_age` while it
+    /// still roots a source within that source's window -- `sources_copyleft`
+    /// for a copyleft package (all copyleft families: GPL/LGPL/AGPL/GFDL/MPL/
+    /// EPL/...), `sources_other` otherwise (permissive, unknown, unparseable).
+    /// The window is measured from the build's wall-clock `published` time (the
+    /// record blob's mtime if `published` is unset). While such a record is
+    /// held, the source it roots is not an orphan, so it survives; once the
+    /// window elapses the record reaps and the source orphans and reaps on a
+    /// following pass.
+    pub fn gc_with_source_retention(
+        &self,
+        min_age: Duration,
+        sources_copyleft: Duration,
+        sources_other: Duration,
+    ) -> Result<GcStats, Error> {
         // Share the publish advisory lock: an orphan blob seen by
         // validate() could belong to a publish in flight (pass 2 wrote
         // the blob, pass 3 has not yet written its referencing pkg-meta),
@@ -640,30 +672,24 @@ impl Repo {
         let report = self.validate()?;
         let now = SystemTime::now();
         let mut stats = GcStats::default();
-        // Payload orphans (data/), record orphans (provenance/), and source
-        // orphans (sources/) reap under the same retention window. An
-        // orphan-payload's roots now include local records' input shas
-        // (validate), and a source is an orphan only when no record pins it,
-        // so a blob any record still needs is never an orphan here.
-        let orphans = report
-            .orphan_blobs
-            .iter()
-            .chain(report.orphan_records.iter())
-            .chain(report.orphan_sources.iter());
-        for orphan in orphans {
-            let age = now
-                .duration_since(orphan.mtime)
-                .unwrap_or(Duration::from_secs(0));
-            if age < min_age {
+
+        // Payload orphans (data/) and source orphans (sources/) reap on the
+        // short window. A source is an orphan only when no record roots it, so
+        // any blob a record still needs is never here; the long license window
+        // lives on the record (below), not the blob.
+        for orphan in report.orphan_blobs.iter().chain(report.orphan_sources.iter()) {
+            reap_orphan(orphan, now, min_age, &mut stats)?;
+        }
+
+        // Record orphans (no stub -- the package was retracted/superseded).
+        // Held past min_age while still inside a rooted source's license
+        // window; otherwise reaped like any orphan.
+        for orphan in &report.orphan_records {
+            if record_holds_source(&orphan.path, now, sources_copyleft, sources_other) {
                 stats.kept_recent += 1;
                 continue;
             }
-            std::fs::remove_file(&orphan.path).map_err(|source| Error::Io {
-                path: orphan.path.clone(),
-                source,
-            })?;
-            stats.deleted += 1;
-            stats.bytes_freed = stats.bytes_freed.saturating_add(orphan.size);
+            reap_orphan(orphan, now, min_age, &mut stats)?;
         }
         Ok(stats)
     }
@@ -839,6 +865,80 @@ fn walk_provenance_blobs(root: &Path) -> Result<Vec<DataBlob>, Error> {
 
 fn walk_sources_blobs(root: &Path) -> Result<Vec<DataBlob>, Error> {
     walk_sharded_blobs(root, "sources")
+}
+
+/// Reap `orphan` if it has been on disk at least `min_age`; otherwise count it
+/// as kept-recent. The min-age window protects a blob a publish is mid-writing.
+fn reap_orphan(
+    orphan: &OrphanBlob,
+    now: SystemTime,
+    min_age: Duration,
+    stats: &mut GcStats,
+) -> Result<(), Error> {
+    let age = now
+        .duration_since(orphan.mtime)
+        .unwrap_or(Duration::from_secs(0));
+    if age < min_age {
+        stats.kept_recent += 1;
+        return Ok(());
+    }
+    std::fs::remove_file(&orphan.path).map_err(|source| Error::Io {
+        path: orphan.path.clone(),
+        source,
+    })?;
+    stats.deleted += 1;
+    stats.bytes_freed = stats.bytes_freed.saturating_add(orphan.size);
+    Ok(())
+}
+
+/// True iff the record at `path` still holds at least one source inside its
+/// license-retention window. The anchor is the build's wall-clock `published`
+/// time (the record blob's mtime if unset); the window is `copyleft` for a
+/// copyleft SPDX, else `other`. A parse failure or a record with no sources
+/// holds nothing (returns false -- reap on the normal window).
+fn record_holds_source(
+    path: &Path,
+    now: SystemTime,
+    copyleft: Duration,
+    other: Duration,
+) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(rec) = pkg_format::provenance::parse_record(&text) else {
+        return false;
+    };
+    if rec.sources.is_empty() {
+        return false;
+    }
+    let anchor = if rec.buildroot.published > 0 {
+        UNIX_EPOCH + Duration::from_secs(rec.buildroot.published)
+    } else {
+        match std::fs::metadata(path).and_then(|m| m.modified()) {
+            Ok(t) => t,
+            Err(_) => return false,
+        }
+    };
+    let age = now.duration_since(anchor).unwrap_or(Duration::from_secs(0));
+    rec.sources.iter().any(|src| {
+        let window = if is_copyleft(&src.spdx) { copyleft } else { other };
+        age < window
+    })
+}
+
+/// Classify an SPDX license expression as copyleft (source-distribution
+/// obligation). Token-scans the expression; if ANY component is a copyleft
+/// license the whole is copyleft (conservative: an `(MIT OR GPL-3.0)` still
+/// carries the copyleft option). Empty / unparseable / permissive -> false.
+fn is_copyleft(spdx: &str) -> bool {
+    const STEMS: &[&str] = &[
+        "GPL", "AGPL", "LGPL", "GFDL", "MPL", "EPL", "EUPL", "CDDL", "OSL", "CECILL", "CPL",
+        "RPL", "MS-RL", "SLEEPYCAT", "IPL", "SISSL", "QPL", "NPL", "APSL", "RPSL", "NPOSL",
+        "MOTOSOTO", "NAUMEN", "VSL", "WATCOM", "YPL", "CATOSL", "SPL",
+    ];
+    let up = spdx.to_ascii_uppercase();
+    up.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '+'))
+        .any(|tok| !tok.is_empty() && STEMS.iter().any(|s| tok.starts_with(s)))
 }
 
 /// Walk `<root>/<subdir>/<aa>/<bb>/<sha>`, returning every blob found.
@@ -1266,4 +1366,30 @@ fn next_version(path: &Path) -> Result<u64, Error> {
 /// docs/design/stage-repo.md: 1-hour timestamp.json TTL).
 fn far_future_expires() -> String {
     "2099-01-01T00:00:00Z".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_copyleft;
+
+    #[test]
+    fn is_copyleft_classifies_families_and_expressions() {
+        for s in [
+            "GPL-2.0-only",
+            "GPL-3.0-or-later",
+            "LGPL-2.1-or-later",
+            "AGPL-3.0-only",
+            "GFDL-1.3-only",
+            "MPL-2.0",
+            "EPL-2.0",
+            "CDDL-1.0",
+            "GPL-2.0-only WITH Classpath-exception-2.0",
+            "(MIT OR GPL-3.0-only)",
+        ] {
+            assert!(is_copyleft(s), "{s} should be copyleft");
+        }
+        for s in ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Zlib", "", "Unknown", "0BSD"] {
+            assert!(!is_copyleft(s), "{s} should not be copyleft");
+        }
+    }
 }
