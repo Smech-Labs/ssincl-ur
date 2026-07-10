@@ -9528,6 +9528,25 @@
       ? h("span", { class: "cve-kev" }, `KEV ${n}`)
       : h("span", { class: "muted" }, "--");
   }
+  // "live / total" CVEs for a group: how many are Applicable/HigherBranchOnly
+  // (need a human) out of the whole matched set. When the branch-aware view
+  // suppresses some, the reduction is the headline ("3 / 25"). Older rows
+  // scanned before applicable_count existed read 0 and are shown plainly.
+  function cveLiveCountCell(g) {
+    const total = (g.cve_ids || []).length;
+    const live = g.applicable_count == null ? total : g.applicable_count;
+    const reduced = live < total;
+    return h(
+      "td",
+      {
+        class: reduced ? "mono cve-live-reduced" : "mono",
+        title: reduced
+          ? `${total - live} of ${total} already fixed on our release branch`
+          : `${total} CVE(s)`,
+      },
+      `${live} / ${total}`,
+    );
+  }
   // Source/provenance badges for a CVE: one chip per feed that flagged it
   // (Debian, AlmaLinux, Alpine, Linux). More than one source is
   // corroboration -- a higher-confidence finding than a single-feed (often
@@ -9555,6 +9574,7 @@
     return (
       {
         NeedsReview: "needs review",
+        FixedOnBranch: "fixed on branch",
         AcceptedRisk: "accepted",
         Waived: "waived",
         Rejected: "rejected",
@@ -9565,6 +9585,25 @@
   function cveStatusBadge(status) {
     const s = String(status || "");
     return h("span", { class: `cve-status cve-status-${s.toLowerCase()}` }, cveStatusLabel(status));
+  }
+  // Branch-aware applicability of one CVE to our version (autobuilder-cve
+  // Applicability). Green already-fixed-on-branch is noise; amber
+  // higher-branch-only wants an upstream check; red applicable is real.
+  const CVE_TIER = {
+    AlreadyFixedOnBranch: { cls: "fixed", label: "fixed on branch", title: "our release branch already carries the fix at or below our version" },
+    HigherBranchOnly: { cls: "verify", label: "verify", title: "only a higher branch's fix range matched -- the distro introduced=0 is coarse; verify against the upstream advisory" },
+    Applicable: { cls: "applicable", label: "affected", title: "a same-branch fix lands ahead of us, or the range is unfixed -- genuinely affected" },
+  };
+  function cveTier(applicability) {
+    return CVE_TIER[applicability] || CVE_TIER.Applicable;
+  }
+  function cveTierBadge(applicability) {
+    const t = cveTier(applicability);
+    return h("span", { class: `cve-tier cve-tier-${t.cls}`, title: t.title }, t.label);
+  }
+  // Rank for "worst tier": Applicable > HigherBranchOnly > AlreadyFixedOnBranch.
+  function cveTierRank(applicability) {
+    return { Applicable: 2, HigherBranchOnly: 1, AlreadyFixedOnBranch: 0 }[applicability] ?? 2;
   }
   function cvePct(x) {
     return x == null ? "--" : `${(x * 100).toFixed(1)}%`;
@@ -9684,13 +9723,18 @@
           g.status === "Rejected",
       )
       .sort((a, b) => String(b.scanned_at).localeCompare(String(a.scanned_at)));
+    // FixedOnBranch: every matched CVE is already fixed on our release
+    // branch. Auto-cleared, out of the review queue, but kept reachable.
+    const fixedOnBranch = groups
+      .filter((g) => g.status === "FixedOnBranch")
+      .sort((a, b) => String(b.scanned_at).localeCompare(String(a.scanned_at)));
     const clean = groups.filter((g) => g.status === "Clean").length;
     wrap.appendChild(
       h(
         "p",
         { class: "corpus-stats" },
-        `groups: needs review ${open.length}  |  settled ${settled.length}` +
-          `  |  clean ${clean}  |  total ${groups.length}`,
+        `groups: needs review ${open.length}  |  fixed on branch ${fixedOnBranch.length}` +
+          `  |  settled ${settled.length}  |  clean ${clean}  |  total ${groups.length}`,
       ),
     );
     if (!open.length) {
@@ -9709,7 +9753,7 @@
           { class: g.kev_count > 0 || g.max_epss > 0.5 ? "cve-flagged" : null },
           h("td", { class: "actions" }, cveGroupLink(g, "review")),
           h("td", null, cveNvrCell(g.source_name, g.version, null, pkgMap)),
-          h("td", null, String((g.cve_ids || []).length)),
+          cveLiveCountCell(g),
           h("td", null, cveSevBadge(g.max_severity)),
           h("td", { class: "mono", title: `CVSS ${cveCvss(g.max_cvss)}` }, cvePct(g.max_epss)),
           h("td", null, cveKevCell(g.kev_count || 0)),
@@ -9721,7 +9765,28 @@
         licenseSection(
           "needs review",
           open.length,
-          ["", "package", "cves", "highest sev", "highest epss", "kev", "fixed", "scanned"],
+          ["", "package", "live / total", "highest sev", "highest epss", "kev", "fixed", "scanned"],
+          rows,
+        ),
+      );
+    }
+    if (fixedOnBranch.length) {
+      const rows = fixedOnBranch.map((g) =>
+        h(
+          "tr",
+          null,
+          h("td", { class: "actions" }, cveGroupLink(g, "view")),
+          h("td", null, cveNvrCell(g.source_name, g.version, null, pkgMap)),
+          h("td", { class: "mono", title: "every CVE already fixed on our release branch" }, `0 / ${(g.cve_ids || []).length}`),
+          h("td", null, cveSevBadge(g.max_severity)),
+          whenCell(g.scanned_at),
+        ),
+      );
+      audit.appendChild(
+        licenseSection(
+          "fixed on branch (auto-cleared)",
+          fixedOnBranch.length,
+          ["", "package", "live / total", "highest sev", "scanned"],
           rows,
         ),
       );
@@ -9822,7 +9887,8 @@
           cveStatusBadge(g.status),
           `  |  CVSS ${cveCvss(g.max_cvss)}  |  EPSS ${cvePct(g.max_epss)}  |  `,
           cveKevCell(g.kev_count || 0),
-          `  |  fixed ${g.fixed_version || "--"}`,
+          `  |  fixed ${g.fixed_version || "--"}  |  ` +
+            `${g.applicable_count == null ? (g.cve_ids || []).length : g.applicable_count} of ${(g.cve_ids || []).length} live`,
         ],
       ),
     );
@@ -9849,6 +9915,12 @@
         const recs = e.recs;
         const sources = [...new Set(recs.map((r) => r.source).filter(Boolean))].sort();
         const best = recs.reduce((a, b) => ((b.cvss_score || 0) > (a.cvss_score || 0) ? b : a));
+        // Worst (most-live) tier across the corroborating records, and the
+        // same-branch fix evidence from a record that carries one.
+        const worst = recs.reduce(
+          (a, r) => (cveTierRank(r.applicability) > cveTierRank(a) ? r.applicability : a),
+          "AlreadyFixedOnBranch",
+        );
         const refs = [];
         const seen = new Set();
         for (const r of recs)
@@ -9865,25 +9937,32 @@
           epss_score: best.epss_score,
           kev: recs.some((r) => r.kev),
           fixed: recs.map((r) => r.fixed_version).find(Boolean) || "--",
+          applicability: worst,
+          branch_fix: recs.map((r) => r.branch_fix).find(Boolean) || null,
           refs,
           summary: best.summary || recs.map((r) => r.summary).find(Boolean) || "",
         };
       });
+      // Live (Applicable / HigherBranchOnly) first, then corroboration, then
+      // CVSS -- the reviewer sees what needs them at the top.
       merged.sort(
         (a, b) =>
+          cveTierRank(b.applicability) - cveTierRank(a.applicability) ||
           (b.sources.length > 1) - (a.sources.length > 1) ||
           (b.cvss_score || 0) - (a.cvss_score || 0),
       );
-      const rows = merged.map((m) =>
+      const cveRow = (m) =>
         h(
           "tr",
           { class: m.sources.length > 1 ? "cve-corroborated" : null },
           h("td", { class: "mono" }, m.key),
+          h("td", null, cveTierBadge(m.applicability)),
           h("td", null, cveSourceBadges(m.sources)),
           h("td", { class: "mono", title: m.cvss_vector || "" }, cveCvss(m.cvss_score)),
           h("td", { class: "mono" }, cvePct(m.epss_score)),
           h("td", null, m.kev ? h("span", { class: "cve-kev" }, "KEV") : h("span", { class: "muted" }, "--")),
-          h("td", { class: "mono" }, m.fixed),
+          h("td", { class: "mono", title: "fix on our release branch" }, m.branch_fix || "--"),
+          h("td", { class: "mono", title: "fix in the range we matched" }, m.fixed),
           h(
             "td",
             null,
@@ -9893,16 +9972,26 @@
             ]),
           ),
           h("td", { class: "muted cve-summary", title: m.summary }, m.summary),
-        ),
-      );
+        );
+      const headers = ["cve", "tier", "source", "cvss", "epss", "kev", "branch fix", "matched fix", "refs", "summary"];
+      const live = merged.filter((m) => m.applicability !== "AlreadyFixedOnBranch");
+      const fixed = merged.filter((m) => m.applicability === "AlreadyFixedOnBranch");
       wrap.appendChild(
-        licenseSection(
-          "CVEs",
-          merged.length,
-          ["cve", "source", "cvss", "epss", "kev", "fixed", "refs", "summary"],
-          rows,
-        ),
+        licenseSection("CVEs", live.length, headers, live.map(cveRow)),
       );
+      // The already-fixed-on-branch tail is noise for review; keep it out of
+      // the way behind a disclosure so it stays auditable without drowning
+      // the live rows.
+      if (fixed.length) {
+        const details = h("details", { class: "cve-fixed-tail" });
+        details.appendChild(
+          h("summary", null, `${fixed.length} already fixed on our release branch (hidden)`),
+        );
+        details.appendChild(
+          licenseSection("fixed on branch", fixed.length, headers, fixed.map(cveRow)),
+        );
+        wrap.appendChild(details);
+      }
     }
     const verdicts = g.verdicts || [];
     if (verdicts.length) {

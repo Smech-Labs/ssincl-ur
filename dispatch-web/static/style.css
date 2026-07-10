@@ -355,11 +355,27 @@ table.license-patterns td.reason {
    (unscoped). Unified state semantic: yellow = needs action, green =
    auto-passable, blue = reviewed by a person. */
 .cve-status-needsreview { color: var(--warn); }
-.cve-status-clean { color: var(--ok); }
+.cve-status-clean,
+.cve-status-fixedonbranch { color: var(--ok); }
 .cve-status-acceptedrisk,
 .cve-status-waived,
 .cve-status-rejected { color: var(--link); }
 .license-corpus tr.cve-flagged > td { background: rgba(176, 0, 32, 0.06); }
+/* Branch-aware applicability tier chips (group detail). Red = affected,
+   amber = verify against upstream, muted = already fixed on our branch. */
+.cve-tier {
+  font-family: var(--mono); font-size: 0.85em; font-weight: 600;
+  border: 1px solid var(--border); border-radius: 3px; padding: 0 0.3em;
+}
+.cve-tier-applicable { color: var(--fail); border-color: var(--fail); }
+.cve-tier-verify { color: var(--warn); border-color: var(--warn); }
+.cve-tier-fixed { color: var(--fg-mute); font-weight: 400; }
+/* "live / total" where the branch view suppressed some -- the reduction is
+   the good news, so green. */
+.license-corpus .cve-live-reduced { color: var(--ok); font-weight: 600; }
+.license-corpus details.cve-fixed-tail > summary {
+  color: var(--fg-mute); cursor: pointer; margin: 0.4em 0;
+}
 /* -- per-target unified review overview -- */
 .review-overview { margin: 0.6em 0 1.4em; }
 /* Auto layout: every column sizes to its content (kept on one line via
