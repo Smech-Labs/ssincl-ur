@@ -72,7 +72,8 @@ build_id      = "01J6XYZ..."                 # the job id, one per pkg-build inv
 registry      = "bootstrap"
 registry_sha  = "260bac0..."                 # recipe registry git sha
 buildroot_repo = "bootstrap-stage4"          # the floor's stage repo
-source_date_epoch = 1751212800               # canonical epoch for this N-V-R
+source_date_epoch = 1751212800               # canonical epoch for this N-V-R (reproducibility)
+published         = 1752192000               # wall-clock publish time; source-retention clock
 env_fingerprint   = "sha256:..."             # sha256 of pkg-build's canonical base env
 winning_probe     = "make"                   # the probe that drove the build
 
@@ -111,6 +112,7 @@ payload_sha256 = "..."
 [[source]]
 name          = "main"
 sha256        = "..."                        # = the recipe [[source]].sha256
+spdx          = "GPL-3.0-or-later"           # package license; classifies source retention
 
 [signature]
 algorithm     = "ed25519"
@@ -239,9 +241,16 @@ in-tree recipe files (patches, local sources) live in the recipe tree.
 **GC roots and retention.** The source store is GC-rooted on the records'
 declared source shas -- each build's `[[source]]` plus the primary
 `[recipe].source_sha256`. A `sources/<sha>` blob no record names is an
-orphan, reaped on the same DAG-following retention as payloads and records.
-A source is therefore kept as long as any published package's provenance
-record still names it.
+orphan. Retention is extremely lazy and license-differentiated, and it
+rides the record rather than the blob: a stub-less (retracted) record is
+held while it still roots a source inside that source's window -- **2 years
+for copyleft**, **6 months otherwise** -- so the source it roots survives
+that long past the package's retraction. Two record fields make this work:
+each `[[source]]` carries the package `spdx` (the copyleft classifier), and
+the `[buildroot]` header carries `published`, the wall-clock publish time
+that anchors the clock. `published` is distinct from `source_date_epoch`,
+which is the canonical/artificial reproducibility epoch and cannot time
+retention. See [`repo.md`](repo.md) "Sources tree".
 
 **Consumer.** `pkg provenance download-sources` anchors on the signed,
 output-bound record, reads its source shas (schema-3 `[[source]]`, falling

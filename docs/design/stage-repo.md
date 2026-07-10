@@ -361,9 +361,12 @@ Default policy (per stage repo, configurable):
 - A `data/<sha-shard>/<sha>` blob is retained as long as any retained
   manifest references it (mark-and-sweep against the union of retained
   `pkgs/` plus retained `runs/`).
-- A `sources/<sha-shard>/<sha>` blob is retained as long as any retained
-  provenance record names it (its `[[source]]` or primary
-  `[recipe].source_sha256`); it rides the same sweep and lock as `data/`.
+- A `sources/<sha-shard>/<sha>` blob is retained far more lazily than
+  `data/`, license-differentiated: a stub-less provenance record is held
+  while it still roots a source inside that source's window -- 2 years for
+  copyleft, 6 months otherwise -- measured from the record's `published`
+  wall-clock time; the source survives as long as a record holds it. Same
+  sweep and lock as `data/`; see [`repo.md`](repo.md) "Sources tree".
 - A `runs/<run-id>/` is retained for at least P days regardless of
   package GC.
 
