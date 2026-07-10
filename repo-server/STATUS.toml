@@ -4,6 +4,37 @@ spec = "docs/components/repo-server.md"
 progress_pct = 76
 last_updated = "2026-07-10"
 notes = """
+2026-07-10 (design): pins + current/archive split landed in the spec
+(docs/design/repo.md c158c7c6; docs/components/repo-server.md +
+docs/design/stage-repo.md 0e1cc41c). This is a DESIGN delta -- not yet
+implemented -- and it changes the publish surface. What the crate now owes:
+
+- publish_layer gains a caller-supplied pin map (spec: PinSet). repo-server
+  RECORDS it, never derives by max-over-repo. Today publish_layer is
+  (items, signer) and appends every entry to a single flat targets.json;
+  the design demotes that flat map to archive.json and rebuilds
+  targets.json as the BOUNDED current set (only the pinned N-V-R that have
+  a build present). Signature change owed: add the pin arg; targets.json
+  stops growing with rebuild churn.
+- Two new emitted files: archive.json (full N-V-R history, a single hash-
+  pinned target inside targets.json -- no separate role/signature) and
+  provisional_pins.json (name -> current N-V-R, stage key, a TUF target).
+- Empty-items publish with a changed pin map is now a valid call: the
+  registry-pin-change reconcile (re-point current, no new artifact),
+  symmetric for upgrade and downgrade. The dispatcher (not repo-server)
+  supplies the map from registry context and re-rolls on a pin change, not
+  only on a publish.
+- promote_from (still out of scope) owes the curated pins.json under the
+  RELEASE key + folding superseded keys into archive.json; provisional_pins
+  is the stage-tier fallback only.
+
+Sequencing (migration slice 2a in the spec): land the split BEFORE any
+dispatcher cutover so the cutover targets the final signature, not the flat
+one. Open producer question tracked in repo.md "What's still open":
+archive.json regeneration cost (lazy/append regen; hashed-bin delegation as
+the escape hatch if it or the current-targets re-sign gets too costly --
+pkg-tuf has no delegation today).
+
 2026-07-10: per-repo sources/ tree -- upstream source archives served for
 offline reproduction, `pkg provenance download-sources`, and GPL
 corresponding-source. A 4th content-addressed sibling of data/ / provenance/
