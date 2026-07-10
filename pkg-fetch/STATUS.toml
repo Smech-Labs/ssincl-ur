@@ -2,8 +2,10 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-fetch.md"
 progress_pct = 65
-last_updated = "2026-06-27"
+last_updated = "2026-07-10"
 notes = """
+2026-07-10: VerificationOutcome::Verified gains sig_created (RFC3339 signature-creation time, read from the signature packet's creation-time subpacket; None for the sha256-based methods). This is the pin-time provenance designer records as a source-signature attestation -- see docs/design/upstream-signature-attestation.md. Build path unchanged. Still 30 tests; the gpg happy-path now also asserts sig_created is present.
+
 2026-06-27: All four verification modes are fully implemented in src/lib.rs: KnownSha256, Auto (sibling .sha256 + SHA256SUMS lookup), GpgSig (rpgp, ASCII-armored + binary, single-file or directory keyring, revocation + expiration checks), and None. Atomic write is routed through repo_layout::atomic_write_streamed. The test suite has 30 tests covering happy paths, tamper detection, error surfaces, and boundary conditions; 2026-06-15 cargo-mutants pass shows 100% kill rate (65/75 caught, 6 unviable, 4 equivalent). Gaps to MVP: no fuzz target for the SHA256SUMS line parser, no retry on transient HTTP errors, and GitHub release-asset probing in Auto mode is not separately validated. The current phase=scaffolded at 35% predates GpgSig landing and is inaccurate.
 
 2026-06-15 (mutation pass): cargo-mutants 75 mutants, 65 caught / 4

@@ -2,8 +2,10 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-07-05"
+last_updated = "2026-07-10"
 notes = """
+2026-07-10: pin-time GPG attestation recorded in the journal (source-signature provenance; Option A, journal-only interim). fetch_and_write_stub captures pkg-fetch's Verified{gpg_sig} result into a SourceAttestation (verified_by/key_fpr/sig_created) instead of discarding it; MCP seed_attach_upstream and the web submit path record it into a new content-keyed source_attestations table (migration 0019, schema v19). Fail-closed: GPG now precedes a supplied sha256 (the old (Some(sha),_) arm silently skipped GPG when both were given), and a co-supplied sha256 is cross-checked against the signed bytes (mismatch = hard error). CLI add-seed still verifies fail-closed but holds no journal, so it does not persist the fact yet. Build path untouched; recipe/manifest propagation is deferred -- autobuilder-core RawSource has deny_unknown_fields, so writing [source.attestation] needs the schema step first. See docs/design/upstream-signature-attestation.md.
+
 2026-07-05: promote content-drift gate + state-aware candidate save
 (closes the web-editor "build once, edit again, promote unbuilt bytes"
 hole). The winning attempt only pointed at a mutable candidate dir;
