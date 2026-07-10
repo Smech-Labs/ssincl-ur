@@ -529,6 +529,25 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "rust_plan",
+                "description":
+                    "Plan a Rust application into a closure of compiled crate-library packages (Model R). Resolves `app_dir` (an absolute path to an unpacked app source tree with Cargo.toml + Cargo.lock) via `cargo metadata --filter-platform` at plan time -- cargo does the cross-crate feature unification and target-cfg filtering, so each dependency is planned with its exact unified feature set (dissolving manual feature-qualification). Generates one `rust-<crate>` recipe per registry dependency (dev-deps excluded; git+/path deps rejected), files them all into `closure` in topo order, and creates the closure PAUSED and pinned to `registry` if it does not exist -- so nothing builds until you call `closure_resume` (which then builds dependencies-first by topo rank). The root binary tool is filed too when `app_url`+`app_sha256` are supplied (its source is operator-provided, not crates.io); otherwise only the dependency libraries are planned. `arch` defaults to x86_64. Recipes are generated fresh each call and cloned into candidates/; promotion into the canonical tree stays human-gated. Requires cargo on PATH and a data dir.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "app_dir":    { "type": "string" },
+                        "closure":    { "type": "string" },
+                        "registry":   { "type": "string" },
+                        "arch":       { "type": "string" },
+                        "app_url":    { "type": "string" },
+                        "app_sha256": { "type": "string" },
+                        "upstream":   { "type": "string" }
+                    },
+                    "required": ["app_dir", "closure", "registry"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "suggestion_accept",
                 "description":
                     "Accept a pending seed suggestion. If the suggestion's source_attempt_id points at an attempt whose target has a recipe_path, designer clones that recipe into a fresh candidate dir with the suggestion's name appended to [build_deps].needed, updates the target's recipe_path, and (if the target is non-terminal) transitions it back to building so the next iteration picks up the mutated recipe. Wakes designer. Set force=true to override an auto-curation rejection (state=rejected, decided_by='auto-curation:<rule>'); the rule itself stays active.",
@@ -791,6 +810,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "target_retry" => tool_target_retry(ctx, &args),
         "redo" => tool_redo(ctx, &args),
         "candidate_submit" => tool_candidate_submit(ctx, &args),
+        "rust_plan" => tool_rust_plan(ctx, &args),
         "suggestion_accept" => tool_suggestion_accept(ctx, &args),
         "suggestion_reject" => tool_suggestion_reject(ctx, &args),
         "rule_list" => tool_rule_list(journal, &args),
@@ -2115,6 +2135,90 @@ fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<Value, Strin
     }))
 }
 
+fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let app_dir = arg_string(args, "app_dir")?;
+    let closure = arg_string(args, "closure")?;
+    let registry = arg_string(args, "registry")?;
+    let arch = args.get("arch").and_then(Value::as_str).unwrap_or("x86_64");
+    let triple = format!("{arch}-unknown-linux-gnu");
+    let upstream = args
+        .get("upstream")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("(rust_plan of {app_dir})"));
+
+    let dirs = ctx
+        .data_dirs
+        .as_ref()
+        .ok_or_else(|| "rust_plan: designer-mcp was started without a data dir".to_string())?;
+
+    let app = std::path::Path::new(&app_dir);
+    if !app.is_absolute() {
+        return Err(format!("rust_plan: app_dir {app_dir:?} must be absolute"));
+    }
+    if !app.join("Cargo.toml").is_file() {
+        return Err(format!("rust_plan: {app_dir}/Cargo.toml not found"));
+    }
+
+    // The root binary is filed only when its (crates.io-external) source is
+    // supplied; url and sha must come together.
+    let app_url = args.get("app_url").and_then(Value::as_str);
+    let app_sha = args.get("app_sha256").and_then(Value::as_str);
+    let app_source = match (app_url, app_sha) {
+        (Some(u), Some(h)) => Some((u, h)),
+        (None, None) => None,
+        _ => return Err("rust_plan: app_url and app_sha256 must be given together".to_string()),
+    };
+
+    let plan = crate::rust_lock::plan_app(app, &triple).map_err(|e| e.to_string())?;
+
+    // Staging must live outside the data root (submit rejects in-data-root
+    // recipe paths); the generated recipes are transient -- they get cloned
+    // into candidates/ on submit.
+    let staging = std::env::temp_dir().join(format!("designer-rustplan-{closure}"));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+
+    let outcomes = crate::rust_lock::submit_plan(
+        dirs,
+        ctx.journal,
+        &ctx.registry_set,
+        &plan,
+        &closure,
+        &registry,
+        &staging,
+        app_source,
+        &upstream,
+    )
+    .map_err(|e| e.to_string())?;
+    let woken = wake_designer_if_configured(ctx);
+
+    let packages: Vec<Value> = plan
+        .packages
+        .iter()
+        .map(|p| {
+            json!({
+                "name": p.package_name,
+                "version": p.version,
+                "is_bin": p.is_bin,
+                "features": p.features,
+                "host_only": p.host_only,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "closure": closure,
+        "registry": registry,
+        "planned": plan.packages.len(),
+        "submitted": outcomes.len(),
+        "root_filed": app_source.is_some(),
+        "packages": packages,
+        "note": "closure created PAUSED; call closure_resume to build (dependencies-first by topo rank).",
+        "designer_woken": woken,
+    }))
+}
+
 fn rule_json(r: &crate::rows::KnowledgeRule) -> Value {
     json!({
         "id": r.id,
@@ -3131,6 +3235,7 @@ mod tests {
                 "target_retry",
                 "redo",
                 "candidate_submit",
+                "rust_plan",
                 "suggestion_accept",
                 "suggestion_reject",
                 "rule_list",
