@@ -15,19 +15,20 @@ use ulid::Ulid;
 
 use crate::error::Error;
 use crate::id::GroupId;
-use crate::model::{CveStatus, Severity};
-use crate::version::{compare, in_range};
+use crate::model::{Applicability, CveStatus, Severity};
+use crate::version::{applicability, compare, in_range};
 use crate::{
     CveDetail, CveGroup, CveRef, CveScanResult, CveVerdict, Exposure, PromotionBlocked,
 };
 
 /// Highest schema version this binary applies. Bump in lockstep with
 /// each new migration file.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
     (2, include_str!("../migrations/0002_exposure_release.sql")),
+    (3, include_str!("../migrations/0003_applicable_count.sql")),
 ];
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
@@ -70,11 +71,29 @@ fn apply_migrations(conn: &Connection) -> Result<(), Error> {
 struct MatchRow {
     osv_id: String,
     cve_aliases: Vec<String>,
+    /// The fix relevant to our version: the `fixed` of a range we fall in.
     fixed: Option<String>,
+    cvss: f32,
+    summary: Option<String>,
+    applicability: Applicability,
+}
+
+/// One OSV record's rows for a package, accumulated across its ranges.
+#[derive(Default)]
+struct RecordAccum {
+    cve_aliases: Vec<String>,
+    ranges: Vec<(Option<String>, Option<String>)>,
+    matched_fixed: Option<String>,
+    matched: bool,
     cvss: f32,
     summary: Option<String>,
 }
 
+/// Every OSV record whose package is `source_name` and at least one of
+/// whose ranges covers `version`, tiered by branch-aware applicability.
+/// A record carries one row per range; we regroup by `osv_id` so a
+/// same-branch fix masked by a higher branch's `[0, fixed)` range is still
+/// seen (that grouping is what `applicability` needs the full set for).
 fn query_matches(
     conn: &Connection,
     source_name: &str,
@@ -94,22 +113,47 @@ fn query_matches(
         Ok((osv_id, aliases, introduced, fixed, cvss, summary))
     })?;
 
-    let mut out = Vec::new();
+    // Preserve first-seen order of osv_ids for stable output.
+    let mut order: Vec<String> = Vec::new();
+    let mut by_id: std::collections::HashMap<String, RecordAccum> = std::collections::HashMap::new();
     for row in rows {
         let (osv_id, aliases, introduced, fixed, cvss, summary) = row?;
-        if !in_range(version, introduced.as_deref(), fixed.as_deref()) {
+        let acc = by_id.entry(osv_id.clone()).or_insert_with(|| {
+            order.push(osv_id.clone());
+            RecordAccum::default()
+        });
+        if acc.cve_aliases.is_empty() {
+            if let Some(a) = aliases.as_deref() {
+                acc.cve_aliases = parse_csv(a);
+            }
+        }
+        acc.cvss = acc.cvss.max(cvss.unwrap_or(0.0) as f32);
+        if acc.summary.is_none() {
+            acc.summary = summary.filter(|s| !s.is_empty());
+        }
+        if in_range(version, introduced.as_deref(), fixed.as_deref()) {
+            acc.matched = true;
+            if acc.matched_fixed.is_none() {
+                acc.matched_fixed = fixed.clone();
+            }
+        }
+        acc.ranges.push((introduced, fixed));
+    }
+
+    let mut out = Vec::new();
+    for osv_id in order {
+        let acc = by_id.remove(&osv_id).expect("id came from order");
+        if !acc.matched {
             continue;
         }
-        let cve_aliases = aliases
-            .as_deref()
-            .map(parse_csv)
-            .unwrap_or_default();
+        let (applicability, _branch_fix) = applicability(version, &acc.ranges);
         out.push(MatchRow {
             osv_id,
-            cve_aliases,
-            fixed,
-            cvss: cvss.unwrap_or(0.0) as f32,
-            summary,
+            cve_aliases: acc.cve_aliases,
+            fixed: acc.matched_fixed,
+            cvss: acc.cvss,
+            summary: acc.summary,
+            applicability,
         });
     }
     Ok(out)
@@ -235,18 +279,33 @@ pub fn scan(
     let max_severity = Severity::from_score(max_cvss);
     let summary = summaries.into_iter().collect::<Vec<_>>().join("; ");
 
+    let applicable_count = matches.iter().filter(|m| m.applicability.is_live()).count() as u32;
+
+    // A group auto-clears to FixedOnBranch only when nothing is live: no
+    // Applicable/HigherBranchOnly CVE and no KEV entry (KEV is never
+    // branch-suppressed). Otherwise it needs a human.
+    let scanner_status = if applicable_count == 0 && kev_count == 0 {
+        CveStatus::FixedOnBranch
+    } else {
+        CveStatus::NeedsReview
+    };
+
+    // A human verdict (AcceptedRisk/Waived/Rejected) sticks until a new CVE
+    // appears; everything else recomputes to the scanner status, so a group
+    // that was NeedsReview collapses to FixedOnBranch once its live set
+    // empties, and reopens if a live CVE returns.
     let status = match &existing {
         Some((_, old_osv_json, old_status)) => {
             let old: BTreeSet<String> = parse_json_array(old_osv_json)?.into_iter().collect();
             let new_appeared = osv_ids.iter().any(|id| !old.contains(id));
             let prev = CveStatus::parse(old_status).unwrap_or(CveStatus::NeedsReview);
-            if new_appeared || prev == CveStatus::Clean {
-                CveStatus::NeedsReview
-            } else {
+            if prev.is_decision() && !new_appeared {
                 prev
+            } else {
+                scanner_status
             }
         }
-        None => CveStatus::NeedsReview,
+        None => scanner_status,
     };
 
     let cve_ids_json = json_array(&cve_ids)?;
@@ -258,7 +317,7 @@ pub fn scan(
                 &format!(
                     "UPDATE cve_groups SET purl=?2, cve_ids=?3, osv_ids=?4, fixed_version=?5,
                      max_severity=?6, max_cvss=?7, max_epss=?8, kev_count=?9, summary=?10,
-                     status=?11, scanned_at={NOW} WHERE id=?1"
+                     status=?11, applicable_count=?12, scanned_at={NOW} WHERE id=?1"
                 ),
                 params![
                     id,
@@ -272,6 +331,7 @@ pub fn scan(
                     kev_count,
                     summary,
                     status.as_str(),
+                    applicable_count,
                 ],
             )?;
             id.clone()
@@ -282,8 +342,9 @@ pub fn scan(
                 &format!(
                     "INSERT INTO cve_groups
                      (id, source_name, version, purl, cve_ids, osv_ids, fixed_version,
-                      max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,{NOW})"
+                      max_severity, max_cvss, max_epss, kev_count, summary, status,
+                      applicable_count, scanned_at)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,{NOW})"
                 ),
                 params![
                     id,
@@ -299,6 +360,7 @@ pub fn scan(
                     kev_count,
                     summary,
                     status.as_str(),
+                    applicable_count,
                 ],
             )?;
             id
@@ -328,7 +390,7 @@ fn upsert_clean(
                 &format!(
                     "UPDATE cve_groups SET purl=?2, cve_ids='[]', osv_ids='[]',
                      fixed_version=NULL, max_severity=?3, max_cvss=0, max_epss=0, kev_count=0,
-                     summary='', status='Clean', scanned_at={NOW} WHERE id=?1"
+                     summary='', status='Clean', applicable_count=0, scanned_at={NOW} WHERE id=?1"
                 ),
                 params![id, purl, Severity::Unknown.as_str()],
             )?;
@@ -340,8 +402,9 @@ fn upsert_clean(
                 &format!(
                     "INSERT INTO cve_groups
                      (id, source_name, version, purl, cve_ids, osv_ids, fixed_version,
-                      max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at)
-                     VALUES (?1,?2,?3,?4,'[]','[]',NULL,?5,0,0,0,'','Clean',{NOW})"
+                      max_severity, max_cvss, max_epss, kev_count, summary, status,
+                      applicable_count, scanned_at)
+                     VALUES (?1,?2,?3,?4,'[]','[]',NULL,?5,0,0,0,'','Clean',0,{NOW})"
                 ),
                 params![id, source_name, version, purl, Severity::Unknown.as_str()],
             )?;
@@ -472,7 +535,8 @@ pub fn get_group(conn: &Connection, id: &GroupId) -> Result<Option<CveGroup>, Er
     let row = conn
         .query_row(
             "SELECT id, source_name, version, purl, cve_ids, osv_ids, fixed_version,
-                    max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at
+                    max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at,
+                    applicable_count
              FROM cve_groups WHERE id = ?1",
             params![id],
             map_group_row,
@@ -493,7 +557,8 @@ pub fn list_groups(
     limit: usize,
 ) -> Result<Vec<CveGroup>, Error> {
     let base = "SELECT id, source_name, version, purl, cve_ids, osv_ids, fixed_version,
-                max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at
+                max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at,
+                applicable_count
                 FROM cve_groups";
     let mut groups = match status {
         Some(s) => {
@@ -536,6 +601,7 @@ fn map_group_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CveGroup> {
         summary: r.get(11)?,
         status: CveStatus::parse(&status_str).unwrap_or(CveStatus::NeedsReview),
         scanned_at: r.get(13)?,
+        applicable_count: r.get::<_, i64>(14)? as u32,
         verdicts: Vec::new(),
     })
 }
@@ -620,6 +686,11 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
             continue;
         };
         let (cvss, fixed, summary, source) = (*cvss, fixed.clone(), summary.clone(), source.clone());
+        // Tier from the record's full range set, not just the chosen row --
+        // the same branch-aware view `scan` uses.
+        let record_ranges: Vec<(Option<String>, Option<String>)> =
+            rows.iter().map(|r| (r.3.clone(), r.4.clone())).collect();
+        let (applicability, branch_fix) = applicability(&group.version, &record_ranges);
         let cve_aliases = aliases.as_deref().map(parse_csv).unwrap_or_default();
         let (epss_score, epss_percentile) = epss_for(conn, &cve_aliases)?;
         let kev = any_kev(conn, &cve_aliases)?;
@@ -633,6 +704,8 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
             epss_percentile,
             kev,
             fixed_version: fixed,
+            applicability,
+            branch_fix,
             summary: summary.unwrap_or_default(),
             refs: parse_refs(refs_json.as_deref()),
         });

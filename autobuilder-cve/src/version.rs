@@ -18,6 +18,8 @@
 
 use std::cmp::Ordering;
 
+use crate::model::Applicability;
+
 #[derive(Debug, PartialEq, Eq)]
 enum Comp {
     Num(u64),
@@ -113,10 +115,150 @@ pub fn in_range(version: &str, introduced: Option<&str>, fixed: Option<&str>) ->
     }
 }
 
+/// The release branch a version belongs to: its `major.minor` prefix.
+/// `3.5.7 -> "3.5"`, `1.1.1w -> "1.1"`, `9 -> "9"`. An RPM epoch is
+/// stripped first. This is the key that decides whether an OSV `fixed`
+/// version lands on the same line as ours. It is intentionally coarse:
+/// upstreams that do not branch on `major.minor` are handled by the
+/// caller opting out (a single-track project never has two branches to
+/// confuse).
+pub fn branch(v: &str) -> String {
+    let body = match v.split_once(':') {
+        Some((epoch, rest)) if epoch.chars().all(|c| c.is_ascii_digit()) => rest,
+        _ => v,
+    };
+    let parts: Vec<&str> = body.split(['.', '-', '_']).filter(|s| !s.is_empty()).collect();
+    match parts.as_slice() {
+        [] => String::new(),
+        [only] => (*only).to_string(),
+        [maj, min, ..] => format!("{maj}.{min}"),
+    }
+}
+
+/// Tier a matched CVE by where its fixes land relative to our version's
+/// release branch. `ranges` is every `[introduced, fixed)` the OSV record
+/// carries for this package (matching or not) -- the full set is needed to
+/// see a same-branch fix that a higher branch's `[0, fixed)` range masked.
+///
+/// Precondition: the record already matched (some range is `in_range`);
+/// this only classifies *why*. Returns the tier and, when decidable, the
+/// same-branch fix version that justifies it.
+///
+/// - an open (unfixed) matched range -> `Applicable` (never suppressed);
+/// - a same-branch `fixed <= version` -> `AlreadyFixedOnBranch`;
+/// - a same-branch `fixed > version` (fix ahead of us) -> `Applicable`;
+/// - no same-branch range at all -> `HigherBranchOnly`.
+pub fn applicability(
+    version: &str,
+    ranges: &[(Option<String>, Option<String>)],
+) -> (Applicability, Option<String>) {
+    // Guardrail: a matched open range means "no fix exists on some line we
+    // fall in" -- always live, never branch-suppressed.
+    let matched_open = ranges.iter().any(|(intro, fixed)| {
+        in_range(version, intro.as_deref(), fixed.as_deref())
+            && fixed.as_deref().map_or(true, str::is_empty)
+    });
+    if matched_open {
+        return (Applicability::Applicable, None);
+    }
+
+    let vbranch = branch(version);
+    let mut fix_le: Option<String> = None; // greatest same-branch fix at/below us
+    let mut fix_gt: Option<String> = None; // least same-branch fix ahead of us
+    for (_intro, fixed) in ranges {
+        let Some(f) = fixed.as_deref() else { continue };
+        if f.is_empty() || branch(f) != vbranch {
+            continue;
+        }
+        if compare(version, f) == Ordering::Less {
+            fix_gt = Some(match fix_gt {
+                Some(cur) if compare(&cur, f) == Ordering::Less => cur,
+                _ => f.to_string(),
+            });
+        } else {
+            fix_le = Some(match fix_le {
+                Some(cur) if compare(&cur, f) == Ordering::Greater => cur,
+                _ => f.to_string(),
+            });
+        }
+    }
+
+    if let Some(bf) = fix_le {
+        (Applicability::AlreadyFixedOnBranch, Some(bf))
+    } else if fix_gt.is_some() {
+        (Applicability::Applicable, fix_gt)
+    } else {
+        (Applicability::HigherBranchOnly, None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Applicability::*;
     use std::cmp::Ordering::*;
+
+    fn ranges(pairs: &[(&str, &str)]) -> Vec<(Option<String>, Option<String>)> {
+        pairs
+            .iter()
+            .map(|(i, f)| {
+                let intro = (!i.is_empty()).then(|| i.to_string());
+                let fixed = (!f.is_empty()).then(|| f.to_string());
+                (intro, fixed)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn branch_is_major_minor() {
+        assert_eq!(branch("3.5.7"), "3.5");
+        assert_eq!(branch("3.6.2"), "3.6");
+        assert_eq!(branch("1.1.1w"), "1.1");
+        assert_eq!(branch("9"), "9");
+        assert_eq!(branch("2:1.4.6"), "1.4");
+        assert_eq!(branch(""), "");
+    }
+
+    #[test]
+    fn already_fixed_on_branch_when_same_branch_fix_is_below_us() {
+        // openssl 3.5.7 vs a Debian record: [0,3.5.5) and [0,3.6.2).
+        // Matched via the 3.6.2 range, but 3.5.5 proves our branch is patched.
+        let (tier, fix) = applicability("3.5.7", &ranges(&[("0", "3.5.5"), ("0", "3.6.2")]));
+        assert_eq!(tier, AlreadyFixedOnBranch);
+        assert_eq!(fix.as_deref(), Some("3.5.5"));
+    }
+
+    #[test]
+    fn higher_branch_only_when_no_same_branch_range() {
+        // CVE-2026-28386: only [0,3.6.2); 3.5.x never listed.
+        let (tier, fix) = applicability("3.5.7", &ranges(&[("0", "3.6.2")]));
+        assert_eq!(tier, HigherBranchOnly);
+        assert_eq!(fix, None);
+    }
+
+    #[test]
+    fn applicable_when_same_branch_fix_is_ahead() {
+        // We are 3.5.4; our branch fixes at 3.5.6 -- genuinely exposed.
+        let (tier, fix) = applicability("3.5.4", &ranges(&[("0", "3.5.6"), ("0", "3.6.3")]));
+        assert_eq!(tier, Applicable);
+        assert_eq!(fix.as_deref(), Some("3.5.6"));
+    }
+
+    #[test]
+    fn open_range_is_always_applicable() {
+        // An unfixed (open) range we fall in is never branch-suppressed,
+        // even if a same-branch fix appears to sit below us.
+        let (tier, _) = applicability("3.5.7", &ranges(&[("0", ""), ("0", "3.5.5")]));
+        assert_eq!(tier, Applicable);
+    }
+
+    #[test]
+    fn greatest_same_branch_fix_below_us_is_reported() {
+        let (tier, fix) =
+            applicability("3.5.7", &ranges(&[("0", "3.5.1"), ("0", "3.5.6"), ("0", "3.6.2")]));
+        assert_eq!(tier, AlreadyFixedOnBranch);
+        assert_eq!(fix.as_deref(), Some("3.5.6"));
+    }
 
     #[test]
     fn numeric_components_compare_numerically() {

@@ -54,12 +54,62 @@ impl Severity {
     }
 }
 
+/// Applicability of one matched OSV record to our version, decided by the
+/// release branch its fixes land on. `branch(V)` is V's `major.minor`
+/// prefix (3.5.7 -> "3.5"). Distro OSV records express every branch's fix
+/// as a `[0, fixed)` range, so a higher branch's fix spuriously covers a
+/// lower-branch version; this tier is what tells those apart. Computed
+/// each scan -- never a human verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Applicability {
+    /// Our branch shipped a fix at or below our version -- we already carry
+    /// it. Not applicable; suppressed from the review count.
+    AlreadyFixedOnBranch,
+    /// A same-branch fix lands ahead of our version, or an open (unfixed)
+    /// range matched. Genuinely affected.
+    Applicable,
+    /// Only cross-branch `[0, higher-branch fixed)` ranges matched, with no
+    /// same-branch range at all. The distro `introduced=0` is almost
+    /// certainly coarse (true introduced is on that higher branch). Kept in
+    /// review, flagged to verify against an upstream-authoritative source.
+    HigherBranchOnly,
+}
+
+impl Applicability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Applicability::AlreadyFixedOnBranch => "AlreadyFixedOnBranch",
+            Applicability::Applicable => "Applicable",
+            Applicability::HigherBranchOnly => "HigherBranchOnly",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "AlreadyFixedOnBranch" => Applicability::AlreadyFixedOnBranch,
+            "HigherBranchOnly" => Applicability::HigherBranchOnly,
+            _ => Applicability::Applicable,
+        }
+    }
+
+    /// Whether this tier counts toward a group's "needs a human" total.
+    /// `AlreadyFixedOnBranch` does not; the other two do.
+    pub fn is_live(self) -> bool {
+        !matches!(self, Applicability::AlreadyFixedOnBranch)
+    }
+}
+
 /// Lifecycle status of a CVE group (one per `(source_name, version)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CveStatus {
     /// Scanned, no OSV hits. The gate passes. Stored as a sentinel row so
     /// the gate can tell this apart from never-scanned.
     Clean,
+    /// Scanned, every matched CVE is already fixed on our release branch
+    /// (`AlreadyFixedOnBranch`). Auto-cleared, no human needed; the gate
+    /// passes. Recomputed each scan, so a newly-appearing live CVE reopens
+    /// it to `NeedsReview`.
+    FixedOnBranch,
     /// Hits present, no verdict yet. The gate blocks.
     NeedsReview,
     /// A human accepted the risk for the deployed version (rationale
@@ -77,6 +127,7 @@ impl CveStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             CveStatus::Clean => "Clean",
+            CveStatus::FixedOnBranch => "FixedOnBranch",
             CveStatus::NeedsReview => "NeedsReview",
             CveStatus::AcceptedRisk => "AcceptedRisk",
             CveStatus::Waived => "Waived",
@@ -90,6 +141,7 @@ impl CveStatus {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "Clean" => Some(CveStatus::Clean),
+            "FixedOnBranch" => Some(CveStatus::FixedOnBranch),
             "NeedsReview" => Some(CveStatus::NeedsReview),
             "AcceptedRisk" => Some(CveStatus::AcceptedRisk),
             "Waived" => Some(CveStatus::Waived),
@@ -102,7 +154,10 @@ impl CveStatus {
     pub fn passes_gate(self) -> bool {
         matches!(
             self,
-            CveStatus::Clean | CveStatus::AcceptedRisk | CveStatus::Waived
+            CveStatus::Clean
+                | CveStatus::FixedOnBranch
+                | CveStatus::AcceptedRisk
+                | CveStatus::Waived
         )
     }
 
@@ -161,6 +216,7 @@ mod tests {
     fn status_str_roundtrip() {
         for s in [
             CveStatus::Clean,
+            CveStatus::FixedOnBranch,
             CveStatus::NeedsReview,
             CveStatus::AcceptedRisk,
             CveStatus::Waived,
@@ -169,6 +225,28 @@ mod tests {
             assert_eq!(CveStatus::parse(s.as_str()), Some(s));
         }
         assert_eq!(CveStatus::parse("nope"), None);
+    }
+
+    #[test]
+    fn fixed_on_branch_passes_gate_but_is_not_a_decision() {
+        assert!(CveStatus::FixedOnBranch.passes_gate());
+        assert!(!CveStatus::FixedOnBranch.is_decision());
+    }
+
+    #[test]
+    fn applicability_str_roundtrip_and_liveness() {
+        for a in [
+            Applicability::AlreadyFixedOnBranch,
+            Applicability::Applicable,
+            Applicability::HigherBranchOnly,
+        ] {
+            assert_eq!(Applicability::parse(a.as_str()), a);
+        }
+        // Unknown input is the safe default: treat as Applicable, not suppressed.
+        assert_eq!(Applicability::parse("bogus"), Applicability::Applicable);
+        assert!(!Applicability::AlreadyFixedOnBranch.is_live());
+        assert!(Applicability::Applicable.is_live());
+        assert!(Applicability::HigherBranchOnly.is_live());
     }
 
     #[test]

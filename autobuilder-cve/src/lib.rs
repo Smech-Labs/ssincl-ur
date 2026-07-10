@@ -27,8 +27,8 @@ pub use journal::{
     SCHEMA_VERSION, decide, get_group, group_cve_details, list_exposures, list_groups,
     open_in_memory, open_or_init, promotion_gate, scan,
 };
-pub use model::{CveStatus, Severity};
-pub use version::{compare, in_range};
+pub use model::{Applicability, CveStatus, Severity};
+pub use version::{applicability, branch, compare, in_range};
 
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +58,11 @@ pub struct CveGroup {
     pub osv_ids: Vec<String>,
     /// Earliest fixed version across matching records, if any.
     pub fixed_version: Option<String>,
+    /// How many of the group's CVEs are live (`Applicable` or
+    /// `HigherBranchOnly`) -- i.e. not already fixed on our release branch.
+    /// The headline "3 of 25" the review UI shows: `cve_ids.len()` total,
+    /// `applicable_count` needing a human. Zero for a `FixedOnBranch` group.
+    pub applicable_count: u32,
     pub max_severity: Severity,
     pub max_cvss: f32,
     pub max_epss: f32,
@@ -106,7 +111,16 @@ pub struct CveDetail {
     pub epss_score: Option<f32>,
     pub epss_percentile: Option<f32>,
     pub kev: bool,
+    /// The fix relevant to our version -- the `fixed` of the range we fall
+    /// in (not an arbitrary earlier-branch fix).
     pub fixed_version: Option<String>,
+    /// Branch-aware applicability tier (see [`Applicability`]). Lets the
+    /// review UI grey out the already-fixed tail and flag the rest.
+    pub applicability: Applicability,
+    /// When our release branch carries a fix for this CVE, the version it
+    /// landed in -- the evidence behind `AlreadyFixedOnBranch` (fix at/below
+    /// us) or an ahead-of-us `Applicable`. `None` for `HigherBranchOnly`.
+    pub branch_fix: Option<String>,
     pub summary: String,
     pub refs: Vec<CveRef>,
 }

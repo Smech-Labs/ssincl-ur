@@ -426,3 +426,121 @@ fn clean_then_hit_flips_to_needsreview() {
     assert_eq!(g.status, CveStatus::NeedsReview);
     assert!(promotion_gate(&conn, "openssl", "3.0.7").is_err());
 }
+
+// -- Branch-aware applicability (the openssl 3.5.7 review scenario) --------
+
+#[test]
+fn same_branch_fix_auto_clears_to_fixed_on_branch() {
+    let conn = open_in_memory().unwrap();
+    // Debian record: our-branch fix at 3.5.5, higher-branch fix at 3.6.2,
+    // both expressed as [0, fixed). openssl 3.5.7 matches via [0,3.6.2) but
+    // already carries the 3.5.5 fix.
+    osv(&conn, "OSV-A", "CVE-2026-2673", "openssl", Some("0"), Some("3.5.5"), 6.5, "cmp");
+    osv(&conn, "OSV-A", "CVE-2026-2673", "openssl", Some("0"), Some("3.6.2"), 6.5, "cmp");
+
+    let res = scan(&conn, "openssl", "3.5.7", &purl("openssl", "3.5.7")).unwrap();
+    let g = res.group.unwrap();
+    assert_eq!(g.status, CveStatus::FixedOnBranch);
+    assert_eq!(g.applicable_count, 0);
+    assert_eq!(g.cve_ids.len(), 1, "the CVE is still recorded, just not live");
+    // Auto-cleared groups pass the gate without a human.
+    assert!(promotion_gate(&conn, "openssl", "3.5.7").is_ok());
+
+    let details = group_cve_details(&conn, &g.id).unwrap();
+    assert_eq!(details.len(), 1);
+    assert_eq!(details[0].applicability.as_str(), "AlreadyFixedOnBranch");
+    assert_eq!(details[0].branch_fix.as_deref(), Some("3.5.5"));
+}
+
+#[test]
+fn higher_branch_only_cve_needs_review() {
+    let conn = open_in_memory().unwrap();
+    // CVE-2026-28386: only a 3.6.x fix, no 3.5.x range. Debian introduced=0
+    // makes it match 3.5.7 spuriously; we keep it in review (amber) rather
+    // than auto-clear or hide it.
+    osv(&conn, "OSV-B", "CVE-2026-28386", "openssl", Some("0"), Some("3.6.2"), 7.5, "cfb");
+
+    let res = scan(&conn, "openssl", "3.5.7", &purl("openssl", "3.5.7")).unwrap();
+    let g = res.group.unwrap();
+    assert_eq!(g.status, CveStatus::NeedsReview);
+    assert_eq!(g.applicable_count, 1);
+    assert!(promotion_gate(&conn, "openssl", "3.5.7").is_err());
+
+    let details = group_cve_details(&conn, &g.id).unwrap();
+    assert_eq!(details[0].applicability.as_str(), "HigherBranchOnly");
+    assert_eq!(details[0].branch_fix, None);
+}
+
+#[test]
+fn kev_is_never_branch_suppressed() {
+    let conn = open_in_memory().unwrap();
+    // Same-branch fix below us would normally auto-clear -- but a KEV entry
+    // forces the group to stay in review.
+    osv(&conn, "OSV-C", "CVE-2026-9999", "openssl", Some("0"), Some("3.5.5"), 9.8, "rce");
+    osv(&conn, "OSV-C", "CVE-2026-9999", "openssl", Some("0"), Some("3.6.2"), 9.8, "rce");
+    kev(&conn, "CVE-2026-9999");
+
+    let res = scan(&conn, "openssl", "3.5.7", &purl("openssl", "3.5.7")).unwrap();
+    let g = res.group.unwrap();
+    assert_eq!(g.status, CveStatus::NeedsReview);
+    assert!(promotion_gate(&conn, "openssl", "3.5.7").is_err());
+}
+
+#[test]
+fn mixed_group_counts_only_live_cves() {
+    let conn = open_in_memory().unwrap();
+    // 22-of-25 shape in miniature: two already-fixed-on-branch, one
+    // higher-branch-only. Only the last is live.
+    osv(&conn, "OSV-1", "CVE-2026-0001", "openssl", Some("0"), Some("3.5.5"), 6.5, "a");
+    osv(&conn, "OSV-1", "CVE-2026-0001", "openssl", Some("0"), Some("3.6.2"), 6.5, "a");
+    osv(&conn, "OSV-2", "CVE-2026-0002", "openssl", Some("0"), Some("3.5.6"), 7.5, "b");
+    osv(&conn, "OSV-2", "CVE-2026-0002", "openssl", Some("0"), Some("3.6.3"), 7.5, "b");
+    osv(&conn, "OSV-3", "CVE-2026-0003", "openssl", Some("0"), Some("3.6.3"), 5.0, "c");
+
+    let res = scan(&conn, "openssl", "3.5.7", &purl("openssl", "3.5.7")).unwrap();
+    let g = res.group.unwrap();
+    assert_eq!(g.cve_ids.len(), 3);
+    assert_eq!(g.applicable_count, 1);
+    assert_eq!(g.status, CveStatus::NeedsReview);
+
+    let details = group_cve_details(&conn, &g.id).unwrap();
+    let live: Vec<_> = details
+        .iter()
+        .filter(|d| d.applicability.as_str() != "AlreadyFixedOnBranch")
+        .collect();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].cve_aliases, vec!["CVE-2026-0003".to_string()]);
+}
+
+#[test]
+fn same_branch_fix_ahead_of_us_stays_applicable() {
+    let conn = open_in_memory().unwrap();
+    // We are 3.5.4; our branch fixes at 3.5.6 -- genuinely exposed, must not
+    // be suppressed.
+    osv(&conn, "OSV-D", "CVE-2026-0004", "openssl", Some("0"), Some("3.5.6"), 7.5, "d");
+    osv(&conn, "OSV-D", "CVE-2026-0004", "openssl", Some("0"), Some("3.6.3"), 7.5, "d");
+
+    let res = scan(&conn, "openssl", "3.5.4", &purl("openssl", "3.5.4")).unwrap();
+    let g = res.group.unwrap();
+    assert_eq!(g.status, CveStatus::NeedsReview);
+    assert_eq!(g.applicable_count, 1);
+    let details = group_cve_details(&conn, &g.id).unwrap();
+    assert_eq!(details[0].applicability.as_str(), "Applicable");
+    assert_eq!(details[0].branch_fix.as_deref(), Some("3.5.6"));
+}
+
+#[test]
+fn fixed_on_branch_reopens_when_a_live_cve_appears() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "openssl", Some("0"), Some("3.5.5"), 6.5, "a");
+    osv(&conn, "OSV-1", "CVE-2026-0001", "openssl", Some("0"), Some("3.6.2"), 6.5, "a");
+    let res = scan(&conn, "openssl", "3.5.7", &purl("openssl", "3.5.7")).unwrap();
+    assert_eq!(res.group.unwrap().status, CveStatus::FixedOnBranch);
+
+    // A genuinely-applicable CVE lands later.
+    osv(&conn, "OSV-2", "CVE-2026-0002", "openssl", Some("0"), None, 8.0, "open");
+    let res = scan(&conn, "openssl", "3.5.7", &purl("openssl", "3.5.7")).unwrap();
+    let g = res.group.unwrap();
+    assert_eq!(g.status, CveStatus::NeedsReview);
+    assert_eq!(g.applicable_count, 1);
+}
