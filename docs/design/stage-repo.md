@@ -78,9 +78,11 @@ Identical to [`repo.md`](repo.md):
 <stage-repo-root>/
   metadata/                                    # TUF, signed by stage key
     1.root.json
-    targets.json
+    targets.json                               # signed CURRENT set + archive pointer
     snapshot.json
     timestamp.json
+  provisional_pins.json                        # name -> current N-V-R; stage key; TUF target
+  archive.json                                 # full N-V-R enumeration (history); TUF target; cold
   pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/
     pkg-meta                                   # immutable per path
   data/<sha[:2]>/<sha[2:4]>/<sha>             # content-addressed; immutable
@@ -89,6 +91,18 @@ Identical to [`repo.md`](repo.md):
     manifest.toml                              # provenance record (see below)
     manifest.sig
 ```
+
+The `targets.json` / `archive.json` split and the pins pointer are
+specified once in [`repo.md`](repo.md) ("Pins, the current set, and the
+archive split"); the mechanics are identical here. Two stage-specific
+notes:
+
+- **`provisional_pins.json`, not `pins.json`.** The stage produces only
+  the stage-key-signed provisional pins. The curated, release-key
+  `pins.json` is written on promotion by the release signer; it does not
+  exist in a stage repo. A client pointed at a stage repo therefore
+  resolves "current" from `provisional_pins.json` (its only pin file),
+  falling back to deriving from `targets.json` / `archive.json`.
 
 Additions over the release-repo layout:
 
@@ -139,20 +153,37 @@ Publish sequence for a single layer:
        (Hold off on the rename until step 4.)
 
 3. Build the new TUF metadata (in memory):
-     - new targets.json = old targets.json + new manifest entries
+     - append the new manifest entries to archive.json (full history)
+     - new provisional_pins.json = the dispatcher-supplied current map
+       (name -> N-V-R; may name a version not yet built here --
+       repo-lags-registry)
+     - new targets.json = the current-pin entries that have a build
+       present, PLUS the archive.json hash and the
+       provisional_pins.json hash as targets. This is the bounded
+       CURRENT set, not old+new: a release bump replaces a name's
+       current keys rather than appending.
      - new snapshot.json pins new targets.json hash
      - new timestamp.json pins new snapshot.json hash
-     - sign all three with the stage key
+     - sign targets/snapshot/timestamp with the stage key
 
 4. Commit the publish:
      For each pkg-meta.tmp produced in step 2:
        rename pkg-meta.tmp -> pkg-meta
-     Then, in order:
-       write metadata/targets.json.tmp; rename -> targets.json
-       write metadata/snapshot.json.tmp; rename -> snapshot.json
-       write metadata/timestamp.json.tmp; rename -> timestamp.json
+     Then, in order (each tmp + fsync + rename):
+       write archive.json             (its hash goes into targets)
+       write provisional_pins.json    (a target; hash goes into targets)
+       write metadata/targets.json    (current set + archive/pins hashes)
+       write metadata/snapshot.json   (pins new targets.json hash)
+       write metadata/timestamp.json  (pins new snapshot.json hash)
      The timestamp.json rename is the visible commit point. Until then,
      consumers verifying via TUF do not see the new artifacts.
+
+An empty layer (no new artifacts) with a changed pin map is a valid
+publish: the **registry-pin-change reconcile**. Steps 1-2 are no-ops;
+step 3 re-points the current `targets.json` and rewrites
+`provisional_pins.json` from the supplied map; step 4 commits. This is
+how a downgrade or a re-pin to an already-built version becomes visible
+without a rebuild -- symmetric with an upgrade.
 
 5. Write the run record (idempotent, separate trust path):
      write runs/<run-id>/manifest.toml.tmp; rename -> manifest.toml
@@ -177,6 +208,44 @@ The second invariant is the contract that makes the reproducibility
 gate's pass condition meaningful at the repo level: same name+ver+rel ->
 same bytes, always.
 
+## Provisional pins (the stage's current pointer)
+
+The stage repo is where `provisional_pins.json` is produced. The
+semantics are the registry-pin model from [`repo.md`](repo.md) ("The pin
+is a named pointer"); this section only records who supplies the map and
+when it is re-rolled.
+
+- **The dispatcher supplies the map.** repo-server records; it never
+  chooses versions. The dispatcher holds the registry context, so it is
+  the only component that knows the authoritative current `N-V-R` per
+  name. Each entry:
+
+  ```
+  version(N) = registry_version(N)            if the repo has a build of it
+             = last built registry-pinned ver  otherwise            # the lag
+  release(N) = latest built release of version(N)                   # monotonic
+  ```
+
+- **Not max-over-repo.** A stage repo routinely holds a higher `N-V-R`
+  than the current pin (a newer build that the registry has not pinned,
+  or an old build lingering before GC -- see [Retention](#retention)).
+  The pin is the registry's authoritative pointer, so `provisional_pins`
+  carries the registry-pinned version, never `max(pkgs/<N>/...)`.
+
+- **Re-rolled on a registry-pin change, not only on a publish.** A pin
+  can move with no new artifact (re-pin to a version already built,
+  including a downgrade). The dispatcher therefore re-emits the map on
+  either trigger and calls the empty-layer reconcile above. This is a
+  level-triggered reconcile over `(registry pin AND built set)` -- the
+  same shape as the bump-watcher ABI reconciler.
+
+- **Stage-key only.** `provisional_pins.json` stands behind the stage
+  hot key (it is a TUF target, hash-pinned in `targets.json`). It is a
+  working "current" answer for consumers reading the stage directly and
+  a fallback that may ride into the release repo until the release signer
+  curates `pins.json`. It is an accelerator, never an authority above the
+  signed current `targets.json`.
+
 ## TUF integration
 
 The stage repo's TUF metadata is a thin profile of full TUF:
@@ -184,8 +253,15 @@ The stage repo's TUF metadata is a thin profile of full TUF:
 - **`root.json`** -- delegates targets, snapshot, timestamp to the
   stage's hot signing key. Threshold = 1. The stage hot key is *not*
   the release root; a compromised stage cannot sign release artifacts.
-- **`targets.json`** -- one entry per `pkgs/.../pkg-meta` currently
-  visible in the stage. Hash + length per target.
+- **`targets.json`** -- the bounded CURRENT set: one entry per pinned
+  current `pkgs/.../pkg-meta` (hash + length), plus the `archive.json`
+  and `provisional_pins.json` hashes as targets. Not one-per-manifest;
+  the full `N-V-R` history lives in `archive.json`.
+- **`archive.json`** -- full `N-V-R` enumeration, structurally the old
+  unbounded target map, demoted to a single hash-pinned target inside
+  `targets.json`. No separate signature or role; it inherits integrity
+  and freshness from the signed `targets.json` (see [`repo.md`](repo.md),
+  "`targets.json` (current) vs `archive.json` (history)").
 - **`snapshot.json`** -- pins `targets.json` hash.
 - **`timestamp.json`** -- pins `snapshot.json` hash, short TTL (1 hour
   in v0; tightenable).
@@ -256,9 +332,15 @@ Local consumers (v0): direct FS reads, verified through `pkg-tuf`:
 1. Read metadata/timestamp.json, verify signature against stage root.
 2. Read metadata/snapshot.json, verify against timestamp.
 3. Read metadata/targets.json, verify against snapshot.
-4. Look up target by path (pkgs/<...>/pkg-meta); fetch + verify hash.
-5. Parse pkg-meta, fetch data/<sha-shard>/<payload-sha>, verify SHA.
-6. Stream-extract payload, verify per-file hashes.
+4. Resolve "current" from provisional_pins.json (hash-checked against its
+   targets.json entry); fall back to deriving from targets.json /
+   archive.json. Following a pin is symmetric -- move to the current
+   N-V-R whether higher or lower than what is installed.
+5. Look up the resolved target by path (pkgs/<...>/pkg-meta); fetch +
+   verify hash. A history-spanning read (a specific non-current N-V-R)
+   additionally fetches archive.json, verified against its pinned hash.
+6. Parse pkg-meta, fetch data/<sha-shard>/<payload-sha>, verify SHA.
+7. Stream-extract payload, verify per-file hashes.
 ```
 
 Identical to the release-repo read flow except the trust root is the
@@ -340,6 +422,8 @@ The stage repo is queryable via the orchestrator API
 
 ```
 GET /api/v1/stage-repo/{name}/index            # current targets.json view
+GET /api/v1/stage-repo/{name}/pins             # provisional_pins.json passthrough
+GET /api/v1/stage-repo/{name}/archive          # archive.json (full history) passthrough
 GET /api/v1/stage-repo/{name}/pkgs/{name}/...  # pkg-meta passthrough
 GET /api/v1/stage-repo/{name}/data/{sha}       # payload passthrough
 GET /api/v1/stage-repo/{name}/runs             # list run records
@@ -397,6 +481,12 @@ backends and exposure change.
 - **Treating `runs/` as part of the trust chain.** Run records are
   operational, separately signed, and orthogonal to TUF. They must not
   affect whether a package is installable.
+- **Deriving `provisional_pins.json` by max-over-repo.** The current
+  pin is the dispatcher's registry-authoritative pointer, not the
+  highest `N-V-R` on disk. A stage repo routinely holds a higher build
+  than the pin (newer-than-registry, or pre-GC history); picking the max
+  would publish the wrong current set and break downgrades. The
+  dispatcher supplies the map; repo-server only records it.
 - **Single-trust-root across staging and release.** A compromised stage
   hot key must not be able to sign release artifacts. Trust roots
   separate from day one.

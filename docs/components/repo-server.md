@@ -80,9 +80,24 @@ pub struct TrustConfig {
 pub fn open(root: &Path, trust: TrustConfig) -> Result<Repo, Error>;
 
 impl Repo {
-    /// Publish a layer atomically: every artifact in `items` is
-    /// either visible or none of them is. `timestamp.json` is the
-    /// visibility commit point.
+    /// Publish a layer atomically and reconcile the current set:
+    /// every artifact in `items` is either visible or none of them
+    /// is, and the caller-supplied `pins` become the repo's current
+    /// pointer. `timestamp.json` is the visibility commit point.
+    ///
+    /// `pins` is the dispatcher-supplied `name -> N-V-R` current
+    /// map (see `design/repo.md`, "Pins, the current set, and the
+    /// archive split"). repo-server RECORDS it -- it never derives
+    /// versions by max-over-repo. Effect per call:
+    /// - Every item lands in `pkgs/` + `data/` and is enumerated in
+    ///   `archive.json` (full history; hash-pinned into targets).
+    /// - `targets.json` (the signed current set) is rebuilt to
+    ///   exactly the `pins`-named `N-V-R` that have a build present.
+    /// - `provisional_pins.json` is written to `pins` under the
+    ///   stage key.
+    /// An empty `items` with a changed `pins` is a valid call: the
+    /// registry-pin-change reconcile (re-point current with no new
+    /// build), symmetric for upgrade and downgrade.
     ///
     /// Per-item invariants are enforced before any write:
     /// - `payload_bytes` must hash to `artifact.sha256`.
@@ -94,7 +109,12 @@ impl Repo {
     /// - A `data/<sha>` blob that already exists is left in place;
     ///   if its content sha differs from `artifact.sha256`, that
     ///   is a hard error (sha collision sanity check).
-    pub fn publish_layer(&mut self, items: &[PublishItem])
+    /// - A `pins` entry naming an `N-V-R` with no build present in
+    ///   `pkgs/` is carried in `provisional_pins.json` but omitted
+    ///   from the current `targets.json` (the repo-lags-registry
+    ///   case); it is not an error.
+    pub fn publish_layer(&mut self, items: &[PublishItem],
+                         pins: &PinSet)
         -> Result<Outcome, Error>;
 
     /// Retract a published package (signed). Removes its pkg-meta
@@ -115,7 +135,12 @@ impl Repo {
     /// Promote a set of stage-repo artifacts into a release repo
     /// by copying bytes + re-signing manifests under this repo's
     /// trust root. The stage repo is read-only from this call's
-    /// perspective; mutation is wholly on this `Repo`.
+    /// perspective; mutation is wholly on this `Repo`. Rolls the
+    /// release-side current set for the promoted names, folds any
+    /// superseded keys into `archive.json`, and updates the curated
+    /// `pins.json` under the RELEASE key (the release-side authority
+    /// that `provisional_pins.json` is only a stage-tier fallback
+    /// for).
     pub fn promote_from(&mut self, source: &Path,
                         items: &[PackageRef])
         -> Result<Outcome, Error>;
@@ -130,6 +155,14 @@ pub struct PublishItem {
     pub artifact: ArtifactRef,
     pub manifest_bytes: Vec<u8>,
     pub payload_bytes: Vec<u8>,
+}
+
+pub struct PinSet {
+    /// name -> current N-V-R, authoritative from the dispatcher's
+    /// registry context. One pin per name; no `consume_from`
+    /// resolution (pins never cross repos). A pin may name an
+    /// N-V-R the repo has not built yet (repo-lags-registry).
+    pub current: BTreeMap<String, Nvr>,
 }
 
 pub enum Outcome {
@@ -161,6 +194,18 @@ shape.
 - **TUF metadata is the only signed surface.** `pkg-meta`
   contents carry their own signature (pkg-sign), but the repo's
   trust root operates only on TUF targets/snapshot/timestamp.
+- **`targets.json` is the bounded current set; history is cold.**
+  `targets.json` enumerates only the pinned current `N-V-R` per
+  `(name, subpkg, arch)`; the full `N-V-R` history lives in
+  `archive.json`, demoted to a single hash-pinned target inside
+  `targets.json`. A release bump replaces a name's current keys;
+  it does not append to the signed hot path. See `design/repo.md`,
+  "`targets.json` (current) vs `archive.json` (history)".
+- **The pin is recorded, never derived.** The current set and
+  `provisional_pins.json` come from the caller-supplied `PinSet`;
+  this crate never picks a version by max-over-repo. A pin that
+  names an unbuilt `N-V-R` is honored as provisional-only
+  (repo-lags-registry), not an error.
 - **Atomic TUF metadata rotation.** `metadata/.tmp/` writes
   complete + fsync first, then atomic rename onto
   `metadata/<role>.json`.
@@ -200,6 +245,13 @@ shape.
 - [ ] `data/` deduplication works under property-based testing.
 - [ ] Path-immutability enforcement: divergent same-path manifest
       surfaces `Outcome::Rejected`.
+- [ ] `publish_layer` records the supplied `PinSet`: current
+      `targets.json` = built pins only, `archive.json` carries full
+      history and is hash-pinned into `targets.json`,
+      `provisional_pins.json` = the supplied map (stage key).
+- [ ] Empty-`items` reconcile: a changed `PinSet` alone re-points
+      the current set (upgrade and downgrade symmetric) with no new
+      artifact.
 - [ ] Coverage >=90%.
 - [ ] dispatcher's existing `FilesystemPublisher` migrates onto
       this crate (deletes ~600 lines of duplicated path /
@@ -210,6 +262,10 @@ shape.
 
 - [ ] Promotion takes stage artifacts and emits release-trust
       artifacts; release-root TUF verifies the output.
+- [ ] Promotion writes the curated `pins.json` under the release
+      key and folds superseded keys into `archive.json`; a client
+      preferring `pins.json` over `provisional_pins.json` resolves
+      the release-curated current set.
 - [ ] `gc(min_age)` removes orphan `data/` blobs older than the
       configured window; never touches a referenced blob.
 - [ ] `validate()` rejects a tree with any of: missing pkg-meta
@@ -239,6 +295,15 @@ Migration steps, smallest first:
    using `repo-layout`. Bring across the TUF roll-forward logic
    verbatim. Tests + STATUS go on this side.
 
+2a. **Current/archive split + provisional pins** (follows the
+   scaffold). This is new logic, not a lift from the dispatcher's
+   flat `targets.json`: `publish_layer` gains the `PinSet` arg,
+   splits the signed target set into a bounded current
+   `targets.json` + hash-pinned `archive.json`, and writes
+   `provisional_pins.json` under the stage key. Land it before the
+   dispatcher cutover so the cutover targets the final signature.
+   See `design/repo.md` and `design/stage-repo.md`.
+
 3. **Dispatcher cutover** (next slice). dispatcher's
    `FilesystemPublisher` becomes a thin adapter over `repo-server`
    -- maps `StageRepoName` to a `Repo`, calls `publish_layer`. The
@@ -267,6 +332,13 @@ and no single commit churns more than one crate's lane.
 - **Inventing a promotion side-channel.** Promotion copies bytes
   + re-signs targets. It must not delegate trust from the stage's
   signer to the release signer.
+- **Deriving the current pin by max-over-repo.** The current
+  `N-V-R` is an authoritative named pointer supplied by the
+  caller, not the highest version present. A repo may hold
+  `2.4.0-3` while the registry deliberately pins the name at
+  `2.3.2`; picking the max would publish the wrong current set and
+  make downgrades impossible. repo-server records the supplied
+  `PinSet` and nothing more.
 - **Treating `runs/` as part of the trust chain.** Run records
   live in the stage repo for provenance; they are not signed by
   the TUF root. The release-side promotion may carry forward
