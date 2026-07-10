@@ -1,9 +1,34 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
-progress_pct = 76
+progress_pct = 78
 last_updated = "2026-07-10"
 notes = """
+2026-07-10 (LANDED, additive half of the pins design): provisional_pins.json
+is now emitted. repo-server publish_layer gained Option<&PinSet>; when supplied
+(with a signer) the TUF roll writes provisional_pins.json at the repo root and
+hash-pins it as a target in the same signed targets.json. Recorded verbatim --
+never max-over-repo. Empty items + Some(pins) = the registry-pin-change
+reconcile (re-point, no new artifact); empty + None stays NoOp. New public
+surface: PinSet, Nvr, PROVISIONAL_PINS_FILE. Commit 76bb6744; repo-server
+tests +4 (written+targeted; none without pins; empty-layer reconcile commits
+and moves the pin; unbuilt-N-V-R pin still recorded).
+
+dispatcher (commit ed27c66b, cross-lane, maintainer-approved): StageRepoPublisher
+gained a DEFAULTED publish_provisional_pins (no-op default -> zero churn on the
+StubPublisher and existing call sites); FilesystemPublisher overrides it to
+marshal the name->(version,release) pin map into PinSet and call the empty-layer
+reconcile. Both worker publish sites (run_real_pipeline, run_demo_worker) feed
+it dep_pins -- the registry named-pointer map (canonical: registry current
+N-V-R + consumed-registry pins; scratch: designer closure pins). tests +3.
+
+STILL DEFERRED (separate, consumer-facing flag-day slice): the targets.json ->
+bounded-current set + archive.json SHRINK (targets.json still enumerates every
+pkg-meta; archive-regeneration-cost question in repo.md still open). And a
+standalone reconciler that re-rolls the pointer on a registry-pin move with NO
+new build -- publish_provisional_pins is the seam it will call. NOT deployed
+(dispatcher needs a farm-idle rebuild+restart to start stamping pins live).
+
 2026-07-10 (design): pins + current/archive split landed in the spec
 (docs/design/repo.md c158c7c6; docs/components/repo-server.md +
 docs/design/stage-repo.md 0e1cc41c). This is a DESIGN delta -- not yet
