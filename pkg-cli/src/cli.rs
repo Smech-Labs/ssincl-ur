@@ -122,6 +122,13 @@ pub enum ProvenanceCmd {
                  payload hashes against the record's signed [[output]]."
     )]
     Rebuild(ProvRebuildArgs),
+
+    #[command(
+        about = "Download the upstream source archives a published package was \
+                 built from, resolved via its signed provenance record and \
+                 fetched from the repo's sources/ store (sha-verified)."
+    )]
+    DownloadSources(ProvDownloadSourcesArgs),
 }
 
 #[derive(Args, Debug)]
@@ -133,6 +140,25 @@ pub struct ProvVerifyArgs {
                 siblings of the global --repo root."
     )]
     pub meta: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub struct ProvDownloadSourcesArgs {
+    #[arg(
+        required = true,
+        help = "Path to a published pkg-meta; its sibling provenance.toml stub \
+                points at the signed record naming the source archives."
+    )]
+    pub meta: PathBuf,
+
+    #[arg(
+        long,
+        required = true,
+        help = "Directory to write the source archives into (created if absent). \
+                Each archive is written under its recipe source name, or its \
+                sha256 on a name collision."
+    )]
+    pub out: PathBuf,
 }
 
 #[derive(Args, Debug)]

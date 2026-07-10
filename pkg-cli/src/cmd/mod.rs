@@ -91,6 +91,7 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
         Command::Provenance(a) => match a.cmd {
             ProvenanceCmd::Verify(v) => provenance::verify(&ctx, v),
             ProvenanceCmd::Rebuild(r) => provenance::rebuild(&ctx, r),
+            ProvenanceCmd::DownloadSources(d) => provenance::download_sources(&ctx, d),
         },
     }
 }

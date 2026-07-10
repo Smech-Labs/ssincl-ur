@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::cli::{ProvRebuildArgs, ProvVerifyArgs};
+use crate::cli::{ProvDownloadSourcesArgs, ProvRebuildArgs, ProvVerifyArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::repo;
 
@@ -224,6 +224,107 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
         println!("  buildroot      {}", record.buildroot.buildroot_repo);
         println!("  output bound   yes");
         println!("  inputs         {total} present + hash-intact");
+    }
+    Ok(())
+}
+
+/// `pkg provenance download-sources` -- fetch the upstream source archives a
+/// published package was built from. Anchors on the same signed, output-bound
+/// record as [`verify`], reads the source shas the record attests (schema-3
+/// `[[source]]`, falling back to the primary `[recipe].source_sha256` for
+/// legacy records), fetches each blob from the repo's `sources/` store,
+/// sha-verifies it, and writes it into `--out`. Local-repo only, like
+/// `verify`/`rebuild` (the `sources/` tree is not a TUF target; a remote fetch
+/// path is future work).
+pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), Error> {
+    let root = &ctx.repo_dir;
+    let VerifiedRecord { record, record_sha, .. } = load_verified_record(root, &args.meta)?;
+
+    // The source shas the record attests: the schema-3 [[source]] list, or the
+    // single primary for legacy records that predate it.
+    let sources: Vec<(String, String)> = if !record.sources.is_empty() {
+        record
+            .sources
+            .iter()
+            .map(|s| (s.name.clone(), s.sha256.clone()))
+            .collect()
+    } else if repo_layout::is_valid_sha256_hex(&record.recipe.source_sha256) {
+        vec![(record.recipe.name.clone(), record.recipe.source_sha256.clone())]
+    } else {
+        Vec::new()
+    };
+    if sources.is_empty() {
+        return Err(prov(format!(
+            "record {record_sha} names no downloadable source (no [[source]] and \
+             no valid [recipe].source_sha256)"
+        )));
+    }
+
+    std::fs::create_dir_all(&args.out).map_err(|source| Error::Io {
+        path: args.out.clone(),
+        source,
+    })?;
+
+    let mut written: Vec<(String, String, PathBuf)> = Vec::new();
+    let mut used_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (name, sha) in &sources {
+        let blob_path = repo_layout::sources_path(root, sha)
+            .map_err(|e| prov(format!("sources path for {sha}: {e}")))?;
+        let bytes = std::fs::read(&blob_path).map_err(|_| {
+            prov(format!(
+                "source {} MISSING from sources/ ({})",
+                abbrev(sha),
+                blob_path.display()
+            ))
+        })?;
+        let got = sha256_hex(&bytes);
+        if got != *sha {
+            return Err(prov(format!(
+                "source {name} corrupt: want {} got {}",
+                abbrev(sha),
+                abbrev(&got)
+            )));
+        }
+        // Prefer the recipe source name; fall back to the sha on a collision or
+        // an empty/unsafe name so two sources never clobber one file.
+        let fname = if !name.is_empty()
+            && repo_layout::is_safe_path_component(name)
+            && used_names.insert(name.clone())
+        {
+            name.clone()
+        } else {
+            sha.clone()
+        };
+        let dest = args.out.join(&fname);
+        std::fs::write(&dest, &bytes).map_err(|source| Error::Io {
+            path: dest.clone(),
+            source,
+        })?;
+        written.push((name.clone(), sha.clone(), dest));
+    }
+
+    if ctx.json {
+        let v = serde_json::json!({
+            "ok": true,
+            "meta": args.meta.display().to_string(),
+            "record": record_sha,
+            "count": written.len(),
+            "sources": written.iter().map(|(n, s, p)| serde_json::json!({
+                "name": n,
+                "sha256": s,
+                "path": p.display().to_string(),
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&v).unwrap());
+    } else {
+        println!(
+            "downloaded {} source(s) to {}",
+            written.len(),
+            args.out.display()
+        );
+        for (n, s, p) in &written {
+            println!("  {n:16} {} -> {}", abbrev(s), p.display());
+        }
     }
     Ok(())
 }
@@ -1007,6 +1108,111 @@ mod tests {
         let err = verify(&ctx, ProvVerifyArgs { meta: out_meta }).unwrap_err();
         assert!(
             matches!(&err, Error::Provenance(m) if m.contains("INCOMPLETE") && m.contains("corrupt")),
+            "{err:?}"
+        );
+    }
+
+    /// Build + sign a record binding `out_meta`, pinning one source, write its
+    /// provenance blob + stub, and drop the source blob into sources/. Returns
+    /// (out_meta path, source sha, source bytes).
+    fn publish_record_with_source(root: &Path) -> (PathBuf, String, Vec<u8>) {
+        let out_payload = "cc".repeat(32);
+        let (out_meta, _) = write_pkgmeta(root, "acl", "lib", "2.3.2", 7, "x86_64", &out_payload);
+
+        let src_bytes = b"upstream-acl-tarball".to_vec();
+        let src_sha = sha256_hex(&src_bytes);
+        let src_path = repo_layout::sources_path(root, &src_sha).unwrap();
+        std::fs::create_dir_all(src_path.parent().unwrap()).unwrap();
+        std::fs::write(&src_path, &src_bytes).unwrap();
+
+        let mut record = record_with_outputs(vec![OutputRef {
+            name: "acl".into(),
+            subpkg: "lib".into(),
+            version: "2.3.2".into(),
+            release: 7,
+            arch: "x86_64".into(),
+            payload_sha256: out_payload,
+        }]);
+        record.sources = vec![pkg_format::provenance::SourceEntry {
+            name: "main".into(),
+            sha256: src_sha.clone(),
+        }];
+        let (pk, sk) = pkg_sign::generate();
+        let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
+        record.signature = Some(Signature {
+            algorithm: "ed25519".into(),
+            public_key: pkg_sign::encode_pubkey(&pk),
+            value: sig.to_hex(),
+        });
+        let blob = record.signed_bytes();
+        let record_sha = sha256_hex(&blob);
+        let bp = repo_layout::provenance_path(root, &record_sha).unwrap();
+        std::fs::create_dir_all(bp.parent().unwrap()).unwrap();
+        std::fs::write(&bp, &blob).unwrap();
+        std::fs::write(
+            out_meta.with_file_name("provenance.toml"),
+            stub_bytes("job-x", &format!("sha256:{record_sha}")),
+        )
+        .unwrap();
+        (out_meta, src_sha, src_bytes)
+    }
+
+    #[test]
+    fn download_sources_writes_verified_bytes_and_flags_a_tampered_blob() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Base");
+        std::fs::create_dir_all(&root).unwrap();
+        let (out_meta, src_sha, src_bytes) = publish_record_with_source(&root);
+
+        let ctx = ctx_for(&root);
+        let out = tmp.path().join("srcout");
+        download_sources(
+            &ctx,
+            ProvDownloadSourcesArgs {
+                meta: out_meta.clone(),
+                out: out.clone(),
+            },
+        )
+        .unwrap();
+        // Written under the recipe source name, bytes intact.
+        assert_eq!(std::fs::read(out.join("main")).unwrap(), src_bytes);
+
+        // Tamper the source blob -> sha-verify fails.
+        let sp = repo_layout::sources_path(&root, &src_sha).unwrap();
+        std::fs::write(&sp, b"tampered").unwrap();
+        let err = download_sources(
+            &ctx,
+            ProvDownloadSourcesArgs {
+                meta: out_meta,
+                out,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, Error::Provenance(m) if m.contains("corrupt")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn download_sources_reports_a_missing_blob() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Base");
+        std::fs::create_dir_all(&root).unwrap();
+        let (out_meta, src_sha, _) = publish_record_with_source(&root);
+        // Remove the published source blob.
+        std::fs::remove_file(repo_layout::sources_path(&root, &src_sha).unwrap()).unwrap();
+
+        let err = download_sources(
+            &ctx_for(&root),
+            ProvDownloadSourcesArgs {
+                meta: out_meta,
+                out: tmp.path().join("srcout"),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, Error::Provenance(m) if m.contains("MISSING")),
             "{err:?}"
         );
     }
