@@ -1507,7 +1507,7 @@ impl Runner {
         let Some(store) = self.closure_store_for(target)? else {
             return Ok(());
         };
-        let mut provides: std::collections::BTreeSet<autobuilder_rebuild::Soname> =
+        let mut provides: std::collections::BTreeSet<autobuilder_rebuild::AbiCap> =
             std::collections::BTreeSet::new();
         let mut version = String::new();
         for artifact in artifacts {
@@ -1519,8 +1519,8 @@ impl Runner {
                 continue;
             };
             version = m.package.version.clone();
-            for s in autobuilder_rebuild::classify_provides(&m) {
-                provides.insert(s);
+            for cap in autobuilder_rebuild::classify_provides_caps(&m) {
+                provides.insert(cap);
             }
         }
         let candidate =
@@ -1595,11 +1595,11 @@ impl Runner {
         }
         if seeded > 0 {
             eprintln!(
-                "designer abi-cascade [{}]: dropped soname(s) {} -> seeded {} consumer rebuild(s) into closure {}",
+                "designer abi-cascade [{}]: dropped ABI cap(s) {} -> seeded {} consumer rebuild(s) into closure {}",
                 target.name,
-                diff.sonames_removed
+                diff.caps_removed
                     .iter()
-                    .map(|s| s.as_str())
+                    .map(|s| s.wire())
                     .collect::<Vec<_>>()
                     .join(","),
                 seeded,

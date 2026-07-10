@@ -13,16 +13,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use autobuilder_rebuild::{
-    PackageName, RecipeName, ReverseDepIndex, Soname, classify_provides, classify_requires,
+    AbiCap, PackageName, RecipeName, ReverseDepIndex, classify_provides_caps,
+    classify_requires_caps,
 };
 use pkg_format::Manifest;
 use serde::Deserialize;
 
 /// Reverse-dependency index built from a stage repo's `pkgs/` tree.
-/// Holds, per recipe, the union of soname requirements at its latest
-/// N-V-R -- enough to answer "who links this soname?".
+/// Holds, per recipe, the union of ABI capabilities it requires (soname +
+/// rustlib) at its latest N-V-R -- enough to answer "who links this soname /
+/// links this crate hash?".
 pub struct StageRepoIndex {
-    requires: BTreeMap<String, BTreeSet<Soname>>,
+    requires: BTreeMap<String, BTreeSet<AbiCap>>,
 }
 
 impl StageRepoIndex {
@@ -31,7 +33,7 @@ impl StageRepoIndex {
     /// which is the safe-but-conservative direction: the gate only ever
     /// under-reports when the repo is absent, never invents consumers.
     pub fn load(stage_root: &Path) -> Self {
-        let mut requires: BTreeMap<String, BTreeSet<Soname>> = BTreeMap::new();
+        let mut requires: BTreeMap<String, BTreeSet<AbiCap>> = BTreeMap::new();
         let pkgs = stage_root.join("pkgs");
         let Ok(entries) = std::fs::read_dir(&pkgs) else {
             return Self { requires };
@@ -47,8 +49,8 @@ impl StageRepoIndex {
             }
             let set = requires.entry(recipe).or_default();
             for m in &manifests {
-                for s in classify_requires(m) {
-                    set.insert(s);
+                for cap in classify_requires_caps(m) {
+                    set.insert(cap);
                 }
             }
         }
@@ -57,10 +59,10 @@ impl StageRepoIndex {
 }
 
 impl ReverseDepIndex for StageRepoIndex {
-    fn consumers_of(&self, soname: &Soname) -> Vec<PackageName> {
+    fn consumers_of(&self, cap: &AbiCap) -> Vec<PackageName> {
         self.requires
             .iter()
-            .filter(|(_, sonames)| sonames.contains(soname))
+            .filter(|(_, caps)| caps.contains(cap))
             .map(|(recipe, _)| PackageName::from(recipe.as_str()))
             .collect()
     }
@@ -92,12 +94,12 @@ pub fn latest_provides_manifest(stage_root: &Path, recipe: &str) -> Option<Manif
     if manifests.is_empty() {
         return None;
     }
-    let mut provides: BTreeSet<Soname> = BTreeSet::new();
+    let mut provides: BTreeSet<AbiCap> = BTreeSet::new();
     let mut version = String::new();
     for m in &manifests {
         version = m.package.version.clone();
-        for s in classify_provides(m) {
-            provides.insert(s);
+        for cap in classify_provides_caps(m) {
+            provides.insert(cap);
         }
     }
     Some(provides_only_manifest(recipe, &version, &provides))
@@ -388,18 +390,31 @@ impl PartialEq for NvrKey {
 
 impl Eq for NvrKey {}
 
-/// A provides-only [`Manifest`] carrying `provides` as soname capabilities.
-/// Shaped only for `diff_abi` (which reads `package.name` + provides-soname
-/// keys); callers union a build's per-subpackage provides into one set and
-/// pass it here as the cascade's "candidate".
-pub fn provides_only_manifest(name: &str, version: &str, provides: &BTreeSet<Soname>) -> Manifest {
+/// A provides-only [`Manifest`] carrying `provides` as ABI capabilities (soname
+/// or rustlib). Shaped only for `diff_abi`, which round-trips it through
+/// `classify_provides_caps` -- so each cap is written back as the wire
+/// capability it classified from (a soname keeps its `.so.<v>` wire; a rustlib
+/// carries its metadata hash in `abi`). Callers union a build's per-subpackage
+/// provides into one set and pass it here as the cascade's "candidate".
+pub fn provides_only_manifest(name: &str, version: &str, provides: &BTreeSet<AbiCap>) -> Manifest {
     use pkg_format::{
         Capability, Deps, Drops, License, MultiInstallable, PackageHeader, PayloadRef,
         ProvideAttrs, Signature,
     };
     let mut prov: BTreeMap<Capability, ProvideAttrs> = BTreeMap::new();
-    for s in provides {
-        prov.insert(Capability::soname(s.as_str()), ProvideAttrs::default());
+    for cap in provides {
+        match cap.namespace.as_str() {
+            "soname" => {
+                prov.insert(Capability::soname(&cap.wire()), ProvideAttrs::default());
+            }
+            "rustlib" => {
+                prov.insert(
+                    Capability::rustlib(&cap.base),
+                    ProvideAttrs { abi: Some(cap.token.clone()) },
+                );
+            }
+            _ => {}
+        }
     }
     Manifest {
         meta: Default::default(),
@@ -550,7 +565,7 @@ mod tests {
         let tmp = fixture();
         let idx = StageRepoIndex::load(tmp.path());
         let mut got: Vec<String> = idx
-            .consumers_of(&Soname::from("libcrypt.so.1"))
+            .consumers_of(&AbiCap::soname("libcrypt.so.1"))
             .iter()
             .map(|p| p.as_str().to_string())
             .collect();
@@ -558,11 +573,62 @@ mod tests {
         assert_eq!(got, vec!["perl".to_string(), "shadow".to_string()]);
         // so.2 consumer is distinct.
         let two: Vec<String> = idx
-            .consumers_of(&Soname::from("libcrypt.so.2"))
+            .consumers_of(&AbiCap::soname("libcrypt.so.2"))
             .iter()
             .map(|p| p.as_str().to_string())
             .collect();
         assert_eq!(two, vec!["newthing".to_string()]);
+    }
+
+    #[test]
+    fn rustlib_cascade_finds_crate_consumers_and_diffs_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        // rust-sha2's rustlib subpkg provides rustlib:sha2 at hashA (rel 1),
+        // then a rebuild bumps it to hashB (rel 2) -- e.g. a version bump or a
+        // rustc epoch flipping the metadata hash.
+        let prov = |tok: &str| -> BTreeMap<Capability, ProvideAttrs> {
+            std::iter::once((Capability::rustlib("sha2"), ProvideAttrs { abi: Some(tok.into()) }))
+                .collect()
+        };
+        write_meta_at(r, "rust-sha2", "rustlib", "0.10.9", 1,
+            &test_manifest("rust-sha2", "rustlib", "0.10.9", 1, BTreeMap::new(), prov("hashA"), Vec::new()));
+        write_meta_at(r, "rust-sha2", "rustlib", "0.10.9", 2,
+            &test_manifest("rust-sha2", "rustlib", "0.10.9", 2, BTreeMap::new(), prov("hashB"), Vec::new()));
+        // A consumer whose build linked the OLD hash.
+        let req: BTreeMap<Capability, String> =
+            std::iter::once((Capability::rustlib("sha2"), "hashA".to_string())).collect();
+        write_meta_at(r, "myapp", "bin", "1.0", 1,
+            &test_manifest("myapp", "bin", "1.0", 1, req, BTreeMap::new(), Vec::new()));
+
+        let idx = StageRepoIndex::load(r);
+        // The reverse index matches on the EXACT hash (rustlib is exact-match,
+        // not a floor): the old-hash consumer is found, the new hash has none.
+        let consumers: Vec<String> = idx
+            .consumers_of(&AbiCap::rustlib("sha2", "hashA"))
+            .iter()
+            .map(|p| p.as_str().to_string())
+            .collect();
+        assert_eq!(consumers, vec!["myapp"]);
+        assert!(idx.consumers_of(&AbiCap::rustlib("sha2", "hashB")).is_empty());
+
+        // latest_provides_manifest picks rel 2 (hashB); diffing it against the
+        // old hashA provide reports the old hash removed -> a rustlib ABI break.
+        let latest = latest_provides_manifest(r, "rust-sha2").unwrap();
+        let prev = provides_only_manifest(
+            "rust-sha2",
+            "0.10.9",
+            &std::iter::once(AbiCap::rustlib("sha2", "hashA")).collect(),
+        );
+        let diff = autobuilder_rebuild::diff_abi(
+            Some(&prev),
+            &latest,
+            autobuilder_rebuild::RecipeName::from("rust-sha2"),
+            false,
+        )
+        .unwrap();
+        assert!(autobuilder_rebuild::is_abi_break(&diff));
+        assert_eq!(diff.caps_removed, vec![AbiCap::rustlib("sha2", "hashA")]);
     }
 
     #[test]
@@ -580,10 +646,10 @@ mod tests {
     fn latest_provides_manifest_picks_highest_release() {
         let tmp = fixture();
         let m = latest_provides_manifest(tmp.path(), "libxcrypt").unwrap();
-        let sonames = classify_provides(&m);
+        let caps = classify_provides_caps(&m);
         // Release 11 wins -> so.2, not so.1.
         assert_eq!(
-            sonames.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+            caps.iter().map(|s| s.wire()).collect::<Vec<_>>(),
             vec!["libcrypt.so.2"]
         );
     }
@@ -599,7 +665,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let idx = StageRepoIndex::load(tmp.path());
         assert!(idx.all_packages().is_empty());
-        assert!(idx.consumers_of(&Soname::from("libcrypt.so.1")).is_empty());
+        assert!(idx.consumers_of(&AbiCap::soname("libcrypt.so.1")).is_empty());
     }
 
     #[test]
@@ -778,14 +844,14 @@ mod tests {
         write_meta(r, "thing", "lib", "1.0", 1, &["libssl.so.3"], &[]);
         let idx = StageRepoIndex::load(r);
         assert_eq!(
-            idx.consumers_of(&Soname::from("libcrypt.so.1"))
+            idx.consumers_of(&AbiCap::soname("libcrypt.so.1"))
                 .iter()
                 .map(|p| p.as_str().to_string())
                 .collect::<Vec<_>>(),
             vec!["thing".to_string()]
         );
         assert_eq!(
-            idx.consumers_of(&Soname::from("libssl.so.3"))
+            idx.consumers_of(&AbiCap::soname("libssl.so.3"))
                 .iter()
                 .map(|p| p.as_str().to_string())
                 .collect::<Vec<_>>(),

@@ -2,7 +2,7 @@ mod common;
 use common::{StubIndex, mk_manifest};
 
 use autobuilder_rebuild::{
-    PackageName, RecipeName, Soname, affected_consumers, diff_abi,
+    PackageName, RecipeName, AbiCap, affected_consumers, diff_abi,
 };
 
 fn libb_major_bump_diff() -> autobuilder_rebuild::AbiDiff {
@@ -31,7 +31,7 @@ fn empty_diff_returns_empty_affected() {
     let mut idx = StubIndex::new();
     idx.insert("A", "A", &["libB.so.1"]);
     let af = affected_consumers(&diff, &idx);
-    assert!(af.by_soname.is_empty());
+    assert!(af.by_cap.is_empty());
     assert!(af.all_packages.is_empty());
     assert!(af.recipes.is_empty());
 }
@@ -51,8 +51,8 @@ fn single_soname_removed_finds_three_consumers() {
     let recipes: Vec<&str> = af.recipes.iter().map(|r| r.as_str()).collect();
     assert_eq!(recipes, vec!["A", "C", "D"]);
     let by_libb = af
-        .by_soname
-        .get(&Soname::from("libB.so.1"))
+        .by_cap
+        .get(&AbiCap::soname("libB.so.1"))
         .expect("libB.so.1 keyed");
     let consumers: Vec<&str> = by_libb.iter().map(|p| p.as_str()).collect();
     assert_eq!(consumers, vec!["A", "C", "D"]);
@@ -78,8 +78,8 @@ fn consumer_pulled_in_by_multiple_sonames_appears_once() {
     assert_eq!(af.recipes.len(), 1);
     assert!(af.recipes.contains(&RecipeName::from("recipeA")));
     // Both sonames should be keyed.
-    assert!(af.by_soname.contains_key(&Soname::from("libB.so.1")));
-    assert!(af.by_soname.contains_key(&Soname::from("libB-extra.so.1")));
+    assert!(af.by_cap.contains_key(&AbiCap::soname("libB.so.1")));
+    assert!(af.by_cap.contains_key(&AbiCap::soname("libB-extra.so.1")));
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn force_rebuild_blasts_the_full_index() {
     idx.insert("A", "A", &["libB.so.1"]);
     idx.insert("B", "B", &["libZ.so.1"]);
     let af = affected_consumers(&diff, &idx);
-    assert!(af.by_soname.is_empty()); // force-rebuild is not soname-keyed
+    assert!(af.by_cap.is_empty()); // force-rebuild is not soname-keyed
     assert_eq!(af.all_packages.len(), 2);
     assert_eq!(af.recipes.len(), 2);
 }

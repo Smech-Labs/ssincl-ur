@@ -8,7 +8,7 @@ use pkg_format::{
 };
 
 use autobuilder_rebuild::{
-    PackageName, RecipeName, ReverseDepIndex, Soname,
+    AbiCap, PackageName, RecipeName, ReverseDepIndex,
 };
 
 /// Build a minimal `pkg_format::Manifest` with the given name,
@@ -67,7 +67,7 @@ pub fn mk_manifest(
 /// In-memory `ReverseDepIndex` impl for tests. Each entry maps a
 /// package to (recipe-name, [sonames-it-requires]).
 pub struct StubIndex {
-    pub packages: Vec<(PackageName, RecipeName, Vec<Soname>)>,
+    pub packages: Vec<(PackageName, RecipeName, Vec<AbiCap>)>,
 }
 
 impl StubIndex {
@@ -83,24 +83,24 @@ impl StubIndex {
         recipe: &str,
         requires: &[&str],
     ) -> &mut Self {
-        let sonames = requires
+        let caps = requires
             .iter()
-            .map(|s| Soname::from(*s))
+            .map(|s| AbiCap::soname(s))
             .collect::<Vec<_>>();
         self.packages.push((
             PackageName::from(pkg),
             RecipeName::from(recipe),
-            sonames,
+            caps,
         ));
         self
     }
 }
 
 impl ReverseDepIndex for StubIndex {
-    fn consumers_of(&self, soname: &Soname) -> Vec<PackageName> {
+    fn consumers_of(&self, cap: &AbiCap) -> Vec<PackageName> {
         let mut out: BTreeSet<PackageName> = BTreeSet::new();
         for (pkg, _recipe, requires) in &self.packages {
-            if requires.contains(soname) {
+            if requires.contains(cap) {
                 out.insert(pkg.clone());
             }
         }
