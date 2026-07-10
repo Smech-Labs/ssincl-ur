@@ -159,6 +159,84 @@ impl FilesystemPublisher {
         }
         Ok(())
     }
+
+    /// Publish each upstream source archive into the repo's `sources/<sha>`
+    /// content-addressed store, reflink-or-copying the bytes from the
+    /// dispatcher's fetch cache. Like the provenance/license-refs stores this
+    /// is written directly via `repo_layout` (not a TUF target); its trust
+    /// comes from the content address, which is carried in the stage-key-
+    /// signed provenance record. Idempotent: an already-present blob (same
+    /// content address) is a no-op, so a re-publish never rewrites bytes.
+    ///
+    /// `sources` pairs each declared source sha256 with the path to its
+    /// verified blob in the fetch cache (`autobuilder_core::cache_path`). A
+    /// cache blob that is absent (e.g. an in-tree source that never fetched)
+    /// is skipped, not an error -- the caller only passes remote sources.
+    pub fn publish_sources(
+        &self,
+        stage_repo: &StageRepoName,
+        sources: &[(String, PathBuf)],
+    ) -> Result<(), Error> {
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let _g = self.lock()?;
+        let root = self.root(stage_repo)?;
+        ensure_root_dir(root)?;
+
+        for (sha, cache_blob) in sources {
+            let dest = repo_layout::sources_path(root, sha).map_err(|e| Error::Publish {
+                message: format!("sources_path({sha}): {e}"),
+            })?;
+            if dest.exists() {
+                continue;
+            }
+            if !cache_blob.exists() {
+                continue;
+            }
+            reflink_or_copy(cache_blob, &dest)?;
+        }
+        Ok(())
+    }
+}
+
+/// Copy `src` to `dst` preferring a reflink (CoW) so a same-filesystem
+/// publish is near-free and a cross-filesystem one falls back to a full
+/// copy. Stages into `<dst>.tmp` and renames, so a reader never observes a
+/// half-written source blob; the rename is the commit point. Mirrors the
+/// `cp --reflink=auto` pattern in `crate::floor_cache`.
+fn reflink_or_copy(src: &Path, dst: &Path) -> Result<(), Error> {
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::Publish {
+            message: format!("mkdir {}: {e}", parent.display()),
+        })?;
+    }
+    let tmp = repo_layout::tmp_path(dst);
+    let status = std::process::Command::new("cp")
+        .arg("--reflink=auto")
+        .arg("--preserve=timestamps")
+        .arg(src)
+        .arg(&tmp)
+        .status()
+        .map_err(|e| Error::Publish {
+            message: format!("cp --reflink {} -> {}: {e}", src.display(), tmp.display()),
+        })?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::Publish {
+            message: format!(
+                "cp --reflink {} -> {} exited {status}",
+                src.display(),
+                tmp.display()
+            ),
+        });
+    }
+    std::fs::rename(&tmp, dst).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        Error::Publish {
+            message: format!("rename {} -> {}: {e}", tmp.display(), dst.display()),
+        }
+    })
 }
 
 impl StageRepoPublisher for FilesystemPublisher {
@@ -356,6 +434,44 @@ mod tests {
                     .unwrap()
             );
         }
+    }
+
+    #[test]
+    fn publish_sources_reflinks_blobs_and_is_idempotent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("stage");
+        let cache = tmp.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let publisher = FilesystemPublisher::new([("stage".to_string(), root.clone())]);
+        let name = StageRepoName::from("stage");
+
+        let bytes = b"upstream-tarball-bytes";
+        let sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes));
+        let cache_blob = cache.join(&sha);
+        std::fs::write(&cache_blob, bytes).unwrap();
+
+        // A missing cache blob is skipped, not an error.
+        let missing_sha = "ab".repeat(32);
+        publisher
+            .publish_sources(
+                &name,
+                &[
+                    (sha.clone(), cache_blob.clone()),
+                    (missing_sha.clone(), cache.join("nope")),
+                ],
+            )
+            .unwrap();
+
+        let dest = repo_layout::sources_path(&root, &sha).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+        assert!(!repo_layout::sources_path(&root, &missing_sha).unwrap().exists());
+
+        // Idempotent: a second publish of the same content is a no-op that
+        // leaves the bytes intact.
+        publisher
+            .publish_sources(&name, &[(sha.clone(), cache_blob)])
+            .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
     }
 
     #[test]

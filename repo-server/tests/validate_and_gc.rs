@@ -134,6 +134,7 @@ fn fixture_record(input_payload_sha: &str) -> pkg_format::provenance::Record {
             arch: "x86_64".into(),
             payload_sha256: "out".into(),
         }],
+        sources: Vec::new(),
         license_ref: Vec::new(),
         signature: None,
     }

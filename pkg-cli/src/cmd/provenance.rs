@@ -976,6 +976,7 @@ mod tests {
                 arch: "x86_64".into(),
                 payload_sha256: out_payload,
             }],
+            sources: Vec::new(),
             license_ref: Vec::new(),
             signature: None,
         };
@@ -1052,6 +1053,7 @@ mod tests {
             },
             input: vec![],
             output: outputs,
+            sources: Vec::new(),
             license_ref: Vec::new(),
             signature: None,
         }

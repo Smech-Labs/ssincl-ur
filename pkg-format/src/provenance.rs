@@ -24,7 +24,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const KIND: &str = "buildroot-attestation";
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
 /// One artifact installed into the build sysroot, pinned by content
 /// hash. `payload_sha256` is the replay key (it distinguishes two
@@ -57,6 +57,19 @@ pub struct OutputRef {
     pub release: u32,
     pub arch: String,
     pub payload_sha256: String,
+}
+
+/// One upstream source archive this build consumed (schema 3), pinned by
+/// content hash. The `sha256` is the recipe `[[source]].sha256` and doubles
+/// as the content address of the published `sources/<sha>` blob, so a
+/// consumer resolving a package's provenance can fetch the exact source it
+/// was built from (offline repro, GPL corresponding-source). `name` is the
+/// recipe's logical source name (e.g. `main`). Only remote-fetched sources
+/// appear here; in-tree recipe files are not published to `sources/`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceEntry {
+    pub name: String,
+    pub sha256: String,
 }
 
 /// One operator SPDX reference text this build used to identify a license
@@ -121,6 +134,13 @@ pub struct Record {
     pub input: Vec<InputRef>,
     #[serde(default, rename = "output")]
     pub output: Vec<OutputRef>,
+    /// Schema 3: the upstream source archives this build consumed, each
+    /// published content-addressed under `sources/<sha>`. Absent on schema
+    /// 1/2 records (parses as empty via `serde(default)`), so older records
+    /// still round-trip; skipped when empty so a build with no remote source
+    /// emits no `[[source]]` section.
+    #[serde(default, rename = "source", skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceEntry>,
     /// Schema 2: operator license-reference texts this build used. Absent on
     /// schema-1 records (parses as empty via `serde(default)`), so older
     /// records still round-trip. Skipped when empty so a build with only
@@ -197,6 +217,8 @@ impl Record {
         let mut c = self.clone();
         c.input.sort_by(|a, b| input_key(a).cmp(&input_key(b)));
         c.output.sort_by(|a, b| output_key(a).cmp(&output_key(b)));
+        c.sources
+            .sort_by(|a, b| (&a.name, &a.sha256).cmp(&(&b.name, &b.sha256)));
         c.license_ref.sort_by(|a, b| a.spdx.cmp(&b.spdx));
         c
     }
@@ -277,6 +299,7 @@ mod tests {
             },
             input: inputs,
             output: outputs,
+            sources: Vec::new(),
             license_ref: Vec::new(),
             signature: None,
         }
@@ -450,5 +473,62 @@ mod tests {
         let bare_body = String::from_utf8(bare.canonical_bytes()).unwrap();
         assert!(!bare_body.contains("license_ref"), "{bare_body}");
         assert!(parse_record(&bare_body).unwrap().license_ref.is_empty());
+    }
+
+    #[test]
+    fn sources_sort_and_are_optional_and_signed() {
+        let mut r = record(vec![], vec![output("lib")]);
+        r.sources = vec![
+            SourceEntry { name: "patch".into(), sha256: "b".repeat(64) },
+            SourceEntry { name: "main".into(), sha256: "a".repeat(64) },
+        ];
+        let body = String::from_utf8(r.canonical_bytes()).unwrap();
+        assert!(body.contains("[[source]]"), "{body}");
+        let m = body.find("\"main\"").expect("main present");
+        let p = body.find("\"patch\"").expect("patch present");
+        assert!(m < p, "sources sorted by name:\n{body}");
+
+        // The section is inside the signed body: attaching a signature does
+        // not alter it, and it round-trips through parse.
+        let before = r.canonical_bytes();
+        r.signature = Some(sig());
+        assert_eq!(r.canonical_bytes(), before);
+        let parsed = parse_record(std::str::from_utf8(&r.signed_bytes()).unwrap()).unwrap();
+        assert_eq!(parsed.sources.len(), 2);
+        assert_eq!(parsed.sources[0].name, "main");
+    }
+
+    #[test]
+    fn schema_2_record_without_sources_still_parses() {
+        // A record blob predating schema 3 carries no [[source]] section;
+        // serde(default) fills an empty vec so the verifier still reads it.
+        let legacy = "\
+[buildroot]\n\
+kind = \"buildroot-attestation\"\n\
+schema = 2\n\
+build_id = \"01OLD\"\n\
+registry = \"base\"\n\
+registry_sha = \"\"\n\
+buildroot_repo = \"Buildroot-1.5\"\n\
+source_date_epoch = 0\n\
+env_fingerprint = \"sha256:0\"\n\
+winning_probe = \"make\"\n\n\
+[recipe]\n\
+name = \"zstd\"\n\
+version = \"1.5.7\"\n\
+release = 13\n\
+source_sha256 = \"deadbeef\"\n";
+        let parsed = parse_record(legacy).expect("schema-2 record parses");
+        assert!(parsed.sources.is_empty());
+        assert_eq!(parsed.buildroot.schema, 2);
+    }
+
+    // A record with no source emits no [[source]] section (skip_serializing_if).
+    #[test]
+    fn no_sources_emits_no_section() {
+        let bare = record(vec![], vec![output("lib")]);
+        let body = String::from_utf8(bare.canonical_bytes()).unwrap();
+        assert!(!body.contains("[[source]]"), "{body}");
+        assert!(parse_record(&body).unwrap().sources.is_empty());
     }
 }

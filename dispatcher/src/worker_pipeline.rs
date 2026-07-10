@@ -812,7 +812,7 @@ fn run_real_pipeline(
         &probes,
         &autobuilder_core::RunConfig {
             work_root: build_link.clone(),
-            cache_root,
+            cache_root: cache_root.clone(),
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
             closure_manifests: closure_manifests.clone(),
@@ -905,6 +905,34 @@ fn run_real_pipeline(
         .iter()
         .map(|r| (r.sha256.as_str(), r.text.as_slice()))
         .collect();
+    // Publish the upstream source archives this build consumed, content-
+    // addressed under sources/<sha>, and list them in the provenance record
+    // so a consumer resolving a package can fetch the exact source it was
+    // built from (offline repro, GPL corresponding-source). Only remote-
+    // fetched sources have a cached blob; in-tree recipe files live in the
+    // recipe tree, not the sources/ store, so they are excluded from both the
+    // published blobs and the [[source]] list (keeps GC roots and served
+    // blobs in lockstep).
+    let source_entries: Vec<pkg_format::provenance::SourceEntry> = recipe
+        .tree
+        .sources
+        .sources
+        .iter()
+        .filter(|s| s.remote_url().is_some())
+        .map(|s| pkg_format::provenance::SourceEntry {
+            name: s.name.clone(),
+            sha256: s.sha256.clone(),
+        })
+        .collect();
+    let source_blobs: Vec<(String, std::path::PathBuf)> = source_entries
+        .iter()
+        .filter_map(|e| {
+            autobuilder_core::cache_path(&cache_root, &e.sha256)
+                .ok()
+                .map(|p| (e.sha256.clone(), p))
+        })
+        .collect();
+    publisher.publish_sources(publish_target, &source_blobs)?;
     let mut record = build_provenance_record(
         job_id,
         registry,
@@ -914,6 +942,7 @@ fn run_real_pipeline(
         recipe,
         buildroot_inputs,
         outputs,
+        source_entries,
         license_ref,
     );
     // Sign the canonical body with the stage key, then store body +
@@ -1978,6 +2007,7 @@ fn build_provenance_record(
     recipe: &autobuilder_deps::RecipeRef,
     inputs: Vec<pkg_format::provenance::InputRef>,
     outputs: Vec<pkg_format::provenance::OutputRef>,
+    sources: Vec<pkg_format::provenance::SourceEntry>,
     license_ref: Vec<pkg_format::provenance::LicenseRef>,
 ) -> pkg_format::provenance::Record {
     let release = u32::try_from(recipe.release).unwrap_or(u32::MAX);
@@ -2010,6 +2040,7 @@ fn build_provenance_record(
         },
         input: inputs,
         output: outputs,
+        sources,
         license_ref,
         signature: None,
     }
@@ -3866,6 +3897,7 @@ mod tests {
                 arch: "x86_64".into(),
                 payload_sha256: "cc".into(),
             }],
+            sources: Vec::new(),
             license_ref: Vec::new(),
             signature: None,
         };
