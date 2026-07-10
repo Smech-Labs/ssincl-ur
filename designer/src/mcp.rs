@@ -539,6 +539,7 @@ fn tools_list_result() -> Value {
                         "closure":    { "type": "string" },
                         "registry":   { "type": "string" },
                         "arch":       { "type": "string" },
+                        "release":    { "type": "integer" },
                         "app_url":    { "type": "string" },
                         "app_sha256": { "type": "string" },
                         "upstream":   { "type": "string" }
@@ -2170,6 +2171,10 @@ fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         _ => return Err("rust_plan: app_url and app_sha256 must be given together".to_string()),
     };
 
+    // Re-running the planner bumps the release so a fresh run gets a new N-V-R,
+    // sidestepping any stale same-version packages in the shared stage repo.
+    let release = args.get("release").and_then(Value::as_u64).unwrap_or(1) as u32;
+
     let plan = crate::rust_lock::plan_app(app, &triple).map_err(|e| e.to_string())?;
 
     // Staging must live outside the data root (submit rejects in-data-root
@@ -2188,6 +2193,7 @@ fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         &registry,
         &staging,
         app_source,
+        release,
         &upstream,
     )
     .map_err(|e| e.to_string())?;

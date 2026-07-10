@@ -157,6 +157,19 @@ fn sanitize_meta(s: &str) -> String {
     out.trim_end().to_string()
 }
 
+/// Normalize a cargo `license` string to a valid SPDX expression. cargo still
+/// accepts the deprecated slash form (`MIT/Apache-2.0`) which is NOT valid SPDX
+/// and is rejected by the pkg-meta parser when a consumer reads the manifest --
+/// rewrite `/` (a disjunction separator in the old syntax) to ` OR `.
+fn normalize_license(s: &str) -> String {
+    let s = sanitize_meta(s);
+    if s.contains('/') {
+        s.split('/').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" OR ")
+    } else {
+        s
+    }
+}
+
 /// A dep edge is build-relevant when any of its kinds is normal or build; a
 /// purely dev edge (`criterion`, `trybuild`) is not linked and is excluded.
 fn is_build_relevant(dep: &NodeDep) -> bool {
@@ -261,7 +274,7 @@ pub fn plan_from_metadata(
             homepage: sanitize_meta(
                 pkg.homepage.as_deref().or(pkg.repository.as_deref()).unwrap_or_default(),
             ),
-            license: sanitize_meta(pkg.license.as_deref().unwrap_or_default()),
+            license: normalize_license(pkg.license.as_deref().unwrap_or_default()),
         });
     }
 
@@ -306,14 +319,14 @@ pub fn parse_lock_checksums(lock_text: &str) -> Result<BTreeMap<String, String>,
 /// "rustcrate"` (the Model R opt-in). `source_override` supplies the root
 /// binary's operator-provided `(url, sha256)`; `None` synthesizes the crates.io
 /// `.crate` source from the crate name/version + the lockfile sha.
-pub fn render_recipe(plan: &CratePkgPlan, source_override: Option<(&str, &str)>) -> toml::Value {
+pub fn render_recipe(plan: &CratePkgPlan, source_override: Option<(&str, &str)>, release: u32) -> toml::Value {
     let s = |v: &str| toml::Value::String(v.to_string());
     let arr = |xs: &[String]| toml::Value::Array(xs.iter().map(|x| s(x)).collect());
 
     let mut recipe = toml::value::Table::new();
     recipe.insert("name".into(), s(&plan.package_name));
     recipe.insert("version".into(), s(&plan.version));
-    recipe.insert("release".into(), toml::Value::Integer(1));
+    recipe.insert("release".into(), toml::Value::Integer(release as i64));
     if !plan.description.is_empty() {
         recipe.insert("description".into(), s(&plan.description));
     }
@@ -406,6 +419,7 @@ pub fn write_plan_recipes(
     plan: &RustLockPlan,
     staging_dir: &Path,
     app_source: Option<(&str, &str)>,
+    release: u32,
 ) -> Result<Vec<PlannedCandidate>, Error> {
     let mut out = Vec::new();
     for entry in &plan.packages {
@@ -419,7 +433,7 @@ pub fn write_plan_recipes(
         } else {
             None
         };
-        let doc = render_recipe(entry, source_override);
+        let doc = render_recipe(entry, source_override, release);
         let raw = toml::to_string(&doc)
             .map_err(|e| Error::RustLock(format!("serialize {} recipe: {e}", entry.package_name)))?;
         let canonical = crate::recipe_fmt::format_recipe(&raw)?;
@@ -453,6 +467,7 @@ pub fn submit_plan(
     registry: &str,
     staging_dir: &Path,
     app_source: Option<(&str, &str)>,
+    release: u32,
     upstream: &str,
 ) -> Result<Vec<SubmitOutcome>, Error> {
     if journal.closure_by_name(closure_name)?.is_none() {
@@ -464,7 +479,7 @@ pub fn submit_plan(
         )?;
     }
 
-    let candidates = write_plan_recipes(plan, staging_dir, app_source)?;
+    let candidates = write_plan_recipes(plan, staging_dir, app_source, release)?;
     let mut outcomes = Vec::new();
     for c in &candidates {
         let outcome = submit_candidate_into_closure(
@@ -593,7 +608,7 @@ mod tests {
     fn render_recipe_emits_crate_source_features_and_hostonly() {
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let sha2 = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
-        let doc = render_recipe(sha2, None);
+        let doc = render_recipe(sha2, None, 1);
         let get = |path: &[&str]| -> Option<&toml::Value> {
             let mut v = &doc;
             for k in path {
@@ -617,7 +632,7 @@ mod tests {
     #[test]
     fn render_recipe_bin_gets_probes_preferred() {
         let plan = plan_from_metadata(META, &sums()).unwrap();
-        let doc = render_recipe(plan.root().unwrap(), None);
+        let doc = render_recipe(plan.root().unwrap(), None, 1);
         assert_eq!(
             doc.get("probes").and_then(|p| p.get("preferred")).and_then(|v| v.as_str()),
             Some("rustcrate")
@@ -630,7 +645,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
 
         // With an app source, the root is written last (topo).
-        let cands = write_plan_recipes(&plan, tmp.path(), Some(("https://app/myapp-1.0.0.tar.gz", "deedbeef"))).unwrap();
+        let cands = write_plan_recipes(&plan, tmp.path(), Some(("https://app/myapp-1.0.0.tar.gz", "deedbeef")), 1).unwrap();
         let names: Vec<&str> = cands.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(*names.last().unwrap(), "myapp", "root binary written last");
         assert!(names.contains(&"rust-sha2") && names.contains(&"rust-cfg-if"));
@@ -650,9 +665,19 @@ mod tests {
 
         // Without an app source, the root is skipped (deps still written).
         let tmp2 = tempfile::tempdir().unwrap();
-        let deps_only = write_plan_recipes(&plan, tmp2.path(), None).unwrap();
+        let deps_only = write_plan_recipes(&plan, tmp2.path(), None, 1).unwrap();
         assert!(!deps_only.iter().any(|c| c.name == "myapp"), "root skipped without a source");
         assert!(deps_only.iter().any(|c| c.name == "rust-sha2"));
+    }
+
+    #[test]
+    fn normalize_license_rewrites_slash_to_or() {
+        assert_eq!(normalize_license("MIT/Apache-2.0"), "MIT OR Apache-2.0");
+        assert_eq!(normalize_license("MIT/Apache-2.0/BSD-3-Clause"), "MIT OR Apache-2.0 OR BSD-3-Clause");
+        // Already-valid SPDX is untouched.
+        assert_eq!(normalize_license("MIT OR Apache-2.0"), "MIT OR Apache-2.0");
+        assert_eq!(normalize_license("Apache-2.0 WITH LLVM-exception OR MIT"), "Apache-2.0 WITH LLVM-exception OR MIT");
+        assert_eq!(normalize_license("GPL-3.0-or-later"), "GPL-3.0-or-later");
     }
 
     #[test]
