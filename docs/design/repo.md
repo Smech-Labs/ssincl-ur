@@ -8,15 +8,15 @@ This document covers the **release** repository -- the long-retention, release-k
 
 ```
 repo.example.com/
-  metadata/                                    # TUF -- short TTL
+  metadata/                                    # TUF -- short TTL; all .json control files
     1.root.json
     2.root.json                                # if rotated
     targets.json                               # signed CURRENT set + archive pointer
     snapshot.json
     timestamp.json
-  pins.json                                    # name -> current N-V-R; release-key; TUF target
-  provisional_pins.json                        # same schema; dispatcher/stage-key; pre-curation
-  archive.json                                 # full N-V-R enumeration (history); TUF target; cold
+    pins.json                                  # name -> current N-V-R; release-key; TUF target
+    provisional_pins.json                      # same schema; dispatcher/stage-key; pre-curation
+    archive.json                               # full N-V-R enumeration (history); TUF target; cold
   pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/
     pkg-meta                                   # immutable; long-cache
   data/<sha[:2]>/<sha[2:4]>/<sha>             # content-addressed; immutable
@@ -97,6 +97,8 @@ The pin pointers are also materialized as a compact `name -> N-V-R` map so a cli
 - **`pins.json`** -- the curated pin set, standing behind the **release** key (its hash is a target in `targets.json`). Produced by the promotion / full-signer path.
 - **`provisional_pins.json`** -- the same schema, produced by the **dispatcher** and standing behind the **stage hot key**. It exists so consumers have a working "current" answer before a release signer has curated `pins.json`.
 
+All three (`pins.json`, `provisional_pins.json`, `archive.json`) live under `metadata/` alongside the TUF role files -- they are `.json` control files, so the repo root stays directories-only and they inherit the `metadata/` cache/freshness rule. Their TUF target keys are therefore `metadata/pins.json` etc. They remain *targets* (hash-pinned in `targets.json`), not roles; sharing the directory is a filing convenience, not a trust change.
+
 Both are hash-pinned targets; a client trusts them only after verifying `targets.json` and hash-checking the blob. Client preference order (see "Read model"):
 
 ```
@@ -121,9 +123,7 @@ Because a pin can move with no new build (re-pin to a version already present, i
 
 ## CDN configuration
 
-- `metadata/*` -- short TTL (30s-5min). Updated regularly when targets/snapshot/timestamp roll forward.
-- `pins.json`, `provisional_pins.json` -- short TTL + `must-revalidate` (ETag). They roll forward with the pins; on the hot path, so must not be pinned stale.
-- `archive.json` -- short-to-medium TTL + `must-revalidate` (ETag). Not content-addressed (it changes as history grows), but cold: only refetched when a client actually spans versions.
+- `metadata/*` -- short TTL (30s-5min) + `must-revalidate` (ETag). Covers the TUF roles (targets/snapshot/timestamp roll forward regularly) AND the pointer/index targets that share the directory: `pins.json` / `provisional_pins.json` (on the update hot path -- must not be pinned stale) and `archive.json` (cold: only refetched on a history-spanning query, but it rolls in place as history grows, so it takes the same revalidate rule rather than a long immutable cache). One rule for the whole `metadata/` directory; no per-file special case.
 - `pkgs/**/pkg-meta` -- `Cache-Control: public, immutable, max-age=31536000`. Once published, never changes.
 - `data/**` -- same as `pkgs/`. Content-addressed -> cannot mutate.
 - `sources/**` -- same as `data/`. Content-addressed -> immutable, long-cache.

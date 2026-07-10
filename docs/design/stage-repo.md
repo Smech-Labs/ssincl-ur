@@ -76,13 +76,13 @@ Identical to [`repo.md`](repo.md):
 
 ```
 <stage-repo-root>/
-  metadata/                                    # TUF, signed by stage key
+  metadata/                                    # TUF, signed by stage key; all .json control files
     1.root.json
     targets.json                               # signed CURRENT set + archive pointer
     snapshot.json
     timestamp.json
-  provisional_pins.json                        # name -> current N-V-R; stage key; TUF target
-  archive.json                                 # full N-V-R enumeration (history); TUF target; cold
+    provisional_pins.json                      # name -> current N-V-R; stage key; TUF target
+    archive.json                               # full N-V-R enumeration (history); TUF target; cold
   pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/
     pkg-meta                                   # immutable per path
   data/<sha[:2]>/<sha[2:4]>/<sha>             # content-addressed; immutable
@@ -170,11 +170,11 @@ Publish sequence for a single layer:
      For each pkg-meta.tmp produced in step 2:
        rename pkg-meta.tmp -> pkg-meta
      Then, in order (each tmp + fsync + rename):
-       write archive.json             (its hash goes into targets)
-       write provisional_pins.json    (a target; hash goes into targets)
-       write metadata/targets.json    (current set + archive/pins hashes)
-       write metadata/snapshot.json   (pins new targets.json hash)
-       write metadata/timestamp.json  (pins new snapshot.json hash)
+       write metadata/archive.json           (its hash goes into targets)
+       write metadata/provisional_pins.json  (a target; hash goes into targets)
+       write metadata/targets.json           (current set + archive/pins hashes)
+       write metadata/snapshot.json          (pins new targets.json hash)
+       write metadata/timestamp.json         (pins new snapshot.json hash)
      The timestamp.json rename is the visible commit point. Until then,
      consumers verifying via TUF do not see the new artifacts.
 
