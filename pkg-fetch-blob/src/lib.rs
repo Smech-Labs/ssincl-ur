@@ -67,6 +67,62 @@ pub const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// the two fetchers' timing budgets stay consistent.
 pub const DEFAULT_READ_TIMEOUT_SECS: u64 = 60;
 
+/// Retries (beyond the first attempt) on a transient GET failure.
+/// A `pkg update` over a real network hits transient transport
+/// resets and 5xx/429 blips; 2 retries (3 attempts total) rides
+/// out the common cases without masking a genuinely-down repo.
+pub const DEFAULT_RETRIES: u32 = 2;
+
+/// Fixed delay between retry attempts. Small enough to stay
+/// interactive, large enough to let a momentary blip clear.
+pub const DEFAULT_RETRY_BACKOFF: Duration = Duration::from_millis(200);
+
+/// Whether a failed GET is worth retrying: transport-level failures
+/// (connection reset, DNS, timeout) and the retryable status codes
+/// (429 plus any 5xx). A 404 or other 4xx is terminal -- retrying
+/// cannot change the answer.
+pub(crate) fn is_transient(err: &ureq::Error) -> bool {
+    match err {
+        ureq::Error::Transport(_) => true,
+        ureq::Error::Status(code, _) => *code == 429 || (500..=599).contains(code),
+    }
+}
+
+/// Issue `agent.get(url).call()`, retrying transient failures up to
+/// `retries` times with `backoff` between attempts. The retry loop
+/// wraps only connection establishment (before any body byte is
+/// handed to the caller), so it never re-drives a partially-consumed
+/// stream. Terminal errors (404, 4xx, or an exhausted retry budget)
+/// return the last `ureq::Error` so the call site's existing
+/// status-code mapping stays unchanged.
+// Returns the raw `ureq::Error` by value so both call sites keep their
+// existing inline `Error::Status`/`Transport` matching; boxing it would
+// only push a deref onto every caller.
+#[allow(clippy::result_large_err)]
+pub(crate) fn get_with_retry(
+    agent: &ureq::Agent,
+    url: &str,
+    retries: u32,
+    backoff: Duration,
+) -> Result<ureq::Response, ureq::Error> {
+    let mut remaining = retries;
+    loop {
+        match agent.get(url).call() {
+            Ok(resp) => return Ok(resp),
+            Err(e) => {
+                if remaining > 0 && is_transient(&e) {
+                    remaining -= 1;
+                    if !backoff.is_zero() {
+                        std::thread::sleep(backoff);
+                    }
+                    continue;
+                }
+                return Err(e);
+            }
+        }
+    }
+}
+
 /// HTTP-backed [`PayloadStore`].
 ///
 /// Construct with a base URL pointing at the root of a canonical
@@ -78,6 +134,8 @@ pub struct HttpStore {
     base_url: String,
     max_bytes: u64,
     read_timeout_secs: u64,
+    retries: u32,
+    retry_backoff: Duration,
 }
 
 impl HttpStore {
@@ -91,6 +149,8 @@ impl HttpStore {
             base_url: url,
             max_bytes: DEFAULT_MAX_BYTES,
             read_timeout_secs: DEFAULT_READ_TIMEOUT_SECS,
+            retries: DEFAULT_RETRIES,
+            retry_backoff: DEFAULT_RETRY_BACKOFF,
         })
     }
 
@@ -101,6 +161,16 @@ impl HttpStore {
 
     pub fn with_read_timeout_secs(mut self, secs: u64) -> Self {
         self.read_timeout_secs = secs;
+        self
+    }
+
+    pub fn with_retries(mut self, retries: u32) -> Self {
+        self.retries = retries;
+        self
+    }
+
+    pub fn with_retry_backoff(mut self, backoff: Duration) -> Self {
+        self.retry_backoff = backoff;
         self
     }
 
@@ -118,7 +188,7 @@ impl PayloadStore for HttpStore {
         let agent = ureq::AgentBuilder::new()
             .timeout_read(Duration::from_secs(self.read_timeout_secs))
             .build();
-        let resp = match agent.get(&url).call() {
+        let resp = match get_with_retry(&agent, &url, self.retries, self.retry_backoff) {
             Ok(r) => r,
             Err(ureq::Error::Status(404, _)) => {
                 return Err(Error::NotFound {

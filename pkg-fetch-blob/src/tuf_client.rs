@@ -31,7 +31,10 @@ use std::io::Read;
 use std::time::Duration;
 
 use crate::error::Error;
-use crate::{DEFAULT_MAX_BYTES, DEFAULT_READ_TIMEOUT_SECS, VerifyingReader};
+use crate::{
+    DEFAULT_MAX_BYTES, DEFAULT_READ_TIMEOUT_SECS, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF,
+    VerifyingReader, get_with_retry,
+};
 use pkg_tuf::{Root, TargetFile, Targets, Verified};
 
 /// Hard cap on a single metadata file. Real-world `timestamp.json`
@@ -49,6 +52,8 @@ pub struct TufClient {
     metadata_max_bytes: u64,
     target_max_bytes: u64,
     read_timeout_secs: u64,
+    retries: u32,
+    retry_backoff: Duration,
 }
 
 /// A verified snapshot of the repo's metadata. Returned by
@@ -105,6 +110,8 @@ impl TufClient {
             metadata_max_bytes: DEFAULT_METADATA_MAX_BYTES,
             target_max_bytes: DEFAULT_MAX_BYTES,
             read_timeout_secs: DEFAULT_READ_TIMEOUT_SECS,
+            retries: DEFAULT_RETRIES,
+            retry_backoff: DEFAULT_RETRY_BACKOFF,
         })
     }
 
@@ -126,6 +133,16 @@ impl TufClient {
 
     pub fn with_read_timeout_secs(mut self, secs: u64) -> Self {
         self.read_timeout_secs = secs;
+        self
+    }
+
+    pub fn with_retries(mut self, retries: u32) -> Self {
+        self.retries = retries;
+        self
+    }
+
+    pub fn with_retry_backoff(mut self, backoff: Duration) -> Self {
+        self.retry_backoff = backoff;
         self
     }
 
@@ -169,7 +186,8 @@ impl TufClient {
             })?
             .clone();
         let url = format!("{}/{}", self.base_url, key);
-        let reader = http_get_streaming(&url, self.read_timeout_secs)?;
+        let reader =
+            http_get_streaming(&url, self.read_timeout_secs, self.retries, self.retry_backoff)?;
         let cap = target.length;
         if cap > self.target_max_bytes {
             return Err(Error::BodyTooLarge {
@@ -215,7 +233,8 @@ impl TufClient {
 
     fn fetch_metadata(&self, name: &str) -> Result<Vec<u8>, Error> {
         let url = format!("{}/metadata/{}", self.base_url, name);
-        let mut reader = http_get_streaming(&url, self.read_timeout_secs)?;
+        let mut reader =
+            http_get_streaming(&url, self.read_timeout_secs, self.retries, self.retry_backoff)?;
         let mut buf = Vec::new();
         let mut total: u64 = 0;
         let mut tmp = [0u8; 64 * 1024];
@@ -259,11 +278,16 @@ fn validate_base_url(url: &str) -> Result<(), Error> {
 /// Issue a streaming HTTP GET against `url`. 404 maps to
 /// [`Error::NotFound`] with sha = "" (no sha-addressable identity
 /// for a metadata fetch); other non-200 maps to [`Error::Http`].
-fn http_get_streaming(url: &str, read_timeout_secs: u64) -> Result<Box<dyn Read + Send>, Error> {
+fn http_get_streaming(
+    url: &str,
+    read_timeout_secs: u64,
+    retries: u32,
+    retry_backoff: Duration,
+) -> Result<Box<dyn Read + Send>, Error> {
     let agent = ureq::AgentBuilder::new()
         .timeout_read(Duration::from_secs(read_timeout_secs))
         .build();
-    let resp = match agent.get(url).call() {
+    let resp = match get_with_retry(&agent, url, retries, retry_backoff) {
         Ok(r) => r,
         Err(ureq::Error::Status(404, _)) => {
             return Err(Error::NotFound {

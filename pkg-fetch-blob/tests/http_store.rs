@@ -5,8 +5,10 @@
 //! request through the store under test.
 
 use std::io::Read;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
+use std::time::Duration;
 
 use pkg_fetch_blob::{Error, HttpStore};
 use pkg_install::PayloadStore;
@@ -70,6 +72,135 @@ impl StubServer {
             _shutdown: tx,
         }
     }
+}
+
+/// Server that fails its first `fail_first` GETs with 503, then
+/// serves `body` at `route` with 200. Counts every request so a
+/// test can assert exactly how many attempts the client made.
+struct FlakyServer {
+    base_url: String,
+    hits: Arc<AtomicUsize>,
+    _shutdown: mpsc::Sender<()>,
+}
+
+impl FlakyServer {
+    fn new(route: String, fail_first: usize, status: u16, body: Vec<u8>) -> Self {
+        let server = Server::http("127.0.0.1:0").expect("bind");
+        let addr = server.server_addr().to_ip().expect("ip addr");
+        let base_url = format!("http://{}:{}", addr.ip(), addr.port());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let (tx, rx) = mpsc::channel::<()>();
+        thread::spawn(move || {
+            loop {
+                if rx.try_recv().is_ok() {
+                    break;
+                }
+                match server.recv_timeout(std::time::Duration::from_millis(50)) {
+                    Ok(Some(req)) => {
+                        if req.method() != &Method::Get {
+                            let _ = req.respond(Response::empty(StatusCode(405)));
+                            continue;
+                        }
+                        let n = hits_srv.fetch_add(1, Ordering::SeqCst);
+                        if req.url() != route {
+                            let _ = req.respond(Response::empty(404));
+                        } else if n < fail_first {
+                            let _ = req.respond(Response::empty(status));
+                        } else {
+                            let _ = req.respond(Response::from_data(body.clone()));
+                        }
+                    }
+                    Ok(None) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            base_url,
+            hits,
+            _shutdown: tx,
+        }
+    }
+}
+
+#[test]
+fn open_retries_transient_5xx_then_succeeds() {
+    let body = b"eventually-served".to_vec();
+    let sha = sha256_hex(&body);
+    let route = format!("/data/{}/{}/{}", &sha[..2], &sha[2..4], sha);
+    // Fail the first two attempts; the third (retries=2) succeeds.
+    let server = FlakyServer::new(route, 2, 503, body.clone());
+
+    let store = HttpStore::new(&server.base_url)
+        .unwrap()
+        .with_retries(2)
+        .with_retry_backoff(Duration::ZERO);
+    let mut reader = store.open(&sha).expect("open should succeed after retries");
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf).expect("read");
+    assert_eq!(buf, body);
+    assert_eq!(server.hits.load(Ordering::SeqCst), 3, "one initial + two retries");
+}
+
+#[test]
+fn open_gives_up_after_exhausting_retries() {
+    let body = b"never-served".to_vec();
+    let sha = sha256_hex(&body);
+    let route = format!("/data/{}/{}/{}", &sha[..2], &sha[2..4], sha);
+    // Always 503; one retry means two attempts, both fail.
+    let server = FlakyServer::new(route, usize::MAX, 503, body);
+
+    let store = HttpStore::new(&server.base_url)
+        .unwrap()
+        .with_retries(1)
+        .with_retry_backoff(Duration::ZERO);
+    let err = match store.open(&sha) {
+        Ok(_) => panic!("expected error after exhausting retries"),
+        Err(e) => e,
+    };
+    assert!(err.to_string().contains("status 503"), "{err}");
+    assert_eq!(server.hits.load(Ordering::SeqCst), 2, "one initial + one retry");
+}
+
+#[test]
+fn open_retries_429_then_succeeds() {
+    let body = b"rate-limited-then-ok".to_vec();
+    let sha = sha256_hex(&body);
+    let route = format!("/data/{}/{}/{}", &sha[..2], &sha[2..4], sha);
+    // 429 (Too Many Requests) is transient: one failure, one retry.
+    let server = FlakyServer::new(route, 1, 429, body.clone());
+
+    let store = HttpStore::new(&server.base_url)
+        .unwrap()
+        .with_retries(1)
+        .with_retry_backoff(Duration::ZERO);
+    let mut reader = store.open(&sha).expect("open should retry past 429");
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf).expect("read");
+    assert_eq!(buf, body);
+    assert_eq!(server.hits.load(Ordering::SeqCst), 2, "one initial + one retry");
+}
+
+#[test]
+fn open_does_not_retry_404() {
+    let body = b"present".to_vec();
+    let sha = sha256_hex(&body);
+    let route = format!("/data/{}/{}/{}", &sha[..2], &sha[2..4], sha);
+    // 404 for the real route: terminal, must not be retried even
+    // with a retry budget available.
+    let server = FlakyServer::new(route, usize::MAX, 404, body);
+
+    let store = HttpStore::new(&server.base_url)
+        .unwrap()
+        .with_retries(3)
+        .with_retry_backoff(Duration::ZERO);
+    let err = match store.open(&sha) {
+        Ok(_) => panic!("expected NotFound"),
+        Err(e) => e,
+    };
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(server.hits.load(Ordering::SeqCst), 1, "404 is terminal, no retry");
 }
 
 #[test]

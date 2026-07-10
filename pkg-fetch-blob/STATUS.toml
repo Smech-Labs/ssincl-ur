@@ -1,9 +1,23 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
-progress_pct = 90
-last_updated = "2026-06-14"
+progress_pct = 92
+last_updated = "2026-07-10"
 notes = """
+2026-07-10: transient-HTTP retry (1A RISK GATE -- pkg-fetch
+robustness). New shared get_with_retry() wraps connection
+establishment (before any body byte is handed out, so a
+partially-consumed stream is never re-driven) and retries on
+transport errors + retryable statuses (429, 5xx); 404/4xx stay
+terminal. Wired into HttpStore::open and the TUF client's
+http_get_streaming (open_target + fetch_metadata). Config:
+DEFAULT_RETRIES=2 (3 attempts), DEFAULT_RETRY_BACKOFF=200ms;
+HttpStore/TufClient gain with_retries()/with_retry_backoff()
+builders. 4 new integration tests (flaky server, request-counted):
+503-then-success, 429-then-success, retry-budget-exhausted,
+404-not-retried. Still out of scope: mid-stream retry, redirect
+allowlist, multi-source fallback. 25 tests green; clippy clean.
+
 2026-06-14: cargo-mutants sweep -- 96% kill rate (53 caught, 2
 missed, 18 unviable, 1 timeout of 74). Went from 19 missed to 2 by
 adding white-box unit tests (synthetic TufView/TufClient via the
