@@ -4,6 +4,15 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-07-04"
 notes = """
+2026-07-10 (later): standalone provisional-pins reconciler landed (commit
+ac51190c). New module pin_reconcile: level-triggered reconcile_all re-rolls each
+registry's PRIMARY repo's provisional_pins.json to the registry's current pins
+when they drift (a registry-pin move with no build). Idempotent -- no-op right
+after a normal build. Wired as a daemon loop (pins_reconcile_loop) gated by and
+cadenced on config.converge; builds its own signer-bearing FilesystemPublisher
+(the shared run-record sink has no signers). tests +8. Deferred still: a
+`dispatch reconcile-pins` manual verb; the targets.json->current+archive shrink.
+
 2026-07-10: provisional_pins.json producer wired (commit ed27c66b, with
 repo-server 76bb6744). StageRepoPublisher gained a defaulted
 publish_provisional_pins; FilesystemPublisher overrides it to record the build's
