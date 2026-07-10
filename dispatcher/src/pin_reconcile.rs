@@ -1,0 +1,320 @@
+//! Standalone provisional-pins reconciler.
+//!
+//! `provisional_pins.json` is refreshed as a side effect of every publish
+//! (see [`crate::publisher_fs::FilesystemPublisher::publish_provisional_pins`]).
+//! That keeps the pointer fresh whenever a build lands. But a registry pin can
+//! move with NO new build -- a re-pin to a version already built, including a
+//! downgrade -- and until the next build the repo's pointer lags.
+//!
+//! This module closes that gap. It is a level-triggered reconcile (the same
+//! shape as the bump-watcher ABI-drift reconciler): per registry, compute the
+//! desired current-version pin map, compare it against what the registry's
+//! primary repo currently advertises in `provisional_pins.json`, and re-roll
+//! the pointer only when they differ. It builds nothing.
+//!
+//! Only each registry's PRIMARY realizing repo is reconciled. Non-primary
+//! realizations (successive buildroot legs floored on one another) and seed /
+//! scratch repos are deliberately left alone -- their pointer reflects
+//! whatever built into them, not the registry's live pins.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use autobuilder_api::StageRepoName;
+
+use crate::Error;
+use crate::config::Config;
+use crate::publisher::StageRepoPublisher;
+
+/// `name -> (version, release)` -- the dispatcher's current-pointer pin map,
+/// the same shape the worker threads into publishing.
+pub(crate) type PinMap = BTreeMap<String, (String, u32)>;
+
+/// What a single repo's reconcile did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReconcileAction {
+    /// `provisional_pins.json` was re-rolled to the desired map.
+    Rerolled,
+    /// Already matched the desired map; nothing written.
+    Unchanged,
+    /// Desired map was empty (registry has no recipes / failed to load to a
+    /// usable set); skipped without touching the pointer.
+    SkippedEmpty,
+}
+
+/// Outcome of a full [`reconcile_all`] sweep. A robust sweep: a per-repo
+/// error is counted and logged, never aborts the remaining repos.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReconcileStats {
+    /// Repos whose pointer was re-rolled to match the registry.
+    pub rerolled: usize,
+    /// Repos already matching the registry's current pins.
+    pub unchanged: usize,
+    /// Repos skipped because the desired pin map was empty.
+    pub skipped: usize,
+    /// Repos whose desired-pin computation or publish errored (logged).
+    pub errored: usize,
+}
+
+/// Reconcile every registry's primary repo. Level-triggered and idempotent:
+/// after a normal build (which already published the same map) this is a
+/// no-op; it only writes when a registry pin moved with no build.
+pub fn reconcile_all(cfg: &Config, publisher: &dyn StageRepoPublisher) -> ReconcileStats {
+    let mut stats = ReconcileStats::default();
+    for reg in &cfg.registries {
+        let Some(sr) = cfg.primary_repo(&reg.name) else {
+            continue;
+        };
+        let desired = match desired_registry_pins(cfg, &reg.name) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("pin-reconcile: desired pins for registry '{}': {e}", reg.name);
+                stats.errored += 1;
+                continue;
+            }
+        };
+        let stage_repo = StageRepoName::from(sr.name.as_str());
+        match reconcile_repo(publisher, &stage_repo, &sr.root, &desired) {
+            Ok(ReconcileAction::Rerolled) => stats.rerolled += 1,
+            Ok(ReconcileAction::Unchanged) => stats.unchanged += 1,
+            Ok(ReconcileAction::SkippedEmpty) => stats.skipped += 1,
+            Err(e) => {
+                eprintln!("pin-reconcile: re-roll '{}': {e}", sr.name);
+                stats.errored += 1;
+            }
+        }
+    }
+    stats
+}
+
+/// Reconcile one repo: re-roll its pointer only if the desired map is
+/// non-empty and differs from what the repo currently advertises. The
+/// publish path is the empty-layer reconcile inside `publish_provisional_pins`.
+pub(crate) fn reconcile_repo(
+    publisher: &dyn StageRepoPublisher,
+    stage_repo: &StageRepoName,
+    stage_root: &Path,
+    desired: &PinMap,
+) -> Result<ReconcileAction, Error> {
+    if desired.is_empty() {
+        return Ok(ReconcileAction::SkippedEmpty);
+    }
+    if &observed_pins(stage_root) == desired {
+        return Ok(ReconcileAction::Unchanged);
+    }
+    publisher.publish_provisional_pins(stage_repo, desired)?;
+    Ok(ReconcileAction::Rerolled)
+}
+
+/// The desired current-version pin map for `registry`: the registries it
+/// consumes overlaid by its own recipe pins. Mirrors the worker's
+/// `canonical_pins` (see `worker_pipeline.rs`) so a build's published pointer
+/// and this reconcile agree -- keep the two in sync. Filesystem I/O (loads the
+/// registry), so callers should sweep on an interval, not a tight loop.
+pub(crate) fn desired_registry_pins(cfg: &Config, registry: &str) -> Result<PinMap, Error> {
+    let mut pins = crate::worker_pipeline::consumed_registry_pins(&cfg.registries, registry);
+    let rc = cfg
+        .registries
+        .iter()
+        .find(|r| r.name == registry)
+        .ok_or_else(|| Error::RegistryUnknown(registry.to_string()))?;
+    let reg = autobuilder_deps::load(&rc.local_path)?;
+    for (name, r) in &reg.recipes {
+        pins.insert(name.as_str().to_string(), (r.version.clone(), r.release as u32));
+    }
+    Ok(pins)
+}
+
+/// Read the pins a repo currently advertises in `provisional_pins.json`.
+/// Absent or unreadable/malformed -> an empty map, which forces a re-roll
+/// (self-healing: the reconcile rewrites a corrupt or missing pointer).
+pub(crate) fn observed_pins(stage_root: &Path) -> PinMap {
+    let bytes = match std::fs::read(stage_root.join(repo_server::PROVISIONAL_PINS_FILE)) {
+        Ok(b) => b,
+        Err(_) => return PinMap::new(),
+    };
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return PinMap::new();
+    };
+    let Some(pins) = doc.get("pins").and_then(|p| p.as_object()) else {
+        return PinMap::new();
+    };
+    let mut out = PinMap::new();
+    for (name, entry) in pins {
+        let (Some(version), Some(release)) = (
+            entry.get("version").and_then(|v| v.as_str()),
+            entry.get("release").and_then(|r| r.as_u64()),
+        ) else {
+            continue;
+        };
+        out.insert(name.clone(), (version.to_string(), release as u32));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::publisher::{PublishItem, PublishOutcome};
+    use crate::state::RunRecord;
+    use autobuilder_api::RunId;
+    use std::sync::Mutex;
+
+    fn pin_map(entries: &[(&str, &str, u32)]) -> PinMap {
+        entries
+            .iter()
+            .map(|(n, v, r)| ((*n).to_string(), ((*v).to_string(), *r)))
+            .collect()
+    }
+
+    /// Records every `publish_provisional_pins` call; other trait methods are
+    /// unreachable in the reconcile path.
+    #[derive(Default)]
+    struct FakePublisher {
+        pins_calls: Mutex<Vec<(String, PinMap)>>,
+    }
+
+    impl StageRepoPublisher for FakePublisher {
+        fn publish_layer(
+            &self,
+            _stage_repo: &StageRepoName,
+            _items: &[PublishItem],
+            _run_id: &RunId,
+        ) -> Result<PublishOutcome, Error> {
+            unreachable!("reconcile never publishes a layer")
+        }
+        fn publish_provisional_pins(
+            &self,
+            stage_repo: &StageRepoName,
+            pins: &PinMap,
+        ) -> Result<(), Error> {
+            self.pins_calls
+                .lock()
+                .unwrap()
+                .push((stage_repo.as_str().to_string(), pins.clone()));
+            Ok(())
+        }
+        fn write_run_record(
+            &self,
+            _stage_repo: &StageRepoName,
+            _record: &RunRecord,
+        ) -> Result<(), Error> {
+            unreachable!("reconcile writes no run record")
+        }
+    }
+
+    fn write_pins(root: &Path, entries: &[(&str, &str, u32)]) {
+        let mut pins = serde_json::Map::new();
+        for (n, v, r) in entries {
+            pins.insert(
+                (*n).to_string(),
+                serde_json::json!({ "version": v, "release": r }),
+            );
+        }
+        let doc = serde_json::json!({ "schema": 1, "pins": pins });
+        std::fs::write(
+            root.join(repo_server::PROVISIONAL_PINS_FILE),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn observed_pins_absent_file_is_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(observed_pins(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn observed_pins_round_trips_a_written_pointer() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_pins(tmp.path(), &[("acl", "2.3.2", 7), ("attr", "2.5.2", 3)]);
+        assert_eq!(
+            observed_pins(tmp.path()),
+            pin_map(&[("acl", "2.3.2", 7), ("attr", "2.5.2", 3)])
+        );
+    }
+
+    #[test]
+    fn observed_pins_malformed_json_is_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(repo_server::PROVISIONAL_PINS_FILE),
+            b"{not json",
+        )
+        .unwrap();
+        assert!(observed_pins(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn reconcile_repo_empty_desired_skips_without_publishing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pub_ = FakePublisher::default();
+        let action = reconcile_repo(
+            &pub_,
+            &StageRepoName::from("Base"),
+            tmp.path(),
+            &PinMap::new(),
+        )
+        .unwrap();
+        assert_eq!(action, ReconcileAction::SkippedEmpty);
+        assert!(pub_.pins_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn reconcile_repo_matching_pointer_is_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_pins(tmp.path(), &[("acl", "2.3.2", 7)]);
+        let pub_ = FakePublisher::default();
+        let action = reconcile_repo(
+            &pub_,
+            &StageRepoName::from("Base"),
+            tmp.path(),
+            &pin_map(&[("acl", "2.3.2", 7)]),
+        )
+        .unwrap();
+        assert_eq!(action, ReconcileAction::Unchanged);
+        assert!(pub_.pins_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn reconcile_repo_drifted_pointer_is_rerolled_with_desired() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Repo advertises the old release; registry has re-pinned to a newer
+        // one with no build having landed yet.
+        write_pins(tmp.path(), &[("acl", "2.3.2", 7)]);
+        let desired = pin_map(&[("acl", "2.3.2", 8)]);
+        let pub_ = FakePublisher::default();
+        let action =
+            reconcile_repo(&pub_, &StageRepoName::from("Base"), tmp.path(), &desired).unwrap();
+        assert_eq!(action, ReconcileAction::Rerolled);
+        let calls = pub_.pins_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "Base");
+        assert_eq!(calls[0].1, desired);
+    }
+
+    #[test]
+    fn reconcile_repo_absent_pointer_is_rerolled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let desired = pin_map(&[("acl", "2.3.2", 7)]);
+        let pub_ = FakePublisher::default();
+        let action =
+            reconcile_repo(&pub_, &StageRepoName::from("Base"), tmp.path(), &desired).unwrap();
+        assert_eq!(action, ReconcileAction::Rerolled);
+        assert_eq!(pub_.pins_calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn downgrade_repin_is_a_reroll() {
+        // The pin moved DOWN (release 8 -> 7): still just "move to current".
+        let tmp = tempfile::tempdir().unwrap();
+        write_pins(tmp.path(), &[("acl", "2.3.2", 8)]);
+        let desired = pin_map(&[("acl", "2.3.2", 7)]);
+        let pub_ = FakePublisher::default();
+        let action =
+            reconcile_repo(&pub_, &StageRepoName::from("Base"), tmp.path(), &desired).unwrap();
+        assert_eq!(action, ReconcileAction::Rerolled);
+        assert_eq!(pub_.pins_calls.lock().unwrap()[0].1, desired);
+    }
+}

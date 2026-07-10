@@ -229,6 +229,13 @@ impl Daemon {
         // "Convergence".
         if self.config.converge.enabled {
             tokio::spawn(converge_loop(self.app_state.clone()));
+            // Provisional-pins reconciler. A registry pin can move with no
+            // new build (a re-pin to an already-built version, including a
+            // downgrade); this re-rolls each registry's primary repo's
+            // provisional_pins.json to the registry's current pins when they
+            // drift. A no-op right after a build (which already published the
+            // same map). Piggybacks the convergence switch and interval.
+            tokio::spawn(pins_reconcile_loop(self.config.clone()));
         }
 
         // Lift out-of-process worker events (phase boundaries) onto the
@@ -345,6 +352,55 @@ async fn gc_sweep_loop(
             }
             Ok(Err(e)) => eprintln!("gc: sweep failed: {e}"),
             Err(e) => eprintln!("gc: sweep task join error: {e}"),
+        }
+    }
+}
+
+/// Provisional-pins reconciler loop. Level-triggered: on the convergence
+/// interval it re-rolls each registry's primary repo's `provisional_pins.json`
+/// to the registry's current pins, but only when they differ -- so after a
+/// normal build (which already published the same map) it is a no-op. Closes
+/// the gap where a registry pin moves with NO new build. Loads registries from
+/// disk, so it runs on a blocking thread; a per-pass error is logged, never
+/// aborts the loop.
+async fn pins_reconcile_loop(config: crate::config::Config) {
+    // The daemon's shared publisher carries no signers; provisional_pins.json
+    // is a TUF target that needs one, so build a signer-bearing publisher
+    // here. With no stage-repo signing keys the reconciler can roll nothing --
+    // log once and stop.
+    let publisher = match crate::publisher_fs::FilesystemPublisher::from_stage_repo_configs(
+        &config.stage_repos,
+    )
+    .with_tuf_signers_from_configs(&config.stage_repos)
+    {
+        Ok(p) => Arc::new(p),
+        Err(e) => {
+            eprintln!("pin-reconcile: signer setup failed, loop disabled: {e}");
+            return;
+        }
+    };
+    let config = Arc::new(config);
+    let period = std::time::Duration::from_secs(config.converge.interval_secs.max(1));
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let config = config.clone();
+        let publisher = publisher.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            crate::pin_reconcile::reconcile_all(&config, publisher.as_ref())
+        })
+        .await;
+        match outcome {
+            Ok(stats) => {
+                if stats.rerolled > 0 || stats.errored > 0 {
+                    eprintln!(
+                        "pin-reconcile: {} re-rolled, {} unchanged, {} skipped, {} errored",
+                        stats.rerolled, stats.unchanged, stats.skipped, stats.errored
+                    );
+                }
+            }
+            Err(e) => eprintln!("pin-reconcile: task join error: {e}"),
         }
     }
 }

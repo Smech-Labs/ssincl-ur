@@ -2299,7 +2299,7 @@ fn build_dep_install_specs(
 /// the consumed repo. A consumed registry that fails to load is skipped
 /// rather than failing the build: operator config is validated out of band,
 /// and the build's own registry (loaded by the caller) is the hard input.
-fn consumed_registry_pins(
+pub(crate) fn consumed_registry_pins(
     registries: &[RegistryConfig],
     registry: &str,
 ) -> BTreeMap<String, (String, u32)> {
