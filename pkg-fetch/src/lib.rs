@@ -28,7 +28,8 @@
 //!
 //! - **`GpgSig`**: fetch the detached `.sig` / `.asc`, verify it
 //!   against a caller-supplied keyring via rpgp, and reject revoked
-//!   or expired signing keys. Returns `Verified { method: "gpg_sig" }`
+//!   or expired signing keys. Returns `Verified { method: "gpg_sig",
+//!   sig_created: Some(<rfc3339>) }`
 //!   or a typed GPG error.
 //!
 //! - **`None`**: fetch, hash, return [`VerificationOutcome::NotVerified`].
@@ -104,12 +105,21 @@ pub struct FetchResult {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerificationOutcome {
-    /// The bytes matched a trusted source's claim of their sha256.
+    /// The bytes matched a trusted source's claim of their sha256,
+    /// or carried a good detached signature.
     /// `method` is one of: `"operator"`, `"sibling_sha256"`,
-    /// `"sha256sums"`. `source` is human-readable provenance.
+    /// `"sha256sums"`, `"gpg_sig"`. `source` is human-readable
+    /// provenance (for `gpg_sig` it is `"gpg:<fingerprint>"`).
+    /// `sig_created` is the RFC3339 signature creation time, present
+    /// only for `gpg_sig` (and only when the signature packet carried
+    /// a creation-time subpacket). It is the timestamp a re-verifier
+    /// checks key validity against, so it is recorded and carried
+    /// forward as a provenance fact -- see
+    /// `docs/design/upstream-signature-attestation.md`.
     Verified {
         method: &'static str,
         source: String,
+        sig_created: Option<String>,
     },
     NotVerified,
 }
@@ -258,6 +268,7 @@ fn verify_known(
         Ok(VerificationOutcome::Verified {
             method,
             source: format!("paste:{method}"),
+            sig_created: None,
         })
     } else {
         Err(Error::Sha256Mismatch {
@@ -375,9 +386,13 @@ fn verify_gpg_sig(
         }
         let fpr = hex::encode(key.primary_key.fingerprint().as_bytes());
         check_key_validity(key, &fpr)?;
+        // `to_rfc3339` yields the `+00:00` offset form (valid RFC3339);
+        // recorded as the attestation's `sig_created`.
+        let sig_created = sig.signature.created().map(|dt| dt.to_rfc3339());
         return Ok(VerificationOutcome::Verified {
             method: "gpg_sig",
             source: format!("gpg:{fpr}"),
+            sig_created,
         });
     }
     Err(Error::GpgKeyMissing)
@@ -836,9 +851,17 @@ mod tests {
         };
         let r = fetch(&req).unwrap();
         match &r.verification {
-            VerificationOutcome::Verified { method, source } => {
+            VerificationOutcome::Verified {
+                method,
+                source,
+                sig_created,
+            } => {
                 assert_eq!(*method, "gpg_sig");
                 assert!(source.starts_with("gpg:"), "got {source}");
+                // sign_detached stamps a SignatureCreationTime
+                // subpacket, so the attestation carries it forward.
+                let created = sig_created.as_deref().expect("sig_created present");
+                assert!(created.contains('T'), "not RFC3339: {created}");
             }
             other => panic!("expected Verified, got {other:?}"),
         }
