@@ -135,6 +135,28 @@ struct DepKind {
     kind: Option<String>,
 }
 
+/// Reduce a cargo metadata string field to a single line of printable ASCII, as
+/// pkg-meta requires (a crate `description` is often multi-line -- that `\n`
+/// breaks the meta parser when a consumer reads the dependency's manifest during
+/// sysroot assembly). Whitespace runs collapse to one space, non-printable and
+/// non-ASCII bytes are dropped, and the result is trimmed.
+fn sanitize_meta(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = false;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else if ch.is_ascii_graphic() {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    out.trim_end().to_string()
+}
+
 /// A dep edge is build-relevant when any of its kinds is normal or build; a
 /// purely dev edge (`criterion`, `trybuild`) is not linked and is excluded.
 fn is_build_relevant(dep: &NodeDep) -> bool {
@@ -235,9 +257,11 @@ pub fn plan_from_metadata(
             is_proc_macro,
             features,
             host_only,
-            description: pkg.description.clone().unwrap_or_default(),
-            homepage: pkg.homepage.clone().or_else(|| pkg.repository.clone()).unwrap_or_default(),
-            license: pkg.license.clone().unwrap_or_default(),
+            description: sanitize_meta(pkg.description.as_deref().unwrap_or_default()),
+            homepage: sanitize_meta(
+                pkg.homepage.as_deref().or(pkg.repository.as_deref()).unwrap_or_default(),
+            ),
+            license: sanitize_meta(pkg.license.as_deref().unwrap_or_default()),
         });
     }
 
@@ -629,6 +653,15 @@ mod tests {
         let deps_only = write_plan_recipes(&plan, tmp2.path(), None).unwrap();
         assert!(!deps_only.iter().any(|c| c.name == "myapp"), "root skipped without a source");
         assert!(deps_only.iter().any(|c| c.name == "rust-sha2"));
+    }
+
+    #[test]
+    fn sanitize_meta_collapses_to_single_line_ascii() {
+        assert_eq!(sanitize_meta("A typed\nbitmask\n  flags type."), "A typed bitmask flags type.");
+        assert_eq!(sanitize_meta("  trailing and   inner  "), "trailing and inner");
+        // Non-ASCII is dropped (pkg-meta requires printable ASCII).
+        assert_eq!(sanitize_meta("caf\u{e9} \u{2014} math"), "caf math");
+        assert!(!sanitize_meta("multi\nline").contains('\n'));
     }
 
     #[test]
