@@ -169,7 +169,7 @@ impl StaticServer {
 fn publish_one(root: &Path, signer: &pkg_tuf::Signer, name: &str, payload: &[u8]) -> Vec<u8> {
     let (item, manifest_bytes) = build_item(name, payload);
     let repo = Repo::open(root).unwrap();
-    repo.publish_layer(&[item], Some(signer)).unwrap();
+    repo.publish_layer(&[item], None, Some(signer)).unwrap();
     manifest_bytes
 }
 

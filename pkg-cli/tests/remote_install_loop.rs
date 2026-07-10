@@ -188,7 +188,7 @@ fn install_loop_against_signed_http_repo_lands_file() {
     let content = b"#!/bin/sh\necho hello-remote\n";
     let item = build_item("hello", "/usr/bin/hello", content);
     let repo = Repo::open(&repo_root).unwrap();
-    repo.publish_layer(std::slice::from_ref(&item), Some(&signer))
+    repo.publish_layer(std::slice::from_ref(&item), None, Some(&signer))
         .unwrap();
 
     let root_path = repo_root.join("metadata/1.root.json");
@@ -324,7 +324,7 @@ fn search_finds_manifest_in_signed_http_repo_via_binary() {
     let item = build_item("libsearchme", "/usr/share/libsearchme/marker", b"x");
     Repo::open(&repo_root)
         .unwrap()
-        .publish_layer(std::slice::from_ref(&item), Some(&signer))
+        .publish_layer(std::slice::from_ref(&item), None, Some(&signer))
         .unwrap();
     let root_path = repo_root.join("metadata/1.root.json");
     let server = StaticServer::new(repo_root.clone());
@@ -363,7 +363,7 @@ fn info_by_name_looks_up_signed_http_repo_via_binary() {
     let item = build_item("libinfome", "/usr/share/libinfome/marker", b"x");
     Repo::open(&repo_root)
         .unwrap()
-        .publish_layer(std::slice::from_ref(&item), Some(&signer))
+        .publish_layer(std::slice::from_ref(&item), None, Some(&signer))
         .unwrap();
     let root_path = repo_root.join("metadata/1.root.json");
     let server = StaticServer::new(repo_root.clone());

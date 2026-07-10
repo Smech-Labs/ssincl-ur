@@ -16,6 +16,13 @@ pub const DEFAULT_SOURCES_COPYLEFT: Duration = Duration::from_secs(2 * 365 * 24 
 /// Default source-retention window for everything else (~6 months):
 /// permissive, unknown, or unclassifiable licenses.
 pub const DEFAULT_SOURCES_OTHER: Duration = Duration::from_secs(183 * 24 * 60 * 60);
+
+/// Root-relative name (and TUF target key) of the current-version pointer a
+/// stage repo publishes: a compact `name -> current N-V-R` map, stage-key-
+/// signed by way of its hash in `targets.json`. The curated, release-key
+/// `pins.json` is a promotion-side artifact and is not written here. See
+/// docs/design/repo.md and docs/design/stage-repo.md.
+pub const PROVISIONAL_PINS_FILE: &str = "provisional_pins.json";
 use pkg_format::Manifest;
 use pkg_tuf::{MetaFile, RoleName, Root, Signed, Snapshot, TargetFile, Targets, Timestamp};
 use sha2::{Digest, Sha256};
@@ -158,6 +165,27 @@ pub struct PublishItem {
     /// content-addressed blob (hashed while copying) rather than held
     /// in memory -- a full-tree debug payload can be tens of GB.
     pub payload_path: PathBuf,
+}
+
+/// The current-version pointer for a repo: `name -> current N-V-R`.
+///
+/// Authoritative and caller-supplied (the dispatcher builds it from registry
+/// context). repo-server RECORDS it verbatim into
+/// [`PROVISIONAL_PINS_FILE`]; it never derives a version by max-over-repo.
+/// A pin may name an N-V-R with no build present yet (the repo-lags-registry
+/// case) -- it is carried in the pins file regardless. One pin per name; no
+/// `consume_from` resolution (pins never cross repos). See docs/design/repo.md
+/// "Pins, the current set, and the archive split".
+#[derive(Debug, Clone, Default)]
+pub struct PinSet {
+    pub current: BTreeMap<String, Nvr>,
+}
+
+/// A version-release pair -- the value side of a [`PinSet`] entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nvr {
+    pub version: String,
+    pub release: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -440,12 +468,26 @@ impl Repo {
     /// supplied -- the TUF metadata roll-forward happens last.
     /// The `timestamp.json` rename is the visibility commit
     /// point.
+    ///
+    /// When `pins` is supplied (and a `signer` is present), the roll also
+    /// records the caller's current-version pointer into
+    /// [`PROVISIONAL_PINS_FILE`] and hash-pins it as a TUF target in the same
+    /// signed `targets.json`. The pins are recorded verbatim -- repo-server
+    /// never derives a version by max-over-repo. An empty `items` with a
+    /// non-`None` `pins` is a valid call: the registry-pin-change reconcile
+    /// (re-point the pointer with no new artifact), symmetric for upgrade and
+    /// downgrade. NOTE: this records the pin pointer additively; `targets.json`
+    /// still enumerates every published pkg-meta (the current-set / archive
+    /// split in docs/design/repo.md is a separate, later slice).
     pub fn publish_layer(
         &self,
         items: &[PublishItem],
+        pins: Option<&PinSet>,
         signer: Option<&pkg_tuf::Signer>,
     ) -> Result<PublishOutcome, Error> {
-        if items.is_empty() {
+        // An empty layer is a no-op UNLESS it carries a pin update to roll
+        // (the reconcile) together with a signer to roll it under.
+        if items.is_empty() && !(pins.is_some() && signer.is_some()) {
             return Ok(PublishOutcome::NoOp);
         }
         let root = self.root.as_path();
@@ -537,7 +579,7 @@ impl Repo {
         }
 
         if let Some(signer) = signer {
-            roll_tuf_metadata(root, signer, items)?;
+            roll_tuf_metadata(root, signer, items, pins)?;
         }
 
         Ok(PublishOutcome::Committed {
@@ -1065,6 +1107,26 @@ fn target_payload_custom(manifest_bytes: &[u8]) -> Option<serde_json::Value> {
     Some(serde_json::Value::Object(obj))
 }
 
+/// Serialize a [`PinSet`] to the on-disk `provisional_pins.json` bytes:
+/// `{"schema":1,"pins":{"<name>":{"version":"..","release":N}, ..}}`.
+/// Deterministic (`serde_json::Map` keeps a stable order) so the TUF hash is
+/// stable for a given pin map. Built as a `serde_json::Value` to avoid a
+/// serde-derive dependency, matching `target_payload_custom`.
+fn provisional_pins_bytes(pins: &PinSet) -> Vec<u8> {
+    let mut map = serde_json::Map::new();
+    for (name, nvr) in &pins.current {
+        let mut entry = serde_json::Map::new();
+        entry.insert("version".to_string(), serde_json::Value::from(nvr.version.clone()));
+        entry.insert("release".to_string(), serde_json::Value::from(nvr.release));
+        map.insert(name.clone(), serde_json::Value::Object(entry));
+    }
+    let mut doc = serde_json::Map::new();
+    doc.insert("schema".to_string(), serde_json::Value::from(1u32));
+    doc.insert("pins".to_string(), serde_json::Value::Object(map));
+    serde_json::to_vec(&serde_json::Value::Object(doc))
+        .expect("serde_json::to_vec of an owned Value map is infallible")
+}
+
 fn sha256_file(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let mut f = std::fs::File::open(path)?;
@@ -1196,6 +1258,7 @@ fn roll_tuf_metadata(
     root: &Path,
     signer: &pkg_tuf::Signer,
     items: &[PublishItem],
+    pins: Option<&PinSet>,
 ) -> Result<(), Error> {
     let meta_dir = root.join("metadata");
     std::fs::create_dir_all(&meta_dir).map_err(|source| Error::Io {
@@ -1225,6 +1288,30 @@ fn roll_tuf_metadata(
             .targets
             .insert(path_key, TargetFile { length, hashes, custom });
     }
+
+    // Record the current-version pointer as a hash-pinned TUF target. Written
+    // before the targets role is signed so its hash lands in this same roll.
+    // A single evolving target keyed by its filename -- it replaces, never
+    // appends, so it does not grow targets.json.
+    if let Some(pins) = pins {
+        let bytes = provisional_pins_bytes(pins);
+        let pins_path = root.join(PROVISIONAL_PINS_FILE);
+        repo_layout::atomic_write(&pins_path, &bytes).map_err(|source| Error::Io {
+            path: pins_path.clone(),
+            source,
+        })?;
+        let mut hashes = BTreeMap::new();
+        hashes.insert("sha256".to_string(), sha256_hex(&bytes));
+        targets.targets.insert(
+            PROVISIONAL_PINS_FILE.to_string(),
+            TargetFile {
+                length: bytes.len() as u64,
+                hashes,
+                custom: None,
+            },
+        );
+    }
+
     let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
     let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
     repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {

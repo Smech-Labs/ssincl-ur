@@ -111,7 +111,7 @@ fn concurrent_publishes_to_one_repo_do_not_lose_targets() {
             thread::spawn(move || {
                 let item = build_item(&format!("pkg{i:02}"), format!("payload-{i}").as_bytes());
                 let repo = Repo::open(&root).expect("open");
-                match repo.publish_layer(&[item], Some(signer.as_ref())).unwrap() {
+                match repo.publish_layer(&[item], None, Some(signer.as_ref())).unwrap() {
                     PublishOutcome::Committed { artefacts } => assert_eq!(artefacts, 1),
                     other => panic!("unexpected outcome: {other:?}"),
                 }

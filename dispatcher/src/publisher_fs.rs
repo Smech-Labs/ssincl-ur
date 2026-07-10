@@ -272,7 +272,7 @@ impl StageRepoPublisher for FilesystemPublisher {
 
         let repo = Repo::open(root).map_err(repo_server_err)?;
         let outcome = repo
-            .publish_layer(&repo_items, signer)
+            .publish_layer(&repo_items, None, signer)
             .map_err(repo_server_err)?;
         Ok(map_outcome(outcome))
     }

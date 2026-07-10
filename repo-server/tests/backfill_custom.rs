@@ -81,7 +81,7 @@ fn build_item(name: &str, payload: &[u8], file_size: u64) -> PublishItem {
 /// Publish `item` with `signer`, then strip `custom` off every target and
 /// re-sign -- reproducing a targets.json from before the denormalization.
 fn publish_then_strip_custom(repo: &Repo, signer: &Signer, item: PublishItem) -> std::path::PathBuf {
-    repo.publish_layer(&[item], Some(signer)).unwrap();
+    repo.publish_layer(&[item], None, Some(signer)).unwrap();
     let targets_path = repo.root().join("metadata/targets.json");
     let signed: Signed<Targets> = Signed::parse(&std::fs::read(&targets_path).unwrap()).unwrap();
     let mut targets = signed.signed;

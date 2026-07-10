@@ -9,7 +9,7 @@ use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
     RegularFile, Signature,
 };
-use repo_server::{PublishItem, PublishOutcome, Repo};
+use repo_server::{Nvr, PinSet, PublishItem, PublishOutcome, Repo, PROVISIONAL_PINS_FILE};
 use sha2::{Digest, Sha256};
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -105,7 +105,7 @@ fn canonical_meta_path(root: &Path, item: &PublishItem) -> std::path::PathBuf {
 fn publish_empty_layer_is_noop() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();
-    let outcome = repo.publish_layer(&[], None).unwrap();
+    let outcome = repo.publish_layer(&[], None, None).unwrap();
     assert!(matches!(outcome, PublishOutcome::NoOp));
 }
 
@@ -117,7 +117,7 @@ fn publish_writes_data_and_pkg_meta_in_canonical_layout() {
     let item = build_item("libfoo", "1.0.0", b"foo-payload");
     let claimed_sha = item.claimed_sha256.clone();
 
-    let outcome = repo.publish_layer(&[item.clone()], None).unwrap();
+    let outcome = repo.publish_layer(&[item.clone()], None, None).unwrap();
     assert!(matches!(outcome, PublishOutcome::Committed { artefacts: 1 }));
 
     let data_p = canonical_blob_path(tmp.path(), &claimed_sha);
@@ -142,7 +142,7 @@ fn publish_denormalizes_payload_sizes_into_target_custom() {
     // file has size 0, so uncompressed_size sums to 0.
     let payload = b"zlib-payload-bytes";
     let item = build_item("zlib", "1.3", payload);
-    repo.publish_layer(&[item], Some(&signer)).unwrap();
+    repo.publish_layer(&[item], None, Some(&signer)).unwrap();
 
     let bytes = std::fs::read(tmp.path().join("metadata/targets.json")).unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -165,7 +165,7 @@ fn publish_rejects_payload_claim_mismatch() {
     let mut item = build_item("libbar", "1.0.0", b"actual-bytes");
     item.claimed_sha256 = "00".repeat(32); // does not match actual
 
-    let err = repo.publish_layer(&[item.clone()], None).unwrap_err();
+    let err = repo.publish_layer(&[item.clone()], None, None).unwrap_err();
     match err {
         repo_server::Error::PayloadShaMismatch { label, claimed, actual } => {
             assert!(label.contains("libbar"), "{label}");
@@ -185,12 +185,12 @@ fn publish_is_idempotent_for_byte_identical_repeats() {
     let repo = Repo::open(tmp.path()).unwrap();
 
     let item = build_item("libfoo", "1.0.0", b"foo-payload");
-    let outcome1 = repo.publish_layer(&[item.clone()], None).unwrap();
+    let outcome1 = repo.publish_layer(&[item.clone()], None, None).unwrap();
     assert!(matches!(outcome1, PublishOutcome::Committed { artefacts: 1 }));
 
     // Second publish with the same bytes succeeds; nothing on disk
     // changed (data + pkg-meta byte-identity check passes silently).
-    let outcome2 = repo.publish_layer(&[item.clone()], None).unwrap();
+    let outcome2 = repo.publish_layer(&[item.clone()], None, None).unwrap();
     assert!(matches!(outcome2, PublishOutcome::Committed { artefacts: 1 }));
 }
 
@@ -200,14 +200,14 @@ fn publish_rejects_divergent_same_path_pkg_meta() {
     let repo = Repo::open(tmp.path()).unwrap();
 
     let item = build_item("libfoo", "1.0.0", b"foo-payload");
-    repo.publish_layer(&[item.clone()], None).unwrap();
+    repo.publish_layer(&[item.clone()], None, None).unwrap();
 
     // Build a second item with the same n-v-r-arch but different
     // manifest bytes (different payload sha -> different
     // PayloadRef -> different canonical bytes).
     let mut tampered = build_item("libfoo", "1.0.0", b"foo-payload-v2");
     tampered.subpkg = item.subpkg.clone();
-    let outcome = repo.publish_layer(&[tampered], None).unwrap();
+    let outcome = repo.publish_layer(&[tampered], None, None).unwrap();
     match outcome {
         PublishOutcome::Rejected { reason } => {
             assert!(
@@ -240,12 +240,12 @@ fn concurrent_divergent_publishes_never_both_commit() {
         let ha = s.spawn(|| {
             let repo = Repo::open(&root).unwrap();
             barrier.wait();
-            repo.publish_layer(std::slice::from_ref(&item_a), None).unwrap()
+            repo.publish_layer(std::slice::from_ref(&item_a), None, None).unwrap()
         });
         let hb = s.spawn(|| {
             let repo = Repo::open(&root).unwrap();
             barrier.wait();
-            repo.publish_layer(std::slice::from_ref(&item_b), None).unwrap()
+            repo.publish_layer(std::slice::from_ref(&item_b), None, None).unwrap()
         });
         (ha.join().unwrap(), hb.join().unwrap())
     });
@@ -281,7 +281,7 @@ fn publish_dedups_data_blob_across_two_packages_sharing_payload() {
     let two = build_item("libtwo", "1.0.0", shared);
     assert_eq!(one.claimed_sha256, two.claimed_sha256);
 
-    repo.publish_layer(&[one.clone(), two.clone()], None).unwrap();
+    repo.publish_layer(&[one.clone(), two.clone()], None, None).unwrap();
 
     let report = repo.validate().unwrap();
     assert_eq!(report.manifests, 2);
@@ -296,7 +296,7 @@ fn publish_with_signer_writes_signed_tuf_metadata() {
     let signer = fresh_signer();
 
     let item = build_item("libfoo", "1.0.0", b"foo-payload");
-    repo.publish_layer(&[item], Some(&signer)).unwrap();
+    repo.publish_layer(&[item], None, Some(&signer)).unwrap();
 
     let meta_dir = tmp.path().join("metadata");
     for name in ["1.root.json", "targets.json", "snapshot.json", "timestamp.json"] {
@@ -317,14 +317,14 @@ fn publish_with_signer_bumps_targets_version_on_second_call() {
     let repo = Repo::open(tmp.path()).unwrap();
     let signer = fresh_signer();
 
-    repo.publish_layer(&[build_item("a", "1.0.0", b"a")], Some(&signer)).unwrap();
+    repo.publish_layer(&[build_item("a", "1.0.0", b"a")], None, Some(&signer)).unwrap();
     let v1: serde_json::Value = serde_json::from_slice(
         &std::fs::read(tmp.path().join("metadata/targets.json")).unwrap(),
     )
     .unwrap();
     let version1 = v1["signed"]["version"].as_u64().unwrap();
 
-    repo.publish_layer(&[build_item("b", "1.0.0", b"b")], Some(&signer)).unwrap();
+    repo.publish_layer(&[build_item("b", "1.0.0", b"b")], None, Some(&signer)).unwrap();
     let v2: serde_json::Value = serde_json::from_slice(
         &std::fs::read(tmp.path().join("metadata/targets.json")).unwrap(),
     )
@@ -341,7 +341,7 @@ fn retract_removes_pkg_meta_and_target_entry() {
     let signer = fresh_signer();
 
     let item = build_item("libfoo", "1.0.0", b"foo-payload");
-    repo.publish_layer(&[item.clone()], Some(&signer)).unwrap();
+    repo.publish_layer(&[item.clone()], None, Some(&signer)).unwrap();
 
     let meta_p = canonical_meta_path(tmp.path(), &item);
     assert!(meta_p.exists());
@@ -389,7 +389,7 @@ fn retract_with_no_matching_target_errors() {
     let repo = Repo::open(tmp.path()).unwrap();
     let signer = fresh_signer();
 
-    repo.publish_layer(&[build_item("libfoo", "1.0.0", b"x")], Some(&signer))
+    repo.publish_layer(&[build_item("libfoo", "1.0.0", b"x")], None, Some(&signer))
         .unwrap();
 
     let err = repo
@@ -408,7 +408,7 @@ fn publish_rejects_traversal_in_name() {
     let mut item = build_item("libfoo", "1.0.0", b"x");
     item.name = "..".into();
 
-    let err = repo.publish_layer(&[item], None).unwrap_err();
+    let err = repo.publish_layer(&[item], None, None).unwrap_err();
     assert!(
         matches!(&err, repo_server::Error::UnsafePathComponent { field, .. } if field == "name"),
         "got {err:?}"
@@ -431,7 +431,7 @@ fn publish_rejects_traversal_in_version_arch_and_subpkg() {
     ] {
         let mut item = build_item("libfoo", "1.0.0", b"x");
         mutate(&mut item);
-        let err = repo.publish_layer(&[item], None).unwrap_err();
+        let err = repo.publish_layer(&[item], None, None).unwrap_err();
         assert!(
             matches!(&err, repo_server::Error::UnsafePathComponent { field: f, .. } if f == field),
             "expected UnsafePathComponent for {field}, got {err:?}"
@@ -449,8 +449,121 @@ fn publish_accepts_locale_modifier_subpkg_with_dots() {
     let mut item = build_item("gettext", "0.22", b"po");
     item.subpkg = "lang/en_US.UTF-8@boldquot".into();
 
-    let outcome = repo.publish_layer(&[item], None).unwrap();
+    let outcome = repo.publish_layer(&[item], None, None).unwrap();
     assert!(matches!(outcome, PublishOutcome::Committed { artefacts: 1 }));
+}
+
+fn pins(entries: &[(&str, &str, u64)]) -> PinSet {
+    PinSet {
+        current: entries
+            .iter()
+            .map(|(n, v, r)| {
+                (
+                    (*n).to_string(),
+                    Nvr {
+                        version: (*v).to_string(),
+                        release: *r,
+                    },
+                )
+            })
+            .collect(),
+    }
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn publish_with_pins_writes_provisional_pins_and_targets_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    let item = build_item("acl", "2.3.2", b"acl-payload");
+    let pinset = pins(&[("acl", "2.3.2", 7), ("attr", "2.5.2", 3)]);
+    repo.publish_layer(&[item], Some(&pinset), Some(&signer))
+        .unwrap();
+
+    // The pointer file landed at the repo root with the supplied map.
+    let doc = read_json(&tmp.path().join(PROVISIONAL_PINS_FILE));
+    assert_eq!(doc["schema"].as_u64(), Some(1));
+    assert_eq!(doc["pins"]["acl"]["version"].as_str(), Some("2.3.2"));
+    assert_eq!(doc["pins"]["acl"]["release"].as_u64(), Some(7));
+    assert_eq!(doc["pins"]["attr"]["release"].as_u64(), Some(3));
+
+    // It is a hash-pinned TUF target: its sha256 in targets.json matches the
+    // bytes on disk.
+    let targets = read_json(&tmp.path().join("metadata/targets.json"));
+    let tgt = &targets["signed"]["targets"][PROVISIONAL_PINS_FILE];
+    let on_disk = std::fs::read(tmp.path().join(PROVISIONAL_PINS_FILE)).unwrap();
+    assert_eq!(
+        tgt["hashes"]["sha256"].as_str().unwrap(),
+        sha256_hex(&on_disk)
+    );
+    assert_eq!(tgt["length"].as_u64(), Some(on_disk.len() as u64));
+}
+
+#[test]
+fn publish_without_pins_writes_no_provisional_pins_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    repo.publish_layer(&[build_item("acl", "2.3.2", b"p")], None, Some(&signer))
+        .unwrap();
+    assert!(!tmp.path().join(PROVISIONAL_PINS_FILE).exists());
+}
+
+#[test]
+fn empty_layer_with_pins_is_a_reconcile_not_a_noop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    // Seed a build + initial pin.
+    repo.publish_layer(
+        &[build_item("acl", "2.3.2", b"p")],
+        Some(&pins(&[("acl", "2.3.2", 7)])),
+        Some(&signer),
+    )
+    .unwrap();
+
+    // Re-point the pin with NO new artifact: the registry-pin-change reconcile.
+    let outcome = repo
+        .publish_layer(&[], Some(&pins(&[("acl", "2.3.2", 8)])), Some(&signer))
+        .unwrap();
+    assert!(
+        matches!(outcome, PublishOutcome::Committed { artefacts: 0 }),
+        "empty-layer reconcile should commit, got {outcome:?}"
+    );
+
+    let doc = read_json(&tmp.path().join(PROVISIONAL_PINS_FILE));
+    assert_eq!(doc["pins"]["acl"]["release"].as_u64(), Some(8));
+
+    // An empty layer with NO pins remains a no-op.
+    let noop = repo.publish_layer(&[], None, Some(&signer)).unwrap();
+    assert!(matches!(noop, PublishOutcome::NoOp));
+}
+
+#[test]
+fn pin_naming_an_unbuilt_nvr_is_still_recorded() {
+    // repo-lags-registry: the registry pins a version the repo has not built.
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    // Publish 2.3.2-7 but pin the (unbuilt) 2.4.0-1.
+    repo.publish_layer(
+        &[build_item("acl", "2.3.2", b"p")],
+        Some(&pins(&[("acl", "2.4.0", 1)])),
+        Some(&signer),
+    )
+    .unwrap();
+
+    let doc = read_json(&tmp.path().join(PROVISIONAL_PINS_FILE));
+    assert_eq!(doc["pins"]["acl"]["version"].as_str(), Some("2.4.0"));
+    assert_eq!(doc["pins"]["acl"]["release"].as_u64(), Some(1));
 }
 
 #[test]
