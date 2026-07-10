@@ -2,8 +2,10 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-07-03"
+last_updated = "2026-07-10"
 notes = """
+2026-07-10: recipe schema accepts [source.attestation] (pin-time upstream signature provenance). RawSourceAttestation (deny_unknown_fields) parses into a carried Source.attestation { verified_by, key_fpr, sig_created }; only valid on a remote source (in-tree = SourcesAttestationOnIntree), verified_by/key_fpr required non-empty (SourcesAttestationFieldEmpty). Build path parses+carries but NEVER re-verifies (re-check reads wall clock -> breaks hermetic offline rebuild); emit-step manifest binding is a later slice. Unblocks designer writing the fact into recipe.toml (was journal-only because RawSource denied unknown fields). Documented in recipes.md [[source]]. 4 parse tests. See docs/design/upstream-signature-attestation.md.
+
 2026-07-03: sonameless shared objects self-provide their basename (soname autodep). A shared object built with no DT_SONAME (Tcl/expect libexpect5.45.4.so under /usr/lib/expect5.45.4/, autosetup sqlite libsqlite3.so) emitted no soname PROVIDE, yet a consumer DT_NEEDEDs it by filename (the linker records the path basename when there is no soname). So expect/bin required soname:libexpect5.45.4.so that nothing provided -- unsatisfiable in the closure (and at install) even though ld.so resolves it by RPATH at runtime. Exposed by the dispatcher runtime-requires closure pass failing a dwz build (host_only dejagnu -> expect). scan_sonames now, for a regular ELF object with no DT_SONAME, provides its filename basename, gated on is_shared_object_basename (".so"/".so." in the name) so a PIE executable (also ET_DYN, also sonameless) never self-provides. Can only fix unsatisfiable edges, never break satisfiable ones. Requires rebuilding affected packages (expect, sqlite, any sonameless-.so package) to regenerate manifests. New tests: sonameless_shared_object_provides_its_basename, sonameless_non_so_binary_does_not_self_provide, is_shared_object_basename_matches_so_names_only. cargo test -p autobuilder-core --lib: 418 passed.
 
 2026-07-01: seccomp deny action resolved and applied. Recipe [build] seccomp
