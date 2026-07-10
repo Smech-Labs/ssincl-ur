@@ -64,12 +64,32 @@ pub struct ValidateReport {
     /// THIS repo. The remainder are cross-repo (buildroot-chain) inputs,
     /// fetchable from sibling repos -- reported, not a failure.
     pub record_inputs_present_locally: usize,
+    /// Number of upstream source-archive blobs under `sources/`.
+    pub source_blobs: usize,
+    /// Distinct source shas a provenance record pins (the GC roots for the
+    /// source store): every schema-3 `[[source]].sha256` plus each record's
+    /// primary `[recipe].source_sha256`.
+    pub referenced_sources: usize,
+    /// Source blobs in `sources/` that no record pins -- reapable by gc like
+    /// an orphan payload blob.
+    pub orphan_sources: Vec<OrphanBlob>,
+    /// Schema-3 `[[source]]` shas with no blob in `sources/` -- the package's
+    /// corresponding source is unavailable. Legacy (schema 1/2) records, whose
+    /// primary source predates the `sources/` store, are not flagged here.
+    pub missing_sources: Vec<MissingSource>,
 }
 
 #[derive(Debug, Clone)]
 pub struct MissingRecord {
     pub record_sha: String,
     pub stub_path: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct MissingSource {
+    pub sha256: String,
+    /// One provenance record that pins this source but whose blob is absent.
+    pub referenced_by: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -95,8 +115,9 @@ pub struct MissingBlob {
 
 #[derive(Debug, Clone, Default)]
 pub struct GcStats {
-    /// Number of orphan blobs deleted (payloads under `data/` plus
-    /// buildroot-attestation records under `provenance/`).
+    /// Number of orphan blobs deleted (payloads under `data/`, buildroot-
+    /// attestation records under `provenance/`, and source archives under
+    /// `sources/`).
     pub deleted: usize,
     /// Number of orphan blobs kept because their mtime was newer
     /// than the retention window.
@@ -327,6 +348,44 @@ impl Repo {
             }
         }
 
+        // Source-archive store (sources/). GC-rooted on the provenance
+        // records' declared source shas: each record's primary
+        // [recipe].source_sha256 (all schemas) plus every schema-3
+        // [[source]].sha256. A source blob no record pins is an orphan.
+        // Missing-source is reported only for schema-3 [[source]] entries --
+        // records that promised to publish a source; a legacy record's
+        // primary source predates the store and is not a gap here.
+        let source_blobs = walk_sources_blobs(&self.root)?;
+        let source_on_disk: BTreeSet<&String> =
+            source_blobs.iter().map(|b| &b.sha256).collect();
+        let mut source_roots: BTreeSet<String> = BTreeSet::new();
+        let mut missing_sources = Vec::new();
+        for (rpath, rec) in &parsed {
+            if repo_layout::is_valid_sha256_hex(&rec.recipe.source_sha256) {
+                source_roots.insert(rec.recipe.source_sha256.clone());
+            }
+            for s in &rec.sources {
+                source_roots.insert(s.sha256.clone());
+                if !source_on_disk.contains(&s.sha256) {
+                    missing_sources.push(MissingSource {
+                        sha256: s.sha256.clone(),
+                        referenced_by: rpath.clone(),
+                    });
+                }
+            }
+        }
+        let mut orphan_sources = Vec::new();
+        for blob in &source_blobs {
+            if !source_roots.contains(&blob.sha256) {
+                orphan_sources.push(OrphanBlob {
+                    sha256: blob.sha256.clone(),
+                    path: blob.path.clone(),
+                    mtime: blob.mtime,
+                    size: blob.size,
+                });
+            }
+        }
+
         Ok(ValidateReport {
             manifests: manifests.len(),
             referenced_blobs: referenced.len(),
@@ -341,6 +400,10 @@ impl Repo {
             missing_outputs,
             record_inputs_total,
             record_inputs_present_locally,
+            source_blobs: source_blobs.len(),
+            referenced_sources: source_roots.len(),
+            orphan_sources,
+            missing_sources,
         })
     }
 
@@ -577,11 +640,16 @@ impl Repo {
         let report = self.validate()?;
         let now = SystemTime::now();
         let mut stats = GcStats::default();
-        // Payload orphans (data/) and record orphans (provenance/) reap
-        // under the same retention window. An orphan-payload's roots now
-        // include local records' input shas (validate), so a payload a
-        // record still needs is never an orphan here.
-        let orphans = report.orphan_blobs.iter().chain(report.orphan_records.iter());
+        // Payload orphans (data/), record orphans (provenance/), and source
+        // orphans (sources/) reap under the same retention window. An
+        // orphan-payload's roots now include local records' input shas
+        // (validate), and a source is an orphan only when no record pins it,
+        // so a blob any record still needs is never an orphan here.
+        let orphans = report
+            .orphan_blobs
+            .iter()
+            .chain(report.orphan_records.iter())
+            .chain(report.orphan_sources.iter());
         for orphan in orphans {
             let age = now
                 .duration_since(orphan.mtime)
@@ -767,6 +835,10 @@ fn walk_data_blobs(root: &Path) -> Result<Vec<DataBlob>, Error> {
 /// identical shard shape.
 fn walk_provenance_blobs(root: &Path) -> Result<Vec<DataBlob>, Error> {
     walk_sharded_blobs(root, "provenance")
+}
+
+fn walk_sources_blobs(root: &Path) -> Result<Vec<DataBlob>, Error> {
+    walk_sharded_blobs(root, "sources")
 }
 
 /// Walk `<root>/<subdir>/<aa>/<bb>/<sha>`, returning every blob found.

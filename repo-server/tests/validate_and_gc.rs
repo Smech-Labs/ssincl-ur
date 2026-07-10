@@ -491,3 +491,77 @@ fn gc_skips_data_dir_entries_outside_canonical_shape() {
     assert_eq!(stats.deleted, 0);
     assert!(root.join("data/.tool-marker").exists());
 }
+
+fn write_source_blob(root: &Path, bytes: &[u8]) -> (String, PathBuf) {
+    let sha = sha256_hex(bytes);
+    let dir = root.join("sources").join(&sha[..2]).join(&sha[2..4]);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(&sha);
+    std::fs::write(&p, bytes).unwrap();
+    (sha, p)
+}
+
+/// A schema-3 record that pins one source (by sha), with a stub beside the
+/// output pkg-meta so the record itself is not a provenance-orphan.
+fn publish_record_pinning_source(root: &Path, source_sha: &str) -> String {
+    let payload = b"pkg-payload-src";
+    let psha = sha256_hex(payload);
+    let meta = write_pkg_meta(root, &fixture_manifest("libz", "1.0.0", &psha, payload.len() as u64));
+    write_data_blob(root, &psha, payload);
+    let mut rec = fixture_record("deadbeef");
+    rec.sources = vec![pkg_format::provenance::SourceEntry {
+        name: "main".into(),
+        sha256: source_sha.into(),
+    }];
+    let (rsha, _rec_blob) = write_provenance_blob(root, &rec.signed_bytes());
+    std::fs::write(
+        meta.with_file_name("provenance.toml"),
+        pkg_format::provenance::stub_bytes("b", &format!("sha256:{rsha}")),
+    )
+    .unwrap();
+    rsha
+}
+
+#[test]
+fn record_roots_a_source_blob_and_gc_keeps_it_but_reaps_an_unpinned_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+
+    // A source archive the record pins -> rooted, must survive gc.
+    let src_bytes = b"upstream-tarball";
+    let (ssha, src_blob) = write_source_blob(root, src_bytes);
+    set_mtime_seconds_ago(&src_blob, 100_000);
+    publish_record_pinning_source(root, &ssha);
+
+    // A second source blob NO record pins -> orphan, old enough to reap.
+    let orphan_bytes = b"orphan-source";
+    let (osha, orphan_blob) = write_source_blob(root, orphan_bytes);
+    set_mtime_seconds_ago(&orphan_blob, 100_000);
+
+    let repo = Repo::open(root).unwrap();
+    let report = repo.validate().unwrap();
+    assert_eq!(report.source_blobs, 2);
+    assert_eq!(report.referenced_sources, 1, "one pinned source");
+    assert!(report.missing_sources.is_empty(), "{:?}", report.missing_sources);
+    assert_eq!(report.orphan_sources.len(), 1);
+    assert_eq!(report.orphan_sources[0].sha256, osha);
+
+    let stats = repo.gc(Duration::from_secs(0)).unwrap();
+    assert!(src_blob.is_file(), "pinned source survived gc");
+    assert!(!orphan_blob.exists(), "unpinned source reaped by gc");
+    assert!(stats.deleted >= 1);
+}
+
+#[test]
+fn record_pinning_an_absent_source_reports_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    // Pin a source whose blob was never published.
+    let absent = "ab".repeat(32);
+    publish_record_pinning_source(root, &absent);
+
+    let report = Repo::open(root).unwrap().validate().unwrap();
+    assert_eq!(report.source_blobs, 0);
+    assert_eq!(report.missing_sources.len(), 1);
+    assert_eq!(report.missing_sources[0].sha256, absent);
+}
