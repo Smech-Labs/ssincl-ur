@@ -544,3 +544,84 @@ fn fixed_on_branch_reopens_when_a_live_cve_appears() {
     assert_eq!(g.status, CveStatus::NeedsReview);
     assert_eq!(g.applicable_count, 1);
 }
+
+// -- Upstream-authoritative OSV preference (#4) ----------------------------
+
+/// Insert an OSV record with an explicit ecosystem (the `osv` helper hard-
+/// codes Debian). Upstream ecosystems like "OpenSSL" carry precise ranges.
+#[allow(clippy::too_many_arguments)]
+fn osv_eco(
+    conn: &Connection,
+    osv_id: &str,
+    cve_aliases: &str,
+    pkg: &str,
+    ecosystem: &str,
+    introduced: Option<&str>,
+    fixed: Option<&str>,
+    cvss: f64,
+) {
+    conn.execute(
+        "INSERT INTO osv_vuln
+         (osv_id, cve_aliases, pkg_name, ecosystem, introduced, fixed, severity,
+          cvss_score, summary, \"references\", refreshed_at)
+         VALUES (?1,?2,?3,?4,?5,?6,'CVSS:3.1',?7,'x','[]','2026-06-15T00:00:00.000Z')",
+        params![osv_id, cve_aliases, pkg, ecosystem, introduced, fixed, cvss],
+    )
+    .unwrap();
+}
+
+#[test]
+fn authoritative_record_supersedes_coarse_distro_and_excludes_us() {
+    let conn = open_in_memory().unwrap();
+    // Debian: introduced=0, fixed=3.6.2 -> spuriously covers 3.5.7.
+    osv(&conn, "DEBIAN-CVE-2026-28386", "CVE-2026-28386", "openssl",
+        Some("0"), Some("3.6.2"), 7.5, "cfb");
+    // OpenSSL (authoritative): the real range is 3.6.0..3.6.2 -- 3.5.7 excluded.
+    osv_eco(&conn, "OSV-OPENSSL-1", "CVE-2026-28386", "openssl", "OpenSSL",
+        Some("3.6.0"), Some("3.6.2"), 7.5);
+
+    // The authoritative record excludes us and supersedes the distro one:
+    // the CVE drops entirely -> clean scan.
+    let res = scan(&conn, "openssl", "3.5.7", &purl("openssl", "3.5.7")).unwrap();
+    assert!(res.group.is_none(), "authoritative range excludes 3.5.7 -> no group");
+    assert!(promotion_gate(&conn, "openssl", "3.5.7").is_ok());
+}
+
+#[test]
+fn authoritative_record_that_matches_keeps_one_clean_hit() {
+    let conn = open_in_memory().unwrap();
+    // Both flag 3.6.1; the authoritative record confirms it. Distro dropped,
+    // authoritative kept -> a single record, genuinely applicable.
+    osv(&conn, "DEBIAN-CVE-2026-28386", "CVE-2026-28386", "openssl",
+        Some("0"), Some("3.6.2"), 7.5, "cfb");
+    osv_eco(&conn, "OSV-OPENSSL-1", "CVE-2026-28386", "openssl", "OpenSSL",
+        Some("3.6.0"), Some("3.6.2"), 7.5);
+
+    let res = scan(&conn, "openssl", "3.6.1", &purl("openssl", "3.6.1")).unwrap();
+    let g = res.group.unwrap();
+    assert_eq!(g.osv_ids, vec!["OSV-OPENSSL-1".to_string()], "distro record dropped");
+    assert_eq!(g.applicable_count, 1);
+}
+
+#[test]
+fn distro_record_survives_when_no_authoritative_source() {
+    let conn = open_in_memory().unwrap();
+    // No upstream record: distro data is all we have -- fall back to it.
+    osv(&conn, "DEBIAN-CVE-2026-9999", "CVE-2026-9999", "openssl",
+        Some("0"), None, 8.0, "open");
+    let res = scan(&conn, "openssl", "3.5.7", &purl("openssl", "3.5.7")).unwrap();
+    let g = res.group.unwrap();
+    assert_eq!(g.cve_ids, vec!["CVE-2026-9999".to_string()]);
+    assert_eq!(g.applicable_count, 1);
+}
+
+#[test]
+fn ecosystem_authority_classification() {
+    use autobuilder_cve::ecosystem_is_authoritative;
+    assert!(!ecosystem_is_authoritative("Debian"));
+    assert!(!ecosystem_is_authoritative("Alpine"));
+    assert!(!ecosystem_is_authoritative("AlmaLinux"));
+    assert!(ecosystem_is_authoritative("OpenSSL"));
+    assert!(ecosystem_is_authoritative("PyPI"));
+    assert!(ecosystem_is_authoritative("crates.io"));
+}

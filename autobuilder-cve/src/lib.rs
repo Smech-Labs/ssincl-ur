@@ -27,7 +27,7 @@ pub use journal::{
     SCHEMA_VERSION, decide, get_group, group_cve_details, list_exposures, list_groups,
     open_in_memory, open_or_init, promotion_gate, scan,
 };
-pub use model::{Applicability, CveStatus, Severity};
+pub use model::{Applicability, CveStatus, Severity, ecosystem_is_authoritative};
 pub use version::{applicability, branch, compare, in_range};
 
 use serde::{Deserialize, Serialize};

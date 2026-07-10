@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 use crate::error::Error;
 use crate::id::GroupId;
-use crate::model::{Applicability, CveStatus, Severity};
+use crate::model::{Applicability, CveStatus, Severity, ecosystem_is_authoritative};
 use crate::version::{applicability, compare, in_range};
 use crate::{
     CveDetail, CveGroup, CveRef, CveScanResult, CveVerdict, Exposure, PromotionBlocked,
@@ -85,6 +85,7 @@ struct RecordAccum {
     ranges: Vec<(Option<String>, Option<String>)>,
     matched_fixed: Option<String>,
     matched: bool,
+    authoritative: bool,
     cvss: f32,
     summary: Option<String>,
 }
@@ -94,13 +95,19 @@ struct RecordAccum {
 /// A record carries one row per range; we regroup by `osv_id` so a
 /// same-branch fix masked by a higher branch's `[0, fixed)` range is still
 /// seen (that grouping is what `applicability` needs the full set for).
+///
+/// Upstream-authoritative preference: when any CVE is covered by an
+/// authoritative-ecosystem record (precise `introduced`), the coarse
+/// distro records for that same CVE are dropped -- their `introduced=0`
+/// would otherwise re-introduce the very false match the authoritative
+/// range excludes.
 fn query_matches(
     conn: &Connection,
     source_name: &str,
     version: &str,
 ) -> Result<Vec<MatchRow>, Error> {
     let mut stmt = conn.prepare(
-        "SELECT osv_id, cve_aliases, introduced, fixed, cvss_score, summary
+        "SELECT osv_id, cve_aliases, introduced, fixed, cvss_score, summary, ecosystem
          FROM osv_vuln WHERE pkg_name = ?1",
     )?;
     let rows = stmt.query_map(params![source_name], |r| {
@@ -110,14 +117,15 @@ fn query_matches(
         let fixed: Option<String> = r.get(3)?;
         let cvss: Option<f64> = r.get(4)?;
         let summary: Option<String> = r.get(5)?;
-        Ok((osv_id, aliases, introduced, fixed, cvss, summary))
+        let ecosystem: String = r.get(6)?;
+        Ok((osv_id, aliases, introduced, fixed, cvss, summary, ecosystem))
     })?;
 
     // Preserve first-seen order of osv_ids for stable output.
     let mut order: Vec<String> = Vec::new();
     let mut by_id: std::collections::HashMap<String, RecordAccum> = std::collections::HashMap::new();
     for row in rows {
-        let (osv_id, aliases, introduced, fixed, cvss, summary) = row?;
+        let (osv_id, aliases, introduced, fixed, cvss, summary, ecosystem) = row?;
         let acc = by_id.entry(osv_id.clone()).or_insert_with(|| {
             order.push(osv_id.clone());
             RecordAccum::default()
@@ -127,6 +135,7 @@ fn query_matches(
                 acc.cve_aliases = parse_csv(a);
             }
         }
+        acc.authoritative = ecosystem_is_authoritative(&ecosystem);
         acc.cvss = acc.cvss.max(cvss.unwrap_or(0.0) as f32);
         if acc.summary.is_none() {
             acc.summary = summary.filter(|s| !s.is_empty());
@@ -140,10 +149,26 @@ fn query_matches(
         acc.ranges.push((introduced, fixed));
     }
 
+    // CVEs covered by at least one authoritative record: their distro
+    // records are superseded and dropped below.
+    let auth_cves: BTreeSet<String> = by_id
+        .values()
+        .filter(|a| a.authoritative)
+        .flat_map(|a| a.cve_aliases.iter().cloned())
+        .collect();
+
     let mut out = Vec::new();
     for osv_id in order {
         let acc = by_id.remove(&osv_id).expect("id came from order");
         if !acc.matched {
+            continue;
+        }
+        // Drop a coarse distro record whose every CVE an authoritative
+        // source already covers (keep it if it carries an uncovered CVE).
+        if !acc.authoritative
+            && !acc.cve_aliases.is_empty()
+            && acc.cve_aliases.iter().all(|c| auth_cves.contains(c))
+        {
             continue;
         }
         let (applicability, _branch_fix) = applicability(version, &acc.ranges);

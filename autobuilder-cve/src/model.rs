@@ -99,6 +99,31 @@ impl Applicability {
     }
 }
 
+/// Whether an OSV ecosystem's ranges are upstream-authoritative (precise
+/// `introduced`) rather than a distro tracker's coarse `[0, fixed)` per
+/// branch. Distro feeds set `introduced=0` for every branch's fix, so a
+/// higher branch's fix spuriously covers a lower-branch version. When an
+/// authoritative record for the same CVE exists, the matcher prefers it
+/// and drops the distro record for that CVE. Unknown ecosystems are
+/// treated as authoritative (safe: they never suppress a distro record).
+pub fn ecosystem_is_authoritative(ecosystem: &str) -> bool {
+    !matches!(
+        ecosystem,
+        "Debian"
+            | "Alpine"
+            | "AlmaLinux"
+            | "Linux"
+            | "Ubuntu"
+            | "Rocky Linux"
+            | "openSUSE"
+            | "SUSE"
+            | "Red Hat"
+            | "Chainguard"
+            | "Wolfi"
+            | "Mageia"
+    )
+}
+
 /// Lifecycle status of a CVE group (one per `(source_name, version)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CveStatus {
