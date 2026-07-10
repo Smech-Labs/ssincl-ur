@@ -3,6 +3,7 @@
 //! atomicity (no leftover .tmp files on success), run-record
 //! serialisation, error paths.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -899,4 +900,66 @@ fn retract_then_republish_same_nvra_succeeds() {
         )
         .expect("republish after retract");
     assert_eq!(outcome, PublishOutcome::Committed { artefacts: 1 });
+}
+
+// -- provisional pins ---------------------------------------------
+
+fn pin_map(entries: &[(&str, &str, u32)]) -> BTreeMap<String, (String, u32)> {
+    entries
+        .iter()
+        .map(|(n, v, r)| ((*n).to_string(), ((*v).to_string(), *r)))
+        .collect()
+}
+
+#[test]
+fn publish_provisional_pins_writes_pointer_and_targets_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("acl", "bin", "2.3.2", 7, b"manifest-v1")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    p.publish_provisional_pins(
+        &StageRepoName::from("test"),
+        &pin_map(&[("acl", "2.3.2", 7), ("attr", "2.5.2", 3)]),
+    )
+    .unwrap();
+
+    let pins_path = root.join("provisional_pins.json");
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(&pins_path).unwrap()).unwrap();
+    assert_eq!(doc["pins"]["acl"]["version"].as_str(), Some("2.3.2"));
+    assert_eq!(doc["pins"]["acl"]["release"].as_u64(), Some(7));
+    assert_eq!(doc["pins"]["attr"]["release"].as_u64(), Some(3));
+
+    // Hash-pinned as a TUF target.
+    let bytes = fs::read(root.join("metadata/targets.json")).unwrap();
+    let signed: pkg_tuf::Signed<pkg_tuf::Targets> = pkg_tuf::Signed::parse(&bytes).unwrap();
+    assert!(signed.signed.targets.get("provisional_pins.json").is_some());
+}
+
+#[test]
+fn publish_provisional_pins_without_signer_is_a_noop() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = publisher_with("test", &root);
+    p.publish_provisional_pins(&StageRepoName::from("test"), &pin_map(&[("acl", "2.3.2", 7)]))
+        .unwrap();
+    assert!(!root.join("provisional_pins.json").exists());
+}
+
+#[test]
+fn publish_provisional_pins_empty_map_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+    p.publish_provisional_pins(&StageRepoName::from("test"), &BTreeMap::new())
+        .unwrap();
+    assert!(!root.join("provisional_pins.json").exists());
 }

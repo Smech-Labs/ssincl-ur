@@ -277,6 +277,32 @@ impl StageRepoPublisher for FilesystemPublisher {
         Ok(map_outcome(outcome))
     }
 
+    fn publish_provisional_pins(
+        &self,
+        stage_repo: &StageRepoName,
+        pins: &BTreeMap<String, (String, u32)>,
+    ) -> Result<(), Error> {
+        if pins.is_empty() {
+            return Ok(());
+        }
+        let _g = self.lock()?;
+        let root = self.root(stage_repo)?;
+        ensure_root_dir(root)?;
+        // A pins pointer is a TUF target -- only meaningful with a signer to
+        // roll it into targets.json. No signer -> the repo carries no TUF
+        // metadata, so there is nothing to pin the pointer into.
+        let Some(signer) = self.tuf_signers.get(stage_repo.as_str()).map(|s| s.as_ref()) else {
+            return Ok(());
+        };
+        let pinset = pins_to_pinset(pins);
+        let repo = Repo::open(root).map_err(repo_server_err)?;
+        // Empty-layer publish: writes provisional_pins.json + rolls TUF to
+        // hash-pin it, without touching pkgs/ or data/ (the reconcile path).
+        repo.publish_layer(&[], Some(&pinset), Some(signer))
+            .map_err(repo_server_err)?;
+        Ok(())
+    }
+
     fn write_run_record(
         &self,
         stage_repo: &StageRepoName,
@@ -337,6 +363,25 @@ pub fn signer_from_seed_hex(hex_str: &str) -> Result<pkg_tuf::Signer, Error> {
 fn repo_server_err(e: repo_server::Error) -> Error {
     Error::Publish {
         message: e.to_string(),
+    }
+}
+
+/// Marshal the dispatcher's ad-hoc `name -> (version, release)` pin map into
+/// the repo-server [`repo_server::PinSet`]. Release widens u32 -> u64.
+fn pins_to_pinset(pins: &BTreeMap<String, (String, u32)>) -> repo_server::PinSet {
+    repo_server::PinSet {
+        current: pins
+            .iter()
+            .map(|(name, (version, release))| {
+                (
+                    name.clone(),
+                    repo_server::Nvr {
+                        version: version.clone(),
+                        release: *release as u64,
+                    },
+                )
+            })
+            .collect(),
     }
 }
 

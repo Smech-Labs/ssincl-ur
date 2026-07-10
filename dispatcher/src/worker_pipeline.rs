@@ -347,6 +347,11 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     };
     let outcome = publisher.publish_layer(&publish_target, &[item], &job.run_id)?;
     let _ = std::fs::remove_file(&payload_path);
+    publisher
+        .publish_provisional_pins(&publish_target, &dep_pins)
+        .map_err(|e| Error::Publish {
+            message: format!("synth provisional pins: {e}"),
+        })?;
     eprintln!(
         "worker: publish outcome = {outcome:?} (target {})",
         publish_target.as_str(),
@@ -867,6 +872,13 @@ fn run_real_pipeline(
             message: format!("real-pipeline publish_layer: {e}"),
         })?;
     publish_outcome_to_count("real-pipeline", outcome, count)?;
+    // Record the repo's current-version pointer from the build's registry
+    // pins (provisional_pins.json). Recorded verbatim, never max-over-repo.
+    publisher
+        .publish_provisional_pins(publish_target, dep_pins)
+        .map_err(|e| Error::Publish {
+            message: format!("real-pipeline provisional pins: {e}"),
+        })?;
     phase_end("publish", publish_started.elapsed().as_secs());
 
     // Buildroot attestation: record exactly which input artifacts (by

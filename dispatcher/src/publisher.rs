@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use autobuilder_api::{ArtifactRef, RunId, StageRepoName};
@@ -52,6 +53,25 @@ pub trait StageRepoPublisher: Send + Sync {
         items: &[PublishItem],
         run_id: &RunId,
     ) -> Result<PublishOutcome, Error>;
+
+    /// Record the repo's current-version pointer -- `name -> current N-V-R`
+    /// -- into `provisional_pins.json`, stage-key-signed as a TUF target
+    /// (see docs/design/stage-repo.md "Provisional pins"). `pins` is the
+    /// build's registry-pin map (the same named-pointer map the worker uses
+    /// to select build-deps): authoritative, recorded verbatim, never
+    /// max-over-repo. Called after `publish_layer` with the round's pins;
+    /// it is also the seam a standalone reconciler will call when a registry
+    /// pin moves with no new build.
+    ///
+    /// Default: a no-op, for publishers that keep no TUF pin pointer (e.g.
+    /// test stubs, or a no-signer stage repo).
+    fn publish_provisional_pins(
+        &self,
+        _stage_repo: &StageRepoName,
+        _pins: &BTreeMap<String, (String, u32)>,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
 
     /// Write the signed run record under `runs/<run-id>/manifest.toml`.
     fn write_run_record(
