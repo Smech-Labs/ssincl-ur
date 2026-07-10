@@ -31,6 +31,9 @@ pub enum Error {
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
 
+    #[error("rust-lock planner: {0}")]
+    RustLock(String),
+
     #[error("dispatcher returned HTTP {status}: {message}")]
     DispatcherHttp { status: u16, message: String },
 

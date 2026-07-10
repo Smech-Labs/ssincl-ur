@@ -45,6 +45,7 @@ pub mod recipe_gen;
 pub mod recipe_lint;
 pub mod reconcile;
 pub mod review;
+pub mod rust_lock;
 pub mod rows;
 pub mod rule_bundle;
 pub mod runner;
