@@ -1606,6 +1606,22 @@ fn recipes_seed_from_url(state: &ApiState, body: &Value) -> HttpResponse {
 
     let closure = opt_str(body, "closure").unwrap_or_else(|| format!("web-new-{name}"));
     let journal = state.journal();
+
+    // Record the pin-time signature attestation (GPG mode only), keyed
+    // by the source bytes. No target exists yet on the web submit path,
+    // so target_id is absent; the fact stands on the sha256 alone.
+    if let Some(att) = &fetched.attestation {
+        if let Err(e) = journal.record_source_attestation(&crate::rows::SourceAttestationRow {
+            sha256: att.sha256.clone(),
+            source_name: att.source_name.clone(),
+            verified_by: att.verified_by.clone(),
+            key_fpr: att.key_fpr.clone(),
+            sig_created: att.sig_created.clone(),
+            target_id: None,
+        }) {
+            return HttpResponse::err(500, e.to_string());
+        }
+    }
     if journal.closure_by_name(&closure).ok().flatten().is_none() {
         if let Err(e) = journal.insert_closure(&crate::rows::NewClosure {
             name: closure.clone(),

@@ -470,6 +470,22 @@ pub struct BuildMetric {
     pub recorded_at: String,
 }
 
+/// A `source_attestations` row: the pin-time upstream signature
+/// provenance for one source, content-keyed by `sha256`. `verified_at`
+/// is stamped by the journal on write, so it is absent from the fields
+/// a caller supplies (they are the same struct on read; `verified_at`
+/// is not read back here because nothing consumes it yet). See
+/// docs/design/upstream-signature-attestation.md.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceAttestationRow {
+    pub sha256: String,
+    pub source_name: String,
+    pub verified_by: String,
+    pub key_fpr: String,
+    pub sig_created: Option<String>,
+    pub target_id: Option<String>,
+}
+
 pub struct NewTestVerdict {
     pub target_id: TargetId,
     pub recipe_name: String,

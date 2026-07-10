@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -54,6 +54,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (16, include_str!("../migrations/0016_closure_registry.sql")),
     (17, include_str!("../migrations/0017_test_verdicts.sql")),
     (18, include_str!("../migrations/0018_attempt_recipe_digest.sql")),
+    (19, include_str!("../migrations/0019_source_attestations.sql")),
 ];
 
 pub struct Journal {
@@ -1192,6 +1193,62 @@ impl Journal {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    // ---- source_attestations ----
+
+    /// Record a pin-time upstream signature attestation. Content-keyed
+    /// by (sha256, source_name): re-verifying the same bytes REPLACEs
+    /// the row (newest `verified_at` wins), so a re-attach or a re-run
+    /// refreshes rather than duplicates. `verified_at` is stamped here.
+    /// See docs/design/upstream-signature-attestation.md.
+    pub fn record_source_attestation(&self, a: &SourceAttestationRow) -> Result<(), Error> {
+        let now = now_rfc3339();
+        self.conn.execute(
+            "INSERT OR REPLACE INTO source_attestations \
+             (sha256, source_name, verified_by, key_fpr, sig_created, \
+              verified_at, target_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                &a.sha256,
+                &a.source_name,
+                &a.verified_by,
+                &a.key_fpr,
+                &a.sig_created,
+                &now,
+                &a.target_id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The attestation recorded for a source pin, if any. Keyed by the
+    /// bytes so the later manifest-propagation step can look it up by a
+    /// recipe's `[[source]].sha256`.
+    pub fn source_attestation(
+        &self,
+        sha256: &str,
+        source_name: &str,
+    ) -> Result<Option<SourceAttestationRow>, Error> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT sha256, source_name, verified_by, key_fpr, sig_created, target_id \
+                 FROM source_attestations WHERE sha256 = ?1 AND source_name = ?2",
+                params![sha256, source_name],
+                |row| {
+                    Ok(SourceAttestationRow {
+                        sha256: row.get(0)?,
+                        source_name: row.get(1)?,
+                        verified_by: row.get(2)?,
+                        key_fpr: row.get(3)?,
+                        sig_created: row.get(4)?,
+                        target_id: row.get(5)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
     }
 
     // ---- test_verdicts ----
@@ -4286,12 +4343,53 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_eighteen() {
+    fn schema_version_is_nineteen() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(18));
+        assert_eq!(j.schema_version().unwrap(), Some(19));
+    }
+
+    #[test]
+    fn source_attestation_round_trips_and_replaces() {
+        let j = open();
+        assert!(j.source_attestation("deadbeef", "main").unwrap().is_none());
+
+        j.record_source_attestation(&SourceAttestationRow {
+            sha256: "deadbeef".into(),
+            source_name: "main".into(),
+            verified_by: "gpg".into(),
+            key_fpr: "AAAA".into(),
+            sig_created: Some("2026-01-04T00:00:00+00:00".into()),
+            target_id: Some("t-1".into()),
+        })
+        .unwrap();
+
+        let got = j.source_attestation("deadbeef", "main").unwrap().unwrap();
+        assert_eq!(got.key_fpr, "AAAA");
+        assert_eq!(got.verified_by, "gpg");
+        assert_eq!(got.target_id.as_deref(), Some("t-1"));
+
+        // Re-verifying the same bytes REPLACEs (newest key/fpr wins),
+        // content-keyed by (sha256, source_name) -- no duplicate row.
+        j.record_source_attestation(&SourceAttestationRow {
+            sha256: "deadbeef".into(),
+            source_name: "main".into(),
+            verified_by: "gpg".into(),
+            key_fpr: "BBBB".into(),
+            sig_created: None,
+            target_id: None,
+        })
+        .unwrap();
+        let got = j.source_attestation("deadbeef", "main").unwrap().unwrap();
+        assert_eq!(got.key_fpr, "BBBB");
+        assert!(got.sig_created.is_none());
+        let n: i64 = j
+            .conn()
+            .query_row("SELECT COUNT(*) FROM source_attestations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
     }
 
     #[test]

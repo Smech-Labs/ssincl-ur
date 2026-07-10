@@ -89,6 +89,27 @@ pub struct FetchAndWriteOutcome {
     pub candidate_dir: PathBuf,
     pub sha256: String,
     pub size: u64,
+    /// The pin-time upstream signature attestation, present only when
+    /// verification ran in GPG mode and produced a good signature. The
+    /// build path never re-checks it; the caller records this fact in
+    /// designer's journal (its source of truth) so it is durable and
+    /// auditable, and a later slice propagates it into the signed
+    /// manifest. See docs/design/upstream-signature-attestation.md.
+    pub attestation: Option<SourceAttestation>,
+}
+
+/// A pin-time provenance fact: the source bytes at `sha256` carried a
+/// good detached signature from `key_fpr`. `sig_created` is the
+/// signature packet's creation time (RFC3339), absent when the packet
+/// omitted it. Bound to the source by its `sha256`, so after a version
+/// bump it re-associates only if the new bytes are re-verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceAttestation {
+    pub source_name: String,
+    pub sha256: String,
+    pub verified_by: String,
+    pub key_fpr: String,
+    pub sig_created: Option<String>,
 }
 
 pub fn fetch_and_write_stub(
@@ -110,11 +131,13 @@ pub fn fetch_and_write_stub(
     let mut staged_pubkey_path: Option<std::path::PathBuf> = None;
     let mut staged_pubkey_armored: Option<&str> = None;
     let derived_sig_url: String;
+    // GPG takes precedence over a supplied sha256: the signature is the
+    // trust root and derives the pin. A separately-supplied sha256 is
+    // cross-checked against the signed bytes after the fetch, never used
+    // to silently bypass the signature (the old (Some(sha), _) arm did
+    // exactly that -- an upstream-key.asc plus a sha256 skipped GPG).
     let verification = match (spec.sha256, spec.verify) {
-        (Some(sha), _) => pkg_fetch::Verification::KnownSha256 { sha256: sha },
-        (None, VerifyMode::Auto) => pkg_fetch::Verification::Auto,
-        (None, VerifyMode::None) => pkg_fetch::Verification::None,
-        (None, VerifyMode::Gpg { pubkey_armored, sig_url }) => {
+        (_, VerifyMode::Gpg { pubkey_armored, sig_url }) => {
             let key_path = dirs.work.join(format!("{}-key.asc", Ulid::new()));
             std::fs::write(&key_path, pubkey_armored)?;
             staged_pubkey_path = Some(key_path);
@@ -131,6 +154,9 @@ pub fn fetch_and_write_stub(
                 keyring: staged_pubkey_path.as_ref().unwrap(),
             }
         }
+        (Some(sha), _) => pkg_fetch::Verification::KnownSha256 { sha256: sha },
+        (None, VerifyMode::Auto) => pkg_fetch::Verification::Auto,
+        (None, VerifyMode::None) => pkg_fetch::Verification::None,
     };
 
     let work_path = dirs.work.join(format!("{}.bin", Ulid::new()));
@@ -148,6 +174,43 @@ pub fn fetch_and_write_stub(
         field: "fetch",
         reason: format!("{e}"),
     })?;
+
+    // Fail-closed: in GPG mode a separately-supplied sha256 must agree
+    // with the signed bytes. A mismatch means the pin and the signature
+    // disagree -- surface it rather than silently trusting either.
+    if matches!(spec.verify, VerifyMode::Gpg { .. }) {
+        if let Some(expected) = spec.sha256 {
+            if !fetched.sha256.eq_ignore_ascii_case(expected.trim()) {
+                return Err(Error::ConfigInvalid {
+                    field: "sha256",
+                    reason: format!(
+                        "operator sha256 {expected} disagrees with the \
+                         GPG-verified bytes ({})",
+                        fetched.sha256
+                    ),
+                });
+            }
+        }
+    }
+
+    // Capture the pin-time verification result instead of discarding it.
+    // Only gpg_sig carries a signature to attest; the sha256-based modes
+    // have no signer, so no attestation. The fingerprint is the tail of
+    // the outcome's `gpg:<fpr>` source string (a documented contract).
+    let attestation = match &fetched.verification {
+        pkg_fetch::VerificationOutcome::Verified {
+            method,
+            source,
+            sig_created,
+        } if *method == "gpg_sig" => Some(SourceAttestation {
+            source_name: spec.name.to_string(),
+            sha256: fetched.sha256.clone(),
+            verified_by: "gpg".to_string(),
+            key_fpr: source.strip_prefix("gpg:").unwrap_or(source).to_string(),
+            sig_created: sig_created.clone(),
+        }),
+        _ => None,
+    };
 
     let (parsed_name, parsed_version) = parse_name_version_from_url(spec.url)
         .unwrap_or_else(|| (spec.name.to_string(), "0.0.0".into()));
@@ -174,6 +237,7 @@ pub fn fetch_and_write_stub(
         candidate_dir,
         sha256: fetched.sha256,
         size: fetched.size,
+        attestation,
     })
 }
 
@@ -1660,6 +1724,153 @@ sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
         .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("gpg") || msg.contains("verify"), "{msg}");
+    }
+
+    #[test]
+    fn fetch_and_write_stub_gpg_captures_attestation() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+
+        let body = b"attested-source\n";
+        let src = tmp.path().join("att-1.0.tar.gz");
+        std::fs::write(&src, body).unwrap();
+        let url = format!("file://{}", src.display());
+        let (signer, armored_pubkey) = make_test_key();
+        let sig_path = tmp.path().join("att-1.0.tar.gz.sig");
+        std::fs::write(&sig_path, sign_detached(&signer, body)).unwrap();
+
+        let outcome = fetch_and_write_stub(
+            &dirs,
+            &FetchSpec {
+                name: "att",
+                url: &url,
+                sha256: None,
+                verify: VerifyMode::Gpg {
+                    pubkey_armored: &armored_pubkey,
+                    sig_url: Some(&format!("file://{}", sig_path.display())),
+                },
+                version: Some("1.0"),
+                description: "",
+                license_hint: "MIT",
+            },
+        )
+        .unwrap();
+
+        let att = outcome.attestation.expect("gpg mode records an attestation");
+        assert_eq!(att.verified_by, "gpg");
+        assert_eq!(att.source_name, "att");
+        assert_eq!(att.sha256, outcome.sha256);
+        assert!(!att.key_fpr.is_empty());
+        assert!(!att.key_fpr.starts_with("gpg:"), "fpr must be unprefixed");
+        assert!(att.sig_created.is_some(), "sign_detached stamps a creation time");
+    }
+
+    #[test]
+    fn fetch_and_write_stub_sha256_mode_has_no_attestation() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+
+        let body = b"plain-pinned-source\n";
+        let src = tmp.path().join("plain-1.0.tar.gz");
+        std::fs::write(&src, body).unwrap();
+        let sha = {
+            use sha2::{Digest, Sha256};
+            let mut h = Sha256::new();
+            h.update(body);
+            hex::encode(h.finalize())
+        };
+
+        let outcome = fetch_and_write_stub(
+            &dirs,
+            &FetchSpec {
+                name: "plain",
+                url: &format!("file://{}", src.display()),
+                sha256: Some(&sha),
+                verify: VerifyMode::None,
+                version: Some("1.0"),
+                description: "",
+                license_hint: "MIT",
+            },
+        )
+        .unwrap();
+        assert!(outcome.attestation.is_none(), "sha256 pin has no signer");
+    }
+
+    #[test]
+    fn fetch_and_write_stub_gpg_plus_matching_sha256_is_ok_and_attested() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+
+        let body = b"gpg-and-sha\n";
+        let src = tmp.path().join("both-1.0.tar.gz");
+        std::fs::write(&src, body).unwrap();
+        let (signer, armored_pubkey) = make_test_key();
+        let sig_path = tmp.path().join("both-1.0.tar.gz.sig");
+        std::fs::write(&sig_path, sign_detached(&signer, body)).unwrap();
+        let sha = {
+            use sha2::{Digest, Sha256};
+            let mut h = Sha256::new();
+            h.update(body);
+            hex::encode(h.finalize())
+        };
+
+        // A matching sha256 alongside GPG is accepted; GPG still runs and
+        // still produces the attestation (it is not bypassed).
+        let outcome = fetch_and_write_stub(
+            &dirs,
+            &FetchSpec {
+                name: "both",
+                url: &format!("file://{}", src.display()),
+                sha256: Some(&sha),
+                verify: VerifyMode::Gpg {
+                    pubkey_armored: &armored_pubkey,
+                    sig_url: Some(&format!("file://{}", sig_path.display())),
+                },
+                version: Some("1.0"),
+                description: "",
+                license_hint: "MIT",
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome.attestation.unwrap().verified_by, "gpg");
+    }
+
+    #[test]
+    fn fetch_and_write_stub_gpg_plus_mismatched_sha256_fails_closed() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+
+        let body = b"real-signed-bytes\n";
+        let src = tmp.path().join("mism-1.0.tar.gz");
+        std::fs::write(&src, body).unwrap();
+        let (signer, armored_pubkey) = make_test_key();
+        let sig_path = tmp.path().join("mism-1.0.tar.gz.sig");
+        std::fs::write(&sig_path, sign_detached(&signer, body)).unwrap();
+        let wrong_sha =
+            "0000000000000000000000000000000000000000000000000000000000000000";
+
+        let err = fetch_and_write_stub(
+            &dirs,
+            &FetchSpec {
+                name: "mism",
+                url: &format!("file://{}", src.display()),
+                sha256: Some(wrong_sha),
+                verify: VerifyMode::Gpg {
+                    pubkey_armored: &armored_pubkey,
+                    sig_url: Some(&format!("file://{}", sig_path.display())),
+                },
+                version: Some("1.0"),
+                description: "",
+                license_hint: "MIT",
+            },
+        )
+        .unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("disagrees"), "expected cross-check error, got: {msg}");
     }
 
     #[test]

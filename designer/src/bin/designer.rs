@@ -1502,6 +1502,10 @@ fn fetch_and_write_stub(
             return Err(ExitCode::FAILURE);
         }
     };
+    // GPG (when requested) still verified fail-closed inside
+    // fetch_and_write_stub; this CLI path just holds no journal, so
+    // outcome.attestation is not persisted here. The MCP/web seed paths
+    // record it. See docs/design/upstream-signature-attestation.md.
     Ok((outcome.candidate_dir, outcome.sha256, outcome.size))
 }
 

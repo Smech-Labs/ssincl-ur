@@ -2618,6 +2618,21 @@ fn tool_seed_attach_upstream(ctx: &Context<'_>, args: &Value) -> Result<Value, S
         )
         .map_err(|e| format!("update target: {e}"))?;
 
+    // Record the pin-time signature attestation (GPG mode only). The
+    // build path never re-checks it; the journal is the durable record.
+    if let Some(att) = &outcome.attestation {
+        ctx.journal
+            .record_source_attestation(&crate::rows::SourceAttestationRow {
+                sha256: att.sha256.clone(),
+                source_name: att.source_name.clone(),
+                verified_by: att.verified_by.clone(),
+                key_fpr: att.key_fpr.clone(),
+                sig_created: att.sig_created.clone(),
+                target_id: Some(target_id_str.clone()),
+            })
+            .map_err(|e| format!("record attestation: {e}"))?;
+    }
+
     // Resolve any open block on this target -- typically the
     // UpstreamUrlMissing one opened by surface_missing_recipe_path.
     // resolve_block returns the target to Building.
