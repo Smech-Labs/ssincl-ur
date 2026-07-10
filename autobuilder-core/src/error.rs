@@ -72,6 +72,14 @@ pub enum Error {
     #[error("recipe.toml: in-tree source dir {path} not found")]
     IntreeSourceMissing { path: PathBuf },
 
+    #[error(
+        "recipe.toml: [[source]] {name:?} carries [source.attestation] but is in-tree; a signature attestation is only meaningful on a fetched remote source"
+    )]
+    SourcesAttestationOnIntree { name: String },
+
+    #[error("recipe.toml: [[source]] {name:?} [source.attestation] {field} must be non-empty")]
+    SourcesAttestationFieldEmpty { name: String, field: &'static str },
+
     #[error("recipe.toml: [[patch]] file must be non-empty")]
     PatchFileEmpty,
 

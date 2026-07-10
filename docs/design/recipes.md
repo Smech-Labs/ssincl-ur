@@ -360,6 +360,33 @@ unpack_to = "."
   `path` (relative to the recipe root). A source declares one shape
   or the other, never both.
 
+An optional `[source.attestation]` sub-table records a pin-time
+upstream signature fact, bound by position to the preceding
+`[[source]]`:
+
+```toml
+[[source]]
+name = "main"
+url = "https://ftp.gnu.org/gnu/hello/hello-1.0.0.tar.gz"
+sha256 = "3be4a26d825ffdfda52a56fc43246456989a3630093cced3fbddf4771ee58a70"
+
+[source.attestation]
+verified_by = "gpg"                     # verification method
+key_fpr = "8A1F9A6C..."                 # signing-key fingerprint
+sig_created = "2026-01-04T00:00:00Z"    # optional; from the sig packet
+```
+
+- `verified_by` and `key_fpr` are required and non-empty; `sig_created`
+  is optional (absent when the signature packet carried no creation
+  time). Only valid on a **remote** source -- an in-tree source has no
+  upstream signature, so an attestation there is a hard parse error.
+- The build path parses and carries the fact but **never re-verifies**
+  it (re-checking a signature reads the wall clock for key expiry and
+  would break hermetic offline rebuild). The signature is verified once
+  at pin time; the emit step binds the fact into the signed manifest,
+  which is the trust anchor the co-located `upstream-key.asc` lacks.
+  Full rationale: [`upstream-signature-attestation.md`](upstream-signature-attestation.md).
+
 ### `[[patch]]` -- patch series
 
 An array-of-tables, one block per patch, in apply order (R4). Omit
