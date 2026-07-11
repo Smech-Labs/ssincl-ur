@@ -153,6 +153,10 @@ pub fn default_classifier() -> Classifier {
             Rule::fixed("/usr/lib*/*.so", "lib"),
             Rule::fixed("/usr/lib*/lib*.la", "dev"),
             Rule::fixed("/usr/lib*/pkgconfig/**", "dev"),
+            // Arch-independent .pc files (xorgproto, wayland-protocols,
+            // ...) install to the datadir pkgconfig tree. Same build-time
+            // consumers as the libdir ones; dev, not data.
+            Rule::fixed("/usr/share/pkgconfig/**", "dev"),
             // CMake package-config exports are build-time consumers
             // (find_package); needed to compile against the lib, never at
             // runtime. dev, not bin/data.

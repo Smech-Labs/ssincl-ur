@@ -113,6 +113,17 @@ fn dev_headers_and_pkgconfig() {
 }
 
 #[test]
+fn dev_datadir_pkgconfig() {
+    // Arch-independent .pc files (xorgproto, wayland-protocols) install
+    // to /usr/share/pkgconfig, not the libdir tree. Still dev.
+    let c = default_classifier();
+    let files = vec![reg("/usr/share/pkgconfig/xorgproto.pc")];
+    let out = classify_all(&c, &files);
+    assert_eq!(out.len(), 1);
+    assert_eq!(paths_in(&out, "dev"), vec!["/usr/share/pkgconfig/xorgproto.pc"]);
+}
+
+#[test]
 fn aclocal_macros_land_in_dev() {
     // aclocal `.m4` macros are build-time-only: other packages'
     // autoreconf reads them. They ship in dev, not data.
