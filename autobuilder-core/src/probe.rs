@@ -72,15 +72,15 @@ pub struct BuildEnv {
     pub probe_args: Vec<String>,
 
     /// Library directory name for the assembled sysroot (typically
-    /// `"lib64"` or `"lib"`). Probes thread this into their
-    /// `--libdir` / `-DCMAKE_INSTALL_LIBDIR` / equivalent flags so
-    /// installed files land in the directory the `filesystem`
-    /// recipe declared.
+    /// `"lib"`, or `"lib64"` for a legacy multilib filesystem).
+    /// Probes thread this into their `--libdir` /
+    /// `-DCMAKE_INSTALL_LIBDIR` / equivalent flags so installed files
+    /// land in the directory the `filesystem` recipe declared.
     ///
     /// Populated by the pipeline via [`detect_libdir`] from
-    /// [`Self::sysroot`]; defaults to `"lib64"` (urlinux x86_64
-    /// convention) when no sysroot is present. Test fixtures that
-    /// don't care can use `"lib64"`.
+    /// [`Self::sysroot`]; defaults to `"lib"` (the canonical libdir)
+    /// when no sysroot is present. Test fixtures that don't care can
+    /// use `"lib"`.
     pub libdir: String,
 
     /// When true, probes invoke the underlying build system
@@ -128,33 +128,33 @@ pub struct BuildEnv {
 }
 
 /// Decide the libdir name for the assembled sysroot, by reading the
-/// shape the `filesystem` recipe materialized. urlinux's filesystem
-/// ships both `/usr/lib` and `/usr/lib64` as real dirs and writes
-/// `--libdir=lib64`; an Arch-style filesystem could ship only
-/// `/usr/lib` as a real dir (with `/usr/lib64` as a symlink), in
-/// which case this returns `"lib"`. The mechanism doesn't decide;
-/// it reads what the recipe declared.
+/// shape the `filesystem` recipe materialized. urlinux is lib-only:
+/// the filesystem ships `/usr/lib` as the single real libdir and
+/// `/usr/lib64` as a symlink into it, so this returns `"lib"`. A
+/// legacy multilib filesystem that shipped a real `/usr/lib64` (with
+/// `/usr/lib` absent or a symlink) would still get `"lib64"`. The
+/// mechanism doesn't decide; it reads what the recipe declared.
 ///
 /// Rule:
-/// 1. `<sysroot>/usr/lib64` is a real directory (not a symlink) -> `"lib64"`.
-/// 2. `<sysroot>/usr/lib` is a real directory (not a symlink)   -> `"lib"`.
-/// 3. Otherwise (no sysroot, neither dir exists, both symlinks)  -> `"lib64"`.
+/// 1. `<sysroot>/usr/lib` is a real directory (not a symlink)   -> `"lib"`.
+/// 2. `<sysroot>/usr/lib64` is a real directory (not a symlink) -> `"lib64"`.
+/// 3. Otherwise (no sysroot, neither dir exists, both symlinks)  -> `"lib"`.
 ///
-/// The fallback is `lib64` because urlinux is x86_64-only today
-/// and lib64 is the FHS-correct primary for that arch. Callers
-/// who want stricter behaviour (error on missing sysroot, error
-/// when both are symlinks) can layer that on top.
+/// The fallback is `lib` because no current package installs to
+/// `lib64`; lib is the canonical libdir. Callers who want stricter
+/// behaviour (error on missing sysroot, error when both are
+/// symlinks) can layer that on top.
 pub fn detect_libdir(sysroot: Option<&Path>) -> String {
     let Some(root) = sysroot else {
-        return "lib64".to_string();
+        return "lib".to_string();
     };
-    if is_real_dir(&root.join("usr/lib64")) {
-        return "lib64".to_string();
-    }
     if is_real_dir(&root.join("usr/lib")) {
         return "lib".to_string();
     }
-    "lib64".to_string()
+    if is_real_dir(&root.join("usr/lib64")) {
+        return "lib64".to_string();
+    }
+    "lib".to_string()
 }
 
 fn is_real_dir(p: &Path) -> bool {
@@ -208,8 +208,8 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn detect_libdir_none_sysroot_falls_back_to_lib64() {
-        assert_eq!(detect_libdir(None), "lib64");
+    fn detect_libdir_none_sysroot_falls_back_to_lib() {
+        assert_eq!(detect_libdir(None), "lib");
     }
 
     #[test]
@@ -218,16 +218,16 @@ mod tests {
     }
 
     #[test]
-    fn detect_libdir_returns_lib64_when_usr_lib64_is_real_dir() {
+    fn detect_libdir_returns_lib64_when_only_usr_lib64_is_real_dir() {
+        // Legacy multilib filesystem: real /usr/lib64, no real /usr/lib.
         let td = TempDir::new().unwrap();
         std::fs::create_dir_all(td.path().join("usr/lib64")).unwrap();
-        std::fs::create_dir_all(td.path().join("usr/lib")).unwrap();
         assert_eq!(detect_libdir(Some(td.path())), "lib64");
     }
 
     #[test]
     fn detect_libdir_returns_lib_when_usr_lib64_is_symlink_and_usr_lib_is_real() {
-        // Arch-style filesystem layout.
+        // urlinux lib-only layout: real /usr/lib, /usr/lib64 -> lib.
         let td = TempDir::new().unwrap();
         std::fs::create_dir_all(td.path().join("usr/lib")).unwrap();
         symlink("lib", td.path().join("usr/lib64")).unwrap();
@@ -235,33 +235,31 @@ mod tests {
     }
 
     #[test]
-    fn detect_libdir_falls_back_to_lib64_when_neither_dir_present() {
+    fn detect_libdir_falls_back_to_lib_when_neither_dir_present() {
         let td = TempDir::new().unwrap();
         std::fs::create_dir_all(td.path().join("usr")).unwrap();
-        assert_eq!(detect_libdir(Some(td.path())), "lib64");
+        assert_eq!(detect_libdir(Some(td.path())), "lib");
     }
 
     #[test]
-    fn detect_libdir_falls_back_to_lib64_when_both_are_symlinks() {
+    fn detect_libdir_falls_back_to_lib_when_both_are_symlinks() {
         // Degenerate layout (no filesystem recipe yet): nothing to
-        // decide from. Default to the x86_64 convention.
+        // decide from. Default to the canonical lib.
         let td = TempDir::new().unwrap();
         std::fs::create_dir_all(td.path().join("usr")).unwrap();
         // Both symlinks point at nonexistent targets -- still symlinks,
         // still not real dirs.
         symlink("nowhere", td.path().join("usr/lib")).unwrap();
         symlink("nowhere", td.path().join("usr/lib64")).unwrap();
-        assert_eq!(detect_libdir(Some(td.path())), "lib64");
+        assert_eq!(detect_libdir(Some(td.path())), "lib");
     }
 
     #[test]
-    fn detect_libdir_prefers_lib64_when_both_are_real_dirs() {
-        // urlinux's filesystem recipe ships both as real dirs; the
-        // policy is lib64-is-the-canonical, and the detector
-        // matches that by checking lib64 first.
+    fn detect_libdir_prefers_lib_when_both_are_real_dirs() {
+        // lib is canonical; the detector checks lib first.
         let td = TempDir::new().unwrap();
         std::fs::create_dir_all(td.path().join("usr/lib")).unwrap();
         std::fs::create_dir_all(td.path().join("usr/lib64")).unwrap();
-        assert_eq!(detect_libdir(Some(td.path())), "lib64");
+        assert_eq!(detect_libdir(Some(td.path())), "lib");
     }
 }

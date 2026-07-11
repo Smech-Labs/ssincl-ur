@@ -194,7 +194,7 @@ mod tests {
             staging: PathBuf::from("/staging"),
             sysroot: None,
             probe_args: Vec::new(),
-            libdir: "lib64".into(),
+            libdir: "lib".into(),
             serial: false,
             hardening: true,
             host_source_tree: None,

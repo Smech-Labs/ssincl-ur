@@ -1038,7 +1038,7 @@ args = ["$jobs_flag"]
     fn vars() -> BTreeMap<String, String> {
         let mut m = BTreeMap::new();
         m.insert("prefix".into(), "/usr".into());
-        m.insert("libdir".into(), "lib64".into());
+        m.insert("libdir".into(), "lib".into());
         m
     }
 
@@ -1210,7 +1210,7 @@ args = ["$jobs_flag"]
     #[test]
     fn subst_handles_braces_and_dollar_escape() {
         let v = vars();
-        assert_eq!(subst("$prefix/$libdir", &v).unwrap(), "/usr/lib64");
+        assert_eq!(subst("$prefix/$libdir", &v).unwrap(), "/usr/lib");
         assert_eq!(subst("${prefix}-x", &v).unwrap(), "/usr-x");
         assert_eq!(subst("a$$b", &v).unwrap(), "a$b");
         assert!(matches!(
@@ -1232,13 +1232,13 @@ args = ["$jobs_flag"]
     fn subst_quoted_handles_braces_and_escape() {
         let v = vars();
         // ${name} braced form.
-        assert_eq!(subst_quoted("-L${libdir}", &v).unwrap(), "-L'lib64'");
+        assert_eq!(subst_quoted("-L${libdir}", &v).unwrap(), "-L'lib'");
         // $$ is a literal dollar, not a variable reference.
         assert_eq!(subst_quoted("price=$$5", &v).unwrap(), "price=$5");
         // Both forms in one template.
         assert_eq!(
             subst_quoted("${prefix}/$libdir", &v).unwrap(),
-            "'/usr'/'lib64'"
+            "'/usr'/'lib'"
         );
     }
 
@@ -1290,7 +1290,7 @@ args = ["check"]
             staging: PathBuf::from("/staging"),
             sysroot: None,
             probe_args: vec![],
-            libdir: "lib64".into(),
+            libdir: "lib".into(),
             serial: false,
             hardening: false,
             host_source_tree: None,
@@ -1314,7 +1314,7 @@ args = ["check"]
             staging: std::path::PathBuf::from("/staging"),
             sysroot: None,
             probe_args: vec![],
-            libdir: "lib64".into(),
+            libdir: "lib".into(),
             serial: false,
             hardening: false,
             host_source_tree: None,
@@ -1464,7 +1464,7 @@ command = "/usr/bin/make"
             staging: PathBuf::from("/staging"),
             sysroot: None,
             probe_args: vec![],
-            libdir: "lib64".into(),
+            libdir: "lib".into(),
             serial: false,
             hardening: false,
             host_source_tree: None,
@@ -1508,7 +1508,7 @@ command = "/usr/bin/make"
             staging: PathBuf::from("/staging"),
             sysroot: None,
             probe_args: vec![],
-            libdir: "lib64".into(),
+            libdir: "lib".into(),
             serial: false,
             hardening,
             host_source_tree: None,
@@ -1549,7 +1549,7 @@ command = "/usr/bin/make"
             staging: PathBuf::from("/staging"),
             sysroot: None,
             probe_args: vec![],
-            libdir: "lib64".into(),
+            libdir: "lib".into(),
             serial: false,
             hardening: true,
             host_source_tree: None,
@@ -1602,7 +1602,7 @@ command = "/usr/bin/make"
             staging: PathBuf::from("/staging"),
             sysroot: None,
             probe_args: vec![],
-            libdir: "lib64".into(),
+            libdir: "lib".into(),
             serial: false,
             hardening: true,
             host_source_tree: None,
@@ -1652,7 +1652,7 @@ command = "/usr/bin/make"
             staging: PathBuf::from("/staging"),
             sysroot: None,
             probe_args: vec![],
-            libdir: "lib64".into(),
+            libdir: "lib".into(),
             serial: false,
             hardening: true,
             host_source_tree: None,
@@ -1785,7 +1785,7 @@ command = "/usr/bin/make"
             staging: PathBuf::from("/staging"),
             sysroot: None,
             probe_args: vec![],
-            libdir: "lib64".into(),
+            libdir: "lib".into(),
             serial: false,
             hardening: true,
             host_source_tree: None,
@@ -1852,7 +1852,7 @@ command = "/usr/bin/make"
             staging: PathBuf::from("/staging"),
             sysroot: None,
             probe_args: vec!["-f".into(), "Makefile.custom".into()],
-            libdir: "lib64".into(),
+            libdir: "lib".into(),
             serial: false,
             hardening: true,
             host_source_tree: None,
