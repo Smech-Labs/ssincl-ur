@@ -20,6 +20,9 @@ ulid = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# Shared version primitive: the total-order comparator + range match, and
+# the Lua line/branch projection used for CVE applicability tiering.
+version-line = { path = "../version-line" }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -28,7 +28,10 @@ pub use journal::{
     open_in_memory, open_or_init, promotion_gate, scan,
 };
 pub use model::{Applicability, CveStatus, Severity, ecosystem_is_authoritative};
-pub use version::{applicability, branch, compare, in_range};
+pub use version::applicability;
+// The comparator + range match now live in the shared version-line crate;
+// re-export so existing consumers (cve-watcher) keep importing them here.
+pub use version_line::{compare, in_range};
 
 use serde::{Deserialize, Serialize};
 

@@ -15,8 +15,10 @@ use ulid::Ulid;
 
 use crate::error::Error;
 use crate::id::GroupId;
+use version_line::{DEFAULT_LINE, compare, in_range};
+
 use crate::model::{Applicability, CveStatus, Severity, ecosystem_is_authoritative};
-use crate::version::{applicability, compare, in_range};
+use crate::version::applicability;
 use crate::{
     CveDetail, CveGroup, CveRef, CveScanResult, CveVerdict, Exposure, PromotionBlocked,
 };
@@ -171,7 +173,7 @@ fn query_matches(
         {
             continue;
         }
-        let (applicability, _branch_fix) = applicability(version, &acc.ranges);
+        let (applicability, _branch_fix) = applicability(version, &acc.ranges, DEFAULT_LINE);
         out.push(MatchRow {
             osv_id,
             cve_aliases: acc.cve_aliases,
@@ -725,7 +727,7 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
         // the same branch-aware view `scan` uses.
         let record_ranges: Vec<(Option<String>, Option<String>)> =
             rows.iter().map(|r| (r.3.clone(), r.4.clone())).collect();
-        let (applicability, branch_fix) = applicability(&group.version, &record_ranges);
+        let (applicability, branch_fix) = applicability(&group.version, &record_ranges, DEFAULT_LINE);
         let cve_aliases = aliases.as_deref().map(parse_csv).unwrap_or_default();
         let (epss_score, epss_percentile) = epss_for(conn, &cve_aliases)?;
         let kev = any_kev(conn, &cve_aliases)?;
