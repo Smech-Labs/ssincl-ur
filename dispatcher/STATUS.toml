@@ -4,6 +4,17 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-07-04"
 notes = """
+2026-07-11 (later): pins deletion handled (commit 0ad711f7). Partial deletion
+already worked (full-replace roll drops a name). Closed the empty case: when a
+repo's last built+pinned name is deleted/retracted, the reconciler now CLEARS
+the stale pointer to {"pins":{}} (ReconcileAction::Cleared + StageRepoPublisher::
+clear_provisional_pins) instead of leaving it advertising a 404. No false-clears:
+built_nvrs returns Result (absent targets.json=Ok(empty) legit; unreadable=Err ->
+repo skipped), and a wholesale registry.toml deletion is a load error -> skipped.
+--check reports removals (X -> (absent)). Registry change detection = fresh
+autobuilder_deps::load each reconcile tick (poll on converge interval), NOT
+mtime/inotify. Verified e2e + unit/integration tests.
+
 2026-07-11 (later): the verbatim-vs-lagged pin discrepancy is RESOLVED --
 built-ness gating landed (commit 0b0725c2, docs 577ee397). provisional_pins.json
 now only names N-V-Rs the repo has built: gate_pins clamps the registry pin to
