@@ -109,10 +109,11 @@ impl Repo {
     /// - A `data/<sha>` blob that already exists is left in place;
     ///   if its content sha differs from `artifact.sha256`, that
     ///   is a hard error (sha collision sanity check).
-    /// - A `pins` entry naming an `N-V-R` with no build present in
-    ///   `pkgs/` is carried in `provisional_pins.json` but omitted
-    ///   from the current `targets.json` (the repo-lags-registry
-    ///   case); it is not an error.
+    /// - The `pins` map is recorded verbatim -- repo-server does not
+    ///   check built-ness. Built-ness gating (never advertise an
+    ///   N-V-R the repo has not built) is the producer's job, applied
+    ///   before the map arrives here; see design/repo.md "Producing
+    ///   the provisional set".
     pub fn publish_layer(&mut self, items: &[PublishItem],
                          pins: &PinSet)
         -> Result<Outcome, Error>;
@@ -159,9 +160,10 @@ pub struct PublishItem {
 
 pub struct PinSet {
     /// name -> current N-V-R, authoritative from the dispatcher's
-    /// registry context. One pin per name; no `consume_from`
-    /// resolution (pins never cross repos). A pin may name an
-    /// N-V-R the repo has not built yet (repo-lags-registry).
+    /// registry context and already built-ness-gated by it (the
+    /// dispatcher clamps to a built N-V-R / omits unbuilt names). One
+    /// pin per name; no `consume_from` resolution (pins never cross
+    /// repos). repo-server records whatever it is given.
     pub current: BTreeMap<String, Nvr>,
 }
 
@@ -201,11 +203,12 @@ shape.
   `targets.json`. A release bump replaces a name's current keys;
   it does not append to the signed hot path. See `design/repo.md`,
   "`targets.json` (current) vs `archive.json` (history)".
-- **The pin is recorded, never derived.** The current set and
-  `provisional_pins.json` come from the caller-supplied `PinSet`;
-  this crate never picks a version by max-over-repo. A pin that
-  names an unbuilt `N-V-R` is honored as provisional-only
-  (repo-lags-registry), not an error.
+- **The pin is recorded, never derived or gated.** The current set
+  and `provisional_pins.json` come from the caller-supplied `PinSet`
+  verbatim; this crate never picks a version by max-over-repo and
+  never checks built-ness. Built-ness gating (clamp to a built
+  N-V-R, omit unbuilt names) is the producer's responsibility,
+  applied before the map reaches this crate.
 - **Atomic TUF metadata rotation.** `metadata/.tmp/` writes
   complete + fsync first, then atomic rename onto
   `metadata/<role>.json`.

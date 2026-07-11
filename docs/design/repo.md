@@ -74,7 +74,7 @@ A **pin** is the single current `N-V-R` for a package name `N` within one repo. 
 - **Downgrade and upgrade are one operation: "move to current".** A client follows the pin wherever it points, up or down. A pin that resolves below an installed version is a legitimate move, never refused.
 - **One pin per (name, repo).** No "latest stable / latest dev" fan-out; a repo has exactly one current `N-V-R` per name. Stream/channel semantics, if ever wanted, are a higher composition-layer concern, not a repo concept.
 - **Pins never cross repos.** A repo's pins describe only its own contents; the pins file never resolves `consume_from` or the registry consume graph. Cross-repo layering (a stack where one repo overlays another) is resolved by the *consumer* reading each configured repo's pins, not baked into any single repo's file.
-- **The repo lags the registry, deliberately.** The pinned version is authoritative from the registry and may name a version the repo has not built yet. Until that build publishes, the repo's pin stays on the previous built version. The pin honestly reflects "the registry-pinned version that actually has a build here, at its latest release". The lag closes when the build lands.
+- **The repo lags the registry, deliberately (built-ness gating).** The registry's pin is authoritative, but the pointer only ever names an N-V-R this repo has actually built. So the published pin is the registry-pinned version at its latest *built* release; if the registry has moved the pin to a version this repo has not built at all, the name is omitted from the pointer until that build lands. The pointer never names an unbuilt N-V-R (a consumer that follows it never `404`s) and never a version other than the registry's current pin. The lag closes when the build lands. See "Producing the provisional set" below.
 
 ### `targets.json` (current) vs `archive.json` (history)
 
@@ -111,13 +111,15 @@ The final tier always works because the pin set is a subset of what `targets.jso
 
 `repo-server` is the write primitive: it records a *supplied* pin map into `provisional_pins.json` and the current `targets.json`, and hash-pins `archive.json`. It does **not** choose versions -- max-over-repo is wrong (a repo may hold `2.4.0-3` while the registry deliberately pins the name at `2.3.2`).
 
-The **dispatcher** supplies the pins, because it holds the registry context. Each name's value is level-triggered:
+The **dispatcher** supplies the pins, because it holds the registry context. It computes each name's value by clamping the registry pin to what the repo has actually built (**built-ness gating**), so the pointer never advertises an N-V-R that would `404` for a consumer that follows it. For a name `N` the registry pins at `(V, R)`, given the repo's built set for `N`:
 
 ```
-version(N) = registry_version(N)              if the repo has a build of it
-           = last built registry-pinned ver   otherwise                # the lag
-release(N) = latest built release of version(N)                        # monotonic
+(V, R)          if (V, R) is built
+(V, max r)      else if V is built at some release r     # the lag: pinned version, latest built release
+omit N          else                                     # pinned version not built here yet
 ```
+
+This never names an unbuilt N-V-R, and never a version other than the registry's current pin -- a downgrade to a version this repo has not built omits the name rather than falling back to a higher built version (which would reintroduce the max-over-repo bug). The built set is the repo's own signed `targets.json` (`pkgs/` keys); gating is the producer's job, applied before the map reaches `repo-server`, which records the supplied (already-gated) map verbatim.
 
 Because a pin can move with no new build (re-pin to a version already present, including a downgrade to an existing `N-V-R`), the provisional set and the `targets.json` re-roll are re-emitted on a **registry-pin change**, not only on a publish. This is a reconcile over `(registry pin AND built set)` -- the same shape as the bump-watcher ABI reconciler.
 

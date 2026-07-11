@@ -547,8 +547,12 @@ fn empty_layer_with_pins_is_a_reconcile_not_a_noop() {
 }
 
 #[test]
-fn pin_naming_an_unbuilt_nvr_is_still_recorded() {
-    // repo-lags-registry: the registry pins a version the repo has not built.
+fn pin_naming_an_unbuilt_nvr_is_recorded_verbatim() {
+    // repo-server is a verbatim recorder: it does NOT check built-ness. It
+    // writes whatever PinSet it is handed. Built-ness gating (never advertise
+    // an unbuilt N-V-R) is the dispatcher's job, applied before the map gets
+    // here -- so in production this crate never sees an unbuilt pin, but the
+    // contract is "record what you are given".
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();
     let signer = fresh_signer();

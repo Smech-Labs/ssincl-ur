@@ -154,9 +154,9 @@ Publish sequence for a single layer:
 
 3. Build the new TUF metadata (in memory):
      - append the new manifest entries to archive.json (full history)
-     - new provisional_pins.json = the dispatcher-supplied current map
-       (name -> N-V-R; may name a version not yet built here --
-       repo-lags-registry)
+     - new provisional_pins.json = the dispatcher-supplied current map,
+       gated to built-ness (each pin clamped to a built N-V-R, unbuilt
+       names omitted -- see "Provisional pins" below)
      - new targets.json = the current-pin entries that have a build
        present, PLUS the archive.json hash and the
        provisional_pins.json hash as targets. This is the bounded
@@ -215,22 +215,29 @@ semantics are the registry-pin model from [`repo.md`](repo.md) ("The pin
 is a named pointer"); this section only records who supplies the map and
 when it is re-rolled.
 
-- **The dispatcher supplies the map.** repo-server records; it never
-  chooses versions. The dispatcher holds the registry context, so it is
-  the only component that knows the authoritative current `N-V-R` per
-  name. Each entry:
+- **The dispatcher supplies the map, gated on built-ness.** repo-server
+  records the supplied map verbatim; it never chooses versions. The
+  dispatcher holds the registry context, and clamps each registry pin to
+  what the repo has actually built so the pointer never advertises an
+  unbuilt N-V-R (one that would `404`). For a name `N` the registry pins
+  at `(V, R)`:
 
   ```
-  version(N) = registry_version(N)            if the repo has a build of it
-             = last built registry-pinned ver  otherwise            # the lag
-  release(N) = latest built release of version(N)                   # monotonic
+  (V, R)        if (V, R) is built                # registry pins N at (V, R)
+  (V, max r)    else if V is built at release r   # the lag: pinned version, latest built release
+  omit N        else                              # pinned version not built here yet
   ```
+
+  The built set is the repo's own signed `targets.json` (`pkgs/` keys).
+  Omitting (rather than falling back to a different built version) keeps
+  the invariant that the pointer never names a version other than the
+  registry's current pin.
 
 - **Not max-over-repo.** A stage repo routinely holds a higher `N-V-R`
   than the current pin (a newer build that the registry has not pinned,
   or an old build lingering before GC -- see [Retention](#retention)).
-  The pin is the registry's authoritative pointer, so `provisional_pins`
-  carries the registry-pinned version, never `max(pkgs/<N>/...)`.
+  The pin is the registry's authoritative pointer clamped to a built
+  release, never `max(pkgs/<N>/...)`.
 
 - **Re-rolled on a registry-pin change, not only on a publish.** A pin
   can move with no new artifact (re-pin to a version already built,
