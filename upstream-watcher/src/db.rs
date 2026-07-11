@@ -310,6 +310,18 @@ impl Db {
         Ok(n > 0)
     }
 
+    /// Repoint a tracked row at a moved recipe dir (e.g. a recipe
+    /// migrated base -> common). Leaves last_seen, the monitoring trail,
+    /// and every curation column alone -- so a repo move never triggers a
+    /// re-submission. Caller guarantees the row exists.
+    pub fn set_recipe_dir(&self, name: &str, recipe_dir: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE upstreams SET recipe_dir = ?2 WHERE name = ?1",
+            params![name, recipe_dir],
+        )?;
+        Ok(())
+    }
+
     /// Advance the idempotency-critical last-seen version. Caller
     /// guarantees the row exists (it was discovered by backfill first).
     pub fn set_last_seen(&self, name: &str, last_seen: &str) -> Result<(), Error> {

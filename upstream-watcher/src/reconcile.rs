@@ -1,18 +1,28 @@
 //! Backfill reconcile + the DB-row -> [`WatchEntry`] builder.
 //!
-//! Watch-by-default: [`reconcile`] scans the canonical recipe registry
-//! and inserts a watch row for every recipe not already tracked, so a
+//! Watch-by-default, registry-authoritative: [`reconcile`] reads each
+//! repo's `registry.toml` (NOT the on-disk recipe dirs) and, taking the
+//! union of every `[[recipe]]` entry across all roots as the membership
+//! set, inserts a watch row for every recipe not already tracked. So a
 //! newly promoted package is watched within one backfill interval with
-//! no coupling to the promotion path. Inference (github.com url ->
-//! GitHub; else Anitya by name; source-less -> `unwatchable`) is the
-//! same `generate::infer` the old seeding generator used. Existing rows
-//! are never disturbed -- their last_seen, monitoring trail, manual
-//! overrides, and disable decisions survive every reconcile.
+//! no coupling to the promotion path. Membership comes from the registry
+//! because a recipe moved between repos (base -> common) leaves a hollow
+//! source dir behind, and only the registry says which repo now owns it.
+//!
+//! Three reconcile actions per pass, all non-destructive to curation:
+//!   - a member with no row is inferred (github.com url -> GitHub;
+//!     crates.io -> CratesIo; else Anitya by name; source-less ->
+//!     `unwatchable`) and inserted;
+//!   - a tracked member whose registry recipe_dir moved is repointed in
+//!     place (last_seen + trail survive -- a repo move never re-submits);
+//!   - a tracked row for a recipe in NO registry is auto-retired
+//!     (`disabled`, reversible). Rows an operator disabled are left be.
 //!
 //! [`watch_entry`] rebuilds the runtime poll spec from a watched row,
 //! replacing the watch-config TOML parser's entry construction.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::config::{SourceKind, WatchConfig};
@@ -22,60 +32,134 @@ use crate::generate::{GenKind, infer};
 use crate::track::Track;
 use crate::watchfile::WatchEntry;
 
+const RETIRE_REASON: &str = "auto-retired: recipe not in any registry";
+
 /// What one backfill pass did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ReconcileReport {
-    /// Recipe directories scanned.
+    /// Recipes declared across all registries (the membership union).
     pub scanned: usize,
     /// Names newly inserted this pass (already-tracked recipes are not
     /// listed -- they were left untouched).
     pub inserted: Vec<String>,
+    /// Names whose recipe dir moved repos and were repointed in place.
+    pub repointed: Vec<String>,
+    /// Names auto-retired this pass (no longer in any registry).
+    pub retired: Vec<String>,
 }
 
-/// Scan `recipe_root` and upsert a watch row for every recipe absent
-/// from `db`. `now` is an ISO-8601 stamp for the `added_at` column.
-pub fn reconcile(db: &Db, recipe_root: &Path, now: &str) -> Result<ReconcileReport, Error> {
-    let mut names = Vec::new();
-    let dir = std::fs::read_dir(recipe_root).map_err(|source| Error::Read {
-        path: recipe_root.to_path_buf(),
+/// One `[[recipe]]` line from a `registry.toml`: just the membership,
+/// deliberately not the full recipe/source graph (that would couple us
+/// to autobuilder-core -- forbidden for this crate).
+#[derive(serde::Deserialize)]
+struct RegistryDoc {
+    #[serde(default, rename = "recipe")]
+    recipes: Vec<RegistryRecipe>,
+}
+
+#[derive(serde::Deserialize)]
+struct RegistryRecipe {
+    path: String,
+}
+
+/// Read `<root>/registry.toml` and resolve each `[[recipe]] path` to an
+/// absolute recipe dir keyed by its terminal directory name (which the
+/// designer target and state row key on).
+fn registry_members(root: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
+    let manifest = root.join("registry.toml");
+    let text = std::fs::read_to_string(&manifest).map_err(|source| Error::Read {
+        path: manifest.clone(),
         source,
     })?;
-    for entry in dir {
-        let entry = entry.map_err(|source| Error::Read {
-            path: recipe_root.to_path_buf(),
-            source,
-        })?;
-        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            names.push(entry.file_name().to_string_lossy().into_owned());
+    let doc: RegistryDoc = toml::from_str(&text).map_err(|source| Error::Parse {
+        path: manifest,
+        source,
+    })?;
+    let mut out = Vec::new();
+    for rec in doc.recipes {
+        let recipe_dir = root.join(&rec.path);
+        let Some(name) = recipe_dir.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        out.push((name.to_string(), recipe_dir));
+    }
+    Ok(out)
+}
+
+/// Reconcile the DB against the union of every `registry.toml` under
+/// `roots`. `now` is an ISO-8601 stamp for the `added_at` column.
+pub fn reconcile(db: &Db, roots: &[PathBuf], now: &str) -> Result<ReconcileReport, Error> {
+    // Authoritative membership: union across registries. First root wins
+    // on a duplicate name (base is passed before common).
+    let mut members: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for root in roots {
+        for (name, recipe_dir) in registry_members(root)? {
+            members.entry(name).or_insert(recipe_dir);
         }
     }
-    names.sort();
 
     let mut report = ReconcileReport {
-        scanned: names.len(),
-        inserted: Vec::new(),
+        scanned: members.len(),
+        ..Default::default()
     };
-    for name in names {
-        let recipe_dir = recipe_root.join(&name).display().to_string();
-        let (state, backend, param, extra) = match infer(recipe_root, &name)? {
-            GenKind::Github(repo) => (WatchState::Watched, "github", Some(repo), None),
-            GenKind::CratesIo(crate_name) => {
-                (WatchState::Watched, "cratesio", Some(crate_name), None)
+
+    for (name, recipe_dir) in &members {
+        let recipe_dir_s = recipe_dir.display().to_string();
+        match db.get(name)? {
+            None => {
+                // infer joins recipe_root + name, so hand it the dir's parent.
+                let parent = recipe_dir.parent().unwrap_or(recipe_dir);
+                let (state, backend, param, extra) = classify(infer(parent, name)?);
+                let row = UpstreamRow::discovered(
+                    name.clone(),
+                    recipe_dir_s,
+                    state,
+                    backend,
+                    param,
+                    extra,
+                    now,
+                );
+                if db.insert_if_absent(&row)? {
+                    report.inserted.push(name.clone());
+                }
             }
-            GenKind::Anitya { distro, package } => {
-                (WatchState::Watched, "anitya", Some(package), distro)
+            Some(row) if row.recipe_dir != recipe_dir_s => {
+                db.set_recipe_dir(name, &recipe_dir_s)?;
+                report.repointed.push(name.clone());
             }
-            GenKind::Index { url, pattern } => (WatchState::Watched, "index", Some(url), pattern),
-            // infer never returns Excluded (that is overrides-only); a
-            // source-less or unreadable recipe is unwatchable.
-            GenKind::Skipped(_) | GenKind::Excluded => (WatchState::Unwatchable, "none", None, None),
-        };
-        let row = UpstreamRow::discovered(name.clone(), recipe_dir, state, backend, param, extra, now);
-        if db.insert_if_absent(&row)? {
-            report.inserted.push(name);
+            Some(_) => {}
         }
     }
+
+    // Prune: retire a tracked row whose recipe left every registry.
+    // Reversible (state -> disabled with a reason); operator-disabled
+    // rows carry their own reason and are untouched.
+    for row in db.list()? {
+        if members.contains_key(&row.name) {
+            continue;
+        }
+        if row.state == WatchState::Disabled {
+            continue;
+        }
+        db.disable(&row.name, RETIRE_REASON)?;
+        report.retired.push(row.name);
+    }
+
     Ok(report)
+}
+
+fn classify(kind: GenKind) -> (WatchState, &'static str, Option<String>, Option<String>) {
+    match kind {
+        GenKind::Github(repo) => (WatchState::Watched, "github", Some(repo), None),
+        GenKind::CratesIo(crate_name) => (WatchState::Watched, "cratesio", Some(crate_name), None),
+        GenKind::Anitya { distro, package } => {
+            (WatchState::Watched, "anitya", Some(package), distro)
+        }
+        GenKind::Index { url, pattern } => (WatchState::Watched, "index", Some(url), pattern),
+        // infer never returns Excluded (that is overrides-only); a
+        // source-less or unreadable recipe is unwatchable.
+        GenKind::Skipped(_) | GenKind::Excluded => (WatchState::Unwatchable, "none", None, None),
+    }
 }
 
 /// One-time migration: fold the pre-DB per-upstream TOML state into the
@@ -216,6 +300,17 @@ mod tests {
         std::fs::write(d.join("recipe.toml"), body).unwrap();
     }
 
+    /// Write a `registry.toml` at `root` declaring each `name` as
+    /// `[[recipe]] path = "<name>"` (the fixture plants recipes flat, not
+    /// under a `recipes/` subdir; the reconcile resolves paths verbatim).
+    fn write_registry(root: &Path, names: &[&str]) {
+        let mut s = String::from("[registry]\nname=\"test\"\n\n");
+        for n in names {
+            s.push_str(&format!("[[recipe]]\npath = \"{n}\"\n\n"));
+        }
+        std::fs::write(root.join("registry.toml"), s).unwrap();
+    }
+
     fn registry() -> tempfile::TempDir {
         let dir = tempdir().unwrap();
         let root = dir.path();
@@ -230,7 +325,12 @@ mod tests {
             "[recipe]\nname=\"gnupg\"\nversion=\"2.4.9\"\nrelease=1\n\n[[source]]\nurl=\"https://gnupg.org/ftp/gcrypt/gnupg/gnupg-2.4.9.tar.bz2\"\nsha256=\"0\"\n",
         );
         plant(root, "filesystem", "[recipe]\nname=\"filesystem\"\nversion=\"1\"\nrelease=1\n");
+        write_registry(root, &["rhash", "gnupg", "filesystem"]);
         dir
+    }
+
+    fn roots(reg: &tempfile::TempDir) -> Vec<PathBuf> {
+        vec![reg.path().to_path_buf()]
     }
 
     fn defaults() -> ServiceDefaults {
@@ -245,7 +345,7 @@ mod tests {
     fn reconcile_inserts_every_recipe_watch_by_default() {
         let reg = registry();
         let db = Db::open_in_memory().unwrap();
-        let rep = reconcile(&db, reg.path(), "2026-06-17T00:00:00.000Z").unwrap();
+        let rep = reconcile(&db, &roots(&reg), "2026-06-17T00:00:00.000Z").unwrap();
         assert_eq!(rep.scanned, 3);
         assert_eq!(rep.inserted, vec!["filesystem", "gnupg", "rhash"]);
 
@@ -268,7 +368,7 @@ mod tests {
     fn reconcile_is_idempotent_and_non_destructive() {
         let reg = registry();
         let db = Db::open_in_memory().unwrap();
-        reconcile(&db, reg.path(), "2026-06-17T00:00:00.000Z").unwrap();
+        reconcile(&db, &roots(&reg), "2026-06-17T00:00:00.000Z").unwrap();
         // Operator curation: gnupg remapped to gnupg2 + disabled-then-set.
         db.set_backend("gnupg", "anitya", Some("gnupg2"), Some("Fedora"), Some("{int}.{even}"))
             .unwrap();
@@ -276,7 +376,7 @@ mod tests {
         // filesystem made watchable by a curator.
         db.disable("filesystem", "synthetic, no upstream").unwrap();
 
-        let rep = reconcile(&db, reg.path(), "2026-06-18T00:00:00.000Z").unwrap();
+        let rep = reconcile(&db, &roots(&reg), "2026-06-18T00:00:00.000Z").unwrap();
         assert!(rep.inserted.is_empty(), "rediscovery must not re-insert");
         // Curation survived the second pass untouched.
         let gnupg = db.get("gnupg").unwrap().unwrap();
@@ -287,10 +387,123 @@ mod tests {
     }
 
     #[test]
+    fn membership_is_the_registry_not_leftover_dirs() {
+        // The base->common bug: a hollow source dir left behind after a
+        // move must NOT be watched -- only the registry decides membership.
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        plant(
+            root,
+            "rhash",
+            "[recipe]\nname=\"rhash\"\nversion=\"1.4.6\"\nrelease=1\n\n[[source]]\nurl=\"https://github.com/rhash/RHash/archive/v1.4.6.tar.gz\"\nsha256=\"0\"\n",
+        );
+        // A hollow leftover: on disk but absent from registry.toml.
+        std::fs::create_dir_all(root.join("git/patches")).unwrap();
+        write_registry(root, &["rhash"]);
+
+        let db = Db::open_in_memory().unwrap();
+        let rep = reconcile(&db, &[root.to_path_buf()], "now").unwrap();
+        assert_eq!(rep.scanned, 1);
+        assert_eq!(rep.inserted, vec!["rhash"]);
+        assert!(db.get("git").unwrap().is_none(), "leftover dir must not be watched");
+    }
+
+    #[test]
+    fn reconcile_unions_multiple_registry_roots() {
+        let base = tempdir().unwrap();
+        plant(
+            base.path(),
+            "rhash",
+            "[recipe]\nname=\"rhash\"\nversion=\"1\"\nrelease=1\n\n[[source]]\nurl=\"https://github.com/rhash/RHash/archive/v1.tar.gz\"\nsha256=\"0\"\n",
+        );
+        write_registry(base.path(), &["rhash"]);
+        let common = tempdir().unwrap();
+        plant(
+            common.path(),
+            "rust-rustix",
+            "[recipe]\nname=\"rust-rustix\"\nversion=\"1\"\nrelease=1\n\n[[source]]\nurl=\"https://static.crates.io/crates/rustix/rustix-1.0.0.crate\"\nsha256=\"0\"\n",
+        );
+        write_registry(common.path(), &["rust-rustix"]);
+
+        let db = Db::open_in_memory().unwrap();
+        let rep = reconcile(
+            &db,
+            &[base.path().to_path_buf(), common.path().to_path_buf()],
+            "now",
+        )
+        .unwrap();
+        assert_eq!(rep.scanned, 2);
+        let crate_row = db.get("rust-rustix").unwrap().unwrap();
+        assert_eq!(crate_row.backend, "cratesio");
+        assert_eq!(crate_row.backend_param.as_deref(), Some("rustix"));
+    }
+
+    #[test]
+    fn reconcile_repoints_a_moved_recipe_and_keeps_last_seen() {
+        // git tracked against base, last_seen set; the registry now places
+        // it in common. Reconcile repoints in place -- no re-insert, and
+        // the idempotency-critical last_seen survives (no bump storm).
+        let db = Db::open_in_memory().unwrap();
+        db.insert_if_absent(&UpstreamRow::discovered(
+            "git",
+            "/data/recipes/base/recipes/git",
+            WatchState::Watched,
+            "anitya",
+            Some("git".into()),
+            None,
+            "old",
+        ))
+        .unwrap();
+        db.set_last_seen("git", "2.51.0").unwrap();
+
+        let common = tempdir().unwrap();
+        plant(
+            common.path(),
+            "git",
+            "[recipe]\nname=\"git\"\nversion=\"2.51.0\"\nrelease=1\n\n[[source]]\nurl=\"https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.51.0.tar.xz\"\nsha256=\"0\"\n",
+        );
+        write_registry(common.path(), &["git"]);
+
+        let rep = reconcile(&db, &[common.path().to_path_buf()], "new").unwrap();
+        assert!(rep.inserted.is_empty(), "a move must not re-insert");
+        assert_eq!(rep.repointed, vec!["git"]);
+        let row = db.get("git").unwrap().unwrap();
+        assert_eq!(row.recipe_dir, common.path().join("git").display().to_string());
+        assert_eq!(row.last_seen.as_deref(), Some("2.51.0"), "last_seen preserved");
+        // Second pass is a no-op now that the dir matches.
+        let rep2 = reconcile(&db, &[common.path().to_path_buf()], "newer").unwrap();
+        assert!(rep2.repointed.is_empty());
+    }
+
+    #[test]
+    fn reconcile_retires_a_recipe_gone_from_every_registry() {
+        let reg = registry();
+        let db = Db::open_in_memory().unwrap();
+        reconcile(&db, &roots(&reg), "now").unwrap();
+        // rhash was operator-disabled for its own reason -- must be left be.
+        db.disable("gnupg", "operator paused").unwrap();
+
+        // A registry that no longer lists rhash (dropped from the repo).
+        let shrunk = tempdir().unwrap();
+        plant(shrunk.path(), "filesystem", "[recipe]\nname=\"filesystem\"\nversion=\"1\"\nrelease=1\n");
+        write_registry(shrunk.path(), &["filesystem"]);
+
+        let rep = reconcile(&db, &[shrunk.path().to_path_buf()], "now").unwrap();
+        assert!(rep.retired.contains(&"rhash".to_string()));
+        let rhash = db.get("rhash").unwrap().unwrap();
+        assert_eq!(rhash.state, WatchState::Disabled);
+        assert_eq!(rhash.disable_reason.as_deref(), Some(RETIRE_REASON));
+        // The operator-disabled row keeps its own reason (not clobbered).
+        let gnupg = db.get("gnupg").unwrap().unwrap();
+        assert_eq!(gnupg.disable_reason.as_deref(), Some("operator paused"));
+        assert!(!rep.retired.contains(&"gnupg".to_string()));
+    }
+
+    #[test]
     fn watch_entry_rebuilds_a_github_spec() {
         let reg = registry();
         let db = Db::open_in_memory().unwrap();
-        reconcile(&db, reg.path(), "now").unwrap();
+        reconcile(&db, &roots(&reg), "now").unwrap();
         let row = db.get("rhash").unwrap().unwrap();
         let e = watch_entry(&row, &defaults()).unwrap();
         assert_eq!(e.name, "rhash");
@@ -342,7 +555,7 @@ mod tests {
     fn import_file_state_folds_last_seen_and_status_into_rows() {
         let reg = registry();
         let db = Db::open_in_memory().unwrap();
-        reconcile(&db, reg.path(), "now").unwrap();
+        reconcile(&db, &roots(&reg), "now").unwrap();
 
         let state_root = tempdir().unwrap();
         crate::state::store(

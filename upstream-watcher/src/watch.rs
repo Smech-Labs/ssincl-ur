@@ -808,18 +808,20 @@ pub fn watch(
 /// and backed off; only an empty initial registry errors (`NoWatches`).
 pub fn watch_db(
     db: &Db,
-    recipe_root: &std::path::Path,
+    recipe_roots: &[std::path::PathBuf],
     defaults: &ServiceDefaults,
     reconcile_every: Duration,
     handoff: &dyn DesignerHandoff,
     emit: &mut dyn FnMut(&str),
 ) -> Result<(), Error> {
     let store = DbStore::new(db);
-    let rep = reconcile(db, recipe_root, &db.now_iso()?)?;
+    let rep = reconcile(db, recipe_roots, &db.now_iso()?)?;
     emit(&format!(
-        "reconcile: {} scanned, {} newly tracked",
+        "reconcile: {} scanned, {} newly tracked, {} repointed, {} retired",
         rep.scanned,
-        rep.inserted.len()
+        rep.inserted.len(),
+        rep.repointed.len(),
+        rep.retired.len(),
     ));
     let mut scheduler = Scheduler::new(watched_entries(db, defaults)?, Instant::now())?;
     let mut next_reconcile = Instant::now() + reconcile_every;
@@ -830,14 +832,15 @@ pub fn watch_db(
             // full watched set -- so a newly promoted recipe AND a curator
             // assign/disable both take effect within a reconcile tick,
             // without a restart.
-            match reconcile(db, recipe_root, &db.now_iso()?) {
+            match reconcile(db, recipe_roots, &db.now_iso()?) {
                 Ok(rep) => match watched_entries(db, defaults) {
                     Ok(desired) => {
                         let sync = scheduler.sync(desired, Instant::now());
-                        if sync.added + sync.updated + sync.removed > 0 {
+                        if sync.added + sync.updated + sync.removed + rep.repointed.len() + rep.retired.len() > 0 {
                             emit(&format!(
-                                "reconcile: {} scanned, {} new rows; scheduler +{} ~{} -{}",
-                                rep.scanned, rep.inserted.len(), sync.added, sync.updated, sync.removed
+                                "reconcile: {} scanned, {} new, {} repointed, {} retired; scheduler +{} ~{} -{}",
+                                rep.scanned, rep.inserted.len(), rep.repointed.len(), rep.retired.len(),
+                                sync.added, sync.updated, sync.removed
                             ));
                         }
                     }

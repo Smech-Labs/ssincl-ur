@@ -2,8 +2,32 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-07-09"
+last_updated = "2026-07-11"
 notes = """
+2026-07-11 (registry-authoritative reconcile + multi-root): reconcile()
+was a DIRECTORY WALK of one --recipe-root -- it listed subdirs and
+insert_if_absent'd them, never reading registry.toml. Two bugs fell out
+of the base->common recipe migration: (1) recipes moved to common left
+hollow source dirs in base (git/patches/ with no recipe.toml), so the
+walk kept polling dead base rows; (2) common was never scanned at all,
+so the 19 rust-* crate recipes (common-only) had NO monitoring. Fix:
+reconcile now takes &[PathBuf] REGISTRY ROOTS (repo dirs with
+registry.toml), reads each [[recipe]] path as the authoritative
+membership union, and does three non-destructive actions -- insert new
+members, REPOINT a tracked row whose registry dir moved (preserving
+last_seen + trail, so a repo move never bump-storms), and auto-RETIRE
+(disabled + reason, reversible) a row in no registry. A light local
+[[recipe]].path parse, NOT autobuilder-deps::registry::load (that pulls
+autobuilder-core -- forbidden here). --recipe-root is now a repeatable
+REPO dir (was the recipes/ subdir); unit passes base + common. CLI
+reconcile prints inserted/repointed/retired. 253 lib tests (4 new:
+membership-is-registry-not-leftovers, multi-root union, repoint-keeps-
+last_seen, retire-vs-operator-disable); clippy clean. Dry-run vs a COPY
+of the live pc-dad DB: 150 scanned, 19 crates inserted, 17 repointed
+base->common (last_seen intact), 0 wrongly retired. NOT YET DEPLOYED to
+the live service (restart files the 19 crate candidates into the
+designer -- maintainer-timed). See [[project_registry_authoritative_vs_pkgs_reality]].
+
 2026-07-09 (crates.io backend): new SourceKind::CratesIo { crate_name }.
 src/cratesio.rs mirrors the GitHub backend -- GET {api}/api/v1/crates/{name},
 reads crate.max_stable_version (null = prerelease-only -> Ok(None)), artifact

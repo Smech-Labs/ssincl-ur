@@ -129,7 +129,7 @@ struct PollOpts {
 }
 
 struct WatchOpts {
-    recipe_root: PathBuf,
+    recipe_roots: Vec<PathBuf>,
     closure: String,
     designer_mcp: Vec<String>,
     state_root: PathBuf,
@@ -140,7 +140,7 @@ struct WatchOpts {
 
 impl WatchOpts {
     fn parse(args: &[String]) -> Result<Self, Failure> {
-        let mut recipe_root = None;
+        let mut recipe_roots: Vec<PathBuf> = Vec::new();
         let mut closure = None;
         let mut designer_mcp = None;
         let mut state_root = None;
@@ -155,7 +155,9 @@ impl WatchOpts {
                     .ok_or_else(|| Failure::Usage(format!("{what} needs a value")))
             };
             match flag.as_str() {
-                "--recipe-root" => recipe_root = Some(PathBuf::from(value("--recipe-root")?)),
+                // Repeatable: one per repo (registry.toml) root, e.g. base
+                // then common. Membership is the union of their registries.
+                "--recipe-root" => recipe_roots.push(PathBuf::from(value("--recipe-root")?)),
                 "--closure" => closure = Some(value("--closure")?),
                 "--designer-mcp" => {
                     designer_mcp = Some(
@@ -174,8 +176,12 @@ impl WatchOpts {
                 other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
             }
         }
-        let recipe_root =
-            recipe_root.ok_or_else(|| Failure::Usage("watch requires --recipe-root DIR".into()))?;
+        if recipe_roots.is_empty() {
+            return Err(Failure::Usage(
+                "watch requires at least one --recipe-root DIR (a repo dir with registry.toml)"
+                    .into(),
+            ));
+        }
         let closure =
             closure.ok_or_else(|| Failure::Usage("watch requires --closure NAME".into()))?;
         let designer_mcp = designer_mcp
@@ -188,7 +194,7 @@ impl WatchOpts {
             )
         })?;
         Ok(Self {
-            recipe_root,
+            recipe_roots,
             closure,
             designer_mcp,
             state_root,
@@ -686,11 +692,13 @@ fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
     if opts.once {
         // One reconcile + one pass over every watched row, then exit.
         let now_iso = db.now_iso().map_err(runtime)?;
-        let rep = reconcile(&db, &opts.recipe_root, &now_iso).map_err(runtime)?;
+        let rep = reconcile(&db, &opts.recipe_roots, &now_iso).map_err(runtime)?;
         println!(
-            "reconcile: {} scanned, {} newly tracked",
+            "reconcile: {} scanned, {} newly tracked, {} repointed, {} retired",
             rep.scanned,
-            rep.inserted.len()
+            rep.inserted.len(),
+            rep.repointed.len(),
+            rep.retired.len(),
         );
         let entries: Vec<WatchEntry> = db
             .list_watched()
@@ -720,7 +728,7 @@ fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
     } else {
         watch_db(
             &db,
-            &opts.recipe_root,
+            &opts.recipe_roots,
             &defaults,
             opts.reconcile_interval,
             &mcp,
@@ -764,6 +772,19 @@ fn state_root_flag(args: &[String]) -> Result<(PathBuf, Vec<String>), Failure> {
     Ok((state_root, rest))
 }
 
+fn many_flag(rest: &[String], name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut it = rest.iter();
+    while let Some(f) = it.next() {
+        if f == name {
+            if let Some(v) = it.next() {
+                out.push(v.clone());
+            }
+        }
+    }
+    out
+}
+
 fn one_flag(rest: &[String], name: &str) -> Result<Option<String>, Failure> {
     let mut it = rest.iter();
     let mut found = None;
@@ -781,18 +802,30 @@ fn one_flag(rest: &[String], name: &str) -> Result<Option<String>, Failure> {
 
 fn reconcile_cmd(args: &[String]) -> Result<(), Failure> {
     let (state_root, rest) = state_root_flag(args)?;
-    let recipe_root = one_flag(&rest, "--recipe-root")?
-        .ok_or_else(|| Failure::Usage("reconcile requires --recipe-root DIR".into()))?;
+    let recipe_roots: Vec<PathBuf> = many_flag(&rest, "--recipe-root").into_iter().map(PathBuf::from).collect();
+    if recipe_roots.is_empty() {
+        return Err(Failure::Usage(
+            "reconcile requires at least one --recipe-root DIR (a repo dir with registry.toml)".into(),
+        ));
+    }
     let db = open_db(&state_root)?;
     let now = db.now_iso().map_err(runtime)?;
-    let report = reconcile(&db, std::path::Path::new(&recipe_root), &now).map_err(runtime)?;
+    let report = reconcile(&db, &recipe_roots, &now).map_err(runtime)?;
     println!(
-        "reconcile: {} scanned, {} newly tracked",
+        "reconcile: {} scanned, {} newly tracked, {} repointed, {} retired",
         report.scanned,
-        report.inserted.len()
+        report.inserted.len(),
+        report.repointed.len(),
+        report.retired.len(),
     );
     for name in &report.inserted {
         println!("  + {name}");
+    }
+    for name in &report.repointed {
+        println!("  ~ {name} (repointed)");
+    }
+    for name in &report.retired {
+        println!("  - {name} (retired)");
     }
     Ok(())
 }
