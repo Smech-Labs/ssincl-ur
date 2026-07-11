@@ -9974,18 +9974,36 @@
           (b.sources.length > 1) - (a.sources.length > 1) ||
           (b.cvss_score || 0) - (a.cvss_score || 0),
       );
+      // One "fixed" cell: the branch fix (the actionable "you're past X" on
+      // our line) when we have it, else the higher-line/matched-range fix,
+      // else "--" (unfixed). The tier badge already carries the branch
+      // relationship, so a second fix column was redundant; the differing
+      // value, when any, rides in the tooltip.
+      const fixedCell = (m) => {
+        const bf = m.branch_fix || null;
+        const mf = m.fixed && m.fixed !== "--" ? m.fixed : null;
+        if (bf) {
+          const title = mf && mf !== bf ? `fixed on our line in ${bf} (matched range fixed ${mf})` : `fixed on our line in ${bf}`;
+          return h("td", { class: "mono", title }, bf);
+        }
+        if (mf) return h("td", { class: "mono", title: "fixed on a higher line / in the matched range" }, mf);
+        return h("td", { class: "mono muted", title: "unfixed in the matched range" }, "--");
+      };
       const cveRow = (m) =>
         h(
           "tr",
           { class: m.sources.length > 1 ? "cve-corroborated" : null },
-          h("td", { class: "mono" }, m.key),
+          h(
+            "td",
+            { class: "mono" },
+            m.key,
+            m.kev ? h("span", { class: "cve-kev", title: "in CISA KEV -- actively exploited" }, " KEV") : null,
+          ),
           h("td", null, cveTierBadge(m.applicability)),
           h("td", null, cveSourceBadges(m.sources)),
           h("td", { class: "mono", title: m.cvss_vector || "" }, cveCvss(m.cvss_score)),
           h("td", { class: "mono" }, cvePct(m.epss_score)),
-          h("td", null, m.kev ? h("span", { class: "cve-kev" }, "KEV") : h("span", { class: "muted" }, "--")),
-          h("td", { class: "mono", title: "fix on our release branch" }, m.branch_fix || "--"),
-          h("td", { class: "mono", title: "fix in the range we matched" }, m.fixed),
+          fixedCell(m),
           h(
             "td",
             null,
@@ -9996,7 +10014,7 @@
           ),
           h("td", { class: "muted cve-summary", title: m.summary }, m.summary),
         );
-      const headers = ["cve", "tier", "source", "cvss", "epss", "kev", "branch fix", "matched fix", "refs", "summary"];
+      const headers = ["cve", "tier", "source", "cvss", "epss", "fixed", "refs", "summary"];
       const live = merged.filter((m) => m.applicability !== "AlreadyFixedOnBranch");
       const fixed = merged.filter((m) => m.applicability === "AlreadyFixedOnBranch");
       wrap.appendChild(
