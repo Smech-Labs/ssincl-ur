@@ -4,6 +4,24 @@ spec = "docs/components/repo-server.md"
 progress_pct = 78
 last_updated = "2026-07-10"
 notes = """
+2026-07-11 (targets/archive shrink -- slice 1, producer LANDED, commit a85ce0ea):
+targets.json now carries only the pinned CURRENT set + the archive.json +
+provisional_pins.json pointers; the full pkg-meta history moved to archive.json
+(metadata/archive.json), a single hash-pinned target -- bounding the hot-path
+targets.json. roll_tuf_metadata migrates existing pkgs/ entries into the archive
+on first roll and rebuilds the current set from the pins (supplied PinSet else
+on-disk provisional_pins.json). retract + backfill_payload_custom are
+archive-aware; validate/gc untouched (disk walkers). Public API signatures
+unchanged. dispatcher built_nvrs reads archive.json now (the full built set).
+
+NOT deployed: the live targets.json shrink is gated on the consumer slices --
+(2) pkg-fetch-blob TufClient archive.json fetch/verify helper, (3) pkg-cli fold
+archive.json into RepoIndex (rollback/explicit-version; install-latest already
+survives via max-over-current==pin), (4) dispatch-web history views. Deploy all
+together to avoid a rollback/history gap. archive.json regeneration is O(history)
+per roll (producer-side, off hot path); hashed-bin delegation is the escape
+hatch if it or the current re-sign gets too costly (pkg-tuf has no delegation).
+
 2026-07-10 (LANDED, additive half of the pins design): provisional_pins.json
 is now emitted. repo-server publish_layer gained Option<&PinSet>; when supplied
 (with a signer) the TUF roll writes provisional_pins.json at the repo root and
