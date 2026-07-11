@@ -124,6 +124,27 @@
     return json;
   }
 
+  // DELETE with the operator's bearer (Curator-gated writes). Same envelope
+  // handling as apiPost.
+  async function apiDelete(path) {
+    const headers = { Accept: "application/json" };
+    const tok = getDesignerToken();
+    if (tok) headers.Authorization = `Bearer ${tok}`;
+    const r = await fetch(path, { method: "DELETE", headers });
+    const text = await r.text().catch(() => "");
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch (_e) {
+      /* non-JSON body */
+    }
+    if (!r.ok) {
+      const msg = json && json.error ? json.error : text || `${r.status} ${r.statusText}`;
+      throw new Error(`${r.status}: ${msg}`);
+    }
+    return json;
+  }
+
   // GET a /designer/v1 read endpoint with the operator's bearer. The
   // review-diff endpoints are Viewer-gated, so unlike the tokenless
   // /local/* reads these carry the pasted approval token; a missing
@@ -9895,6 +9916,7 @@
     if (g.status !== "Clean") {
       wrap.appendChild(renderCveVerdictForm(g));
     }
+    wrap.appendChild(renderCveLineEditor(g));
     const cves = g.cves || [];
     if (cves.length) {
       // One OSV record per feed; group by the primary CVE id so a CVE
@@ -10014,6 +10036,67 @@
     }
     if (g.source_note) wrap.appendChild(h("p", { class: "note" }, g.source_note));
     return wrap;
+  }
+
+  // Editor for the per-source branch-line projection (autobuilder-cve
+  // cve_line_specs). A Lua snippet over the v table deciding which release
+  // line a version belongs to for tiering; default is major.minor. Curator-
+  // gated; the source's scheme is the same across versions, so editing from
+  // any group of that source sets it for all.
+  function renderCveLineEditor(g) {
+    const active = g.line || null;
+    const shown = active || "return v.major, v.minor  (default: major.minor)";
+    const actions = h(
+      "div",
+      { class: "actions" },
+      decideBtn("set line", "", async () => {
+        const v = await modalForm({
+          title: `branch line: ${g.source_name}`,
+          submitLabel: "set",
+          fields: [
+            {
+              key: "line_src",
+              label: "Lua line projection over the v table",
+              kind: "text",
+              mono: true,
+              required: true,
+              value: active || "return v.major, v.minor",
+              canned: [
+                { text: "return v.major, v.minor", node: "major.minor (default)" },
+                { text: "return v.major", node: "single-track (curl, sqlite)" },
+              ],
+            },
+          ],
+        });
+        if (!v) return false;
+        return apiPost("/cve/v1/lines", {
+          source_name: g.source_name,
+          line_src: v.line_src.trim(),
+        });
+      }),
+    );
+    if (active) {
+      actions.appendChild(
+        decideBtn("revert to default", "", async () =>
+          apiDelete(`/cve/v1/lines/${encodeURIComponent(g.source_name)}`),
+        ),
+      );
+    }
+    return h(
+      "div",
+      { class: "license-section" },
+      h("h3", null, "branch line"),
+      h(
+        "p",
+        { class: "note" },
+        "line projection: ",
+        h("code", null, shown),
+        active
+          ? h("span", { class: "fg-mute" }, "  (curated)")
+          : h("span", { class: "fg-mute" }, "  (default)"),
+      ),
+      actions,
+    );
   }
 
   function renderCveVerdictForm(g) {
