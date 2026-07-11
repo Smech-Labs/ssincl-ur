@@ -2398,6 +2398,7 @@ fn collect_build_plans(
                 rust_features: tree.recipe.rust.features.clone(),
                 rust_no_default_features: !tree.recipe.rust.default_features,
                 rustc_version: rustc_version.clone(),
+                rust_crate_type: tree.recipe.rust.crate_type,
             };
             // Probes default to `work_dir: None`; the pipeline
             // owns the mapping (work_root host -> /build in-ns),

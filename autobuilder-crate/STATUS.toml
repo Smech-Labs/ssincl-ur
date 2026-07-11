@@ -1,9 +1,32 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
-progress_pct = 70
+progress_pct = 72
 last_updated = "2026-07-11"
 notes = """
+2026-07-11 (VALIDATED LIVE, zopfli lib+bin split -- self-extern piece):
+plan_bin_crate() now implicitly --externs a same-named staged rustlib
+artifact into a bin build (crate_ident(&manifest.name) looked up directly in
+`available`, appended as a LinkedDep before args/requires are generated).
+Real trigger: zopfli's own Cargo.toml has BOTH `[lib] name="zopfli"` and
+`[[bin]] name="zopfli"` -- the CLI wraps its own library
+(`zopfli::compress(...)` in src/main.rs) and Cargo.toml never lists a
+package as its own dependency, so link_deps() had nothing to resolve this
+from. This is the OTHER HALF of the fix -- routing (which target to build)
+moved to a new `[rust] crate_type` recipe-schema override in
+autobuilder-core (see that STATUS.toml); this half makes the BIN half of a
+split package (e.g. the new `zopfli` recipe) actually link against the LIB
+half (`rust-zopfli`, built as a separate sibling recipe) once routing points
+it there. 2 new tests (bin_crate_implicitly_self_externs_a_same_named_staged_rustlib,
+and a negative case proving no spurious self-extern when no same-named
+artifact is staged). Validated live: rust-zopfli (lib) + zopfli (bin) both
+PASS, cascaded to rust-zip PASS (zip depends on zopfli as a library). Also
+fixed clap the same way (a false-positive on this session's earlier
+"gap 5" bucket -- clap is a pure library; its Cargo.toml's only `[[bin]]`
+is a dev-only "stdio-fixture" test binary, not a package deliverable --
+`[rust] crate_type = "lib"` on rust-clap's own recipe forces past it).
+65 tests total here (2 new).
+
 2026-07-11 (VALIDATED LIVE, 5th bug -- dependency-rename aliasing lost before
 --extern generation): rustls-webpki's real Cargo.toml renames its dep
 (`pki-types = { package = "rustls-pki-types" }`) -- its source does `use

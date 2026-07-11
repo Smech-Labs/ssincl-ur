@@ -4,6 +4,25 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-07-11"
 notes = """
+2026-07-11 (VALIDATED LIVE): added `[rust] crate_type = "lib" | "bin"` to the
+recipe schema (RustCrateType, Rust/RawRust, re-exported from the crate root)
+-- an explicit override for the rustcrate probe's lib-vs-bin auto-detection,
+threaded through BuildEnv.rust_crate_type (probe.rs) and wired from
+tree.recipe.rust.crate_type in pipeline.rs's BuildEnv construction. Needed
+for a package whose Cargo.toml declares BOTH a `[lib]` and a `[[bin]]` (e.g.
+zopfli: a CLI wrapping its own library) -- auto-detection always picks bin,
+which is right for the end-user tool recipe but wrong for a sibling recipe
+that exists purely to publish the library half as a rustlib package (so
+other crates, e.g. zip, can link it). See
+urlinux memory project_rustcrate_dep_rename_extern_bug.md and the
+autobuilder-probe-rustcrate/autobuilder-crate STATUS notes for the full
+lib+bin split story (rust-zopfli + zopfli), landed against the live
+dispatcher against the real crates. `BuildEnv` gained a field: every bare
+literal construction across the crate (dispatch.rs, probe_policy.rs x9,
+fixtures.rs, tests/scaffold.rs) updated; sites already using
+`..Default::default()` needed no change. 431 tests here (was fewer before
+this session's other work), clippy clean.
+
 2026-07-11: REVERTED the 2026-07-10 [source.attestation] recipe-parse change (commit be00f161 -> revert 73d8a715). Design pivot: the pin-time signature attestation is NOT a recipe field. It stays in designer's journal and is STAMPED onto the signed .pkg-meta at emit (input-vs-output separation; the recipe is a reviewable input, provenance is an output). The autobuilder-core work for this feature is now: RunConfig gains an optional per-source attestation input, and emit stamps it into the manifest before signing (fed from designer's journal via the build job -> dispatcher RunConfig). See docs/design/upstream-signature-attestation.md.
 
 2026-07-10: recipe schema accepts [source.attestation] (pin-time upstream signature provenance). RawSourceAttestation (deny_unknown_fields) parses into a carried Source.attestation { verified_by, key_fpr, sig_created }; only valid on a remote source (in-tree = SourcesAttestationOnIntree), verified_by/key_fpr required non-empty (SourcesAttestationFieldEmpty). Build path parses+carries but NEVER re-verifies (re-check reads wall clock -> breaks hermetic offline rebuild); emit-step manifest binding is a later slice. Unblocks designer writing the fact into recipe.toml (was journal-only because RawSource denied unknown fields). Documented in recipes.md [[source]]. 4 parse tests. See docs/design/upstream-signature-attestation.md.

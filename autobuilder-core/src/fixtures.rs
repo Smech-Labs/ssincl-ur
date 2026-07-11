@@ -25,5 +25,6 @@ pub fn build_env() -> BuildEnv {
         rust_features: Vec::new(),
         rust_no_default_features: false,
         rustc_version: String::new(),
+        rust_crate_type: None,
     }
 }

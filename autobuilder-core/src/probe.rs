@@ -125,6 +125,11 @@ pub struct BuildEnv {
     /// metadata token so a `rust` bump (rustc epoch) flips every crate's ABI.
     /// Empty for non-Rust builds and bare `BuildEnv` literals.
     pub rustc_version: String,
+
+    /// Recipe `[rust].crate_type` -- see [`crate::recipe::RustCrateType`].
+    /// `None` for non-Rust recipes and Rust recipes that leave lib-vs-bin
+    /// routing to the rustcrate probe's own auto-detection.
+    pub rust_crate_type: Option<crate::recipe::RustCrateType>,
 }
 
 /// Decide the libdir name for the assembled sysroot, by reading the

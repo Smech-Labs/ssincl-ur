@@ -448,7 +448,22 @@ pub fn plan_bin_crate(
         .map(|d| d.key.clone())
         .collect();
     let resolved = resolve_features(&manifest.features, &optional_deps, requested, default_features);
-    let linked = link_deps(&manifest.name, &manifest.deps, available, &resolved.enabled_deps)?;
+    let mut linked = link_deps(&manifest.name, &manifest.deps, available, &resolved.enabled_deps)?;
+    // A package whose Cargo.toml declares BOTH a `[lib]` and a `[[bin]]`
+    // (e.g. zopfli: a CLI wrapping its own library) implicitly links the
+    // bin against that same-named lib -- cargo does this silently. We drive
+    // rustc directly with no cargo in the loop, and a Cargo.toml never lists
+    // a package as its own dependency, so there is nothing in `manifest.deps`
+    // to resolve this from. Instead: when this bin build is staged alongside
+    // a same-named rustlib package (built separately, e.g. `rust-zopfli`
+    // sitting in `available` next to the `zopfli` bin recipe's own deps),
+    // link it in under its own name too.
+    let self_ident = crate_ident(&manifest.name);
+    if let Some(art) = available.get(&self_ident) {
+        if !linked.iter().any(|d| d.artifact.ident == art.ident) {
+            linked.push(LinkedDep { local_ident: self_ident, artifact: art.clone() });
+        }
+    }
     // Build-deps are gated by the SAME [features] table as regular deps (a
     // `dep:name` edge doesn't care which table `name` lives in), so an
     // optional build-dependency (e.g. libsqlite3-sys's `pkg-config`/`vcpkg`,
@@ -961,6 +976,45 @@ only-aarch64 = "1"
         assert!(!plan.args.iter().any(|a| a.starts_with("metadata=")));
         // Build-provenance require on the dep, no provide (bins provide none).
         assert_eq!(plan.requires, vec![(Capability::rustlib("cfg_if"), "deadbeefdeadbeef".to_string())]);
+    }
+
+    #[test]
+    fn bin_crate_implicitly_self_externs_a_same_named_staged_rustlib() {
+        // zopfli's own Cargo.toml declares BOTH `[lib] name = "zopfli"` and
+        // `[[bin]] name = "zopfli"` -- the CLI wraps its own library
+        // (`zopfli::compress(...)` in src/main.rs). Nothing in [dependencies]
+        // names "zopfli" (a package never lists itself), so this can only be
+        // discovered by checking whether a same-named artifact is already
+        // staged -- the shape produced by building the split rust-zopfli
+        // (lib) recipe as a build-dep of the zopfli (bin) recipe.
+        let m = parse_manifest(
+            "[package]\nname = \"zopfli\"\nversion = \"0.8.3\"\nedition = \"2021\"\n\n[dependencies]\nlog = \"0.4\"\n",
+        )
+        .unwrap();
+        let available = avail(&[("zopfli", "1111222233334444"), ("log", "5555666677778888")]);
+        let plan = plan_bin_crate(&m, &available, &[], true, &opts()).unwrap();
+        let extern_arg =
+            "zopfli=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libzopfli-1111222233334444.rlib";
+        assert!(plan.args.iter().any(|a| a == extern_arg), "args: {:?}", plan.args);
+        assert!(
+            plan.requires.contains(&(Capability::rustlib("zopfli"), "1111222233334444".to_string())),
+            "requires: {:?}",
+            plan.requires
+        );
+    }
+
+    #[test]
+    fn bin_crate_without_a_same_named_staged_artifact_does_not_self_extern() {
+        // A plain tool crate (no same-named lib sibling staged) must not
+        // spuriously --extern itself just because `available` is non-empty.
+        let m = parse_manifest(
+            "[package]\nname = \"my-tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let available = avail(&[("log", "5555666677778888")]);
+        let plan = plan_bin_crate(&m, &available, &[], true, &opts()).unwrap();
+        assert!(!plan.args.iter().any(|a| a.starts_with("my_tool=")), "args: {:?}", plan.args);
+        assert!(plan.requires.is_empty());
     }
 
     #[test]

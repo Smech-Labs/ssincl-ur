@@ -49,8 +49,8 @@ pub use probe::{BuildEnv, PathPattern, Probe, detect_libdir};
 pub use probe_policy::{PolicyError, ProbePolicy};
 pub use recipe::{
     Abi, BuildDeps, BuildSection, CheckSection, ExtraDeps, PatchEntryRaw, PatchSeriesRaw, Probes,
-    RecipeHeader, RecipeToml, StageRange, parse_recipe, parse_recipe_text, patch_series_for_apply,
-    recipe_schema_json,
+    RecipeHeader, RecipeToml, RustCrateType, StageRange, parse_recipe, parse_recipe_text,
+    patch_series_for_apply, recipe_schema_json,
 };
 pub use repro_delta::repro_delta;
 pub use result::{BuildResult, CheckPlanned, UsedLicenseRef, Warning};

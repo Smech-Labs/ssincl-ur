@@ -23,7 +23,7 @@
 use std::fs;
 use std::path::Path;
 
-use autobuilder_core::{BuildEnv, PathPattern, Probe};
+use autobuilder_core::{BuildEnv, PathPattern, Probe, RustCrateType};
 use autobuilder_crate::{
     CargoManifest, DepArtifact, PlanOptions, insandbox_rustlib_lib_dir, parse_manifest,
     plan_bin_crate, plan_single_crate, rustlib_lib_dir, scan_staged_deps, target_triple,
@@ -345,7 +345,20 @@ impl Probe for RustcrateProbe {
         // executable into /usr/bin, not an .rlib. The rustcrate probe only wins
         // a bin over the cargo probe when a recipe prefers it (Model R); a pure
         // library falls through to the lib path below.
-        if produces_binary(host_src, &text) {
+        //
+        // A package whose Cargo.toml declares BOTH a `[lib]` and a `[[bin]]`
+        // (e.g. zopfli: a CLI wrapping its own library) always auto-detects as
+        // a bin -- right for the end-user tool recipe, wrong for a sibling
+        // recipe that exists purely to publish the library half as a rustlib
+        // package (e.g. `rust-zopfli`, so `zip` can link zopfli-as-a-library).
+        // `[rust] crate_type` lets a recipe force either side; absent, the
+        // auto-detection below is unchanged.
+        let is_bin = match env.rust_crate_type {
+            Some(RustCrateType::Bin) => true,
+            Some(RustCrateType::Lib) => false,
+            None => produces_binary(host_src, &text),
+        };
+        if is_bin {
             return self.bin_build_plan(source_tree, env, &manifest, &available, &triple, &opts, host_src);
         }
         // Features: the recipe's selection over the crate's [features] closure
@@ -527,6 +540,57 @@ mod tests {
         let td = lib_crate("");
         write(&td.path().join("src/main.rs"), "fn main() {}\n");
         assert!(RustcrateProbe.applies(td.path()));
+    }
+
+    #[test]
+    fn crate_type_lib_override_wins_over_bin_auto_detection() {
+        // zopfli's real shape: [lib] name="zopfli" AND [[bin]] name="zopfli"
+        // both present. Auto-detection always picks bin (produces_binary
+        // wins); the `rust-zopfli` sibling recipe that publishes the
+        // library half needs `[rust] crate_type = "lib"` to force the lib
+        // path despite the [[bin]] target sitting right there in the same
+        // Cargo.toml.
+        let td = lib_crate("");
+        write(&td.path().join("src/main.rs"), "fn main() { zopfli_placeholder(); }\n");
+        let staging = TempDir::new().unwrap();
+        let mut env = BuildEnv { staging: staging.path().to_path_buf(), ..Default::default() };
+        env.rust_crate_type = Some(RustCrateType::Lib);
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+        let build = plan
+            .phases
+            .iter()
+            .find_map(|p| match p {
+                Phase::Build(c) => Some(c),
+                _ => None,
+            })
+            .expect("a build phase");
+        let joined = build.args.join(" ");
+        assert!(joined.contains("--emit"), "lib path emits rlib/rmeta: {joined}");
+        assert!(!joined.contains("--crate-type bin"), "override must skip the bin route: {joined}");
+    }
+
+    #[test]
+    fn crate_type_bin_override_wins_over_lib_auto_detection() {
+        // Symmetric case: a pure-lib-shaped tree (no [[bin]], no src/main.rs)
+        // forced to the bin route. Not a real-world shape by itself, but
+        // proves the override's Bin arm actually takes effect rather than
+        // silently falling through to auto-detection.
+        let td = lib_crate("");
+        write(&td.path().join("src/main.rs"), "fn main() {}\n");
+        let staging = TempDir::new().unwrap();
+        let mut env = BuildEnv { staging: staging.path().to_path_buf(), ..Default::default() };
+        env.rust_crate_type = Some(RustCrateType::Bin);
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+        let build = plan
+            .phases
+            .iter()
+            .find_map(|p| match p {
+                Phase::Build(c) => Some(c),
+                _ => None,
+            })
+            .expect("a build phase");
+        let joined = build.args.join(" ");
+        assert!(joined.contains("--crate-type bin"), "override must force the bin route: {joined}");
     }
 
     #[test]

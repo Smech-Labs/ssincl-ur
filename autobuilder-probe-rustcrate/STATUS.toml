@@ -1,9 +1,25 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
-progress_pct = 90
+progress_pct = 91
 last_updated = "2026-07-11"
 notes = """
+2026-07-11 (VALIDATED LIVE, lib+bin routing override -- gap 4/5 partially
+closed): build_plan()'s lib-vs-bin routing now checks env.rust_crate_type
+(the new autobuilder-core `[rust] crate_type` recipe override) before
+falling back to the existing produces_binary() auto-detection. Needed
+because a package with BOTH a `[lib]` and a `[[bin]]` (zopfli) always
+auto-detects as bin -- correct for the end-user tool recipe, wrong for the
+sibling recipe (rust-zopfli) that exists purely to publish the library half.
+2 new tests (crate_type_lib_override_wins_over_bin_auto_detection using
+zopfli's real shape, and the symmetric bin-override case). Validated live:
+rust-zopfli (lib), zopfli (bin), and rust-clap (lib, forced past a
+false-positive dev-only `[[bin]]` fixture) all PASS against the real crates.
+17 tests total here (2 new). Remaining gap-5 scope (askalono, zip) turned
+out to be a false alarm -- both were just stale (blocked attempts predated
+a sibling dependency finishing its own build), not routing bugs; both now
+pass on retry with zero code changes.
+
 2026-07-11 (VALIDATED LIVE at scale -- 205/225 net-new crates in the
 pkg-cli+dispatcher rustlib closure now build clean, up from 149/225, after
 3 fixes; deployed to the live dispatcher.service, verified no build was

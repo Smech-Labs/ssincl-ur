@@ -131,6 +131,20 @@ pub struct Abi {
     pub reason: Option<String>,
 }
 
+/// `[rust].crate_type` -- force the rustcrate probe's lib-vs-bin routing for
+/// a package whose Cargo.toml declares BOTH a `[lib]` and a `[[bin]]` (e.g.
+/// zopfli: a CLI that wraps its own library). The probe's own auto-detection
+/// (`produces_binary`) always picks bin in that shape, which is right for an
+/// end-user tool recipe but wrong for the rustlib-only sibling recipe that
+/// exists purely so other crates can link the library half. Absent (`None`)
+/// keeps auto-detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RustCrateType {
+    Lib,
+    Bin,
+}
+
 /// `[rust]`: Rust crate build controls. Only Rust recipes set this.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rust {
@@ -141,11 +155,19 @@ pub struct Rust {
     /// `[rust].default_features` -- seed the crate's `default` feature. Cargo's
     /// default is `true`; a recipe sets `false` for a no-default-features build.
     pub default_features: bool,
+    /// `[rust].crate_type` -- see [`RustCrateType`]. `None` unless the recipe
+    /// sets it.
+    pub crate_type: Option<RustCrateType>,
 }
 
 impl Default for Rust {
     fn default() -> Self {
-        Rust { crate_overrides: Vec::new(), features: Vec::new(), default_features: true }
+        Rust {
+            crate_overrides: Vec::new(),
+            features: Vec::new(),
+            default_features: true,
+            crate_type: None,
+        }
     }
 }
 
@@ -450,11 +472,22 @@ struct RawRust {
     /// Seed the crate's `default` feature. Cargo's default is true.
     #[serde(default = "default_true")]
     default_features: bool,
+    /// Force lib-vs-bin routing for a package with both target kinds; see
+    /// `RustCrateType`. serde validates the spelling ("lib" | "bin") at parse
+    /// time; the JSON schema documents it as a string.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    crate_type: Option<RustCrateType>,
 }
 
 impl Default for RawRust {
     fn default() -> Self {
-        RawRust { crate_overrides: Vec::new(), features: Vec::new(), default_features: true }
+        RawRust {
+            crate_overrides: Vec::new(),
+            features: Vec::new(),
+            default_features: true,
+            crate_type: None,
+        }
     }
 }
 
@@ -803,6 +836,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
                 .collect(),
             features: raw.rust.features,
             default_features: raw.rust.default_features,
+            crate_type: raw.rust.crate_type,
         },
         deps: ExtraDeps {
             extra_requires: raw.deps.extra_requires,
