@@ -536,6 +536,9 @@ fn publish_record_pinning_source(
         name: "main".into(),
         sha256: source_sha.into(),
         spdx: spdx.into(),
+        verified_by: String::new(),
+        key_fpr: String::new(),
+        sig_created: None,
     }];
     let (rsha, _rec_blob) = write_provenance_blob(root, &rec.signed_bytes());
     std::fs::write(

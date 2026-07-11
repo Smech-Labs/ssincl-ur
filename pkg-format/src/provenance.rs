@@ -24,7 +24,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const KIND: &str = "buildroot-attestation";
-pub const SCHEMA: u32 = 3;
+pub const SCHEMA: u32 = 4;
 
 /// One artifact installed into the build sysroot, pinned by content
 /// hash. `payload_sha256` is the replay key (it distinguishes two
@@ -79,6 +79,22 @@ pub struct SourceEntry {
     pub sha256: String,
     #[serde(default)]
     pub spdx: String,
+    /// Schema 4: pin-time upstream signature attestation for this source.
+    /// Set only when designer verified this source's detached signature
+    /// against its `upstream-key.asc` at pin time (the fact is carried to
+    /// the dispatcher on the build job, out of designer's journal). The
+    /// build path never re-verifies -- re-checking a signature reads the
+    /// wall clock for key expiry and would break hermetic offline rebuild.
+    /// All three fields skip-serialize when empty/absent, so a source with
+    /// no attestation -- and every schema<4 record -- keeps byte-identical
+    /// canonical bytes (the record is signed, so this must hold). See
+    /// docs/design/upstream-signature-attestation.md.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verified_by: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key_fpr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sig_created: Option<String>,
 }
 
 /// One operator SPDX reference text this build used to identify a license
@@ -497,8 +513,8 @@ mod tests {
     fn sources_sort_and_are_optional_and_signed() {
         let mut r = record(vec![], vec![output("lib")]);
         r.sources = vec![
-            SourceEntry { name: "patch".into(), sha256: "b".repeat(64), spdx: "GPL-3.0-only".into() },
-            SourceEntry { name: "main".into(), sha256: "a".repeat(64), spdx: "GPL-3.0-only".into() },
+            SourceEntry { name: "patch".into(), sha256: "b".repeat(64), spdx: "GPL-3.0-only".into(), verified_by: String::new(), key_fpr: String::new(), sig_created: None },
+            SourceEntry { name: "main".into(), sha256: "a".repeat(64), spdx: "GPL-3.0-only".into(), verified_by: String::new(), key_fpr: String::new(), sig_created: None },
         ];
         let body = String::from_utf8(r.canonical_bytes()).unwrap();
         assert!(body.contains("[[source]]"), "{body}");
@@ -514,6 +530,55 @@ mod tests {
         let parsed = parse_record(std::str::from_utf8(&r.signed_bytes()).unwrap()).unwrap();
         assert_eq!(parsed.sources.len(), 2);
         assert_eq!(parsed.sources[0].name, "main");
+    }
+
+    #[test]
+    fn source_attestation_serializes_round_trips_and_is_signed() {
+        let mut r = record(vec![], vec![output("lib")]);
+        r.sources = vec![SourceEntry {
+            name: "main".into(),
+            sha256: "a".repeat(64),
+            spdx: "GPL-3.0-only".into(),
+            verified_by: "gpg".into(),
+            key_fpr: "ABCD1234".into(),
+            sig_created: Some("2026-01-04T00:00:00+00:00".into()),
+        }];
+        let body = String::from_utf8(r.canonical_bytes()).unwrap();
+        assert!(body.contains("verified_by = \"gpg\""), "{body}");
+        assert!(body.contains("key_fpr = \"ABCD1234\""), "{body}");
+        assert!(body.contains("sig_created ="), "{body}");
+
+        // Inside the signed body (unchanged by attaching a signature) and
+        // round-trips through parse.
+        let before = r.canonical_bytes();
+        r.signature = Some(sig());
+        assert_eq!(r.canonical_bytes(), before);
+        let parsed = parse_record(std::str::from_utf8(&r.signed_bytes()).unwrap()).unwrap();
+        let s = &parsed.sources[0];
+        assert_eq!(s.verified_by, "gpg");
+        assert_eq!(s.key_fpr, "ABCD1234");
+        assert_eq!(s.sig_created.as_deref(), Some("2026-01-04T00:00:00+00:00"));
+    }
+
+    #[test]
+    fn source_without_attestation_omits_the_fields_byte_for_byte() {
+        // A source with no attestation must serialize identically to the
+        // pre-schema-4 shape: no verified_by/key_fpr/sig_created keys. The
+        // record is signed, so an unattested source in a re-verified old
+        // record must reproduce the same bytes.
+        let mut r = record(vec![], vec![output("lib")]);
+        r.sources = vec![SourceEntry {
+            name: "main".into(),
+            sha256: "a".repeat(64),
+            spdx: "GPL-3.0-only".into(),
+            verified_by: String::new(),
+            key_fpr: String::new(),
+            sig_created: None,
+        }];
+        let body = String::from_utf8(r.canonical_bytes()).unwrap();
+        assert!(!body.contains("verified_by"), "{body}");
+        assert!(!body.contains("key_fpr"), "{body}");
+        assert!(!body.contains("sig_created"), "{body}");
     }
 
     #[test]

@@ -945,6 +945,9 @@ fn run_real_pipeline(
             name: s.name.clone(),
             sha256: s.sha256.clone(),
             spdx: source_spdx.clone(),
+            verified_by: String::new(),
+            key_fpr: String::new(),
+            sig_created: None,
         })
         .collect();
     let source_blobs: Vec<(String, std::path::PathBuf)> = source_entries

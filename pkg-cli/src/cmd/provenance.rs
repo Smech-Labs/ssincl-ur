@@ -1138,6 +1138,9 @@ mod tests {
             name: "main".into(),
             sha256: src_sha.clone(),
             spdx: "GPL-3.0-only".into(),
+            verified_by: String::new(),
+            key_fpr: String::new(),
+            sig_created: None,
         }];
         let (pk, sk) = pkg_sign::generate();
         let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
