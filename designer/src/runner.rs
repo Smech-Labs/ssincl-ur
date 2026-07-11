@@ -122,6 +122,12 @@ pub enum Step {
     /// The seed has no `recipe_path` and designer can't generate
     /// recipes yet -- a `dep_inference_uncertain` block was opened.
     NeedRecipePath { target_id: TargetId, block_id: BlockId },
+    /// A build-dep that is a peer member of this closure has not
+    /// published the N-V-R designer would pin it to (its declared
+    /// recipe N-V-R ran ahead of its last build). Rather than dispatch
+    /// a build whose sysroot would silently drop that dep, a
+    /// `WaitingOnTarget` block holds this target until the peer passes.
+    HeldOnPeer { target_id: TargetId, block_id: BlockId },
     /// A curated rule matched this attempt's failure and was
     /// applied automatically: the recipe was mutated, the target
     /// is back in `Pending` for the next iteration, and a
@@ -210,6 +216,7 @@ pub struct RunSummary {
     pub failed: u32,
     pub need_recipe_path: u32,
     pub rules_applied: u32,
+    pub held_on_peer: u32,
 }
 
 /// Polling cadence + optional per-build wait budget. Driven
@@ -604,6 +611,7 @@ impl Runner {
             Step::Failed { .. } => summary.failed += 1,
             Step::NeedRecipePath { .. } => summary.need_recipe_path += 1,
             Step::RuleApplied { .. } => summary.rules_applied += 1,
+            Step::HeldOnPeer { .. } => summary.held_on_peer += 1,
         }
         summary.iterations += 1;
     }
@@ -768,6 +776,14 @@ impl Runner {
             ));
         }
 
+        // Proactive peer-pin gate: hold rather than dispatch against a peer
+        // member whose pinned N-V-R has not published yet (see
+        // hold_on_unbacked_peer). Makes target_retry re-gate against current
+        // pins instead of re-dispatching against an unbacked one.
+        if let Some(step) = self.hold_on_unbacked_peer(target, &recipe_path)? {
+            return Ok(BeginOutcome::Done(step));
+        }
+
         // Move to building, insert attempts row.
         self.journal
             .advance_target_state(&target.id, TargetState::Building)?;
@@ -909,6 +925,103 @@ impl Runner {
         std::fs::write(&tmp, body)?;
         std::fs::rename(&tmp, store.join("pins.toml"))?;
         Ok(())
+    }
+
+    /// Proactive peer-pin gate. Before dispatching `target`, hold it on a
+    /// `WaitingOnTarget` block if any of its build-deps is a peer member of
+    /// this closure whose declared N-V-R -- the pin `write_closure_pins` would
+    /// stamp -- has not been published into the closure store. Dispatching
+    /// anyway hard-pins the sysroot at an N-V-R the store lacks, so the worker
+    /// silently drops the dep (the mirror of the dispatcher's `PinUnbacked`
+    /// guard) and the build fails later on a missing header/tool. This is what
+    /// makes a `target_retry` reliable: retry clears the block and re-enters
+    /// here, which re-gates against the current pins instead of re-dispatching
+    /// against an unbacked one.
+    ///
+    /// The block's `waiting_for_target_id` is the first unbacked peer, so
+    /// `advance_target_state(peer, Proposed)` auto-resolves it once the peer
+    /// publishes -- the same machinery `reblock_dependents_on_dropped_option`
+    /// leans on, applied proactively rather than after a drop. A promoted peer
+    /// already in stage-dev defers to the base pointer (reachable there),
+    /// exactly as `write_closure_pins` does, so it is never held. Returns the
+    /// held step, or None when every peer pin is backed.
+    fn hold_on_unbacked_peer(
+        &self,
+        target: &Target,
+        recipe_path: &Path,
+    ) -> Result<Option<Step>, Error> {
+        let Some(store) = self.closure_store_for(target)? else {
+            return Ok(None);
+        };
+        let stage_dev = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
+        let mut dep_names = crate::closure::read_build_deps_needed(recipe_path);
+        dep_names.extend(crate::closure::read_build_deps_host_only(recipe_path));
+
+        let mut unbacked: Vec<(String, String, i64, TargetId)> = Vec::new();
+        for name in dep_names {
+            if name == target.name {
+                continue;
+            }
+            let Some(peer) = self
+                .journal
+                .target_by_name_in_closure(&target.closure_id, &name)?
+            else {
+                continue; // not a member -- resolves from stage-dev / buildroot
+            };
+            if peer.state == TargetState::Abandoned {
+                continue;
+            }
+            let Some(rp) = peer.recipe_path.as_deref() else {
+                continue;
+            };
+            let Ok((n, v, r)) = crate::closure::recipe_nvr(Path::new(rp)) else {
+                continue;
+            };
+            if peer.state == TargetState::Promoted {
+                if let Some(dev) = stage_dev {
+                    if crate::reap::nvr_in_repo(dev, &n, &v, r) {
+                        continue;
+                    }
+                }
+            }
+            if !crate::reap::nvr_in_repo(&store, &n, &v, r) {
+                unbacked.push((n, v, r, peer.id.clone()));
+            }
+        }
+
+        if unbacked.is_empty() {
+            return Ok(None);
+        }
+
+        let listing = unbacked
+            .iter()
+            .map(|(n, v, r, _)| format!("{n} {v}-{r}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let waiting_for = unbacked[0].3.clone();
+        let block_id = self.journal.open_block(&NewBlock {
+            target_id: Some(target.id.clone()),
+            closure_id: None,
+            kind: BlockKind::WaitingOnTarget,
+            summary: format!(
+                "{} waits on peer build-dep(s) not yet published: {}",
+                target.name, listing
+            ),
+            detail: format!(
+                "The closure pin for these build-dep(s) names a declared N-V-R that has \
+                 not been built into the closure store, so dispatching now would hard-pin \
+                 the sysroot at an artifact that does not exist and silently drop the dep. \
+                 Holding {} until the peer(s) publish; auto-resolves when the first \
+                 waited-on peer reaches proposed.",
+                target.name
+            ),
+            attempts_ladder: "[]".to_string(),
+            waiting_for_target_id: Some(waiting_for),
+        })?;
+        Ok(Some(Step::HeldOnPeer {
+            target_id: target.id.clone(),
+            block_id,
+        }))
     }
 
     /// Eager reblock on a failed supersede. When a target that previously
@@ -3600,6 +3713,105 @@ recipe_path = "/abs/libxcrypt"
         assert!(
             pins.contains("zlib = \"1.3.1-2\""),
             "in-flight zlib must override the base 1.3.0-5, got:\n{pins}"
+        );
+    }
+
+    fn hold_peer_setup(
+        tmp: &Path,
+    ) -> (Runner, crate::id::ClosureId, Target, PathBuf) {
+        let write_recipe = |dir: &Path, body: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("recipe.toml"), body).unwrap();
+        };
+        let cand_a = tmp.join("cand/liba");
+        write_recipe(
+            &cand_a,
+            "[recipe]\nname = \"liba\"\nversion = \"1.0\"\nrelease = 2\nlicense_hint = \"MIT\"\n",
+        );
+        let cand_b = tmp.join("cand/appb");
+        write_recipe(
+            &cand_b,
+            "[recipe]\nname = \"appb\"\nversion = \"2.0\"\nrelease = 1\nlicense_hint = \"MIT\"\n\
+             [build_deps]\nneeded = [\"liba\"]\n",
+        );
+        let spec_body = format!(
+            "[closure]\nname = \"cl\"\n\
+             [[seeds]]\nname = \"liba\"\nupstream = \"https://x/a.tgz\"\nrecipe_path = {:?}\n\
+             [[seeds]]\nname = \"appb\"\nupstream = \"https://x/b.tgz\"\nrecipe_path = {:?}\n",
+            cand_a.to_string_lossy(),
+            cand_b.to_string_lossy(),
+        );
+        let spec = ClosureSpec::parse_str(&spec_body).unwrap();
+        let spec_path = write_spec(tmp, "s", &spec_body);
+        let runner = make_runner(tmp, &spec, spec_path, &tmp.join("d.sock"));
+        let closure = runner.journal.closure_by_name("cl").unwrap().unwrap();
+        let b = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "appb")
+            .unwrap()
+            .unwrap();
+        (runner, closure.id, b, cand_b)
+    }
+
+    #[test]
+    fn hold_on_unbacked_peer_holds_when_peer_pin_not_published() {
+        // appb needs liba (a peer member). liba's declared N-V-R (1.0-2) is
+        // the pin designer would stamp, but nothing has published it into the
+        // closure store -> dispatching would hard-pin the sysroot at an
+        // artifact that does not exist. hold_on_unbacked_peer must hold appb.
+        let tmp = tempdir().unwrap();
+        let (runner, _cid, b, cand_b) = hold_peer_setup(tmp.path());
+
+        let held = runner.hold_on_unbacked_peer(&b, &cand_b).unwrap();
+        assert!(
+            matches!(held, Some(Step::HeldOnPeer { .. })),
+            "expected a hold, got {held:?}"
+        );
+        let b2 = runner.journal.get_target(&b.id).unwrap().unwrap();
+        assert_eq!(
+            b2.state,
+            TargetState::Blocked,
+            "held target must transition to Blocked"
+        );
+    }
+
+    #[test]
+    fn hold_on_unbacked_peer_passes_when_peer_published() {
+        // Same closure, but liba 1.0-2 is present in the closure store -> the
+        // pin is backed and appb dispatches (no hold).
+        let tmp = tempdir().unwrap();
+        let (runner, _cid, b, cand_b) = hold_peer_setup(tmp.path());
+        let store = runner.dirs.closure_store("cl");
+        write_cascade_pkgmeta(&store, "liba", "lib", "1.0", 2, &[], &[]);
+
+        let held = runner.hold_on_unbacked_peer(&b, &cand_b).unwrap();
+        assert!(held.is_none(), "backed peer pin must not hold, got {held:?}");
+    }
+
+    #[test]
+    fn hold_on_unbacked_peer_ignores_promoted_peer_in_stage_dev() {
+        // liba is promoted and landed in stage-dev at its declared N-V-R:
+        // write_closure_pins defers it to the base pointer (reachable via
+        // stage-dev), so the peer gate must not hold appb on it.
+        let tmp = tempdir().unwrap();
+        let (mut runner, cid, b, cand_b) = hold_peer_setup(tmp.path());
+        let a = runner
+            .journal
+            .target_by_name_in_closure(&cid, "liba")
+            .unwrap()
+            .unwrap();
+        runner
+            .journal
+            .advance_target_state(&a.id, TargetState::Promoted)
+            .unwrap();
+        let stage = tmp.path().join("stage");
+        write_cascade_pkgmeta(&stage, "liba", "lib", "1.0", 2, &[], &[]);
+        runner.config.scratch_stage_repo_root = Some(stage.to_string_lossy().into());
+
+        let held = runner.hold_on_unbacked_peer(&b, &cand_b).unwrap();
+        assert!(
+            held.is_none(),
+            "promoted peer in stage-dev defers to base; must not hold, got {held:?}"
         );
     }
 

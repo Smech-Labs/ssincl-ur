@@ -911,6 +911,32 @@ pub(crate) fn read_build_deps_needed(recipe_dir: &Path) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn read_build_deps_host_only(recipe_dir: &Path) -> Vec<String> {
+    let recipe_path = recipe_dir.join("recipe.toml");
+    let Ok(bytes) = std::fs::read(&recipe_path) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Vec::new();
+    };
+    let Ok(doc) = toml::from_str::<toml::Value>(text) else {
+        return Vec::new();
+    };
+    let Some(host_only) = doc
+        .get("build_deps")
+        .and_then(|bd| bd.get("host_only"))
+        .and_then(|n| n.as_array())
+    else {
+        return Vec::new();
+    };
+    host_only
+        .iter()
+        .filter_map(|e| e.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// What an abandon cascade did to a closure's other members.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CascadeOutcome {
