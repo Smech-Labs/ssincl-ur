@@ -25,7 +25,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::error::Error;
-use crate::sources::{Source, SourceAttestation, SourceOrigin, SourcesToml, intree_content_digest};
+use crate::sources::{Source, SourceOrigin, SourcesToml, intree_content_digest};
 
 /// The fully parsed `recipe.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -383,25 +383,6 @@ struct RawSource {
     /// Relative path in the source root to unpack into (default ".").
     #[serde(default)]
     unpack_to: Option<String>,
-    /// Pin-time upstream signature attestation (`[source.attestation]`).
-    /// Parsed and carried, never re-verified at build time (that would
-    /// break hermetic offline rebuild). Only valid on a remote source.
-    /// See docs/design/upstream-signature-attestation.md.
-    #[serde(default)]
-    attestation: Option<RawSourceAttestation>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct RawSourceAttestation {
-    /// Verification method that produced this fact (e.g. "gpg").
-    verified_by: String,
-    /// Fingerprint of the key whose signature covered the source bytes.
-    key_fpr: String,
-    /// Signature creation time (RFC3339); absent when the signature
-    /// packet carried no creation-time subpacket.
-    #[serde(default)]
-    sig_created: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -905,40 +886,11 @@ fn build_sources(raws: Vec<RawSource>, recipe_root: &Path) -> Result<SourcesToml
             (Some(_), _, _) => return Err(Error::SourcesLocAmbiguous { name }),
             (None, _, _) => return Err(Error::SourcesLocIncomplete { name }),
         };
-        let attestation = match s.attestation {
-            None => None,
-            Some(a) => {
-                // A signature attestation covers fetched bytes; an in-tree
-                // source is copied from the recipe dir and has no upstream
-                // signature, so a fact here is a misfiled recipe.
-                if matches!(origin, SourceOrigin::InTree { .. }) {
-                    return Err(Error::SourcesAttestationOnIntree { name });
-                }
-                if a.verified_by.trim().is_empty() {
-                    return Err(Error::SourcesAttestationFieldEmpty {
-                        name,
-                        field: "verified_by",
-                    });
-                }
-                if a.key_fpr.trim().is_empty() {
-                    return Err(Error::SourcesAttestationFieldEmpty {
-                        name,
-                        field: "key_fpr",
-                    });
-                }
-                Some(SourceAttestation {
-                    verified_by: a.verified_by,
-                    key_fpr: a.key_fpr,
-                    sig_created: a.sig_created,
-                })
-            }
-        };
         sources.push(Source {
             name,
             sha256,
             unpack_to,
             origin,
-            attestation,
         });
     }
     Ok(SourcesToml { sources })
@@ -1073,132 +1025,6 @@ sha256 = "{SHA}"
         assert!(r.env.is_empty());
         assert_eq!(r.recipe.homepage, "");
         assert_eq!(r.recipe.summary, "");
-    }
-
-    #[test]
-    fn source_attestation_parses_and_carries() {
-        let (_td, root) = minimal_recipe_dir();
-        write(
-            &root.join("recipe.toml"),
-            &format!(
-                r#"[recipe]
-name = "hello"
-version = "1.0.0"
-release = 1
-description = ""
-license_hint = "GPL-3.0-or-later"
-
-[[source]]
-name = "main"
-url = "https://example.org/hello-1.0.0.tar.gz"
-sha256 = "{SHA}"
-
-[source.attestation]
-verified_by = "gpg"
-key_fpr = "ABCD1234ABCD1234ABCD1234ABCD1234ABCD1234"
-sig_created = "2026-01-04T00:00:00+00:00"
-"#
-            ),
-        );
-        let r = parse_recipe(&root).unwrap();
-        let att = r.sources.sources[0]
-            .attestation
-            .as_ref()
-            .expect("attestation carried through");
-        assert_eq!(att.verified_by, "gpg");
-        assert_eq!(att.key_fpr, "ABCD1234ABCD1234ABCD1234ABCD1234ABCD1234");
-        assert_eq!(att.sig_created.as_deref(), Some("2026-01-04T00:00:00+00:00"));
-    }
-
-    #[test]
-    fn source_attestation_sig_created_is_optional() {
-        let (_td, root) = minimal_recipe_dir();
-        write(
-            &root.join("recipe.toml"),
-            &format!(
-                r#"[recipe]
-name = "hello"
-version = "1.0.0"
-release = 1
-description = ""
-license_hint = "GPL-3.0-or-later"
-
-[[source]]
-name = "main"
-url = "https://example.org/hello-1.0.0.tar.gz"
-sha256 = "{SHA}"
-
-[source.attestation]
-verified_by = "gpg"
-key_fpr = "ABCD"
-"#
-            ),
-        );
-        let r = parse_recipe(&root).unwrap();
-        let att = r.sources.sources[0].attestation.as_ref().unwrap();
-        assert!(att.sig_created.is_none());
-    }
-
-    #[test]
-    fn source_attestation_on_intree_is_rejected() {
-        let (_td, root) = minimal_recipe_dir();
-        std::fs::create_dir_all(root.join("srcdir")).unwrap();
-        write(&root.join("srcdir").join("Makefile"), "all:\n\ttrue\n");
-        write(
-            &root.join("recipe.toml"),
-            r#"[recipe]
-name = "hello"
-version = "1.0.0"
-release = 1
-description = ""
-license_hint = "GPL-3.0-or-later"
-
-[[source]]
-name = "main"
-path = "srcdir"
-
-[source.attestation]
-verified_by = "gpg"
-key_fpr = "ABCD"
-"#,
-        );
-        match parse_recipe(&root) {
-            Err(Error::SourcesAttestationOnIntree { name }) => assert_eq!(name, "main"),
-            other => panic!("expected SourcesAttestationOnIntree, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn source_attestation_empty_key_fpr_is_rejected() {
-        let (_td, root) = minimal_recipe_dir();
-        write(
-            &root.join("recipe.toml"),
-            &format!(
-                r#"[recipe]
-name = "hello"
-version = "1.0.0"
-release = 1
-description = ""
-license_hint = "GPL-3.0-or-later"
-
-[[source]]
-name = "main"
-url = "https://example.org/hello-1.0.0.tar.gz"
-sha256 = "{SHA}"
-
-[source.attestation]
-verified_by = "gpg"
-key_fpr = "  "
-"#
-            ),
-        );
-        match parse_recipe(&root) {
-            Err(Error::SourcesAttestationFieldEmpty { name, field }) => {
-                assert_eq!(name, "main");
-                assert_eq!(field, "key_fpr");
-            }
-            other => panic!("expected SourcesAttestationFieldEmpty, got {other:?}"),
-        }
     }
 
     #[test]

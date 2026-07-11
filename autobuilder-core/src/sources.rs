@@ -27,26 +27,6 @@ pub struct Source {
     pub sha256: String,
     pub unpack_to: PathBuf,
     pub origin: SourceOrigin,
-    /// Pin-time upstream signature attestation from `[source.attestation]`,
-    /// if the recipe carries one. Carried through the pipeline but never
-    /// re-verified at build time -- re-checking a signature would read
-    /// the wall clock (key expiry) and break hermetic offline rebuild.
-    /// The emit step binds it into the signed manifest, which is the
-    /// trust anchor the co-located `upstream-key.asc` lacks. Only ever
-    /// set on a remote source. See
-    /// docs/design/upstream-signature-attestation.md.
-    pub attestation: Option<SourceAttestation>,
-}
-
-/// A pin-time provenance fact recorded in `[source.attestation]`: the
-/// source bytes at [`Source::sha256`] carried a good detached signature
-/// from `key_fpr`, created at `sig_created` (RFC3339, absent when the
-/// signature packet omitted the creation-time subpacket).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceAttestation {
-    pub verified_by: String,
-    pub key_fpr: String,
-    pub sig_created: Option<String>,
 }
 
 impl Source {
@@ -200,7 +180,6 @@ mod tests {
             origin: SourceOrigin::Remote {
                 url: "https://example.org/x.tar".into(),
             },
-            attestation: None,
         };
         assert_eq!(remote.remote_url(), Some("https://example.org/x.tar"));
         let intree = Source {
@@ -210,7 +189,6 @@ mod tests {
             origin: SourceOrigin::InTree {
                 path: PathBuf::from("src"),
             },
-            attestation: None,
         };
         assert_eq!(intree.remote_url(), None);
     }

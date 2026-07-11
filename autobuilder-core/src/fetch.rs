@@ -293,7 +293,6 @@ mod tests {
             origin: SourceOrigin::Remote {
                 url: "https://example.invalid/never-called".into(),
             },
-            attestation: None,
         };
         match fetch(&src, tmp.path()) {
             Err(Error::CacheShaInvalid { sha256 }) => assert_eq!(sha256, "not-a-sha"),
@@ -369,7 +368,6 @@ mod tests {
             origin: SourceOrigin::Remote {
                 url: "https://example.invalid/should-not-be-called".into(),
             },
-            attestation: None,
         };
 
         let p = fetch(&src, tmp.path()).unwrap();
@@ -396,7 +394,6 @@ mod tests {
             origin: SourceOrigin::Remote {
                 url: "https://127.0.0.1:1/will-fail".into(),
             },
-            attestation: None,
         };
 
         match fetch(&src, tmp.path()) {
@@ -428,7 +425,6 @@ mod tests {
                     origin: SourceOrigin::Remote {
                         url: "https://example.invalid/a".into(),
                     },
-                    attestation: None,
                 },
                 Source {
                     name: "second".into(),
@@ -437,7 +433,6 @@ mod tests {
                     origin: SourceOrigin::Remote {
                         url: "https://example.invalid/b".into(),
                     },
-                    attestation: None,
                 },
             ],
         };
