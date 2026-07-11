@@ -4,6 +4,17 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-07-04"
 notes = """
+2026-07-11 (later): the verbatim-vs-lagged pin discrepancy is RESOLVED --
+built-ness gating landed (commit 0b0725c2, docs 577ee397). provisional_pins.json
+now only names N-V-Rs the repo has built: gate_pins clamps the registry pin to
+(V,R) if built, (V, max built release) if the version is built at an earlier
+release, else omits the name. Built set = the repo's own targets.json pkgs/
+keys. Applied at the write choke point (publish_provisional_pins) so the worker
+gets it, and in the reconciler's desired (desired_gated) so --check/diff stay
+accurate + idempotent. repo-server stays a verbatim recorder. Verified e2e: an
+unbuilt registry pin now yields 0 drift (was a false drift + a 404-prone
+pointer). +8 unit/integration tests.
+
 2026-07-11: `dispatch reconcile-pins [--check]` manual verb landed (commit
 8d16bbfa). Apply = on-demand reconcile_all (signer-bearing publisher); --check
 = read-only per-name drift (check_all/diff_pins), exits non-zero on drift
