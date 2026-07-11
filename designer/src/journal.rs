@@ -4423,6 +4423,26 @@ mod tests {
     }
 
     #[test]
+    fn attestation_by_sha256_finds_regardless_of_source_name() {
+        let j = open();
+        assert!(j.attestation_by_sha256("feedface").unwrap().is_none());
+        j.record_source_attestation(&SourceAttestationRow {
+            sha256: "feedface".into(),
+            source_name: "gmp".into(),
+            verified_by: "gpg".into(),
+            key_fpr: "FPR".into(),
+            sig_created: Some("2026-01-04T00:00:00+00:00".into()),
+            target_id: None,
+        })
+        .unwrap();
+        // The dispatch path joins by sha256 alone -- source name need not
+        // match the caller's.
+        let got = j.attestation_by_sha256("feedface").unwrap().unwrap();
+        assert_eq!(got.key_fpr, "FPR");
+        assert_eq!(got.source_name, "gmp");
+    }
+
+    #[test]
     fn list_suggestions_by_state_filters() {
         let j = open();
         let a = insert_basic_suggestion(&j, "a");

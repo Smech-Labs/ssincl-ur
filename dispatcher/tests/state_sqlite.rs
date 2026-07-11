@@ -127,6 +127,24 @@ fn run_closure_store_unknown_id_is_none() {
 }
 
 #[test]
+fn run_attestations_defaults_none_and_round_trips() {
+    let store = open_in_mem();
+    let run = sample_run("01J6RUNATT");
+    store.create_run(&run).expect("create");
+    assert_eq!(store.run_attestations(&run.id).expect("get"), None);
+
+    let json = r#"[{"sha256":"abc","verified_by":"gpg","key_fpr":"FPR"}]"#;
+    store.set_run_attestations(&run.id, json).expect("set");
+    assert_eq!(
+        store.run_attestations(&run.id).expect("get"),
+        Some(json.to_string())
+    );
+    // Attestations stay off the public Run wire type.
+    let got = store.get_run(&run.id).expect("get").expect("present");
+    assert_eq!(got, run);
+}
+
+#[test]
 fn create_run_round_trips_every_trigger_variant() {
     let store = open_in_mem();
     let mut r1 = sample_run("01J6PUSH");
