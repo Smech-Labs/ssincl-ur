@@ -9917,6 +9917,7 @@
       wrap.appendChild(renderCveVerdictForm(g));
     }
     wrap.appendChild(renderCveLineEditor(g));
+    wrap.appendChild(renderCveAliasEditor(g));
     const cves = g.cves || [];
     if (cves.length) {
       // One OSV record per feed; group by the primary CVE id so a CVE
@@ -10096,6 +10097,75 @@
           : h("span", { class: "fg-mute" }, "  (default)"),
       ),
       actions,
+    );
+  }
+
+  // Editor for a source's OSV package-name aliases (autobuilder-cve
+  // cve_pkg_aliases): the extra pkg_names distro feeds file its CVEs under
+  // (openssl -> openssl3, curl -> libcurl). Curator-gated; missing an alias
+  // is a silent false negative, so this is a real correctness knob.
+  function renderCveAliasEditor(g) {
+    const aliases = g.aliases || [];
+    const chipRow = h("span", null);
+    if (aliases.length) {
+      aliases.forEach((al, i) => {
+        if (i) chipRow.appendChild(document.createTextNode(" "));
+        chipRow.appendChild(
+          h("span", { class: "cve-source" }, [
+            al,
+            " ",
+            h(
+              "a",
+              {
+                href: "#",
+                title: `remove alias ${al}`,
+                onclick: async (ev) => {
+                  ev.preventDefault();
+                  try {
+                    await apiDelete(
+                      `/cve/v1/aliases/${encodeURIComponent(g.source_name)}/${encodeURIComponent(al)}`,
+                    );
+                    await route({ keepScroll: true });
+                  } catch (e) {
+                    await modalInfo("remove failed", String((e && e.message) || e));
+                  }
+                },
+              },
+              "x",
+            ),
+          ]),
+        );
+      });
+    } else {
+      chipRow.appendChild(h("span", { class: "fg-mute" }, "none"));
+    }
+    const addBtn = decideBtn("add alias", "", async () => {
+      const v = await modalForm({
+        title: `OSV alias: ${g.source_name}`,
+        submitLabel: "add",
+        fields: [
+          {
+            key: "alias",
+            label: "extra OSV pkg_name to also match",
+            kind: "text",
+            mono: true,
+            required: true,
+            placeholder: "e.g. openssl3, libcurl, sqlite3",
+          },
+        ],
+      });
+      if (!v) return false;
+      return apiPost("/cve/v1/aliases", {
+        source_name: g.source_name,
+        alias: v.alias.trim(),
+      });
+    });
+    return h(
+      "div",
+      { class: "license-section" },
+      h("h3", null, "osv aliases"),
+      h("p", { class: "note" }, "also match CVEs filed under: ", chipRow),
+      h("div", { class: "actions" }, addBtn),
     );
   }
 
