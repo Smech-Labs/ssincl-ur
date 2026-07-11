@@ -51,6 +51,7 @@ Default classify rules turn the staging tree into subpackages:
 /usr/include/**                   -> <name>/dev
 /usr/lib*/lib*.a                  -> <name>/staticdev
 /usr/lib*/pkgconfig/**            -> <name>/dev
+/usr/share/pkgconfig/**           -> <name>/dev
 /usr/lib*/*.o                     -> <name>/dev
 /usr/share/man/**                 -> <name>/man
 /usr/share/info/**                -> <name>/info
@@ -93,7 +94,7 @@ install into is listed in each of their pkg-metas; the install/compose
 layer reference-counts it -- present while any owner is installed,
 removed when the last owner leaves. This mirrors established RPM
 directory semantics and is the correct model: shipping a file into
-`/usr/lib64/pkgconfig` is not a dependency on whoever else ships there,
+`/usr/lib/pkgconfig` is not a dependency on whoever else ships there,
 it is a claim of co-ownership over the directory.
 
 The FHS skeleton is the exception: it is a *hard, exclusive* claim of
@@ -101,14 +102,14 @@ the `filesystem` recipe, not co-owned. `filesystem` declares the
 skeleton (`/usr`, `/usr/bin`, `/usr/lib`, `/usr/lib64`, `/usr/share`,
 `/etc`, the usrmerge symlinks, the special-mode dirs; see
 [`data/recipes/DESIGN.md`](../../data/recipes/DESIGN.md)), and no other
-package re-lists those paths. A package shipping `/usr/lib64/libfoo.so`
-does not also claim `/usr`, `/usr/lib`, `/usr/lib64`; those exist
+package re-lists those paths. A package shipping `/usr/lib/libfoo.so`
+does not also claim `/usr`, `/usr/lib`; those exist
 unconditionally because `filesystem` is in every closure
 (`required_in_closure`). Re-listing them in every package is pure
 ballooning -- the skeleton's existence is never reference-counted
 against an ordinary package. Co-ownership still applies to any directory
 *below* the skeleton that `filesystem` does not itself declare (e.g.
-`/usr/share/man`, `/usr/lib64/pkgconfig`): those stay listed in each
+`/usr/share/man`, `/usr/lib/pkgconfig`): those stay listed in each
 co-owner.
 
 `autobuilder-core` enforces this at manifest emit: it collects the
@@ -128,7 +129,7 @@ It conflates two unrelated things -- "this directory must exist when I
 am installed" (which the installer satisfies by reference-counting
 co-owned dirs) and "I functionally depend on this package" (a real
 edge). The disproof: a `-devel` package dropping `foo.pc` into
-`/usr/lib64/pkgconfig` has no runtime relationship to the pkg-config
+`/usr/lib/pkgconfig` has no runtime relationship to the pkg-config
 tool. The real pkg-config relationship is a *build-time* dependency of
 whatever later compiles against `foo` and invokes pkgconf to read
 `foo.pc`, already captured by that consumer's build closure. Deriving a

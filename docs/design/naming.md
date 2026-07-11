@@ -47,7 +47,7 @@ Default subpackages emitted by the autobuilder:
 |---|---|
 | `bin` | `/usr/bin/**`, `/usr/sbin/**`, `/usr/libexec/**` (executable programs) |
 | `lib` | `/usr/lib*/lib*.so.*` (versioned shared library files) |
-| `dev` | `/usr/include/**`, `/usr/lib*/pkgconfig/**`, unversioned `.so` symlinks |
+| `dev` | `/usr/include/**`, `/usr/lib*/pkgconfig/**`, `/usr/share/pkgconfig/**`, unversioned `.so` symlinks |
 | `staticdev` | `/usr/lib*/lib*.a` |
 | `doc` | `/usr/share/doc/**` |
 | `man` | `/usr/share/man/**` |
