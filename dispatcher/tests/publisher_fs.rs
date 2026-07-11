@@ -918,9 +918,13 @@ fn publish_provisional_pins_writes_pointer_and_targets_it() {
     let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
         .with_tuf_signer("test", make_signer(7));
 
+    // Both names must be BUILT for the built-ness gate to advertise them.
     p.publish_layer(
         &StageRepoName::from("test"),
-        &[item("acl", "bin", "2.3.2", 7, b"manifest-v1")],
+        &[
+            item("acl", "bin", "2.3.2", 7, b"acl-manifest"),
+            item("attr", "bin", "2.5.2", 3, b"attr-manifest"),
+        ],
         &RunId::from("R1"),
     )
     .unwrap();
@@ -947,6 +951,36 @@ fn publish_provisional_pins_writes_pointer_and_targets_it() {
             .get(repo_server::PROVISIONAL_PINS_FILE)
             .is_some()
     );
+}
+
+#[test]
+fn publish_provisional_pins_gates_to_built_nvrs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+
+    // Only acl 2.3.2-7 is built.
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("acl", "bin", "2.3.2", 7, b"acl-manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+
+    // Registry pins acl at an unbuilt release (8) and foo at an unbuilt
+    // version (1.0). Gate: acl clamps to the built 2.3.2-7; foo is omitted.
+    p.publish_provisional_pins(
+        &StageRepoName::from("test"),
+        &pin_map(&[("acl", "2.3.2", 8), ("foo", "1.0", 1)]),
+    )
+    .unwrap();
+
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap())
+            .unwrap();
+    assert_eq!(doc["pins"]["acl"]["release"].as_u64(), Some(7), "clamped to built release");
+    assert!(doc["pins"]["foo"].is_null(), "unbuilt name omitted");
 }
 
 #[test]

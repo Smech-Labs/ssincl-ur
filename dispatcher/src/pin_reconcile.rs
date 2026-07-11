@@ -65,7 +65,7 @@ pub fn reconcile_all(cfg: &Config, publisher: &dyn StageRepoPublisher) -> Reconc
         let Some(sr) = cfg.primary_repo(&reg.name) else {
             continue;
         };
-        let desired = match desired_registry_pins(cfg, &reg.name) {
+        let desired = match desired_gated(cfg, &reg.name, &sr.root) {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("pin-reconcile: desired pins for registry '{}': {e}", reg.name);
@@ -138,7 +138,7 @@ pub fn check_all(cfg: &Config) -> CheckReport {
         let Some(sr) = cfg.primary_repo(&reg.name) else {
             continue;
         };
-        let desired = match desired_registry_pins(cfg, &reg.name) {
+        let desired = match desired_gated(cfg, &reg.name, &sr.root) {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("pin-reconcile check: desired pins for registry '{}': {e}", reg.name);
@@ -217,6 +217,82 @@ pub(crate) fn desired_registry_pins(cfg: &Config, registry: &str) -> Result<PinM
         pins.insert(name.as_str().to_string(), (r.version.clone(), r.release as u32));
     }
     Ok(pins)
+}
+
+/// Built `(version, release)` pairs per package name, derived from a repo's
+/// signed `targets.json` (its `pkgs/.../pkg-meta` target keys) -- the authority
+/// for what the repo can actually serve right now.
+pub(crate) type BuiltSet = BTreeMap<String, BTreeSet<(String, u32)>>;
+
+/// The gated desired pin map for `registry` as published to `stage_root`: the
+/// registry's current pins clamped to what the repo has built ([`gate_pins`]).
+pub(crate) fn desired_gated(
+    cfg: &Config,
+    registry: &str,
+    stage_root: &Path,
+) -> Result<PinMap, Error> {
+    let raw = desired_registry_pins(cfg, registry)?;
+    Ok(gate_pins(&raw, &built_nvrs(stage_root)))
+}
+
+/// Clamp raw registry pins to what the repo has actually built (built-ness
+/// gating). Per name `N` pinned by the registry at `(V, R)`:
+///
+///   - `(V, R)` built           -> `(V, R)`
+///   - `(V, r)` built for some r -> `(V, max r)`   (pinned version built, older release)
+///   - else                      -> omit `N`       (pinned version not built here yet)
+///
+/// It never advertises an unbuilt N-V-R, and never a version other than the
+/// registry's current pin (so a downgrade to an unbuilt version omits rather
+/// than falling back to a higher built version). See docs/design/repo.md
+/// "Producing the provisional set". Idempotent: gating an already-gated map
+/// against the same built set is a fixed point.
+pub(crate) fn gate_pins(raw: &PinMap, built: &BuiltSet) -> PinMap {
+    let mut out = PinMap::new();
+    for (name, (version, release)) in raw {
+        let Some(bset) = built.get(name) else {
+            continue;
+        };
+        if bset.contains(&(version.clone(), *release)) {
+            out.insert(name.clone(), (version.clone(), *release));
+        } else if let Some(max_r) = bset
+            .iter()
+            .filter(|(v, _)| v == version)
+            .map(|(_, r)| *r)
+            .max()
+        {
+            out.insert(name.clone(), (version.clone(), max_r));
+        }
+    }
+    out
+}
+
+/// Read the repo's built N-V-Rs from `metadata/targets.json` (its `pkgs/`
+/// target keys). This reads our OWN repo, so no signature verification -- just
+/// the target keys. Absent or unparseable -> empty (nothing built yet).
+pub(crate) fn built_nvrs(stage_root: &Path) -> BuiltSet {
+    let mut out: BuiltSet = BTreeMap::new();
+    let Ok(bytes) = std::fs::read(stage_root.join("metadata/targets.json")) else {
+        return out;
+    };
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return out;
+    };
+    let Some(targets) = doc
+        .get("signed")
+        .and_then(|s| s.get("targets"))
+        .and_then(|t| t.as_object())
+    else {
+        return out;
+    };
+    for key in targets.keys() {
+        if let Some(t) = repo_layout::parse_pkgs_target_key(key) {
+            if let Ok(rel) = t.release.parse::<u32>() {
+                out.entry(t.name).or_default().insert((t.version, rel));
+            }
+        }
+    }
+    out
 }
 
 /// Read the pins a repo currently advertises in `provisional_pins.json`.
@@ -427,6 +503,85 @@ mod tests {
     fn diff_pins_identical_maps_have_no_changes() {
         let m = pin_map(&[("acl", "2.3.2", 7)]);
         assert!(diff_pins(&m, &m).is_empty());
+    }
+
+    fn built(entries: &[(&str, &str, u32)]) -> BuiltSet {
+        let mut b = BuiltSet::new();
+        for (n, v, r) in entries {
+            b.entry((*n).to_string())
+                .or_default()
+                .insert(((*v).to_string(), *r));
+        }
+        b
+    }
+
+    #[test]
+    fn gate_exact_registry_pin_when_built() {
+        let raw = pin_map(&[("acl", "2.3.2", 7)]);
+        let b = built(&[("acl", "2.3.2", 7)]);
+        assert_eq!(gate_pins(&raw, &b), pin_map(&[("acl", "2.3.2", 7)]));
+    }
+
+    #[test]
+    fn gate_clamps_to_built_release_when_registry_release_unbuilt() {
+        // Registry pinned 2.3.2-8, repo built 2.3.2-7 -> clamp to 7 (the lag).
+        let raw = pin_map(&[("acl", "2.3.2", 8)]);
+        let b = built(&[("acl", "2.3.2", 7)]);
+        assert_eq!(gate_pins(&raw, &b), pin_map(&[("acl", "2.3.2", 7)]));
+    }
+
+    #[test]
+    fn gate_omits_name_when_pinned_version_unbuilt() {
+        // Registry bumped to 2.4.0 (unbuilt); only 2.3.2 is built -> omit acl,
+        // never advertise a version other than the registry's current pin.
+        let raw = pin_map(&[("acl", "2.4.0", 1)]);
+        let b = built(&[("acl", "2.3.2", 7)]);
+        assert!(gate_pins(&raw, &b).is_empty());
+    }
+
+    #[test]
+    fn gate_omits_name_with_no_builds_at_all() {
+        let raw = pin_map(&[("acl", "2.3.2", 7)]);
+        assert!(gate_pins(&raw, &BuiltSet::new()).is_empty());
+    }
+
+    #[test]
+    fn gate_downgrade_to_unbuilt_version_omits_not_falls_back_higher() {
+        // Registry downgraded to 2.3.2 (unbuilt); repo has a HIGHER 2.4.0
+        // built. Must omit, not advertise 2.4.0 the registry moved away from.
+        let raw = pin_map(&[("acl", "2.3.2", 1)]);
+        let b = built(&[("acl", "2.4.0", 3)]);
+        assert!(gate_pins(&raw, &b).is_empty());
+    }
+
+    #[test]
+    fn built_nvrs_reads_pkgs_keys_and_ignores_non_pkgs() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("metadata")).unwrap();
+        let doc = serde_json::json!({
+            "signed": { "targets": {
+                "pkgs/acl/bin/2.3.2/7/x86_64/pkg-meta": {},
+                "pkgs/acl/lib/2.3.2/7/x86_64/pkg-meta": {},
+                "pkgs/attr/bin/2.5.2/3/x86_64/pkg-meta": {},
+                "metadata/provisional_pins.json": {},
+            }}
+        });
+        std::fs::write(
+            tmp.path().join("metadata/targets.json"),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+        let b = built_nvrs(tmp.path());
+        assert_eq!(b.get("acl").unwrap().len(), 1); // deduped across subpkgs
+        assert!(b["acl"].contains(&("2.3.2".to_string(), 7)));
+        assert!(b["attr"].contains(&("2.5.2".to_string(), 3)));
+        assert!(!b.contains_key("provisional_pins.json"));
+    }
+
+    #[test]
+    fn built_nvrs_absent_targets_is_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(built_nvrs(tmp.path()).is_empty());
     }
 
     #[test]

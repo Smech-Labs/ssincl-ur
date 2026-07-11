@@ -294,7 +294,15 @@ impl StageRepoPublisher for FilesystemPublisher {
         let Some(signer) = self.tuf_signers.get(stage_repo.as_str()).map(|s| s.as_ref()) else {
             return Ok(());
         };
-        let pinset = pins_to_pinset(pins);
+        // Built-ness gate: clamp the caller's registry pins to what this repo
+        // has actually built, so the pointer never advertises an unbuilt N-V-R
+        // (see crate::pin_reconcile::gate_pins). The single write choke point,
+        // so the worker (raw pins) and the reconciler both get gating here.
+        let gated = crate::pin_reconcile::gate_pins(pins, &crate::pin_reconcile::built_nvrs(root));
+        if gated.is_empty() {
+            return Ok(());
+        }
+        let pinset = pins_to_pinset(&gated);
         let repo = Repo::open(root).map_err(repo_server_err)?;
         // Empty-layer publish: writes provisional_pins.json + rolls TUF to
         // hash-pin it, without touching pkgs/ or data/ (the reconcile path).
