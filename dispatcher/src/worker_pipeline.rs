@@ -935,23 +935,15 @@ fn run_real_pipeline(
         .find(|s| !s.is_empty())
         .unwrap_or("")
         .to_string();
-    // Pin-time upstream signature attestations for this run: the JSON
-    // blob designer put on the run out of its journal, keyed by source
-    // sha256. Joined onto the matching source below and stamped into the
-    // signed provenance record. Empty when the submitter carried no
-    // journal (web/operator/round-driver); a malformed blob degrades to
-    // no attestation rather than failing the build (advisory provenance).
-    // See docs/design/upstream-signature-attestation.md.
-    let run_attestations: std::collections::HashMap<String, autobuilder_api::SourceAttestationInput> =
-        store
-            .run_attestations(run_id)?
-            .and_then(|json| {
-                serde_json::from_str::<Vec<autobuilder_api::SourceAttestationInput>>(&json).ok()
-            })
-            .unwrap_or_default()
-            .into_iter()
-            .map(|a| (a.sha256.clone(), a))
-            .collect();
+    // Stamp each remote source with its pin-time signature attestation
+    // from the dispatcher's content-addressed store, keyed by source
+    // sha256. The store was seeded when a build job carried the fact
+    // (designer's scratch builds), so this works for every build path --
+    // including production round-driver builds that carry no journal. A
+    // source with no stored attestation gets empty fields (skip-serialized
+    // in the signed record); a store read error degrades to no attestation
+    // rather than failing the build (advisory provenance). See
+    // docs/design/upstream-signature-attestation.md.
     let source_entries: Vec<pkg_format::provenance::SourceEntry> = recipe
         .tree
         .sources
@@ -959,14 +951,14 @@ fn run_real_pipeline(
         .iter()
         .filter(|s| s.remote_url().is_some())
         .map(|s| {
-            let att = run_attestations.get(&s.sha256);
+            let att = store.source_attestation(&s.sha256).ok().flatten();
             pkg_format::provenance::SourceEntry {
                 name: s.name.clone(),
                 sha256: s.sha256.clone(),
                 spdx: source_spdx.clone(),
-                verified_by: att.map(|a| a.verified_by.clone()).unwrap_or_default(),
-                key_fpr: att.map(|a| a.key_fpr.clone()).unwrap_or_default(),
-                sig_created: att.and_then(|a| a.sig_created.clone()),
+                verified_by: att.as_ref().map(|a| a.verified_by.clone()).unwrap_or_default(),
+                key_fpr: att.as_ref().map(|a| a.key_fpr.clone()).unwrap_or_default(),
+                sig_created: att.and_then(|a| a.sig_created),
             }
         })
         .collect();

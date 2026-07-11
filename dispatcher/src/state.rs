@@ -1,6 +1,6 @@
 use autobuilder_api::{
     ArtifactRef, CheckCounts, Job, JobEvent, JobFailureKind, JobId, JobState, RegistryName, Run,
-    RunId, RunSummary, StageRepoName,
+    RunId, RunSummary, SourceAttestationInput, StageRepoName,
 };
 use serde::{Deserialize, Serialize};
 
@@ -174,18 +174,21 @@ pub trait StateStore: Send + Sync {
     fn set_run_closure_store(&self, _id: &RunId, _store: &str) -> Result<(), Error> {
         Ok(())
     }
-    /// Pin-time upstream signature attestations for a run, as the JSON
-    /// blob designer put on the job (a `Vec<SourceAttestationInput>`), or
-    /// `None` for a run with none. The worker joins them onto the signed
-    /// provenance record by source sha256. Kept off the public [`Run`]
-    /// wire type as a dispatcher-internal column. Default `Ok(None)` so
-    /// stub stores need not implement it.
-    fn run_attestations(&self, _id: &RunId) -> Result<Option<String>, Error> {
-        Ok(None)
-    }
-    /// Set the attestations JSON blob for a run. Default no-op.
-    fn set_run_attestations(&self, _id: &RunId, _json: &str) -> Result<(), Error> {
+    /// Record a pin-time upstream signature attestation in the
+    /// content-addressed store, keyed by upstream source `sha256`. Any
+    /// later build of that source -- including a production round-driver
+    /// build with no journal -- looks it up by sha256 and stamps it into
+    /// the signed provenance record. Seeded by designer's scratch builds
+    /// (which carry the fact on the job) and idempotent by sha256, so a
+    /// re-verify overwrites. Default no-op so stub stores need not
+    /// implement it. See docs/design/upstream-signature-attestation.md.
+    fn upsert_source_attestation(&self, _att: &SourceAttestationInput) -> Result<(), Error> {
         Ok(())
+    }
+    /// Look up the stored attestation for an upstream source `sha256`, or
+    /// `None`. Default `Ok(None)` so stub stores need not implement it.
+    fn source_attestation(&self, _sha256: &str) -> Result<Option<SourceAttestationInput>, Error> {
+        Ok(None)
     }
     fn update_run_summary(&self, id: &RunId, summary: &RunSummary) -> Result<(), Error>;
     fn set_run_finished_at(&self, id: &RunId, finished_at: &str) -> Result<(), Error>;

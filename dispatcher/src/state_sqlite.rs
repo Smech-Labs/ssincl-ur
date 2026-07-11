@@ -156,12 +156,24 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE jobs ADD COLUMN check_xfailed INTEGER;
      ALTER TABLE jobs ADD COLUMN check_status  TEXT;
      ALTER TABLE jobs ADD COLUMN check_extra   TEXT;",
-    // v10: pin-time upstream signature attestations for a run, as the
-    // JSON blob designer put on the job (Vec<SourceAttestationInput>).
-    // NULL for runs with none. The worker joins them onto the signed
-    // provenance record by source sha256. Kept off the public Run wire
-    // type. See docs/design/upstream-signature-attestation.md.
+    // v10: pin-time upstream signature attestations for a run, as a JSON
+    // blob on the run. Superseded by v11's content-addressed store (a
+    // per-run blob could not reach a production round-driver build of the
+    // same source); the column is left in place but unused.
     "ALTER TABLE runs ADD COLUMN attestations TEXT;",
+    // v11: content-addressed upstream signature attestation store, keyed
+    // by upstream source sha256. Seeded when a build job carries the fact
+    // (designer scratch builds); read by every later build of that source
+    // -- including production round-driver builds with no journal -- to
+    // stamp the signed provenance record. See
+    // docs/design/upstream-signature-attestation.md.
+    "CREATE TABLE source_attestations (
+        sha256      TEXT PRIMARY KEY,
+        verified_by TEXT NOT NULL,
+        key_fpr     TEXT NOT NULL,
+        sig_created TEXT,
+        recorded_at TEXT NOT NULL
+    );",
 ];
 
 impl SqliteStateStore {
@@ -498,26 +510,47 @@ impl StateStore for SqliteStateStore {
         Ok(())
     }
 
-    fn run_attestations(&self, id: &RunId) -> Result<Option<String>, Error> {
-        let conn = self.lock_conn()?;
-        let v: Option<String> = conn
-            .query_row(
-                "SELECT attestations FROM runs WHERE id = ?1",
-                params![id.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten();
-        Ok(v)
-    }
-
-    fn set_run_attestations(&self, id: &RunId, json: &str) -> Result<(), Error> {
+    fn upsert_source_attestation(
+        &self,
+        att: &autobuilder_api::SourceAttestationInput,
+    ) -> Result<(), Error> {
         let conn = self.lock_conn()?;
         conn.execute(
-            "UPDATE runs SET attestations = ?1 WHERE id = ?2",
-            params![json, id.as_str()],
+            "INSERT OR REPLACE INTO source_attestations \
+             (sha256, verified_by, key_fpr, sig_created, recorded_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                att.sha256,
+                att.verified_by,
+                att.key_fpr,
+                att.sig_created,
+                now_rfc3339(),
+            ],
         )?;
         Ok(())
+    }
+
+    fn source_attestation(
+        &self,
+        sha256: &str,
+    ) -> Result<Option<autobuilder_api::SourceAttestationInput>, Error> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT sha256, verified_by, key_fpr, sig_created \
+                 FROM source_attestations WHERE sha256 = ?1",
+                params![sha256],
+                |row| {
+                    Ok(autobuilder_api::SourceAttestationInput {
+                        sha256: row.get(0)?,
+                        verified_by: row.get(1)?,
+                        key_fpr: row.get(2)?,
+                        sig_created: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
     }
 
     fn create_job(&self, job: &Job) -> Result<(), Error> {

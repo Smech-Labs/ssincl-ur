@@ -127,21 +127,31 @@ fn run_closure_store_unknown_id_is_none() {
 }
 
 #[test]
-fn run_attestations_defaults_none_and_round_trips() {
+fn source_attestation_store_defaults_none_upserts_and_overwrites() {
     let store = open_in_mem();
-    let run = sample_run("01J6RUNATT");
-    store.create_run(&run).expect("create");
-    assert_eq!(store.run_attestations(&run.id).expect("get"), None);
+    assert_eq!(store.source_attestation("abc").expect("get"), None);
 
-    let json = r#"[{"sha256":"abc","verified_by":"gpg","key_fpr":"FPR"}]"#;
-    store.set_run_attestations(&run.id, json).expect("set");
-    assert_eq!(
-        store.run_attestations(&run.id).expect("get"),
-        Some(json.to_string())
-    );
-    // Attestations stay off the public Run wire type.
-    let got = store.get_run(&run.id).expect("get").expect("present");
-    assert_eq!(got, run);
+    let att = autobuilder_api::SourceAttestationInput {
+        sha256: "abc".into(),
+        verified_by: "gpg".into(),
+        key_fpr: "FPR1".into(),
+        sig_created: Some("2026-01-04T00:00:00+00:00".into()),
+    };
+    store.upsert_source_attestation(&att).expect("upsert");
+    let got = store.source_attestation("abc").expect("get").expect("present");
+    assert_eq!(got, att);
+
+    // Content-addressed by sha256: a re-verify overwrites in place.
+    let att2 = autobuilder_api::SourceAttestationInput {
+        sha256: "abc".into(),
+        verified_by: "gpg".into(),
+        key_fpr: "FPR2".into(),
+        sig_created: None,
+    };
+    store.upsert_source_attestation(&att2).expect("upsert");
+    let got = store.source_attestation("abc").expect("get").expect("present");
+    assert_eq!(got.key_fpr, "FPR2");
+    assert_eq!(got.sig_created, None);
 }
 
 #[test]

@@ -418,15 +418,13 @@ impl Scheduler for LocalScheduler {
                 closure_store,
             } => self.dispatch_scratch(recipe_path, stage_repo, closure_store, mode, trigger),
         }?;
-        // Persist the run's pin-time attestations centrally, once the run
-        // exists, so every dispatch kind gets them without threading the
-        // list through each dispatch_* path. The worker joins them onto
-        // the signed provenance record by source sha256.
-        if !attestations.is_empty() {
-            let json = serde_json::to_string(&attestations).map_err(|e| Error::ConfigInvalid {
-                message: format!("attestations serialize: {e}"),
-            })?;
-            self.state.set_run_attestations(&run_id, &json)?;
+        // Seed the content-addressed attestation store from the job's
+        // pin-time facts (keyed by source sha256). Any later build of the
+        // same source -- including a production round-driver build with no
+        // journal -- reads them back and stamps the signed provenance
+        // record. Idempotent by sha256, so a re-verify overwrites.
+        for att in &attestations {
+            self.state.upsert_source_attestation(att)?;
         }
         Ok(run_id)
     }
