@@ -39,4 +39,7 @@ pub enum Error {
     /// open finding to rule on.
     #[error("cve group {id} is Clean; nothing to decide")]
     NothingToDecide { id: String },
+
+    #[error("invalid line projection for {source_name}: {message}")]
+    InvalidLineSpec { source_name: String, message: String },
 }

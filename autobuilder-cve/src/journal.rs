@@ -15,22 +15,23 @@ use ulid::Ulid;
 
 use crate::error::Error;
 use crate::id::GroupId;
-use version_line::{DEFAULT_LINE, compare, in_range};
+use version_line::{DEFAULT_LINE, compare, in_range, validate as validate_line};
 
 use crate::model::{Applicability, CveStatus, Severity, ecosystem_is_authoritative};
 use crate::version::applicability;
 use crate::{
-    CveDetail, CveGroup, CveRef, CveScanResult, CveVerdict, Exposure, PromotionBlocked,
+    CveDetail, CveGroup, CveRef, CveScanResult, CveVerdict, Exposure, LineSpec, PromotionBlocked,
 };
 
 /// Highest schema version this binary applies. Bump in lockstep with
 /// each new migration file.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
     (2, include_str!("../migrations/0002_exposure_release.sql")),
     (3, include_str!("../migrations/0003_applicable_count.sql")),
+    (4, include_str!("../migrations/0004_line_specs.sql")),
 ];
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
@@ -123,6 +124,8 @@ fn query_matches(
         Ok((osv_id, aliases, introduced, fixed, cvss, summary, ecosystem))
     })?;
 
+    // The source's line projection (default major.minor unless curated).
+    let line_src = resolve_line(conn, source_name);
     // Preserve first-seen order of osv_ids for stable output.
     let mut order: Vec<String> = Vec::new();
     let mut by_id: std::collections::HashMap<String, RecordAccum> = std::collections::HashMap::new();
@@ -173,7 +176,7 @@ fn query_matches(
         {
             continue;
         }
-        let (applicability, _branch_fix) = applicability(version, &acc.ranges, DEFAULT_LINE);
+        let (applicability, _branch_fix) = applicability(version, &acc.ranges, &line_src);
         out.push(MatchRow {
             osv_id,
             cve_aliases: acc.cve_aliases,
@@ -567,6 +570,79 @@ pub fn decide(
     })
 }
 
+/// The line-projection Lua snippet for `source_name`, or `None` for the
+/// default major.minor. Read on every scan, so it stays a single indexed
+/// primary-key lookup.
+pub fn line_spec_for(conn: &Connection, source_name: &str) -> Result<Option<String>, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT line_src FROM cve_line_specs WHERE source_name = ?1",
+            params![source_name],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Set (replace) the line projection for a source. The snippet is validated
+/// as Lua before it is stored -- an invalid snippet is rejected, never
+/// persisted, so a scan never trips over unparseable curation.
+pub fn set_line_spec(
+    conn: &Connection,
+    source_name: &str,
+    line_src: &str,
+    set_by: &str,
+) -> Result<(), Error> {
+    validate_line(line_src).map_err(|message| Error::InvalidLineSpec {
+        source_name: source_name.to_string(),
+        message,
+    })?;
+    conn.execute(
+        &format!(
+            "INSERT INTO cve_line_specs (source_name, line_src, set_by, set_at)
+             VALUES (?1, ?2, ?3, {NOW})
+             ON CONFLICT(source_name) DO UPDATE SET line_src=?2, set_by=?3, set_at={NOW}"
+        ),
+        params![source_name, line_src, set_by],
+    )?;
+    Ok(())
+}
+
+/// Remove a source's line projection, reverting it to the default. Returns
+/// whether a row was removed.
+pub fn clear_line_spec(conn: &Connection, source_name: &str) -> Result<bool, Error> {
+    let n = conn.execute(
+        "DELETE FROM cve_line_specs WHERE source_name = ?1",
+        params![source_name],
+    )?;
+    Ok(n > 0)
+}
+
+/// Every configured line projection, source-name order.
+pub fn list_line_specs(conn: &Connection) -> Result<Vec<LineSpec>, Error> {
+    let mut stmt = conn.prepare(
+        "SELECT source_name, line_src, set_by, set_at FROM cve_line_specs
+         ORDER BY source_name ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(LineSpec {
+            source_name: r.get(0)?,
+            line_src: r.get(1)?,
+            set_by: r.get(2)?,
+            set_at: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// The effective line snippet for a source: its configured projection or
+/// [`DEFAULT_LINE`]. The one resolver the scan path uses.
+fn resolve_line(conn: &Connection, source_name: &str) -> String {
+    line_spec_for(conn, source_name)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| DEFAULT_LINE.to_string())
+}
+
 /// Load one group, including its full verdict history (oldest first).
 pub fn get_group(conn: &Connection, id: &GroupId) -> Result<Option<CveGroup>, Error> {
     let row = conn
@@ -692,6 +768,7 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
         Some(g) => g,
         None => return Ok(Vec::new()),
     };
+    let line_src = resolve_line(conn, &group.source_name);
     let mut out = Vec::new();
     for osv_id in &group.osv_ids {
         // A record often carries several ranges for this package (one per
@@ -727,7 +804,8 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
         // the same branch-aware view `scan` uses.
         let record_ranges: Vec<(Option<String>, Option<String>)> =
             rows.iter().map(|r| (r.3.clone(), r.4.clone())).collect();
-        let (applicability, branch_fix) = applicability(&group.version, &record_ranges, DEFAULT_LINE);
+        let (applicability, branch_fix) =
+            applicability(&group.version, &record_ranges, &line_src);
         let cve_aliases = aliases.as_deref().map(parse_csv).unwrap_or_default();
         let (epss_score, epss_percentile) = epss_for(conn, &cve_aliases)?;
         let kev = any_kev(conn, &cve_aliases)?;

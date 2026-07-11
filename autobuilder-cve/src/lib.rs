@@ -24,8 +24,9 @@ mod version;
 pub use error::Error;
 pub use id::GroupId;
 pub use journal::{
-    SCHEMA_VERSION, decide, get_group, group_cve_details, list_exposures, list_groups,
-    open_in_memory, open_or_init, promotion_gate, scan,
+    SCHEMA_VERSION, clear_line_spec, decide, get_group, group_cve_details, line_spec_for,
+    list_exposures, list_groups, list_line_specs, open_in_memory, open_or_init, promotion_gate,
+    scan, set_line_spec,
 };
 pub use model::{Applicability, CveStatus, Severity, ecosystem_is_authoritative};
 pub use version::applicability;
@@ -76,6 +77,18 @@ pub struct CveGroup {
     pub scanned_at: String,
     /// Full verdict history, oldest first.
     pub verdicts: Vec<CveVerdict>,
+}
+
+/// A per-source line (branch) projection: the Lua snippet deciding which
+/// release line a version belongs to for CVE tiering. Absent => the default
+/// major.minor. Curation, stored in the journal, not the recipe.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LineSpec {
+    pub source_name: String,
+    pub line_src: String,
+    pub set_by: String,
+    /// RFC3339 UTC millisecond timestamp.
+    pub set_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

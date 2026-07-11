@@ -1,8 +1,9 @@
 //! End-to-end tests over a synthetic OSV index: scan, gate, decide.
 
 use autobuilder_cve::{
-    CveStatus, GroupId, PromotionBlocked, Severity, decide, get_group, group_cve_details,
-    list_exposures, list_groups, open_in_memory, open_or_init, promotion_gate, scan,
+    CveStatus, GroupId, PromotionBlocked, Severity, clear_line_spec, decide, get_group,
+    group_cve_details, line_spec_for, list_exposures, list_groups, list_line_specs, open_in_memory,
+    open_or_init, promotion_gate, scan, set_line_spec,
 };
 use rusqlite::{Connection, params};
 
@@ -643,4 +644,76 @@ fn applicable_count_is_distinct_cves_not_records() {
     assert_eq!(g.cve_ids.len(), 1);
     assert_eq!(g.applicable_count, 1, "distinct CVEs, not the 3 records");
     assert!(g.applicable_count <= g.cve_ids.len() as u32);
+}
+
+// -- Per-source line projection (journal table, threaded into scan) --------
+
+#[test]
+fn line_spec_changes_tier_label_for_a_single_track_project() {
+    let conn = open_in_memory().unwrap();
+    // curl: CVE fixed in 8.21.0, our version 8.20.0 is inside the range.
+    osv(&conn, "OSV-1", "CVE-2026-1", "curl", Some("8.11.1"), Some("8.21.0"), 7.5, "x");
+
+    // Default (major.minor): 8.20 vs 8.21 look like different lines.
+    let g = scan(&conn, "curl", "8.20.0", &purl("curl", "8.20.0")).unwrap().group.unwrap();
+    assert_eq!(
+        group_cve_details(&conn, &g.id).unwrap()[0].applicability.as_str(),
+        "HigherBranchOnly"
+    );
+
+    // Curate curl as single-track; re-scan -> genuinely Applicable.
+    set_line_spec(&conn, "curl", "return v.major", "alice").unwrap();
+    let g = scan(&conn, "curl", "8.20.0", &purl("curl", "8.20.0")).unwrap().group.unwrap();
+    assert_eq!(
+        group_cve_details(&conn, &g.id).unwrap()[0].applicability.as_str(),
+        "Applicable"
+    );
+}
+
+#[test]
+fn line_spec_can_flip_the_gate_via_suppression() {
+    let conn = open_in_memory().unwrap();
+    // A CVE backported to 8.5.0 and re-fixed at 8.22.0; our 8.21.0 matches
+    // via the 8.22.0 range. Under major.minor no fix is on our "8.21" line.
+    osv(&conn, "OSV-1", "CVE-2026-2", "curl", Some("0"), Some("8.5.0"), 7.5, "x");
+    osv(&conn, "OSV-1", "CVE-2026-2", "curl", Some("0"), Some("8.22.0"), 7.5, "x");
+
+    let g = scan(&conn, "curl", "8.21.0", &purl("curl", "8.21.0")).unwrap().group.unwrap();
+    assert_eq!(g.status, CveStatus::NeedsReview);
+    assert_eq!(g.applicable_count, 1);
+    assert!(promotion_gate(&conn, "curl", "8.21.0").is_err());
+
+    // Single-track: 8.5.0 is on our line and below us -> AlreadyFixedOnBranch
+    // -> the group auto-clears and the gate passes.
+    set_line_spec(&conn, "curl", "return v.major", "alice").unwrap();
+    let g = scan(&conn, "curl", "8.21.0", &purl("curl", "8.21.0")).unwrap().group.unwrap();
+    assert_eq!(g.status, CveStatus::FixedOnBranch);
+    assert_eq!(g.applicable_count, 0);
+    assert!(promotion_gate(&conn, "curl", "8.21.0").is_ok());
+}
+
+#[test]
+fn line_spec_crud_and_validation() {
+    let conn = open_in_memory().unwrap();
+    assert_eq!(line_spec_for(&conn, "curl").unwrap(), None);
+
+    set_line_spec(&conn, "curl", "return v.major", "alice").unwrap();
+    assert_eq!(line_spec_for(&conn, "curl").unwrap().as_deref(), Some("return v.major"));
+    assert_eq!(list_line_specs(&conn).unwrap().len(), 1);
+
+    // Replace.
+    set_line_spec(&conn, "curl", "return v.major, v.minor", "bob").unwrap();
+    assert_eq!(
+        line_spec_for(&conn, "curl").unwrap().as_deref(),
+        Some("return v.major, v.minor")
+    );
+
+    // Invalid Lua is rejected, not stored.
+    assert!(set_line_spec(&conn, "openssl", "return v.major ==", "alice").is_err());
+    assert_eq!(line_spec_for(&conn, "openssl").unwrap(), None);
+
+    // Clear reverts to default.
+    assert!(clear_line_spec(&conn, "curl").unwrap());
+    assert_eq!(line_spec_for(&conn, "curl").unwrap(), None);
+    assert!(!clear_line_spec(&conn, "curl").unwrap());
 }
