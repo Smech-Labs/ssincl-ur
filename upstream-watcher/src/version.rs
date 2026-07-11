@@ -145,97 +145,13 @@ pub(crate) fn is_behind(current: &str, available: &str) -> bool {
     }
 }
 
-/// The shape of an upstream tag around its embedded version: a
-/// literal prefix and a digit-group separator. Calibrated against
-/// the 2026-06-07 corpus sweep (upstream-sweep-2026-06-07.md):
-/// `v1.4.6`, `openssl-4.0.0`, `R_2_8_1`, `libnl3_12_0`, `20260529`
-/// all parse; the version part is the maximal trailing run of
-/// digit groups joined by a single consistent `.` or `_`.
-pub(crate) struct TagTemplate {
-    prefix: String,
-    separator: char,
-}
-
-impl TagTemplate {
-    /// Split `raw` into (template, dotted version). `None` when the
-    /// tag does not end in a digit (no version part to find).
-    pub(crate) fn parse(raw: &str) -> Option<(Self, String)> {
-        let b = raw.as_bytes();
-        if !b.last()?.is_ascii_digit() {
-            return None;
-        }
-        let mut sep = None;
-        let mut i = b.len();
-        loop {
-            while i > 0 && b[i - 1].is_ascii_digit() {
-                i -= 1;
-            }
-            if i >= 2
-                && matches!(b[i - 1], b'.' | b'_')
-                && b[i - 2].is_ascii_digit()
-                && sep.is_none_or(|s| s == b[i - 1])
-            {
-                sep = Some(b[i - 1]);
-                i -= 1;
-            } else {
-                break;
-            }
-        }
-        let template = Self {
-            prefix: raw[..i].to_string(),
-            separator: sep.unwrap_or(b'.') as char,
-        };
-        Some((template, raw[i..].replace('_', ".")))
-    }
-
-    /// Render a dotted version back into this tag shape:
-    /// `libnl3_12_0`'s template renders "3.11.0" as "libnl3_11_0".
-    pub(crate) fn render(&self, dotted: &str) -> String {
-        let mut tag = self.prefix.clone();
-        for c in dotted.chars() {
-            tag.push(if c == '.' { self.separator } else { c });
-        }
-        tag
-    }
-}
-
-/// Extract the dotted version from an upstream tag (`R_2_8_1` ->
-/// "2.8.1", `openssl-4.0.0` -> "4.0.0", `v1.2.3` -> "1.2.3"); tags
-/// with no trailing version part pass through untouched. This is the
-/// only normalization between an observed raw version and what lands
-/// in recipe.toml.
-pub(crate) fn normalize(raw: &str) -> String {
-    if let Some(p) = portable_suffix_start(raw) {
-        let (head, tail) = raw.split_at(p);
-        return format!("{}{}", normalize(head), tail);
-    }
-    match TagTemplate::parse(raw) {
-        Some((_, dotted)) => dotted,
-        None => raw.to_string(),
-    }
-}
-
-/// OpenSSH-style portable suffix: a `p<digits>` tail glued onto a
-/// dotted version (`10.3p1`). It is part of the version, not a tag
-/// separator, so `normalize` keeps it verbatim and only normalizes
-/// the dotted head; without this, `TagTemplate::parse` would treat
-/// `p` as a non-separator and keep only the trailing `1`. Returns the
-/// byte index where the `p` begins, or `None` when absent.
-fn portable_suffix_start(raw: &str) -> Option<usize> {
-    let b = raw.as_bytes();
-    if !b.last()?.is_ascii_digit() {
-        return None;
-    }
-    let mut i = b.len();
-    while i > 0 && b[i - 1].is_ascii_digit() {
-        i -= 1;
-    }
-    if i >= 2 && b[i - 1] == b'p' && b[i - 2].is_ascii_digit() {
-        Some(i - 1)
-    } else {
-        None
-    }
-}
+// Tag normalization (`v1.4.6` -> `1.4.6`, `R_2_8_1` -> `2.8.1`, openssh's
+// `10.3p1` preserved) and the TagTemplate render used by bump planning now
+// live in the shared version-line crate; re-export so `crate::version::*`
+// keeps resolving. The Version/Series ordering below stays local -- it is a
+// different, pre-release-*unorderable* contract (rc/date tags parse to None
+// so latest-of a directory listing skips them).
+pub(crate) use version_line::{TagTemplate, normalize};
 
 #[cfg(test)]
 mod tests {
