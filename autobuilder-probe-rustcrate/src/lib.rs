@@ -128,11 +128,29 @@ fn cargo_build_env(
         ("DEBUG", "false".into()),
         ("NUM_JOBS", "1".into()),
     ];
-    let mut parts = manifest.version.split('.');
+    // Cargo always sets all four CARGO_PKG_VERSION_* vars, PRE included --
+    // empty string when the version has no `-prerelease` suffix, never
+    // unset. A build.rs is entitled to assume it's present (ring's does,
+    // unconditionally: `env::var("CARGO_PKG_VERSION_PRE").unwrap()`).
+    // Split on the first '-' to separate the numeric core from the
+    // prerelease identifier before the MAJOR.MINOR.PATCH dot-split, or a
+    // prerelease version (e.g. "1.0.0-beta.1") would corrupt PATCH too.
+    let (core, pre) = manifest.version.split_once('-').unwrap_or((manifest.version.as_str(), ""));
+    let mut parts = core.split('.');
     for key in ["CARGO_PKG_VERSION_MAJOR", "CARGO_PKG_VERSION_MINOR", "CARGO_PKG_VERSION_PATCH"] {
         v.push((key, parts.next().unwrap_or("0").to_string()));
     }
-    v.into_iter().map(|(k, val)| (k.to_string(), val)).collect()
+    v.push(("CARGO_PKG_VERSION_PRE", pre.to_string()));
+    // CARGO_MANIFEST_LINKS: cargo sets this iff the crate declares
+    // [package].links (e.g. ring's build.rs asserts it against a
+    // self-derived name+version string) -- absent entirely otherwise, not
+    // an empty string, so a crate that doesn't declare `links` but still
+    // unwraps this var would be a bug in that crate, not here.
+    let mut out: Vec<(String, String)> = v.into_iter().map(|(k, val)| (k.to_string(), val)).collect();
+    if let Some(links) = &manifest.links {
+        out.push(("CARGO_MANIFEST_LINKS".to_string(), links.clone()));
+    }
+    out
 }
 
 /// The `sh -c` orchestration for a build-script crate: compile the script,
@@ -380,10 +398,19 @@ impl Probe for RustcrateProbe {
             ),
         };
 
+        // CARGO_PKG_*/CARGO_CFG_*/etc. ride in the plan-level env (not just
+        // exported inside the build.rs shell orchestration) so they're set
+        // for every phase from the start -- including the build-script's OWN
+        // compile step (env!() in build.rs reads compile-time process env,
+        // which a later `export` can't retroactively supply) and a direct
+        // (no-build.rs) crate compile whose own lib.rs uses env!("CARGO_PKG_*").
+        let mut plan_env = canonical_env(env);
+        plan_env.extend(cargo_build_env(&manifest, &env.arch, &triple));
+
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
             phases: vec![Phase::Configure(mkdir), build_phase],
-            env: canonical_env(env),
+            env: plan_env,
             net: NetMode::None,
             sysroot: env.sysroot.clone(),
             work_dir: None,
@@ -637,6 +664,102 @@ mod tests {
             script.contains("autocfg=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libautocfg-0badcafe0badcafe.rlib"),
             "build script must link the build-dep: {script}"
         );
+    }
+
+    #[test]
+    fn cargo_pkg_env_is_set_at_the_plan_level_not_only_inside_the_script() {
+        // env!("CARGO_PKG_*") is resolved by rustc at COMPILE time by reading
+        // its own process env. That must be true for: (a) the build.rs
+        // compile step itself (crossbeam-utils's bug -- the script used to
+        // `export` these only AFTER compiling build_script_build), and (b) a
+        // crate with NO build.rs whose own lib.rs still uses env!() directly
+        // (thiserror-impl's bug -- a plain rustc Command has no shell to
+        // `export` into at all). Setting them on BuildPlan.env, inherited by
+        // every phase's process from the start, fixes both at once.
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"1.2.3\"\nedition = \"2021\"\nbuild = \"build.rs\"\n",
+        );
+        write(&td.path().join("src/lib.rs"), "pub fn f() {}\n");
+        write(&td.path().join("build.rs"), "fn main() {}\n");
+        let staging = TempDir::new().unwrap();
+        let env = BuildEnv {
+            arch: "x86_64".to_string(),
+            staging: staging.path().to_path_buf(),
+            sysroot: None,
+            libdir: "lib".to_string(),
+            ..Default::default()
+        };
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+        assert!(
+            plan.env.iter().any(|(k, v)| k == "CARGO_PKG_NAME" && v == "demo"),
+            "plan.env must carry CARGO_PKG_NAME from the start: {:?}",
+            plan.env
+        );
+        assert!(plan.env.iter().any(|(k, v)| k == "CARGO_PKG_VERSION_PATCH" && v == "3"));
+
+        // No build.rs: still needs the same env for a direct rustc Command
+        // (there's no shell script to `export` into for this path at all).
+        let td2 = TempDir::new().unwrap();
+        write(&td2.path().join("Cargo.toml"), "[package]\nname = \"plain\"\nversion = \"9.0.0\"\n");
+        write(&td2.path().join("src/lib.rs"), "pub fn f() {}\n");
+        let plan2 = RustcrateProbe.build_plan(td2.path(), &env);
+        assert!(plan2.env.iter().any(|(k, v)| k == "CARGO_PKG_NAME" && v == "plain"));
+    }
+
+    #[test]
+    fn cargo_pkg_version_pre_is_always_set_and_manifest_links_only_when_declared() {
+        // ring's build.rs unconditionally unwraps CARGO_PKG_VERSION_PRE (cargo
+        // always sets it, empty string when there's no `-prerelease` suffix)
+        // and, if `links` is declared, CARGO_MANIFEST_LINKS. Neither was ever
+        // emitted before -- this is what actually panicked ring's build.rs.
+        let staging = TempDir::new().unwrap();
+        let env = BuildEnv {
+            arch: "x86_64".to_string(),
+            staging: staging.path().to_path_buf(),
+            sysroot: None,
+            libdir: "lib".to_string(),
+            ..Default::default()
+        };
+
+        // A normal release version + a declared `links` key.
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname = \"ring\"\nversion = \"0.17.14\"\nedition = \"2021\"\nbuild = \"build.rs\"\nlinks = \"ring_core_0_17_14_\"\n",
+        );
+        write(&td.path().join("src/lib.rs"), "pub fn f() {}\n");
+        write(&td.path().join("build.rs"), "fn main() {}\n");
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+        assert!(
+            plan.env.iter().any(|(k, v)| k == "CARGO_PKG_VERSION_PRE" && v.is_empty()),
+            "a normal release version must still set PRE, as empty string: {:?}",
+            plan.env
+        );
+        assert!(
+            plan.env
+                .iter()
+                .any(|(k, v)| k == "CARGO_MANIFEST_LINKS" && v == "ring_core_0_17_14_"),
+            "declared [package].links must set CARGO_MANIFEST_LINKS: {:?}",
+            plan.env
+        );
+
+        // A prerelease version: PRE must carry the suffix, and MAJOR/MINOR/
+        // PATCH must not be corrupted by it (a plain '.'-split on the whole
+        // version string would put "0-beta" in PATCH here).
+        let td2 = TempDir::new().unwrap();
+        write(
+            &td2.path().join("Cargo.toml"),
+            "[package]\nname = \"pre\"\nversion = \"1.0.0-beta.1\"\n",
+        );
+        write(&td2.path().join("src/lib.rs"), "pub fn f() {}\n");
+        let plan2 = RustcrateProbe.build_plan(td2.path(), &env);
+        assert!(plan2.env.iter().any(|(k, v)| k == "CARGO_PKG_VERSION_PATCH" && v == "0"));
+        assert!(plan2.env.iter().any(|(k, v)| k == "CARGO_PKG_VERSION_PRE" && v == "beta.1"));
+        // No `links` declared: CARGO_MANIFEST_LINKS must be absent entirely,
+        // not an empty string (cargo doesn't set it at all in that case).
+        assert!(!plan2.env.iter().any(|(k, _)| k == "CARGO_MANIFEST_LINKS"));
     }
 
     #[test]

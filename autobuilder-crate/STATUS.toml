@@ -1,9 +1,93 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
-progress_pct = 55
-last_updated = "2026-07-09"
+progress_pct = 70
+last_updated = "2026-07-11"
 notes = """
+2026-07-11 (VALIDATED LIVE, 5th bug -- dependency-rename aliasing lost before
+--extern generation): rustls-webpki's real Cargo.toml renames its dep
+(`pki-types = { package = "rustls-pki-types" }`) -- its source does `use
+pki_types::...`, the LOCAL key, not the producer crate's own name. link_deps()
+returned bare `Vec<DepArtifact>`, which only carries the STAGED PRODUCER's own
+identity (ident/token/proc_macro, recovered from its .rlib filename) -- the
+consumer-side CargoDep.key that requested the rename was discarded the moment
+the artifact was cloned out of `available`, and the result was re-sorted
+besides, so no positional recovery was possible either. dep_extern() then used
+the producer's ident on BOTH sides of `--extern`, so rustc got `--extern
+rustls_pki_types=.../librustls_pki_types-<token>.rlib` and the crate's own
+`use pki_types::Foo` failed E0433. Fixed by introducing `LinkedDep { local_ident,
+artifact }` -- link_deps() now pairs each resolved DepArtifact with the
+consumer's own dep.key (ident-normalized) at resolution time, before the
+sort/clone loses the edge; dep_extern() takes the local_ident for the LHS and
+the artifact's ident+token for the RHS path. `rustlib:` provide/require still
+read `.artifact.ident`/`.artifact.token` unchanged -- capability names are
+always the PRODUCER's own identity regardless of who imports it under what
+alias. 1 new test (renamed_dep_externs_under_the_consumers_local_key_not_the_producers_ident,
+built from rustls-webpki's actual downloaded Cargo.toml, not a hand-shaped
+approximation -- see the buildtime_bindgen lesson below). Retried live:
+rust-rustls-webpki PASS, cascaded to rust-rustls PASS. rust-ureq still blocked,
+but on an unrelated already-catalogued issue (waiting on rust-webpki-roots,
+a separate multi-version mismatch), not this bug. 64 tests total here (1 new).
+
+2026-07-11 (VALIDATED LIVE, 4th bug found by digging into ring's build.rs
+panic -- CargoManifest.links added): ring's build.rs unconditionally
+unwraps CARGO_PKG_VERSION_PRE (cargo always sets this, empty string when a
+version has no `-prerelease` suffix -- never unset) and, since ring
+declares `[package].links`, CARGO_MANIFEST_LINKS too. Neither was ever
+emitted. Added `links: Option<String>` to CargoManifest + RawPackage
+parsing (`[package].links`, mirroring how `build` is already parsed). Also
+fixed a latent bug while at it: the existing MAJOR/MINOR/PATCH split did
+`version.split('.')` over the WHOLE version string, so a prerelease version
+like "1.0.0-beta.1" would have corrupted PATCH to "0-beta" -- now splits on
+the first '-' to separate the numeric core before the dot-split. 2 new
+tests (links_field_is_read_else_none here;
+cargo_pkg_version_pre_is_always_set_and_manifest_links_only_when_declared
+in autobuilder-probe-rustcrate, which also covers the prerelease-version
+case). 62 tests total here (1 new), 15 in autobuilder-probe-rustcrate (1 new).
+
+2026-07-11 (VALIDATED LIVE, 3 real bugs fixed against the pkg-cli+dispatcher
+crate closure -- 205/225 net-new crates now build clean, up from 149/225):
+- plan_single_crate/plan_bin_crate now emit `--extern proc_macro` (bare,
+  sysroot-resolved) for a proc-macro crate's build AND its --test check
+  harness. Real cargo injects this silently for any proc-macro crate build;
+  we drive rustc directly with no cargo in the loop, so it never happened,
+  and any crate using the common `use proc_macro::TokenStream` idiom
+  (clap_derive, serde_derive, thiserror-impl, tokio-macros, zeroize_derive,
+  zerovec-derive, yoke-derive, zerofrom-derive, curve25519-dalek-derive,
+  futures-macro, powerfmt-macros, time-macros -- basically the whole derive
+  ecosystem) failed E0432 unresolved-import. The older `extern crate
+  proc_macro;` idiom (enumflags2_derive) resolves via a different, always-on
+  rustc path and was never affected -- that's what made this easy to
+  misdiagnose as "crate-type not detected" on first pass (it wasn't; the
+  crate-type WAS already correct).
+- `optional_deps` (gates the OLD-STYLE bare-token feature-edge path in
+  resolve_features, e.g. `buildtime_bindgen = ["pkg-config"]` with no `dep:`
+  prefix) was built ONLY from manifest.deps, excluding manifest.build_deps
+  entirely -- so an optional [build-dependencies] entry referenced the
+  old-style way (libsqlite3-sys's real pkg-config/vcpkg shape) never
+  resolved to an enabled dep, regardless of what build_linked's enabled-set
+  was fed. Now chains deps + build_deps before the optional filter. (A
+  first attempt fixed only the enabled-set plumbing to build_linked and
+  shipped a test using the `dep:` syntax that doesn't match the real crate
+  -- passed the test, failed the real live retry. Lesson logged in
+  urlinux memory project_rustcrate_probe_buildrs_env_bug.md: check the
+  actual downloaded Cargo.toml, don't assume the syntax.)
+- 4 new regression tests: proc_macro_crate_gets_the_bare_sysroot_extern,
+  optional_build_dependency_links_when_its_feature_is_requested (the real
+  libsqlite3-sys shape), optional_build_dependency_links_via_explicit_dep_colon_edge_too
+  (the other real syntax). 63 tests total, clippy clean.
+
+Remaining known gaps (out of scope for this pass, catalogued in urlinux
+memory, NOT autobuilder-crate bugs):
+- Multi-version crate collapse is a rust_plan (designer-mcp) concern, not
+  this crate: xattr/hashlink/blake2/ed25519-dalek/webpki-roots each need a
+  DIFFERENT resolved version of a dep than the one already staged.
+- zopfli/clap (lib+bin crates whose [[bin]] target has no linkage back to
+  the just-built lib, or references a nonexistent src/main.rs) is an
+  autobuilder-probe-rustcrate routing question -- see that crate's STATUS.
+- ring's own build.rs panics (target/asm detection) -- crate-specific, not
+  investigated.
+
 2026-07-09 (single-crate planner -- the crate-package build view): added
 single.rs. plan_single_crate() turns one crate's Cargo.toml + the DepArtifacts
 staged in the sysroot (ident -> token, recovered from lib<ident>-<token>.rlib

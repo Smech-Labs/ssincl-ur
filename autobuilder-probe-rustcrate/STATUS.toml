@@ -1,9 +1,54 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
-progress_pct = 80
-last_updated = "2026-07-09"
+progress_pct = 90
+last_updated = "2026-07-11"
 notes = """
+2026-07-11 (VALIDATED LIVE at scale -- 205/225 net-new crates in the
+pkg-cli+dispatcher rustlib closure now build clean, up from 149/225, after
+3 fixes; deployed to the live dispatcher.service, verified no build was
+in-flight before each restart):
+- build_plan() now merges cargo_build_env() (CARGO_PKG_*, CARGO_CFG_*,
+  RUSTC, TARGET, etc.) into the returned BuildPlan.env instead of only
+  `export`ing them inside buildrs_script's shell, and only for the RUN step
+  of the compiled build.rs. Two real failures traced to this: build.rs using
+  env!("CARGO_PKG_NAME") at ITS OWN compile time (crossbeam-utils -- the
+  vars weren't exported until after that compile line ran), and a crate with
+  NO build.rs at all whose own lib.rs uses env!("CARGO_PKG_VERSION_PATCH")
+  directly (thiserror-impl -- the direct rustc Command path had no shell to
+  export into whatsoever). BuildPlan.env is applied to every phase's process
+  from the start (pkg-build::run::merge_env), so this fixes both classes at
+  once.
+- The other two fixes (proc_macro sysroot extern, optional build-dep
+  linking) live in autobuilder-crate's plan_single_crate/plan_bin_crate --
+  see that crate's STATUS for the detail; this crate just carries the
+  compiled result.
+- 1 new regression test:
+  cargo_pkg_env_is_set_at_the_plan_level_not_only_inside_the_script (both
+  the build.rs and no-build.rs cases). 16 tests total.
+
+Remaining known gap (NOT fixed this pass, needs a maintainer call before
+touching -- probe-selection/target-routing, a materially different kind of
+change than the env/extern fixes above): build_plan() always prefers
+bin_build_plan() whenever produces_binary(host_src, text) is true (a
+src/main.rs on disk, OR a bare `[[bin]]` table in Cargo.toml even with no
+matching file). For a crate whose recipe wants Model R LIBRARY packaging
+(the common case -- rustlib, not a tool binary), this is wrong whenever the
+upstream crate ALSO ships an example/optional binary target: zopfli (real
+src/lib.rs + src/main.rs, a CLI wrapper around its own lib -- the probe
+compiles main.rs without linking the crate's own just-built lib, "unlinked
+crate zopfli") and clap (a `[[bin]]` entry with no actual src/main.rs file
+-- "couldn't read src/main.rs"). The module's own doc comment already says
+"Scope: **library** crates... A crate with both a lib and a bin is left to
+the cargo probe" -- but applies()/build_plan() don't actually implement that
+deferral; they win precedence AND take the bin branch. Fix is probably:
+once a recipe has explicitly selected this probe for library packaging (vs.
+naturally applying because it's the only probe for a pure lib), build_plan()
+should build [lib] unconditionally, full stop -- but that needs to
+understand how probe-selection precedence/preference actually threads
+through autobuilder-core, which is a bigger surface than this pass's
+authorized scope.
+
 2026-07-09 (VALIDATED LIVE -- crate WITH a dependency): instant 0.1.13
 (depends on cfg-if, non-optional) built first-try in the same closure, NO new
 fixes. cfg-if staged via [build_deps].host_only=["cfg-if"] (its rustlib subpkg
@@ -46,8 +91,6 @@ applying probe for a pure library crate, so select_winner picks it.
 The rustlib: capabilities are emitted by the pipeline's post-build autodep
 (autobuilder-core/src/rustlib_autodep.rs), not the probe (a BuildPlan carries
 no capabilities).
-
-7 unit tests (applies cases + emitted plan shape + failing-plan). clippy clean.
 
 UNVALIDATED against a live sandbox build -- the reason this is 50%, not done.
 Confirm on a real build (a leaf crate like cfg-if first, then one with a dep):

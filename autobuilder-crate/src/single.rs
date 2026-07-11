@@ -59,6 +59,11 @@ pub struct CargoManifest {
     /// default (a `build.rs` at the crate root, if present). The probe combines
     /// this with a file-existence check.
     pub build_script: Option<String>,
+    /// `[package].links` -- cargo sets `CARGO_MANIFEST_LINKS` to this value for
+    /// the build script iff present (e.g. ring's build.rs asserts it equals a
+    /// name+version string it derives itself). `None` means cargo does not set
+    /// the var at all.
+    pub links: Option<String>,
     /// `[lib].path` -- an explicit library source root, relative to the crate
     /// dir. `None` means cargo's default (`src/lib.rs`). Resolve with
     /// `crate_root_rel`.
@@ -148,12 +153,29 @@ fn crate_ident(name: &str) -> String {
     name.replace('-', "_")
 }
 
-/// The `--extern` value for a dependency: `<ident>=<lib_dir>/lib<ident>-<token>
-/// .<ext>`, where a proc-macro links its `.so` (a host dylib) and a library
-/// crate its `.rlib`.
-fn dep_extern(d: &DepArtifact, lib_dir: &str) -> String {
-    let ext = if d.proc_macro { "so" } else { "rlib" };
-    format!("{}={}/lib{}-{}.{}", d.ident, lib_dir, d.ident, d.token, ext)
+/// One resolved dependency edge: the staged producer artifact, plus the LOCAL
+/// ident this specific consumer's `Cargo.toml` imports it under. These differ
+/// whenever the consumer renames the dependency (`pki-types = { version =
+/// "1", package = "rustls-pki-types" }` -- local ident `pki_types`, producer
+/// ident `rustls_pki_types`, e.g. rustls-webpki's real Cargo.toml). `--extern`
+/// needs the local ident on the left (what the consumer's source resolves via
+/// `use pki_types::...`) and the producer's own ident+token on the right (the
+/// actual staged filename). `rustlib:` provide/require capability names, by
+/// contrast, always use the PRODUCER's own ident -- its published identity,
+/// independent of who's importing it -- so callers reach into `.artifact` for
+/// that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LinkedDep {
+    local_ident: String,
+    artifact: DepArtifact,
+}
+
+/// The `--extern` value for a dependency: `<local_ident>=<lib_dir>/lib<ident>
+/// -<token>.<ext>`, where a proc-macro links its `.so` (a host dylib) and a
+/// library crate its `.rlib`.
+fn dep_extern(d: &LinkedDep, lib_dir: &str) -> String {
+    let ext = if d.artifact.proc_macro { "so" } else { "rlib" };
+    format!("{}={}/lib{}-{}.{}", d.local_ident, lib_dir, d.artifact.ident, d.artifact.token, ext)
 }
 
 /// Resolve a `[dependencies]`/`[build-dependencies]` list to the staged
@@ -162,20 +184,22 @@ fn dep_extern(d: &DepArtifact, lib_dir: &str) -> String {
 /// linking one just because its crate is staged is wrong (e.g. cfg-if's
 /// rustc-dep-of-std optionals sit in the std sysroot but no feature turns them
 /// on). A dep that must link but is absent from `available` is a hard error.
-/// Result is sorted by ident.
+/// Result is sorted by the producer's ident.
 fn link_deps(
     of: &str,
     deps: &[CargoDep],
     available: &BTreeMap<String, DepArtifact>,
     enabled: &BTreeSet<String>,
-) -> Result<Vec<DepArtifact>, Error> {
-    let mut linked: Vec<DepArtifact> = Vec::new();
+) -> Result<Vec<LinkedDep>, Error> {
+    let mut linked: Vec<LinkedDep> = Vec::new();
     for dep in deps {
         if dep.optional && !enabled.contains(&dep.key) {
             continue;
         }
         match available.get(&crate_ident(&dep.crate_name)) {
-            Some(art) => linked.push(art.clone()),
+            Some(art) => {
+                linked.push(LinkedDep { local_ident: crate_ident(&dep.key), artifact: art.clone() })
+            }
             None => {
                 return Err(Error::UnresolvedDependency {
                     of: of.to_string(),
@@ -184,7 +208,7 @@ fn link_deps(
             }
         }
     }
-    linked.sort_by(|a, b| a.ident.cmp(&b.ident));
+    linked.sort_by(|a, b| a.artifact.ident.cmp(&b.artifact.ident));
     Ok(linked)
 }
 
@@ -211,19 +235,36 @@ pub fn plan_single_crate(
 ) -> Result<SingleCratePlan, Error> {
     // Expand the feature selection to its closure: the `--cfg feature="X"` set
     // and which optional deps that turns on.
-    let optional_deps: BTreeSet<String> =
-        manifest.deps.iter().filter(|d| d.optional).map(|d| d.key.clone()).collect();
+    // Old-style bare-token feature edges (`buildtime_bindgen = ["pkg-config"]`,
+    // no `dep:` prefix) resolve an optional dep by KEY membership in this set
+    // -- and cargo does not care which table (`[dependencies]` or
+    // `[build-dependencies]`) the optional dep lives in, so neither can we
+    // (libsqlite3-sys's `pkg-config`/`vcpkg` are build-deps referenced this
+    // old-style way; excluding build_deps here silently downgraded them to a
+    // bare cfg with no linkage).
+    let optional_deps: BTreeSet<String> = manifest
+        .deps
+        .iter()
+        .chain(manifest.build_deps.iter())
+        .filter(|d| d.optional)
+        .map(|d| d.key.clone())
+        .collect();
     let resolved = resolve_features(&manifest.features, &optional_deps, requested, default_features);
     let features = &resolved.features;
 
     // Resolve the crate's dependencies and (separately) the build script's
-    // dependencies to staged artifacts by rustc ident. Feature-enabled optional
-    // deps link; build-deps do not participate in the crate's feature set.
+    // dependencies to staged artifacts by rustc ident. Feature-enabled
+    // optional deps link, in both tables (see below).
     let linked = link_deps(&manifest.name, &manifest.deps, available, &resolved.enabled_deps)?;
+    // Build-deps are gated by the SAME [features] table as regular deps (a
+    // `dep:name` edge doesn't care which table `name` lives in), so an
+    // optional build-dependency (e.g. libsqlite3-sys's `pkg-config`/`vcpkg`,
+    // each behind a same-named feature) must resolve against the same
+    // enabled-deps set, not an always-empty one.
     let build_linked =
-        link_deps(&manifest.name, &manifest.build_deps, available, &BTreeSet::new())?;
+        link_deps(&manifest.name, &manifest.build_deps, available, &resolved.enabled_deps)?;
 
-    let dep_tokens: Vec<String> = linked.iter().map(|d| d.token.clone()).collect();
+    let dep_tokens: Vec<String> = linked.iter().map(|d| d.artifact.token.clone()).collect();
     let token = compute_token(
         rustc_version,
         &manifest.name,
@@ -273,6 +314,15 @@ pub fn plan_single_crate(
     args.push(opts.remap_prefix.clone());
     args.push("-L".into());
     args.push(format!("dependency={}", opts.lib_dir));
+    // Cargo silently adds this for a proc-macro crate build; without it, only
+    // an explicit `extern crate proc_macro;` (pre-2018-idiom) resolves the
+    // sysroot crate -- the far more common `use proc_macro::TokenStream`
+    // (relying on the 2018+ implicit extern prelude, which is cargo's doing,
+    // not rustc's) fails with E0432 otherwise.
+    if crate_type == CrateType::ProcMacro {
+        args.push("--extern".into());
+        args.push("proc_macro".into());
+    }
     let mut feats = features.to_vec();
     feats.sort();
     for f in &feats {
@@ -292,7 +342,7 @@ pub fn plan_single_crate(
     );
     let requires: Vec<(Capability, String)> = linked
         .iter()
-        .map(|d| (Capability::rustlib(&d.ident), d.token.clone()))
+        .map(|d| (Capability::rustlib(&d.artifact.ident), d.artifact.token.clone()))
         .collect();
 
     // Args to compile the crate's own test harness (`rustc --test`), used by
@@ -310,6 +360,12 @@ pub fn plan_single_crate(
     test_args.push(opts.remap_prefix.clone());
     test_args.push("-L".into());
     test_args.push(format!("dependency={}", opts.lib_dir));
+    // Same as the build args: `--test` still compiles the crate's own source,
+    // so an unconditional `use proc_macro::...` needs the same sysroot extern.
+    if crate_type == CrateType::ProcMacro {
+        test_args.push("--extern".into());
+        test_args.push("proc_macro".into());
+    }
     for f in &feats {
         test_args.push("--cfg".into());
         test_args.push(format!("feature=\"{f}\""));
@@ -377,12 +433,29 @@ pub fn plan_bin_crate(
     default_features: bool,
     opts: &PlanOptions,
 ) -> Result<BinCratePlan, Error> {
-    let optional_deps: BTreeSet<String> =
-        manifest.deps.iter().filter(|d| d.optional).map(|d| d.key.clone()).collect();
+    // Old-style bare-token feature edges (`buildtime_bindgen = ["pkg-config"]`,
+    // no `dep:` prefix) resolve an optional dep by KEY membership in this set
+    // -- and cargo does not care which table (`[dependencies]` or
+    // `[build-dependencies]`) the optional dep lives in, so neither can we
+    // (libsqlite3-sys's `pkg-config`/`vcpkg` are build-deps referenced this
+    // old-style way; excluding build_deps here silently downgraded them to a
+    // bare cfg with no linkage).
+    let optional_deps: BTreeSet<String> = manifest
+        .deps
+        .iter()
+        .chain(manifest.build_deps.iter())
+        .filter(|d| d.optional)
+        .map(|d| d.key.clone())
+        .collect();
     let resolved = resolve_features(&manifest.features, &optional_deps, requested, default_features);
     let linked = link_deps(&manifest.name, &manifest.deps, available, &resolved.enabled_deps)?;
+    // Build-deps are gated by the SAME [features] table as regular deps (a
+    // `dep:name` edge doesn't care which table `name` lives in), so an
+    // optional build-dependency (e.g. libsqlite3-sys's `pkg-config`/`vcpkg`,
+    // each behind a same-named feature) must resolve against the same
+    // enabled-deps set, not an always-empty one.
     let build_linked =
-        link_deps(&manifest.name, &manifest.build_deps, available, &BTreeSet::new())?;
+        link_deps(&manifest.name, &manifest.build_deps, available, &resolved.enabled_deps)?;
 
     let mut args: Vec<String> = vec![
         "--crate-name".into(),
@@ -423,7 +496,7 @@ pub fn plan_bin_crate(
 
     let requires: Vec<(Capability, String)> = linked
         .iter()
-        .map(|d| (Capability::rustlib(&d.ident), d.token.clone()))
+        .map(|d| (Capability::rustlib(&d.artifact.ident), d.artifact.token.clone()))
         .collect();
 
     Ok(BinCratePlan { bin_name: manifest.name.clone(), args, build_script_args, requires })
@@ -460,6 +533,8 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
         edition: Option<String>,
         #[serde(default)]
         build: Option<BuildField>,
+        #[serde(default)]
+        links: Option<String>,
     }
     // `[package].build` is either a path string or `false` (disable the default
     // build.rs). Anything else is treated as "no explicit script".
@@ -531,6 +606,7 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
         deps,
         build_deps,
         build_script,
+        links: raw.package.links,
         lib_path: raw.lib.and_then(|l| l.path),
         features: raw.features,
         target_deps,
@@ -605,6 +681,20 @@ rename_me = { version = "1", package = "actual-crate" }
         assert_eq!(disabled.build_script, None);
         let none = parse_manifest("[package]\nname = \"y\"\nversion = \"1\"\n").unwrap();
         assert_eq!(none.build_script, None);
+    }
+
+    #[test]
+    fn links_field_is_read_else_none() {
+        // ring declares [package].links so its build.rs can assert it against
+        // a self-derived name+version string; cargo sets CARGO_MANIFEST_LINKS
+        // to this value iff present -- absent entirely otherwise.
+        let with = parse_manifest(
+            "[package]\nname = \"ring\"\nversion = \"0.17.14\"\nlinks = \"ring_core_0_17_14_\"\n",
+        )
+        .unwrap();
+        assert_eq!(with.links.as_deref(), Some("ring_core_0_17_14_"));
+        let without = parse_manifest("[package]\nname = \"x\"\nversion = \"1\"\n").unwrap();
+        assert_eq!(without.links, None);
     }
 
     #[test]
@@ -709,6 +799,48 @@ cfg-if = "1"
             vec![(Capability::rustlib("cfg_if"), "deadbeefdeadbeef".to_string())]
         );
         assert!(plan.args.iter().any(|a| a.starts_with("cfg_if=") && a.ends_with("libcfg_if-deadbeefdeadbeef.rlib")));
+    }
+
+    #[test]
+    fn renamed_dep_externs_under_the_consumers_local_key_not_the_producers_ident() {
+        // rustls-webpki's real Cargo.toml: `[dependencies.pki-types]
+        // package = "rustls-pki-types"`. Its source does `use pki_types::...`
+        // (the LOCAL key, ident-normalized) -- rustc must see `--extern
+        // pki_types=.../librustls_pki_types-<token>.rlib`, not
+        // `rustls_pki_types=...` on the left, or the crate's own `use
+        // pki_types::Foo` fails to resolve (E0433).
+        let m = parse_manifest(
+            r#"
+[package]
+name = "webpki"
+version = "0.103.13"
+
+[dependencies]
+pki-types = { version = "1", package = "rustls-pki-types" }
+"#,
+        )
+        .unwrap();
+        let plan = plan_single_crate(
+            &m,
+            &avail(&[("rustls_pki_types", "feedface1234beef")]),
+            "1.90.0",
+            None,
+            &[],
+            true,
+            &opts(),
+        )
+        .unwrap();
+        // The producer's own identity is unaffected: requires/provide still
+        // name the artifact's real ident+token.
+        assert_eq!(
+            plan.requires,
+            vec![(Capability::rustlib("rustls_pki_types"), "feedface1234beef".to_string())]
+        );
+        // The --extern LHS is the CONSUMER's local alias; the RHS path is the
+        // PRODUCER's staged filename.
+        let extern_arg = "pki_types=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustls_pki_types-feedface1234beef.rlib";
+        assert!(plan.args.iter().any(|a| a == extern_arg), "args: {:?}", plan.args);
+        assert!(plan.test_args.iter().any(|a| a == extern_arg), "test_args: {:?}", plan.test_args);
     }
 
     #[test]
@@ -947,6 +1079,130 @@ proc-macro = true
         assert_eq!(plan.crate_type, CrateType::ProcMacro);
         let ct = plan.args.iter().position(|a| a == "--crate-type").unwrap();
         assert_eq!(plan.args[ct + 1], "proc-macro");
+    }
+
+    #[test]
+    fn proc_macro_crate_gets_the_bare_sysroot_extern() {
+        // Cargo silently adds `--extern proc_macro` for a proc-macro crate
+        // build; we drive rustc directly, so the planner must add it itself
+        // (both the real build and the --test check harness), or the very
+        // common `use proc_macro::TokenStream` (relying on the 2018+ implicit
+        // extern prelude, which is cargo's doing, not rustc's) fails E0432.
+        let m = parse_manifest(
+            r#"
+[package]
+name = "clap_derive"
+version = "4.6.1"
+
+[lib]
+proc-macro = true
+"#,
+        )
+        .unwrap();
+        let plan = plan_single_crate(&m, &avail(&[]), "1.90.0", None, &[], true, &opts()).unwrap();
+        assert!(
+            plan.args.windows(2).any(|w| w == ["--extern", "proc_macro"]),
+            "build args must extern proc_macro bare (sysroot-resolved): {:?}",
+            plan.args
+        );
+        assert!(
+            plan.test_args.windows(2).any(|w| w == ["--extern", "proc_macro"]),
+            "test args must extern proc_macro bare too: {:?}",
+            plan.test_args
+        );
+        // A non-proc-macro crate must not get the sysroot extern.
+        let lib = parse_manifest("[package]\nname = \"x\"\nversion = \"1\"\n").unwrap();
+        let lib_plan = plan_single_crate(&lib, &avail(&[]), "1.90.0", None, &[], true, &opts()).unwrap();
+        assert!(!lib_plan.args.windows(2).any(|w| w == ["--extern", "proc_macro"]));
+    }
+
+    #[test]
+    fn optional_build_dependency_links_when_its_feature_is_requested() {
+        // libsqlite3-sys's REAL shape (crates.io 0.30.1): pkg-config/vcpkg are
+        // [build-dependencies], referenced the OLD-STYLE bare-token way from
+        // an umbrella feature (`buildtime_bindgen = ["bindgen", "pkg-config",
+        // "vcpkg"]`, no `dep:` prefix) -- not their own same-named [features]
+        // entry. The bare-token path resolves an optional dep by KEY
+        // membership in `optional_deps`, which must include build_deps too
+        // (not just deps), or this never links regardless of what
+        // build_linked's enabled-set is fed.
+        let m = parse_manifest(
+            r#"
+[package]
+name = "libsqlite3-sys"
+version = "0.30.1"
+build = "build.rs"
+
+[build-dependencies]
+pkg-config = { version = "0.3", optional = true }
+
+[features]
+buildtime_bindgen = ["pkg-config"]
+"#,
+        )
+        .unwrap();
+        // available is keyed/ident'd by the underscored rustc ident, same as
+        // link_deps' crate_ident("pkg-config") lookup and dep_extern's output.
+        let plan = plan_single_crate(
+            &m,
+            &avail(&[("pkg_config", "cafefeedcafefeed")]),
+            "1.90.0",
+            None,
+            &["buildtime_bindgen".to_string()],
+            true,
+            &opts(),
+        )
+        .unwrap();
+        assert!(
+            plan.build_script_args.iter().any(|a| a
+                == "pkg_config=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libpkg_config-cafefeedcafefeed.rlib"),
+            "requested umbrella feature must link its optional build-dep: {:?}",
+            plan.build_script_args
+        );
+        // Unrequested: the optional build-dep must NOT link (mirrors the
+        // existing optional-dep-off behavior for regular deps).
+        let off = plan_single_crate(&m, &avail(&[("pkg_config", "cafefeedcafefeed")]), "1.90.0", None, &[], true, &opts())
+            .unwrap();
+        assert!(off.build_script_args.is_empty(), "unrequested optional build-dep must not link: {:?}", off.build_script_args);
+    }
+
+    #[test]
+    fn optional_build_dependency_links_via_explicit_dep_colon_edge_too() {
+        // The other real syntax cargo supports: `dep:name` explicit edges,
+        // which some crates use directly on a same-named feature. Both
+        // resolution paths (this one and the bare-token one above) must
+        // reach a build-dep, not just a regular dep.
+        let m = parse_manifest(
+            r#"
+[package]
+name = "x"
+version = "1.0.0"
+build = "build.rs"
+
+[build-dependencies]
+vcpkg = { version = "0.2", optional = true }
+
+[features]
+vcpkg = ["dep:vcpkg"]
+"#,
+        )
+        .unwrap();
+        let plan = plan_single_crate(
+            &m,
+            &avail(&[("vcpkg", "0badf00d0badf00d")]),
+            "1.90.0",
+            None,
+            &["vcpkg".to_string()],
+            true,
+            &opts(),
+        )
+        .unwrap();
+        assert!(
+            plan.build_script_args.iter().any(|a| a
+                == "vcpkg=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libvcpkg-0badf00d0badf00d.rlib"),
+            "{:?}",
+            plan.build_script_args
+        );
     }
 
     #[test]
