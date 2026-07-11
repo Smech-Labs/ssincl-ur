@@ -1270,6 +1270,14 @@ fn assemble_sysroot_if_needed(
     // `[floor].base`); a native repo floors on the curated `[floor].base`.
     let wholesale_floor = matches!(stage0.kind, crate::config::StageRepoKind::Seed);
 
+    // Enforce hard closure pins: a scratch/closure build (hard pins) whose
+    // build-dep is pinned at an N-V-R no chain repo has built must fail loud
+    // (pin ahead of artifact) rather than silently drop the dep. Skipped for a
+    // wholesale seed floor -- there a needed dep is expected to resolve from
+    // the wholesale-installed floor under Fedora names the pin does not match,
+    // so an empty overlay resolution is normal, not a pin miss.
+    let enforce_hard_pins = !pins_soft && !wholesale_floor;
+
     let started = Instant::now();
     eprintln!(
         "worker: assembling sysroot from {} ({})",
@@ -1421,6 +1429,19 @@ fn assemble_sysroot_if_needed(
         chain.clone()
     };
     let dev_install = build_dep_install_specs(&cross_deps, &enum_repos, pins)?;
+    if enforce_hard_pins {
+        let unbacked = hard_pin_unbacked(&cross_deps, &enum_repos, pins)?;
+        if !unbacked.is_empty() {
+            return Err(Error::PinUnbacked {
+                message: format!(
+                    "cross-recipe build dep(s) pinned ahead of any built artifact: {}. \
+                     Build the pinned N-V-R into the closure store or stage repo before \
+                     this member.",
+                    unbacked.join(", "),
+                ),
+            });
+        }
+    }
     if !dev_install.is_empty() {
         let (summary1, pending1) = pkg_sysroot::assemble_deferred_dir_chmod(
             &pkg_sysroot::AssembleRequest {
@@ -1491,6 +1512,19 @@ fn assemble_sysroot_if_needed(
             .collect();
         let host_install =
             install_specs_filtered(&host_only_names, &host_chain, host_subpkg, &host_pins)?;
+        if enforce_hard_pins {
+            let unbacked = hard_pin_unbacked(&host_only_names, &host_chain, &host_pins)?;
+            if !unbacked.is_empty() {
+                return Err(Error::PinUnbacked {
+                    message: format!(
+                        "host_only build tool(s) pinned ahead of any built artifact: {}. \
+                         Build the pinned N-V-R into the closure store or stage repo before \
+                         this member.",
+                        unbacked.join(", "),
+                    ),
+                });
+            }
+        }
         if !host_install.is_empty() {
             let (summary_host, pending_host) = pkg_sysroot::assemble_deferred_dir_chmod(
                 &pkg_sysroot::AssembleRequest {
@@ -1542,6 +1576,19 @@ fn assemble_sysroot_if_needed(
         // Host semantics: a build-system tool is run, not linked, so take
         // its bin/data/lib and never its dev.
         let tool_install = install_specs_filtered(probe_tools, &tool_chain, host_subpkg, pins)?;
+        if enforce_hard_pins {
+            let unbacked = hard_pin_unbacked(probe_tools, &tool_chain, pins)?;
+            if !unbacked.is_empty() {
+                return Err(Error::PinUnbacked {
+                    message: format!(
+                        "probe build tool(s) pinned ahead of any built artifact: {}. \
+                         Build the pinned N-V-R into the closure store or stage repo before \
+                         this member.",
+                        unbacked.join(", "),
+                    ),
+                });
+            }
+        }
         if !tool_install.is_empty() {
             let (summary_tools, pending_tools) = pkg_sysroot::assemble_deferred_dir_chmod(
                 &pkg_sysroot::AssembleRequest {
@@ -2286,6 +2333,40 @@ fn build_dep_install_specs(
     install_specs_filtered(cross_deps, repos, is_build_relevant_subpkg, pins)
 }
 
+/// `name=v-r` for every hard-pinned dep whose pinned (version, release) is
+/// built by no repo in the resolve chain. Under HARD pins (scratch/closure
+/// builds) such a dep resolves to an empty subpackage set in every repo
+/// ([`subpackages_of`] returns empty on a pin miss), so the caller's
+/// `if !install.is_empty()` guard SILENTLY skips it -- the dep never lands in
+/// the sysroot and the build dies later with a confusing missing-header/tool
+/// error, or an optional-feature probe flips off. Callers turn a non-empty
+/// result into a loud [`Error::PinUnbacked`] at assembly time so the failure is
+/// attributed to the pin, not the compile. Only pinned names are examined; an
+/// unpinned dep legitimately resolves newest-wins and is never flagged.
+fn hard_pin_unbacked(
+    names: &[String],
+    repos: &[&Path],
+    pins: &BTreeMap<String, (String, u32)>,
+) -> Result<Vec<String>, Error> {
+    let mut unbacked: Vec<String> = Vec::new();
+    for name in names {
+        let Some((v, r)) = pins.get(name) else {
+            continue;
+        };
+        let mut found = false;
+        for repo in repos {
+            if !subpackages_of(repo, name, pins.get(name))?.is_empty() {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            unbacked.push(format!("{name}={v}-{r}"));
+        }
+    }
+    Ok(unbacked)
+}
+
 /// Named-pointer pins contributed by the registries `registry` consumes
 /// (its own registry excluded -- the caller pins that at higher
 /// precedence). Consuming-first order: a nearer consumer's pointer wins on
@@ -2672,6 +2753,11 @@ fn classify_pipeline_error(e: &Error) -> autobuilder_api::JobFailureKind {
         // output -- recipe-fixable (wrong prefix, unstripped turd), so
         // bucket as Compile like EmptyInstall, not infra Other.
         Error::Core(autobuilder_core::Error::ManifestPolicy { .. }) => JobFailureKind::Compile,
+        // PinUnbacked: a hard closure pin named a build-dep N-V-R that no repo
+        // in the resolve chain has built (pin ahead of artifact). Closure-state
+        // fixable (build the pinned N-V-R first), so bucket as Compile -- a
+        // novel_failure block -- not infra Other.
+        Error::PinUnbacked { .. } => JobFailureKind::Compile,
         _ => JobFailureKind::Other,
     }
 }
@@ -3245,6 +3331,68 @@ mod tests {
         assert!(build_dep_install_specs(&cross_deps, &overlay, &BTreeMap::new())
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn hard_pin_unbacked_flags_pin_ahead_of_any_build() {
+        // openssl is pinned at 3.5.6-2, but the only build on disk is
+        // 3.5.6-1 -> the pin names a build nowhere in the chain, so the
+        // dep would be silently dropped. Flag it as name=v-r.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path().join("closure-store");
+        let meta = repo_layout::pkgs_path(&store, "openssl", "dev", "3.5.6", 1, "x86_64");
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, b"x").unwrap();
+
+        let names = vec!["openssl".to_string()];
+        let repos: Vec<&Path> = vec![store.as_path()];
+        let mut pins: BTreeMap<String, (String, u32)> = BTreeMap::new();
+        pins.insert("openssl".to_string(), ("3.5.6".to_string(), 2));
+
+        assert_eq!(
+            hard_pin_unbacked(&names, &repos, &pins).unwrap(),
+            vec!["openssl=3.5.6-2".to_string()],
+        );
+    }
+
+    #[test]
+    fn hard_pin_unbacked_ignores_backed_pin_and_unpinned_dep() {
+        // A pin that matches an on-disk build is backed (not flagged). An
+        // unpinned dep is never flagged even when absent -- it resolves
+        // newest-wins / falls through the chain.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path().join("closure-store");
+        let meta = repo_layout::pkgs_path(&store, "openssl", "dev", "3.5.6", 2, "x86_64");
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, b"x").unwrap();
+        std::fs::create_dir_all(store.join("pkgs")).unwrap();
+
+        let names = vec!["openssl".to_string(), "absent".to_string()];
+        let repos: Vec<&Path> = vec![store.as_path()];
+        let mut pins: BTreeMap<String, (String, u32)> = BTreeMap::new();
+        pins.insert("openssl".to_string(), ("3.5.6".to_string(), 2));
+
+        assert!(hard_pin_unbacked(&names, &repos, &pins).unwrap().is_empty());
+    }
+
+    #[test]
+    fn hard_pin_unbacked_backed_by_any_repo_in_chain() {
+        // The pin is absent from the overlay but present in the buildroot
+        // (prior stage) -> backed by the chain, not flagged.
+        let tmp = tempfile::tempdir().unwrap();
+        let overlay = tmp.path().join("overlay");
+        let buildroot = tmp.path().join("buildroot");
+        std::fs::create_dir_all(overlay.join("pkgs")).unwrap();
+        let meta = repo_layout::pkgs_path(&buildroot, "m4", "bin", "1.4.19", 3, "x86_64");
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, b"x").unwrap();
+
+        let names = vec!["m4".to_string()];
+        let repos: Vec<&Path> = vec![overlay.as_path(), buildroot.as_path()];
+        let mut pins: BTreeMap<String, (String, u32)> = BTreeMap::new();
+        pins.insert("m4".to_string(), ("1.4.19".to_string(), 3));
+
+        assert!(hard_pin_unbacked(&names, &repos, &pins).unwrap().is_empty());
     }
 
     #[test]
@@ -3851,6 +3999,10 @@ mod tests {
                 count: 1,
                 paths: "/x".into(),
             })),
+            JobFailureKind::Compile
+        );
+        assert_eq!(
+            classify_pipeline_error(&Error::PinUnbacked { message: "n".into() }),
             JobFailureKind::Compile
         );
         // Anything outside the known set flattens to Other.

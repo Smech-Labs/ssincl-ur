@@ -70,6 +70,9 @@ pub enum Error {
     #[error("publish: {message}")]
     Publish { message: String },
 
+    #[error("pin unbacked: {message}")]
+    PinUnbacked { message: String },
+
     #[error("reproducibility gate: {message}")]
     ReproGate { message: String },
 
