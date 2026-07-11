@@ -1,7 +1,6 @@
-# Upstream signature attestation (pin-time verify, carried forward)
+# Upstream signature attestation (pin-time verify, stamped on outputs)
 
-Status: design note. Implements "Option A" from the build-time
-signature discussion. Cross-references [`trust.md`](trust.md),
+Status: design note. Cross-references [`trust.md`](trust.md),
 [`recipes.md`](recipes.md), and [`buildroot-attestation.md`](buildroot-attestation.md).
 
 ## Problem
@@ -40,8 +39,14 @@ as a bare hash, indistinguishable from one minted with
 - **A central keyring is out of scope.** Per the project's per-recipe
   trust model, upstream pubkeys and signatures live in the recipe dir,
   never in a shared keyring. This note does not change that.
+- **The attestation is NOT written into `recipe.toml`.** The recipe is
+  a reviewable *input* -- fetch URL, expected sha256, `upstream-key.asc`
+  to verify against. "We verified those bytes at time T" is an *output*
+  fact, not an authoring input; putting it in the recipe conflates the
+  two and makes designer mutate the artifact under the maintainer. The
+  fact lives in designer's journal and is stamped onto build outputs.
 
-## Key idea: verify once, anchor to the manifest signature
+## Key idea: verify once, keep it in the journal, stamp the manifest
 
 An `upstream-key.asc` sitting in the recipe dir alongside the `sha256`
 is a weak anchor on its own: an attacker who can rewrite the pin can
@@ -51,51 +56,63 @@ root the recipe dir does not have.
 
 `trust.md` already provides one: every `.pkg-meta` is Ed25519-signed
 over its canonical bytes. If the pin-time verification result is
-recorded as a provenance fact that propagates into the signed
-manifest, then "this sha256 was signature-verified by key FPR at time
-T" becomes a claim the BDFL/target key vouches for. A later tamper of
-the recipe's `sha256` or `upstream-key.asc` cannot retroactively forge
-that claim, because forging it means forging the manifest signature.
+stamped into the manifest before signing, then "this source sha256 was
+signature-verified by key FPR at time T" becomes a claim the
+BDFL/target key vouches for. A later tamper of the recipe's `sha256` or
+`upstream-key.asc` cannot retroactively forge that claim, because
+forging it means forging the manifest signature.
 
-So the flow is: **verify at pin time -> record the result as a
-provenance fact -> the fact rides into the signed manifest.** The
-build path is untouched and stays sha256-only.
+Two homes, each doing one job:
 
-## The provenance fact
+- **designer's journal** is the durable record. designer verifies at
+  pin time (already does) and records the fact keyed by the source
+  `sha256` in the `source_attestations` table. This is queryable state
+  the recipe never carries, and it survives designer restarts.
+- **the signed `.pkg-meta` manifest** is the trust anchor. At emit,
+  `autobuilder-core` stamps the fact into the manifest before signing,
+  so the build-farm signature covers it.
 
-Recorded next to the source it attests, as a `[[source]]` sub-table:
+The flow, and the wrinkle that shapes it:
 
-```toml
-[[source]]
-name = "main"
-url = "https://ftp.gnu.org/gnu/hello/hello-1.0.0.tar.gz"
-sha256 = "3be4a26d825ffdfda52a56fc43246456989a3630093cced3fbddf4771ee58a70"
-unpack_to = "."
-
-[source.attestation]
-verified_by = "gpg"
-key_fpr = "8A1F9A6C..."          # full OpenPGP fingerprint of the signing key
-sig_created = "2026-01-04T00:00:00Z"   # signature creation time from the sig packet
-verified_at = "2026-07-10T00:00:00Z"   # when designer ran the check
+```
+designer verify (pin time) --> journal (source_attestations, keyed by sha256)
+                                   |
+                          build job carries the fact
+                                   v
+dispatcher --(RunConfig)--> autobuilder-core emit --> manifest field --> SIGNED
 ```
 
-The fact binds by position to the `[[source]]` it follows, so it is
-bound to that source's `sha256`. Fields:
+The wrinkle: the manifest is emitted **and signed inside
+`autobuilder-core`, in the dispatcher worker**, which has no access to
+designer's journal. For the stamp to be covered by the signature it
+must be written *before* signing, i.e. inside emit -- so the fact has
+to travel to emit as a build input. designer, holding the journal,
+puts it on the build job; the dispatcher threads it into `RunConfig`;
+`autobuilder-core` stamps it into the manifest. This is the only path
+that keeps the attestation under the farm signature (a post-emit
+sidecar or a promote-time stamp would either sit outside the signature
+or force a re-sign; both are rejected).
+
+## The attestation fact
+
+The same fields in both homes (journal row and manifest field):
 
 - `verified_by` -- the method. `"gpg"` today; the field exists so a
   future method (minisign, sigstore) does not need a schema change.
 - `key_fpr` -- full fingerprint of the key that actually made the good
   signature (not merely a key present in `upstream-key.asc`).
 - `sig_created` -- signature creation time, read from the signature
-  packet. This, not the current clock, is what a re-verifier would
-  check validity against, keeping the fact re-checkable offline.
-- `verified_at` -- when designer performed the verification. Audit
-  trail only; not load-bearing.
+  packet (optional; absent when the packet omitted it). This, not the
+  current clock, is what a re-verifier checks validity against, keeping
+  the fact re-checkable offline.
+- `verified_at` -- when designer performed the verification (journal
+  only; audit trail, not load-bearing, and deliberately kept out of the
+  manifest so it does not perturb reproducible manifest bytes).
 
-Recording the fact in the recipe (author-visible, diffable, travels
-with the recipe) *and* propagating it to the manifest (signed anchor)
-is the recommendation. Recipe-only leaves it unanchored; manifest-only
-hides it from the human reviewing the recipe diff.
+The fact is bound to a source by its `sha256`: the journal row is keyed
+by it, and the manifest field names the source it attests. A version
+bump changes the sha256, so the fact re-associates only when the new
+bytes are re-verified -- never copied forward.
 
 ## Fail-closed at pin time
 
@@ -105,63 +122,67 @@ not match -- the same silent-skip hazard the pin-ahead-of-artifact and
 host_only cases have bitten before. Under this design:
 
 - **`upstream-key.asc` present + remote source:** GPG verification is
-  **required** to write the recipe. A missing `.sig`, a wrong key, or
-  a revoked/expired key at pin time is a hard error, not a fallback.
-  The whole point of the key is to gate; a key that silently verifies
-  nothing is worse than no key.
+  **required** at pin time. A missing `.sig`, a wrong key, or a
+  revoked/expired key is a hard error, not a fallback. (Landed:
+  designer now runs GPG ahead of a supplied sha256 and cross-checks a
+  co-supplied sha256 against the signed bytes.)
 - **No `upstream-key.asc`:** unchanged. Hash-only pinning, no
-  attestation fact. Many upstreams publish no usable signature; this
-  design does not force one.
+  attestation. Many upstreams publish no usable signature; this design
+  does not force one.
 
-## Lint
+## Reproducibility
 
-The inert-key lints gain a real signal:
-
-- **L7 / L8 unchanged** (armor, orphan).
-- **New: attestation-missing (warning).** A remote source with an
-  `upstream-key.asc` present but no `[source.attestation]` fact. The
-  key claims to verify something, but no verification is recorded --
-  either the recipe predates this design (backfill) or the check was
-  skipped. Warning, not error, so the back-catalogue converges rather
-  than breaking overnight, mirroring the L9/L10 transition parking.
+The manifest is byte-reproducible, so the stamped field must be too.
+`verified_by`, `key_fpr`, and `sig_created` are all functions of the
+source bytes and the recipe's key -- stable across rebuilds. `verified_at`
+(a wall-clock read) is deliberately **not** stamped into the manifest;
+it stays in the journal. A rebuild months later, fed the same fact from
+the journal via the job, produces the same manifest bytes.
 
 ## Integration surface: re-pin on bump
 
 `upstream-watcher` / `bump-watcher` re-fetch new tarballs on a version
-bump and rewrite `[[source]]`. They must **re-run the verify and
-re-record the fact**; a bumped pin that carries the old attestation
-(or drops it) is a stale claim. The attestation fact is a projection
-of the `(sha256, key)` pair, so it is regenerated whenever either
-changes -- never hand-edited, never copied forward across a bump.
+bump and rewrite `[[source]].sha256`. They must **re-run the verify and
+re-record** the journal fact for the new sha256; a bump that leaves the
+old fact in place (keyed by the old, now-absent sha256) simply yields
+no attestation for the new pin -- correct-by-omission, but the point of
+the bump path is to re-verify and record, not to lose the signal.
 
-## Work breakdown (rough)
+## Work breakdown
 
-1. `designer`: capture the `pkg_fetch` verification result (fpr,
-   sig_created) instead of discarding it; write `[source.attestation]`
-   into the candidate recipe. Make the `upstream-key.asc`-present path
-   fail-closed.
-2. `pkg-fetch`: `VerificationOutcome::Verified` already returns the
-   signing-key fingerprint (as `source = "gpg:<fpr>"`). It does not
-   surface the signature creation time; add `sig_created` (read from
-   the signature packet) so `sig_created` can be recorded and
-   re-checked offline.
-3. recipe schema + `pkg-format`: parse and round-trip
-   `[source.attestation]`; propagate into the emitted `.pkg-meta`.
-4. lint: add attestation-missing.
-5. `upstream-watcher` / `bump-watcher`: re-run verify + re-record on
-   bump.
+Landed (journal-only, pin-time):
 
-Steps 1-2 are the core; 3-5 are the carry-forward and hygiene that
-make the fact trustworthy and self-maintaining.
+1. `pkg-fetch`: `VerificationOutcome::Verified` surfaces `sig_created`
+   (read from the signature packet); fingerprint already in
+   `source = "gpg:<fpr>"`.
+2. `designer`: capture the verification result into a
+   `source_attestations` journal row (migration 0019) instead of
+   discarding it; fail-closed precedence over a supplied sha256.
+
+Remaining (this slice -- the output stamp):
+
+3. `pkg-format`: add a typed source-signature attestation field to the
+   `.pkg-meta` manifest, distinct from the existing per-build
+   `buildroot-attestation` Record (that is repro provenance; this is
+   upstream-source provenance -- keep the vocabulary separate).
+4. `autobuilder-core`: `RunConfig` gains an optional per-source
+   attestation input; emit stamps it into the manifest before signing.
+5. `dispatcher`: the build-job API + `RunConfig` carry the fact from
+   designer to the worker.
+6. `designer`: on build dispatch, look up the journal attestation by
+   the recipe's source sha256 and put it on the job.
+
+Later hygiene:
+
+7. re-verify-and-record on bump (`upstream-watcher` / `bump-watcher`).
+8. backfill: re-verify existing keyed recipes and record; optionally a
+   `pkg-cli provenance` view over the stamped manifests / journal.
 
 ## Open forks
 
-- **Manifest field shape.** Whether the manifest carries the
-  attestation as a first-class typed field or an opaque provenance
-  blob. Recommendation: typed, so `pkg-cli provenance` can render it
-  and a verifier can re-check `sig_created` against the key without
-  parsing free text. Deferred to the `pkg-format` step.
+- **Manifest field shape.** Typed (recommended) so `pkg-cli` can render
+  it and a verifier can re-check `sig_created` against the key without
+  parsing free text. Settled in the `pkg-format` step.
 - **Backfill.** The existing tree has recipes with `upstream-key.asc`
-  and no fact. Backfill is a re-verify-and-record sweep (same code as
-  the bump path), gated behind the attestation-missing lint reaching
-  zero. Not blocking for new recipes.
+  and no journal fact. Backfill is a re-verify-and-record sweep (same
+  code as the bump path). Not blocking for new recipes.
