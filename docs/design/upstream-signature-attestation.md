@@ -159,18 +159,27 @@ Landed (journal-only, pin-time):
    `source_attestations` journal row (migration 0019) instead of
    discarding it; fail-closed precedence over a supplied sha256.
 
-Remaining (this slice -- the output stamp):
+Landed (the output stamp):
 
-3. `pkg-format`: add a typed source-signature attestation field to the
-   `.pkg-meta` manifest, distinct from the existing per-build
-   `buildroot-attestation` Record (that is repro provenance; this is
-   upstream-source provenance -- keep the vocabulary separate).
-4. `autobuilder-core`: `RunConfig` gains an optional per-source
-   attestation input; emit stamps it into the manifest before signing.
-5. `dispatcher`: the build-job API + `RunConfig` carry the fact from
-   designer to the worker.
-6. `designer`: on build dispatch, look up the journal attestation by
-   the recipe's source sha256 and put it on the job.
+3. `pkg-format`: the `buildroot-attestation` Record's `SourceEntry`
+   (which already lists each upstream source by sha256) gained the
+   signature fields (`verified_by`, `key_fpr`, `sig_created`), schema
+   3 -> 4, skip-serialized when empty so unattested/old records keep
+   byte-identical canonical bytes. Chosen over a per-subpackage manifest
+   field (which would ripple ~145 sites and duplicate a per-build fact)
+   and over a sidecar (rejected) -- it rides the existing per-build
+   signed output. Distinct from the Record's repro provenance by field
+   naming, same signed blob.
+4. `dispatcher`: `JobSubmitRequest`/`DispatchRequest` carry the fact;
+   `dispatch_run` persists it on the run (`runs.attestations`, migration
+   v10) for every dispatch kind; the worker joins each onto the matching
+   source by sha256 in `build_provenance_record`, stamped before the
+   attestation key signs. autobuilder-core is NOT touched (the record is
+   assembled in the dispatcher worker, not the emit path).
+5. `designer`: journal `attestation_by_sha256`; the autonomous runner
+   (`submit_build`) collects a recipe's remote-source attestations from
+   the journal and puts them on the job. Round-driver/convergence and
+   manual mcp/review dispatches carry none yet.
 
 Later hygiene:
 
