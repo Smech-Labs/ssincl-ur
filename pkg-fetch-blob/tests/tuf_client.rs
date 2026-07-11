@@ -170,7 +170,34 @@ fn publish_one(root: &Path, signer: &pkg_tuf::Signer, name: &str, payload: &[u8]
     let (item, manifest_bytes) = build_item(name, payload);
     let repo = Repo::open(root).unwrap();
     repo.publish_layer(&[item], None, Some(signer)).unwrap();
+    // Under the current/archive split, only pinned N-V-Rs land in targets.json.
+    // These tests exercise TufClient's fetch of current targets, so pin
+    // everything now in the archive to keep every published target current.
+    let pins = pin_all_in_archive(root);
+    repo.publish_layer(&[], Some(&pins), Some(signer)).unwrap();
     manifest_bytes
+}
+
+/// A [`PinSet`] pinning every name in `archive.json` at the N-V-R found for it
+/// (these tests publish one version per name).
+fn pin_all_in_archive(root: &Path) -> repo_server::PinSet {
+    let doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("metadata/archive.json")).unwrap()).unwrap();
+    let mut current = std::collections::BTreeMap::new();
+    for key in doc["targets"].as_object().unwrap().keys() {
+        if let Some(t) = repo_layout::parse_pkgs_target_key(key) {
+            if let Ok(release) = t.release.parse::<u64>() {
+                current.insert(
+                    t.name,
+                    repo_server::Nvr {
+                        version: t.version,
+                        release,
+                    },
+                );
+            }
+        }
+    }
+    repo_server::PinSet { current }
 }
 
 #[test]

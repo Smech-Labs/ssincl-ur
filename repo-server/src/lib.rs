@@ -25,6 +25,14 @@ pub const DEFAULT_SOURCES_OTHER: Duration = Duration::from_secs(183 * 24 * 60 * 
 /// The curated, release-key `pins.json` is a promotion-side artifact and is
 /// not written here. See docs/design/repo.md and docs/design/stage-repo.md.
 pub const PROVISIONAL_PINS_FILE: &str = "metadata/provisional_pins.json";
+
+/// Root-relative path (and TUF target key) of the cold full-history index: the
+/// complete `pkgs/.../pkg-meta` target map ever published, demoted to a single
+/// hash-pinned target inside `targets.json`. `targets.json` itself carries only
+/// the current pinned set (bounded); history-spanning reads fetch this and
+/// verify it against its pinned hash. Not a signed TUF role. See
+/// docs/design/repo.md "`targets.json` (current) vs `archive.json` (history)".
+pub const ARCHIVE_FILE: &str = "metadata/archive.json";
 use pkg_format::Manifest;
 use pkg_tuf::{MetaFile, RoleName, Root, Signed, Snapshot, TargetFile, Targets, Timestamp};
 use sha2::{Digest, Sha256};
@@ -623,11 +631,14 @@ impl Repo {
         let _lock = lock_repo(root)?;
         let mut targets =
             read_signed_or_init::<Targets>(&targets_path, |v| Targets::new(v, far_future_expires()))?;
+        // The pkg-meta lives in the history index (archive.json); it is ALSO in
+        // targets.json only if it is the current pinned N-V-R. Match over the
+        // archive (the authoritative full set) and remove from both.
+        let mut archive = load_archive(root)?;
 
         let prefix = format!("pkgs/{name}/");
         let suffix = format!("/{version}/{release}/{arch}/pkg-meta");
-        let matching: Vec<String> = targets
-            .targets
+        let matching: Vec<String> = archive
             .keys()
             .filter(|k| k.starts_with(&prefix) && k.ends_with(&suffix))
             .cloned()
@@ -643,7 +654,8 @@ impl Repo {
 
         let mut removed_files: Vec<PathBuf> = Vec::with_capacity(matching.len());
         for key in &matching {
-            targets.targets.remove(key);
+            archive.remove(key);
+            targets.targets.remove(key); // present only if it was current
             let path = root.join(key);
             if path.exists() {
                 std::fs::remove_file(&path).map_err(|source| Error::Io {
@@ -653,6 +665,25 @@ impl Repo {
                 removed_files.push(path);
             }
         }
+
+        // Rewrite archive.json and re-hash its target so targets.json pins the
+        // post-retraction history.
+        let archive_json = archive_bytes(&archive)?;
+        let archive_path = root.join(ARCHIVE_FILE);
+        repo_layout::atomic_write(&archive_path, &archive_json).map_err(|source| Error::Io {
+            path: archive_path.clone(),
+            source,
+        })?;
+        let mut archive_hashes = BTreeMap::new();
+        archive_hashes.insert("sha256".to_string(), sha256_hex(&archive_json));
+        targets.targets.insert(
+            ARCHIVE_FILE.to_string(),
+            TargetFile {
+                length: archive_json.len() as u64,
+                hashes: archive_hashes,
+                custom: None,
+            },
+        );
 
         targets.version = next_version(&targets_path)?;
         targets.expires = far_future_expires();
@@ -767,17 +798,16 @@ impl Repo {
         if !targets_path.exists() {
             return Ok(out);
         }
-        let mut targets = read_signed_or_init::<Targets>(&targets_path, |v| {
-            Targets::new(v, far_future_expires())
-        })?;
 
-        for (key, tf) in targets.targets.iter_mut() {
+        // Payload sizes live on the history entries now (archive.json); the
+        // current set copies them from there. Fill the archive.
+        let mut archive = load_archive(root)?;
+        for (key, tf) in archive.iter_mut() {
             if custom_has_payload_size(tf.custom.as_ref()) {
                 out.already += 1;
                 continue;
             }
-            let meta_path = root.join(key);
-            let bytes = match std::fs::read(&meta_path) {
+            let bytes = match std::fs::read(root.join(key)) {
                 Ok(b) => b,
                 Err(_) => {
                     out.missing_meta += 1;
@@ -798,19 +828,15 @@ impl Repo {
         }
 
         ensure_signer_enrolled(&meta_dir, signer)?;
-        targets.version = next_version(&targets_path)?;
-        let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
-        let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
-        repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
-            path: targets_path.clone(),
+        // Persist the filled archive, then re-roll so the archive target hash
+        // and the (custom-carrying) current set are re-signed together.
+        let archive_json = archive_bytes(&archive)?;
+        let archive_path = root.join(ARCHIVE_FILE);
+        repo_layout::atomic_write(&archive_path, &archive_json).map_err(|source| Error::Io {
+            path: archive_path.clone(),
             source,
         })?;
-        roll_snapshot_and_timestamp(
-            &meta_dir,
-            signer,
-            signed_targets.signed.version,
-            &targets_bytes,
-        )?;
+        roll_tuf_metadata(root, signer, &[], None)?;
         out.rolled = true;
         Ok(out)
     }
@@ -1129,6 +1155,111 @@ fn provisional_pins_bytes(pins: &PinSet) -> Vec<u8> {
         .expect("serde_json::to_vec of an owned Value map is infallible")
 }
 
+/// Load the cold history index (`archive.json`) as a target map. Absent -> an
+/// empty map (a repo that has never rolled under the split). Not signed; its
+/// integrity rides on its hash in `targets.json`, so this reads it directly.
+fn load_archive(root: &Path) -> Result<BTreeMap<String, TargetFile>, Error> {
+    let path = root.join(ARCHIVE_FILE);
+    if !path.exists() {
+        return Ok(BTreeMap::new());
+    }
+    let bytes = std::fs::read(&path).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| Error::TufFormat {
+        path: path.clone(),
+        message: format!("parse archive.json: {e}"),
+    })?;
+    let mut out = BTreeMap::new();
+    if let Some(obj) = doc.get("targets").and_then(|t| t.as_object()) {
+        for (k, v) in obj {
+            let tf: TargetFile = serde_json::from_value(v.clone()).map_err(|e| Error::TufFormat {
+                path: path.clone(),
+                message: format!("archive target {k}: {e}"),
+            })?;
+            out.insert(k.clone(), tf);
+        }
+    }
+    Ok(out)
+}
+
+/// Serialize the history index to `archive.json` bytes:
+/// `{"schema":1,"targets":{<pkgs-key>:<TargetFile>, ..}}`. Deterministic
+/// (BTreeMap key order) so the hash is stable for a given history.
+fn archive_bytes(archive: &BTreeMap<String, TargetFile>) -> Result<Vec<u8>, Error> {
+    let mut targets = serde_json::Map::new();
+    for (k, tf) in archive {
+        let v = serde_json::to_value(tf).map_err(|e| Error::TufFormat {
+            path: PathBuf::from(ARCHIVE_FILE),
+            message: format!("serialize archive target {k}: {e}"),
+        })?;
+        targets.insert(k.clone(), v);
+    }
+    let mut doc = serde_json::Map::new();
+    doc.insert("schema".to_string(), serde_json::Value::from(1u32));
+    doc.insert("targets".to_string(), serde_json::Value::Object(targets));
+    serde_json::to_vec(&serde_json::Value::Object(doc)).map_err(|e| Error::TufFormat {
+        path: PathBuf::from(ARCHIVE_FILE),
+        message: format!("serialize archive.json: {e}"),
+    })
+}
+
+/// Read the current pins from `provisional_pins.json` on disk as
+/// `name -> (version, release)`. Used to derive the current set on a roll that
+/// carries no explicit `PinSet` (a plain pkg-meta publish). Absent / malformed
+/// -> empty (no current pkg-meta targets until pins land).
+fn read_disk_pins(root: &Path) -> BTreeMap<String, (String, u64)> {
+    let mut out = BTreeMap::new();
+    let Ok(bytes) = std::fs::read(root.join(PROVISIONAL_PINS_FILE)) else {
+        return out;
+    };
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return out;
+    };
+    let Some(pins) = doc.get("pins").and_then(|p| p.as_object()) else {
+        return out;
+    };
+    for (name, entry) in pins {
+        let (Some(v), Some(r)) = (
+            entry.get("version").and_then(|x| x.as_str()),
+            entry.get("release").and_then(|x| x.as_u64()),
+        ) else {
+            continue;
+        };
+        out.insert(name.clone(), (v.to_string(), r));
+    }
+    out
+}
+
+/// The current pkg-meta target set = every `archive` entry whose parsed key
+/// matches a pinned name at its exact `(version, release)` (all subpkgs/arches
+/// at that N-V-R). A pin naming an N-V-R absent from `archive` (unbuilt)
+/// contributes nothing -- it is simply not current here.
+fn current_targets_from_pins(
+    archive: &BTreeMap<String, TargetFile>,
+    pins: &BTreeMap<String, (String, u64)>,
+) -> BTreeMap<String, TargetFile> {
+    let mut current = BTreeMap::new();
+    for (key, tf) in archive {
+        if let Some(pt) = repo_layout::parse_pkgs_target_key(key) {
+            if let Some((v, r)) = pins.get(&pt.name) {
+                if &pt.version == v && pt.release == r.to_string() {
+                    current.insert(key.clone(), tf.clone());
+                }
+            }
+        }
+    }
+    current
+}
+
+fn pinset_to_map(pins: &PinSet) -> BTreeMap<String, (String, u64)> {
+    pins.current
+        .iter()
+        .map(|(n, nvr)| (n.clone(), (nvr.version.clone(), nvr.release)))
+        .collect()
+}
+
 fn sha256_file(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let mut f = std::fs::File::open(path)?;
@@ -1288,6 +1419,24 @@ fn roll_tuf_metadata(
         let _ = std::fs::remove_file(&legacy_root_pins);
     }
 
+    // --- current/archive split (docs/design/repo.md) ---
+    // History (archive.json) accumulates every pkg-meta; targets.json carries
+    // only the pinned CURRENT set. Fold any pkg-meta still sitting in
+    // targets.json (the pre-split unbounded format, on an existing repo's first
+    // roll under this code) plus the new items into the archive, then rebuild
+    // the current set from the pins.
+    let mut archive = load_archive(root)?;
+    let existing_pkgs: Vec<String> = targets
+        .targets
+        .keys()
+        .filter(|k| k.starts_with("pkgs/"))
+        .cloned()
+        .collect();
+    for k in existing_pkgs {
+        if let Some(tf) = targets.targets.remove(&k) {
+            archive.entry(k).or_insert(tf);
+        }
+    }
     for item in items {
         let path_key = repo_layout::pkgs_target_key(
             &item.name,
@@ -1300,15 +1449,18 @@ fn roll_tuf_metadata(
         let mut hashes = BTreeMap::new();
         hashes.insert("sha256".to_string(), sha256_hex(&item.manifest_bytes));
         let custom = target_payload_custom(&item.manifest_bytes);
-        targets
-            .targets
-            .insert(path_key, TargetFile { length, hashes, custom });
+        archive.insert(path_key, TargetFile { length, hashes, custom });
     }
 
-    // Record the current-version pointer as a hash-pinned TUF target. Written
-    // before the targets role is signed so its hash lands in this same roll.
-    // A single evolving target keyed by its filename -- it replaces, never
-    // appends, so it does not grow targets.json.
+    // The pins driving the current set: an explicit PinSet if this roll carries
+    // one (a pins reconcile), else the last-published pins on disk (a plain
+    // pkg-meta publish keeps the current set consistent with the standing pins).
+    let pin_map = match pins {
+        Some(p) => pinset_to_map(p),
+        None => read_disk_pins(root),
+    };
+
+    // Record the current-version pointer as a hash-pinned target when supplied.
     if let Some(pins) = pins {
         let bytes = provisional_pins_bytes(pins);
         let pins_path = root.join(PROVISIONAL_PINS_FILE);
@@ -1327,6 +1479,31 @@ fn roll_tuf_metadata(
             },
         );
     }
+
+    // Rebuild the bounded current pkg-meta set from the pins (targets.json now
+    // has no pkgs/ keys -- they moved to the archive above).
+    for (k, tf) in current_targets_from_pins(&archive, &pin_map) {
+        targets.targets.insert(k, tf);
+    }
+
+    // Write archive.json and hash-pin it as a single cold target inside the
+    // signed targets.json, so it inherits integrity + freshness from the roll.
+    let archive_json = archive_bytes(&archive)?;
+    let archive_path = root.join(ARCHIVE_FILE);
+    repo_layout::atomic_write(&archive_path, &archive_json).map_err(|source| Error::Io {
+        path: archive_path.clone(),
+        source,
+    })?;
+    let mut archive_hashes = BTreeMap::new();
+    archive_hashes.insert("sha256".to_string(), sha256_hex(&archive_json));
+    targets.targets.insert(
+        ARCHIVE_FILE.to_string(),
+        TargetFile {
+            length: archive_json.len() as u64,
+            hashes: archive_hashes,
+            custom: None,
+        },
+    );
 
     let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
     let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;

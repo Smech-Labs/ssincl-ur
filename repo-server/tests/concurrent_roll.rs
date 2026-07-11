@@ -82,12 +82,15 @@ fn write_temp_payload(payload: &[u8]) -> std::path::PathBuf {
     p
 }
 
+// Under the current/archive split, unpinned pkg-meta publishes land in the
+// history index (archive.json), not the current targets.json. This test proves
+// the roll lock loses no concurrent publish, so it reads the archive keys.
 fn target_keys(root: &Path) -> Vec<String> {
-    let bytes = std::fs::read(root.join("metadata/targets.json")).expect("targets.json");
-    let v: serde_json::Value = serde_json::from_slice(&bytes).expect("parse targets.json");
-    v["signed"]["targets"]
+    let bytes = std::fs::read(root.join("metadata/archive.json")).expect("archive.json");
+    let v: serde_json::Value = serde_json::from_slice(&bytes).expect("parse archive.json");
+    v["targets"]
         .as_object()
-        .expect("targets map")
+        .expect("archive targets map")
         .keys()
         .cloned()
         .collect()

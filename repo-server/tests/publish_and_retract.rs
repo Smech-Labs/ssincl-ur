@@ -142,7 +142,9 @@ fn publish_denormalizes_payload_sizes_into_target_custom() {
     // file has size 0, so uncompressed_size sums to 0.
     let payload = b"zlib-payload-bytes";
     let item = build_item("zlib", "1.3", payload);
-    repo.publish_layer(&[item], None, Some(&signer)).unwrap();
+    // Pin it so it is the current target that targets.json carries the custom on.
+    repo.publish_layer(&[item], Some(&pins(&[("zlib", "1.3", 1)])), Some(&signer))
+        .unwrap();
 
     let bytes = std::fs::read(tmp.path().join("metadata/targets.json")).unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -341,7 +343,13 @@ fn retract_removes_pkg_meta_and_target_entry() {
     let signer = fresh_signer();
 
     let item = build_item("libfoo", "1.0.0", b"foo-payload");
-    repo.publish_layer(&[item.clone()], None, Some(&signer)).unwrap();
+    // Pin it so it is BOTH current (targets.json) and in history (archive.json).
+    repo.publish_layer(
+        &[item.clone()],
+        Some(&pins(&[("libfoo", "1.0.0", 1)])),
+        Some(&signer),
+    )
+    .unwrap();
 
     let meta_p = canonical_meta_path(tmp.path(), &item);
     assert!(meta_p.exists());
@@ -363,13 +371,31 @@ fn retract_removes_pkg_meta_and_target_entry() {
     let data_p = canonical_blob_path(tmp.path(), &item.claimed_sha256);
     assert!(data_p.exists(), "data blob must survive retract");
 
-    // targets.json must no longer reference the retracted key.
+    // Gone from BOTH the current set (targets.json) and history (archive.json).
     let targets: serde_json::Value = serde_json::from_slice(
         &std::fs::read(tmp.path().join("metadata/targets.json")).unwrap(),
     )
     .unwrap();
-    let target_keys = targets["signed"]["targets"].as_object().unwrap();
-    assert!(target_keys.is_empty(), "targets should be empty after retract");
+    assert!(
+        !targets["signed"]["targets"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .any(|k| k.contains("libfoo")),
+        "current set must drop the retracted key"
+    );
+    let archive: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(tmp.path().join("metadata/archive.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        !archive["targets"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .any(|k| k.contains("libfoo")),
+        "archive must drop the retracted key"
+    );
 }
 
 #[test]
@@ -622,6 +648,51 @@ fn roll_drops_legacy_root_pins_key_and_file() {
     );
     assert!(!tmp.path().join("provisional_pins.json").exists(), "root file removed");
     assert!(tmp.path().join(PROVISIONAL_PINS_FILE).exists(), "metadata/ file kept");
+}
+
+#[test]
+fn targets_carries_only_current_pin_history_goes_to_archive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    // Two releases of acl; pin the newer.
+    repo.publish_layer(&[build_item("acl", "2.3.2", b"old")], None, Some(&signer))
+        .unwrap();
+    repo.publish_layer(
+        &[build_item("acl", "2.4.0", b"new")],
+        Some(&pins(&[("acl", "2.4.0", 1)])),
+        Some(&signer),
+    )
+    .unwrap();
+
+    let targets: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(tmp.path().join("metadata/targets.json")).unwrap(),
+    )
+    .unwrap();
+    let tkeys: Vec<String> = targets["signed"]["targets"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    // Current set = only the pinned 2.4.0, plus the archive + pins pointers.
+    assert!(tkeys.iter().any(|k| k.contains("acl/bin/2.4.0/1/")));
+    assert!(
+        !tkeys.iter().any(|k| k.contains("2.3.2")),
+        "superseded version must not be in the current set: {tkeys:?}"
+    );
+    assert!(tkeys.iter().any(|k| k == "metadata/archive.json"));
+    assert!(tkeys.iter().any(|k| k == PROVISIONAL_PINS_FILE));
+
+    // Archive carries the full history: both releases.
+    let archive: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(tmp.path().join("metadata/archive.json")).unwrap(),
+    )
+    .unwrap();
+    let akeys = archive["targets"].as_object().unwrap();
+    assert!(akeys.keys().any(|k| k.contains("2.3.2")), "history keeps 2.3.2");
+    assert!(akeys.keys().any(|k| k.contains("2.4.0")), "history keeps 2.4.0");
 }
 
 #[test]

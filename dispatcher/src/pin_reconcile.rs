@@ -278,20 +278,22 @@ pub(crate) fn gate_pins(raw: &PinMap, built: &BuiltSet) -> PinMap {
     out
 }
 
-/// Read the repo's built N-V-Rs from `metadata/targets.json` (its `pkgs/`
-/// target keys). This reads our OWN repo, so no signature verification -- just
-/// the target keys.
+/// Read the repo's built N-V-Rs from `metadata/archive.json` -- the FULL
+/// published history (its `pkgs/` target keys), which is the authority for
+/// "what has this repo built". Under the current/archive split, `targets.json`
+/// carries only the pinned CURRENT set, so it is NOT the built set; archive.json
+/// is. Reads our OWN repo, so no signature verification -- just the keys.
 ///
 /// The result distinguishes "no builds" from "could not determine", so an
 /// empty built set is only ever *authoritative*:
-///   - `targets.json` absent -> `Ok(empty)` (a fresh repo, legitimately nothing
+///   - `archive.json` absent -> `Ok(empty)` (a fresh repo, legitimately nothing
 ///     built) -- so gating omits everything and a fresh repo stays in sync.
-///   - `targets.json` present but unreadable / unparseable -> `Err` -- the
-///     caller must NOT treat this as "nothing built" and clear a good pointer.
+///   - present but unreadable / unparseable -> `Err` -- the caller must NOT
+///     treat this as "nothing built" and clear a good pointer.
 ///   - readable -> `Ok(set)`.
 pub(crate) fn built_nvrs(stage_root: &Path) -> Result<BuiltSet, Error> {
     let mut out: BuiltSet = BTreeMap::new();
-    let path = stage_root.join("metadata/targets.json");
+    let path = stage_root.join(repo_server::ARCHIVE_FILE);
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
@@ -302,13 +304,9 @@ pub(crate) fn built_nvrs(stage_root: &Path) -> Result<BuiltSet, Error> {
         }
     };
     let doc: serde_json::Value = serde_json::from_slice(&bytes)?;
-    let Some(targets) = doc
-        .get("signed")
-        .and_then(|s| s.get("targets"))
-        .and_then(|t| t.as_object())
-    else {
+    let Some(targets) = doc.get("targets").and_then(|t| t.as_object()) else {
         return Err(Error::Publish {
-            message: format!("{}: no signed.targets object", path.display()),
+            message: format!("{}: no targets object", path.display()),
         });
     };
     for key in targets.keys() {
@@ -614,15 +612,16 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("metadata")).unwrap();
         let doc = serde_json::json!({
-            "signed": { "targets": {
+            "schema": 1,
+            "targets": {
                 "pkgs/acl/bin/2.3.2/7/x86_64/pkg-meta": {},
                 "pkgs/acl/lib/2.3.2/7/x86_64/pkg-meta": {},
                 "pkgs/attr/bin/2.5.2/3/x86_64/pkg-meta": {},
                 "metadata/provisional_pins.json": {},
-            }}
+            }
         });
         std::fs::write(
-            tmp.path().join("metadata/targets.json"),
+            tmp.path().join(repo_server::ARCHIVE_FILE),
             serde_json::to_vec(&doc).unwrap(),
         )
         .unwrap();
@@ -647,7 +646,7 @@ mod tests {
         // built" (that would clear a good pointer); it errors.
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("metadata")).unwrap();
-        std::fs::write(tmp.path().join("metadata/targets.json"), b"{not json").unwrap();
+        std::fs::write(tmp.path().join(repo_server::ARCHIVE_FILE), b"{not json").unwrap();
         assert!(built_nvrs(tmp.path()).is_err());
     }
 

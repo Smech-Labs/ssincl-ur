@@ -27,3 +27,4 @@ tempfile = { workspace = true }
 pkg-sign = { path = "../pkg-sign" }
 repo-server = { path = "../repo-server" }
 pkg-format = { path = "../pkg-format" }
+serde_json = { workspace = true }

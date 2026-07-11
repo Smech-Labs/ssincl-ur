@@ -7,7 +7,7 @@ use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
     RegularFile, Signature,
 };
-use pkg_tuf::{Signed, Signer, Targets};
+use pkg_tuf::Signer;
 use repo_server::{PublishItem, Repo};
 use sha2::{Digest, Sha256};
 
@@ -78,25 +78,25 @@ fn build_item(name: &str, payload: &[u8], file_size: u64) -> PublishItem {
     }
 }
 
-/// Publish `item` with `signer`, then strip `custom` off every target and
-/// re-sign -- reproducing a targets.json from before the denormalization.
+/// Publish `item`, then strip `custom` off every ARCHIVE entry (the history
+/// index where pkg-meta targets live now) -- reproducing pre-denormalization
+/// state. archive.json is a plain hash-pinned target, not a signed role, so it
+/// is rewritten directly; the stale hash in targets.json is corrected by the
+/// backfill re-roll.
 fn publish_then_strip_custom(repo: &Repo, signer: &Signer, item: PublishItem) -> std::path::PathBuf {
     repo.publish_layer(&[item], None, Some(signer)).unwrap();
-    let targets_path = repo.root().join("metadata/targets.json");
-    let signed: Signed<Targets> = Signed::parse(&std::fs::read(&targets_path).unwrap()).unwrap();
-    let mut targets = signed.signed;
-    for tf in targets.targets.values_mut() {
-        tf.custom = None;
+    let archive_path = repo.root().join("metadata/archive.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&archive_path).unwrap()).unwrap();
+    for tf in doc["targets"].as_object_mut().unwrap().values_mut() {
+        tf.as_object_mut().unwrap().remove("custom");
     }
-    let resigned = signer.sign_role(targets).unwrap();
-    std::fs::write(&targets_path, resigned.to_json_bytes().unwrap()).unwrap();
-    targets_path
+    std::fs::write(&archive_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    archive_path
 }
 
-fn read_targets(path: &std::path::Path) -> Targets {
-    Signed::<Targets>::parse(&std::fs::read(path).unwrap())
-        .unwrap()
-        .signed
+fn read_archive(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
 #[test]
@@ -104,17 +104,19 @@ fn dry_run_counts_without_writing() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();
     let signer = fresh_signer();
-    let targets_path = publish_then_strip_custom(&repo, &signer, build_item("zlib", b"zp", 0));
+    let archive_path = publish_then_strip_custom(&repo, &signer, build_item("zlib", b"zp", 0));
 
     let out = repo.backfill_payload_custom(&signer, true).unwrap();
     assert_eq!(out.filled, 1);
     assert_eq!(out.already, 0);
     assert!(!out.rolled);
-    // Dry run wrote nothing: the stripped custom is still absent.
-    assert!(read_targets(&targets_path)
-        .targets
+    // Dry run wrote nothing: the stripped custom is still absent from the archive.
+    let archive = read_archive(&archive_path);
+    assert!(archive["targets"]
+        .as_object()
+        .unwrap()
         .values()
-        .all(|t| t.custom.is_none()));
+        .all(|t| t.get("custom").is_none()));
 }
 
 #[test]
@@ -123,18 +125,16 @@ fn commit_fills_custom_and_rolls_chain() {
     let repo = Repo::open(tmp.path()).unwrap();
     let signer = fresh_signer();
     let payload = b"zlib-payload-bytes";
-    let targets_path = publish_then_strip_custom(&repo, &signer, build_item("zlib", payload, 7));
+    let archive_path = publish_then_strip_custom(&repo, &signer, build_item("zlib", payload, 7));
 
     let out = repo.backfill_payload_custom(&signer, false).unwrap();
     assert_eq!(out.filled, 1);
     assert!(out.rolled);
 
-    let targets = read_targets(&targets_path);
-    let tf = targets
-        .targets
-        .get("pkgs/zlib/bin/1.0.0/1/x86_64/pkg-meta")
+    let archive = read_archive(&archive_path);
+    let custom = archive["targets"]["pkgs/zlib/bin/1.0.0/1/x86_64/pkg-meta"]["custom"]
+        .as_object()
         .unwrap();
-    let custom = tf.custom.as_ref().unwrap().as_object().unwrap();
     assert_eq!(
         custom[repo_layout::TARGET_CUSTOM_PAYLOAD_SIZE].as_u64(),
         Some(payload.len() as u64)
@@ -146,6 +146,7 @@ fn commit_fills_custom_and_rolls_chain() {
 
     // The snapshot/timestamp chain points at the freshly signed targets.
     let meta = tmp.path().join("metadata");
+    let targets_path = meta.join("targets.json");
     let targets_bytes = std::fs::read(&targets_path).unwrap();
     let snapshot: serde_json::Value =
         serde_json::from_slice(&std::fs::read(meta.join("snapshot.json")).unwrap()).unwrap();

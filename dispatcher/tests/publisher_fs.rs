@@ -397,6 +397,11 @@ fn write_run_record_unknown_stage_repo_errors() {
 
 // -- TUF roll-forward ---------------------------------------------
 
+/// Read a repo's `archive.json` (the full pkg-meta history under the split).
+fn archive(root: &std::path::Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(root.join("metadata/archive.json")).unwrap()).unwrap()
+}
+
 fn make_signer(seed: u8) -> pkg_tuf::Signer {
     let priv_bytes = [seed; 32];
     let privkey = pkg_sign::PrivateKey::from_bytes(priv_bytes);
@@ -452,12 +457,12 @@ fn tuf_targets_contains_pkgs_path_with_sha256() {
     )
     .unwrap();
 
-    let bytes = fs::read(root.join("metadata/targets.json")).unwrap();
-    let signed: pkg_tuf::Signed<pkg_tuf::Targets> = pkg_tuf::Signed::parse(&bytes).unwrap();
-    let key = "pkgs/m4/bin/1.0/1/x86_64/pkg-meta";
-    let entry = signed.signed.targets.get(key).expect("target entry");
-    assert_eq!(entry.length, manifest.len() as u64);
-    assert!(entry.hashes.get("sha256").is_some());
+    // Unpinned publish -> the target lands in the archive (history), not the
+    // current targets.json.
+    let doc = archive(&root);
+    let entry = &doc["targets"]["pkgs/m4/bin/1.0/1/x86_64/pkg-meta"];
+    assert_eq!(entry["length"].as_u64(), Some(manifest.len() as u64));
+    assert!(entry["hashes"]["sha256"].is_string());
 }
 
 #[test]
@@ -484,7 +489,17 @@ fn tuf_versions_increment_across_publishes() {
     let targets: pkg_tuf::Signed<pkg_tuf::Targets> =
         pkg_tuf::Signed::parse(&targets_bytes).unwrap();
     assert_eq!(targets.signed.version, 2);
-    assert_eq!(targets.signed.targets.len(), 2);
+    // Both unpinned publishes are in the archive (history), not targets.json.
+    let arch = archive(&root);
+    assert_eq!(
+        arch["targets"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| k.starts_with("pkgs/"))
+            .count(),
+        2
+    );
 
     let snap_bytes = fs::read(root.join("metadata/snapshot.json")).unwrap();
     let snapshot: pkg_tuf::Signed<pkg_tuf::Snapshot> =
@@ -814,20 +829,17 @@ fn retract_drops_every_subpkg_at_nvra_and_re_rolls_tuf() {
     assert!(!foo_lang_p.exists(), "foo lang/fr pkg-meta should be gone");
     assert!(bar_main_p.exists(), "bar main pkg-meta must survive");
 
-    // TUF targets.json should mirror disk: no foo entries, bar still listed.
-    let bytes = fs::read(root.join("metadata/targets.json")).unwrap();
-    let signed: pkg_tuf::Signed<pkg_tuf::Targets> = pkg_tuf::Signed::parse(&bytes).unwrap();
-    for key in signed.signed.targets.keys() {
+    // The archive (history) should mirror disk: no foo entries, bar still listed.
+    let arch = archive(&root);
+    let akeys = arch["targets"].as_object().unwrap();
+    for key in akeys.keys() {
         assert!(
             !key.starts_with("pkgs/foo/"),
             "foo target key survived retract: {key}",
         );
     }
     assert!(
-        signed
-            .signed
-            .targets
-            .contains_key("pkgs/bar/bin/2.0/1/x86_64/pkg-meta"),
+        akeys.contains_key("pkgs/bar/bin/2.0/1/x86_64/pkg-meta"),
         "bar target key was removed by mistake",
     );
 
@@ -1007,10 +1019,14 @@ fn clear_provisional_pins_retracts_to_empty_but_keeps_pkgs_targets() {
             .unwrap();
     assert!(doc["pins"].as_object().unwrap().is_empty(), "pins cleared");
 
-    // ...but the built package's pkgs target is untouched.
-    let bytes = fs::read(root.join("metadata/targets.json")).unwrap();
-    let signed: pkg_tuf::Signed<pkg_tuf::Targets> = pkg_tuf::Signed::parse(&bytes).unwrap();
-    assert!(signed.signed.targets.contains_key("pkgs/acl/bin/2.3.2/7/x86_64/pkg-meta"));
+    // ...but the built package's history entry (archive.json) is untouched.
+    let arch = archive(&root);
+    assert!(
+        arch["targets"]
+            .as_object()
+            .unwrap()
+            .contains_key("pkgs/acl/bin/2.3.2/7/x86_64/pkg-meta")
+    );
 }
 
 #[test]
