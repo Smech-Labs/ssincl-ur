@@ -474,7 +474,7 @@ mod tests {
             arch: "x86_64".to_string(),
             staging: staging.to_path_buf(),
             sysroot: Some(sysroot.to_path_buf()),
-            libdir: "lib64".to_string(),
+            libdir: "lib".to_string(),
             ..Default::default()
         }
     }
@@ -520,7 +520,7 @@ mod tests {
                 arch: "x86_64".to_string(),
                 staging: staging.path().to_path_buf(),
                 sysroot: None,
-                libdir: "lib64".to_string(),
+                libdir: "lib".to_string(),
                 rustc_version: ver.to_string(),
                 ..Default::default()
             };
@@ -656,7 +656,7 @@ mod tests {
             arch: "x86_64".to_string(),
             staging: staging.path().to_path_buf(),
             sysroot: None,
-            libdir: "lib64".to_string(),
+            libdir: "lib".to_string(),
             ..Default::default()
         };
         let plan = RustcrateProbe.build_plan(td.path(), &env);

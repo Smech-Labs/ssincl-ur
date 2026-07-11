@@ -208,8 +208,8 @@ fn configure_phase_invokes_source_tree_configure_with_fhs_prefixes() {
     assert!(script.contains("'--prefix=/usr'"));
     assert!(script.contains("'--sysconfdir=/etc'"));
     assert!(script.contains("'--localstatedir=/var'"));
-    // Default env returns libdir=lib64 (urlinux x86_64 convention).
-    assert!(script.contains("'--libdir=/usr/lib64'"));
+    // Default env returns libdir=lib (the canonical libdir).
+    assert!(script.contains("'--libdir=/usr/lib'"));
     // /usr-merge: bin/sbin forced under /usr so packages that hardcode
     // bindir=/bin in configure.ac (util-linux, shadow) do not collide
     // with filesystem's /bin,/sbin symlinks.
@@ -219,16 +219,17 @@ fn configure_phase_invokes_source_tree_configure_with_fhs_prefixes() {
 
 #[test]
 fn configure_phase_threads_env_libdir() {
+    // A non-default libdir (legacy multilib) threads through unchanged.
     let mut e = env();
-    e.libdir = "lib".into();
+    e.libdir = "lib64".into();
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
     let cmd = match &p.phases[0] {
         Phase::Configure(c) => c,
         _ => unreachable!(),
     };
     let script = configure_script(cmd);
-    assert!(script.contains("'--libdir=/usr/lib'"));
-    assert!(!script.contains("'--libdir=/usr/lib64'"));
+    assert!(script.contains("'--libdir=/usr/lib64'"));
+    assert!(!script.contains("'--libdir=/usr/lib'"));
 }
 
 #[test]

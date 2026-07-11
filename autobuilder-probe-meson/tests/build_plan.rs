@@ -108,26 +108,27 @@ fn owned_files_covers_fhs_roots() {
 }
 
 #[test]
-fn setup_phase_uses_env_libdir_default_lib64() {
+fn setup_phase_uses_env_libdir_default_lib() {
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &env());
     let cmd = match &p.phases[0] {
         Phase::Configure(c) => c,
         _ => unreachable!(),
     };
-    assert!(cmd.args.iter().any(|a| a == "--libdir=lib64"));
+    assert!(cmd.args.iter().any(|a| a == "--libdir=lib"));
 }
 
 #[test]
 fn setup_phase_threads_env_libdir() {
+    // A non-default libdir (legacy multilib) threads through unchanged.
     let mut e = env();
-    e.libdir = "lib".into();
+    e.libdir = "lib64".into();
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
     let cmd = match &p.phases[0] {
         Phase::Configure(c) => c,
         _ => unreachable!(),
     };
-    assert!(cmd.args.iter().any(|a| a == "--libdir=lib"));
-    assert!(!cmd.args.iter().any(|a| a == "--libdir=lib64"));
+    assert!(cmd.args.iter().any(|a| a == "--libdir=lib64"));
+    assert!(!cmd.args.iter().any(|a| a == "--libdir=lib"));
 }
 
 #[test]

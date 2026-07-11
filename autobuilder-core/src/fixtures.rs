@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use crate::BuildEnv;
 
 /// A default [`BuildEnv`] for probe `build_plan` tests: x86_64, libdir
-/// `lib64`, a fixed `SOURCE_DATE_EPOCH`, hardening on, non-serial, no
+/// `lib`, a fixed `SOURCE_DATE_EPOCH`, hardening on, non-serial, no
 /// sysroot. Callers mutate individual fields for the case under test.
 pub fn build_env() -> BuildEnv {
     BuildEnv {
@@ -18,7 +18,7 @@ pub fn build_env() -> BuildEnv {
         staging: PathBuf::from("/staging"),
         sysroot: None,
         probe_args: Vec::new(),
-        libdir: "lib64".into(),
+        libdir: "lib".into(),
         serial: false,
         hardening: true,
         host_source_tree: None,
