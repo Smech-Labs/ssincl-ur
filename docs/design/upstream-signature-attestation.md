@@ -171,15 +171,28 @@ Landed (the output stamp):
    signed output. Distinct from the Record's repro provenance by field
    naming, same signed blob.
 4. `dispatcher`: `JobSubmitRequest`/`DispatchRequest` carry the fact;
-   `dispatch_run` persists it on the run (`runs.attestations`, migration
-   v10) for every dispatch kind; the worker joins each onto the matching
-   source by sha256 in `build_provenance_record`, stamped before the
-   attestation key signs. autobuilder-core is NOT touched (the record is
-   assembled in the dispatcher worker, not the emit path).
+   at dispatch it upserts into a **content-addressed store keyed by
+   source sha256** (`source_attestations`, migration v11); the worker
+   reads that store by sha256 in `build_provenance_record` and stamps
+   each source before the attestation key signs. autobuilder-core is NOT
+   touched (the record is assembled in the dispatcher worker, not the
+   emit path). (A superseded v10 stored a per-run blob, which could not
+   reach a production build; the column is left dead.)
 5. `designer`: journal `attestation_by_sha256`; the autonomous runner
    (`submit_build`) collects a recipe's remote-source attestations from
-   the journal and puts them on the job. Round-driver/convergence and
-   manual mcp/review dispatches carry none yet.
+   the journal and puts them on the job.
+
+### Why this covers production builds
+
+Published artifacts come from the round-driver/convergence path, which
+has no journal and carries no attestation on its jobs. It does not need
+to: the store is content-addressed, and **an attestation exists only
+because designer verified that source at pin time -- and designer
+scratch-builds every recipe it creates**, which seeds the store by
+sha256. So by the time the same source is production-built, the store
+already holds its fact, and the shared worker path stamps it. A source
+designer never verified has no fact to lose (correct-by-omission). The
+store lives on the same local dispatcher as both build kinds.
 
 Later hygiene:
 
