@@ -67,7 +67,9 @@ pub use round::{DispatcherRoundEnv, RoundEnv, RoundOutcome, StageProgress, run_r
 pub use config::{
     Config, GcConfig, RegistryConfig, StageRepoConfig, StageRepoKind, WorkerMode, load_config,
 };
-pub use pin_reconcile::{ReconcileStats, reconcile_all};
+pub use pin_reconcile::{
+    CheckReport, NameDrift, ReconcileStats, RepoDrift, check_all, reconcile_all,
+};
 pub use gc::{
     GcPlan, GcReport, JobMeta, apply_plan, build_sweep_plan, estimate_bytes, fmt_bytes, plan_sweep,
     reap_work_dir_now, run_sweep,

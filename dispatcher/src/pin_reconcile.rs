@@ -17,7 +17,7 @@
 //! scratch repos are deliberately left alone -- their pointer reflects
 //! whatever built into them, not the registry's live pins.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use autobuilder_api::StageRepoName;
@@ -85,6 +85,100 @@ pub fn reconcile_all(cfg: &Config, publisher: &dyn StageRepoPublisher) -> Reconc
         }
     }
     stats
+}
+
+/// One name's drift between what a repo advertises and what its registry pins.
+/// `observed` / `desired` are `None` when the name is absent on that side (a
+/// name the registry added, or one it dropped).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameDrift {
+    pub name: String,
+    pub observed: Option<(String, u32)>,
+    pub desired: Option<(String, u32)>,
+}
+
+/// One repo's drift: the name-level changes that would bring its
+/// `provisional_pins.json` in line with its registry. Never empty (a repo with
+/// no drift is not reported).
+#[derive(Debug, Clone)]
+pub struct RepoDrift {
+    pub stage_repo: String,
+    pub registry: String,
+    pub changes: Vec<NameDrift>,
+}
+
+/// Result of a read-only [`check_all`] pass.
+#[derive(Debug, Clone, Default)]
+pub struct CheckReport {
+    /// Only the repos that have drift; each carries its name-level changes.
+    pub repos: Vec<RepoDrift>,
+    /// Repos whose pointer already matches the registry.
+    pub in_sync: usize,
+    /// Registries whose desired-pin computation failed to load (logged).
+    pub errored: usize,
+}
+
+impl CheckReport {
+    /// Number of drifted repos.
+    pub fn drifted(&self) -> usize {
+        self.repos.len()
+    }
+    /// Total name-level changes across all drifted repos.
+    pub fn total_changes(&self) -> usize {
+        self.repos.iter().map(|r| r.changes.len()).sum()
+    }
+}
+
+/// Read-only counterpart to [`reconcile_all`]: report per-repo, per-name drift
+/// without writing anything. Same iteration (each registry's primary repo) and
+/// same desired-pin computation; it just diffs instead of publishing.
+pub fn check_all(cfg: &Config) -> CheckReport {
+    let mut report = CheckReport::default();
+    for reg in &cfg.registries {
+        let Some(sr) = cfg.primary_repo(&reg.name) else {
+            continue;
+        };
+        let desired = match desired_registry_pins(cfg, &reg.name) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("pin-reconcile check: desired pins for registry '{}': {e}", reg.name);
+                report.errored += 1;
+                continue;
+            }
+        };
+        if desired.is_empty() {
+            continue;
+        }
+        let changes = diff_pins(&observed_pins(&sr.root), &desired);
+        if changes.is_empty() {
+            report.in_sync += 1;
+        } else {
+            report.repos.push(RepoDrift {
+                stage_repo: sr.name.clone(),
+                registry: reg.name.clone(),
+                changes,
+            });
+        }
+    }
+    report
+}
+
+/// Name-level diff `observed -> desired`, sorted by name, only names that
+/// differ (a name present and equal on both sides is omitted).
+pub(crate) fn diff_pins(observed: &PinMap, desired: &PinMap) -> Vec<NameDrift> {
+    let names: BTreeSet<&String> = observed.keys().chain(desired.keys()).collect();
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let o = observed.get(name).cloned();
+            let d = desired.get(name).cloned();
+            (o != d).then(|| NameDrift {
+                name: name.clone(),
+                observed: o,
+                desired: d,
+            })
+        })
+        .collect()
 }
 
 /// Reconcile one repo: re-roll its pointer only if the desired map is
@@ -299,6 +393,40 @@ mod tests {
             reconcile_repo(&pub_, &StageRepoName::from("Base"), tmp.path(), &desired).unwrap();
         assert_eq!(action, ReconcileAction::Rerolled);
         assert_eq!(pub_.pins_calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn diff_pins_reports_added_removed_and_changed_only() {
+        let observed = pin_map(&[("acl", "2.3.2", 7), ("attr", "2.5.2", 3), ("bc", "1.07", 2)]);
+        // acl release bumped, attr unchanged, bc removed, sed added.
+        let desired = pin_map(&[("acl", "2.3.2", 8), ("attr", "2.5.2", 3), ("sed", "4.9", 1)]);
+        let changes = diff_pins(&observed, &desired);
+        assert_eq!(
+            changes,
+            vec![
+                NameDrift {
+                    name: "acl".into(),
+                    observed: Some(("2.3.2".into(), 7)),
+                    desired: Some(("2.3.2".into(), 8)),
+                },
+                NameDrift {
+                    name: "bc".into(),
+                    observed: Some(("1.07".into(), 2)),
+                    desired: None,
+                },
+                NameDrift {
+                    name: "sed".into(),
+                    observed: None,
+                    desired: Some(("4.9".into(), 1)),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn diff_pins_identical_maps_have_no_changes() {
+        let m = pin_map(&[("acl", "2.3.2", 7)]);
+        assert!(diff_pins(&m, &m).is_empty());
     }
 
     #[test]

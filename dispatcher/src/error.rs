@@ -93,4 +93,7 @@ pub enum Error {
 
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+
+    #[error("provisional pins drift: {repos} repo(s), {changes} name change(s) -- run `dispatch reconcile-pins` to re-issue")]
+    PinsDrift { repos: usize, changes: usize },
 }

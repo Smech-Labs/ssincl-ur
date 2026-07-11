@@ -3,9 +3,9 @@ use std::process::ExitCode;
 
 use autobuilder_api::Role;
 use dispatcher::{
-    Daemon, DemoWorkerArgs, Error, SqliteStateStore, build_sweep_plan, estimate_bytes, fmt_bytes,
-    load_config,
-    retract_package_nvra, run_demo_worker, run_sweep, signer_from_seed_hex,
+    Daemon, DemoWorkerArgs, Error, FilesystemPublisher, SqliteStateStore, build_sweep_plan,
+    check_all, estimate_bytes, fmt_bytes, load_config, reconcile_all, retract_package_nvra,
+    run_demo_worker, run_sweep, signer_from_seed_hex,
 };
 use time::OffsetDateTime;
 
@@ -26,15 +26,16 @@ fn main() -> ExitCode {
         "token-mint" => token_mint(&args),
         "stage-repo" => stage_repo(&args),
         "gc" => gc(&args),
+        "reconcile-pins" => reconcile_pins(&args),
         "" => {
             eprintln!(
-                "{exe}: no subcommand. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|gc|version>"
+                "{exe}: no subcommand. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|gc|reconcile-pins|version>"
             );
             return ExitCode::from(2);
         }
         other => {
             eprintln!(
-                "{exe}: unknown subcommand '{other}'. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|gc|version>"
+                "{exe}: unknown subcommand '{other}'. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|gc|reconcile-pins|version>"
             );
             return ExitCode::from(2);
         }
@@ -216,6 +217,103 @@ fn gc(args: &[String]) -> Result<(), Error> {
         );
     }
     Ok(())
+}
+
+/// `reconcile-pins [--check]` subcommand. Brings each registry's primary
+/// stage repo's `metadata/provisional_pins.json` in line with the registry's
+/// current pins -- the same level-triggered pass the daemon runs on the
+/// convergence interval, on demand.
+///
+/// Default (apply): re-issues the pointer for every primary repo that has
+/// drifted, leaving in-sync repos untouched; reports counts. Needs each stage
+/// repo's signing key (it writes a TUF target).
+///
+/// `--check` (alias `--dry-run`): read-only. Reports which repos drifted and,
+/// per repo, which names changed (`observed -> desired`), and exits non-zero
+/// if any drift is found -- usable as a monitoring / CI gate. Needs no signer.
+///
+/// Usage:
+///
+/// ```text
+/// dispatch reconcile-pins --config <path> [--check]
+/// ```
+fn reconcile_pins(args: &[String]) -> Result<(), Error> {
+    let config_path = match parse_flag(args, "--config").map(PathBuf::from) {
+        Some(p) => p,
+        None => implied_config_path("reconcile-pins")?,
+    };
+    let check = args.iter().any(|a| a == "--check" || a == "--dry-run");
+    let cfg = load_config(&config_path)?;
+
+    if check {
+        let report = check_all(&cfg);
+        for repo in &report.repos {
+            println!(
+                "{} ({}): {} change(s)",
+                repo.stage_repo,
+                repo.registry,
+                repo.changes.len()
+            );
+            for c in &repo.changes {
+                println!(
+                    "  {}  {} -> {}",
+                    c.name,
+                    fmt_nvr(&c.observed),
+                    fmt_nvr(&c.desired)
+                );
+            }
+        }
+        println!(
+            "reconcile-pins --check: {} repo(s) drifted ({} name change(s)), {} in sync, {} errored",
+            report.drifted(),
+            report.total_changes(),
+            report.in_sync,
+            report.errored
+        );
+        if report.drifted() > 0 {
+            return Err(Error::PinsDrift {
+                repos: report.drifted(),
+                changes: report.total_changes(),
+            });
+        }
+        if report.errored > 0 {
+            return Err(Error::ConfigInvalid {
+                message: format!("{} registry(ies) failed to load during check", report.errored),
+            });
+        }
+        return Ok(());
+    }
+
+    // Apply: a signer-bearing publisher -- provisional_pins.json is a TUF
+    // target that needs a stage key.
+    let publisher = FilesystemPublisher::from_stage_repo_configs(&cfg.stage_repos)
+        .with_tuf_signers_from_configs(&cfg.stage_repos)?;
+    let stats = reconcile_all(&cfg, &publisher);
+    println!(
+        "reconcile-pins: {} re-rolled, {} unchanged, {} skipped, {} errored",
+        stats.rerolled, stats.unchanged, stats.skipped, stats.errored
+    );
+    let considered = stats.rerolled + stats.unchanged + stats.skipped + stats.errored;
+    if considered == 0 {
+        return Err(Error::ConfigInvalid {
+            message: "no registry primary repos to reconcile -- check [[stage_repos]] realizes/primary".into(),
+        });
+    }
+    if stats.errored > 0 {
+        return Err(Error::ConfigInvalid {
+            message: format!("{} repo(s) errored during reconcile", stats.errored),
+        });
+    }
+    Ok(())
+}
+
+/// Render an optional `(version, release)` as `version-release`, or
+/// `(absent)` when the name is missing on that side of a pin diff.
+fn fmt_nvr(v: &Option<(String, u32)>) -> String {
+    match v {
+        Some((version, release)) => format!("{version}-{release}"),
+        None => "(absent)".to_string(),
+    }
 }
 
 /// Mint a PASETO v4 public token signed by an Ed25519 private key.
