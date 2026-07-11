@@ -1274,6 +1274,20 @@ fn roll_tuf_metadata(
         read_signed_or_init::<Targets>(&targets_path, |v| Targets::new(v, far_future_expires()))?;
     targets.version = next_version(&targets_path)?;
     targets.expires = far_future_expires();
+
+    // One-time migration for the root -> metadata/ pins move: an already-
+    // deployed repo carries a stale, no-longer-updated root-level
+    // `provisional_pins.json` (both a target entry and the file). Drop both on
+    // every roll so `targets.json` and the tree stop advertising the frozen
+    // copy; the live pointer is `PROVISIONAL_PINS_FILE` (under metadata/).
+    // Idempotent: a no-op once a repo has rolled post-move. Remove this block
+    // once every deployed repo has migrated.
+    targets.targets.remove("provisional_pins.json");
+    let legacy_root_pins = root.join("provisional_pins.json");
+    if legacy_root_pins.exists() {
+        let _ = std::fs::remove_file(&legacy_root_pins);
+    }
+
     for item in items {
         let path_key = repo_layout::pkgs_target_key(
             &item.name,
