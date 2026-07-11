@@ -393,10 +393,10 @@ async fn pins_reconcile_loop(config: crate::config::Config) {
         .await;
         match outcome {
             Ok(stats) => {
-                if stats.rerolled > 0 || stats.errored > 0 {
+                if stats.rerolled > 0 || stats.cleared > 0 || stats.errored > 0 {
                     eprintln!(
-                        "pin-reconcile: {} re-rolled, {} unchanged, {} skipped, {} errored",
-                        stats.rerolled, stats.unchanged, stats.skipped, stats.errored
+                        "pin-reconcile: {} re-rolled, {} cleared, {} unchanged, {} errored",
+                        stats.rerolled, stats.cleared, stats.unchanged, stats.errored
                     );
                 }
             }

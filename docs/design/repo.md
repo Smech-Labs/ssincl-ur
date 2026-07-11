@@ -121,6 +121,8 @@ omit N          else                                     # pinned version not bu
 
 This never names an unbuilt N-V-R, and never a version other than the registry's current pin -- a downgrade to a version this repo has not built omits the name rather than falling back to a higher built version (which would reintroduce the max-over-repo bug). The built set is the repo's own signed `targets.json` (`pkgs/` keys); gating is the producer's job, applied before the map reaches `repo-server`, which records the supplied (already-gated) map verbatim.
 
+**Deletion** falls out of the same rule: a name dropped from the registry, or one whose builds were all retracted, simply stops appearing in the computed set, and the next roll (a full replace of `provisional_pins.json`) drops it. When the set becomes *empty* -- the last name gone -- the pointer is rewritten to an empty map rather than left stale, so it never advertises a deleted package. The reconciler distinguishes an authoritatively-empty set (a readable `targets.json` with no matching builds) from an unreadable one (which it leaves alone), so a transient read failure never clears a good pointer.
+
 Because a pin can move with no new build (re-pin to a version already present, including a downgrade to an existing `N-V-R`), the provisional set and the `targets.json` re-roll are re-emitted on a **registry-pin change**, not only on a publish. This is a reconcile over `(registry pin AND built set)` -- the same shape as the bump-watcher ABI reconciler.
 
 ## CDN configuration

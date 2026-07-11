@@ -246,6 +246,14 @@ when it is re-rolled.
   level-triggered reconcile over `(registry pin AND built set)` -- the
   same shape as the bump-watcher ABI reconciler.
 
+- **Deletion clears, it does not linger.** Each roll is a full replace
+  of `provisional_pins.json`, so a name dropped from the registry (or
+  whose builds were all retracted) disappears from the pointer. If the
+  set empties entirely, the pointer is rewritten to an empty map so it
+  never advertises a deleted package -- but only when the built set is
+  authoritatively empty (a readable `targets.json`); an unreadable one
+  is left untouched rather than clearing a good pointer.
+
 - **Stage-key only.** `provisional_pins.json` stands behind the stage
   hot key (it is a TUF target, hash-pinned in `targets.json`). It is a
   working "current" answer for consumers reading the stage directly and

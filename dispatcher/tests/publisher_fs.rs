@@ -984,6 +984,46 @@ fn publish_provisional_pins_gates_to_built_nvrs() {
 }
 
 #[test]
+fn clear_provisional_pins_retracts_to_empty_but_keeps_pkgs_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+
+    p.publish_layer(
+        &StageRepoName::from("test"),
+        &[item("acl", "bin", "2.3.2", 7, b"acl-manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    p.publish_provisional_pins(&StageRepoName::from("test"), &pin_map(&[("acl", "2.3.2", 7)]))
+        .unwrap();
+    assert!(!fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap().is_empty());
+
+    // Clear: the pointer becomes an empty pins map...
+    p.clear_provisional_pins(&StageRepoName::from("test")).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap())
+            .unwrap();
+    assert!(doc["pins"].as_object().unwrap().is_empty(), "pins cleared");
+
+    // ...but the built package's pkgs target is untouched.
+    let bytes = fs::read(root.join("metadata/targets.json")).unwrap();
+    let signed: pkg_tuf::Signed<pkg_tuf::Targets> = pkg_tuf::Signed::parse(&bytes).unwrap();
+    assert!(signed.signed.targets.contains_key("pkgs/acl/bin/2.3.2/7/x86_64/pkg-meta"));
+}
+
+#[test]
+fn clear_provisional_pins_on_repo_without_a_pointer_is_a_noop() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+    p.clear_provisional_pins(&StageRepoName::from("test")).unwrap();
+    assert!(!root.join(repo_server::PROVISIONAL_PINS_FILE).exists());
+}
+
+#[test]
 fn publish_provisional_pins_without_signer_is_a_noop() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();

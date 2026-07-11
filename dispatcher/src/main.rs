@@ -290,10 +290,10 @@ fn reconcile_pins(args: &[String]) -> Result<(), Error> {
         .with_tuf_signers_from_configs(&cfg.stage_repos)?;
     let stats = reconcile_all(&cfg, &publisher);
     println!(
-        "reconcile-pins: {} re-rolled, {} unchanged, {} skipped, {} errored",
-        stats.rerolled, stats.unchanged, stats.skipped, stats.errored
+        "reconcile-pins: {} re-rolled, {} cleared, {} unchanged, {} errored",
+        stats.rerolled, stats.cleared, stats.unchanged, stats.errored
     );
-    let considered = stats.rerolled + stats.unchanged + stats.skipped + stats.errored;
+    let considered = stats.rerolled + stats.cleared + stats.unchanged + stats.errored;
     if considered == 0 {
         return Err(Error::ConfigInvalid {
             message: "no registry primary repos to reconcile -- check [[stage_repos]] realizes/primary".into(),

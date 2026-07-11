@@ -297,8 +297,11 @@ impl StageRepoPublisher for FilesystemPublisher {
         // Built-ness gate: clamp the caller's registry pins to what this repo
         // has actually built, so the pointer never advertises an unbuilt N-V-R
         // (see crate::pin_reconcile::gate_pins). The single write choke point,
-        // so the worker (raw pins) and the reconciler both get gating here.
-        let gated = crate::pin_reconcile::gate_pins(pins, &crate::pin_reconcile::built_nvrs(root));
+        // so the worker (raw pins) and the reconciler both get gating here. An
+        // unreadable targets.json -> empty built set -> nothing advertised (safe
+        // no-op): we never write ungated pins.
+        let built = crate::pin_reconcile::built_nvrs(root).unwrap_or_default();
+        let gated = crate::pin_reconcile::gate_pins(pins, &built);
         if gated.is_empty() {
             return Ok(());
         }
@@ -307,6 +310,26 @@ impl StageRepoPublisher for FilesystemPublisher {
         // Empty-layer publish: writes provisional_pins.json + rolls TUF to
         // hash-pin it, without touching pkgs/ or data/ (the reconcile path).
         repo.publish_layer(&[], Some(&pinset), Some(signer))
+            .map_err(repo_server_err)?;
+        Ok(())
+    }
+
+    fn clear_provisional_pins(&self, stage_repo: &StageRepoName) -> Result<(), Error> {
+        let _g = self.lock()?;
+        let root = self.root(stage_repo)?;
+        // Only retract an existing pointer; never create an empty one on a repo
+        // that has none (a fresh repo has nothing to clear).
+        if !root.join(repo_server::PROVISIONAL_PINS_FILE).exists() {
+            return Ok(());
+        }
+        let Some(signer) = self.tuf_signers.get(stage_repo.as_str()).map(|s| s.as_ref()) else {
+            return Ok(());
+        };
+        // Write an empty pins map: retracts every stale name while keeping the
+        // pointer a valid, hash-pinned target ("current set is empty").
+        let empty = repo_server::PinSet::default();
+        let repo = Repo::open(root).map_err(repo_server_err)?;
+        repo.publish_layer(&[], Some(&empty), Some(signer))
             .map_err(repo_server_err)?;
         Ok(())
     }

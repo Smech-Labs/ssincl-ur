@@ -73,6 +73,16 @@ pub trait StageRepoPublisher: Send + Sync {
         Ok(())
     }
 
+    /// Retract a repo's current-version pointer by writing an empty
+    /// `provisional_pins.json` (all names deleted from the registry or all
+    /// their builds retracted). Only the reconciler calls this, and only when
+    /// the repo still advertises pins the registry/built-set no longer backs.
+    ///
+    /// Default: a no-op, matching [`publish_provisional_pins`].
+    fn clear_provisional_pins(&self, _stage_repo: &StageRepoName) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Write the signed run record under `runs/<run-id>/manifest.toml`.
     fn write_run_record(
         &self,

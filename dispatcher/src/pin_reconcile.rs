@@ -35,11 +35,11 @@ pub(crate) type PinMap = BTreeMap<String, (String, u32)>;
 pub(crate) enum ReconcileAction {
     /// `provisional_pins.json` was re-rolled to the desired map.
     Rerolled,
+    /// The desired set is empty but the repo still advertised pins, so the
+    /// stale pointer was cleared to an empty map (all names deleted/retracted).
+    Cleared,
     /// Already matched the desired map; nothing written.
     Unchanged,
-    /// Desired map was empty (registry has no recipes / failed to load to a
-    /// usable set); skipped without touching the pointer.
-    SkippedEmpty,
 }
 
 /// Outcome of a full [`reconcile_all`] sweep. A robust sweep: a per-repo
@@ -48,10 +48,10 @@ pub(crate) enum ReconcileAction {
 pub struct ReconcileStats {
     /// Repos whose pointer was re-rolled to match the registry.
     pub rerolled: usize,
+    /// Repos whose stale pointer was cleared (registry emptied / all retracted).
+    pub cleared: usize,
     /// Repos already matching the registry's current pins.
     pub unchanged: usize,
-    /// Repos skipped because the desired pin map was empty.
-    pub skipped: usize,
     /// Repos whose desired-pin computation or publish errored (logged).
     pub errored: usize,
 }
@@ -76,8 +76,8 @@ pub fn reconcile_all(cfg: &Config, publisher: &dyn StageRepoPublisher) -> Reconc
         let stage_repo = StageRepoName::from(sr.name.as_str());
         match reconcile_repo(publisher, &stage_repo, &sr.root, &desired) {
             Ok(ReconcileAction::Rerolled) => stats.rerolled += 1,
+            Ok(ReconcileAction::Cleared) => stats.cleared += 1,
             Ok(ReconcileAction::Unchanged) => stats.unchanged += 1,
-            Ok(ReconcileAction::SkippedEmpty) => stats.skipped += 1,
             Err(e) => {
                 eprintln!("pin-reconcile: re-roll '{}': {e}", sr.name);
                 stats.errored += 1;
@@ -146,9 +146,9 @@ pub fn check_all(cfg: &Config) -> CheckReport {
                 continue;
             }
         };
-        if desired.is_empty() {
-            continue;
-        }
+        // No `desired.is_empty()` short-circuit: an emptied repo (registry
+        // dropped every name, or all builds retracted) with a stale pointer
+        // must still surface -- diff reports each lingering name as removed.
         let changes = diff_pins(&observed_pins(&sr.root), &desired);
         if changes.is_empty() {
             report.in_sync += 1;
@@ -181,20 +181,31 @@ pub(crate) fn diff_pins(observed: &PinMap, desired: &PinMap) -> Vec<NameDrift> {
         .collect()
 }
 
-/// Reconcile one repo: re-roll its pointer only if the desired map is
-/// non-empty and differs from what the repo currently advertises. The
-/// publish path is the empty-layer reconcile inside `publish_provisional_pins`.
+/// Reconcile one repo against its (already built-ness-gated) desired pins:
+///
+///   - `desired == observed`  -> Unchanged (covers both empty: a fresh repo).
+///   - `desired` empty, but the repo still advertises pins -> Cleared: write an
+///     empty pointer to retract the stale names (all deleted/retracted).
+///   - otherwise               -> Rerolled to `desired`.
+///
+/// `desired` being *authoritatively* empty is the caller's guarantee:
+/// [`desired_gated`] errors (rather than returning empty) when the built set
+/// cannot be read, so a transient `targets.json` read failure never reaches
+/// here as an empty map and clears a good pointer.
 pub(crate) fn reconcile_repo(
     publisher: &dyn StageRepoPublisher,
     stage_repo: &StageRepoName,
     stage_root: &Path,
     desired: &PinMap,
 ) -> Result<ReconcileAction, Error> {
-    if desired.is_empty() {
-        return Ok(ReconcileAction::SkippedEmpty);
-    }
     if &observed_pins(stage_root) == desired {
         return Ok(ReconcileAction::Unchanged);
+    }
+    if desired.is_empty() {
+        // observed is non-empty (it differs from the empty desired): the repo
+        // advertises pins the registry/built-set no longer backs. Clear them.
+        publisher.clear_provisional_pins(stage_repo)?;
+        return Ok(ReconcileAction::Cleared);
     }
     publisher.publish_provisional_pins(stage_repo, desired)?;
     Ok(ReconcileAction::Rerolled)
@@ -232,7 +243,7 @@ pub(crate) fn desired_gated(
     stage_root: &Path,
 ) -> Result<PinMap, Error> {
     let raw = desired_registry_pins(cfg, registry)?;
-    Ok(gate_pins(&raw, &built_nvrs(stage_root)))
+    Ok(gate_pins(&raw, &built_nvrs(stage_root)?))
 }
 
 /// Clamp raw registry pins to what the repo has actually built (built-ness
@@ -269,21 +280,36 @@ pub(crate) fn gate_pins(raw: &PinMap, built: &BuiltSet) -> PinMap {
 
 /// Read the repo's built N-V-Rs from `metadata/targets.json` (its `pkgs/`
 /// target keys). This reads our OWN repo, so no signature verification -- just
-/// the target keys. Absent or unparseable -> empty (nothing built yet).
-pub(crate) fn built_nvrs(stage_root: &Path) -> BuiltSet {
+/// the target keys.
+///
+/// The result distinguishes "no builds" from "could not determine", so an
+/// empty built set is only ever *authoritative*:
+///   - `targets.json` absent -> `Ok(empty)` (a fresh repo, legitimately nothing
+///     built) -- so gating omits everything and a fresh repo stays in sync.
+///   - `targets.json` present but unreadable / unparseable -> `Err` -- the
+///     caller must NOT treat this as "nothing built" and clear a good pointer.
+///   - readable -> `Ok(set)`.
+pub(crate) fn built_nvrs(stage_root: &Path) -> Result<BuiltSet, Error> {
     let mut out: BuiltSet = BTreeMap::new();
-    let Ok(bytes) = std::fs::read(stage_root.join("metadata/targets.json")) else {
-        return out;
+    let path = stage_root.join("metadata/targets.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => {
+            return Err(Error::Publish {
+                message: format!("read {}: {e}", path.display()),
+            });
+        }
     };
-    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return out;
-    };
+    let doc: serde_json::Value = serde_json::from_slice(&bytes)?;
     let Some(targets) = doc
         .get("signed")
         .and_then(|s| s.get("targets"))
         .and_then(|t| t.as_object())
     else {
-        return out;
+        return Err(Error::Publish {
+            message: format!("{}: no signed.targets object", path.display()),
+        });
     };
     for key in targets.keys() {
         if let Some(t) = repo_layout::parse_pkgs_target_key(key) {
@@ -292,7 +318,7 @@ pub(crate) fn built_nvrs(stage_root: &Path) -> BuiltSet {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Read the pins a repo currently advertises in `provisional_pins.json`.
@@ -337,11 +363,12 @@ mod tests {
             .collect()
     }
 
-    /// Records every `publish_provisional_pins` call; other trait methods are
-    /// unreachable in the reconcile path.
+    /// Records every `publish_provisional_pins` and `clear_provisional_pins`
+    /// call; other trait methods are unreachable in the reconcile path.
     #[derive(Default)]
     struct FakePublisher {
         pins_calls: Mutex<Vec<(String, PinMap)>>,
+        clear_calls: Mutex<Vec<String>>,
     }
 
     impl StageRepoPublisher for FakePublisher {
@@ -362,6 +389,13 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((stage_repo.as_str().to_string(), pins.clone()));
+            Ok(())
+        }
+        fn clear_provisional_pins(&self, stage_repo: &StageRepoName) -> Result<(), Error> {
+            self.clear_calls
+                .lock()
+                .unwrap()
+                .push(stage_repo.as_str().to_string());
             Ok(())
         }
         fn write_run_record(
@@ -413,7 +447,8 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_repo_empty_desired_skips_without_publishing() {
+    fn reconcile_repo_empty_desired_and_empty_observed_is_unchanged() {
+        // Fresh repo: nothing built, nothing advertised. No write, no clear.
         let tmp = tempfile::tempdir().unwrap();
         let pub_ = FakePublisher::default();
         let action = reconcile_repo(
@@ -423,8 +458,28 @@ mod tests {
             &PinMap::new(),
         )
         .unwrap();
-        assert_eq!(action, ReconcileAction::SkippedEmpty);
+        assert_eq!(action, ReconcileAction::Unchanged);
         assert!(pub_.pins_calls.lock().unwrap().is_empty());
+        assert!(pub_.clear_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn reconcile_repo_empty_desired_with_stale_pointer_clears_it() {
+        // The registry emptied (or all builds retracted) but the repo still
+        // advertises pins: clear the stale pointer, do not re-roll.
+        let tmp = tempfile::tempdir().unwrap();
+        write_pins(tmp.path(), &[("acl", "2.3.2", 7)]);
+        let pub_ = FakePublisher::default();
+        let action = reconcile_repo(
+            &pub_,
+            &StageRepoName::from("Base"),
+            tmp.path(),
+            &PinMap::new(),
+        )
+        .unwrap();
+        assert_eq!(action, ReconcileAction::Cleared);
+        assert!(pub_.pins_calls.lock().unwrap().is_empty());
+        assert_eq!(pub_.clear_calls.lock().unwrap().as_slice(), &["Base".to_string()]);
     }
 
     #[test]
@@ -571,7 +626,7 @@ mod tests {
             serde_json::to_vec(&doc).unwrap(),
         )
         .unwrap();
-        let b = built_nvrs(tmp.path());
+        let b = built_nvrs(tmp.path()).unwrap();
         assert_eq!(b.get("acl").unwrap().len(), 1); // deduped across subpkgs
         assert!(b["acl"].contains(&("2.3.2".to_string(), 7)));
         assert!(b["attr"].contains(&("2.5.2".to_string(), 3)));
@@ -579,9 +634,21 @@ mod tests {
     }
 
     #[test]
-    fn built_nvrs_absent_targets_is_empty() {
+    fn built_nvrs_absent_targets_is_ok_empty() {
+        // Absent targets.json (fresh repo) is authoritatively "nothing built",
+        // not an error -- so a fresh repo gates to empty and stays in sync.
         let tmp = tempfile::tempdir().unwrap();
-        assert!(built_nvrs(tmp.path()).is_empty());
+        assert!(built_nvrs(tmp.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn built_nvrs_corrupt_targets_errors_not_empty() {
+        // A present-but-unreadable targets.json must NOT look like "nothing
+        // built" (that would clear a good pointer); it errors.
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("metadata")).unwrap();
+        std::fs::write(tmp.path().join("metadata/targets.json"), b"{not json").unwrap();
+        assert!(built_nvrs(tmp.path()).is_err());
     }
 
     #[test]
