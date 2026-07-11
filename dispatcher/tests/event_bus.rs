@@ -220,6 +220,7 @@ async fn executor_publishes_state_change_events_to_bus() {
     let mut rx = bus.subscribe();
 
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
@@ -283,6 +284,7 @@ async fn refused_transition_does_not_publish() {
     let bus = Arc::new(EventBus::new(64));
 
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,

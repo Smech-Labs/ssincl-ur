@@ -1251,6 +1251,36 @@ impl Journal {
         Ok(row)
     }
 
+    /// Any attestation recorded for a source pin at `sha256`, ignoring
+    /// source name. The build job joins by sha256 alone, so this is the
+    /// lookup the dispatch path uses to attach the fact to a recipe's
+    /// sources. At most one row per (sha256, source_name); returns the
+    /// first.
+    pub fn attestation_by_sha256(
+        &self,
+        sha256: &str,
+    ) -> Result<Option<SourceAttestationRow>, Error> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT sha256, source_name, verified_by, key_fpr, sig_created, target_id \
+                 FROM source_attestations WHERE sha256 = ?1 LIMIT 1",
+                params![sha256],
+                |row| {
+                    Ok(SourceAttestationRow {
+                        sha256: row.get(0)?,
+                        source_name: row.get(1)?,
+                        verified_by: row.get(2)?,
+                        key_fpr: row.get(3)?,
+                        sig_created: row.get(4)?,
+                        target_id: row.get(5)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     // ---- test_verdicts ----
 
     /// Append a curator's disposition of a test regression. Append-only:

@@ -152,6 +152,7 @@ fn build_fixture() -> Fixture {
 fn dispatch_full_registry_persists_run_and_jobs() {
     let fx = build_fixture();
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
@@ -208,6 +209,7 @@ fn dispatch_registry_stage_repo_override_targets_named_repo() {
     // registry's default_stage_repo.
     let fx = build_fixture();
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
@@ -222,6 +224,7 @@ fn dispatch_registry_stage_repo_override_targets_named_repo() {
 
     // Single-recipe dispatch honours the override too.
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: Some(RecipeName::from("m4")),
@@ -239,6 +242,7 @@ fn dispatch_registry_stage_repo_override_targets_named_repo() {
 fn dispatch_unknown_registry_errors() {
     let fx = build_fixture();
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("not-there"),
             recipe: None,
@@ -258,6 +262,7 @@ fn dispatch_unknown_registry_errors() {
 fn dispatch_single_recipe_persists_one_pending_job() {
     let fx = build_fixture();
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: Some(RecipeName::from("m4")),
@@ -303,6 +308,7 @@ fn dispatch_single_recipe_persists_one_pending_job() {
 fn dispatch_single_recipe_unknown_recipe_errors_config_invalid() {
     let fx = build_fixture();
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: Some(RecipeName::from("not-a-real-recipe")),
@@ -324,6 +330,7 @@ fn dispatch_single_recipe_unknown_recipe_errors_config_invalid() {
 fn dispatch_single_recipe_unknown_registry_errors() {
     let fx = build_fixture();
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("not-there"),
             recipe: Some(RecipeName::from("m4")),
@@ -343,6 +350,7 @@ fn dispatch_single_recipe_unknown_registry_errors() {
 fn cancel_run_marks_pending_jobs_cancelled() {
     let fx = build_fixture();
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
@@ -390,6 +398,7 @@ fn cancel_run_unknown_run_errors() {
 fn cancel_run_already_finished_is_conflict() {
     let fx = build_fixture();
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
@@ -412,6 +421,7 @@ fn cancel_run_already_finished_is_conflict() {
 fn cancel_run_emits_state_change_events() {
     let fx = build_fixture();
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
@@ -479,6 +489,7 @@ fn dispatch_then_running(
     harness: Arc<RecordingHarness>,
 ) -> (dispatcher::RunId, JobId) {
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,
@@ -565,6 +576,7 @@ fn dispatch_with_missing_registry_path_errors_via_deps() {
     }];
     let scheduler = LocalScheduler::new(registries, vec![test_stage_repo("test-stage", "test", true)], state as Arc<dyn StateStore>);
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("ghost"),
             recipe: None,
@@ -590,6 +602,7 @@ fn dispatch_round_trips_each_trigger_variant() {
     ] {
         let fx = build_fixture();
         let req = DispatchRequest {
+            attestations: Vec::new(),
             kind: DispatchKind::Registry {
                 registry: RegistryName::from("test"),
                 recipe: None,
@@ -609,6 +622,7 @@ fn dispatch_round_trips_both_modes() {
     for mode in [BuildMode::Bootstrap, BuildMode::Release] {
         let fx = build_fixture();
         let req = DispatchRequest {
+            attestations: Vec::new(),
             kind: DispatchKind::Registry {
                 registry: RegistryName::from("test"),
                 recipe: None,
@@ -627,6 +641,7 @@ fn dispatch_round_trips_both_modes() {
 fn two_dispatches_get_distinct_run_ids() {
     let fx = build_fixture();
     let req = || DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,

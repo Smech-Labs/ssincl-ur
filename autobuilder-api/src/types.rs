@@ -258,6 +258,28 @@ pub struct JobSubmitRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closure_store: Option<String>,
     pub mode: BuildMode,
+    /// Pin-time upstream signature attestations, one per verified
+    /// source, out of designer's journal. Empty for submitters without
+    /// a journal (web/operator/round-driver). The dispatcher stamps each
+    /// onto the matching source (joined by `sha256`) in the build's
+    /// signed provenance record; the build never re-verifies. See
+    /// docs/design/upstream-signature-attestation.md.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attestations: Vec<SourceAttestationInput>,
+}
+
+/// One pin-time upstream signature attestation carried on a build job.
+/// `sha256` is the upstream source hash it covers -- the key the
+/// dispatcher joins on to stamp the fact onto the right source in the
+/// signed provenance record. See
+/// docs/design/upstream-signature-attestation.md.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SourceAttestationInput {
+    pub sha256: String,
+    pub verified_by: String,
+    pub key_fpr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sig_created: Option<String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]

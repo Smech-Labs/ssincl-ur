@@ -1124,6 +1124,10 @@ fn dispatch_rebuilds(
             &d.stage_repo,
             None,
             BuildMode::Release,
+            // Suggester re-dispatch: attestations ride the autonomous
+            // runner path; wiring this path is a follow-up. See
+            // docs/design/upstream-signature-attestation.md.
+            Vec::new(),
         ) {
             Ok(run) => summary
                 .submitted

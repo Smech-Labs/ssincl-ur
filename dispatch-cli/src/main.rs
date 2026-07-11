@@ -154,6 +154,7 @@ fn submit(args: &[String]) -> Result<(), Error> {
             stage_repo: stage_repo.map(|s| StageRepoName::from(s.as_str())),
             closure_store: None,
             mode,
+            attestations: Vec::new(),
         },
         (None, Some(path)) => {
             let stage_repo = stage_repo.ok_or_else(|| {
@@ -187,6 +188,7 @@ fn submit(args: &[String]) -> Result<(), Error> {
                 stage_repo: Some(StageRepoName::from(stage_repo.as_str())),
                 closure_store: None,
                 mode,
+                attestations: Vec::new(),
             }
         }
         (Some(_), Some(_)) => {
@@ -223,6 +225,7 @@ fn rebuild(args: &[String]) -> Result<(), Error> {
         stage_repo: None,
         closure_store: None,
         mode,
+        attestations: Vec::new(),
     };
     post_job_submit(&req)
 }
@@ -243,6 +246,7 @@ fn rebuild_world(args: &[String]) -> Result<(), Error> {
         stage_repo: None,
         closure_store: None,
         mode,
+        attestations: Vec::new(),
     };
     post_job_submit(&req)
 }
@@ -851,6 +855,7 @@ mod tests {
             stage_repo: None,
             closure_store: None,
             mode: BuildMode::Release,
+            attestations: Vec::new(),
         };
         let bytes = serde_json::to_vec(&req).unwrap();
         let back: JobSubmitRequest = serde_json::from_slice(&bytes).unwrap();
@@ -893,6 +898,7 @@ mod tests {
             stage_repo: Some(StageRepoName::from("scratch")),
             closure_store: None,
             mode: BuildMode::Release,
+            attestations: Vec::new(),
         };
         let bytes = serde_json::to_vec(&req).unwrap();
         let back: JobSubmitRequest = serde_json::from_slice(&bytes).unwrap();

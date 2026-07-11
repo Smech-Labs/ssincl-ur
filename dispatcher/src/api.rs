@@ -573,6 +573,7 @@ async fn submit_job(
         trigger: Trigger::Manual {
             operator: claims.sub.clone(),
         },
+        attestations: req.attestations.clone(),
     };
     let run_id = app
         .scheduler

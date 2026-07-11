@@ -400,8 +400,13 @@ impl LocalScheduler {
 
 impl Scheduler for LocalScheduler {
     fn dispatch_run(&self, req: DispatchRequest) -> Result<RunId, Error> {
-        let DispatchRequest { kind, mode, trigger } = req;
-        match kind {
+        let DispatchRequest {
+            kind,
+            mode,
+            trigger,
+            attestations,
+        } = req;
+        let run_id = match kind {
             DispatchKind::Registry {
                 registry,
                 recipe,
@@ -412,7 +417,18 @@ impl Scheduler for LocalScheduler {
                 stage_repo,
                 closure_store,
             } => self.dispatch_scratch(recipe_path, stage_repo, closure_store, mode, trigger),
+        }?;
+        // Persist the run's pin-time attestations centrally, once the run
+        // exists, so every dispatch kind gets them without threading the
+        // list through each dispatch_* path. The worker joins them onto
+        // the signed provenance record by source sha256.
+        if !attestations.is_empty() {
+            let json = serde_json::to_string(&attestations).map_err(|e| Error::ConfigInvalid {
+                message: format!("attestations serialize: {e}"),
+            })?;
+            self.state.set_run_attestations(&run_id, &json)?;
         }
+        Ok(run_id)
     }
 
     /// Cancel a dispatched run.

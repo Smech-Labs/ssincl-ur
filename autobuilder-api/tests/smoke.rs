@@ -306,6 +306,7 @@ fn dtos_round_trip() {
         stage_repo: None,
         closure_store: None,
         mode: BuildMode::Release,
+        attestations: Vec::new(),
     };
     roundtrip(&req);
 
@@ -316,6 +317,7 @@ fn dtos_round_trip() {
         stage_repo: None,
         closure_store: None,
         mode: BuildMode::Release,
+        attestations: Vec::new(),
     };
     roundtrip(&req_all);
 
@@ -327,6 +329,7 @@ fn dtos_round_trip() {
         stage_repo: Some("scratch".into()),
         closure_store: None,
         mode: BuildMode::Release,
+        attestations: Vec::new(),
     };
     roundtrip(&req_scratch);
 
@@ -564,6 +567,7 @@ fn job_submit_request_scratch_with_closure_store_round_trips() {
         stage_repo: Some("scratch".into()),
         closure_store: Some("/data/designer/closures/foo/store".into()),
         mode: BuildMode::Release,
+        attestations: Vec::new(),
     };
     let s = serde_json::to_string(&req).unwrap();
     assert!(!s.contains("\"registry\""), "registry omitted when None: {s}");

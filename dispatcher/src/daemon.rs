@@ -671,6 +671,11 @@ pub(crate) async fn converge_once(
             },
             mode,
             trigger: Trigger::Scheduled,
+            // Round-driver/convergence builds carry no per-source
+            // attestation (no journal on this path); populating them for
+            // production builds is a follow-up. See
+            // docs/design/upstream-signature-attestation.md.
+            attestations: Vec::new(),
         };
         match app.scheduler.dispatch_run(req) {
             Ok(run_id) => {

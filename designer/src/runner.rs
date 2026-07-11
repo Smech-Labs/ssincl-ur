@@ -1109,6 +1109,33 @@ impl Runner {
             .unwrap_or_else(|| self.config.scratch_stage_repo.clone()))
     }
 
+    /// Collect the pin-time signature attestations for a recipe's
+    /// sources out of the journal, keyed by source sha256, to ride the
+    /// build job. Best-effort: an unreadable recipe or a source with no
+    /// recorded attestation contributes nothing (correct-by-omission --
+    /// never a false claim, never a hard failure). The dispatcher stamps
+    /// each onto the signed provenance record. See
+    /// docs/design/upstream-signature-attestation.md.
+    fn collect_attestations(&self, recipe_path: &Path) -> Vec<autobuilder_api::SourceAttestationInput> {
+        let recipe_toml = recipe_path.join("recipe.toml");
+        let sources = match crate::promote::remote_sources(&recipe_toml) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let mut out = Vec::new();
+        for (_name, sha) in sources {
+            if let Ok(Some(row)) = self.journal.attestation_by_sha256(&sha) {
+                out.push(autobuilder_api::SourceAttestationInput {
+                    sha256: row.sha256,
+                    verified_by: row.verified_by,
+                    key_fpr: row.key_fpr,
+                    sig_created: row.sig_created,
+                });
+            }
+        }
+        out
+    }
+
     /// Submit one scratch build and resolve its single job id. No
     /// waiting.
     fn submit_build(
@@ -1118,11 +1145,13 @@ impl Runner {
         closure_store: Option<&Path>,
     ) -> Result<(String, JobId), Error> {
         let stage_repo = self.scratch_stage_repo_for(target)?;
+        let attestations = self.collect_attestations(recipe_path);
         let run = self.dispatcher.submit_scratch(
             recipe_path,
             &stage_repo,
             closure_store,
             BuildMode::Release,
+            attestations,
         )?;
         let jobs = self.dispatcher.list_jobs_for_run(&run.id)?;
         let job = jobs.into_iter().next().ok_or_else(|| {

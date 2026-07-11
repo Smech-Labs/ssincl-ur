@@ -40,8 +40,8 @@ pub use types::{
     ArtifactRef, BuildMode, CheckCounts, Job, JobFailureKind, JobId, JobState, JobSubmitRequest,
     RecipeDetail, RecipeFile, RecipeName,
     RecipeSummary, RegistryName, RegistryOrder, RegistrySummary, Run, RunId, RunSummary,
-    SourceDiffEntry, SourceDiffFile, SourceDiffStat, SourceDiffStatus, StageRepoIndex,
-    StageRepoName, Trigger,
+    SourceAttestationInput, SourceDiffEntry, SourceDiffFile, SourceDiffStat, SourceDiffStatus,
+    StageRepoIndex, StageRepoName, Trigger,
 };
 
 /// Wire protocol version. Major-bump on removed or renamed fields;

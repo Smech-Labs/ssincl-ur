@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use autobuilder_api::{BuildMode, RecipeName, RegistryName, RunId, StageRepoName, Trigger};
+use autobuilder_api::{
+    BuildMode, RecipeName, RegistryName, RunId, SourceAttestationInput, StageRepoName, Trigger,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -14,6 +16,13 @@ pub struct DispatchRequest {
     pub kind: DispatchKind,
     pub mode: BuildMode,
     pub trigger: Trigger,
+    /// Pin-time upstream signature attestations for this run's sources
+    /// (out of designer's journal). Persisted on the run and joined by
+    /// `sha256` into the signed provenance record at build time; empty
+    /// for submitters without a journal. See
+    /// docs/design/upstream-signature-attestation.md.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attestations: Vec<SourceAttestationInput>,
 }
 
 /// Distinguishes registry-driven dispatch (the production path) from

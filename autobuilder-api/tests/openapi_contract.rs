@@ -249,6 +249,7 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         stage_repo: Some("sr".into()),
         closure_store: Some("/s".into()),
         mode: BuildMode::Release,
+        attestations: Vec::new(),
     };
     m.insert(s("JobSubmitRequest"), Shape::Object(keys(&req)));
 

@@ -437,6 +437,7 @@ async fn submit_job_with_viewer_returns_403() {
         stage_repo: None,
         closure_store: None,
         mode: BuildMode::Release,
+        attestations: Vec::new(),
     };
     let req_http = Request::builder()
         .method("POST")
@@ -460,6 +461,7 @@ async fn submit_job_with_operator_creates_run_and_returns_202() {
         stage_repo: None,
         closure_store: None,
         mode: BuildMode::Release,
+        attestations: Vec::new(),
     };
     let req_http = Request::builder()
         .method("POST")
@@ -491,6 +493,7 @@ async fn submit_job_with_unknown_registry_returns_404() {
         stage_repo: None,
         closure_store: None,
         mode: BuildMode::Release,
+        attestations: Vec::new(),
     };
     let req_http = Request::builder()
         .method("POST")
@@ -855,6 +858,7 @@ async fn submit_job_with_single_recipe_accepts_and_persists_one_job() {
         stage_repo: None,
         closure_store: None,
         mode: BuildMode::Release,
+        attestations: Vec::new(),
     };
     let req_http = Request::builder()
         .method("POST")
@@ -882,6 +886,7 @@ async fn submit_job_with_unknown_single_recipe_returns_400() {
         stage_repo: None,
         closure_store: None,
         mode: BuildMode::Release,
+        attestations: Vec::new(),
     };
     let req_http = Request::builder()
         .method("POST")
@@ -1430,6 +1435,7 @@ async fn list_jobs_with_state_filter_works() {
         stage_repo: None,
         closure_store: None,
         mode: BuildMode::Release,
+        attestations: Vec::new(),
     };
     let req_http = Request::builder()
         .method("POST")
@@ -2076,6 +2082,7 @@ async fn submit_job_appends_audit_entry() {
         stage_repo: None,
         closure_store: None,
         mode: BuildMode::Release,
+        attestations: Vec::new(),
     };
     let req_http = Request::builder()
         .method("POST")
@@ -2154,6 +2161,7 @@ async fn failed_dispatch_does_not_audit() {
         stage_repo: None,
         closure_store: None,
         mode: BuildMode::Release,
+        attestations: Vec::new(),
     };
     let req_http = Request::builder()
         .method("POST")
@@ -2184,6 +2192,7 @@ async fn audit_token_claims_hash_is_stable_per_token() {
         stage_repo: None,
         closure_store: None,
         mode: BuildMode::Release,
+        attestations: Vec::new(),
     };
     for _ in 0..2 {
         let req_http = Request::builder()

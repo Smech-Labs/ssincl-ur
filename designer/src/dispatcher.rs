@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use autobuilder_api::{
     BuildMode, Job, JobId, JobState, JobSubmitRequest, RecipeName, RegistryName, Run, RunId,
-    SourceDiffFile, SourceDiffStat, StageRepoName,
+    SourceAttestationInput, SourceDiffFile, SourceDiffStat, StageRepoName,
 };
 use serde::Deserialize;
 
@@ -68,6 +68,7 @@ impl DispatcherClient {
         stage_repo: &str,
         closure_store: Option<&Path>,
         mode: BuildMode,
+        attestations: Vec<SourceAttestationInput>,
     ) -> Result<Run, Error> {
         if !recipe_path.is_absolute() {
             return Err(Error::ConfigInvalid {
@@ -85,6 +86,7 @@ impl DispatcherClient {
             stage_repo: Some(StageRepoName::from(stage_repo)),
             closure_store: closure_store.map(|p| p.display().to_string()),
             mode,
+            attestations,
         };
         let body = serde_json::to_vec(&req)?;
         let (status, bytes) = self.post("/api/v1/jobs", &body)?;
@@ -112,6 +114,7 @@ impl DispatcherClient {
             stage_repo: stage_repo.map(StageRepoName::from),
             closure_store: None,
             mode,
+            attestations: Vec::new(),
         };
         let body = serde_json::to_vec(&req)?;
         let (status, bytes) = self.post("/api/v1/jobs", &body)?;
@@ -456,7 +459,7 @@ mod tests {
         let rx = stub(socket.clone(), vec![accepted_with(SAMPLE_RUN)]);
         let client = DispatcherClient::new(&socket, "tok123");
         let run = client
-            .submit_scratch(Path::new("/abs/recipe"), "stage-dev", None, BuildMode::Release)
+            .submit_scratch(Path::new("/abs/recipe"), "stage-dev", None, BuildMode::Release, Vec::new())
             .unwrap();
         assert_eq!(run.id.as_str(), "01KAB000000000000000000000");
         let req = rx.recv().unwrap();
@@ -474,7 +477,7 @@ mod tests {
         let socket = tmp.path().join("d.sock");
         let client = DispatcherClient::new(&socket, "tok");
         let err = client
-            .submit_scratch(Path::new("relative/path"), "stage", None, BuildMode::Release)
+            .submit_scratch(Path::new("relative/path"), "stage", None, BuildMode::Release, Vec::new())
             .unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { field: "recipe_path", .. }));
     }
@@ -486,7 +489,7 @@ mod tests {
         let _ = stub(socket.clone(), vec![err_response(400, "missing field")]);
         let client = DispatcherClient::new(&socket, "tok");
         let err = client
-            .submit_scratch(Path::new("/abs"), "stage", None, BuildMode::Release)
+            .submit_scratch(Path::new("/abs"), "stage", None, BuildMode::Release, Vec::new())
             .unwrap_err();
         match err {
             Error::DispatcherHttp { status, message } => {

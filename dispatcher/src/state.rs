@@ -174,6 +174,19 @@ pub trait StateStore: Send + Sync {
     fn set_run_closure_store(&self, _id: &RunId, _store: &str) -> Result<(), Error> {
         Ok(())
     }
+    /// Pin-time upstream signature attestations for a run, as the JSON
+    /// blob designer put on the job (a `Vec<SourceAttestationInput>`), or
+    /// `None` for a run with none. The worker joins them onto the signed
+    /// provenance record by source sha256. Kept off the public [`Run`]
+    /// wire type as a dispatcher-internal column. Default `Ok(None)` so
+    /// stub stores need not implement it.
+    fn run_attestations(&self, _id: &RunId) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
+    /// Set the attestations JSON blob for a run. Default no-op.
+    fn set_run_attestations(&self, _id: &RunId, _json: &str) -> Result<(), Error> {
+        Ok(())
+    }
     fn update_run_summary(&self, id: &RunId, summary: &RunSummary) -> Result<(), Error>;
     fn set_run_finished_at(&self, id: &RunId, finished_at: &str) -> Result<(), Error>;
     /// Replay a job's persisted event log starting after `after_id`

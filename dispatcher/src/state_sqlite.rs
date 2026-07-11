@@ -156,6 +156,12 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE jobs ADD COLUMN check_xfailed INTEGER;
      ALTER TABLE jobs ADD COLUMN check_status  TEXT;
      ALTER TABLE jobs ADD COLUMN check_extra   TEXT;",
+    // v10: pin-time upstream signature attestations for a run, as the
+    // JSON blob designer put on the job (Vec<SourceAttestationInput>).
+    // NULL for runs with none. The worker joins them onto the signed
+    // provenance record by source sha256. Kept off the public Run wire
+    // type. See docs/design/upstream-signature-attestation.md.
+    "ALTER TABLE runs ADD COLUMN attestations TEXT;",
 ];
 
 impl SqliteStateStore {
@@ -488,6 +494,28 @@ impl StateStore for SqliteStateStore {
         conn.execute(
             "UPDATE runs SET closure_store = ?1 WHERE id = ?2",
             params![store, id.as_str()],
+        )?;
+        Ok(())
+    }
+
+    fn run_attestations(&self, id: &RunId) -> Result<Option<String>, Error> {
+        let conn = self.lock_conn()?;
+        let v: Option<String> = conn
+            .query_row(
+                "SELECT attestations FROM runs WHERE id = ?1",
+                params![id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(v)
+    }
+
+    fn set_run_attestations(&self, id: &RunId, json: &str) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE runs SET attestations = ?1 WHERE id = ?2",
+            params![json, id.as_str()],
         )?;
         Ok(())
     }

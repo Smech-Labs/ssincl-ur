@@ -2705,6 +2705,10 @@ fn tool_attempt_replay(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
         &dispatcher.stage_repo,
         None,
         autobuilder_api::BuildMode::Release,
+        // Manual MCP re-dispatch: attestations ride the autonomous
+        // runner path (runner::collect_attestations); wiring this path
+        // is a follow-up. See docs/design/upstream-signature-attestation.md.
+        Vec::new(),
     ) {
         Ok(r) => r,
         Err(e) => {

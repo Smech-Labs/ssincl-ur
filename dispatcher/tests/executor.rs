@@ -226,6 +226,7 @@ impl WorkerHarness for ScriptedWorker {
 
 fn dispatch(fx: &Fixture, mode: BuildMode) -> dispatcher::RunId {
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: RegistryName::from("test"),
             recipe: None,

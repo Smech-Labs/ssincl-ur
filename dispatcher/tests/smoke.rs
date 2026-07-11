@@ -51,6 +51,7 @@ fn config_round_trips_via_toml() {
 #[test]
 fn dispatch_request_round_trips_via_json() {
     let req = DispatchRequest {
+        attestations: Vec::new(),
         kind: DispatchKind::Registry {
             registry: "native".into(),
             recipe: Some("m4".into()),
@@ -340,6 +341,7 @@ fn stubs_satisfy_traits() {
     assert!(state.list_jobs(&JobFilter::default()).is_ok());
     assert!(matches!(
         sched.dispatch_run(DispatchRequest {
+            attestations: Vec::new(),
             kind: DispatchKind::Registry {
                 registry: "x".into(),
                 recipe: None,
