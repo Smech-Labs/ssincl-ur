@@ -24,9 +24,9 @@ mod version;
 pub use error::Error;
 pub use id::GroupId;
 pub use journal::{
-    SCHEMA_VERSION, clear_line_spec, decide, get_group, group_cve_details, line_spec_for,
-    list_exposures, list_groups, list_line_specs, open_in_memory, open_or_init, promotion_gate,
-    scan, set_line_spec,
+    SCHEMA_VERSION, add_alias, aliases_for, clear_line_spec, decide, get_group, group_cve_details,
+    line_spec_for, list_aliases, list_exposures, list_groups, list_line_specs, open_in_memory,
+    open_or_init, promotion_gate, remove_alias, scan, set_line_spec,
 };
 pub use model::{Applicability, CveStatus, Severity, ecosystem_is_authoritative};
 pub use version::applicability;
@@ -86,6 +86,18 @@ pub struct CveGroup {
 pub struct LineSpec {
     pub source_name: String,
     pub line_src: String,
+    pub set_by: String,
+    /// RFC3339 UTC millisecond timestamp.
+    pub set_at: String,
+}
+
+/// An OSV package-name alias: an extra `pkg_name` a source's CVEs may be
+/// filed under (openssl -> openssl3, curl -> libcurl). Curation in the
+/// journal; unioned into the scan match query.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PkgAlias {
+    pub source_name: String,
+    pub alias: String,
     pub set_by: String,
     /// RFC3339 UTC millisecond timestamp.
     pub set_at: String,

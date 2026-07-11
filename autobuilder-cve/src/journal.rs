@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use ulid::Ulid;
 
 use crate::error::Error;
@@ -20,18 +20,20 @@ use version_line::{DEFAULT_LINE, compare, in_range, validate as validate_line};
 use crate::model::{Applicability, CveStatus, Severity, ecosystem_is_authoritative};
 use crate::version::applicability;
 use crate::{
-    CveDetail, CveGroup, CveRef, CveScanResult, CveVerdict, Exposure, LineSpec, PromotionBlocked,
+    CveDetail, CveGroup, CveRef, CveScanResult, CveVerdict, Exposure, LineSpec, PkgAlias,
+    PromotionBlocked,
 };
 
 /// Highest schema version this binary applies. Bump in lockstep with
 /// each new migration file.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
     (2, include_str!("../migrations/0002_exposure_release.sql")),
     (3, include_str!("../migrations/0003_applicable_count.sql")),
     (4, include_str!("../migrations/0004_line_specs.sql")),
+    (5, include_str!("../migrations/0005_pkg_aliases.sql")),
 ];
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
@@ -109,11 +111,15 @@ fn query_matches(
     source_name: &str,
     version: &str,
 ) -> Result<Vec<MatchRow>, Error> {
-    let mut stmt = conn.prepare(
+    // Match the source name and every curated alias it may be filed under.
+    let names = pkg_names_for(conn, source_name);
+    let placeholders = (1..=names.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
+    let sql = format!(
         "SELECT osv_id, cve_aliases, introduced, fixed, cvss_score, summary, ecosystem
-         FROM osv_vuln WHERE pkg_name = ?1",
-    )?;
-    let rows = stmt.query_map(params![source_name], |r| {
+         FROM osv_vuln WHERE pkg_name IN ({placeholders})"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(names.iter()), |r| {
         let osv_id: String = r.get(0)?;
         let aliases: Option<String> = r.get(1)?;
         let introduced: Option<String> = r.get(2)?;
@@ -643,6 +649,84 @@ fn resolve_line(conn: &Connection, source_name: &str) -> String {
         .unwrap_or_else(|| DEFAULT_LINE.to_string())
 }
 
+/// The extra OSV pkg_names a source's CVEs may appear under (distro
+/// aliases), alias order.
+pub fn aliases_for(conn: &Connection, source_name: &str) -> Result<Vec<String>, Error> {
+    let mut stmt =
+        conn.prepare("SELECT alias FROM cve_pkg_aliases WHERE source_name = ?1 ORDER BY alias ASC")?;
+    let rows = stmt.query_map(params![source_name], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Every pkg_name a scan of `source_name` should match: the source itself
+/// plus its curated aliases. Threaded into the match query so a CVE filed
+/// under a distro alias (openssl3, libcurl) is not missed.
+fn pkg_names_for(conn: &Connection, source_name: &str) -> Vec<String> {
+    let mut names = vec![source_name.to_string()];
+    if let Ok(aliases) = aliases_for(conn, source_name) {
+        names.extend(aliases);
+    }
+    names
+}
+
+/// Add (or refresh) an OSV pkg_name alias for a source. The alias must be
+/// non-empty and distinct from the source name.
+pub fn add_alias(
+    conn: &Connection,
+    source_name: &str,
+    alias: &str,
+    set_by: &str,
+) -> Result<(), Error> {
+    let alias = alias.trim();
+    if alias.is_empty() {
+        return Err(Error::InvalidAlias {
+            source_name: source_name.to_string(),
+            message: "alias is empty".into(),
+        });
+    }
+    if alias == source_name {
+        return Err(Error::InvalidAlias {
+            source_name: source_name.to_string(),
+            message: "alias equals the source name".into(),
+        });
+    }
+    conn.execute(
+        &format!(
+            "INSERT INTO cve_pkg_aliases (source_name, alias, set_by, set_at)
+             VALUES (?1, ?2, ?3, {NOW})
+             ON CONFLICT(source_name, alias) DO UPDATE SET set_by=?3, set_at={NOW}"
+        ),
+        params![source_name, alias, set_by],
+    )?;
+    Ok(())
+}
+
+/// Remove one alias from a source. Returns whether a row was removed.
+pub fn remove_alias(conn: &Connection, source_name: &str, alias: &str) -> Result<bool, Error> {
+    let n = conn.execute(
+        "DELETE FROM cve_pkg_aliases WHERE source_name = ?1 AND alias = ?2",
+        params![source_name, alias],
+    )?;
+    Ok(n > 0)
+}
+
+/// Every configured alias, (source_name, alias) order.
+pub fn list_aliases(conn: &Connection) -> Result<Vec<PkgAlias>, Error> {
+    let mut stmt = conn.prepare(
+        "SELECT source_name, alias, set_by, set_at FROM cve_pkg_aliases
+         ORDER BY source_name ASC, alias ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(PkgAlias {
+            source_name: r.get(0)?,
+            alias: r.get(1)?,
+            set_by: r.get(2)?,
+            set_at: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 /// Load one group, including its full verdict history (oldest first).
 pub fn get_group(conn: &Connection, id: &GroupId) -> Result<Option<CveGroup>, Error> {
     let row = conn
@@ -769,6 +853,14 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
         None => return Ok(Vec::new()),
     };
     let line_src = resolve_line(conn, &group.source_name);
+    // The record for a group's osv_id may be filed under an alias pkg_name,
+    // so match the source and its aliases -- same set scan() matched on.
+    let pkg_names = pkg_names_for(conn, &group.source_name);
+    let name_ph = (2..2 + pkg_names.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
+    let detail_sql = format!(
+        "SELECT cve_aliases, severity, cvss_score, introduced, fixed, summary, \"references\", ecosystem
+         FROM osv_vuln WHERE osv_id = ?1 AND pkg_name IN ({name_ph})"
+    );
     let mut out = Vec::new();
     for osv_id in &group.osv_ids {
         // A record often carries several ranges for this package (one per
@@ -778,16 +870,16 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
         // matched on -- not an arbitrary earlier-branch fix. (OpenSSL
         // backports a CVE to 3.0.x, 3.5.x and 3.6.x; on 3.6.2 the
         // actionable fix is 3.6.3, not 3.0.20.)
-        let mut stmt = conn.prepare(
-            "SELECT cve_aliases, severity, cvss_score, introduced, fixed, summary, \"references\", ecosystem
-             FROM osv_vuln WHERE osv_id = ?1 AND pkg_name = ?2",
-        )?;
+        let mut stmt = conn.prepare(&detail_sql)?;
         type DetailRow = (
             Option<String>, Option<String>, Option<f64>, Option<String>,
             Option<String>, Option<String>, Option<String>, String,
         );
+        let params: Vec<&dyn rusqlite::ToSql> = std::iter::once(osv_id as &dyn rusqlite::ToSql)
+            .chain(pkg_names.iter().map(|n| n as &dyn rusqlite::ToSql))
+            .collect();
         let rows: Vec<DetailRow> = stmt
-            .query_map(params![osv_id, group.source_name], |r| {
+            .query_map(params.as_slice(), |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

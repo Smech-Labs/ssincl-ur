@@ -42,4 +42,7 @@ pub enum Error {
 
     #[error("invalid line projection for {source_name}: {message}")]
     InvalidLineSpec { source_name: String, message: String },
+
+    #[error("invalid alias for {source_name}: {message}")]
+    InvalidAlias { source_name: String, message: String },
 }

@@ -717,3 +717,45 @@ fn line_spec_crud_and_validation() {
     assert_eq!(line_spec_for(&conn, "curl").unwrap(), None);
     assert!(!clear_line_spec(&conn, "curl").unwrap());
 }
+
+// -- OSV package-name aliases (false-negative fix) -------------------------
+
+#[test]
+fn alias_lets_scan_match_records_filed_under_a_distro_name() {
+    let conn = open_in_memory().unwrap();
+    // The CVE is filed only under "openssl3" (a distro alias), not "openssl".
+    osv(&conn, "OSV-1", "CVE-2026-1", "openssl3", Some("0"), Some("3.6.0"), 9.8, "boom");
+
+    // Without an alias, a scan of "openssl" misses it entirely.
+    let res = scan(&conn, "openssl", "3.5.7", &purl("openssl", "3.5.7")).unwrap();
+    assert!(res.group.is_none(), "no alias -> false negative");
+
+    // Curate the alias; now the record is matched.
+    autobuilder_cve::add_alias(&conn, "openssl", "openssl3", "alice").unwrap();
+    let res = scan(&conn, "openssl", "3.5.7", &purl("openssl", "3.5.7")).unwrap();
+    let g = res.group.unwrap();
+    assert_eq!(g.cve_ids, vec!["CVE-2026-1".to_string()]);
+    // group_cve_details also resolves the alias-filed record.
+    let details = group_cve_details(&conn, &g.id).unwrap();
+    assert_eq!(details.len(), 1);
+    assert_eq!(details[0].osv_id, "OSV-1");
+}
+
+#[test]
+fn alias_crud_and_validation() {
+    let conn = open_in_memory().unwrap();
+    assert!(autobuilder_cve::aliases_for(&conn, "curl").unwrap().is_empty());
+
+    autobuilder_cve::add_alias(&conn, "curl", "libcurl", "alice").unwrap();
+    autobuilder_cve::add_alias(&conn, "curl", "curl3", "alice").unwrap();
+    assert_eq!(autobuilder_cve::aliases_for(&conn, "curl").unwrap(), vec!["curl3", "libcurl"]);
+    assert_eq!(autobuilder_cve::list_aliases(&conn).unwrap().len(), 2);
+
+    // Empty and self-alias are rejected.
+    assert!(autobuilder_cve::add_alias(&conn, "curl", "  ", "alice").is_err());
+    assert!(autobuilder_cve::add_alias(&conn, "curl", "curl", "alice").is_err());
+
+    assert!(autobuilder_cve::remove_alias(&conn, "curl", "curl3").unwrap());
+    assert_eq!(autobuilder_cve::aliases_for(&conn, "curl").unwrap(), vec!["libcurl"]);
+    assert!(!autobuilder_cve::remove_alias(&conn, "curl", "curl3").unwrap());
+}
