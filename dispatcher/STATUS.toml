@@ -4,6 +4,23 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-07-04"
 notes = """
+2026-07-11: `dispatch reconcile-pins [--check]` manual verb landed (commit
+8d16bbfa). Apply = on-demand reconcile_all (signer-bearing publisher); --check
+= read-only per-name drift (check_all/diff_pins), exits non-zero on drift
+(Error::PinsDrift) as a CI/monitoring gate. Verified end-to-end against a
+fixture registry (absent/changed drift, apply, in-sync, idempotent).
+
+OPEN (design vs code, pre-existing, shared with the producer ed27c66b):
+provisional_pins.json advertises the registry-current N-V-R VERBATIM, even when
+that exact N-V-R is not built yet. The design's "Producing the provisional set"
+formula (repo.md / stage-repo.md) says the opposite -- fall back to the LAST
+BUILT registry-pinned version until the new build lands ("repo lags"). Neither
+the worker producer nor the reconciler gates on built-ness, so between a
+registry re-pin and the build landing, the pointer can name a package that
+404s. Resolve by either (A) gating desired pins on the built set in BOTH
+producer + reconciler [consumer-safe, more repo I/O], or (B) simplifying the
+docs to match "advertise registry-current verbatim". Not decided.
+
 2026-07-10 (later): standalone provisional-pins reconciler landed (commit
 ac51190c). New module pin_reconcile: level-triggered reconcile_all re-rolls each
 registry's PRIMARY repo's provisional_pins.json to the registry's current pins
