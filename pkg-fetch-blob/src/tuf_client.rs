@@ -27,6 +27,7 @@
 //!   client does not fetch `N.root.json` over HTTP and verify the
 //!   rotation chain. Add when keys actually rotate.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::time::Duration;
 
@@ -41,6 +42,36 @@ use pkg_tuf::{Root, TargetFile, Targets, Verified};
 /// is well under a kilobyte; `targets.json` for a full distro fits
 /// in single-digit MiB. 16 MiB is a generous tar-bomb / DoS guard.
 pub const DEFAULT_METADATA_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// TUF target key of the cold full-history index (see
+/// `docs/design/repo.md`): a hash-pinned target inside `targets.json`.
+pub const ARCHIVE_TARGET_KEY: &str = "metadata/archive.json";
+
+/// The parsed `archive.json` history index: the full `pkgs/.../pkg-meta`
+/// target map ever published, verified against its hash-pinned entry in the
+/// signed `targets.json`. Look up a non-current N-V-R here, then fetch it with
+/// [`TufClient::fetch_archived_bytes`] / [`TufClient::open_archived_target`],
+/// which verify the body against the archive entry's own hash.
+#[derive(Debug, Clone)]
+pub struct ArchiveView {
+    pub targets: BTreeMap<String, TargetFile>,
+}
+
+impl ArchiveView {
+    pub fn target(&self, key: &str) -> Option<&TargetFile> {
+        self.targets.get(key)
+    }
+
+    pub fn pkg_meta_keys(&self) -> impl Iterator<Item = &String> {
+        self.targets
+            .keys()
+            .filter(|k| k.starts_with("pkgs/") && k.ends_with("/pkg-meta"))
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.targets.keys()
+    }
+}
 
 /// HTTP TUF client rooted at `base_url`. Stateless except for the
 /// already-verified [`Root`]; every [`TufClient::refresh`] call
@@ -178,6 +209,20 @@ impl TufClient {
         let target = view.target(key).ok_or_else(|| Error::TargetMissing {
             key: key.to_string(),
         })?;
+        self.open_target_verified(key, target)
+    }
+
+    /// Stream + sha/length-verify a target against an EXPLICIT [`TargetFile`],
+    /// rather than one looked up in the signed `targets.json`. This is how
+    /// `archive.json` entries are fetched: their `TargetFile` comes from the
+    /// (hash-pinned) archive index, so the body is verified against the archive
+    /// entry's hash -- the second `verify_target` the four-role model needs, no
+    /// delegation required.
+    fn open_target_verified(
+        &self,
+        key: &str,
+        target: &TargetFile,
+    ) -> Result<Box<dyn Read + Send>, Error> {
         let expected_sha = target
             .hashes
             .get("sha256")
@@ -204,6 +249,63 @@ impl TufClient {
             url,
             cap,
         )))
+    }
+
+    /// Fetch + verify `archive.json` and parse its embedded target map. It is a
+    /// hash-pinned target inside the verified `targets.json`, so integrity +
+    /// freshness ride the chain; a client uses this to resolve non-current
+    /// (history-spanning) N-V-Rs -- rollback, provenance, install-specific-old.
+    pub fn fetch_archive(&self, view: &TufView) -> Result<ArchiveView, Error> {
+        let bytes = self.fetch_target_bytes(view, ARCHIVE_TARGET_KEY)?;
+        let doc: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|e| Error::ArchiveMalformed(e.to_string()))?;
+        let obj = doc
+            .get("targets")
+            .and_then(|t| t.as_object())
+            .ok_or_else(|| Error::ArchiveMalformed("no targets object".to_string()))?;
+        let mut targets = BTreeMap::new();
+        for (k, v) in obj {
+            let tf: TargetFile = serde_json::from_value(v.clone())
+                .map_err(|e| Error::ArchiveMalformed(format!("target {k}: {e}")))?;
+            targets.insert(k.clone(), tf);
+        }
+        Ok(ArchiveView { targets })
+    }
+
+    /// Open a historical target resolved from [`ArchiveView`], streaming +
+    /// verified against the archive entry's hash.
+    pub fn open_archived_target(
+        &self,
+        archive: &ArchiveView,
+        key: &str,
+    ) -> Result<Box<dyn Read + Send>, Error> {
+        let target = archive.target(key).ok_or_else(|| Error::ArchiveTargetMissing {
+            key: key.to_string(),
+        })?;
+        self.open_target_verified(key, target)
+    }
+
+    /// [`Self::open_archived_target`] + `read_to_end`, enforcing the archive
+    /// entry's declared `length`.
+    pub fn fetch_archived_bytes(&self, archive: &ArchiveView, key: &str) -> Result<Vec<u8>, Error> {
+        let target = archive.target(key).ok_or_else(|| Error::ArchiveTargetMissing {
+            key: key.to_string(),
+        })?;
+        let expected_len = target.length;
+        let mut reader = self.open_target_verified(key, target)?;
+        let mut buf = Vec::with_capacity(expected_len as usize);
+        reader.read_to_end(&mut buf).map_err(|source| Error::Io {
+            url: format!("{}/{}", self.base_url, key),
+            source,
+        })?;
+        if (buf.len() as u64) != expected_len {
+            return Err(Error::TargetLengthMismatch {
+                key: key.to_string(),
+                expected: expected_len,
+                actual: buf.len() as u64,
+            });
+        }
+        Ok(buf)
     }
 
     /// Convenience: [`Self::open_target`] + `read_to_end` into a

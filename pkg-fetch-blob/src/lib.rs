@@ -49,7 +49,7 @@
 pub mod error;
 pub mod tuf_client;
 
-pub use tuf_client::{TufClient, TufView};
+pub use tuf_client::{ARCHIVE_TARGET_KEY, ArchiveView, TufClient, TufView};
 
 use std::io::{Read, Write};
 use std::time::Duration;

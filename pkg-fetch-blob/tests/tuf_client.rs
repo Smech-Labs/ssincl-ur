@@ -416,3 +416,47 @@ fn two_publishes_visible_after_re_refresh() {
     assert!(keys.iter().any(|k| k.contains("libfoo")));
     assert!(keys.iter().any(|k| k.contains("libbar")));
 }
+
+#[test]
+fn archived_non_current_target_is_fetchable_via_archive_json() {
+    // Publish libfoo + libbar into the archive; pin ONLY libbar as current.
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    let root = tmp.path();
+    let (foo_item, foo_manifest) = build_item("libfoo", b"foo-payload");
+    let (bar_item, _) = build_item("libbar", b"bar-payload");
+    let repo = Repo::open(root).unwrap();
+    repo.publish_layer(&[foo_item, bar_item], None, Some(&signer)).unwrap();
+    let mut current = std::collections::BTreeMap::new();
+    current.insert(
+        "libbar".to_string(),
+        repo_server::Nvr { version: "1.0.0".into(), release: 1 },
+    );
+    repo.publish_layer(&[], Some(&repo_server::PinSet { current }), Some(&signer))
+        .unwrap();
+
+    let root_bytes = std::fs::read(root.join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(root.to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view = client.refresh().unwrap();
+
+    let foo_key = "pkgs/libfoo/bin/1.0.0/1/x86_64/pkg-meta";
+    // libfoo is not current -> absent from targets.json.
+    assert!(view.target(foo_key).is_none(), "superseded pkg must not be current");
+    assert!(matches!(
+        client.open_target(&view, foo_key),
+        Err(pkg_fetch_blob::Error::TargetMissing { .. })
+    ));
+
+    // ...but resolvable + verifiable via the hash-pinned archive.
+    let archive = client.fetch_archive(&view).unwrap();
+    assert!(archive.target(foo_key).is_some());
+    let bytes = client.fetch_archived_bytes(&archive, foo_key).unwrap();
+    assert_eq!(bytes, foo_manifest, "archived body verifies to the published manifest");
+
+    // A key absent from the archive surfaces distinctly.
+    assert!(matches!(
+        client.fetch_archived_bytes(&archive, "pkgs/nope/bin/9/9/x86_64/pkg-meta"),
+        Err(pkg_fetch_blob::Error::ArchiveTargetMissing { .. })
+    ));
+}

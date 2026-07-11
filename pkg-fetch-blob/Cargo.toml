@@ -16,6 +16,7 @@ thiserror = { workspace = true }
 pkg-install = { path = "../pkg-install" }
 pkg-tuf = { path = "../pkg-tuf" }
 repo-layout = { path = "../repo-layout" }
+serde_json = { workspace = true }
 ureq = { workspace = true }
 
 [dev-dependencies]
@@ -27,4 +28,3 @@ tempfile = { workspace = true }
 pkg-sign = { path = "../pkg-sign" }
 repo-server = { path = "../repo-server" }
 pkg-format = { path = "../pkg-format" }
-serde_json = { workspace = true }
