@@ -107,6 +107,7 @@ fn cargo_build_env(
     manifest: &autobuilder_crate::CargoManifest,
     arch: &str,
     triple: &str,
+    manifest_dir: &str,
 ) -> Vec<(String, String)> {
     let mut v: Vec<(&str, String)> = vec![
         ("RUSTC", "/usr/bin/rustc".into()),
@@ -121,7 +122,7 @@ fn cargo_build_env(
         ("CARGO_CFG_TARGET_POINTER_WIDTH", "64".into()),
         ("CARGO_CFG_TARGET_ENDIAN", "little".into()),
         ("CARGO_CFG_TARGET_VENDOR", "unknown".into()),
-        ("CARGO_MANIFEST_DIR", "/build".into()),
+        ("CARGO_MANIFEST_DIR", manifest_dir.to_string()),
         ("CARGO_PKG_NAME", manifest.name.clone()),
         ("CARGO_PKG_VERSION", manifest.version.clone()),
         ("OPT_LEVEL", "3".into()),
@@ -170,7 +171,7 @@ fn buildrs_script(
     bs_path: &str,
     out_dir: &str,
     crate_root: &str,
-    scratch_dir: &str,
+    manifest_dir: &str,
 ) -> String {
     let edition = manifest.edition.as_deref().unwrap_or("2015");
     let mut s = String::new();
@@ -182,7 +183,7 @@ fn buildrs_script(
     // RW to /build/<subdir> and /build/staging, so a hardcoded
     // /build/rustcrate-buildrs is denied. The source tree is not packaged
     // (only staging is), so this leaves no turds in the artifact.
-    s.push_str(&format!("BS={}\n", shq(scratch_dir)));
+    s.push_str(&format!("BS={}\n", shq(&format!("{manifest_dir}/rustcrate-buildrs"))));
     s.push_str("mkdir -p \"$BS/out\"\n");
     // 1. Compile the build script. It links its own [build-dependencies]
     //    (build_script_args = -L + --extern per staged build-dep), otherwise
@@ -198,12 +199,14 @@ fn buildrs_script(
         bs_deps,
         shq(bs_path),
     ));
-    // 2. Export the cargo env, then run the script (cwd = /build), capturing stdout.
-    for (k, val) in cargo_build_env(manifest, arch, triple) {
+    // 2. Export the cargo env, then run the script (cwd = the crate's manifest
+    //    dir, so a build.rs reading relative paths -- e.g. cc-rs compiling a
+    //    vendored C tree under the crate -- resolves them), capturing stdout.
+    for (k, val) in cargo_build_env(manifest, arch, triple, manifest_dir) {
         s.push_str(&format!("export {}={}\n", k, shq(&val)));
     }
     s.push_str("export OUT_DIR=\"$BS/out\"\n");
-    s.push_str("cd /build\n");
+    s.push_str(&format!("cd {}\n", shq(manifest_dir)));
     s.push_str("\"$BS/script\" > \"$BS/stdout\"\n");
     // Surface what the build script emitted -- otherwise this is invisible.
     s.push_str("echo '--- build.rs output (cargo directives) ---' >&2\n");
@@ -401,6 +404,10 @@ impl Probe for RustcrateProbe {
         // Crate root: `[lib].path` when the manifest sets one, else cargo's
         // default src/lib.rs.
         let crate_root = source_tree.join(manifest.crate_root_rel()).display().to_string();
+        // The in-sandbox crate dir: build.rs cwd + CARGO_MANIFEST_DIR + the
+        // build-script scratch root. Under `[build] subdir` this is
+        // /build/<subdir>, not the /build mount root.
+        let manifest_dir = source_tree.display().to_string();
 
         let mkdir = Command::new("/usr/bin/mkdir").arg("-p").arg(out_dir.clone());
 
@@ -411,8 +418,7 @@ impl Probe for RustcrateProbe {
         let build_phase = match build_script_rel(&manifest, host_src) {
             Some(bs_rel) => {
                 let bs_path = source_tree.join(&bs_rel).display().to_string();
-                let scratch_dir = source_tree.join("rustcrate-buildrs").display().to_string();
-                let script = buildrs_script(&plan.args, &plan.build_script_args, &manifest, &env.arch, &triple, &bs_path, &out_dir, &crate_root, &scratch_dir);
+                let script = buildrs_script(&plan.args, &plan.build_script_args, &manifest, &env.arch, &triple, &bs_path, &out_dir, &crate_root, &manifest_dir);
                 Phase::Build(Command::new("/bin/sh").arg("-c").arg(script))
             }
             None => Phase::Build(
@@ -431,7 +437,7 @@ impl Probe for RustcrateProbe {
         // which a later `export` can't retroactively supply) and a direct
         // (no-build.rs) crate compile whose own lib.rs uses env!("CARGO_PKG_*").
         let mut plan_env = canonical_env(env);
-        plan_env.extend(cargo_build_env(&manifest, &env.arch, &triple));
+        plan_env.extend(cargo_build_env(&manifest, &env.arch, &triple, &manifest_dir));
 
         BuildPlan {
             source_tree: source_tree.to_path_buf(),

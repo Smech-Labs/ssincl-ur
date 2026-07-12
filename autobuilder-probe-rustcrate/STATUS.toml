@@ -4,6 +4,12 @@ spec = "docs/design/rust-packaging.md"
 progress_pct = 91
 last_updated = "2026-07-12"
 notes = """
+2026-07-12 (cont.): build.rs cwd + CARGO_MANIFEST_DIR now point at the crate's
+subdir, not the /build mount root. cargo_build_env gained a manifest_dir param;
+buildrs_script cd's there. A build.rs reading relative paths (cc-rs compiling
+pkg-lua's vendored lua-5.4.7 C tree at <crate>/vendor/...) now resolves them.
+No-op for non-subdir builds (source_tree == /build).
+
 2026-07-12: build.rs scratch dir moved off the /build mount root. buildrs_script
 hardcoded BS=/build/rustcrate-buildrs; under an autobuilder-core [build] subdir build
 only /build/<subdir> and /build/staging are landlock-RW, so the mkdir was denied
