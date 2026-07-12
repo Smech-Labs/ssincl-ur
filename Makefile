@@ -333,7 +333,7 @@ seed: $(SEED_STAMPS)
 
 designer-init:
 	cargo build --quiet -p designer --bin designer
-	"$(REPO)/target/debug/designer" init "$(DESIGNER)"
+	"$(REPO)/target/debug/designer" init "$(DATA_ROOT)"
 	cfg="$(DESIGNER)/config.toml"
 	sed \
 	    -e 's|^dispatcher_socket = "data/state/api.sock"$$|dispatcher_socket = "$(STATE)/api.sock"|' \
