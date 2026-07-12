@@ -400,5 +400,6 @@ fn sample_config() -> Config {
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     }
 }

@@ -238,6 +238,18 @@ impl Daemon {
             tokio::spawn(pins_reconcile_loop(self.config.clone()));
         }
 
+        // Background federated-upstream poll. Fetches each remote
+        // `[[stage_repos]]` (those with a `url`) into the content-addressed
+        // upstream cache + its per-upstream view on an interval; a cheap
+        // timestamp.json version check means a full fetch only when upstream
+        // advanced. First tick fires immediately so a fresh daemon
+        // self-populates. See base_sync + federation_poll_loop.
+        if self.config.federation.enabled
+            && self.config.stage_repos.iter().any(|s| s.url.is_some())
+        {
+            tokio::spawn(federation_poll_loop(self.config.clone()));
+        }
+
         // Lift out-of-process worker events (phase boundaries) onto the
         // in-process bus so the events SSE live-tail carries them. Runs
         // unconditionally: the job-detail phase diagram is independent of
@@ -352,6 +364,43 @@ async fn gc_sweep_loop(
             }
             Ok(Err(e)) => eprintln!("gc: sweep failed: {e}"),
             Err(e) => eprintln!("gc: sweep task join error: {e}"),
+        }
+    }
+}
+
+/// Periodic federated-upstream poll. Ticks every
+/// `federation.poll_interval_secs`; the first tick fires immediately so a
+/// freshly-started daemon self-populates its upstream views. Each pass runs
+/// on a blocking thread (network + filesystem) and never aborts the loop on
+/// error. A cheap `timestamp.json` version check inside `sync_all` means an
+/// unchanged upstream is a no-op.
+async fn federation_poll_loop(config: Config) {
+    let period = std::time::Duration::from_secs(config.federation.poll_interval_secs.max(1));
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let cfg = config.clone();
+        let outcome =
+            tokio::task::spawn_blocking(move || crate::base_sync::sync_all(&cfg, false)).await;
+        match outcome {
+            Ok(Ok(report)) => {
+                for r in &report.repos {
+                    if r.up_to_date {
+                        continue;
+                    }
+                    eprintln!(
+                        "federation: {} v{} synced ({} blob(s) fetched {}, {} reused)",
+                        r.name,
+                        r.timestamp_version,
+                        r.blobs_fetched,
+                        crate::gc::fmt_bytes(r.bytes_fetched),
+                        r.blobs_reused,
+                    );
+                }
+            }
+            Ok(Err(e)) => eprintln!("federation: poll failed: {e}"),
+            Err(e) => eprintln!("federation: poll task join error: {e}"),
         }
     }
 }

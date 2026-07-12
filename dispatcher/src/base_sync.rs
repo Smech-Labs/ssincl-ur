@@ -80,6 +80,11 @@ pub struct RepoSyncReport {
     /// coherent view.
     pub validate_missing: usize,
     pub validate_orphan: usize,
+    /// Upstream `timestamp.json` version this view is at.
+    pub timestamp_version: u64,
+    /// True when the upstream timestamp had not advanced since the last
+    /// successful sync, so nothing was fetched (the cheap poll no-op).
+    pub up_to_date: bool,
 }
 
 /// Outcome of syncing every remote stage repo in the config.
@@ -89,8 +94,10 @@ pub struct SyncReport {
 
 /// Fetch every `[[stage_repos]]` entry that declares a `url` into the shared
 /// cache + its per-upstream view. Blobs dedupe across upstreams via the
-/// content-addressed cache under `<state_dir>/upstream-cache`.
-pub fn sync_all(cfg: &Config) -> Result<SyncReport, Error> {
+/// content-addressed cache under `<state_dir>/upstream-cache`. When `force`
+/// is false, a repo whose upstream `timestamp.json` version has not advanced
+/// since the last successful sync is skipped (the cheap poll no-op).
+pub fn sync_all(cfg: &Config, force: bool) -> Result<SyncReport, Error> {
     let remotes: Vec<&StageRepoConfig> =
         cfg.stage_repos.iter().filter(|s| s.url.is_some()).collect();
     if remotes.is_empty() {
@@ -103,12 +110,12 @@ pub fn sync_all(cfg: &Config) -> Result<SyncReport, Error> {
     let cache_root = cache_root_for(&cfg.state_dir);
     let mut repos = Vec::with_capacity(remotes.len());
     for s in remotes {
-        repos.push(sync_one(s, &cache_root)?);
+        repos.push(sync_one(s, &cache_root, force)?);
     }
     Ok(SyncReport { repos })
 }
 
-fn sync_one(s: &StageRepoConfig, cache_root: &Path) -> Result<RepoSyncReport, Error> {
+fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoSyncReport, Error> {
     let url = s.url.as_deref().expect("filtered to url.is_some()");
 
     let root_bytes = std::fs::read(&s.trust_root_path).map_err(|e| Error::BaseSync {
@@ -125,6 +132,32 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path) -> Result<RepoSyncReport, Er
     let view = client.refresh().map_err(|e| Error::BaseSync {
         message: format!("{}: verify metadata chain from {url}: {e}", s.name),
     })?;
+    let timestamp_version = view.verified.timestamp.version;
+
+    // Skip-if-unchanged: `.last-seen` in the view holds the upstream
+    // timestamp version of the last sync that fully completed + validated
+    // (written last). If it matches, nothing to do -- the cheap poll no-op.
+    let last_seen_path = s.root.join(".last-seen");
+    if !force {
+        if let Ok(txt) = std::fs::read_to_string(&last_seen_path) {
+            if txt.trim().parse::<u64>().ok() == Some(timestamp_version) {
+                return Ok(RepoSyncReport {
+                    name: s.name.clone(),
+                    url: url.to_string(),
+                    manifests: 0,
+                    blobs_fetched: 0,
+                    blobs_reused: 0,
+                    skipped: 0,
+                    bytes_fetched: 0,
+                    validate_missing: 0,
+                    validate_orphan: 0,
+                    timestamp_version,
+                    up_to_date: true,
+                });
+            }
+        }
+    }
+
     let store = pkg_fetch_blob::HttpStore::new(url)
         .map_err(|e| Error::BaseSync {
             message: format!("{}: build blob store for {url}: {e}", s.name),
@@ -211,6 +244,15 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path) -> Result<RepoSyncReport, Er
         message: format!("{}: validate view {}: {e}", s.name, view_root.display()),
     })?;
 
+    // Record the synced version last: its presence+match is what lets the
+    // next poll skip. Written only after validate passes, so an interrupted
+    // sync (no/old marker) always re-syncs.
+    repo_layout::atomic_write(&last_seen_path, timestamp_version.to_string().as_bytes()).map_err(
+        |e| Error::BaseSync {
+            message: format!("{}: write {}: {e}", s.name, last_seen_path.display()),
+        },
+    )?;
+
     Ok(RepoSyncReport {
         name: s.name.clone(),
         url: url.to_string(),
@@ -221,6 +263,8 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path) -> Result<RepoSyncReport, Er
         bytes_fetched,
         validate_missing: report.missing_blobs.len(),
         validate_orphan: report.orphan_blobs.len(),
+        timestamp_version,
+        up_to_date: false,
     })
 }
 

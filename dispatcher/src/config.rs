@@ -152,6 +152,10 @@ pub struct Config {
     /// `docs/design/rebuilds.md` "Convergence".
     #[serde(default)]
     pub converge: ConvergeConfig,
+    /// Federated-upstream polling + cache-GC policy. Enabled by default;
+    /// the section may be omitted entirely. See [`FederationConfig`].
+    #[serde(default)]
+    pub federation: FederationConfig,
 }
 
 /// Autonomous registry -> stage-repo convergence policy. See
@@ -228,6 +232,72 @@ fn default_converge_max_in_flight() -> usize {
 
 fn default_converge_arch() -> String {
     "x86_64".to_string()
+}
+
+/// Federated-upstream polling + cache policy. The daemon periodically
+/// fetches each remote `[[stage_repos]]` (those with a `url`) into the
+/// content-addressed upstream cache + its per-upstream view, and GCs blobs
+/// no upstream references. Enabled by default; the whole `[federation]`
+/// section may be omitted. See `dispatcher/src/base_sync.rs` and the
+/// federation poll/GC loops.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FederationConfig {
+    /// Master switch. When false the daemon runs no upstream poll and no
+    /// cache GC (the `dispatch base-sync` CLI still works as a one-shot).
+    #[serde(default = "default_federation_enabled")]
+    pub enabled: bool,
+    /// How often, in seconds, to poll each remote upstream for updates
+    /// (a cheap `timestamp.json` version check; a full fetch only when it
+    /// advanced). Default hourly.
+    #[serde(default = "default_federation_poll_interval_secs")]
+    pub poll_interval_secs: u64,
+    /// How often, in seconds, to sweep the upstream cache for blobs no
+    /// current upstream references. Default daily.
+    #[serde(default = "default_federation_gc_interval_secs")]
+    pub gc_interval_secs: u64,
+    /// Grace period, in days, before an unreferenced cache blob is reaped
+    /// (an upstream that briefly drops then re-adds a package should not
+    /// pay a re-download). Default 14.
+    #[serde(default = "default_federation_retention_days")]
+    pub retention_days: u32,
+    /// Disk-pressure floor for the cache, in bytes: when free space on the
+    /// cache filesystem is below this, unreferenced blobs are reaped ahead
+    /// of the retention grace, oldest first. `0` disables the backstop.
+    /// Default 20 GiB.
+    #[serde(default = "default_federation_min_free_bytes")]
+    pub min_free_bytes: u64,
+}
+
+impl Default for FederationConfig {
+    fn default() -> Self {
+        FederationConfig {
+            enabled: default_federation_enabled(),
+            poll_interval_secs: default_federation_poll_interval_secs(),
+            gc_interval_secs: default_federation_gc_interval_secs(),
+            retention_days: default_federation_retention_days(),
+            min_free_bytes: default_federation_min_free_bytes(),
+        }
+    }
+}
+
+fn default_federation_enabled() -> bool {
+    true
+}
+
+fn default_federation_poll_interval_secs() -> u64 {
+    3600
+}
+
+fn default_federation_gc_interval_secs() -> u64 {
+    86400
+}
+
+fn default_federation_retention_days() -> u32 {
+    14
+}
+
+fn default_federation_min_free_bytes() -> u64 {
+    20 * 1024 * 1024 * 1024
 }
 
 /// Reclamation policy for per-job builder work directories and logs.
@@ -678,6 +748,7 @@ mod tests {
             gc: GcConfig::default(),
             interrupt_retry_cap: default_interrupt_retry_cap(),
             converge: ConvergeConfig::default(),
+            federation: FederationConfig::default(),
         }
     }
 

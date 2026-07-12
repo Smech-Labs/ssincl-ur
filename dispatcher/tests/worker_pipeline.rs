@@ -116,6 +116,7 @@ fn build_fixture() -> Fixture {
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -278,6 +279,7 @@ fn demo_worker_rejects_missing_signing_key() {
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -432,6 +434,7 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -515,6 +518,7 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -574,6 +578,7 @@ fn demo_worker_real_pipeline_requires_signing_key() {
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -752,6 +757,7 @@ needed = []
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -1034,6 +1040,7 @@ needed = []
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();

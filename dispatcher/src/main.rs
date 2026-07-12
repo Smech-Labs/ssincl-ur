@@ -189,12 +189,18 @@ fn base_sync(args: &[String]) -> Result<(), Error> {
         Some(p) => p,
         None => implied_config_path("base-sync")?,
     };
+    let force = args.iter().any(|a| a == "--force");
     let cfg = load_config(&config_path)?;
-    let report = sync_all(&cfg)?;
+    let report = sync_all(&cfg, force)?;
     for r in &report.repos {
+        if r.up_to_date {
+            println!("base-sync {}: up to date at v{} (no fetch)", r.name, r.timestamp_version);
+            continue;
+        }
         println!(
-            "base-sync {}: {} manifest(s), {} blob(s) fetched ({}), {} reused, {} skipped (debug/doc/lang), from {}",
+            "base-sync {}: v{}, {} manifest(s), {} blob(s) fetched ({}), {} reused, {} skipped (debug/doc/lang), from {}",
             r.name,
+            r.timestamp_version,
             r.manifests,
             r.blobs_fetched,
             fmt_bytes(r.bytes_fetched),
