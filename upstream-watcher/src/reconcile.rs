@@ -214,12 +214,42 @@ pub fn import_file_state(db: &Db, state_root: &Path) -> Result<usize, Error> {
 /// no override of its own.
 #[derive(Debug, Clone)]
 pub struct ServiceDefaults {
-    /// Designer closure bumps are filed into.
+    /// Fallback designer closure -- used for the default registry and
+    /// any registry without an entry in `registry_closures`.
     pub closure: String,
+    /// Per-registry closure routing: registry name (`common`, ...) ->
+    /// the closure its bumps are filed into. A recipe promotes into its
+    /// closure's registry, so a `common` recipe MUST land in a closure
+    /// bound to `registry=common` -- otherwise a registry-less closure
+    /// resolves to the default (base) and the bump misroutes. Empty =
+    /// every bump uses `closure`.
+    pub registry_closures: std::collections::BTreeMap<String, String>,
     /// Poll cadence when a row sets none.
     pub poll_interval: Duration,
     /// Working-dir root for staged candidates (the old `state_root`).
     pub work_root: std::path::PathBuf,
+}
+
+impl ServiceDefaults {
+    /// The closure a recipe at `recipe_dir` files into: its registry's
+    /// mapped closure, else the fallback `closure`.
+    pub fn closure_for(&self, recipe_dir: &str) -> String {
+        registry_of(recipe_dir)
+            .and_then(|reg| self.registry_closures.get(&reg).cloned())
+            .unwrap_or_else(|| self.closure.clone())
+    }
+}
+
+/// The registry (repo) a recipe lives in, from the canonical
+/// `<root>/recipes/<registry>/recipes/<name>` layout: the grandparent
+/// dir's name. `None` when the path is too shallow to fit that shape.
+pub fn registry_of(recipe_dir: &str) -> Option<String> {
+    Path::new(recipe_dir)
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+        .map(str::to_string)
 }
 
 /// Build the runtime poll spec for a watched `row`. Errors on a row
@@ -274,7 +304,10 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
         .unwrap_or_else(|| source_kind.default_api_base().to_string());
     Ok(WatchEntry {
         name: row.name.clone(),
-        closure: row.closure.clone().unwrap_or_else(|| defaults.closure.clone()),
+        closure: row
+            .closure
+            .clone()
+            .unwrap_or_else(|| defaults.closure_for(&row.recipe_dir)),
         upstream_note: source_kind.provenance(),
         track,
         pack,
@@ -336,6 +369,7 @@ mod tests {
     fn defaults() -> ServiceDefaults {
         ServiceDefaults {
             closure: "upstream-bumps".into(),
+            registry_closures: std::collections::BTreeMap::new(),
             poll_interval: Duration::from_secs(21600),
             work_root: std::path::PathBuf::from("/var/lib/uw"),
         }
@@ -497,6 +531,52 @@ mod tests {
         let gnupg = db.get("gnupg").unwrap().unwrap();
         assert_eq!(gnupg.disable_reason.as_deref(), Some("operator paused"));
         assert!(!rep.retired.contains(&"gnupg".to_string()));
+    }
+
+    #[test]
+    fn closure_routes_by_registry() {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("common".to_string(), "upstream-bumps-common".to_string());
+        let d = ServiceDefaults {
+            closure: "upstream-bumps".into(),
+            registry_closures: map,
+            poll_interval: Duration::from_secs(1),
+            work_root: std::path::PathBuf::from("/w"),
+        };
+        // common recipe -> the common closure.
+        assert_eq!(
+            d.closure_for("/data/recipes/common/recipes/rust-sha2"),
+            "upstream-bumps-common"
+        );
+        // base recipe -> the fallback closure (base is unmapped).
+        assert_eq!(
+            d.closure_for("/data/recipes/base/recipes/acl"),
+            "upstream-bumps"
+        );
+        // Unresolvable path -> the fallback closure.
+        assert_eq!(d.closure_for("/r/x"), "upstream-bumps");
+    }
+
+    #[test]
+    fn watch_entry_routes_a_common_row_to_the_common_closure() {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("common".to_string(), "upstream-bumps-common".to_string());
+        let d = ServiceDefaults {
+            closure: "upstream-bumps".into(),
+            registry_closures: map,
+            poll_interval: Duration::from_secs(1),
+            work_root: std::path::PathBuf::from("/w"),
+        };
+        let row = UpstreamRow::discovered(
+            "rust-sha2",
+            "/data/recipes/common/recipes/rust-sha2",
+            WatchState::Watched,
+            "cratesio",
+            Some("sha2".into()),
+            None,
+            "now",
+        );
+        assert_eq!(watch_entry(&row, &d).unwrap().closure, "upstream-bumps-common");
     }
 
     #[test]

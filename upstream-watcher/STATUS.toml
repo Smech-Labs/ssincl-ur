@@ -2,8 +2,28 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-07-11"
+last_updated = "2026-07-12"
 notes = """
+2026-07-12 (per-registry closure routing): monitoring common (below)
+surfaced a routing bug -- the watcher filed EVERY bump into one
+--closure (upstream-bumps), whose registry column is empty, so promote's
+resolve_registry_for_proposal sent it to the DEFAULT registry (base). A
+common recipe bump (e.g. rust-cpufeatures) would thus land in base's
+registry.toml + tree. Closures are registry-scoped by design, so the fix
+(maintainer-chosen option A) is per-registry bump closures: ServiceDefaults
+gains a registry_closures map; watch_entry routes a row with no explicit
+closure to registry_of(recipe_dir)'s mapped closure, else the fallback
+--closure. New repeatable CLI --registry-closure REG=CLOSURE; unit passes
+--registry-closure common=upstream-bumps-common. Created the
+upstream-bumps-common closure (registry=common, active,
+01KX9WH35H5BQYEQC2J5R681AQ). 255 lib tests (2 new: closure_routes_by_
+registry, watch_entry_routes_a_common_row_to_the_common_closure); clippy
+clean. FOLLOW-UP: 7 common crate targets (rust-autocfg/cpufeatures +
+block-buffer/crypto-common/digest/generic-array/sha2) were filed into the
+base upstream-bumps closure before this fix -- they must be abandoned +
+their last_seen cleared so the next poll re-files them into
+upstream-bumps-common. See [[project_registry_authoritative_vs_pkgs_reality]].
+
 2026-07-11 (registry-authoritative reconcile + multi-root): reconcile()
 was a DIRECTORY WALK of one --recipe-root -- it listed subdirs and
 insert_if_absent'd them, never reading registry.toml. Two bugs fell out

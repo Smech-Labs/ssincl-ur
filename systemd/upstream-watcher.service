@@ -34,10 +34,18 @@ Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
 EnvironmentFile=-%h/.config/urlinux/deploy.env
 # --state-root is omitted: it defaults to <root>/state/upstream-watcher
 # from URLINUX_DATA_ROOT (deploy-env). Pass it only to override.
+#
+# Per-registry closure routing: a recipe promotes into ITS closure's
+# registry, so a common recipe must land in a closure bound to
+# registry=common. --closure is the base/default closure; each
+# --registry-closure REG=CLOSURE routes that registry's bumps to a
+# closure bound to it. Without this, common bumps filed into the
+# registry-less upstream-bumps closure misroute to base.
 ExecStart=%h/.cargo/bin/cargo run -p upstream-watcher -- watch \
     --recipe-root ${URLINUX_DATA_ROOT}/recipes/base \
     --recipe-root ${URLINUX_DATA_ROOT}/recipes/common \
     --closure upstream-bumps \
+    --registry-closure common=upstream-bumps-common \
     --designer-mcp '%h/git/urlinux/target/debug/designer-mcp serve ${URLINUX_DATA_ROOT}' \
     --reconcile-interval 120
 Restart=on-failure

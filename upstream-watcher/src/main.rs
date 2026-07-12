@@ -131,6 +131,7 @@ struct PollOpts {
 struct WatchOpts {
     recipe_roots: Vec<PathBuf>,
     closure: String,
+    registry_closures: std::collections::BTreeMap<String, String>,
     designer_mcp: Vec<String>,
     state_root: PathBuf,
     poll_interval: Duration,
@@ -142,6 +143,8 @@ impl WatchOpts {
     fn parse(args: &[String]) -> Result<Self, Failure> {
         let mut recipe_roots: Vec<PathBuf> = Vec::new();
         let mut closure = None;
+        let mut registry_closures: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
         let mut designer_mcp = None;
         let mut state_root = None;
         let mut poll_interval = Duration::from_secs(21_600);
@@ -158,6 +161,19 @@ impl WatchOpts {
                 // Repeatable: one per repo (registry.toml) root, e.g. base
                 // then common. Membership is the union of their registries.
                 "--recipe-root" => recipe_roots.push(PathBuf::from(value("--recipe-root")?)),
+                // Repeatable REGISTRY=CLOSURE: route a registry's bumps to
+                // a closure bound to that registry (e.g.
+                // common=upstream-bumps-common). Unmapped registries fall
+                // back to --closure.
+                "--registry-closure" => {
+                    let v = value("--registry-closure")?;
+                    let (reg, cl) = v.split_once('=').ok_or_else(|| {
+                        Failure::Usage(format!(
+                            "--registry-closure wants REGISTRY=CLOSURE, got {v:?}"
+                        ))
+                    })?;
+                    registry_closures.insert(reg.to_string(), cl.to_string());
+                }
                 "--closure" => closure = Some(value("--closure")?),
                 "--designer-mcp" => {
                     designer_mcp = Some(
@@ -196,6 +212,7 @@ impl WatchOpts {
         Ok(Self {
             recipe_roots,
             closure,
+            registry_closures,
             designer_mcp,
             state_root,
             poll_interval,
@@ -685,6 +702,7 @@ fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
     let mcp = McpHandoff::new(opts.designer_mcp.clone()).map_err(runtime)?;
     let defaults = ServiceDefaults {
         closure: opts.closure.clone(),
+        registry_closures: opts.registry_closures.clone(),
         poll_interval: opts.poll_interval,
         work_root: opts.state_root.clone(),
     };
