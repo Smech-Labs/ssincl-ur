@@ -218,6 +218,13 @@ pub struct BuildSection {
     /// marker (`configure`, `CMakeLists.txt`, ...) is present, so a
     /// custom makefile can sit beside an in-tree one without colliding.
     pub makefile: Option<String>,
+    /// Build a subdirectory of the unpacked source rather than its root
+    /// (`[build] subdir = "pkg-cli"`). Probe selection, the in-sandbox
+    /// crate root, and license discovery all target `<work_root>/<subdir>`;
+    /// the sandbox mount, staging, and DESTDIR stay at the source root.
+    /// The escape hatch for a workspace/monorepo tarball whose root is a
+    /// virtual manifest -- one shared source archive, one member per recipe.
+    pub subdir: Option<String>,
     /// Per-recipe override of the seccomp deny action (`[build] seccomp =
     /// "fatal" | "softgap" | "errno"`). `None` means "defer to the fleet
     /// default from dispatch.toml". Set it to pin a recipe's behavior --
@@ -234,6 +241,7 @@ impl Default for BuildSection {
             timeout_secs: None,
             hardening: true,
             makefile: None,
+            subdir: None,
             seccomp: None,
         }
     }
@@ -547,6 +555,9 @@ struct RawBuild {
     /// Recipe-supplied makefile: forces the make probe to win and drives both phases with `make -f <name>`; replaces bootstrap-Makefile patches.
     #[serde(default)]
     makefile: Option<String>,
+    /// Build a subdirectory of the unpacked source (e.g. a workspace member) rather than its root.
+    #[serde(default)]
+    subdir: Option<String>,
     /// Per-recipe seccomp deny action: "fatal" | "softgap" | "errno".
     /// serde validates the spelling against the enum at parse time; the
     /// JSON schema documents it as a string.
@@ -562,6 +573,7 @@ impl Default for RawBuild {
             timeout_secs: None,
             hardening: true,
             makefile: None,
+            subdir: None,
             seccomp: None,
         }
     }
@@ -727,6 +739,16 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             return Err(Error::BuildMakefileEmpty);
         }
     }
+    if let Some(sd) = &raw.build.subdir {
+        let p = std::path::Path::new(sd);
+        let bad = sd.is_empty()
+            || p.is_absolute()
+            || p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir));
+        if bad {
+            return Err(Error::BuildSubdirInvalid { path: sd.clone() });
+        }
+    }
     if let Some(c) = &raw.check.command {
         if c.is_empty() {
             return Err(Error::CheckCommandEmpty);
@@ -854,6 +876,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             timeout_secs: raw.build.timeout_secs,
             hardening: raw.build.hardening,
             makefile: raw.build.makefile,
+            subdir: raw.build.subdir,
             seccomp: raw.build.seccomp,
         },
         check: CheckSection {
@@ -2189,6 +2212,77 @@ makefile = ""
             ),
         );
         assert!(matches!(parse_recipe(&root), Err(Error::BuildMakefileEmpty)));
+    }
+
+    fn recipe_with_build_subdir(subdir: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let (td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[build]
+subdir = "{subdir}"
+"#
+            ),
+        );
+        (td, root)
+    }
+
+    #[test]
+    fn build_subdir_parses() {
+        let (_td, root) = recipe_with_build_subdir("pkg-cli");
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.build.subdir.as_deref(), Some("pkg-cli"));
+    }
+
+    #[test]
+    fn build_subdir_defaults_to_none() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        assert_eq!(parse_recipe(&root).unwrap().build.subdir, None);
+    }
+
+    #[test]
+    fn build_subdir_rejects_parent_absolute_and_empty() {
+        for bad in ["../pkg-cli", "/etc", "a/../../b", ""] {
+            let (_td, root) = recipe_with_build_subdir(bad);
+            assert!(
+                matches!(parse_recipe(&root), Err(Error::BuildSubdirInvalid { .. })),
+                "expected BuildSubdirInvalid for subdir {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_subdir_allows_nested_relative() {
+        let (_td, root) = recipe_with_build_subdir("crates/pkg-cli");
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.build.subdir.as_deref(), Some("crates/pkg-cli"));
     }
 
     #[test]

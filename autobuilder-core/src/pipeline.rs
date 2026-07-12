@@ -44,6 +44,18 @@ pub use pkg_sign::PrivateKey;
 /// pivots into it.
 pub const BUILD_NS_ROOT: &str = "/build";
 
+/// The host directory the build actually targets: the unpacked source root,
+/// or a `[build] subdir` beneath it (a workspace-member crate). Probe
+/// selection, the crate root baked into build commands, and license
+/// discovery all key off this; the sandbox mount, staging, and DESTDIR stay
+/// anchored at the source root (`work_root` -> `/build`).
+fn build_target_root(work_root: &Path, tree: &UpstreamTree) -> PathBuf {
+    match &tree.overrides.build.subdir {
+        Some(sub) => work_root.join(sub),
+        None => work_root.to_path_buf(),
+    }
+}
+
 /// Pipeline-level paths the caller supplies.
 ///
 /// `work_root` is where sources are unpacked, patches are applied,
@@ -217,7 +229,7 @@ fn materialize_and_select<'p>(
     apply_stage(&tree.patches, PatchStage::PreProbe, &config.work_root)?;
     phases.mark("patch-preprobe");
 
-    let applying = detect_applying(probes, &config.work_root)?;
+    let applying = detect_applying(probes, &build_target_root(&config.work_root, tree))?;
     let applying = filter_disabled(applying, &tree.overrides.disabled_probes);
     // `[build] makefile` forces the make probe to run with a custom
     // makefile (`make -f <name>`), even when an in-tree build-system
@@ -317,7 +329,11 @@ pub fn run_with_progress(
     // License discovery (post-build, on the same tree) is confined to it,
     // so a build that replicates license files into an in-tree build
     // directory or a staging install tree cannot flood the manifest.
-    let pristine_files = snapshot_source_files(&config.work_root)?;
+    // The build target: the source root, or a `[build] subdir` member crate
+    // beneath it. The source snapshot + license discovery are confined to it
+    // so a workspace tarball attributes only the member's own files.
+    let target_root = build_target_root(&config.work_root, tree);
+    let pristine_files = snapshot_source_files(&target_root)?;
     phases.mark("snapshot-source");
 
     // Resolve identity up front: its N-V-R derives the per-package
@@ -345,7 +361,7 @@ pub fn run_with_progress(
     );
 
     if allow_multiple {
-        check_owned_files_overlap(&selected, &config.work_root)?;
+        check_owned_files_overlap(&selected, &target_root)?;
     }
 
     eprintln!("autobuilder-core: executing {} build plan(s):", plans.len());
@@ -469,7 +485,7 @@ pub fn run_with_progress(
     phases.mark("classify");
 
     let licenses = discover_licenses(
-        &config.work_root,
+        &target_root,
         config.license_reference_dir.as_deref(),
         &pristine_files,
     )?;
@@ -2374,8 +2390,22 @@ fn collect_build_plans(
     // is `/build`, env.staging is `/build/staging/<probe>` --
     // so any flag text or DESTDIR the probe bakes into build
     // commands is byte-identical across hosts.
-    let source_tree_in_sandbox = PathBuf::from(BUILD_NS_ROOT);
-    let staging_root_in_sandbox = source_tree_in_sandbox.join("staging");
+    // `[build] subdir` targets a member crate: the in-sandbox source tree
+    // (and the host tree the probe reads Cargo.toml from) become
+    // `/build/<subdir>` and `work_root/<subdir>`. Staging and DESTDIR stay
+    // anchored at `/build` regardless -- they are output locations, not the
+    // crate root -- so decouple them from source_tree.
+    let subdir = tree.overrides.build.subdir.as_deref();
+    let build_ns_root = PathBuf::from(BUILD_NS_ROOT);
+    let source_tree_in_sandbox = match subdir {
+        Some(s) => build_ns_root.join(s),
+        None => build_ns_root.clone(),
+    };
+    let host_source_tree = match subdir {
+        Some(s) => work_root.join(s),
+        None => work_root.clone(),
+    };
+    let staging_root_in_sandbox = build_ns_root.join("staging");
     // Detect once per pipeline run: the sysroot is the same for
     // every probe, and the layout (which dir is real, which is a
     // symlink) doesn't change between probes.
@@ -2394,7 +2424,7 @@ fn collect_build_plans(
                 libdir: libdir.clone(),
                 serial: tree.overrides.build.serial,
                 hardening: tree.overrides.build.hardening,
-                host_source_tree: Some(work_root.clone()),
+                host_source_tree: Some(host_source_tree.clone()),
                 rust_features: tree.recipe.rust.features.clone(),
                 rust_no_default_features: !tree.recipe.rust.default_features,
                 rustc_version: rustc_version.clone(),

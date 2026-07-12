@@ -55,6 +55,11 @@ pub enum Error {
     SourcesUnpackToInvalid { name: String, path: String },
 
     #[error(
+        "recipe.toml: [build] subdir {path:?} must be a relative path with no parent components"
+    )]
+    BuildSubdirInvalid { path: String },
+
+    #[error(
         "recipe.toml: [[source]] {name:?} sets both an in-tree path and a remote url/sha256; pick one"
     )]
     SourcesLocAmbiguous { name: String },

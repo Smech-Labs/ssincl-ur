@@ -367,6 +367,60 @@ fn run_collects_build_plans_with_per_probe_staging() {
 }
 
 #[test]
+fn run_build_subdir_targets_the_member_crate() {
+    let tmp = tempdir().unwrap();
+    let tree_root = tmp.path().join("tree");
+    let work_root = tmp.path().join("work");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+
+    // A workspace-shaped tarball: one top dir (stripped on unpack) with a
+    // member crate beneath it and a sibling root file.
+    let archive = build_simple_tar_gz(&[
+        ("proj/member/hello", b"hi\n"),
+        ("proj/root-marker", b"root\n"),
+    ]);
+    let sha = plant_cache(&cache_root, &archive);
+    write_recipe_at(
+        &tree_root,
+        "hello",
+        "1.0.0",
+        &sha,
+        None,
+        "\n[build]\nsubdir = \"member\"\n",
+    );
+
+    let plans = Arc::new(Mutex::new(Vec::new()));
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(RecordingProbe {
+        name: "autotools",
+        plans_seen: plans.clone(),
+    })];
+    let config = RunConfig {
+        work_root: work_root.clone(),
+        cache_root,
+        sysroot: None,
+        identity_hint: None,
+        closure_manifests: Vec::new(),
+        seccomp: autobuilder_core::SeccompDenyAction::Fatal,
+        strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
+        cve_journal_path: None,
+    };
+
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let _ = run(&tree, &probes, &config, None).expect("run should succeed");
+
+    let p = plans.lock().unwrap();
+    assert_eq!(p.len(), 1, "probe build_plan called once");
+    // The probe's source tree is the member subdir under /build...
+    assert_eq!(p[0].0, PathBuf::from("/build/member"));
+    // ...but staging stays anchored at the /build root, not under the subdir.
+    assert_eq!(p[0].1, PathBuf::from("/build/staging/autotools"));
+    // The member's files unpacked under work_root/member on the host.
+    assert_eq!(fs::read(work_root.join("member/hello")).unwrap(), b"hi\n");
+}
+
+#[test]
 fn run_routes_per_probe_args_from_recipe_to_buildenv() {
     let tmp = tempdir().unwrap();
     let work_root = tmp.path().join("work");

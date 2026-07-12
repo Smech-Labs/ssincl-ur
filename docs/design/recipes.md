@@ -503,6 +503,14 @@ autotools = ["--disable-multilib", "--enable-languages=c,c++"]
 #   toolchain-flags.md anticipates, not a per-package convenience. The
 #   ISA/opt baseline (-march=x86-64-v2 etc.) is NOT affected -- the core
 #   still builds for the CPU baseline.
+# subdir: build a subdirectory of the unpacked source instead of its
+#   root (e.g. `subdir = "pkg-cli"`). Probe selection, the crate/build
+#   root, and license discovery all target `<source>/<subdir>`; the
+#   sandbox mount, staging, and DESTDIR stay anchored at the source root.
+#   Must be a relative path with no `..` components. The escape hatch for
+#   a workspace/monorepo tarball whose root is a virtual manifest: one
+#   shared source archive, one member crate per recipe (Model R packages
+#   every internal urlinux crate from the single urlinux-<ver>.tar.gz).
 # seccomp ("fatal" | "softgap" | "errno"): per-recipe override of what a
 #   sandbox-blocked syscall does. Omitted defers to the dispatch.toml
 #   fleet default (seccomp_deny_action). "fatal" kills the child with

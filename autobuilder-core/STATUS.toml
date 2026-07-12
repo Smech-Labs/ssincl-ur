@@ -2,8 +2,27 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-07-11"
+last_updated = "2026-07-12"
 notes = """
+2026-07-12: [build] subdir knob -- build a subdirectory (workspace member) of
+the unpacked source instead of its root. RawBuild/BuildSection/BuildOverrides
+gained subdir: Option<String> (validated relative, no `..`, non-empty ->
+Error::BuildSubdirInvalid); the pipeline computes build_target_root =
+work_root.join(subdir) and routes probe selection (detect_applying), the
+in-sandbox crate root (/build/<subdir>) + host_source_tree (work_root/<subdir>),
+the pristine source snapshot, license discovery, and the owned-files overlap
+check through it, while staging/DESTDIR stay anchored at /build (decoupled
+staging_root from source_tree in collect_build_plans). Unblocks Model R
+packaging of every internal urlinux crate + the pkg bin from the single shared
+urlinux-<ver>.tar.gz (the virtual-workspace root has no [package], so the
+rustcrate probe must target a member dir). subdir=None is byte-identical to
+prior behavior (target_root == work_root). KNOWN LIMITATION: a build.rs crate
+in a subdir still sees CARGO_MANIFEST_DIR=/build + cwd=/build
+(cargo_build_env hardcodes /build in autobuilder-probe-rustcrate); fine for
+pure-lib members, revisit if a subdir member has a build.rs. Spec:
+docs/design/recipes.md [build] subdir. +5 tests (4 recipe parse/validate,
+1 scaffold e2e routing); 465 autobuilder-core tests green.
+
 2026-07-11 (VALIDATED LIVE): added `[rust] crate_type = "lib" | "bin"` to the
 recipe schema (RustCrateType, Rust/RawRust, re-exported from the crate root)
 -- an explicit override for the rustcrate probe's lib-vs-bin auto-detection,
