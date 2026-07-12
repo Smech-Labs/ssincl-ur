@@ -247,7 +247,15 @@ impl Daemon {
         if self.config.federation.enabled
             && self.config.stage_repos.iter().any(|s| s.url.is_some())
         {
-            tokio::spawn(federation_poll_loop(self.config.clone()));
+            tokio::spawn(federation_poll_loop(
+                self.config.clone(),
+                self.app_state.store.clone(),
+            ));
+            // Upstream-cache GC: reap cache blobs no view references
+            // (unreferenced past the retention grace, or under disk
+            // pressure). Parallel to the builder GC; never touches work
+            // dirs/logs.
+            tokio::spawn(federation_gc_loop(self.config.clone()));
         }
 
         // Lift out-of-process worker events (phase boundaries) onto the
@@ -374,7 +382,7 @@ async fn gc_sweep_loop(
 /// on a blocking thread (network + filesystem) and never aborts the loop on
 /// error. A cheap `timestamp.json` version check inside `sync_all` means an
 /// unchanged upstream is a no-op.
-async fn federation_poll_loop(config: Config) {
+async fn federation_poll_loop(config: Config, store: Arc<dyn crate::state::StateStore>) {
     let period = std::time::Duration::from_secs(config.federation.poll_interval_secs.max(1));
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -397,10 +405,57 @@ async fn federation_poll_loop(config: Config) {
                         crate::gc::fmt_bytes(r.bytes_fetched),
                         r.blobs_reused,
                     );
+                    // Audit the upstream fetch. A background loop has no
+                    // token, so use a synthetic "daemon" subject (empty
+                    // claims hash). Non-fatal: an audit write failure must
+                    // not kill the poll.
+                    let entry = crate::state::AuditEntry {
+                        ts: crate::clock::now_rfc3339(),
+                        subject: "daemon".to_string(),
+                        action: "upstream-fetch".to_string(),
+                        target: format!("upstream/{}@v{}", r.name, r.timestamp_version),
+                        token_claims_hash: String::new(),
+                    };
+                    if let Err(e) = store.audit_append(&entry) {
+                        eprintln!("federation: audit append failed: {e}");
+                    }
                 }
             }
             Ok(Err(e)) => eprintln!("federation: poll failed: {e}"),
             Err(e) => eprintln!("federation: poll task join error: {e}"),
+        }
+    }
+}
+
+/// Periodic upstream-cache GC. Ticks every `federation.gc_interval_secs`;
+/// reaps cache blobs no view references (unreferenced past the retention
+/// grace, or oldest-first under disk pressure). First tick immediate.
+/// Blocking sweep off-reactor; errors logged, never aborts the loop.
+async fn federation_gc_loop(config: Config) {
+    let period = std::time::Duration::from_secs(config.federation.gc_interval_secs.max(1));
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let cache_root = crate::base_sync::cache_root_for(&config.state_dir);
+        let fed = config.federation.clone();
+        let now = now_utc().unix_timestamp();
+        let outcome = tokio::task::spawn_blocking(move || {
+            crate::federation_gc::sweep_cache(&cache_root, &fed, now)
+        })
+        .await;
+        match outcome {
+            Ok(Ok(report)) => {
+                if report.blobs_removed > 0 {
+                    eprintln!(
+                        "federation-gc: reaped {} cache blob(s), {}",
+                        report.blobs_removed,
+                        crate::gc::fmt_bytes(report.bytes_reclaimed)
+                    );
+                }
+            }
+            Ok(Err(e)) => eprintln!("federation-gc: sweep failed: {e}"),
+            Err(e) => eprintln!("federation-gc: sweep task join error: {e}"),
         }
     }
 }

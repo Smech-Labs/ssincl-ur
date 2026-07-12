@@ -175,6 +175,7 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
     let mut bytes_fetched = 0u64;
     let mut skipped = 0usize;
     let mut seen_blobs: BTreeSet<String> = BTreeSet::new();
+    let mut written_keys: BTreeSet<String> = BTreeSet::new();
 
     let keys: Vec<String> = view.pkg_meta_keys().cloned().collect();
     for key in &keys {
@@ -195,6 +196,7 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
         // The TUF key IS the repo-relative path; write it into the view.
         let dest = view_root.join(key);
         write_atomic_mkdir(&dest, &bytes, &s.name)?;
+        written_keys.insert(key.clone());
         manifests += 1;
 
         // Resolve the payload blob (content-addressed; one blob may back
@@ -235,6 +237,14 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
         }
     }
 
+    // Prune view content the new targets no longer list (an upstream
+    // version bump leaves the old pkg-meta + blob behind otherwise). This
+    // keeps the view exactly current -- so the build never resolves a stale
+    // version, Repo::validate stays clean, and unlinking a stale view blob
+    // drops its cache blob toward the unreferenced (nlink==1) state the
+    // federation GC reaps.
+    prune_view(view_root, &written_keys, &seen_blobs, &s.name)?;
+
     // Gate: the view must validate as a coherent local repo -- every
     // pkg-meta's payload present, no unreferenced blobs.
     let repo = repo_server::Repo::open(view_root).map_err(|e| Error::BaseSync {
@@ -266,6 +276,59 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
         timestamp_version,
         up_to_date: false,
     })
+}
+
+/// Remove view content the current sync did not (re)write: pkg-metas whose
+/// key is not in `live_keys` and `data/` blobs whose sha is not in
+/// `live_shas`. Leaves the view exactly reflecting the current targets.
+fn prune_view(
+    view_root: &Path,
+    live_keys: &BTreeSet<String>,
+    live_shas: &BTreeSet<String>,
+    name: &str,
+) -> Result<(), Error> {
+    let pkgs = view_root.join("pkgs");
+    if pkgs.is_dir() {
+        for p in repo_layout::pkg_meta_paths(&pkgs) {
+            let p = p.map_err(|e| Error::BaseSync {
+                message: format!("{name}: walk {}: {e}", pkgs.display()),
+            })?;
+            let key = p.strip_prefix(view_root).unwrap_or(&p).to_string_lossy();
+            if !live_keys.contains(key.as_ref()) {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+    let data = view_root.join("data");
+    if data.is_dir() {
+        // Content-addressed 2-level shard tree: data/<ab>/<cd>/<sha>.
+        for ab in read_dir_paths(&data)? {
+            for cd in read_dir_paths(&ab)? {
+                for blob in read_dir_paths(&cd)? {
+                    let sha = blob
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if !live_shas.contains(&sha) {
+                        let _ = std::fs::remove_file(&blob);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_dir_paths(dir: &Path) -> Result<Vec<std::path::PathBuf>, Error> {
+    let mut out = Vec::new();
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(_) => return Ok(out),
+    };
+    for e in rd.flatten() {
+        out.push(e.path());
+    }
+    Ok(out)
 }
 
 fn write_atomic_mkdir(dest: &Path, bytes: &[u8], name: &str) -> Result<(), Error> {
