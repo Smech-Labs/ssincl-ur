@@ -20,6 +20,7 @@
 #![recursion_limit = "256"]
 
 pub mod abi_index;
+pub mod attestation_gaps;
 pub mod cli;
 pub mod closure;
 pub mod config;

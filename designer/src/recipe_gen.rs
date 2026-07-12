@@ -241,6 +241,69 @@ pub fn fetch_and_write_stub(
     })
 }
 
+/// Re-verify one already-pinned remote source against a recipe's
+/// `upstream-key.asc` and return its attestation fact. Unlike
+/// [`fetch_and_write_stub`] this writes nothing to the recipe -- it is
+/// the backfill/re-verify-on-bump path (the attestation-gap sweep) that
+/// records the returned fact in the journal.
+///
+/// Fails closed: the detached signature is fetched from the `<url>.sig`
+/// convention (the same default the scaffolder uses), verified against
+/// `keyring`, and the re-fetched bytes must hash to `expected_sha` (the
+/// recipe's pinned sha256) -- a missing sig, wrong key, or hash drift is
+/// an error, never a silently-empty attestation.
+pub fn reverify_source(
+    dirs: &DataDirs,
+    source_name: &str,
+    url: &str,
+    keyring: &Path,
+    expected_sha: &str,
+) -> Result<SourceAttestation, Error> {
+    std::fs::create_dir_all(&dirs.work)?;
+    let sig_url = format!("{url}.sig");
+    let work_path = dirs.work.join(format!("{}.bin", Ulid::new()));
+    let result = pkg_fetch::fetch(&pkg_fetch::FetchRequest {
+        url,
+        verification: pkg_fetch::Verification::GpgSig {
+            sig_url: &sig_url,
+            keyring,
+        },
+        destination: &work_path,
+        max_bytes: None,
+    });
+    let _ = std::fs::remove_file(&work_path);
+    let fetched = result.map_err(|e| Error::ConfigInvalid {
+        field: "reverify",
+        reason: format!("{e}"),
+    })?;
+    if !fetched.sha256.eq_ignore_ascii_case(expected_sha.trim()) {
+        return Err(Error::ConfigInvalid {
+            field: "reverify",
+            reason: format!(
+                "re-fetched sha {} does not match the recipe's pinned sha {expected_sha}",
+                fetched.sha256
+            ),
+        });
+    }
+    match &fetched.verification {
+        pkg_fetch::VerificationOutcome::Verified {
+            method,
+            source,
+            sig_created,
+        } if *method == "gpg_sig" => Ok(SourceAttestation {
+            source_name: source_name.to_string(),
+            sha256: fetched.sha256,
+            verified_by: "gpg".to_string(),
+            key_fpr: source.strip_prefix("gpg:").unwrap_or(source).to_string(),
+            sig_created: sig_created.clone(),
+        }),
+        _ => Err(Error::ConfigInvalid {
+            field: "reverify",
+            reason: "source did not gpg-verify against upstream-key.asc".to_string(),
+        }),
+    }
+}
+
 /// Write a stub recipe into a fresh candidate directory under
 /// `<dirs.candidates>/<name>/<ulid>/`. Returns the absolute path
 /// to the candidate directory.

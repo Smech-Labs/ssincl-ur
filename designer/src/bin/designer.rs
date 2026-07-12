@@ -42,6 +42,7 @@ fn main() -> ExitCode {
         Some("license-export") => license_export(args),
         Some("license-import") => license_import(args),
         Some("license-gaps") => license_gaps(args),
+        Some("attestation-gaps") => attestation_gaps(args),
         Some("dashboard") => dashboard(args),
         Some("review") => review(args),
         Some("fmt") => fmt(args, false),
@@ -266,6 +267,21 @@ usage:
                                                       review queue; auto rows and human
                                                       (resolved) decisions are never
                                                       touched.
+    designer attestation-gaps <data-root> [--registry PATH] [--backfill]
+                                                      walk the canonical registry and report
+                                                      every keyed recipe (carrying
+                                                      upstream-key.asc) whose current source
+                                                      sha has no journal signature attestation
+                                                      -- never recorded, or gone stale after a
+                                                      version bump (a bump clones the recipe
+                                                      without re-fetching). With --backfill,
+                                                      each gap's source is re-fetched and
+                                                      re-verified against upstream-key.asc and
+                                                      the fact is recorded. PATH defaults to
+                                                      config.toml's canonical_recipes_root.
+                                                      Exits non-zero while gaps remain (or a
+                                                      backfill fails). See
+                                                      docs/design/upstream-signature-attestation.md.
     designer dashboard    <data-root>                  print a one-screen progress snapshot
                                                       (per-closure target counts, pending
                                                       proposals, open blocks, pending
@@ -2267,6 +2283,167 @@ fn license_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn attestation_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    let lead = leading_count(&args, 1);
+    let explicit_root = if lead == 1 { Some(args[0].clone()) } else { None };
+    let data_dir = match resolve_data_dir(explicit_root, "attestation-gaps") {
+        Ok(d) => d,
+        Err(code) => return code,
+    };
+    let mut registry_arg: Option<String> = None;
+    let mut do_backfill = false;
+    let mut i = lead;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--registry" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => registry_arg = Some(v.clone()),
+                    None => {
+                        eprintln!("designer attestation-gaps: --registry needs a value");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--backfill" => do_backfill = true,
+            other => {
+                eprintln!("designer attestation-gaps: unknown flag {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+
+    let dirs = DataDirs::at(&data_dir);
+    if !dirs.journal_path.is_file() {
+        eprintln!(
+            "designer attestation-gaps: no journal at {}; run `designer init` first \
+             or pass the right <data-root>",
+            dirs.journal_path.display()
+        );
+        return ExitCode::from(2);
+    }
+    let journal = match Journal::open_or_init(&dirs.journal_path) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("designer attestation-gaps: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let registry_root = match registry_arg {
+        Some(p) => std::path::PathBuf::from(p),
+        None => {
+            let from_cfg = Config::read(&dirs.config_path)
+                .ok()
+                .and_then(|c| c.canonical_recipes_root.clone())
+                .map(std::path::PathBuf::from);
+            match from_cfg {
+                Some(p) => p,
+                None => {
+                    eprintln!(
+                        "designer attestation-gaps: no canonical_recipes_root in {} and no \
+                         --registry given; pass --registry <canonical-root>",
+                        dirs.config_path.display()
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    };
+    let registry_toml = registry_root.join("registry.toml");
+    let names = match designer::reconcile::read_registered_recipe_names(&registry_toml) {
+        Ok(Some(n)) if !n.is_empty() => n,
+        Ok(_) => {
+            eprintln!(
+                "designer attestation-gaps: {} lists no recipes (missing or empty); \
+                 nothing to check",
+                registry_toml.display()
+            );
+            return ExitCode::from(2);
+        }
+        Err(e) => {
+            eprintln!(
+                "designer attestation-gaps: read {}: {e}",
+                registry_toml.display()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let reports = match designer::attestation_gaps::scan_attestation_gaps(
+        &journal,
+        &registry_root,
+        &names,
+        do_backfill,
+        &dirs,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("designer attestation-gaps: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    use designer::attestation_gaps::GapOutcome;
+    let short = |s: &str| s[..s.len().min(12)].to_string();
+    let (mut covered, mut gaps, mut backfilled, mut failed) = (0usize, 0usize, 0usize, 0usize);
+    for r in &reports {
+        match &r.outcome {
+            GapOutcome::Covered => covered += 1,
+            GapOutcome::Gap { .. } => {
+                gaps += 1;
+                println!("GAP     {}/{} {}", r.name, r.source_name, short(&r.sha256));
+            }
+            GapOutcome::Backfilled { key_fpr } => {
+                backfilled += 1;
+                println!(
+                    "RECORD  {}/{} {} <- {key_fpr}",
+                    r.name,
+                    r.source_name,
+                    short(&r.sha256)
+                );
+            }
+            GapOutcome::BackfillFailed { reason } => {
+                failed += 1;
+                eprintln!(
+                    "FAIL    {}/{} {}: {reason}",
+                    r.name,
+                    r.source_name,
+                    short(&r.sha256)
+                );
+            }
+        }
+    }
+
+    let keyed_sources = reports.len();
+    if keyed_sources == 0 {
+        eprintln!(
+            "designer attestation-gaps: no keyed recipes (carrying upstream-key.asc) under {}",
+            registry_root.display()
+        );
+        return ExitCode::from(2);
+    }
+    if do_backfill {
+        println!(
+            "attestation-gaps: {keyed_sources} keyed source(s) -- {covered} covered, \
+             {backfilled} backfilled, {failed} failed"
+        );
+        if failed > 0 {
+            return ExitCode::FAILURE;
+        }
+    } else {
+        println!(
+            "attestation-gaps: {keyed_sources} keyed source(s) -- {covered} covered, \
+             {gaps} gap(s). Re-run with --backfill to re-verify + record."
+        );
+        if gaps > 0 {
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
