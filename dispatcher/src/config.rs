@@ -398,6 +398,16 @@ impl Config {
                     });
                 }
             }
+            if let Some(url) = s.url.as_deref() {
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return Err(Error::ConfigInvalid {
+                        message: format!(
+                            "stage repo '{}' url must be http:// or https:// (got '{}')",
+                            s.name, url
+                        ),
+                    });
+                }
+            }
         }
         Ok(())
     }
@@ -550,6 +560,18 @@ pub enum StageRepoKind {
 pub struct StageRepoConfig {
     pub name: String,
     pub root: PathBuf,
+    /// Upstream URL when this repo is a REMOTE base consumed from a
+    /// federated peer (e.g. `http://pc-dad.lan:8082/Buildroot-2.5/`).
+    /// When set, `root` is the local mirror directory that
+    /// [`crate::sync_all`] (the `dispatch base-sync` subcommand)
+    /// populates by TUF-verifying the upstream and copying its signed
+    /// `pkgs/`+`data/` verbatim; `trust_root_path` pins the upstream's
+    /// `1.root.json`. When `None`, this is a local repo written by the
+    /// publisher, unchanged from the pre-federation behavior. The build
+    /// path never distinguishes the two: it reads `root` as a local
+    /// repo either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub trust_root_path: PathBuf,
     #[serde(default = "default_retention_days")]
     pub retention_days: u32,
@@ -713,6 +735,7 @@ mod tests {
         StageRepoConfig {
             name: name.into(),
             root: PathBuf::from(root),
+            url: None,
             trust_root_path: PathBuf::from("/tmp/trust"),
             retention_days: default_retention_days(),
             kind: StageRepoKind::Native,

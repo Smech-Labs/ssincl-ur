@@ -82,6 +82,9 @@ pub enum Error {
     #[error("closed-set check: {message}")]
     ClosedCheck { message: String },
 
+    #[error("base-sync: {message}")]
+    BaseSync { message: String },
+
     #[error("attestation: {message}")]
     Attestation { message: String },
 

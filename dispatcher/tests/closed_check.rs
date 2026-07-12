@@ -188,6 +188,7 @@ fn stage_cfg(name: &str, root: PathBuf) -> dispatcher::StageRepoConfig {
     dispatcher::StageRepoConfig {
         name: name.into(),
         root,
+        url: None,
         trust_root_path: PathBuf::from("/tmp/trust"),
         retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,

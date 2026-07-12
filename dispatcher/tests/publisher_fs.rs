@@ -253,6 +253,7 @@ fn from_stage_repo_configs_builds_publisher() {
     let cfg = vec![StageRepoConfig {
         name: "alpha".into(),
         root: dir.path().join("alpha"),
+        url: None,
         trust_root_path: dir.path().join("alpha/metadata/1.root.json"),
         retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,
@@ -673,6 +674,7 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
         StageRepoConfig {
             name: "with-key".into(),
             root: root.join("with-key"),
+            url: None,
             trust_root_path: root.join("with-key/metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -681,6 +683,7 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
             StageRepoConfig {
             name: "without-key".into(),
             root: root.join("without-key"),
+            url: None,
             trust_root_path: root.join("without-key/metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -725,6 +728,7 @@ fn with_tuf_signers_from_configs_rejects_invalid_seed() {
     let configs = vec![StageRepoConfig {
         name: "bad".into(),
         root: dir.path().to_path_buf(),
+        url: None,
         trust_root_path: dir.path().join("metadata/1.root.json"),
         retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,

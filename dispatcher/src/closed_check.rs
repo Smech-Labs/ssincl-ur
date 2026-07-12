@@ -447,6 +447,7 @@ mod tests {
         StageRepoConfig {
             name: name.into(),
             root,
+            url: None,
             trust_root_path: PathBuf::from("/dev/null"),
             retention_days: 7,
             kind: crate::config::StageRepoKind::Native,

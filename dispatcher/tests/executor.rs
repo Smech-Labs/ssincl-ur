@@ -125,6 +125,7 @@ fn build_fixture() -> Fixture {
     let stage_repos = vec![StageRepoConfig {
         name: "test-stage".into(),
         root: dir.path().join("stage"),
+        url: None,
         trust_root_path: dir.path().join("stage/metadata/1.root.json"),
         retention_days: 30,
         kind: StageRepoKind::Native,

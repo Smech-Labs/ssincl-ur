@@ -100,6 +100,7 @@ fn build_fixture() -> Fixture {
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
+            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
             retention_days: 30,
             // Default the fixture to a real signing key so the worker
@@ -262,6 +263,7 @@ fn demo_worker_rejects_missing_signing_key() {
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
+            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -417,6 +419,7 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
+            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -499,6 +502,7 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
+            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -557,6 +561,7 @@ fn demo_worker_real_pipeline_requires_signing_key() {
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root,
+            url: None,
             trust_root_path: tmp.path().join("metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -734,6 +739,7 @@ needed = []
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
+            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -1015,6 +1021,7 @@ needed = []
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
+            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,

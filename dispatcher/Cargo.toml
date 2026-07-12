@@ -42,6 +42,10 @@ sha2 = { workspace = true }
 pkg-tuf = { path = "../pkg-tuf" }
 pkg-sign = { path = "../pkg-sign" }
 pkg-format = { path = "../pkg-format" }
+# Remote-repo transport for `dispatch base-sync`: TUF-verified metadata
+# + sha-verified content-addressed blob fetch, to mirror an upstream
+# release repo (Buildroot-N.5 / Base / Common) into a local build base.
+pkg-fetch-blob = { path = "../pkg-fetch-blob" }
 pkg-resolve = { path = "../pkg-resolve" }
 pkg-sysroot = { path = "../pkg-sysroot" }
 repo-layout = { path = "../repo-layout" }

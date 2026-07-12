@@ -3141,6 +3141,7 @@ mod tests {
         StageRepoConfig {
             name: "test".into(),
             root: PathBuf::from("/tmp/stub"),
+            url: None,
             trust_root_path: PathBuf::from("/tmp/stub/metadata/1.root.json"),
             retention_days: 30,
             kind: crate::config::StageRepoKind::Native,
