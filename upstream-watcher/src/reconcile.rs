@@ -109,7 +109,13 @@ pub fn reconcile(db: &Db, roots: &[PathBuf], now: &str) -> Result<ReconcileRepor
             None => {
                 // infer joins recipe_root + name, so hand it the dir's parent.
                 let parent = recipe_dir.parent().unwrap_or(recipe_dir);
-                let (state, backend, param, extra) = classify(infer(parent, name)?);
+                let (mut state, backend, param, extra) = classify(infer(parent, name)?);
+                // An interior crate library (`rust-*`) is root-derived via
+                // rust_plan, never reputation-bumped: record it rust-managed
+                // (backend still inferred, for the record) so it never polls.
+                if name.starts_with("rust-") {
+                    state = WatchState::RustManaged;
+                }
                 let row = UpstreamRow::discovered(
                     name.clone(),
                     recipe_dir_s,
@@ -470,6 +476,11 @@ mod tests {
         let crate_row = db.get("rust-rustix").unwrap().unwrap();
         assert_eq!(crate_row.backend, "cratesio");
         assert_eq!(crate_row.backend_param.as_deref(), Some("rustix"));
+        // An interior `rust-*` crate is rust-managed (root-derived), not
+        // polled -- backend is still inferred and recorded.
+        assert_eq!(crate_row.state, WatchState::RustManaged);
+        // A non-`rust-*` github source stays a normal watched row.
+        assert_eq!(db.get("rhash").unwrap().unwrap().state, WatchState::Watched);
     }
 
     #[test]

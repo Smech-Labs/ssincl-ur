@@ -18,7 +18,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::Error;
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -26,6 +26,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (3, include_str!("../migrations/0003_regeneration.sql")),
     (4, include_str!("../migrations/0004_base_release.sql")),
     (5, include_str!("../migrations/0005_version_transforms.sql")),
+    (6, include_str!("../migrations/0006_rust_managed.sql")),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +36,7 @@ pub struct Event {
     pub detail: String,
 }
 
-/// Whether a row is polled, or one of the two opt-out states.
+/// Whether a row is polled, or one of the opt-out / managed states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchState {
     /// Polled on its interval.
@@ -45,6 +46,11 @@ pub enum WatchState {
     Unwatchable,
     /// A curator turned watching off, with a reason; never polls.
     Disabled,
+    /// An interior Rust crate library (a `rust-*` recipe): its version is
+    /// derived from a consumer root's `Cargo.lock` via `rust_plan`, never
+    /// a crates.io "latest". Never polled; covered, not drift. See
+    /// `docs/design/rust-packaging.md`.
+    RustManaged,
 }
 
 impl WatchState {
@@ -53,6 +59,7 @@ impl WatchState {
             WatchState::Watched => "watched",
             WatchState::Unwatchable => "unwatchable",
             WatchState::Disabled => "disabled",
+            WatchState::RustManaged => "rustmanaged",
         }
     }
 
@@ -60,6 +67,7 @@ impl WatchState {
         match s {
             "unwatchable" => WatchState::Unwatchable,
             "disabled" => WatchState::Disabled,
+            "rustmanaged" => WatchState::RustManaged,
             _ => WatchState::Watched,
         }
     }
@@ -799,6 +807,47 @@ mod tests {
         let bash = db.get("bash").unwrap().unwrap();
         assert_eq!(bash.state, WatchState::Disabled);
         assert_eq!(bash.disable_reason.as_deref(), Some("tracking a fork by hand"));
+    }
+
+    #[test]
+    fn migration_0006_reclassifies_interior_crate_rows() {
+        let db = Db::open_in_memory().unwrap();
+        // Simulate pre-migration rows: an interior crate marked watched, an
+        // operator-disabled interior crate, and a non-crate watched row.
+        db.insert_if_absent(&UpstreamRow::discovered(
+            "rust-serde",
+            "/r/rust-serde",
+            WatchState::Watched,
+            "cratesio",
+            Some("serde".into()),
+            None,
+            "now",
+        ))
+        .unwrap();
+        db.insert_if_absent(&UpstreamRow::discovered(
+            "rust-openssl",
+            "/r/rust-openssl",
+            WatchState::Disabled,
+            "cratesio",
+            Some("openssl".into()),
+            None,
+            "now",
+        ))
+        .unwrap();
+        db.insert_if_absent(&discovered("zlib")).unwrap();
+        // Re-apply the backlog migration (idempotent data UPDATE).
+        db.conn.execute_batch(MIGRATIONS[5].1).unwrap();
+        assert_eq!(
+            db.get("rust-serde").unwrap().unwrap().state,
+            WatchState::RustManaged
+        );
+        // A disabled interior row keeps its operator decision.
+        assert_eq!(
+            db.get("rust-openssl").unwrap().unwrap().state,
+            WatchState::Disabled
+        );
+        // A non-crate row is untouched.
+        assert_eq!(db.get("zlib").unwrap().unwrap().state, WatchState::Watched);
     }
 
     #[test]

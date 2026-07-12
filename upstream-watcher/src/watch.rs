@@ -39,6 +39,11 @@ pub enum Outcome {
         receipt: SubmitReceipt,
         flag: Option<BranchEvidence>,
     },
+    /// An interior Rust crate (`rust-*`): its version is derived from a
+    /// consumer root's Cargo.lock via rust_plan, so a reputation bump is
+    /// suppressed. last_seen is left untouched. Reached only by the
+    /// defense-in-depth guard (the scheduler never polls these rows).
+    RustManaged { name: String },
 }
 
 /// One scheduler iteration's result for one upstream.
@@ -226,6 +231,17 @@ fn submit_observed_store(
     // designer's own recipe-name check catches a mismatched
     // hand-built one.
     let name = upstream_name(config)?;
+    // Defense in depth: an interior crate (`rust-*`) is root-derived via
+    // rust_plan, never reputation-bumped. The scheduler already skips these
+    // (they are rust-managed, not watched), but the one-shot `bump` CLI and
+    // the cve-watcher forced-version path also reach here -- short-circuit
+    // before any fetch/handoff and without advancing last_seen.
+    if name.starts_with("rust-") {
+        progress("rust-managed: interior crate; version derived from consumer roots, not bumped");
+        return Ok(Outcome::RustManaged {
+            name: name.to_string(),
+        });
+    }
     progress(&format!(
         "observed: {} ({})",
         observed.raw, observed.artifact_url
@@ -684,6 +700,7 @@ fn outcome_fields(result: &Result<Outcome, Error>) -> (String, String, bool) {
                 Outcome::OffTrack { .. } => "off-track",
                 Outcome::AlreadyCurrent { .. } => "already-current",
                 Outcome::Submitted { .. } => "submitted",
+                Outcome::RustManaged { .. } => "rust-managed",
             };
             let flagged = matches!(o, Outcome::Submitted { flag: Some(_), .. });
             (kind.to_string(), describe(o), flagged)
@@ -774,6 +791,9 @@ fn describe(outcome: &Outcome) -> String {
                 None => String::new(),
             }
         ),
+        Outcome::RustManaged { name } => {
+            format!("{name} is rust-managed; version derived from consumer roots, not bumped")
+        }
     }
 }
 
@@ -1355,6 +1375,36 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         for needle in ["observed: v1.2.3", "bump:", "repo-1.2.3.tar.gz", "sha256:"] {
             assert!(all.contains(needle), "missing {needle:?} in {all}");
         }
+    }
+
+    #[test]
+    fn submit_once_short_circuits_an_interior_rust_crate() {
+        let dir = tempdir().unwrap();
+        let base = dir.path();
+        // A recipe whose terminal dir name is `rust-*` is an interior crate.
+        std::fs::create_dir_all(base.join("rust-foo")).unwrap();
+        std::fs::write(base.join("rust-foo/recipe.toml"), RECIPE).unwrap();
+        let mut cfg = github_cfg(base);
+        cfg.recipe_dir = base.join("rust-foo");
+        let e = WatchEntry {
+            name: "rust-foo".into(),
+            closure: "upstream-bumps-common".into(),
+            upstream_note: "https://crates.io/crates/foo".into(),
+            track: None,
+            pack: None,
+            config: cfg,
+            origin: "upstream-watcher".into(),
+        };
+        // Poll observes a new version; the guard must fire before any fetch
+        // or handoff, even though a reputation bump would otherwise proceed.
+        let fetcher = SeqFetcher::new(&[(200, &release("v9.9.9"))]);
+        let h = MockHandoff::new();
+        let outcome = submit_once_with(&e, &fetcher, &StaticBytes(b""), &h, &mut |_| {}).unwrap();
+        assert!(matches!(outcome, Outcome::RustManaged { .. }));
+        // No candidate handed off; last_seen untouched (the row stays quiet
+        // and never reads as "already current").
+        assert_eq!(h.count(), 0);
+        assert!(load(&e.config.state_root, "rust-foo").unwrap().is_none());
     }
 
     #[test]

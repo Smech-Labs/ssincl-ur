@@ -145,6 +145,9 @@ pub struct Counts {
     pub watched: usize,
     pub unwatchable: usize,
     pub disabled: usize,
+    /// Interior `rust-*` crates: root-derived via rust_plan, never polled.
+    /// Covered, not drift -- their own coverage class.
+    pub rust_managed: usize,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -154,7 +157,7 @@ pub struct UpstreamRow {
     /// the `<root>/recipes/<registry>/recipes/<name>` layout. `None` when
     /// the path does not fit that shape.
     pub registry: Option<String>,
-    /// `watched` | `unwatchable` | `disabled`.
+    /// `watched` | `unwatchable` | `disabled` | `rustmanaged`.
     pub state: String,
     /// e.g. `github rhash/RHash`, `anitya gnupg2`, `index <url>`, `none`.
     pub backend: String,
@@ -227,6 +230,7 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
         watched: 0,
         unwatchable: 0,
         disabled: 0,
+        rust_managed: 0,
     };
     let mut upstreams: Vec<UpstreamRow> = rows
         .into_iter()
@@ -234,6 +238,7 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
             match r.state.as_str() {
                 "disabled" => counts.disabled += 1,
                 "unwatchable" => counts.unwatchable += 1,
+                "rustmanaged" => counts.rust_managed += 1,
                 _ => counts.watched += 1,
             }
             let backend = backend_label(&r);
@@ -422,7 +427,11 @@ fn registry_of(recipe_dir: &str) -> Option<String> {
 fn row_rank(r: &UpstreamRow) -> u8 {
     match r.state.as_str() {
         "unwatchable" => 0,
-        "disabled" => 6,
+        // rust-managed rows are a large, calm, expected class (interior
+        // crates, never polled); sink them near disabled, above nothing
+        // actionable.
+        "rustmanaged" => 6,
+        "disabled" => 7,
         _ => {
             if r.outcome == "error" {
                 1
@@ -529,20 +538,24 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
         let conn = db(root);
-        // healthy watched, behind watched, unwatchable, disabled.
+        // healthy watched, behind watched, unwatchable, rust-managed, disabled.
         insert(&conn, "zlib", "watched", "github", Some("madler/zlib"), None, None, Some("unchanged"), Some(1_999_900), None, None, None);
         insert(&conn, "acl", "watched", "anitya", Some("acl"), None, None, Some("submitted"), Some(1_999_950), Some("2.3.2"), Some(185_600), Some("01TGTACL"));
         insert(&conn, "filesystem", "unwatchable", "none", None, None, None, None, None, None, None, None);
+        insert(&conn, "rust-serde", "rustmanaged", "cratesio", Some("serde"), None, None, None, None, None, None, None);
         insert(&conn, "bash", "disabled", "anitya", Some("bash"), None, Some("tracking a fork"), None, None, None, None, None);
         drop(conn);
 
         let v = load_upstreams(root, 2_000_000).unwrap().unwrap();
-        assert_eq!(v.counts, Counts { watched: 2, unwatchable: 1, disabled: 1 });
+        assert_eq!(
+            v.counts,
+            Counts { watched: 2, unwatchable: 1, disabled: 1, rust_managed: 1 }
+        );
         // One list: unwatchable (needs decision) -> behind -> healthy ->
-        // disabled (bottom).
+        // rust-managed (calm) -> disabled (bottom).
         assert_eq!(
             v.upstreams.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(),
-            vec!["filesystem", "acl", "zlib", "bash"]
+            vec!["filesystem", "acl", "zlib", "rust-serde", "bash"]
         );
         let acl = &v.upstreams[1];
         assert_eq!(acl.state, "watched");

@@ -484,6 +484,9 @@ fn report_outcome(outcome: Outcome) {
             }
             println!("state:    last_seen advanced to {observed}");
         }
+        Outcome::RustManaged { name } => {
+            println!("verdict:  {name} is rust-managed; version derived from consumer roots via rust_plan, not bumped");
+        }
     }
 }
 
@@ -920,6 +923,7 @@ fn list_cmd(args: &[String]) -> Result<(), Failure> {
         WatchState::Unwatchable => 0,
         WatchState::Disabled => 1,
         WatchState::Watched => 2,
+        WatchState::RustManaged => 3,
     };
     let mut rows = rows;
     rows.sort_by_key(|r| (order(r.state), r.name.clone()));

@@ -161,11 +161,36 @@ in its pkg-meta. Those requires drive the rebuild graph but never gate
 
 ## Version freshness and overrides
 
-The distro tracks newest-compatible crates: crates.io is watched (see
-[`../components/upstream-watcher.md`](../components/upstream-watcher.md)),
-and a newer crate version bumps its crate package like any other upstream.
-A consumer adopts the newer crate by updating its pinned lock and
-rebuilding; the hash ripple then keeps the transitive graph consistent.
+Interior crate packages (the `rust-<crate>` libraries) are **not**
+independently version-bumped. An interior crate has no meaningful "latest":
+its correct version is whatever a consumer *root* application's `Cargo.lock`
+resolves, and two roots may legitimately pin different versions of the same
+crate (ca-trust pins `generic-array 0.14.7`; another tool may pin `1.x`).
+Bumping an interior crate to crates.io `max_stable` on reputation produces a
+version no consumer asked for -- and, across a coordinated ecosystem move
+(e.g. the RustCrypto 0.10 -> 0.11 series), a whole semver-incompatible
+closure the roots cannot use.
+
+Interior crates are therefore **root-derived**. The
+[`upstream-watcher`](../components/upstream-watcher.md) marks every `rust-*`
+recipe *rust-managed* -- it is never polled or reputation-bumped. Versions
+flow from the roots: when a root application (a `crate-type=bin` tool with
+its own `Cargo.lock`) ships a new release, the watcher regenerates that
+root's entire crate closure through the designer `rust_plan` engine, which
+runs `cargo metadata` over the new lock and re-emits each `rust-<crate>`
+recipe at the lock-pinned version and feature set. A consumer adopts a newer
+crate only by advancing its own lock; the hash ripple then keeps the
+transitive graph consistent.
+
+Two roots that pin different *major* versions of one crate both regenerate a
+recipe named `rust-<crate>` (the name carries no version), so they collide
+on package identity. Resolving that collision is the feature-set-qualified
+package problem noted under [Feature sets](#feature-sets) above (the identity
+must encode the version/feature variant); until it lands, the designer's
+per-registry pin rejects the second version and the watcher surfaces the
+conflict rather than overwriting. Interior-crate CVE fixes flow the same way
+-- through a root advancing its lock past the fixed version, never by editing
+a lock or bumping the crate directly.
 
 A recipe pins or excludes a specific crate version with a recorded
 override:
@@ -203,8 +228,9 @@ the engine before the crates the engine must then rebuild.
 - [`autobuilder-rebuild`](../components/autobuilder-rebuild.md) and
   `bump-watcher` -- the generalized (soname + rustlib) drift scan detects
   obsolete `.rlib` linkage and rebuilds consumers.
-- [`upstream-watcher`](../components/upstream-watcher.md) -- the crates.io
-  source kind bumps crate packages.
+- [`upstream-watcher`](../components/upstream-watcher.md) -- marks `rust-*`
+  interior crates rust-managed (never reputation-bumped) and regenerates a
+  root's crate closure via `rust_plan` on a new root release.
 - [`pkg-sandbox`](../components/pkg-sandbox.md) -- crate compiles and
   `build.rs` execution run under `NetMode::None`.
 
