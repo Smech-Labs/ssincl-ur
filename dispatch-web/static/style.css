@@ -540,11 +540,15 @@ table.upstreams td.backend { color: var(--fg-mute); }
    percentages summing to 100 so fixed layout fills evenly -- no column
    hogs the slack, none wrap. Cols: 1 upstream 2 status 3 version 4 behind
    5 target. */
-table.upstreams th:nth-child(1), table.upstreams td:nth-child(1) { width: 36%; }
-table.upstreams th:nth-child(2), table.upstreams td:nth-child(2) { width: 15%; }
-table.upstreams th:nth-child(3), table.upstreams td:nth-child(3) { width: 25%; }
-table.upstreams th:nth-child(4), table.upstreams td:nth-child(4) { width: 8%; }
-table.upstreams th:nth-child(5), table.upstreams td:nth-child(5) { width: 16%; }
+/* Six columns: upstream | registry | status | version | behind | target.
+   version carries "old -> new" and needs the most room; registry/behind
+   hold a short token; target is a short hash link. */
+table.upstreams th:nth-child(1), table.upstreams td:nth-child(1) { width: 26%; }
+table.upstreams th:nth-child(2), table.upstreams td:nth-child(2) { width: 8%; }
+table.upstreams th:nth-child(3), table.upstreams td:nth-child(3) { width: 17%; }
+table.upstreams th:nth-child(4), table.upstreams td:nth-child(4) { width: 29%; }
+table.upstreams th:nth-child(5), table.upstreams td:nth-child(5) { width: 7%; }
+table.upstreams th:nth-child(6), table.upstreams td:nth-child(6) { width: 13%; }
 .up-name { cursor: pointer; text-decoration: underline dotted; }
 ul.up-events-list { margin: 0.3em 0; }
 .up-events h3 { margin: 0.6em 0 0.2em; }
