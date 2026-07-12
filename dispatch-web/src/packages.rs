@@ -211,6 +211,15 @@ struct TargetsFile {
     signed: TargetsSigned,
 }
 
+/// The cold full-history index (`metadata/archive.json`): the complete
+/// `pkgs/.../pkg-meta` target map, from which the packages view reads every
+/// version. Not a signed role -- a plain `{"targets": {...}}` blob.
+#[derive(Debug, Deserialize)]
+struct ArchiveFile {
+    #[serde(default)]
+    targets: BTreeMap<String, TargetMeta>,
+}
+
 #[derive(Debug, Deserialize)]
 struct TargetsSigned {
     #[serde(default)]
@@ -348,8 +357,19 @@ fn read_repo(spec: &RepoSpec<'_>) -> Result<(RepoInclusionView, TargetsFile), St
     }
     let raw = std::fs::read(&targets_path)
         .map_err(|e| format!("read {}: {e}", targets_path.display()))?;
-    let parsed: TargetsFile = serde_json::from_slice(&raw)
+    let mut parsed: TargetsFile = serde_json::from_slice(&raw)
         .map_err(|e| format!("parse {}: {e}", targets_path.display()))?;
+    // targets.json now carries only the current pinned set; the full version
+    // history moved to archive.json. Overlay the archive's map so the packages
+    // view shows every version. Fall back to targets.json (a pre-split repo, or
+    // an unreadable archive) rather than failing. tuf_version/expires stay from
+    // the signed targets.json.
+    let archive_path = spec.metadata_dir.join("archive.json");
+    if let Ok(bytes) = std::fs::read(&archive_path) {
+        if let Ok(archive) = serde_json::from_slice::<ArchiveFile>(&bytes) {
+            parsed.signed.targets = archive.targets;
+        }
+    }
     Ok((
         RepoInclusionView {
             name: spec.name.to_string(),

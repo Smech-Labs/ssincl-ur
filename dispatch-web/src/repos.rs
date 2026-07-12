@@ -137,6 +137,15 @@ struct TargetsSigned {
     targets: BTreeMap<String, serde_json::Value>,
 }
 
+/// The cold full-history index (`metadata/archive.json`): the complete target
+/// map, tallied for the package/subpackage/version counts. A plain
+/// `{"targets": {...}}` blob, not a signed role.
+#[derive(Debug, Deserialize)]
+struct ArchiveFile {
+    #[serde(default)]
+    targets: BTreeMap<String, serde_json::Value>,
+}
+
 pub fn load_view(repo_root: &Path) -> Result<ReposView, String> {
     if !repo_root.is_dir() {
         return Err(format!(
@@ -359,7 +368,16 @@ fn summarise_repo(
         .map_err(|e| format!("read {}: {e}", targets_path.display()))?;
     let parsed: TargetsFile = serde_json::from_slice(&raw)
         .map_err(|e| format!("parse {}: {e}", targets_path.display()))?;
-    let (packages, subpackages, versions) = tally(&parsed.signed.targets);
+    // Count over the full history (archive.json) so version totals reflect
+    // every published N-V-R, not just the current pinned set in targets.json.
+    // Fall back to targets.json for a pre-split repo or an unreadable archive.
+    let mut targets = parsed.signed.targets;
+    if let Ok(bytes) = std::fs::read(metadata_dir.join("archive.json")) {
+        if let Ok(archive) = serde_json::from_slice::<ArchiveFile>(&bytes) {
+            targets = archive.targets;
+        }
+    }
+    let (packages, subpackages, versions) = tally(&targets);
     Ok(RepoSummaryView {
         name: name.to_string(),
         metadata_dir: metadata_dir.display().to_string(),
@@ -463,6 +481,34 @@ mod tests {
         // m4 contributes three subpackages: main, lang/bg, lang/cs.
         assert_eq!(gnm.subpackages, 3);
         assert_eq!(gnm.versions, 3);
+    }
+
+    #[test]
+    fn summary_counts_full_history_from_archive_json() {
+        let d = tempfile::tempdir().unwrap();
+        // Current set (targets.json): one version, tuf version 5.
+        write_repo(
+            d.path(),
+            "Base",
+            r#"{"signed":{"version":5,"expires":"2099-01-01T00:00:00Z","targets":{
+                "pkgs/m4/bin/1.4.20/1/x86_64/pkg-meta":{}}}}"#,
+        );
+        // Full history (archive.json): three versions.
+        let meta = d.path().join("Base").join("metadata");
+        fs::write(
+            meta.join("archive.json"),
+            r#"{"schema":1,"targets":{
+                "pkgs/m4/bin/1.4.18/1/x86_64/pkg-meta":{},
+                "pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta":{},
+                "pkgs/m4/bin/1.4.20/1/x86_64/pkg-meta":{}}}"#,
+        )
+        .unwrap();
+
+        let v = load_view(d.path()).unwrap();
+        let base = &v.repos[0];
+        assert_eq!(base.versions, 3, "versions count over archive history");
+        assert_eq!(base.packages, 1);
+        assert_eq!(base.tuf_version, 5, "tuf_version still from signed targets.json");
     }
 
     #[test]
