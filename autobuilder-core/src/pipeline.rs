@@ -623,7 +623,7 @@ pub fn run_with_progress(
     // docs/design/rustlib-capability.md.
     crate::rustlib_autodep::apply_rustlib_autodep(
         &mut manifests,
-        &config.work_root,
+        &target_root,
         config.sysroot.as_deref(),
         &identity.arch,
         &tree.recipe.rust.features,

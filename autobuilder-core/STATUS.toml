@@ -4,6 +4,20 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-07-12"
 notes = """
+2026-07-12: FIX rustlib_autodep read the wrong Cargo.toml under [build] subdir.
+apply_rustlib_autodep was passed config.work_root (the unpacked source root) instead
+of build_target_root (work_root/subdir). For a workspace-member build that root is the
+VIRTUAL workspace manifest (no [package]) -> parse fails -> the crate shipped an EMPTY
+[deps.requires], so consumers got NO transitive rustlib staging and their rustc hit
+E0463 "can't find crate for <dep>" (the dep's own deps were absent). Surfaced live:
+rust-pkg-format shipped no requires; rust-pkg-resolve/-strip/-classify/etc. failed to
+link it. Fix: pass &target_root (the same subdir-aware root probe-select/snapshot/
+license already use). Crates already built under subdir that carry deps (pkg-format,
+pkg-state, autobuilder-patch, elf-read) need a release bump to re-emit correct requires;
+no-dep crates (repo-layout, deploy-env, triggers-core) were already correct. Token is
+unaffected (release + requires table are not token inputs). cargo test -p
+autobuilder-core green (435).
+
 2026-07-12: [build] subdir knob -- build a subdirectory (workspace member) of
 the unpacked source instead of its root. RawBuild/BuildSection/BuildOverrides
 gained subdir: Option<String> (validated relative, no `..`, non-empty ->
