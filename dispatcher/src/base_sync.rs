@@ -1,24 +1,33 @@
-//! `dispatch base-sync`: mirror a remote (federated) stage repo into a
-//! local build base.
+//! Federated upstream fetch: mirror a remote (federated) release repo into
+//! a local build base.
 //!
-//! For each configured stage repo carrying a `url`, TUF-verify the
-//! upstream release repo against the operator-pinned `1.root.json`
-//! (`trust_root_path`) and copy its signed `pkgs/.../pkg-meta`
-//! manifests plus the content-addressed `data/` blobs they reference
-//! into the repo's local `root`. Every manifest is verified against the
-//! signed `targets.json`, and every blob against its own sha256, so the
-//! mirror holds upstream's bytes verbatim -- the byte-for-byte reuse the
-//! federated build base depends on. The build path (floor + sysroot
-//! assembly) then reads `root` as an ordinary local repo, unaware it
-//! came from a peer.
+//! For each configured stage repo carrying a `url`, TUF-verify the upstream
+//! against the operator-pinned `1.root.json` (`trust_root_path`), then bring
+//! its signed `pkgs/.../pkg-meta` manifests + the content-addressed blobs
+//! they reference into two places:
 //!
-//! Only `pkgs/` and `data/` are mirrored -- the two trees the floor and
-//! sysroot assembly read. The upstream `metadata/` (TUF) is consumed
-//! live during the sync for verification and is not copied; the local
-//! mirror is validated by `repo_server::Repo::validate`, which walks
-//! `pkgs/`+`data/`, not `metadata/`.
+//! - **Cache** -- payload blobs land once in a content-addressed cache
+//!   (`<state_dir>/upstream-cache/<sha[:2]>/<sha[2:4]>/<sha>`, the
+//!   `autobuilder_core::cache_path` layout), deduped across every upstream:
+//!   a blob shared by `Base` and `Buildroot-2.5` is downloaded once.
+//! - **View** -- a per-upstream repo-shaped tree at the repo's `root`
+//!   (`<state_dir>/upstream/<name>/`): `pkgs/.../pkg-meta` written directly,
+//!   `data/<sha shards>/<sha>` **hardlinked** from the cache blob (same
+//!   filesystem, immutable content -> shared storage at zero cost, OS
+//!   refcounted). The build path (floor + sysroot assembly) reads the view
+//!   as an ordinary local repo, unaware it came from a peer.
+//!
+//! Every manifest is verified against the signed `targets.json` and every
+//! blob against its own sha256, so the bytes are upstream's verbatim -- the
+//! byte-for-byte reuse the federated build base depends on. Only
+//! build-relevant subpackage classes are mirrored (see
+//! [`SKIP_SUBPKG_CLASSES`]). `repo_server::Repo::validate` gates each view.
+//!
+//! This is the shared fetch primitive: `dispatch base-sync` (the manual
+//! trigger) and the daemon's federation poll loop both call [`sync_all`].
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use crate::Error;
 use crate::config::{Config, StageRepoConfig};
@@ -48,22 +57,27 @@ fn subpkg_class(key: &str) -> Option<&str> {
     key.split('/').nth(2)
 }
 
+/// The content-addressed upstream blob cache under a daemon `state_dir`.
+pub fn cache_root_for(state_dir: &Path) -> std::path::PathBuf {
+    state_dir.join("upstream-cache")
+}
+
 /// Per-repo outcome of a base-sync pass.
 pub struct RepoSyncReport {
     pub name: String,
     pub url: String,
-    /// pkg-meta manifests fetched + written this pass.
+    /// pkg-meta manifests fetched + written to the view this pass.
     pub manifests: usize,
-    /// Payload blobs downloaded this pass (absent from the mirror).
+    /// Payload blobs downloaded into the cache this pass (cache miss).
     pub blobs_fetched: usize,
-    /// Payload blobs already present in the mirror (skipped).
-    pub blobs_present: usize,
+    /// Payload blobs already in the cache or view (no download).
+    pub blobs_reused: usize,
     /// pkg-metas skipped as non-build-relevant subpackage classes
     /// (debug/debugsrc/doc/man/info/lang/sources).
     pub skipped: usize,
     pub bytes_fetched: u64,
     /// Post-sync `Repo::validate` counts -- both must be zero for a
-    /// coherent mirror.
+    /// coherent view.
     pub validate_missing: usize,
     pub validate_orphan: usize,
 }
@@ -73,7 +87,9 @@ pub struct SyncReport {
     pub repos: Vec<RepoSyncReport>,
 }
 
-/// Mirror every `[[stage_repos]]` entry that declares a `url`.
+/// Fetch every `[[stage_repos]]` entry that declares a `url` into the shared
+/// cache + its per-upstream view. Blobs dedupe across upstreams via the
+/// content-addressed cache under `<state_dir>/upstream-cache`.
 pub fn sync_all(cfg: &Config) -> Result<SyncReport, Error> {
     let remotes: Vec<&StageRepoConfig> =
         cfg.stage_repos.iter().filter(|s| s.url.is_some()).collect();
@@ -84,14 +100,15 @@ pub fn sync_all(cfg: &Config) -> Result<SyncReport, Error> {
                 .into(),
         });
     }
+    let cache_root = cache_root_for(&cfg.state_dir);
     let mut repos = Vec::with_capacity(remotes.len());
     for s in remotes {
-        repos.push(sync_one(s)?);
+        repos.push(sync_one(s, &cache_root)?);
     }
     Ok(SyncReport { repos })
 }
 
-fn sync_one(s: &StageRepoConfig) -> Result<RepoSyncReport, Error> {
+fn sync_one(s: &StageRepoConfig, cache_root: &Path) -> Result<RepoSyncReport, Error> {
     let url = s.url.as_deref().expect("filtered to url.is_some()");
 
     let root_bytes = std::fs::read(&s.trust_root_path).map_err(|e| Error::BaseSync {
@@ -114,13 +131,14 @@ fn sync_one(s: &StageRepoConfig) -> Result<RepoSyncReport, Error> {
         })?
         .with_max_bytes(BASE_SYNC_MAX_BLOB_BYTES);
 
-    std::fs::create_dir_all(&s.root).map_err(|e| Error::BaseSync {
-        message: format!("{}: create mirror dir {}: {e}", s.name, s.root.display()),
+    let view_root = &s.root;
+    std::fs::create_dir_all(view_root).map_err(|e| Error::BaseSync {
+        message: format!("{}: create view dir {}: {e}", s.name, view_root.display()),
     })?;
 
     let mut manifests = 0usize;
     let mut blobs_fetched = 0usize;
-    let mut blobs_present = 0usize;
+    let mut blobs_reused = 0usize;
     let mut bytes_fetched = 0u64;
     let mut skipped = 0usize;
     let mut seen_blobs: BTreeSet<String> = BTreeSet::new();
@@ -141,21 +159,13 @@ fn sync_one(s: &StageRepoConfig) -> Result<RepoSyncReport, Error> {
             .map_err(|e| Error::BaseSync {
                 message: format!("{}: fetch/verify {key}: {e}", s.name),
             })?;
-        // The TUF key IS the repo-relative path; write it verbatim.
-        let dest = s.root.join(key);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| Error::BaseSync {
-                message: format!("{}: create {}: {e}", s.name, parent.display()),
-            })?;
-        }
-        repo_layout::atomic_write(&dest, &bytes).map_err(|e| Error::BaseSync {
-            message: format!("{}: write {}: {e}", s.name, dest.display()),
-        })?;
+        // The TUF key IS the repo-relative path; write it into the view.
+        let dest = view_root.join(key);
+        write_atomic_mkdir(&dest, &bytes, &s.name)?;
         manifests += 1;
 
-        // Fetch the payload blob this manifest references (content-
-        // addressed; one blob may back several manifests, so dedup and
-        // skip anything already on disk).
+        // Resolve the payload blob (content-addressed; one blob may back
+        // several manifests, so dedup within this pass).
         let manifest = pkg_format::parse(&bytes).map_err(|e| Error::BaseSync {
             message: format!("{}: parse {key}: {e}", s.name),
         })?;
@@ -163,34 +173,42 @@ fn sync_one(s: &StageRepoConfig) -> Result<RepoSyncReport, Error> {
         if !seen_blobs.insert(sha.clone()) {
             continue;
         }
-        let blob_dest = repo_layout::data_path(&s.root, &sha).map_err(|e| Error::BaseSync {
+        let view_blob = repo_layout::data_path(view_root, &sha).map_err(|e| Error::BaseSync {
             message: format!("{}: invalid payload sha256 {sha} in {key}: {e}", s.name),
         })?;
-        if blob_dest.exists() {
-            blobs_present += 1;
-            continue;
-        }
-        if let Some(parent) = blob_dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| Error::BaseSync {
-                message: format!("{}: create {}: {e}", s.name, parent.display()),
+        let cache_blob =
+            autobuilder_core::cache_path(cache_root, &sha).map_err(|e| Error::BaseSync {
+                message: format!("{}: cache path for {sha}: {e}", s.name),
             })?;
+
+        // Download into the shared cache only on a cache miss (dedup across
+        // upstreams). fetch_to streams through a sha256 verifier and only
+        // lands the bytes once the body EOFs with the expected hash.
+        if cache_blob.exists() {
+            blobs_reused += 1;
+        } else {
+            mkdir_parent(&cache_blob, &s.name)?;
+            let n =
+                pkg_fetch_blob::fetch_to(&store, &sha, &cache_blob).map_err(|e| Error::BaseSync {
+                    message: format!("{}: fetch payload {sha}: {e}", s.name),
+                })?;
+            blobs_fetched += 1;
+            bytes_fetched += n;
         }
-        // fetch_to streams through a sha256 verifier and only lands the
-        // bytes at blob_dest once the body EOFs with the expected hash.
-        let n = pkg_fetch_blob::fetch_to(&store, &sha, &blob_dest).map_err(|e| Error::BaseSync {
-            message: format!("{}: fetch payload {sha}: {e}", s.name),
-        })?;
-        blobs_fetched += 1;
-        bytes_fetched += n;
+
+        // Link the cache blob into this upstream's view (idempotent).
+        if !view_blob.exists() {
+            link_into_view(&cache_blob, &view_blob, &s.name)?;
+        }
     }
 
-    // Gate: the mirror must validate as a coherent local repo -- every
+    // Gate: the view must validate as a coherent local repo -- every
     // pkg-meta's payload present, no unreferenced blobs.
-    let repo = repo_server::Repo::open(&s.root).map_err(|e| Error::BaseSync {
-        message: format!("{}: open mirror {}: {e}", s.name, s.root.display()),
+    let repo = repo_server::Repo::open(view_root).map_err(|e| Error::BaseSync {
+        message: format!("{}: open view {}: {e}", s.name, view_root.display()),
     })?;
     let report = repo.validate().map_err(|e| Error::BaseSync {
-        message: format!("{}: validate mirror {}: {e}", s.name, s.root.display()),
+        message: format!("{}: validate view {}: {e}", s.name, view_root.display()),
     })?;
 
     Ok(RepoSyncReport {
@@ -198,10 +216,53 @@ fn sync_one(s: &StageRepoConfig) -> Result<RepoSyncReport, Error> {
         url: url.to_string(),
         manifests,
         blobs_fetched,
-        blobs_present,
+        blobs_reused,
         skipped,
         bytes_fetched,
         validate_missing: report.missing_blobs.len(),
         validate_orphan: report.orphan_blobs.len(),
     })
+}
+
+fn write_atomic_mkdir(dest: &Path, bytes: &[u8], name: &str) -> Result<(), Error> {
+    mkdir_parent(dest, name)?;
+    repo_layout::atomic_write(dest, bytes).map_err(|e| Error::BaseSync {
+        message: format!("{name}: write {}: {e}", dest.display()),
+    })
+}
+
+fn mkdir_parent(path: &Path, name: &str) -> Result<(), Error> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::BaseSync {
+            message: format!("{name}: create {}: {e}", parent.display()),
+        })?;
+    }
+    Ok(())
+}
+
+/// Link a cache blob into a view's `data/` tree. Immutable content-addressed
+/// blobs on the same filesystem -> a hardlink shares the cache's storage at
+/// zero cost and lets the OS refcount (the cache blob and every view that
+/// links it are hardlinks to one inode). This realizes the content-addressed
+/// cache + shared-storage repo-view model; a btrfs reflink would work too but
+/// costs a subprocess/ioctl per blob for no gain on immutable data. Falls
+/// back to a plain copy only if the link fails (e.g. cache and view somehow
+/// land on different filesystems).
+fn link_into_view(cache_blob: &Path, view_blob: &Path, name: &str) -> Result<(), Error> {
+    mkdir_parent(view_blob, name)?;
+    match std::fs::hard_link(cache_blob, view_blob) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(_) => {
+            std::fs::copy(cache_blob, view_blob)
+                .map(|_| ())
+                .map_err(|e| Error::BaseSync {
+                    message: format!(
+                        "{name}: link/copy {} -> {}: {e}",
+                        cache_blob.display(),
+                        view_blob.display()
+                    ),
+                })
+        }
+    }
 }

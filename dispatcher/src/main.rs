@@ -193,12 +193,12 @@ fn base_sync(args: &[String]) -> Result<(), Error> {
     let report = sync_all(&cfg)?;
     for r in &report.repos {
         println!(
-            "base-sync {}: {} manifest(s), {} blob(s) fetched ({}), {} present, {} skipped (debug/doc/lang), from {}",
+            "base-sync {}: {} manifest(s), {} blob(s) fetched ({}), {} reused, {} skipped (debug/doc/lang), from {}",
             r.name,
             r.manifests,
             r.blobs_fetched,
             fmt_bytes(r.bytes_fetched),
-            r.blobs_present,
+            r.blobs_reused,
             r.skipped,
             r.url,
         );
