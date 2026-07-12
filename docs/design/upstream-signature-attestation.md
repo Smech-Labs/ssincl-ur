@@ -194,11 +194,29 @@ already holds its fact, and the shared worker path stamps it. A source
 designer never verified has no fact to lose (correct-by-omission). The
 store lives on the same local dispatcher as both build kinds.
 
-Later hygiene:
+Hygiene (landed as one sweep):
 
-7. re-verify-and-record on bump (`upstream-watcher` / `bump-watcher`).
-8. backfill: re-verify existing keyed recipes and record; optionally a
-   `pkg-cli provenance` view over the stamped manifests / journal.
+6. `designer attestation-gaps [--registry PATH] [--backfill]` walks the
+   canonical registry's keyed recipes (those carrying `upstream-key.asc`)
+   and, per remote source, checks the journal for an attestation at the
+   current sha256. Dry-run **is the lint** -- a keyed source with no
+   attestation is the silent-skip signal, and it doubles as the
+   **bump-staleness** detector (a version bump clones the recipe via
+   `redo_from_recipe` without re-fetching, so the new sha drops its
+   attestation). `--backfill` closes each gap via
+   `recipe_gen::reverify_source` (fetch `<url>.sig`, GpgSig-verify against
+   the key, cross-check the pinned sha, fail closed) and records the fact.
+   Keyless recipes are skipped. Exits non-zero while gaps remain / a
+   backfill fails, so a sweep loop or CI gate terminates cleanly. The
+   `recipe_lint` machinery is pure file-only (no journal handle), so this
+   lives as a journal-aware sweep rather than an L-rule.
+
+   Auto-triggering after a bump is an ops choice -- schedule the sweep
+   (`--backfill`) rather than wiring a network fetch into the pure-clone
+   bump path.
+
+Still open: a `pkg-cli provenance` view over the stamped `SourceEntry`
+attestation fields.
 
 ## Open forks
 
