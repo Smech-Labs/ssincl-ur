@@ -415,9 +415,9 @@ fn http_get_streaming(
     retries: u32,
     retry_backoff: Duration,
 ) -> Result<Box<dyn Read + Send>, Error> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_read(Duration::from_secs(read_timeout_secs))
-        .build();
+    // NB: no timeout_read -- it throttles ureq body reads to ~KB/s. The
+    // shared agent uses a connect timeout + an overall deadline instead.
+    let agent = crate::build_agent(read_timeout_secs);
     let resp = match get_with_retry(&agent, url, retries, retry_backoff) {
         Ok(r) => r,
         Err(ureq::Error::Status(404, _)) => {
@@ -439,7 +439,10 @@ fn http_get_streaming(
             });
         }
     };
-    Ok(Box::new(resp.into_reader()))
+    Ok(Box::new(std::io::BufReader::with_capacity(
+        1 << 20,
+        resp.into_reader(),
+    )))
 }
 
 #[cfg(test)]
