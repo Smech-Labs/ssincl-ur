@@ -80,10 +80,14 @@ pub struct Stats {
 /// fast row count, so a `count(*)`/`count(DISTINCT ...)` over it is O(rows) --
 /// far too slow for a per-request search hot path on a large corpus).
 pub fn index_freshness(db: &Connection) -> Result<(u64, Option<i64>), Error> {
-    let sources: u64 = db.query_row("SELECT count(*) FROM indexed_sources", [], |r| r.get(0))?;
+    // SQLite's INTEGER affinity is i64; rusqlite's FromSql no longer offers a
+    // blanket u64 impl (u64 can't losslessly round-trip every i64), so a
+    // count(*)/max() read comes back as i64 and gets cast at the boundary --
+    // always non-negative in practice (a row count, a unix timestamp).
+    let sources: i64 = db.query_row("SELECT count(*) FROM indexed_sources", [], |r| r.get(0))?;
     let newest_at: Option<i64> =
         db.query_row("SELECT max(indexed_at) FROM indexed_sources", [], |r| r.get(0))?;
-    Ok((sources, newest_at))
+    Ok((sources as u64, newest_at))
 }
 
 pub fn stats(db: &Connection) -> Result<Stats, Error> {
@@ -99,30 +103,31 @@ pub fn stats(db: &Connection) -> Result<Stats, Error> {
     ];
     let mut per_kind = Vec::new();
     for &k in KINDS {
-        let n: u64 = db.query_row(
+        let n: i64 = db.query_row(
             "SELECT count(*) FROM documents WHERE kind = ?1",
             [k.as_str()],
             |r| r.get(0),
         )?;
+        let n = n as u64;
         if n > 0 {
             per_kind.push((k, n));
         }
     }
-    let total_documents: u64 = db.query_row("SELECT count(*) FROM documents", [], |r| r.get(0))?;
-    let distinct_packages: u64 =
+    let total_documents: i64 = db.query_row("SELECT count(*) FROM documents", [], |r| r.get(0))?;
+    let distinct_packages: i64 =
         db.query_row("SELECT count(DISTINCT package) FROM documents", [], |r| {
             r.get(0)
         })?;
-    let sources: u64 = db.query_row("SELECT count(*) FROM indexed_sources", [], |r| r.get(0))?;
+    let sources: i64 = db.query_row("SELECT count(*) FROM indexed_sources", [], |r| r.get(0))?;
     let newest_indexed_at: Option<i64> =
         db.query_row("SELECT max(indexed_at) FROM indexed_sources", [], |r| {
             r.get(0)
         })?;
     Ok(Stats {
         per_kind,
-        distinct_packages,
-        total_documents,
-        sources,
+        distinct_packages: distinct_packages as u64,
+        total_documents: total_documents as u64,
+        sources: sources as u64,
         newest_indexed_at,
     })
 }

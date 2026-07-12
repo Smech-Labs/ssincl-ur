@@ -361,11 +361,14 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Result<Job, Error>> {
     let state_str: String = row.get("state")?;
     let started_at: Option<String> = row.get("started_at")?;
     let finished_at: Option<String> = row.get("finished_at")?;
-    let duration_s: Option<u64> = row.get("duration_s")?;
+    // rusqlite's FromSql has no blanket u64 impl (u64 can't losslessly
+    // round-trip every i64); SQLite's INTEGER affinity is i64, so read that
+    // and cast -- these columns are never negative in practice.
+    let duration_s: Option<u64> = row.get::<_, Option<i64>>("duration_s")?.map(|v| v as u64);
     let artifacts_json: String = row.get("artifacts")?;
     let failure_kind_str: Option<String> = row.get("failure_kind")?;
     let version: String = row.get("version")?;
-    let release: u64 = row.get("release")?;
+    let release: u64 = row.get::<_, i64>("release")? as u64;
     let check_status: Option<String> = row.get("check_status")?;
     let check_passed: Option<i64> = row.get("check_passed")?;
     let check_failed: Option<i64> = row.get("check_failed")?;
@@ -568,10 +571,10 @@ impl StateStore for SqliteStateStore {
                 job_state_str(job.state),
                 job.started_at,
                 job.finished_at,
-                job.duration_s,
+                job.duration_s.map(|v| v as i64),
                 artifacts_json,
                 job.version,
-                job.release,
+                job.release as i64,
             ],
         )?;
         Ok(())
@@ -892,7 +895,7 @@ impl StateStore for SqliteStateStore {
                 row.get::<_, String>("run_id")?,
                 row.get::<_, String>("recipe")?,
                 row.get::<_, String>("version")?,
-                row.get::<_, u64>("release")?,
+                row.get::<_, i64>("release")? as u64,
                 state_str,
                 row.get::<_, Option<String>>("finished_at")?,
                 row.get::<_, String>("dep_fingerprint")?,

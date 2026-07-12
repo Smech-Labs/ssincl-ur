@@ -169,6 +169,29 @@
       ],
       "type": "object"
     },
+    "RawCrateOverride": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "reason": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
     "RawEnvOps": {
       "additionalProperties": false,
       "properties": {
@@ -362,6 +385,39 @@
       ],
       "type": "object"
     },
+    "RawRust": {
+      "additionalProperties": false,
+      "properties": {
+        "crate_overrides": {
+          "description": "Pin/exclude specific crate versions away from what the resolved Cargo.lock would otherwise pick (see docs/design/rust-packaging.md).",
+          "items": {
+            "$ref": "#/definitions/RawCrateOverride"
+          },
+          "type": "array"
+        },
+        "crate_type": {
+          "description": "Force lib-vs-bin routing for a package with both target kinds; see `RustCrateType`. serde validates the spelling (\"lib\" | \"bin\") at parse time; the JSON schema documents it as a string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default_features": {
+          "default": true,
+          "description": "Seed the crate's `default` feature. Cargo's default is true.",
+          "type": "boolean"
+        },
+        "features": {
+          "default": [],
+          "description": "Crate features to enable (on top of the default set unless `default_features = false`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "RawSource": {
       "additionalProperties": false,
       "properties": {
@@ -529,6 +585,14 @@
         }
       ],
       "description": "`[recipe]`: package identity (name, version, release, ...)."
+    },
+    "rust": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RawRust"
+        }
+      ],
+      "description": "`[rust]`: Rust crate build controls (crate_overrides)."
     },
     "source": {
       "description": "`[[source]]`: fetch sources; remote (url+sha256) or in-tree (path).",
