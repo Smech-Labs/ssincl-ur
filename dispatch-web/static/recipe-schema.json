@@ -50,6 +50,14 @@
           "description": "Omit -jN (serial build) when true.",
           "type": "boolean"
         },
+        "subdir": {
+          "default": null,
+          "description": "Build a subdirectory of the unpacked source (e.g. a workspace member) rather than its root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "timeout_secs": {
           "default": null,
           "description": "Per-build timeout in seconds.",
