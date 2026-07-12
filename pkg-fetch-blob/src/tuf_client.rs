@@ -230,7 +230,7 @@ impl TufClient {
                 key: key.to_string(),
             })?
             .clone();
-        let url = format!("{}/{}", self.base_url, key);
+        let url = format!("{}/{}", self.base_url, encode_target_key_for_url(key));
         let reader =
             http_get_streaming(&url, self.read_timeout_secs, self.retries, self.retry_backoff)?;
         let cap = target.length;
@@ -377,6 +377,35 @@ fn validate_base_url(url: &str) -> Result<(), Error> {
     }
 }
 
+/// Percent-encode a TUF target key for use as an HTTP URL path.
+///
+/// Target keys carry the subpkg path as produced by
+/// `repo_layout::encode_subpkg_path`, whose `\xNN` escapes embed a
+/// LITERAL backslash (`en@boldquot` -> `en\x40boldquot`). Backslash is
+/// not an RFC 3986 path character, and a WHATWG URL parser (the one
+/// behind `ureq`) rewrites `\` to `/`, corrupting the request path and
+/// 404ing packages that carry such a subpkg (locales like `en@boldquot`,
+/// `sr@latin`). We percent-encode every byte outside the unreserved set,
+/// preserving the `/` separators, so the request path matches what the
+/// repo server stores (`.../en%5Cx40boldquot/...`).
+fn encode_target_key_for_url(key: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(key.len());
+    for &b in key.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
+        }
+    }
+    out
+}
+
 /// Issue a streaming HTTP GET against `url`. 404 maps to
 /// [`Error::NotFound`] with sha = "" (no sha-addressable identity
 /// for a metadata fetch); other non-200 maps to [`Error::Http`].
@@ -468,6 +497,22 @@ mod tests {
         let exp = "2099-01-01T00:00:00Z".to_string();
         let client = TufClient::new("https://example.com/repo/", Root::new(1, exp)).unwrap();
         assert_eq!(client.base_url(), "https://example.com/repo");
+    }
+
+    #[test]
+    fn encode_target_key_percent_encodes_backslash_preserving_slashes() {
+        // Plain keys are unchanged (all-unreserved + slashes).
+        assert_eq!(
+            encode_target_key_for_url("pkgs/bash/bin/5.2/1/x86_64/pkg-meta"),
+            "pkgs/bash/bin/5.2/1/x86_64/pkg-meta"
+        );
+        // A locale subpkg's `\x40` escape (literal backslash) becomes
+        // `%5Cx40`, matching what the repo server serves; `/` separators
+        // survive so the path structure is intact.
+        assert_eq!(
+            encode_target_key_for_url("pkgs/acl/lang/en\\x40boldquot/2.4.0/3/noarch/pkg-meta"),
+            "pkgs/acl/lang/en%5Cx40boldquot/2.4.0/3/noarch/pkg-meta"
+        );
     }
 
     #[test]
