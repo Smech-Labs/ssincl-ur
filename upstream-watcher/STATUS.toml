@@ -18,11 +18,15 @@ closure to registry_of(recipe_dir)'s mapped closure, else the fallback
 upstream-bumps-common closure (registry=common, active,
 01KX9WH35H5BQYEQC2J5R681AQ). 255 lib tests (2 new: closure_routes_by_
 registry, watch_entry_routes_a_common_row_to_the_common_closure); clippy
-clean. FOLLOW-UP: 7 common crate targets (rust-autocfg/cpufeatures +
-block-buffer/crypto-common/digest/generic-array/sha2) were filed into the
-base upstream-bumps closure before this fix -- they must be abandoned +
-their last_seen cleared so the next poll re-files them into
-upstream-bumps-common. See [[project_registry_authoritative_vs_pkgs_reality]].
+clean. Deployed + verified live: the 7 common crate targets
+(rust-autocfg/cpufeatures + block-buffer/crypto-common/digest/generic-
+array/sha2) filed into base upstream-bumps before the fix were
+abandoned/withdrawn, their last_seen cleared, and the watcher restart
+re-filed all 7 into upstream-bumps-common (registry=common). RESIDUAL:
+the 2 withdrawn ones (rust-autocfg, rust-cpufeatures) still show
+`proposed` on their old base target -- the known withdraw-doesn't-
+transition-target bug ([[project_stuck_proposed_targets]]), harmless (no
+live proposal) but lingering. See [[project_registry_authoritative_vs_pkgs_reality]].
 
 2026-07-11 (registry-authoritative reconcile + multi-root): reconcile()
 was a DIRECTORY WALK of one --recipe-root -- it listed subdirs and
