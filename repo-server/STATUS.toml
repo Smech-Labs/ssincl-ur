@@ -4,6 +4,16 @@ spec = "docs/components/repo-server.md"
 progress_pct = 78
 last_updated = "2026-07-10"
 notes = """
+2026-07-12 (targets/archive shrink -- ALL SLICES LANDED, deploy-ready):
+slice 2 pkg-fetch-blob (dce48c8c): TufClient.fetch_archive + open/fetch_archived
+-- resolve a non-current N-V-R from the hash-pinned archive.json (2nd
+verify_target, no delegation). slice 3 pkg-cli (6abaad51): repo_index_for_history
+folds archive.json; install uses it only for explicit `name=version` (hot path
+install-latest stays current-only). slice 4 dispatch-web (8d1cf223): packages +
+repo-summary views overlay archive.json for full version history (fallback to
+targets.json pre-split). Producer slice 1 = a85ce0ea. All four crates green.
+Deploy all together (repo-server + the three consumers) to flip the live
+targets.json shrink with no rollback/history gap.
 2026-07-11 (targets/archive shrink -- slice 1, producer LANDED, commit a85ce0ea):
 targets.json now carries only the pinned CURRENT set + the archive.json +
 provisional_pins.json pointers; the full pkg-meta history moved to archive.json
