@@ -111,7 +111,9 @@ pub enum ProvenanceCmd {
     #[command(
         about = "Verify a published package's provenance record: signature + \
                  output binding, and that every pinned input is present and \
-                 hash-intact in the repo (reproduction-completeness)."
+                 hash-intact in the repo (reproduction-completeness). Also \
+                 lists each upstream source and its pin-time signature \
+                 attestation (which key verified it, when signed)."
     )]
     Verify(ProvVerifyArgs),
 

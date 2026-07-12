@@ -202,7 +202,30 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
         return Err(prov(msg));
     }
 
+    // Upstream source-signature attestations stamped into the record: a
+    // source whose bytes carried a good detached signature at pin time
+    // (verified once, never re-checked at build). Displayed here so the
+    // signed provenance is human-inspectable alongside reproduction.
+    let signed_sources = record
+        .sources
+        .iter()
+        .filter(|s| !s.verified_by.is_empty())
+        .count();
+
     if ctx.json {
+        let sources: Vec<_> = record
+            .sources
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "name": s.name,
+                    "sha256": s.sha256,
+                    "verified_by": s.verified_by,
+                    "key_fpr": s.key_fpr,
+                    "sig_created": s.sig_created,
+                })
+            })
+            .collect();
         let v = serde_json::json!({
             "ok": true,
             "meta": meta_path.display().to_string(),
@@ -212,6 +235,9 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
             "inputs_total": total,
             "inputs_verified": total,
             "buildroot_repo": record.buildroot.buildroot_repo,
+            "sources_total": record.sources.len(),
+            "sources_signature_verified": signed_sources,
+            "sources": sources,
         });
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
     } else {
@@ -224,8 +250,43 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
         println!("  buildroot      {}", record.buildroot.buildroot_repo);
         println!("  output bound   yes");
         println!("  inputs         {total} present + hash-intact");
+        println!(
+            "  sources        {} ({signed_sources} signature-verified)",
+            record.sources.len()
+        );
+        for line in source_attestation_lines(&record.sources) {
+            println!("    {line}");
+        }
     }
     Ok(())
+}
+
+/// Render one `verify` text line per source: `<name> <sha-abbrev>` plus
+/// either `<method> <key_fpr> (created <t>)` when the source carried a
+/// pin-time signature attestation, or `unsigned` when it did not. Pure so
+/// the formatting is unit-testable without capturing stdout.
+fn source_attestation_lines(sources: &[pkg_format::provenance::SourceEntry]) -> Vec<String> {
+    sources
+        .iter()
+        .map(|s| {
+            if s.verified_by.is_empty() {
+                format!("{:<12} {}  unsigned", s.name, abbrev(&s.sha256))
+            } else {
+                let created = s
+                    .sig_created
+                    .as_deref()
+                    .map(|c| format!(" (created {c})"))
+                    .unwrap_or_default();
+                format!(
+                    "{:<12} {}  {} {}{created}",
+                    s.name,
+                    abbrev(&s.sha256),
+                    s.verified_by,
+                    s.key_fpr
+                )
+            }
+        })
+        .collect()
 }
 
 /// `pkg provenance download-sources` -- fetch the upstream source archives a
@@ -1160,6 +1221,34 @@ mod tests {
         )
         .unwrap();
         (out_meta, src_sha, src_bytes)
+    }
+
+    #[test]
+    fn source_attestation_lines_render_signed_and_unsigned() {
+        let sources = vec![
+            pkg_format::provenance::SourceEntry {
+                name: "main".into(),
+                sha256: "a".repeat(64),
+                spdx: "MIT".into(),
+                verified_by: "gpg".into(),
+                key_fpr: "8A1F9A6C".into(),
+                sig_created: Some("2026-01-04T00:00:00+00:00".into()),
+            },
+            pkg_format::provenance::SourceEntry {
+                name: "gmp".into(),
+                sha256: "b".repeat(64),
+                spdx: "MIT".into(),
+                verified_by: String::new(),
+                key_fpr: String::new(),
+                sig_created: None,
+            },
+        ];
+        let lines = source_attestation_lines(&sources);
+        assert!(lines[0].contains("gpg 8A1F9A6C"), "{}", lines[0]);
+        assert!(lines[0].contains("created 2026-01-04"), "{}", lines[0]);
+        assert!(lines[0].starts_with("main"), "{}", lines[0]);
+        assert!(lines[1].contains("unsigned"), "{}", lines[1]);
+        assert!(!lines[1].contains("gpg"), "{}", lines[1]);
     }
 
     #[test]
