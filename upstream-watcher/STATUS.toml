@@ -4,6 +4,41 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-07-12"
 notes = """
+2026-07-12 (rust interior-vs-root, both phases): the watcher was
+reputation-bumping interior Rust crate libraries (rust-* recipes) to
+crates.io max_stable, producing semver-incompatible closures (sha2 0.11,
+generic-array 1.x) no consumer wanted -- an interior crate's version is
+whatever a consumer ROOT app's Cargo.lock resolves, not a "latest". Fix
+in two phases. PHASE 1 (detach): new WatchState::RustManaged; reconcile
+stamps any rust-* row RustManaged (never polled), migration 0006
+reclassifies the backlog (preserving operator-disabled rows); a
+defense-in-depth guard in submit_observed_store short-circuits the bump
+pipeline for any rust-* name, so the one-shot bump CLI and the
+cve-watcher forced-version path cannot reputation-bump an interior crate
+either. dispatch-web counts rust-managed as its own coverage class.
+PHASE 2 (rust_plan lane): a Rust ROOT (rustcrate probe + non-rust-* name,
+e.g. ca-trust) is flagged rust_root (new column, migration 0007;
+bump::prefers_rustcrate reads [probes] preferred; reconcile populates +
+backfills). On a new root release submit_rust_plan fetches+unpacks the
+tarball (artifact::fetch_to_file tees the sha; unpack_archive shells tar;
+find_cargo_root locates the crate root), gates on a shipped Cargo.lock
+(skip+flag if absent -- never synthesizes one, that resolves
+newest-semver), and hands the tree to designer rust_plan via the new
+handoff::rust_plan variant (closure+registry from the existing
+registry->closure routing), then resume_closure so the closure is not
+left paused. Outcome::{Planned,PlanSkipped}; a rust_root never reads as
+behind (rust_plan regenerates the closure, not the root recipe).
+Multi-root version collision (two roots pinning different majors of one
+crate) is DETECTED-not-solved: submitted<planned flags it; the designer's
+per-registry pin rejects the second, the deferred feature-set-qualified
+package problem (rust-packaging.md). Docs updated first (authoritative):
+rust-packaging.md version-freshness section + upstream-watcher.md
+coverage taxonomy. 269 lib tests (+12); new runtime dep: system `tar` on
+PATH for the rust-plan lane. NOT YET DEPLOYED (a watcher restart re-scans
+and flips rust-* rows to rust-managed + populates rust_root -- maintainer-
+timed). CVE path follow-up: cve-watcher should stop targeting rust-*
+recipes (now a no-op there) and instead alert with affected roots.
+
 2026-07-12 (per-registry closure routing): monitoring common (below)
 surfaced a routing bug -- the watcher filed EVERY bump into one
 --closure (upstream-bumps), whose registry column is empty, so promote's

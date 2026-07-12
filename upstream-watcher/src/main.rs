@@ -435,6 +435,10 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
         pack: None,
         config,
         origin: "upstream-watcher".to_string(),
+        // The one-shot submit CLI targets a single upstream; the rust-plan
+        // lane runs from the DB service. An interior `rust-*` name is still
+        // short-circuited by the guard in submit_observed_store.
+        rust_root: false,
     };
     let mcp = McpHandoff::new(designer_cmd).map_err(runtime)?;
     let outcome =
@@ -486,6 +490,23 @@ fn report_outcome(outcome: Outcome) {
         }
         Outcome::RustManaged { name } => {
             println!("verdict:  {name} is rust-managed; version derived from consumer roots via rust_plan, not bumped");
+        }
+        Outcome::Planned {
+            observed,
+            planned,
+            submitted,
+        } => {
+            println!("designer: rust_plan filed {submitted}/{planned} crate(s) for {observed}");
+            if submitted < planned {
+                println!(
+                    "flag:     {} crate(s) collided with a version pinned by another root; surfaced, not overwritten",
+                    planned - submitted
+                );
+            }
+            println!("state:    last_seen advanced to {observed}");
+        }
+        Outcome::PlanSkipped { observed, reason } => {
+            println!("verdict:  {observed} plan skipped: {reason}; last_seen advanced");
         }
     }
 }
@@ -679,6 +700,9 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
         pack: None,
         config,
         origin: opts.origin.clone(),
+        // The on-demand bump (cve-watcher) targets a single recipe; rust-plan
+        // regeneration is the DB-service path only.
+        rust_root: false,
     };
     let mcp = McpHandoff::new(opts.designer_mcp.clone()).map_err(runtime)?;
     let store = DbStore::new(&db);

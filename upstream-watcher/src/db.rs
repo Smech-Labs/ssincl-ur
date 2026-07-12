@@ -18,7 +18,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::Error;
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -27,6 +27,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (4, include_str!("../migrations/0004_base_release.sql")),
     (5, include_str!("../migrations/0005_version_transforms.sql")),
     (6, include_str!("../migrations/0006_rust_managed.sql")),
+    (7, include_str!("../migrations/0007_rust_root.sql")),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +143,12 @@ pub struct UpstreamRow {
     /// Optional per-recipe Lua snippet unpacking the url's form back to
     /// dotted; the reverse of `pack`, for an upstream reporting packed.
     pub unpack: Option<String>,
+    /// A Rust *root* application (builds with the rustcrate probe, not a
+    /// `rust-*` interior crate): on a new release its whole crate closure
+    /// is regenerated from its Cargo.lock via rust_plan, rather than a
+    /// version-bump candidate. Populated at reconcile from the recipe's
+    /// `[probes] preferred`.
+    pub rust_root: bool,
 }
 
 impl UpstreamRow {
@@ -186,6 +193,7 @@ impl UpstreamRow {
             base_release: None,
             pack: None,
             unpack: None,
+            rust_root: false,
         }
     }
 }
@@ -212,7 +220,7 @@ pub struct Db {
 const COLS: &str = "name, state, backend, backend_param, backend_extra, track, closure, \
      poll_interval, api_base, source, disable_reason, recipe_dir, added_at, last_seen, \
      last_poll, outcome, detail, flagged, consecutive_failures, available, behind_since, target, \
-     base_recipe_hash, regenerate_requested, base_release, pack, unpack";
+     base_recipe_hash, regenerate_requested, base_release, pack, unpack, rust_root";
 
 impl Db {
     pub fn open_or_init(path: &Path) -> Result<Self, Error> {
@@ -283,7 +291,7 @@ impl Db {
             &format!(
                 "INSERT OR IGNORE INTO upstreams ({COLS}) VALUES \
                  (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,\
-                  ?23,?24,?25,?26,?27)"
+                  ?23,?24,?25,?26,?27,?28)"
             ),
             params![
                 row.name,
@@ -313,6 +321,7 @@ impl Db {
                 row.base_release.map(|v| v as i64),
                 row.pack,
                 row.unpack,
+                row.rust_root as i64,
             ],
         )?;
         Ok(n > 0)
@@ -326,6 +335,17 @@ impl Db {
         self.conn.execute(
             "UPDATE upstreams SET recipe_dir = ?2 WHERE name = ?1",
             params![name, recipe_dir],
+        )?;
+        Ok(())
+    }
+
+    /// Set (or clear) a row's rust-root classification. Reconcile calls
+    /// this to backfill a recipe that gained the rustcrate probe after its
+    /// row was first inserted; the identity/state columns are untouched.
+    pub fn set_rust_root(&self, name: &str, rust_root: bool) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE upstreams SET rust_root = ?2 WHERE name = ?1",
+            params![name, rust_root as i64],
         )?;
         Ok(())
     }
@@ -570,6 +590,7 @@ fn row_from(r: &rusqlite::Row) -> rusqlite::Result<UpstreamRow> {
     let behind_since: Option<i64> = r.get(20)?;
     let regenerate_requested: i64 = r.get(23)?;
     let base_release: Option<i64> = r.get(24)?;
+    let rust_root: i64 = r.get(27)?;
     Ok(UpstreamRow {
         name: r.get(0)?,
         state: WatchState::parse(&r.get::<_, String>(1)?),
@@ -598,6 +619,7 @@ fn row_from(r: &rusqlite::Row) -> rusqlite::Result<UpstreamRow> {
         base_release: base_release.map(|v| v as u32),
         pack: r.get(25)?,
         unpack: r.get(26)?,
+        rust_root: rust_root != 0,
     })
 }
 

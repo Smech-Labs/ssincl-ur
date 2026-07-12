@@ -105,6 +105,10 @@ pub fn reconcile(db: &Db, roots: &[PathBuf], now: &str) -> Result<ReconcileRepor
 
     for (name, recipe_dir) in &members {
         let recipe_dir_s = recipe_dir.display().to_string();
+        // A Rust root (builds with the rustcrate probe, not a `rust-*`
+        // interior crate) drives rust_plan on release. One small recipe
+        // read per member per pass.
+        let is_root = recipe_is_root(recipe_dir, name);
         match db.get(name)? {
             None => {
                 // infer joins recipe_root + name, so hand it the dir's parent.
@@ -116,7 +120,7 @@ pub fn reconcile(db: &Db, roots: &[PathBuf], now: &str) -> Result<ReconcileRepor
                 if name.starts_with("rust-") {
                     state = WatchState::RustManaged;
                 }
-                let row = UpstreamRow::discovered(
+                let mut row = UpstreamRow::discovered(
                     name.clone(),
                     recipe_dir_s,
                     state,
@@ -125,15 +129,22 @@ pub fn reconcile(db: &Db, roots: &[PathBuf], now: &str) -> Result<ReconcileRepor
                     extra,
                     now,
                 );
+                row.rust_root = is_root;
                 if db.insert_if_absent(&row)? {
                     report.inserted.push(name.clone());
                 }
             }
-            Some(row) if row.recipe_dir != recipe_dir_s => {
-                db.set_recipe_dir(name, &recipe_dir_s)?;
-                report.repointed.push(name.clone());
+            Some(row) => {
+                if row.recipe_dir != recipe_dir_s {
+                    db.set_recipe_dir(name, &recipe_dir_s)?;
+                    report.repointed.push(name.clone());
+                }
+                // Backfill a recipe that gained (or lost) the rustcrate probe
+                // after its row was first inserted.
+                if row.rust_root != is_root {
+                    db.set_rust_root(name, is_root)?;
+                }
             }
-            Some(_) => {}
         }
     }
 
@@ -152,6 +163,22 @@ pub fn reconcile(db: &Db, roots: &[PathBuf], now: &str) -> Result<ReconcileRepor
     }
 
     Ok(report)
+}
+
+/// Whether the recipe at `recipe_dir` is a Rust *root* application: it
+/// forces the `rustcrate` probe (`[probes] preferred = "rustcrate"`) and
+/// is not itself a `rust-*` interior crate. An unreadable or non-rust
+/// recipe is not a root. Its releases drive rust_plan (crate-closure
+/// regeneration) rather than a version-bump candidate.
+fn recipe_is_root(recipe_dir: &Path, name: &str) -> bool {
+    if name.starts_with("rust-") {
+        return false;
+    }
+    let recipe = crate::bump::recipe_path(recipe_dir);
+    match std::fs::read_to_string(&recipe) {
+        Ok(text) => crate::bump::prefers_rustcrate(&text, &recipe).unwrap_or(false),
+        Err(_) => false,
+    }
 }
 
 fn classify(kind: GenKind) -> (WatchState, &'static str, Option<String>, Option<String>) {
@@ -325,6 +352,7 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
             poll_interval,
         },
         origin: "upstream-watcher".to_string(),
+        rust_root: row.rust_root,
     })
 }
 
@@ -481,6 +509,60 @@ mod tests {
         assert_eq!(crate_row.state, WatchState::RustManaged);
         // A non-`rust-*` github source stays a normal watched row.
         assert_eq!(db.get("rhash").unwrap().unwrap().state, WatchState::Watched);
+    }
+
+    #[test]
+    fn reconcile_flags_a_rust_root_but_not_an_interior_crate() {
+        let root = tempdir().unwrap();
+        // A rust root: github source + rustcrate probe, non-`rust-*` name.
+        plant(
+            root.path(),
+            "ca-trust",
+            "[recipe]\nname=\"ca-trust\"\nversion=\"1\"\nrelease=1\n\n[[source]]\nurl=\"https://github.com/sofar/ca-trust/archive/v1.tar.gz\"\nsha256=\"0\"\n\n[probes]\npreferred=\"rustcrate\"\n",
+        );
+        // An interior crate that also forces rustcrate is NOT a root.
+        plant(
+            root.path(),
+            "rust-sha2",
+            "[recipe]\nname=\"rust-sha2\"\nversion=\"1\"\nrelease=1\n\n[[source]]\nurl=\"https://static.crates.io/crates/sha2/sha2-1.crate\"\nsha256=\"0\"\n\n[probes]\npreferred=\"rustcrate\"\n",
+        );
+        write_registry(root.path(), &["ca-trust", "rust-sha2"]);
+
+        let db = Db::open_in_memory().unwrap();
+        reconcile(&db, &[root.path().to_path_buf()], "now").unwrap();
+        let ca = db.get("ca-trust").unwrap().unwrap();
+        assert!(ca.rust_root, "ca-trust is a rust root");
+        assert_eq!(ca.state, WatchState::Watched);
+        let sha2 = db.get("rust-sha2").unwrap().unwrap();
+        assert!(!sha2.rust_root, "an interior crate is never a root");
+        assert_eq!(sha2.state, WatchState::RustManaged);
+    }
+
+    #[test]
+    fn reconcile_backfills_rust_root_on_an_existing_row() {
+        let db = Db::open_in_memory().unwrap();
+        // A row that predates the rust-root classification (rust_root=false).
+        db.insert_if_absent(&UpstreamRow::discovered(
+            "ca-trust",
+            "/unused",
+            WatchState::Watched,
+            "github",
+            Some("sofar/ca-trust".into()),
+            None,
+            "now",
+        ))
+        .unwrap();
+        assert!(!db.get("ca-trust").unwrap().unwrap().rust_root);
+        // The recipe now declares the rustcrate probe; reconcile backfills.
+        let root = tempdir().unwrap();
+        plant(
+            root.path(),
+            "ca-trust",
+            "[recipe]\nname=\"ca-trust\"\nversion=\"1\"\nrelease=1\n\n[[source]]\nurl=\"https://github.com/sofar/ca-trust/archive/v1.tar.gz\"\nsha256=\"0\"\n\n[probes]\npreferred=\"rustcrate\"\n",
+        );
+        write_registry(root.path(), &["ca-trust"]);
+        reconcile(&db, &[root.path().to_path_buf()], "now").unwrap();
+        assert!(db.get("ca-trust").unwrap().unwrap().rust_root);
     }
 
     #[test]

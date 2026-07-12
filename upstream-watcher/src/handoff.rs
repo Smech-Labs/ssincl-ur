@@ -46,6 +46,32 @@ pub struct SubmitReceipt {
     pub reopened: bool,
 }
 
+/// A Rust root's release to regenerate as a crate closure: an unpacked
+/// source tree (with Cargo.toml + Cargo.lock) plus the pinned archive the
+/// designer records as the root's source. `app_dir` must be absolute --
+/// the designer-mcp server does not share our cwd.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RustPlanSubmission {
+    pub closure: String,
+    pub registry: String,
+    pub app_dir: PathBuf,
+    pub app_url: String,
+    pub app_sha256: String,
+    /// Provenance recorded on the filed targets.
+    pub upstream: String,
+    pub release: u32,
+    pub arch: String,
+}
+
+/// What `rust_plan` filed: the crate closure size and whether the root
+/// binary target itself was filed (only when the source is supplied).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RustPlanReceipt {
+    pub planned: usize,
+    pub submitted: usize,
+    pub root_filed: bool,
+}
+
 /// A designer target's state and the release its in-flight candidate is
 /// stamped with -- the regenerate gate's inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +92,22 @@ pub trait DesignerHandoff {
     /// never regenerates.
     fn target_info(&self, _target_id: &str) -> Result<Option<TargetInfo>, Error> {
         Ok(None)
+    }
+
+    /// Regenerate a Rust root's crate closure from its `Cargo.lock` via the
+    /// designer `rust_plan` tool, filing one `rust-<crate>` target per
+    /// dependency (plus the root binary) into `submission.closure`. The
+    /// default errors so a handoff that cannot reach the designer never
+    /// silently drops a root release.
+    fn rust_plan(&self, _submission: &RustPlanSubmission) -> Result<RustPlanReceipt, Error> {
+        Err(handoff_err("rust_plan not supported by this handoff"))
+    }
+
+    /// Resume a (possibly newly created, paused) closure so its filed
+    /// targets build without a manual step. Idempotent: resuming an already
+    /// active closure is a no-op. The default does nothing.
+    fn resume_closure(&self, _closure: &str) -> Result<(), Error> {
+        Ok(())
     }
 }
 
@@ -135,6 +177,54 @@ impl DesignerHandoff for McpHandoff {
             .map_err(|e| handoff_err(format!("target_inspect: {e}")))?;
         Ok(target_info_from(&row))
     }
+
+    fn rust_plan(&self, submission: &RustPlanSubmission) -> Result<RustPlanReceipt, Error> {
+        if !submission.app_dir.is_absolute() {
+            return Err(handoff_err(format!(
+                "rust_plan app dir {} is not absolute",
+                submission.app_dir.display()
+            )));
+        }
+        let mut cmd = Command::new(&self.command[0]);
+        cmd.args(&self.command[1..]);
+        let mut server = mcp_stdio::SpawnedClient::spawn(&mut cmd)
+            .map_err(|e| handoff_err(format!("spawn {:?}: {e}", self.command[0])))?;
+        let client = server.client();
+        client
+            .initialize("upstream-watcher", env!("CARGO_PKG_VERSION"))
+            .map_err(|e| handoff_err(format!("initialize: {e}")))?;
+        let receipt = client
+            .tool_call(
+                "rust_plan",
+                json!({
+                    "app_dir": submission.app_dir.display().to_string(),
+                    "closure": submission.closure,
+                    "registry": submission.registry,
+                    "arch": submission.arch,
+                    "release": submission.release,
+                    "app_url": submission.app_url,
+                    "app_sha256": submission.app_sha256,
+                    "upstream": submission.upstream,
+                }),
+            )
+            .map_err(|e| handoff_err(format!("rust_plan: {e}")))?;
+        parse_plan_receipt(&receipt)
+    }
+
+    fn resume_closure(&self, closure: &str) -> Result<(), Error> {
+        let mut cmd = Command::new(&self.command[0]);
+        cmd.args(&self.command[1..]);
+        let mut server = mcp_stdio::SpawnedClient::spawn(&mut cmd)
+            .map_err(|e| handoff_err(format!("spawn {:?}: {e}", self.command[0])))?;
+        let client = server.client();
+        client
+            .initialize("upstream-watcher", env!("CARGO_PKG_VERSION"))
+            .map_err(|e| handoff_err(format!("initialize: {e}")))?;
+        client
+            .tool_call("closure_resume", json!({ "name": closure }))
+            .map_err(|e| handoff_err(format!("closure_resume: {e}")))?;
+        Ok(())
+    }
 }
 
 /// Project a `target_inspect` response into a `TargetInfo`: the `state`
@@ -162,6 +252,20 @@ fn parse_receipt(v: &Value) -> Result<SubmitReceipt, Error> {
         candidate_dir: field("candidate_dir")?,
         deduped: v.get("deduped").and_then(Value::as_bool).unwrap_or(false),
         reopened: v.get("reopened").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+fn parse_plan_receipt(v: &Value) -> Result<RustPlanReceipt, Error> {
+    let count = |key: &str| {
+        v.get(key)
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .ok_or_else(|| handoff_err(format!("rust_plan receipt is missing {key:?}: {v}")))
+    };
+    Ok(RustPlanReceipt {
+        planned: count("planned")?,
+        submitted: count("submitted")?,
+        root_filed: v.get("root_filed").and_then(Value::as_bool).unwrap_or(false),
     })
 }
 
@@ -337,6 +441,66 @@ mod tests {
             }
         }
         assert_eq!(Bare.target_info("01T").unwrap(), None);
+        // A handoff that does not implement rust_plan must error, not
+        // silently drop a root release; resume is a no-op by default.
+        let err = Bare
+            .rust_plan(&RustPlanSubmission {
+                closure: "c".into(),
+                registry: "common".into(),
+                app_dir: PathBuf::from("/abs"),
+                app_url: "u".into(),
+                app_sha256: "0".into(),
+                upstream: "n".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            })
+            .unwrap_err();
+        assert!(matches!(err, Error::Handoff { .. }), "{err:?}");
+        assert!(Bare.resume_closure("c").is_ok());
+    }
+
+    #[test]
+    fn parse_plan_receipt_requires_counts() {
+        let ok = parse_plan_receipt(&json!({
+            "planned": 7,
+            "submitted": 7,
+            "root_filed": true,
+        }))
+        .unwrap();
+        assert_eq!(
+            ok,
+            RustPlanReceipt {
+                planned: 7,
+                submitted: 7,
+                root_filed: true,
+            }
+        );
+        // root_filed defaults to false; missing counts error.
+        assert!(!parse_plan_receipt(&json!({ "planned": 1, "submitted": 1 }))
+            .unwrap()
+            .root_filed);
+        assert!(parse_plan_receipt(&json!({ "planned": 1 })).is_err());
+    }
+
+    #[test]
+    fn mcp_rust_plan_rejects_a_relative_app_dir() {
+        let h = McpHandoff::new(vec!["definitely-not-a-real-binary".into()]).unwrap();
+        let err = h
+            .rust_plan(&RustPlanSubmission {
+                closure: "c".into(),
+                registry: "common".into(),
+                app_dir: PathBuf::from("relative/dir"),
+                app_url: "u".into(),
+                app_sha256: "0".into(),
+                upstream: "n".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            })
+            .unwrap_err();
+        match err {
+            Error::Handoff { message } => assert!(message.contains("not absolute"), "{message}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

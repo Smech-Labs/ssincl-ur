@@ -10,7 +10,7 @@ use crate::index;
 use crate::error::Error;
 use crate::fetcher::{Fetcher, UreqFetcher};
 use crate::github;
-use crate::handoff::{self, CandidateSubmission, DesignerHandoff, SubmitReceipt};
+use crate::handoff::{self, CandidateSubmission, DesignerHandoff, RustPlanSubmission, SubmitReceipt};
 use crate::reconcile::{ServiceDefaults, reconcile, watch_entry};
 use crate::state::{FileStore, LastSeenStore};
 use crate::status;
@@ -44,6 +44,19 @@ pub enum Outcome {
     /// suppressed. last_seen is left untouched. Reached only by the
     /// defense-in-depth guard (the scheduler never polls these rows).
     RustManaged { name: String },
+    /// A Rust root's new release was regenerated into a crate closure via
+    /// rust_plan; last_seen advanced. `submitted < planned` signals a
+    /// version-collision the designer rejected (a crate another root pins
+    /// at a different version) -- surfaced, not overwritten.
+    Planned {
+        observed: String,
+        planned: usize,
+        submitted: usize,
+    },
+    /// A Rust root release could not be planned (no Cargo.lock in the
+    /// tarball); skipped and flagged, last_seen advanced so it does not
+    /// refetch every poll.
+    PlanSkipped { observed: String, reason: String },
 }
 
 /// One scheduler iteration's result for one upstream.
@@ -67,13 +80,14 @@ pub struct SyncReport {
 /// unchanged slot's backoff and next-due alone.
 fn entry_sig(e: &WatchEntry) -> String {
     format!(
-        "{:?}|{}|{}|{}|{}|{}",
+        "{:?}|{}|{}|{}|{}|{}|{}",
         e.config.source_kind,
         e.config.upstream_url,
         e.track.as_ref().map(|t| t.to_string()).unwrap_or_default(),
         e.closure,
         e.config.poll_interval.as_secs(),
         e.pack.as_deref().unwrap_or_default(),
+        e.rust_root,
     )
 }
 
@@ -282,6 +296,12 @@ fn submit_observed_store(
         "bump:     {} -> {} (release {} -> 1)",
         plan.old_version, plan.new_version, plan.old_release
     ));
+    // A Rust root regenerates its whole crate closure from the new
+    // release's Cargo.lock via rust_plan, rather than filing a
+    // version-bump candidate of its own recipe.
+    if entry.rust_root {
+        return submit_rust_plan(entry, &observed, &plan, name, store, bytes, handoff_to, progress);
+    }
     // Branch-anomaly assessment -- only for entries without a
     // resolving track (a configured track IS the decision). Lazy:
     // history is fetched only now, on an actual planned bump.
@@ -338,6 +358,104 @@ fn submit_observed_store(
         observed: observed.raw,
         receipt,
         flag,
+    })
+}
+
+/// Regenerate a Rust root's crate closure from the new release's
+/// `Cargo.lock` via the designer `rust_plan` tool: fetch + hash the
+/// release archive, unpack it, locate the crate root, and hand the tree
+/// off. State advances only after a successful handoff (same discipline as
+/// the candidate lane). A release that ships no `Cargo.lock` is skipped and
+/// flagged -- the watcher never synthesizes one (that resolves
+/// newest-semver, the drift this whole lane exists to avoid).
+#[allow(clippy::too_many_arguments)]
+fn submit_rust_plan(
+    entry: &WatchEntry,
+    observed: &NewVersion,
+    plan: &bump::BumpPlan,
+    name: &str,
+    store: &dyn LastSeenStore,
+    bytes: &dyn ByteSource,
+    handoff_to: &dyn DesignerHandoff,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Outcome, Error> {
+    let config = &entry.config;
+    let Some(registry) = crate::reconcile::registry_of(&config.recipe_dir.display().to_string())
+    else {
+        return Err(Error::Handoff {
+            message: format!(
+                "cannot derive registry for rust root {name} from {}",
+                config.recipe_dir.display()
+            ),
+        });
+    };
+    let work = config.state_root.join("work").join(name);
+    if work.exists() {
+        let _ = std::fs::remove_dir_all(&work);
+    }
+    std::fs::create_dir_all(&work).map_err(|source| Error::Write {
+        path: work.clone(),
+        source,
+    })?;
+    let tarball = work.join("source.tar");
+    progress(&format!("fetch:    {}", plan.new_url));
+    let sha = artifact::fetch_to_file(
+        &plan.new_url,
+        bytes,
+        &tarball,
+        artifact::DEFAULT_MAX_ARTIFACT_BYTES,
+    )?;
+    progress(&format!("sha256:   {sha}"));
+    let unpacked = work.join("src");
+    artifact::unpack_archive(&tarball, &unpacked)?;
+    let Some(app_dir) = artifact::find_cargo_root(&unpacked) else {
+        return Err(Error::Unpack {
+            path: unpacked,
+            message: "no Cargo.toml in unpacked release".into(),
+        });
+    };
+    // A lockless root cannot be planned deterministically -- skip and flag,
+    // advancing last_seen so a permanently-lockless upstream is not refetched
+    // every poll. The next distinct release re-triggers naturally.
+    if !app_dir.join("Cargo.lock").is_file() {
+        progress("plan skipped: release ships no Cargo.lock (not synthesizing one)");
+        store.set_last_seen(name, &observed.raw)?;
+        return Ok(Outcome::PlanSkipped {
+            observed: observed.raw.clone(),
+            reason: "release tarball ships no Cargo.lock".into(),
+        });
+    }
+    let app_dir = std::path::absolute(&app_dir).map_err(|source| Error::Write {
+        path: app_dir.clone(),
+        source,
+    })?;
+    progress(&format!(
+        "rust_plan {} -> closure {} (registry {registry})",
+        app_dir.display(),
+        entry.closure
+    ));
+    let receipt = handoff_to.rust_plan(&RustPlanSubmission {
+        closure: entry.closure.clone(),
+        registry,
+        app_dir,
+        app_url: plan.new_url.clone(),
+        app_sha256: sha,
+        upstream: entry.upstream_note.clone(),
+        release: 1,
+        arch: "x86_64".into(),
+    })?;
+    // Do not leave a freshly created closure paused: build the filed
+    // targets without a manual resume step.
+    handoff_to.resume_closure(&entry.closure)?;
+    store.set_last_seen(name, &observed.raw)?;
+    progress(&format!(
+        "planned:  {} crate(s), {} filed",
+        receipt.planned, receipt.submitted
+    ));
+    Ok(Outcome::Planned {
+        observed: observed.raw.clone(),
+        planned: receipt.planned,
+        submitted: receipt.submitted,
     })
 }
 
@@ -701,8 +819,15 @@ fn outcome_fields(result: &Result<Outcome, Error>) -> (String, String, bool) {
                 Outcome::AlreadyCurrent { .. } => "already-current",
                 Outcome::Submitted { .. } => "submitted",
                 Outcome::RustManaged { .. } => "rust-managed",
+                Outcome::Planned { .. } => "planned",
+                Outcome::PlanSkipped { .. } => "plan-skipped",
             };
-            let flagged = matches!(o, Outcome::Submitted { flag: Some(_), .. });
+            // A flagged bump crossed a series boundary; a rust_plan that
+            // filed fewer crates than it planned hit a version collision; a
+            // skipped plan wants a look.
+            let flagged = matches!(o, Outcome::Submitted { flag: Some(_), .. })
+                || matches!(o, Outcome::Planned { planned, submitted, .. } if submitted < planned)
+                || matches!(o, Outcome::PlanSkipped { .. });
             (kind.to_string(), describe(o), flagged)
         }
         Err(e) => ("error".to_string(), e.to_string(), false),
@@ -734,6 +859,13 @@ fn behind_state(
     prior: &crate::state::PriorStatus,
     now: u64,
 ) -> Behind {
+    // A rust root does not lag in the recipe-version sense: rust_plan
+    // regenerates its crate closure (and files the root target) rather than
+    // bumping the root's own recipe, so comparing that recipe's version to
+    // last_seen would read as perpetually behind. Promotion catches it up.
+    if entry.rust_root {
+        return Behind::default();
+    }
     let Ok(current) = bump::current_version(&entry.config.recipe_dir) else {
         return Behind::default();
     };
@@ -793,6 +925,21 @@ fn describe(outcome: &Outcome) -> String {
         ),
         Outcome::RustManaged { name } => {
             format!("{name} is rust-managed; version derived from consumer roots, not bumped")
+        }
+        Outcome::Planned {
+            observed,
+            planned,
+            submitted,
+        } => {
+            let collision = if submitted < planned {
+                format!("; {} crate(s) collided (version pinned elsewhere)", planned - submitted)
+            } else {
+                String::new()
+            };
+            format!("{observed} -> rust_plan filed {submitted}/{planned} crate(s){collision}; last_seen advanced")
+        }
+        Outcome::PlanSkipped { observed, reason } => {
+            format!("{observed} plan skipped: {reason}; last_seen advanced")
         }
     }
 }
@@ -1223,6 +1370,8 @@ mod tests {
 
     struct MockHandoff {
         submissions: Mutex<Vec<CandidateSubmission>>,
+        rust_plans: Mutex<Vec<RustPlanSubmission>>,
+        resumed: Mutex<Vec<String>>,
         refuse: bool,
         target_info: Option<crate::handoff::TargetInfo>,
     }
@@ -1231,6 +1380,8 @@ mod tests {
         fn new() -> Self {
             Self {
                 submissions: Mutex::new(Vec::new()),
+                rust_plans: Mutex::new(Vec::new()),
+                resumed: Mutex::new(Vec::new()),
                 refuse: false,
                 target_info: None,
             }
@@ -1238,9 +1389,8 @@ mod tests {
 
         fn refusing() -> Self {
             Self {
-                submissions: Mutex::new(Vec::new()),
                 refuse: true,
-                target_info: None,
+                ..Self::new()
             }
         }
 
@@ -1271,6 +1421,14 @@ mod tests {
         fn last(&self) -> CandidateSubmission {
             self.submissions.lock().unwrap().last().unwrap().clone()
         }
+
+        fn plan_count(&self) -> usize {
+            self.rust_plans.lock().unwrap().len()
+        }
+
+        fn last_plan(&self) -> RustPlanSubmission {
+            self.rust_plans.lock().unwrap().last().unwrap().clone()
+        }
     }
 
     impl DesignerHandoff for MockHandoff {
@@ -1294,6 +1452,28 @@ mod tests {
             _target_id: &str,
         ) -> Result<Option<crate::handoff::TargetInfo>, Error> {
             Ok(self.target_info.clone())
+        }
+
+        fn rust_plan(
+            &self,
+            submission: &RustPlanSubmission,
+        ) -> Result<crate::handoff::RustPlanReceipt, Error> {
+            self.rust_plans.lock().unwrap().push(submission.clone());
+            if self.refuse {
+                return Err(Error::Handoff {
+                    message: "refused".into(),
+                });
+            }
+            Ok(crate::handoff::RustPlanReceipt {
+                planned: 3,
+                submitted: 3,
+                root_filed: true,
+            })
+        }
+
+        fn resume_closure(&self, closure: &str) -> Result<(), Error> {
+            self.resumed.lock().unwrap().push(closure.to_string());
+            Ok(())
         }
     }
 
@@ -1320,6 +1500,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             pack: None,
             config: github_cfg(base),
             origin: "upstream-watcher".into(),
+            rust_root: false,
         }
     }
 
@@ -1394,6 +1575,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             pack: None,
             config: cfg,
             origin: "upstream-watcher".into(),
+            rust_root: false,
         };
         // Poll observes a new version; the guard must fire before any fetch
         // or handoff, even though a reputation bump would otherwise proceed.
@@ -1405,6 +1587,116 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         // and never reads as "already current").
         assert_eq!(h.count(), 0);
         assert!(load(&e.config.state_root, "rust-foo").unwrap().is_none());
+    }
+
+    struct VecBytes(Vec<u8>);
+    impl ByteSource for VecBytes {
+        fn open(&self, _url: &str) -> Result<Box<dyn std::io::Read>, Error> {
+            Ok(Box::new(std::io::Cursor::new(self.0.clone())))
+        }
+    }
+
+    // A `.tar.gz` holding `ca-trust-2.0.0/Cargo.toml` (+ Cargo.lock when
+    // `with_lock`), built by the system tar so unpack_archive round-trips it.
+    fn make_tarball(with_lock: bool) -> Vec<u8> {
+        let d = tempdir().unwrap();
+        let inner = d.path().join("ca-trust-2.0.0");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("Cargo.toml"), "[package]\nname=\"ca-trust\"\n").unwrap();
+        if with_lock {
+            std::fs::write(inner.join("Cargo.lock"), "# lock\n").unwrap();
+        }
+        let tb = d.path().join("a.tar.gz");
+        let st = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&tb)
+            .arg("-C")
+            .arg(d.path())
+            .arg("ca-trust-2.0.0")
+            .status()
+            .unwrap();
+        assert!(st.success());
+        std::fs::read(&tb).unwrap()
+    }
+
+    fn root_entry(base: &std::path::Path) -> WatchEntry {
+        let rd = base.join("recipes/common/recipes/ca-trust");
+        std::fs::create_dir_all(&rd).unwrap();
+        std::fs::write(
+            rd.join("recipe.toml"),
+            "[recipe]\nname = \"ca-trust\"\nversion = \"1.0.0\"\nrelease = 1\n\n\
+             [[source]]\nname = \"main\"\nurl = \"https://example.org/ca-trust-1.0.0.tar.gz\"\n\
+             sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\n\n\
+             [probes]\npreferred = \"rustcrate\"\n",
+        )
+        .unwrap();
+        WatchEntry {
+            name: "ca-trust".into(),
+            closure: "upstream-bumps-common".into(),
+            upstream_note: "https://github.com/sofar/ca-trust (releases)".into(),
+            track: None,
+            pack: None,
+            config: WatchConfig {
+                source_kind: SourceKind::GithubReleases {
+                    repo: "sofar/ca-trust".into(),
+                },
+                upstream_url: "https://api.github.com".into(),
+                recipe_dir: rd,
+                state_root: base.join("state"),
+                poll_interval: Duration::from_secs(60),
+            },
+            origin: "upstream-watcher".into(),
+            rust_root: true,
+        }
+    }
+
+    #[test]
+    fn root_release_regenerates_via_rust_plan() {
+        let dir = tempdir().unwrap();
+        let e = root_entry(dir.path());
+        let fetcher = SeqFetcher::new(&[(200, &release("v2.0.0"))]);
+        let h = MockHandoff::new();
+        let bytes = VecBytes(make_tarball(true));
+        let outcome = submit_once_with(&e, &fetcher, &bytes, &h, &mut |_| {}).unwrap();
+
+        assert!(matches!(outcome, Outcome::Planned { .. }), "{outcome:?}");
+        // Routed to rust_plan, NOT the candidate submit lane.
+        assert_eq!(h.plan_count(), 1);
+        assert_eq!(h.count(), 0);
+        let plan = h.last_plan();
+        assert_eq!(plan.closure, "upstream-bumps-common");
+        assert_eq!(plan.registry, "common");
+        assert!(plan.app_url.ends_with("ca-trust-2.0.0.tar.gz"), "{}", plan.app_url);
+        assert!(plan.app_dir.is_absolute());
+        assert!(plan.app_dir.join("Cargo.lock").is_file());
+        // The closure was resumed (never left paused).
+        assert_eq!(*h.resumed.lock().unwrap(), vec!["upstream-bumps-common".to_string()]);
+        // last_seen advanced.
+        assert_eq!(
+            load(&e.config.state_root, "ca-trust").unwrap().unwrap().last_seen,
+            "v2.0.0"
+        );
+    }
+
+    #[test]
+    fn lockless_root_release_is_skipped_and_flagged() {
+        let dir = tempdir().unwrap();
+        let e = root_entry(dir.path());
+        let fetcher = SeqFetcher::new(&[(200, &release("v2.0.0"))]);
+        let h = MockHandoff::new();
+        let bytes = VecBytes(make_tarball(false)); // no Cargo.lock
+        let outcome = submit_once_with(&e, &fetcher, &bytes, &h, &mut |_| {}).unwrap();
+
+        assert!(matches!(outcome, Outcome::PlanSkipped { .. }), "{outcome:?}");
+        // No rust_plan filed; the flagged projection wants a look.
+        assert_eq!(h.plan_count(), 0);
+        assert!(outcome_fields(&Ok(outcome)).2, "plan-skipped must flag");
+        // last_seen still advanced -- a permanently-lockless upstream must
+        // not refetch its tarball every poll.
+        assert_eq!(
+            load(&e.config.state_root, "ca-trust").unwrap().unwrap().last_seen,
+            "v2.0.0"
+        );
     }
 
     #[test]
@@ -1473,6 +1765,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
                 poll_interval: Duration::from_secs(60),
             },
             origin: "upstream-watcher".into(),
+            rust_root: false,
         };
         // 1st GET = packages endpoint (the poll); 2nd = projects
         // endpoint (the lazy history fetch). The observed 2.5 series

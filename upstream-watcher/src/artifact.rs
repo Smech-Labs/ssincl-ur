@@ -8,7 +8,9 @@
 //! `String` body sized for JSON API responses; this one hands back
 //! a reader.
 
-use std::io::Read;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use sha2::{Digest, Sha256};
 
@@ -88,6 +90,105 @@ pub fn fetch_sha256(url: &str, source: &dyn ByteSource, max_bytes: u64) -> Resul
         hasher.update(&buf[..n]);
     }
     Ok(hex::encode(hasher.finalize()))
+}
+
+/// Download `url` through `source` into `dest`, returning the
+/// lowercase-hex sha256 of its bytes -- the tee the rust_plan lane needs
+/// (it must both keep the archive to unpack AND record its exact digest
+/// as the root's `[[source]] sha256`). Aborts, and removes the partial
+/// file, once more than `max_bytes` have been read.
+pub fn fetch_to_file(
+    url: &str,
+    source: &dyn ByteSource,
+    dest: &Path,
+    max_bytes: u64,
+) -> Result<String, Error> {
+    let mut reader = source.open(url)?;
+    let mut file = std::fs::File::create(dest).map_err(|source| Error::Write {
+        path: dest.to_path_buf(),
+        source,
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let n = reader.read(&mut buf).map_err(|source| Error::Http {
+            url: url.to_string(),
+            source: Box::new(source),
+        })?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > max_bytes {
+            let _ = std::fs::remove_file(dest);
+            return Err(Error::BadResponse {
+                url: url.to_string(),
+                message: format!("artifact exceeds {max_bytes} byte cap"),
+            });
+        }
+        file.write_all(&buf[..n]).map_err(|source| Error::Write {
+            path: dest.to_path_buf(),
+            source,
+        })?;
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// Unpack `archive` into `dest` by shelling system `tar`, which
+/// auto-detects gz/xz/bz2/zst (and the gzip `.crate` shape) uniformly --
+/// no compression crate to add or keep reproducible. `dest` is created if
+/// absent.
+pub fn unpack_archive(archive: &Path, dest: &Path) -> Result<(), Error> {
+    std::fs::create_dir_all(dest).map_err(|source| Error::Write {
+        path: dest.to_path_buf(),
+        source,
+    })?;
+    let out = Command::new("tar")
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(dest)
+        .output()
+        .map_err(|e| Error::Unpack {
+            path: archive.to_path_buf(),
+            message: format!("spawn tar: {e}"),
+        })?;
+    if !out.status.success() {
+        return Err(Error::Unpack {
+            path: archive.to_path_buf(),
+            message: format!(
+                "tar exited {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// The crate root inside an unpacked release tree: `dir` itself when it
+/// holds a `Cargo.toml`, else the sole immediate subdirectory that does
+/// (release tarballs ship a single top-level dir). `None` when no
+/// `Cargo.toml` is found -- the caller skips-and-flags such a release
+/// (rust_plan needs a real manifest).
+pub fn find_cargo_root(dir: &Path) -> Option<PathBuf> {
+    if dir.join("Cargo.toml").is_file() {
+        return Some(dir.to_path_buf());
+    }
+    let mut candidate = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = entry.path();
+        if p.join("Cargo.toml").is_file() {
+            if candidate.is_some() {
+                // More than one manifest-bearing subdir: ambiguous, bail.
+                return None;
+            }
+            candidate = Some(p);
+        }
+    }
+    candidate
 }
 
 #[cfg(test)]
@@ -195,5 +296,83 @@ mod tests {
     fn surfaces_mid_stream_read_failure() {
         let err = fetch_sha256("u", &FailingRead, 10).unwrap_err();
         assert!(matches!(err, Error::Http { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn fetch_to_file_writes_bytes_and_returns_matching_sha() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("out.bin");
+        let s = MemSource(b"hello world".to_vec());
+        let sha = fetch_to_file("u", &s, &dest, DEFAULT_MAX_ARTIFACT_BYTES).unwrap();
+        assert_eq!(
+            sha,
+            "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), b"hello world");
+    }
+
+    #[test]
+    fn fetch_to_file_caps_and_removes_the_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("out.bin");
+        let s = MemSource(vec![0u8; 1000]);
+        let err = fetch_to_file("u", &s, &dest, 999).unwrap_err();
+        assert!(matches!(err, Error::BadResponse { .. }), "{err:?}");
+        assert!(!dest.exists(), "partial download must be removed");
+    }
+
+    #[test]
+    fn find_cargo_root_handles_flat_and_single_subdir_layouts() {
+        // Flat: Cargo.toml directly in dir.
+        let flat = tempfile::tempdir().unwrap();
+        std::fs::write(flat.path().join("Cargo.toml"), "x").unwrap();
+        assert_eq!(find_cargo_root(flat.path()), Some(flat.path().to_path_buf()));
+
+        // Single top-level dir (the usual release tarball shape).
+        let nested = tempfile::tempdir().unwrap();
+        let inner = nested.path().join("app-1.0");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("Cargo.toml"), "x").unwrap();
+        assert_eq!(find_cargo_root(nested.path()), Some(inner));
+
+        // No manifest anywhere.
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(find_cargo_root(empty.path()), None);
+    }
+
+    #[test]
+    fn unpack_archive_extracts_a_tarball() {
+        // Build a small tarball with the system tar, then unpack it.
+        let src = tempfile::tempdir().unwrap();
+        let inner = src.path().join("app-1.0");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("Cargo.toml"), "[package]\nname=\"app\"\n").unwrap();
+        std::fs::write(inner.join("Cargo.lock"), "# lock\n").unwrap();
+        let tarball = src.path().join("app.tar.gz");
+        let status = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&tarball)
+            .arg("-C")
+            .arg(src.path())
+            .arg("app-1.0")
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let dest = tempfile::tempdir().unwrap();
+        unpack_archive(&tarball, dest.path()).unwrap();
+        let root = find_cargo_root(dest.path()).unwrap();
+        assert!(root.join("Cargo.toml").is_file());
+        assert!(root.join("Cargo.lock").is_file());
+    }
+
+    #[test]
+    fn unpack_archive_reports_a_bad_tarball() {
+        let dir = tempfile::tempdir().unwrap();
+        let bogus = dir.path().join("not-a-tar.bin");
+        std::fs::write(&bogus, b"definitely not a tar archive").unwrap();
+        let dest = dir.path().join("out");
+        let err = unpack_archive(&bogus, &dest).unwrap_err();
+        assert!(matches!(err, Error::Unpack { .. }), "{err:?}");
     }
 }

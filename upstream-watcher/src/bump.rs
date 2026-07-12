@@ -38,6 +38,14 @@ struct RecipeDoc {
     recipe: RecipeHeader,
     #[serde(default, rename = "source")]
     sources: Vec<SourceEntry>,
+    #[serde(default)]
+    probes: Probes,
+}
+
+#[derive(Deserialize, Default)]
+struct Probes {
+    #[serde(default)]
+    preferred: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -87,6 +95,19 @@ pub(crate) fn primary_source_url(
         source,
     })?;
     Ok(doc.sources.iter().find_map(|s| s.url.clone()))
+}
+
+/// Whether `recipe_text` forces the `rustcrate` probe
+/// (`[probes] preferred = "rustcrate"`). A rust *root* application sets
+/// this; combined with a non-`rust-*` name it distinguishes a root (whose
+/// releases drive rust_plan) from an interior crate. `path` is error
+/// context only.
+pub(crate) fn prefers_rustcrate(recipe_text: &str, path: &Path) -> Result<bool, Error> {
+    let doc: RecipeDoc = toml::from_str(recipe_text).map_err(|source| Error::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(doc.probes.preferred.as_deref() == Some("rustcrate"))
 }
 
 /// The recipe's current version (`[recipe] version`), read from
@@ -1366,5 +1387,20 @@ needed = [
             recipe_body_hash(a.path()).unwrap(),
             recipe_body_hash(a.path()).unwrap()
         );
+    }
+
+    #[test]
+    fn prefers_rustcrate_reads_the_probe_preference() {
+        let p = Path::new("recipe.toml");
+        let root =
+            "[recipe]\nname=\"ca-trust\"\nversion=\"1\"\nrelease=1\n\n[probes]\npreferred=\"rustcrate\"\n";
+        assert!(prefers_rustcrate(root, p).unwrap());
+        // A different preferred probe is not a rust root.
+        let other =
+            "[recipe]\nname=\"x\"\nversion=\"1\"\nrelease=1\n\n[probes]\npreferred=\"autotools\"\n";
+        assert!(!prefers_rustcrate(other, p).unwrap());
+        // No [probes] table at all.
+        let bare = "[recipe]\nname=\"x\"\nversion=\"1\"\nrelease=1\n";
+        assert!(!prefers_rustcrate(bare, p).unwrap());
     }
 }

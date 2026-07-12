@@ -79,6 +79,11 @@ pub enum Error {
     #[error("designer handoff: {message}")]
     Handoff { message: String },
 
+    /// A fetched root release archive could not be unpacked (the `tar`
+    /// process failed, or the unpacked tree held no `Cargo.toml`).
+    #[error("unpack {path}: {message}")]
+    Unpack { path: PathBuf, message: String },
+
     /// The recipe.toml bump rewriter could not plan or perform a
     /// clean four-line rewrite (no url-bearing source, version
     /// absent from the url, a field line it could not locate, a
