@@ -1,9 +1,9 @@
 use pkg_install::PayloadStore;
-use pkg_resolve::Goal;
+use pkg_resolve::{Goal, VersionConstraint};
 
 use crate::cli::InstallArgs;
 use crate::cmd::{Ctx, Error, parse_spec};
-use crate::common::{payload_store_for, repo_index_for};
+use crate::common::{payload_store_for, repo_index_for, repo_index_for_history};
 
 pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     let goals: Vec<Goal> = args
@@ -11,7 +11,14 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
         .iter()
         .map(|s| parse_spec(s).map(Goal::Install))
         .collect::<Result<_, _>>()?;
-    let repo_idx = repo_index_for(ctx)?;
+    // An explicit version (`name=x`) may target a superseded N-V-R that is no
+    // longer current -- fold history so it resolves. Plain `install name` stays
+    // on the bounded current set (the hot path).
+    let repo_idx = if goals.iter().any(goal_pins_version) {
+        repo_index_for_history(ctx)?
+    } else {
+        repo_index_for(ctx)?
+    };
     let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
     let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &*store)
         .map_err(|e| Error::Install(e.to_string()))?;
@@ -94,6 +101,12 @@ pub(crate) fn render_result(r: &pkg_install::TxResult, json: bool) -> String {
         r.installed.len(),
         r.removed.len()
     )
+}
+
+/// True when an install goal pins an explicit version (`name=x`), so the
+/// requested N-V-R may be a superseded one only present in the archive.
+fn goal_pins_version(g: &Goal) -> bool {
+    matches!(g, Goal::Install(spec) if !matches!(spec.constraint, VersionConstraint::Any))
 }
 
 fn sel_json(s: &pkg_resolve::Selected) -> serde_json::Value {

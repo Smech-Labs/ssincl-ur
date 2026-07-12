@@ -25,7 +25,7 @@ use pkg_format::{
 };
 use pkg_install::{Engine, Goal, PackageSpec};
 use pkg_resolve::PackageId;
-use repo_server::{PublishItem, Repo};
+use repo_server::{Nvr, PinSet, PublishItem, Repo};
 use sha2::{Digest, Sha256};
 use tiny_http::{Method, Response, Server, StatusCode};
 
@@ -111,6 +111,24 @@ fn fresh_signer() -> pkg_tuf::Signer {
     pkg_tuf::Signer::new(priv_key).expect("tuf signer")
 }
 
+/// Publish `item` and pin it current, so it lands in `targets.json` (the
+/// install-latest / search / info hot path reads only the current set now).
+fn publish_current(repo_root: &Path, item: &PublishItem, signer: &pkg_tuf::Signer) {
+    let repo = Repo::open(repo_root).unwrap();
+    repo.publish_layer(std::slice::from_ref(item), None, Some(signer))
+        .unwrap();
+    let mut current = std::collections::BTreeMap::new();
+    current.insert(
+        item.name.clone(),
+        Nvr {
+            version: item.version.clone(),
+            release: item.release,
+        },
+    );
+    repo.publish_layer(&[], Some(&PinSet { current }), Some(signer))
+        .unwrap();
+}
+
 /// Static-file server over the tempdir; same shape as the one
 /// in pkg-fetch-blob's TUF tests.
 struct StaticServer {
@@ -187,9 +205,7 @@ fn install_loop_against_signed_http_repo_lands_file() {
     let signer = fresh_signer();
     let content = b"#!/bin/sh\necho hello-remote\n";
     let item = build_item("hello", "/usr/bin/hello", content);
-    let repo = Repo::open(&repo_root).unwrap();
-    repo.publish_layer(std::slice::from_ref(&item), None, Some(&signer))
-        .unwrap();
+    publish_current(&repo_root, &item, &signer);
 
     let root_path = repo_root.join("metadata/1.root.json");
     assert!(root_path.exists(), "1.root.json should exist after publish");
@@ -322,10 +338,7 @@ fn search_finds_manifest_in_signed_http_repo_via_binary() {
 
     let signer = fresh_signer();
     let item = build_item("libsearchme", "/usr/share/libsearchme/marker", b"x");
-    Repo::open(&repo_root)
-        .unwrap()
-        .publish_layer(std::slice::from_ref(&item), None, Some(&signer))
-        .unwrap();
+    publish_current(&repo_root, &item, &signer);
     let root_path = repo_root.join("metadata/1.root.json");
     let server = StaticServer::new(repo_root.clone());
 
@@ -361,10 +374,7 @@ fn info_by_name_looks_up_signed_http_repo_via_binary() {
 
     let signer = fresh_signer();
     let item = build_item("libinfome", "/usr/share/libinfome/marker", b"x");
-    Repo::open(&repo_root)
-        .unwrap()
-        .publish_layer(std::slice::from_ref(&item), None, Some(&signer))
-        .unwrap();
+    publish_current(&repo_root, &item, &signer);
     let root_path = repo_root.join("metadata/1.root.json");
     let server = StaticServer::new(repo_root.clone());
 
@@ -442,5 +452,68 @@ fn info_by_unknown_name_without_repo_errors_clearly() {
         stderr.contains("no package ghost"),
         "stderr: {}",
         stderr
+    );
+}
+
+#[test]
+fn install_explicit_version_resolves_a_superseded_pkg_via_archive() {
+    use std::process::Command;
+    use support::pkg_bin;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let signer = fresh_signer();
+
+    // Publish libhistory + libcurrent into the archive; pin ONLY libcurrent, so
+    // libhistory is not in targets.json (the current set).
+    let hist = build_item("libhistory", "/usr/share/libhistory/marker", b"h");
+    let curr = build_item("libcurrent", "/usr/share/libcurrent/marker", b"c");
+    let repo = Repo::open(&repo_root).unwrap();
+    repo.publish_layer(&[hist.clone(), curr.clone()], None, Some(&signer))
+        .unwrap();
+    let mut current = std::collections::BTreeMap::new();
+    current.insert(
+        "libcurrent".to_string(),
+        Nvr { version: "1.0.0".into(), release: 1 },
+    );
+    repo.publish_layer(&[], Some(&PinSet { current }), Some(&signer))
+        .unwrap();
+
+    let root_path = repo_root.join("metadata/1.root.json");
+    let state_root = tmp.path().join("state");
+    std::fs::create_dir_all(&state_root).unwrap();
+    let server = StaticServer::new(repo_root.clone());
+    let run = |spec: &str| {
+        Command::new(pkg_bin())
+            .args([
+                "--repo-url",
+                &server.base_url,
+                "--tuf-root",
+                root_path.to_str().unwrap(),
+                "--state-root",
+                state_root.to_str().unwrap(),
+                "install",
+                "--dry-run",
+                spec,
+            ])
+            .output()
+            .expect("spawn pkg")
+    };
+
+    // Explicit version folds the archive -> the superseded pkg resolves.
+    let out = run("libhistory=1.0.0");
+    assert!(
+        out.status.success(),
+        "explicit-version install of an archived pkg must resolve; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("libhistory"));
+
+    // Without a version it stays on the current set -> not found.
+    let out = run("libhistory");
+    assert!(
+        !out.status.success(),
+        "install-latest must NOT see the non-current pkg (stayed on the current set)"
     );
 }

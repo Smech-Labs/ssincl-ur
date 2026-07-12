@@ -55,6 +55,22 @@ pub fn payload_store_for(ctx: &Ctx) -> Result<Box<dyn PayloadStore>, Error> {
 /// - both `None` -> local FS via [`repo::load(&ctx.repo_dir)`].
 ///   Same behaviour as the pre-TUF slice.
 pub fn repo_index_for(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
+    repo_index_inner(ctx, false)
+}
+
+/// Like [`repo_index_for`], but for a remote TUF repo it folds the full
+/// history (`archive.json`) into the index instead of only the current set.
+/// Use for explicit-version / rollback resolution, where a requested N-V-R may
+/// be superseded and thus absent from `targets.json`. The extra cost -- one
+/// `archive.json` fetch plus every historical `pkg-meta` -- is why the default
+/// [`repo_index_for`] stays current-only (the install-latest hot path). The
+/// local-FS path already carries every version, so this is identical to
+/// [`repo_index_for`] there.
+pub fn repo_index_for_history(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
+    repo_index_inner(ctx, true)
+}
+
+fn repo_index_inner(ctx: &Ctx, include_history: bool) -> Result<pkg_resolve::RepoIndex, Error> {
     match (&ctx.repo_url, &ctx.tuf_root) {
         (Some(url), Some(root_path)) => {
             let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
@@ -67,15 +83,33 @@ pub fn repo_index_for(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
                 .refresh()
                 .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
             let mut idx = pkg_resolve::RepoIndex::new();
-            for key in view.pkg_meta_keys() {
-                let bytes = client
-                    .fetch_target_bytes(&view, key)
-                    .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
-                let manifest = pkg_format::parse(&bytes).map_err(|e| Error::Manifest {
+            let parse_into = |idx: &mut pkg_resolve::RepoIndex, key: &str, bytes: &[u8]| {
+                let manifest = pkg_format::parse(bytes).map_err(|e| Error::Manifest {
                     path: std::path::PathBuf::from(key),
                     source: Box::new(e),
                 })?;
                 idx.insert(manifest);
+                Ok::<(), Error>(())
+            };
+            if include_history {
+                // archive.json is the full history (a superset of the current
+                // set), so index it alone -- no double-fetch of current keys.
+                let archive = client
+                    .fetch_archive(&view)
+                    .map_err(|e| Error::Resolve(format!("fetch archive.json: {e}")))?;
+                for key in archive.pkg_meta_keys() {
+                    let bytes = client
+                        .fetch_archived_bytes(&archive, key)
+                        .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
+                    parse_into(&mut idx, key, &bytes)?;
+                }
+            } else {
+                for key in view.pkg_meta_keys() {
+                    let bytes = client
+                        .fetch_target_bytes(&view, key)
+                        .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
+                    parse_into(&mut idx, key, &bytes)?;
+                }
             }
             Ok(idx)
         }
@@ -89,6 +123,7 @@ pub fn repo_index_for(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
              the trust root only applies to a remote repo"
                 .into(),
         )),
+        // Local FS already carries every version on disk.
         (None, None) => repo::load(&ctx.repo_dir),
     }
 }
