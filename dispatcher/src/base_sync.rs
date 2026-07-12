@@ -29,6 +29,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use sha2::Digest;
+
 use crate::Error;
 use crate::config::{Config, StageRepoConfig};
 
@@ -55,6 +57,27 @@ const BASE_SYNC_MAX_BLOB_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 /// <a>/pkg-meta` target key: `key.split('/')` -> [pkgs, name, seg, ...].
 fn subpkg_class(key: &str) -> Option<&str> {
     key.split('/').nth(2)
+}
+
+/// Self-describing marker written at each view's root after a successful
+/// sync+validate: what upstream this federated base came from, at which
+/// signed version, when. Its presence+matching `timestamp_version` is what
+/// lets the next poll skip (subsumes the old `.last-seen`), and it lets the
+/// topology UI describe the base without the daemon's `dispatch.toml`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FederationMeta {
+    url: String,
+    trust_root_sha256: String,
+    timestamp_version: u64,
+    synced_at: String,
+}
+
+const FEDERATION_META: &str = ".federation-meta";
+
+fn now_rfc3339() -> String {
+    time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
 }
 
 /// The content-addressed upstream blob cache under a daemon `state_dir`.
@@ -134,13 +157,17 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
     })?;
     let timestamp_version = view.verified.timestamp.version;
 
-    // Skip-if-unchanged: `.last-seen` in the view holds the upstream
-    // timestamp version of the last sync that fully completed + validated
-    // (written last). If it matches, nothing to do -- the cheap poll no-op.
-    let last_seen_path = s.root.join(".last-seen");
+    // Skip-if-unchanged: `.federation-meta` holds the upstream timestamp
+    // version of the last sync that fully completed + validated (written
+    // last). If it matches, nothing to do -- the cheap poll no-op.
+    let meta_path = s.root.join(FEDERATION_META);
     if !force {
-        if let Ok(txt) = std::fs::read_to_string(&last_seen_path) {
-            if txt.trim().parse::<u64>().ok() == Some(timestamp_version) {
+        if let Ok(bytes) = std::fs::read(&meta_path) {
+            if serde_json::from_slice::<FederationMeta>(&bytes)
+                .ok()
+                .map(|m| m.timestamp_version)
+                == Some(timestamp_version)
+            {
                 return Ok(RepoSyncReport {
                     name: s.name.clone(),
                     url: url.to_string(),
@@ -254,14 +281,22 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
         message: format!("{}: validate view {}: {e}", s.name, view_root.display()),
     })?;
 
-    // Record the synced version last: its presence+match is what lets the
+    // Record the sync last: its presence+matching version is what lets the
     // next poll skip. Written only after validate passes, so an interrupted
-    // sync (no/old marker) always re-syncs.
-    repo_layout::atomic_write(&last_seen_path, timestamp_version.to_string().as_bytes()).map_err(
-        |e| Error::BaseSync {
-            message: format!("{}: write {}: {e}", s.name, last_seen_path.display()),
-        },
-    )?;
+    // sync (no/old marker) always re-syncs. Also self-describes the base for
+    // the topology UI.
+    let meta = FederationMeta {
+        url: url.to_string(),
+        trust_root_sha256: hex::encode(sha2::Sha256::digest(&root_bytes)),
+        timestamp_version,
+        synced_at: now_rfc3339(),
+    };
+    let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(|e| Error::BaseSync {
+        message: format!("{}: encode federation meta: {e}", s.name),
+    })?;
+    repo_layout::atomic_write(&meta_path, &meta_bytes).map_err(|e| Error::BaseSync {
+        message: format!("{}: write {}: {e}", s.name, meta_path.display()),
+    })?;
 
     Ok(RepoSyncReport {
         name: s.name.clone(),

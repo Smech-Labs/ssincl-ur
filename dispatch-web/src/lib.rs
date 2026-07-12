@@ -14,6 +14,7 @@ mod data_dir;
 mod designer;
 mod diskfree;
 mod error;
+mod federation;
 mod mint;
 mod package_tests;
 mod packages;
@@ -29,6 +30,7 @@ mod trust;
 mod upstreams;
 
 pub use catalog::{CatalogView, LocalCatalog};
+pub use federation::{CacheStatsView, FederationBaseView, FederationView, LocalFederation};
 pub use config::{Config, load_config};
 pub use data_dir::{ResolvedDataDir, TokenSource, resolve_data_dir};
 pub use designer::{DesignerView, LocalDesigner};

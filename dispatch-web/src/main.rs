@@ -20,8 +20,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dispatch_web::{
-    Config, Error, LocalCatalog, LocalDesigner, LocalDiskFree, LocalPackages, LocalRepos,
-    LocalScratch, LocalSearch, LocalStages, LocalTests, LocalTrust, LocalUpstreams, Server,
+    Config, Error, LocalCatalog, LocalDesigner, LocalDiskFree, LocalFederation, LocalPackages,
+    LocalRepos, LocalScratch, LocalSearch, LocalStages, LocalTests, LocalTrust, LocalUpstreams,
+    Server,
     TokenSource,
     load_config, resolve_data_dir,
 };
@@ -329,6 +330,12 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         repo_root: repo_root_arc,
     };
 
+    // Federated upstream views + cache: /local/federation reads them.
+    let local_federation = LocalFederation {
+        upstream_root: resolved.upstream_root.clone().map(Arc::new),
+        upstream_cache_root: resolved.upstream_cache_root.clone().map(Arc::new),
+    };
+
     // repo-search index: the dispatcher writes <data-dir>/state/search.sqlite.
     // None until the dispatcher has built it against this data tree.
     let local_search = LocalSearch {
@@ -373,6 +380,7 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         .with_local_repos(local_repos)
         .with_local_scratch(local_scratch)
         .with_local_stages(local_stages)
+        .with_local_federation(local_federation)
         .with_local_trust(local_trust)
         .with_local_diskfree(LocalDiskFree {
             data_dir: Some(Arc::new(data_dir.to_path_buf())),
