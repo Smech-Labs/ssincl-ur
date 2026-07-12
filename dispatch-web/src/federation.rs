@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 pub struct LocalFederation {
     pub upstream_root: Option<Arc<PathBuf>>,
     pub upstream_cache_root: Option<Arc<PathBuf>>,
+    pub dispatch_config: Option<Arc<PathBuf>>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -47,6 +48,53 @@ pub struct FederationBaseView {
     pub packages: u64,
     /// True when the view carries a `.federation-meta` (a completed sync).
     pub synced: bool,
+    /// How this base ties into the build topology: the registries that
+    /// floor their builds on it and the stage repo each produces. Empty
+    /// when nothing in `dispatch.toml` consumes it (synced but idle).
+    pub consumers: Vec<Consumer>,
+    /// True when this base is the daemon's `default_buildroot_repo` -- the
+    /// floor for scratch / designer builds that name no buildroot.
+    pub default_buildroot: bool,
+}
+
+/// One "floors on this base" relation, for the topology display.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Consumer {
+    /// The recipe registry whose builds floor on this base.
+    pub registry: String,
+    /// The stage repo those builds publish into (the registry's primary
+    /// realizing repo), or empty if none is declared.
+    pub output_stage: String,
+    /// Relation kind (currently always "floor").
+    pub role: String,
+}
+
+/// Lightweight `dispatch.toml` shape -- only the fields needed to derive
+/// consume/floor relations. Unknown fields are ignored.
+#[derive(Debug, Default, Deserialize)]
+struct DispatchTomlLite {
+    #[serde(default)]
+    default_buildroot_repo: String,
+    #[serde(default)]
+    registries: Vec<RegistryLite>,
+    #[serde(default)]
+    stage_repos: Vec<StageRepoLite>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RegistryLite {
+    name: String,
+    #[serde(default)]
+    buildroot_repo: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StageRepoLite {
+    name: String,
+    #[serde(default)]
+    realizes: Option<String>,
+    #[serde(default)]
+    primary: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -72,11 +120,21 @@ struct FederationMeta {
 }
 
 /// Project the federated-base views + cache stats. Pure local reads.
-pub fn load_view(upstream_root: Option<&Path>, upstream_cache_root: Option<&Path>) -> FederationView {
+/// `dispatch_config` (the daemon's `dispatch.toml`, best-effort) drives the
+/// consume/floor relations shown per base.
+pub fn load_view(
+    upstream_root: Option<&Path>,
+    upstream_cache_root: Option<&Path>,
+    dispatch_config: Option<&Path>,
+) -> FederationView {
+    let cfg = dispatch_config
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| toml::from_str::<DispatchTomlLite>(&t).ok())
+        .unwrap_or_default();
     let mut bases = Vec::new();
     if let Some(root) = upstream_root {
         for dir in subdirs_sorted(root) {
-            bases.push(load_base(&dir));
+            bases.push(load_base(&dir, &cfg));
         }
     }
     FederationView {
@@ -85,7 +143,33 @@ pub fn load_view(upstream_root: Option<&Path>, upstream_cache_root: Option<&Path
     }
 }
 
-fn load_base(dir: &Path) -> FederationBaseView {
+/// Which registries floor on `base_name` (effective buildroot =
+/// registry's own or the daemon default) and the stage repo each produces.
+fn derive_consumers(base_name: &str, cfg: &DispatchTomlLite) -> Vec<Consumer> {
+    let mut out = Vec::new();
+    for reg in &cfg.registries {
+        let floor = reg
+            .buildroot_repo
+            .clone()
+            .unwrap_or_else(|| cfg.default_buildroot_repo.clone());
+        if floor == base_name {
+            let output_stage = cfg
+                .stage_repos
+                .iter()
+                .find(|s| s.primary && s.realizes.as_deref() == Some(reg.name.as_str()))
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
+            out.push(Consumer {
+                registry: reg.name.clone(),
+                output_stage,
+                role: "floor".to_string(),
+            });
+        }
+    }
+    out
+}
+
+fn load_base(dir: &Path, cfg: &DispatchTomlLite) -> FederationBaseView {
     let name = dir
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -95,6 +179,8 @@ fn load_base(dir: &Path) -> FederationBaseView {
         .and_then(|b| serde_json::from_slice::<FederationMeta>(&b).ok());
     let synced = meta.is_some();
     let m = meta.unwrap_or_default();
+    let consumers = derive_consumers(&name, cfg);
+    let default_buildroot = cfg.default_buildroot_repo == name;
     FederationBaseView {
         name,
         url: m.url,
@@ -103,6 +189,8 @@ fn load_base(dir: &Path) -> FederationBaseView {
         synced_at: m.synced_at,
         packages: count_pkg_metas(&dir.join("pkgs")),
         synced,
+        consumers,
+        default_buildroot,
     }
 }
 
@@ -192,7 +280,7 @@ mod tests {
         std::fs::create_dir_all(cache.join("ab/cd")).unwrap();
         std::fs::write(cache.join("ab/cd/abcd0000"), b"zzzz").unwrap();
 
-        let view = load_view(Some(&up), Some(&cache));
+        let view = load_view(Some(&up), Some(&cache), None);
         assert_eq!(view.bases.len(), 1);
         let b = &view.bases[0];
         assert_eq!(b.name, "Buildroot-2.5");
@@ -206,7 +294,7 @@ mod tests {
 
     #[test]
     fn empty_when_no_upstream_dir() {
-        let view = load_view(None, None);
+        let view = load_view(None, None, None);
         assert!(view.bases.is_empty());
         assert_eq!(view.cache.blobs, 0);
     }

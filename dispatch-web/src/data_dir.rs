@@ -110,6 +110,11 @@ pub struct ResolvedDataDir {
     /// `<data-dir>/state/upstream-cache/`, which the views hardlink into.
     /// `None` if absent.
     pub upstream_cache_root: Option<PathBuf>,
+    /// The daemon's `<data-dir>/config/dispatch.toml`. Read (best-effort,
+    /// lightly) by `/local/federation` to derive which registry floors on
+    /// each federated base and which stage repo it produces -- the
+    /// consume/floor relations the topology shows. `None` if absent.
+    pub dispatch_config_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,6 +253,12 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
     } else {
         None
     };
+    let dispatch_config_candidate = layout.config().join("dispatch.toml");
+    let dispatch_config_path = if dispatch_config_candidate.is_file() {
+        Some(dispatch_config_candidate)
+    } else {
+        None
+    };
 
     Ok(ResolvedDataDir {
         config,
@@ -267,6 +278,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         orchestrator_db_path,
         upstream_root,
         upstream_cache_root,
+        dispatch_config_path,
     })
 }
 

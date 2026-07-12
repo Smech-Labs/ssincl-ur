@@ -1348,6 +1348,7 @@ async fn serve_local_federation(State(lf): State<LocalFederation>) -> Response {
     let view = load_federation_view(
         lf.upstream_root.as_deref().map(|p| p.as_path()),
         lf.upstream_cache_root.as_deref().map(|p| p.as_path()),
+        lf.dispatch_config.as_deref().map(|p| p.as_path()),
     );
     json_ok(&view)
 }

@@ -334,6 +334,7 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
     let local_federation = LocalFederation {
         upstream_root: resolved.upstream_root.clone().map(Arc::new),
         upstream_cache_root: resolved.upstream_cache_root.clone().map(Arc::new),
+        dispatch_config: resolved.dispatch_config_path.clone().map(Arc::new),
     };
 
     // repo-search index: the dispatcher writes <data-dir>/state/search.sqlite.

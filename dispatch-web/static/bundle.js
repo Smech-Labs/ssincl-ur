@@ -4334,6 +4334,7 @@
             h("th", null, "version"),
             h("th", null, "packages"),
             h("th", null, "synced"),
+            h("th", null, "consumed by"),
           ),
         ),
         h(
@@ -4362,6 +4363,28 @@
                 "td",
                 null,
                 b.synced ? b.synced_at || "yes" : h("span", { class: "empty" }, "not synced"),
+              ),
+              h(
+                "td",
+                null,
+                b.consumers && b.consumers.length
+                  ? b.consumers.map((c) =>
+                      h(
+                        "div",
+                        null,
+                        h("span", { class: "id-recipe" }, c.role),
+                        " -> ",
+                        h("span", { class: "id-registry" }, c.registry),
+                        ...(c.output_stage
+                          ? [" -> ", h("span", { class: "id-repo" }, c.output_stage)]
+                          : []),
+                      ),
+                    )
+                  : h(
+                      "span",
+                      { class: "empty" },
+                      b.default_buildroot ? "default floor (idle)" : "not consumed",
+                    ),
               ),
             ),
           ),
