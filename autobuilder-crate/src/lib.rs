@@ -30,8 +30,9 @@ pub use graph::{CrateGraph, FeatureMap, ResolvedCrate, resolve};
 pub use lockfile::{CrateSource, DepRef, LockedCrate, parse as parse_lockfile};
 pub use plan::{CompilePlan, CrateType, PlanOptions, compile_plan, lib_stem};
 pub use single::{
-    BinCratePlan, CargoDep, CargoManifest, DepArtifact, SingleCratePlan, TargetDeps, parse_manifest,
-    plan_bin_crate, plan_single_crate,
+    BinCratePlan, CargoDep, CargoManifest, DepArtifact, SingleCratePlan, TargetDeps,
+    WorkspacePackage, find_workspace_package, parse_manifest, parse_manifest_in_workspace,
+    parse_workspace_package, plan_bin_crate, plan_single_crate,
 };
 pub use sysroot::{
     insandbox_rustlib_lib_dir, parse_rlib_filename, rustlib_lib_dir, scan_staged_deps,

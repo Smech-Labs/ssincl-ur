@@ -25,8 +25,9 @@ use std::path::Path;
 
 use autobuilder_core::{BuildEnv, PathPattern, Probe, RustCrateType};
 use autobuilder_crate::{
-    CargoManifest, DepArtifact, PlanOptions, insandbox_rustlib_lib_dir, parse_manifest,
-    plan_bin_crate, plan_single_crate, rustlib_lib_dir, scan_staged_deps, target_triple,
+    CargoManifest, DepArtifact, PlanOptions, find_workspace_package, insandbox_rustlib_lib_dir,
+    parse_manifest_in_workspace, plan_bin_crate, plan_single_crate, rustlib_lib_dir,
+    scan_staged_deps, target_triple,
 };
 use std::collections::BTreeMap;
 use pkg_build::{BuildPlan, Command, NetMode, Phase};
@@ -325,7 +326,12 @@ impl Probe for RustcrateProbe {
             Ok(t) => t,
             Err(e) => return failing_plan(source_tree, env, format!("read Cargo.toml: {e}")),
         };
-        let manifest = match parse_manifest(&text) {
+        // A workspace member (built via `[build] subdir`) inherits
+        // version/edition from the workspace root; resolve it by walking up
+        // from the member dir. A standalone crates.io crate finds no
+        // workspace and stays self-contained.
+        let ws = find_workspace_package(host_src);
+        let manifest = match parse_manifest_in_workspace(&text, ws.as_ref()) {
             Ok(m) => m.resolve_target(&env.arch),
             Err(e) => return failing_plan(source_tree, env, format!("parse Cargo.toml: {e}")),
         };
@@ -443,7 +449,10 @@ impl Probe for RustcrateProbe {
         if produces_binary(host_src, &text) {
             return None;
         }
-        let manifest = parse_manifest(&text).ok()?.resolve_target(&env.arch);
+        let ws = find_workspace_package(host_src);
+        let manifest = parse_manifest_in_workspace(&text, ws.as_ref())
+            .ok()?
+            .resolve_target(&env.arch);
         let triple = target_triple(&env.arch);
         let available = match &env.sysroot {
             Some(root) => scan_staged_deps(&rustlib_lib_dir(root, &triple)),

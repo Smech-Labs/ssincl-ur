@@ -2,8 +2,25 @@ phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
 progress_pct = 72
-last_updated = "2026-07-11"
+last_updated = "2026-07-12"
 notes = """
+2026-07-12: workspace field inheritance in parse_manifest. A workspace-member
+Cargo.toml is not self-contained -- `version.workspace = true` / `edition.workspace
+= true` inherit from the root `[workspace.package]`. parse_manifest's RawPackage
+declared version:String/edition:Option<String> and hard-errored on the TOML table
+`{workspace=true}`, so no urlinux member crate would parse. Added: an untagged
+Inherit enum (literal | {workspace=true}); parse_manifest_in_workspace(text, ws)
+that resolves inherited version (hard error if inheriting with no ws) + edition
+(drops to None -> rustc default); parse_manifest(text) = the no-workspace wrapper
+(back-compat, all existing callers/tests unchanged); WorkspacePackage +
+parse_workspace_package (reads [workspace.package]) + find_workspace_package (walks
+up from a member dir to the enclosing [workspace] Cargo.toml, as cargo does).
+Live callers switched to resolve inheritance: autobuilder-probe-rustcrate build_plan
++ check_command, and autobuilder-core rustlib_autodep crate_bin_name + compute_requires
+(all pass the walked-up ws). Pairs with autobuilder-core [build] subdir: together they
+let Model R build every internal urlinux crate from the single shared
+urlinux-<ver>.tar.gz. +4 tests. cargo test -p autobuilder-crate green (69).
+
 2026-07-11 (VALIDATED LIVE, zopfli lib+bin split -- self-extern piece):
 plan_bin_crate() now implicitly --externs a same-named staged rustlib
 artifact into a bin build (crate_ident(&manifest.name) looked up directly in

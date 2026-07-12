@@ -15,6 +15,7 @@
 //! to plan the compile.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use pkg_format::{Capability, ProvideAttrs};
 use serde::Deserialize;
@@ -518,7 +519,82 @@ pub fn plan_bin_crate(
 }
 
 /// Parse the planner-relevant subset of a `Cargo.toml`.
+/// The `[workspace.package]` fields a member crate can inherit via
+/// `field.workspace = true`. Only the two the build needs -- version (folds
+/// into CARGO_PKG_VERSION + the metadata token) and edition (the rustc
+/// `--edition`) -- are carried; license/authors/etc. do not affect the build.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspacePackage {
+    pub version: Option<String>,
+    pub edition: Option<String>,
+}
+
+/// Parse `[workspace.package]` from a workspace-root `Cargo.toml`. `None` when
+/// the text is not a workspace root (no `[workspace.package]` table).
+pub fn parse_workspace_package(text: &str) -> Option<WorkspacePackage> {
+    #[derive(Deserialize)]
+    struct Raw {
+        workspace: Option<Ws>,
+    }
+    #[derive(Deserialize)]
+    struct Ws {
+        package: Option<Pkg>,
+    }
+    #[derive(Deserialize)]
+    struct Pkg {
+        #[serde(default)]
+        version: Option<String>,
+        #[serde(default)]
+        edition: Option<String>,
+    }
+    let raw: Raw = toml::from_str(text).ok()?;
+    let pkg = raw.workspace?.package?;
+    Some(WorkspacePackage { version: pkg.version, edition: pkg.edition })
+}
+
+/// Walk up from `start_dir` looking for the `Cargo.toml` that carries
+/// `[workspace.package]` -- the workspace root a member crate inherits from,
+/// exactly as cargo resolves it. `None` when no ancestor is a workspace root
+/// (a standalone crates.io crate), in which case its manifest must be
+/// self-contained.
+pub fn find_workspace_package(start_dir: &Path) -> Option<WorkspacePackage> {
+    for dir in start_dir.ancestors() {
+        if let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) {
+            if let Some(ws) = parse_workspace_package(&text) {
+                return Some(ws);
+            }
+        }
+    }
+    None
+}
+
+/// Parse a crate manifest that has no workspace to inherit from -- its
+/// `[package].version`/`edition` must be literal. Equivalent to
+/// [`parse_manifest_in_workspace`] with no workspace context.
 pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
+    parse_manifest_in_workspace(text, None)
+}
+
+/// Parse a crate manifest, resolving `field.workspace = true` inheritance for
+/// `version`/`edition` from `ws` (the enclosing workspace's
+/// `[workspace.package]`). A workspace-inheriting field with no `ws` (or a `ws`
+/// lacking that field) is a hard error for `version` (required) and drops to
+/// `None` for `edition` (rustc then defaults to 2015 -- same as an absent
+/// edition).
+pub fn parse_manifest_in_workspace(
+    text: &str,
+    ws: Option<&WorkspacePackage>,
+) -> Result<CargoManifest, Error> {
+    /// A `[package]` field that is either a literal or `{ workspace = true }`.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Inherit {
+        Value(String),
+        FromWorkspace {
+            #[allow(dead_code)]
+            workspace: bool,
+        },
+    }
     #[derive(Deserialize)]
     struct Raw {
         package: RawPackage,
@@ -543,9 +619,9 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
     #[derive(Deserialize)]
     struct RawPackage {
         name: String,
-        version: String,
+        version: Inherit,
         #[serde(default)]
-        edition: Option<String>,
+        edition: Option<Inherit>,
         #[serde(default)]
         build: Option<BuildField>,
         #[serde(default)]
@@ -613,10 +689,23 @@ pub fn parse_manifest(text: &str) -> Result<CargoManifest, Error> {
         // `build = false` disables the script; a bare bool is not a path.
         Some(BuildField::Disabled(_)) | None => None,
     };
+    let version = match raw.package.version {
+        Inherit::Value(v) => v,
+        Inherit::FromWorkspace { .. } => ws.and_then(|w| w.version.clone()).ok_or_else(|| {
+            Error::Parse(
+                "[package].version = { workspace = true } but no enclosing [workspace.package].version was found".to_string(),
+            )
+        })?,
+    };
+    let edition = match raw.package.edition {
+        None => None,
+        Some(Inherit::Value(e)) => Some(e),
+        Some(Inherit::FromWorkspace { .. }) => ws.and_then(|w| w.edition.clone()),
+    };
     Ok(CargoManifest {
         name: raw.package.name,
-        version: raw.package.version,
-        edition: raw.package.edition,
+        version,
+        edition,
         proc_macro: raw.lib.as_ref().map(|l| l.proc_macro).unwrap_or(false),
         deps,
         build_deps,
@@ -654,6 +743,58 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn resolves_workspace_inherited_version_and_edition() {
+        let ws = WorkspacePackage {
+            version: Some("0.0.0".into()),
+            edition: Some("2024".into()),
+        };
+        let m = parse_manifest_in_workspace(
+            "[package]\nname = \"repo-layout\"\nversion.workspace = true\nedition.workspace = true\n\n[dependencies]\n",
+            Some(&ws),
+        )
+        .unwrap();
+        assert_eq!(m.version, "0.0.0");
+        assert_eq!(m.edition.as_deref(), Some("2024"));
+    }
+
+    #[test]
+    fn workspace_inherited_version_without_context_is_an_error() {
+        let r = parse_manifest_in_workspace(
+            "[package]\nname = \"x\"\nversion.workspace = true\n",
+            None,
+        );
+        assert!(matches!(r, Err(Error::Parse(_))));
+    }
+
+    #[test]
+    fn literal_version_ignores_workspace_context() {
+        // A self-contained crates.io crate parses the same with or without a
+        // workspace in scope.
+        let ws = WorkspacePackage {
+            version: Some("9.9.9".into()),
+            edition: Some("2015".into()),
+        };
+        let m = parse_manifest_in_workspace(
+            "[package]\nname = \"x\"\nversion = \"1.2.3\"\nedition = \"2021\"\n",
+            Some(&ws),
+        )
+        .unwrap();
+        assert_eq!(m.version, "1.2.3");
+        assert_eq!(m.edition.as_deref(), Some("2021"));
+    }
+
+    #[test]
+    fn parse_workspace_package_reads_the_table_or_none() {
+        let ws = parse_workspace_package(
+            "[workspace]\nmembers = [\"a\"]\n\n[workspace.package]\nversion = \"1.2.3\"\nedition = \"2021\"\nlicense = \"GPL-3.0-or-later\"\n",
+        )
+        .unwrap();
+        assert_eq!(ws.version.as_deref(), Some("1.2.3"));
+        assert_eq!(ws.edition.as_deref(), Some("2021"));
+        assert!(parse_workspace_package("[package]\nname = \"x\"\nversion = \"1\"\n").is_none());
     }
 
     #[test]

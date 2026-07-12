@@ -17,8 +17,8 @@
 use std::path::Path;
 
 use autobuilder_crate::{
-    PlanOptions, insandbox_rustlib_lib_dir, parse_manifest, parse_rlib_filename, plan_single_crate,
-    rustlib_lib_dir, scan_staged_deps, target_triple,
+    PlanOptions, find_workspace_package, insandbox_rustlib_lib_dir, parse_manifest_in_workspace,
+    parse_rlib_filename, plan_single_crate, rustlib_lib_dir, scan_staged_deps, target_triple,
 };
 use pkg_format::{Capability, Manifest, ProvideAttrs};
 
@@ -82,7 +82,8 @@ pub fn apply_rustlib_autodep(
 /// `None` when the manifest is missing/unparseable.
 fn crate_bin_name(source_root: &Path) -> Option<String> {
     let text = std::fs::read_to_string(source_root.join("Cargo.toml")).ok()?;
-    parse_manifest(&text).ok().map(|m| m.name)
+    let ws = find_workspace_package(source_root);
+    parse_manifest_in_workspace(&text, ws.as_ref()).ok().map(|m| m.name)
 }
 
 /// A `rustlib:` provide from a staged artifact path, or `None` if the path is
@@ -113,7 +114,8 @@ fn compute_requires(
     let Ok(text) = std::fs::read_to_string(source_root.join("Cargo.toml")) else {
         return Vec::new();
     };
-    let Ok(manifest) = parse_manifest(&text) else {
+    let ws = find_workspace_package(source_root);
+    let Ok(manifest) = parse_manifest_in_workspace(&text, ws.as_ref()) else {
         return Vec::new();
     };
     let manifest = manifest.resolve_target(arch);
