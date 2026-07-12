@@ -170,13 +170,19 @@ fn buildrs_script(
     bs_path: &str,
     out_dir: &str,
     crate_root: &str,
+    scratch_dir: &str,
 ) -> String {
     let edition = manifest.edition.as_deref().unwrap_or("2015");
     let mut s = String::new();
     // `set -x` traces each step to stderr; the log then shows the build-script
     // compile, the run, the parse, and the crate compile as they happen.
     s.push_str("set -eux\n");
-    s.push_str("BS=/build/rustcrate-buildrs\n");
+    // Build-script scratch lives under the crate's own (writable) source tree,
+    // not the /build mount root: a `[build] subdir` build only grants landlock
+    // RW to /build/<subdir> and /build/staging, so a hardcoded
+    // /build/rustcrate-buildrs is denied. The source tree is not packaged
+    // (only staging is), so this leaves no turds in the artifact.
+    s.push_str(&format!("BS={}\n", shq(scratch_dir)));
     s.push_str("mkdir -p \"$BS/out\"\n");
     // 1. Compile the build script. It links its own [build-dependencies]
     //    (build_script_args = -L + --extern per staged build-dep), otherwise
@@ -405,7 +411,8 @@ impl Probe for RustcrateProbe {
         let build_phase = match build_script_rel(&manifest, host_src) {
             Some(bs_rel) => {
                 let bs_path = source_tree.join(&bs_rel).display().to_string();
-                let script = buildrs_script(&plan.args, &plan.build_script_args, &manifest, &env.arch, &triple, &bs_path, &out_dir, &crate_root);
+                let scratch_dir = source_tree.join("rustcrate-buildrs").display().to_string();
+                let script = buildrs_script(&plan.args, &plan.build_script_args, &manifest, &env.arch, &triple, &bs_path, &out_dir, &crate_root, &scratch_dir);
                 Phase::Build(Command::new("/bin/sh").arg("-c").arg(script))
             }
             None => Phase::Build(

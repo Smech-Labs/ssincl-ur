@@ -2,8 +2,16 @@ phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
 progress_pct = 91
-last_updated = "2026-07-11"
+last_updated = "2026-07-12"
 notes = """
+2026-07-12: build.rs scratch dir moved off the /build mount root. buildrs_script
+hardcoded BS=/build/rustcrate-buildrs; under an autobuilder-core [build] subdir build
+only /build/<subdir> and /build/staging are landlock-RW, so the mkdir was denied
+(surfaced building rust-pkg-lua, whose build.rs compiles vendored Lua C via cc).
+Now BS = <in-sandbox source_tree>/rustcrate-buildrs (the crate's own writable tree;
+not packaged, so no artifact turds). buildrs_script gained a scratch_dir param.
+cargo test -p autobuilder-probe-rustcrate green (17).
+
 2026-07-11 (VALIDATED LIVE, lib+bin routing override -- gap 4/5 partially
 closed): build_plan()'s lib-vs-bin routing now checks env.rust_crate_type
 (the new autobuilder-core `[rust] crate_type` recipe override) before
