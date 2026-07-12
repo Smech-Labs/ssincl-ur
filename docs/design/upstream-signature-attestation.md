@@ -215,8 +215,12 @@ Hygiene (landed as one sweep):
    (`--backfill`) rather than wiring a network fetch into the pure-clone
    bump path.
 
-Still open: a `pkg-cli provenance` view over the stamped `SourceEntry`
-attestation fields.
+7. `pkg provenance verify` surfaces the stamped `SourceEntry`
+   attestations: a text `sources` section (each source as
+   `<method> <key_fpr> (created <t>)` or `unsigned`, with a
+   `(N signature-verified)` count) and `--json` `sources[]` +
+   `sources_total` / `sources_signature_verified`. The signed provenance
+   is now human-inspectable.
 
 ## Open forks
 
