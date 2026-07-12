@@ -2,8 +2,21 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-07-03"
+last_updated = "2026-07-12"
 notes = """
+2026-07-12: fs_allow_for_phase grants the staging tree RW for EVERY phase,
+not just Install. An out-of-source build writes staging before install -- the
+rustcrate probe emits `rustc --out-dir <staging>/rustlib` in Build and `mkdir`s
+it in Configure. This previously worked only because source_tree == /build (the
+whole sandbox mount) covered staging recursively. The autobuilder-core [build]
+subdir knob narrows source_tree to a workspace-member dir, so /build/staging was
+landlock-denied (EACCES on the configure mkdir) -- surfaced live building
+rust-repo-layout from the urlinux workspace tarball. Fix: push the staging RW
+rule unconditionally, skipping only when staging aliases source_tree (the
+Check-phase placeholder, else a DuplicateFsRule launch error). The now-unused
+`phase` param was dropped from fs_allow_for_phase. Tests updated (staging-always
++ dedup). cargo test -p pkg-build green (102 lib + 25 integ).
+
 2026-07-03: drop XZ_DEFAULTS=--no-landlock from the canonical base env. xz reads XZ_DEFAULTS as prepended CLI args; --no-landlock is a Fedora-patch flag the native from-source xz does not recognize, so with a native buildroot floor every xz / tar -J invocation in the sandbox died "xz: unrecognized option --no-landlock" (surfaced by dwz-tests.exp compressing with xz). It was a workaround for xz 5.4+ crashing when it self-sandboxes via landlock_restrict_self() inside our already-landlocked sandbox; that is now handled by ALLOWING landlock_create_ruleset/add_rule/restrict_self in the Build seccomp profile (pkg-sandbox seccomp_apply.rs), where a nested ruleset only narrows, never escapes. The env knob was superseded, left behind, harmless under the Fedora seed xz, and fatal under native xz. Removed + breadcrumb comment so it is not re-added. Test canonical_base_env_disables_xz_self_landlock -> canonical_base_env_does_not_set_xz_defaults (asserts unset). cargo test -p pkg-build --lib canonical: 24 passed.
 
 2026-07-01: debugsrc generation wired into the strip pass. SandboxDebugedit

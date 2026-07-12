@@ -272,8 +272,9 @@ pub fn run_check(
     let combined = merge_env(&canonical_base_env(), &plan.env);
 
     let phase = Phase::Check(plan.command.clone());
-    // `staging` is unused for a Check phase (fs_allow grants the staging
-    // tree to Install only); pass the source tree as a harmless placeholder.
+    // `staging` is unused for a Check phase (the check compiles/runs against
+    // the source tree); pass the source tree as a placeholder -- fs_allow
+    // dedups it against the source_tree rule rather than emitting a duplicate.
     let spec = phase_spec(
         &phase,
         plan.net,
@@ -417,7 +418,7 @@ fn phase_spec(
     seccomp: SeccompDenyAction,
 ) -> Result<SandboxSpec, crate::Error> {
     Ok(SandboxSpec {
-        fs_allow: fs_allow_for_phase(phase, source_tree, staging),
+        fs_allow: fs_allow_for_phase(source_tree, staging),
         syscall_allow: SyscallProfile::Build,
         seccomp_deny_action: seccomp,
         net: effective_net_for_phase(phase, plan_net),
@@ -476,18 +477,16 @@ pub(crate) fn uid_map_for_phase(phase: &Phase) -> Result<pkg_sandbox::UidMap, cr
     }
 }
 
-/// Per-phase landlock allowlist. `staging` is granted to `Install`
-/// only; Configure/Build/Check have no business writing into the
-/// staging tree. Note: when `staging` is a descendant of an already
-/// allowed path (e.g. under `/tmp` in tests), landlock's descendant
-/// inheritance makes the differentiation moot. In production
-/// `staging` lives outside `/tmp` (under a dedicated worker workdir),
-/// where this differentiation is enforced.
-pub(crate) fn fs_allow_for_phase(
-    phase: &Phase,
-    source_tree: &Path,
-    staging: &Path,
-) -> Vec<FsRule> {
+/// Per-phase landlock allowlist. `staging` (the package's own output tree)
+/// is granted RW for every phase: `make install` writes it via DESTDIR, but
+/// an out-of-source build also emits directly into it (the rustcrate probe's
+/// `rustc --out-dir <staging>/rustlib` in the Build phase, and its `mkdir` in
+/// Configure). Previously this was Install-only, which happened to work only
+/// because `source_tree == /build` (the whole sandbox mount) covered staging
+/// recursively. A `[build] subdir` build narrows `source_tree` to the member
+/// crate dir, so `staging` -- a sibling under `/build` -- must be granted
+/// explicitly or Configure/Build mkdir/out-dir writes are landlock-denied.
+pub(crate) fn fs_allow_for_phase(source_tree: &Path, staging: &Path) -> Vec<FsRule> {
     let mut rules = vec![
         // Read the pivot root itself. It is a fresh tmpfs whose only
         // entries are the bind-mount points below (usr/etc/dev/proc/tmp/
@@ -506,7 +505,10 @@ pub(crate) fn fs_allow_for_phase(
         FsRule::new("/tmp", FsAccess::RW),
         FsRule::new(source_tree, FsAccess::RW),
     ];
-    if matches!(phase, Phase::Install(_)) {
+    // Skip when staging aliases source_tree (the Check phase passes
+    // source_tree as a placeholder): source_tree already has an RW rule, and a
+    // second rule on the identical path is a DuplicateFsRule launch error.
+    if staging != source_tree {
         rules.push(FsRule::new(staging, FsAccess::RW));
     }
     rules
@@ -662,34 +664,17 @@ mod tests {
     }
 
     #[test]
-    fn install_phase_fs_allow_includes_staging() {
+    fn fs_allow_grants_staging_rw() {
         use std::path::PathBuf;
-        let rules = fs_allow_for_phase(
-            &Phase::Install(c()),
-            &PathBuf::from("/work/src"),
-            &PathBuf::from("/work/stage"),
-        );
-        assert!(
-            rules.iter().any(|r| r.path == PathBuf::from("/work/stage")),
-            "install fs_allow must include staging: {rules:?}"
-        );
-    }
-
-    #[test]
-    fn non_install_phases_fs_allow_excludes_staging() {
-        use std::path::PathBuf;
+        // Staging is granted for every phase: an out-of-source build (the
+        // rustcrate probe) writes directly into it during Configure/Build, not
+        // just Install. A `[build] subdir` build narrows source_tree to the
+        // member dir, so staging must be an explicit rule -- not merely covered
+        // by a source_tree == /build umbrella.
         let stage = PathBuf::from("/work/stage");
-        for ctor in [
-            Phase::Configure as fn(pkg_sandbox::Command) -> Phase,
-            Phase::Build,
-            Phase::Check,
-        ] {
-            let rules = fs_allow_for_phase(&ctor(c()), &PathBuf::from("/work/src"), &stage);
-            assert!(
-                rules.iter().all(|r| r.path != stage),
-                "non-install fs_allow must NOT include staging: {rules:?}"
-            );
-        }
+        let rules = fs_allow_for_phase(&PathBuf::from("/work/src"), &stage);
+        let stage_rule = rules.iter().find(|r| r.path == stage).expect("staging rule");
+        assert_eq!(stage_rule.access, FsAccess::RW);
     }
 
     #[test]
@@ -697,16 +682,9 @@ mod tests {
         use std::path::PathBuf;
         let src = PathBuf::from("/work/src");
         let stage = PathBuf::from("/work/stage");
-        for ctor in [
-            Phase::Configure as fn(pkg_sandbox::Command) -> Phase,
-            Phase::Build,
-            Phase::Check,
-            Phase::Install,
-        ] {
-            let rules = fs_allow_for_phase(&ctor(c()), &src, &stage);
-            let src_rule = rules.iter().find(|r| r.path == src).expect("src rule");
-            assert_eq!(src_rule.access, FsAccess::RW);
-        }
+        let rules = fs_allow_for_phase(&src, &stage);
+        let src_rule = rules.iter().find(|r| r.path == src).expect("src rule");
+        assert_eq!(src_rule.access, FsAccess::RW);
     }
 
     #[test]
