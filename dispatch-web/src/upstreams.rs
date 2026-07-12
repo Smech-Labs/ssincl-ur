@@ -150,6 +150,10 @@ pub struct Counts {
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct UpstreamRow {
     pub name: String,
+    /// The repo the recipe belongs to (`base` | `common` | ...), from
+    /// the `<root>/recipes/<registry>/recipes/<name>` layout. `None` when
+    /// the path does not fit that shape.
+    pub registry: Option<String>,
     /// `watched` | `unwatchable` | `disabled`.
     pub state: String,
     /// e.g. `github rhash/RHash`, `anitya gnupg2`, `index <url>`, `none`.
@@ -233,6 +237,7 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
                 _ => counts.watched += 1,
             }
             let backend = backend_label(&r);
+            let registry = registry_of(&r.recipe_dir);
             let current = current_version(&r.recipe_dir);
             let regex = if r.backend == "index" {
                 r.backend_extra.clone()
@@ -244,6 +249,7 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
             let backend_param = r.backend_param.clone();
             UpstreamRow {
                 name: r.name,
+                registry,
                 state: r.state,
                 backend,
                 backend_kind,
@@ -393,6 +399,18 @@ fn current_version(recipe_dir: &str) -> String {
         .unwrap_or_else(|| "-".into())
 }
 
+/// The registry (repo) a recipe lives in, from the canonical
+/// `<root>/recipes/<registry>/recipes/<name>` layout: the grandparent
+/// dir's name. `None` when the path is too shallow to fit that shape.
+fn registry_of(recipe_dir: &str) -> Option<String> {
+    Path::new(recipe_dir)
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+        .map(str::to_string)
+}
+
 /// Actionability rank -- lower sorts higher. Top of the list is what
 /// needs a curator decision now: no backend (unwatchable), then a failing
 /// poll (wrong backend to fix), the waiting releases (a bump is already
@@ -536,6 +554,23 @@ mod tests {
         let bash = v.upstreams.iter().find(|u| u.name == "bash").unwrap();
         assert_eq!(bash.state, "disabled");
         assert_eq!(bash.disable_reason.as_deref(), Some("tracking a fork"));
+    }
+
+    #[test]
+    fn registry_is_derived_from_the_recipe_dir_layout() {
+        assert_eq!(
+            registry_of("/data/recipes/common/recipes/git").as_deref(),
+            Some("common")
+        );
+        assert_eq!(
+            registry_of("/data/recipes/base/recipes/acl").as_deref(),
+            Some("base")
+        );
+        // Too shallow to fit <root>/recipes/<registry>/recipes/<name>:
+        // /r/acl -> /r -> / (no file_name) -> None. So the test rows that
+        // use /r/<name> project registry = None, unchanged.
+        assert_eq!(registry_of("/r/acl"), None);
+        assert_eq!(registry_of("acl"), None);
     }
 
     #[test]

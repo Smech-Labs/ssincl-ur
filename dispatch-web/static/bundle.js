@@ -12386,6 +12386,7 @@
             "tr",
             null,
             h("th", null, "upstream"),
+            h("th", null, "registry"),
             h("th", null, "status"),
             h("th", null, "version"),
             h("th", null, "behind"),
@@ -12408,6 +12409,13 @@
                   u.name,
                 ),
                 u.flagged ? h("span", { class: "up-flag", title: u.detail }, " !") : null,
+              ),
+              h(
+                "td",
+                null,
+                u.registry
+                  ? h("span", { class: "id-registry" }, u.registry)
+                  : h("span", { class: "fg-mute" }, "-"),
               ),
               upstreamStatusCell(u),
               h(
