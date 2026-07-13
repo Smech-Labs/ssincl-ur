@@ -30,6 +30,10 @@ use serde::Serialize;
 #[derive(Clone, Default)]
 pub struct LocalDesigner {
     pub journal_path: Option<Arc<PathBuf>>,
+    /// Per-closure store parent (`<data-dir>/designer/closures/`), used
+    /// to compute each closure's on-disk footprint for the closures
+    /// list. `None` disables the pkgs/disk columns (they render blank).
+    pub closures_root: Option<Arc<PathBuf>>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -83,7 +87,17 @@ pub struct ClosureView {
     /// here; carried for completeness and for the SPA to render the
     /// reap affordance only on terminal, un-reaped rows.
     pub reaped_at: Option<String>,
+    /// Canonical registry this closure's promotions land in
+    /// (`base` / `common` / ...), or `None` for an unscoped closure
+    /// (and on a pre-0016 journal that predates the `registry` column).
+    pub registry: Option<String>,
     pub target_counts: TargetCounts,
+    /// On-disk scratch-store footprint, filled in by the server handler
+    /// (the journal has no disk sizes). `pkgs` is the published package
+    /// count; `disk_bytes` the summed compressed payload. Both `0` until
+    /// enriched, or when the closure has no store yet.
+    pub pkgs: i64,
+    pub disk_bytes: u64,
     /// Per-target rows belonging to this closure. Ordered by
     /// state-priority (pending / building first, terminal last)
     /// then name. Empty when the closure has no targets yet.
@@ -1269,7 +1283,12 @@ fn load_decided_proposals_for_target(
 }
 
 fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
-    let mut stmt = conn.prepare(
+    let reg_col = if column_exists(conn, "closures", "registry")? {
+        "c.registry"
+    } else {
+        "NULL"
+    };
+    let sql = format!(
         "SELECT c.id, c.name, c.state, c.created_at, c.updated_at, c.reaped_at,
                 SUM(CASE WHEN t.state = 'pending'   THEN 1 ELSE 0 END),
                 SUM(CASE WHEN t.state = 'building'  THEN 1 ELSE 0 END),
@@ -1278,12 +1297,13 @@ fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
                 SUM(CASE WHEN t.state = 'blocked'   THEN 1 ELSE 0 END),
                 SUM(CASE WHEN t.state = 'abandoned' THEN 1 ELSE 0 END),
                 SUM(CASE WHEN t.state = 'accepted'  THEN 1 ELSE 0 END),
-                COUNT(t.id)
+                COUNT(t.id), {reg_col}
          FROM closures c
          LEFT JOIN targets t ON t.closure_id = c.id
          WHERE c.reaped_at IS NULL
-         GROUP BY c.id ORDER BY c.name ASC",
-    )?;
+         GROUP BY c.id ORDER BY c.name ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let mut closures: Vec<ClosureView> = stmt
         .query_map([], |row| {
             Ok(ClosureView {
@@ -1293,6 +1313,7 @@ fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
                 created_at: row.get(3)?,
                 updated_at: row.get(4)?,
                 reaped_at: row.get(5)?,
+                registry: row.get(14)?,
                 target_counts: TargetCounts {
                     pending: row.get(6)?,
                     building: row.get(7)?,
@@ -1303,6 +1324,8 @@ fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
                     accepted: row.get(12)?,
                     total: row.get(13)?,
                 },
+                pkgs: 0,
+                disk_bytes: 0,
                 targets: Vec::new(),
             })
         })?

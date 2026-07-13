@@ -198,6 +198,23 @@ fn finalise(
 /// `pkg-meta` whose path matches `pkgs/<name>/<sub.../...>/<ver>/<rel>/<arch>/pkg-meta`
 /// as a scratch publish output. Anything else is counted in
 /// `skipped`.
+/// Per-closure on-disk footprint for the closures list: package count
+/// and summed compressed (`pkg-data` tar.zst) bytes under
+/// `<closures_root>/<closure>/store`. A closure with no published build
+/// (absent store) yields `(0, 0)`. Computed server-side so the columns
+/// no longer depend on the fragile job->run->closure client join.
+pub fn closure_footprint(closures_root: &Path, closure: &str) -> (i64, u64) {
+    let store = closures_root.join(closure).join("store");
+    if !store.is_dir() {
+        return (0, 0);
+    }
+    let mut pkgs: Vec<ScratchPkg> = Vec::new();
+    let mut skipped: u64 = 0;
+    collect_pkg_metas(&store, &mut pkgs, &mut skipped);
+    let bytes = pkgs.iter().map(|p| p.compressed).sum();
+    (pkgs.len() as i64, bytes)
+}
+
 fn collect_pkg_metas(job_root: &Path, out: &mut Vec<ScratchPkg>, skipped: &mut u64) {
     for p in repo_layout::pkg_meta_paths(job_root).filter_map(Result::ok) {
         match read_pkg(job_root, &p) {
@@ -493,6 +510,30 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         // Same name, different version/release -> no store matches.
         let v = load_view_for_closure_nvr(&closures, "01KJOB", "bash", "9.9", 1).unwrap();
         assert_eq!(v.totals.pkg_metas, 0);
+    }
+
+    #[test]
+    fn closure_footprint_sums_pkgs_and_compressed_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let closures = tmp.path().join("designer").join("closures");
+        let store = closures.join("abi-rebuilds").join("store");
+        write(&store.join("pkgs/bash/bin/5.3/6/x86_64/pkg-meta"), VALID_PKG_META);
+        write(
+            &store.join("pkgs/libxcrypt/lib/4.5.2/10/x86_64/pkg-meta"),
+            VALID_PKG_META,
+        );
+
+        let (pkgs, bytes) = closure_footprint(&closures, "abi-rebuilds");
+        assert_eq!(pkgs, 2);
+        assert_eq!(bytes, 2907 * 2);
+    }
+
+    #[test]
+    fn closure_footprint_zero_when_store_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let closures = tmp.path().join("designer").join("closures");
+        // No store dir for this closure at all.
+        assert_eq!(closure_footprint(&closures, "never-built"), (0, 0));
     }
 
     #[test]

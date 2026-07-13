@@ -470,6 +470,32 @@ table.designer-closures td.num, table.designer-closures th.num {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+/* Closures matrix WIP badges: closure-style circles for the in-flight
+   states, reusing the header convergence-badge hues (building yellow,
+   blocked purple, pending hollow-grey). */
+table.designer-closures td.wip { white-space: nowrap; }
+table.designer-closures .tbadge {
+  margin-right: 0.5em;
+  font-variant-numeric: tabular-nums;
+}
+table.designer-closures .tbadge:last-child { margin-right: 0; }
+table.designer-closures .tb-pending  { color: var(--pending); }
+table.designer-closures .tb-blocked  { color: var(--blocked); }
+table.designer-closures .tb-building { color: var(--running); }
+/* Terminal count hues: proposed reads closure-gold (needs review),
+   promoted green (done), abandoned a darker mute than the fg default. */
+table.designer-closures td.cnum-proposed  { color: var(--c-closure); }
+table.designer-closures td.cnum-promoted  { color: var(--ok); }
+table.designer-closures td.cnum-abandoned { color: #555; }
+.closure-paused-pill {
+  margin-left: 0.5em;
+  padding: 0 0.4em;
+  border: 1px solid var(--border);
+  border-radius: 0.8em;
+  font-size: 0.8em;
+  color: var(--fg-mute);
+  vertical-align: middle;
+}
 tr.scratch-orphan td { color: var(--warn); }
 table.designer-suggestions .muted { color: var(--fg-mute); }
 .scratch-orphan-tag { color: var(--warn); font-size: 0.85em; }

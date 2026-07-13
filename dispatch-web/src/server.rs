@@ -758,7 +758,16 @@ async fn serve_local_designer(State(ld): State<LocalDesigner>) -> Response {
         );
     };
     match load_designer_view(journal) {
-        Ok(v) => json_ok(&v),
+        Ok(mut v) => {
+            if let Some(root) = ld.closures_root.as_deref() {
+                for c in v.closures.iter_mut() {
+                    let (pkgs, bytes) = crate::scratch::closure_footprint(root, &c.name);
+                    c.pkgs = pkgs;
+                    c.disk_bytes = bytes;
+                }
+            }
+            json_ok(&v)
+        }
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer", &reason),
     }
 }
@@ -1986,7 +1995,7 @@ mod tests {
     #[tokio::test]
     async fn designer_target_without_journal_is_404() {
         let r = serve_local_designer_target(
-            State(LocalDesigner { journal_path: None }),
+            State(LocalDesigner { journal_path: None, closures_root: None }),
             axum::extract::Path("t1".into()),
         )
         .await;
@@ -1998,7 +2007,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = designer_journal_with_empty_targets(d.path());
         let r = serve_local_designer_target(
-            State(LocalDesigner { journal_path: arc(&p) }),
+            State(LocalDesigner { journal_path: arc(&p), closures_root: None }),
             axum::extract::Path("nonesuch".into()),
         )
         .await;
@@ -2011,7 +2020,7 @@ mod tests {
         let p = d.path().join("not-a-db.sqlite");
         std::fs::write(&p, "this is not a sqlite database").unwrap();
         let r = serve_local_designer_target(
-            State(LocalDesigner { journal_path: arc(&p) }),
+            State(LocalDesigner { journal_path: arc(&p), closures_root: None }),
             axum::extract::Path("anything".into()),
         )
         .await;

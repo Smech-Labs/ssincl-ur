@@ -4745,9 +4745,7 @@
       wrap.appendChild(h("p", { class: "empty" }, "(no closures loaded)"));
     } else {
       const d = designerRes.data;
-      wrap.appendChild(
-        renderClosuresTable(d.closures, scratch.ok ? scratch.byClosureId : null),
-      );
+      wrap.appendChild(renderClosuresTable(d.closures));
       // Per-closure contents live on the closure detail page
       // (#/closures/<name>), reached by clicking a closure name above.
     }
@@ -4964,11 +4962,33 @@
     return [];
   }
 
-  // The matrix carries the scratch disk footprint per closure (pkgs +
-  // compressed on-disk bytes, joined by closure id) so the reap button
-  // sits next to the number it frees. byClosureId is null when the
-  // scratch repo is unreadable -- those two columns then stay blank.
-  function renderClosuresTable(closures, byClosureId) {
+  // Closure-style circles (the header convergence-badge vocabulary) for
+  // the in-flight target states: pending hollow-grey, blocked purple,
+  // building yellow. Each badge is a glyph + count; zero buckets are
+  // omitted, and an all-settled closure shows a lone en-dash.
+  function targetBadges(t) {
+    const items = [];
+    const add = (cls, glyph, n, label) => {
+      if (n > 0) {
+        items.push(
+          h("span", { class: `tbadge ${cls}`, title: `${n} ${label}` }, `${glyph} ${n}`),
+        );
+      }
+    };
+    add("tb-pending", "○", t.pending, "pending");
+    add("tb-blocked", "●", t.blocked, "blocked");
+    add("tb-building", "●", t.building, "building");
+    if (!items.length) return null;
+    return h("span", { class: "tbadges" }, ...items);
+  }
+
+  // The closures matrix. State is not a column -- the action button
+  // already encodes it (pause=active, resume=paused, reap=terminal), so
+  // only a "paused" pill rides the name. The in-flight states collapse
+  // into the `wip` badge cell; the terminal counts read proposed (gold,
+  // needs review) / promoted / abandoned (muted) + total. pkgs/disk are
+  // the server-computed per-closure scratch-store footprint.
+  function renderClosuresTable(closures) {
     return h(
       "table",
       { class: "designer-closures" },
@@ -4980,16 +5000,12 @@
           null,
           h("th", null, "actions"),
           h("th", null, "name"),
-          h("th", null, "state"),
-          h("th", { class: "num" }, "pend"),
-          h("th", { class: "num" }, "bld"),
+          h("th", null, "reg"),
+          h("th", { title: "in-flight targets: pending / blocked / building" }, "wip"),
           h("th", { class: "num" }, "prop"),
-          h("th", { class: "num" }, "acpt"),
           h("th", { class: "num" }, "prom"),
-          h("th", { class: "num" }, "blk"),
           h("th", { class: "num" }, "abnd"),
           h("th", { class: "num" }, "total"),
-          h("th", null, "progress"),
           h("th", { class: "num" }, "pkgs"),
           h("th", { class: "num" }, "disk"),
         ),
@@ -4999,7 +5015,6 @@
         null,
         closures.map((c) => {
           const t = c.target_counts;
-          const sc = byClosureId ? byClosureId.get(c.id) : null;
           return h(
             "tr",
             null,
@@ -5008,32 +5023,22 @@
               "td",
               null,
               h("a", { class: "id-closure", href: closureHref(c.name) }, c.name),
+              c.state === "paused"
+                ? h("span", { class: "closure-paused-pill", title: "paused" }, "paused")
+                : null,
             ),
-            h("td", { class: stateClass(c.state) }, c.state),
-            h("td", { class: "num" }, String(t.pending)),
-            h("td", { class: "num" }, String(t.building)),
-            h("td", { class: `num ${stateClass("succeeded")}` }, String(t.proposed)),
-            h("td", { class: `num ${stateClass("accepted")}` }, String(t.accepted)),
-            h("td", { class: `num ${stateClass("succeeded")}` }, String(t.promoted)),
             h(
               "td",
-              { class: t.blocked > 0 ? `num ${stateClass("failed")}` : "num" },
-              String(t.blocked),
+              null,
+              c.registry ? h("span", { class: "id-registry" }, c.registry) : null,
             ),
-            h("td", { class: "num" }, String(t.abandoned)),
-            h("td", { class: "num" }, String(t.total)),
-            h("td", null, renderProgressBar(t.total - t.pending - t.building, t.total, {
-              title: `${t.total - t.pending - t.building}/${t.total} targets settled`,
-            })),
-            h("td", { class: "num" }, sc ? String(sc.pkgs) : ""),
-            h(
-              "td",
-              {
-                class: "num",
-                title: sc ? `${fmtBytes(sc.uncompressed)} uncompressed` : "",
-              },
-              sc ? fmtBytes(sc.compressed) : "",
-            ),
+            h("td", { class: "wip" }, targetBadges(t)),
+            h("td", { class: "num cnum-proposed" }, t.proposed ? String(t.proposed) : ""),
+            h("td", { class: "num cnum-promoted" }, t.promoted ? String(t.promoted) : ""),
+            h("td", { class: "num cnum-abandoned" }, t.abandoned ? String(t.abandoned) : ""),
+            h("td", { class: "num" }, t.total ? String(t.total) : ""),
+            h("td", { class: "num" }, c.pkgs ? String(c.pkgs) : ""),
+            h("td", { class: "num" }, c.disk_bytes ? fmtBytes(c.disk_bytes) : ""),
           );
         }),
       ),
@@ -12029,14 +12034,14 @@
   // FTS5 index at <data-dir>/state/search.sqlite, read-only. 404 when no
   // data-dir or the index has not been built yet.
   const SEARCH_KINDS = [
-    ["file", "Files"],
+    ["recipe_name", "Recipe names"],
+    ["package", "Packages"],
     ["provides", "Provides"],
     ["requires", "Requires"],
-    ["recipe_name", "Recipe names"],
-    ["recipe_flag", "Recipe flags"],
+    ["file", "Files"],
     ["source_url", "Source URLs"],
+    ["recipe_flag", "Recipe flags"],
     ["patch", "Patches"],
-    ["package", "Packages"],
   ];
 
   // A recipe source_key is /.../recipes/<registry>/recipes/<name>/recipe.toml;
