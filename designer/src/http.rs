@@ -1368,6 +1368,16 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
     }
     let closure = opt_str(body, "closure").unwrap_or_else(|| format!("web-edit-{name}"));
 
+    // Persist the registry the recipe is edited against so the closure's
+    // build_deps resolve their overlay stack against it. `registry` may be
+    // absent (default) -- resolve to the concrete name so the closure never
+    // relies on the instance-default fallback that made it build against the
+    // wrong overlay.
+    let closure_registry = state
+        .registry_set
+        .name_for(registry.as_deref())
+        .map(str::to_string);
+
     let journal = state.journal();
     if journal
         .closure_by_name(&closure)
@@ -1375,10 +1385,19 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
         .flatten()
         .is_none()
     {
-        if let Err(e) = journal.insert_closure(&crate::rows::NewClosure {
-            name: closure.clone(),
-            spec_path: String::new(),
-        }) {
+        if let Err(e) = journal.insert_closure_with_state(
+            &crate::rows::NewClosure {
+                name: closure.clone(),
+                spec_path: String::new(),
+            },
+            crate::model::ClosureState::Active,
+            None,
+            closure_registry.as_deref(),
+        ) {
+            return HttpResponse::err(500, e.to_string());
+        }
+    } else if let Some(reg) = closure_registry.as_deref() {
+        if let Err(e) = journal.set_closure_registry_if_unset(&closure, reg) {
             return HttpResponse::err(500, e.to_string());
         }
     }
@@ -2634,6 +2653,39 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(recipe_text.contains("version = \"2.0\""), "{recipe_text}");
+    }
+
+    #[test]
+    fn redo_stamps_the_source_registry_onto_the_closure() {
+        let st = state_with_canonical("dev");
+        let r = post(&st, "/designer/v1/recipes/redo", Role::Curator, r#"{"name":"foo"}"#);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        // Without the source registry stamped, the closure's build_deps
+        // resolve against the instance default and a non-default recipe's
+        // siblings never enter the buildroot.
+        let c = st.journal().closure_by_name("web-edit-foo").unwrap().unwrap();
+        assert_eq!(c.registry.as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn redo_backfills_registry_on_a_preexisting_null_closure() {
+        let st = state_with_canonical("dev");
+        // A web-edit closure created before this fix lands with a NULL
+        // registry; redoing into it must backfill rather than leave it.
+        st.journal()
+            .insert_closure(&crate::rows::NewClosure {
+                name: "web-edit-foo".into(),
+                spec_path: String::new(),
+            })
+            .unwrap();
+        assert_eq!(
+            st.journal().closure_by_name("web-edit-foo").unwrap().unwrap().registry,
+            None
+        );
+        let r = post(&st, "/designer/v1/recipes/redo", Role::Curator, r#"{"name":"foo"}"#);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let c = st.journal().closure_by_name("web-edit-foo").unwrap().unwrap();
+        assert_eq!(c.registry.as_deref(), Some("dev"));
     }
 
     #[test]

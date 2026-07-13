@@ -154,6 +154,27 @@ impl Journal {
             .map_err(Into::into)
     }
 
+    /// Backfill a closure's canonical registry when it is currently
+    /// unset. NULL resolves build_deps against the instance default
+    /// registry, so a closure created without one (e.g. the lazily
+    /// created web-edit closures, or rows predating this fix) silently
+    /// builds against the wrong overlay. Redoing a recipe from a known
+    /// registry backfills it. A registry already set is left untouched.
+    /// Returns true when a row was updated.
+    pub fn set_closure_registry_if_unset(
+        &self,
+        name: &str,
+        registry: &str,
+    ) -> Result<bool, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE closures SET registry = ?1, updated_at = ?2 \
+             WHERE name = ?3 AND registry IS NULL",
+            params![registry, &now, name],
+        )?;
+        Ok(updated > 0)
+    }
+
     /// Transition a closure's state by name. Returns the updated
     /// row. Caller picks valid (from, to) per the closure state
     /// machine; this helper rejects no-op transitions so callers
