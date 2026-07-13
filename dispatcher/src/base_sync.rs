@@ -59,6 +59,13 @@ fn subpkg_class(key: &str) -> Option<&str> {
     key.split('/').nth(2)
 }
 
+/// True when a target key names a non-build-relevant subpackage class (see
+/// [`SKIP_SUBPKG_CLASSES`]), so the base mirror skips it -- neither the
+/// pkg-meta nor its payload is fetched.
+fn is_skip_class(key: &str) -> bool {
+    subpkg_class(key).is_some_and(|c| SKIP_SUBPKG_CLASSES.contains(&c))
+}
+
 /// Self-describing marker written at each view's root after a successful
 /// sync+validate: what upstream this federated base came from, at which
 /// signed version, when. Its presence+matching `timestamp_version` is what
@@ -210,7 +217,7 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
         // debuginfo/doc/translation classes entirely -- neither the
         // pkg-meta nor its (often multi-GB) payload is mirrored, so
         // Repo::validate sees no dangling reference.
-        if subpkg_class(key).is_some_and(|c| SKIP_SUBPKG_CLASSES.contains(&c)) {
+        if is_skip_class(key) {
             skipped += 1;
             continue;
         }
@@ -406,5 +413,143 @@ fn link_into_view(cache_blob: &Path, view_blob: &Path, name: &str) -> Result<(),
                     ),
                 })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::os::unix::fs::MetadataExt;
+
+    fn sha(prefix: &str) -> String {
+        format!("{prefix}{}", "0".repeat(64 - prefix.len()))
+    }
+
+    #[test]
+    fn subpkg_class_is_the_third_path_segment() {
+        assert_eq!(
+            subpkg_class("pkgs/acl/lang/en/2.4.0/3/noarch/pkg-meta"),
+            Some("lang")
+        );
+        assert_eq!(
+            subpkg_class("pkgs/foo/bin/1.0.0/1/x86_64/pkg-meta"),
+            Some("bin")
+        );
+        // Fewer than three segments -> no class.
+        assert_eq!(subpkg_class("pkgs/foo"), None);
+    }
+
+    #[test]
+    fn is_skip_class_matches_only_non_build_classes() {
+        // Skipped: debuginfo / docs / translations / sources.
+        for c in SKIP_SUBPKG_CLASSES {
+            let key = format!("pkgs/foo/{c}/1.0.0/1/x86_64/pkg-meta");
+            assert!(is_skip_class(&key), "{c} should be skipped");
+        }
+        // Kept: the build-relevant classes a sysroot actually installs.
+        for c in ["bin", "lib", "dev", "staticdev", "data"] {
+            let key = format!("pkgs/foo/{c}/1.0.0/1/x86_64/pkg-meta");
+            assert!(!is_skip_class(&key), "{c} should be kept");
+        }
+        // A key with no class segment is not skipped (nothing to match).
+        assert!(!is_skip_class("pkgs/foo"));
+    }
+
+    #[test]
+    fn federation_meta_roundtrips_and_drives_the_skip_decision() {
+        let meta = FederationMeta {
+            url: "http://peer.example/repo".into(),
+            trust_root_sha256: "deadbeef".into(),
+            timestamp_version: 42,
+            synced_at: "2026-07-13T00:00:00Z".into(),
+        };
+        let bytes = serde_json::to_vec(&meta).unwrap();
+
+        // Same version -> the poll no-op skip fires.
+        let parsed = serde_json::from_slice::<FederationMeta>(&bytes).ok();
+        assert_eq!(parsed.map(|m| m.timestamp_version), Some(42));
+        // A bumped upstream version does not match -> re-sync.
+        let parsed = serde_json::from_slice::<FederationMeta>(&bytes).ok();
+        assert_ne!(parsed.map(|m| m.timestamp_version), Some(43));
+        // A corrupt marker parses to None -> always re-sync (never skips).
+        assert!(serde_json::from_slice::<FederationMeta>(b"{not json").is_err());
+    }
+
+    #[test]
+    fn prune_view_keeps_live_content_and_drops_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let view = tmp.path();
+
+        let live_key = "pkgs/foo/bin/1.0.0/1/x86_64/pkg-meta";
+        let stale_key = "pkgs/bar/bin/2.0.0/1/x86_64/pkg-meta";
+        write_atomic_mkdir(&view.join(live_key), b"live", "t").unwrap();
+        write_atomic_mkdir(&view.join(stale_key), b"stale", "t").unwrap();
+
+        let live_sha = sha("aa");
+        let stale_sha = sha("bb");
+        let live_blob = repo_layout::data_path(view, &live_sha).unwrap();
+        let stale_blob = repo_layout::data_path(view, &stale_sha).unwrap();
+        write_atomic_mkdir(&live_blob, b"L", "t").unwrap();
+        write_atomic_mkdir(&stale_blob, b"S", "t").unwrap();
+
+        let live_keys: BTreeSet<String> = [live_key.to_string()].into_iter().collect();
+        let live_shas: BTreeSet<String> = [live_sha.clone()].into_iter().collect();
+        prune_view(view, &live_keys, &live_shas, "t").unwrap();
+
+        assert!(view.join(live_key).exists(), "live pkg-meta kept");
+        assert!(!view.join(stale_key).exists(), "stale pkg-meta dropped");
+        assert!(live_blob.exists(), "live blob kept");
+        assert!(!stale_blob.exists(), "stale blob dropped");
+    }
+
+    #[test]
+    fn prune_view_on_empty_view_is_a_noop() {
+        let tmp = tempfile::tempdir().unwrap();
+        // No pkgs/ or data/ yet -- must not error.
+        prune_view(tmp.path(), &BTreeSet::new(), &BTreeSet::new(), "t").unwrap();
+    }
+
+    #[test]
+    fn link_into_view_hardlinks_and_shares_the_inode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_blob = tmp.path().join("cache/aa/00/blob");
+        write_atomic_mkdir(&cache_blob, b"payload", "t").unwrap();
+        let view_blob = tmp.path().join("view/data/aa/00/blob");
+
+        link_into_view(&cache_blob, &view_blob, "t").unwrap();
+
+        assert!(view_blob.exists());
+        assert_eq!(std::fs::read(&view_blob).unwrap(), b"payload");
+        // Same filesystem -> a hardlink: nlink==2 and one shared inode.
+        let cm = std::fs::metadata(&cache_blob).unwrap();
+        let vm = std::fs::metadata(&view_blob).unwrap();
+        assert_eq!(vm.nlink(), 2);
+        assert_eq!(cm.ino(), vm.ino());
+    }
+
+    #[test]
+    fn link_into_view_is_idempotent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_blob = tmp.path().join("cache/aa/00/blob");
+        write_atomic_mkdir(&cache_blob, b"payload", "t").unwrap();
+        let view_blob = tmp.path().join("view/data/aa/00/blob");
+
+        link_into_view(&cache_blob, &view_blob, "t").unwrap();
+        // A second link onto an existing view blob is AlreadyExists -> Ok.
+        link_into_view(&cache_blob, &view_blob, "t").unwrap();
+        assert_eq!(std::fs::read(&view_blob).unwrap(), b"payload");
+    }
+
+    #[test]
+    fn link_into_view_errors_when_source_is_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Neither hardlink nor the copy fallback can source a missing blob.
+        let missing = tmp.path().join("cache/aa/00/gone");
+        let view_blob = tmp.path().join("view/data/aa/00/gone");
+        assert!(matches!(
+            link_into_view(&missing, &view_blob, "t"),
+            Err(Error::BaseSync { .. })
+        ));
     }
 }

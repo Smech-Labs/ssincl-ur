@@ -20,6 +20,17 @@ use std::path::{Path, PathBuf};
 use crate::Error;
 use crate::config::FederationConfig;
 
+/// Disk-pressure reaping additionally skips any cache blob whose mtime is
+/// within this many seconds of `now`. A blob just downloaded into the cache
+/// but not yet hardlinked into its view (base_sync links immediately after
+/// `fetch_to`, but the two steps are not atomic), or a fetch's in-progress
+/// atomic-write tmp, is transiently `nlink == 1` and freshly stamped. Reaping
+/// it out from under a concurrent sync (daemon poll or a manual `base-sync`)
+/// would break that sync's link/copy step -- self-healing on the next poll,
+/// but avoidable. The retention path is already safe (fresh == kept by grace);
+/// this guards only the ahead-of-grace pressure path.
+const CACHE_PRESSURE_MIN_AGE_SECS: i64 = 60;
+
 /// One cache blob's GC-relevant facts.
 struct CacheBlob {
     path: PathBuf,
@@ -61,6 +72,7 @@ fn plan_cache_sweep(
         let mut extra: Vec<&&CacheBlob> = candidates
             .iter()
             .filter(|b| !reaped.contains(b.path.as_path()))
+            .filter(|b| now_secs.saturating_sub(b.mtime_secs) >= CACHE_PRESSURE_MIN_AGE_SECS)
             .collect();
         extra.sort_by_key(|b| b.mtime_secs); // oldest first
         let mut projected = free_bytes + reap.iter().map(|(_, s)| *s).sum::<u64>();
@@ -212,6 +224,24 @@ mod tests {
         assert!(reap.iter().any(|(p, _)| p.ends_with("older")));
         assert!(reap.iter().any(|(p, _)| p.ends_with("newer")));
         assert!(!reap.iter().any(|(p, _)| p.ends_with("pinned")));
+    }
+
+    #[test]
+    fn disk_pressure_skips_freshly_written_blobs() {
+        // A blob younger than the pressure grace is transiently nlink==1
+        // (downloaded, not yet hardlinked into its view) -- never reap it out
+        // from under a concurrent sync, even under disk pressure.
+        let now = 1_000_000;
+        let retention = 1_000_000; // nothing is "old" by grace
+        let blobs = vec![
+            blob("/c/aa/bb/young", 1, now - (CACHE_PRESSURE_MIN_AGE_SECS - 1), 1000),
+            blob("/c/aa/bb/aged", 1, now - (CACHE_PRESSURE_MIN_AGE_SECS + 1), 1000),
+        ];
+        // Free far below the floor: pressure wants to reap everything it can.
+        let reap = plan_cache_sweep(&blobs, retention, now, 100_000, 0);
+        assert_eq!(reap.len(), 1, "only the aged blob is eligible");
+        assert!(reap[0].0.ends_with("aged"));
+        assert!(!reap.iter().any(|(p, _)| p.ends_with("young")));
     }
 
     #[test]
