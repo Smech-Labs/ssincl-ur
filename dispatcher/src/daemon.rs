@@ -1070,12 +1070,24 @@ fn compute_pass_plan(
         // independently against its own outputs, so the driver plans and
         // dispatches per repo -- one bumped recipe reconverges in every
         // leg. `repos_realizing_for` is every repo declaring `realizes`.
-        let repos = crate::config::repos_realizing_for(stage_repos, &reg.name);
+        let all_realizers = crate::config::repos_realizing_for(stage_repos, &reg.name);
+        // A url-backed realizer is a REMOTE federated mirror: read-only,
+        // consumed as an overlay, never a publish target. Never converge into
+        // one -- a local build published there would corrupt the mirror and be
+        // pruned by the next base-sync. (`Config::validate` also rejects a
+        // remote repo carrying a signing key; this is the runtime backstop.)
+        let repos: Vec<&crate::config::StageRepoConfig> =
+            all_realizers.iter().copied().filter(|s| s.url.is_none()).collect();
         if repos.is_empty() {
-            eprintln!(
-                "converge: registry {} has no realizing stage repo (no repo declares realizes = {})",
-                reg.name, reg.name
-            );
+            // Silent when realized only by remote mirrors: a consume-only
+            // federated base has nothing to converge locally. Warn only when
+            // no repo realizes the registry at all (a genuine misconfig).
+            if all_realizers.is_empty() {
+                eprintln!(
+                    "converge: registry {} has no realizing stage repo (no repo declares realizes = {})",
+                    reg.name, reg.name
+                );
+            }
             continue;
         }
         let load_started = std::time::Instant::now();

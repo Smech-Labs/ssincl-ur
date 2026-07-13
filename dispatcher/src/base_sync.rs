@@ -358,7 +358,25 @@ fn prune_view(
             }
         }
     }
+    // Removing stale pkg-metas/blobs leaves their now-empty subpkg/shard dirs
+    // behind; a run of version bumps would otherwise accumulate them. Sweep
+    // them bottom-up so the view mirrors exactly the current targets.
+    remove_empty_dirs_below(&pkgs);
+    remove_empty_dirs_below(&data);
     Ok(())
+}
+
+/// Remove now-empty directories beneath `root` (bottom-up), leaving `root`
+/// itself in place. `remove_dir` only succeeds on an empty dir, so a dir still
+/// holding a live pkg-meta or blob is kept; recursing before the removal makes
+/// it bottom-up, so a chain of emptied ancestors collapses in one pass.
+fn remove_empty_dirs_below(root: &Path) {
+    for sub in read_dir_paths(root).unwrap_or_default() {
+        if sub.is_dir() {
+            remove_empty_dirs_below(&sub);
+            let _ = std::fs::remove_dir(&sub);
+        }
+    }
 }
 
 fn read_dir_paths(dir: &Path) -> Result<Vec<std::path::PathBuf>, Error> {
@@ -501,6 +519,12 @@ mod tests {
         assert!(!view.join(stale_key).exists(), "stale pkg-meta dropped");
         assert!(live_blob.exists(), "live blob kept");
         assert!(!stale_blob.exists(), "stale blob dropped");
+
+        // The stale entries' now-empty parent dirs are swept; the live ones' stay.
+        assert!(!view.join("pkgs/bar").exists(), "emptied subpkg dir removed");
+        assert!(!view.join("data/bb").exists(), "emptied shard dir removed");
+        assert!(view.join("pkgs/foo/bin").exists(), "live subpkg dir kept");
+        assert!(view.join("data/aa").exists(), "live shard dir kept");
     }
 
     #[test]

@@ -477,6 +477,26 @@ impl Config {
                         ),
                     });
                 }
+                // A url-backed repo is a REMOTE federated mirror: read-only,
+                // its TUF metadata rolled by the upstream peer, populated by
+                // `base-sync`, consumed as a build overlay. A local signing
+                // key exists only to publish INTO a repo (the publisher rolls
+                // metadata with it), so `url` + `signing_key_seed_hex` is a
+                // contradiction -- it configures a read-only mirror as a
+                // publish target. The convergence driver additionally refuses
+                // a url-backed repo as a build target at runtime; this rejects
+                // the intent at load.
+                if s.signing_key_seed_hex.is_some() {
+                    return Err(Error::ConfigInvalid {
+                        message: format!(
+                            "stage repo '{}' is a remote federated mirror (has `url`) but also \
+                             carries `signing_key_seed_hex`: a remote mirror is read-only and \
+                             must never be a publish target. Drop the signing key (to keep it a \
+                             consumed base) or the url (to make it a local publish repo).",
+                            s.name
+                        ),
+                    });
+                }
             }
         }
         Ok(())
@@ -908,6 +928,26 @@ mod tests {
         // Exactly one -> ok.
         c.stage_repos[3].primary = false;
         assert!(c.validate().is_ok(), "{:?}", c.validate());
+    }
+
+    #[test]
+    fn validate_rejects_remote_mirror_carrying_a_signing_key() {
+        let mut c = layered_config();
+        // Base becomes a remote federated mirror (url set, no signing key):
+        // a legitimate consumed base -- validates.
+        c.stage_repos[0].url = Some("http://peer.example/Base/".into());
+        assert!(
+            c.validate().is_ok(),
+            "remote mirror without a signing key is a valid consumed base: {:?}",
+            c.validate()
+        );
+        // A signing key on a remote mirror configures it as a publish target
+        // (read-only repo) -- contradictory, rejected.
+        c.stage_repos[0].signing_key_seed_hex = Some("ab".repeat(32));
+        assert!(
+            c.validate().is_err(),
+            "remote mirror carrying a signing key must be rejected"
+        );
     }
 
     #[test]
