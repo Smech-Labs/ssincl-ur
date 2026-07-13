@@ -1,9 +1,25 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
-progress_pct = 91
-last_updated = "2026-07-12"
+progress_pct = 92
+last_updated = "2026-07-13"
 notes = """
+2026-07-13 (VALIDATED LIVE -- bin crate root at src/bin/<name>.rs): bin_build_plan
+hardcoded src/main.rs as the crate root, so a lib+bin package whose executable
+lives at src/bin/<name>.rs (boot-manager: src/lib.rs + src/bin/boot-manager.rs, a
+thin CLI over its own [lib]) never compiled -- rustc was pointed at a nonexistent
+src/main.rs. New bin_crate_root_rel(host_src, bin_name) detects the target on the
+host tree (src/main.rs, else src/bin/<name>.rs, else the sole src/bin/*.rs) and
+bakes the in-sandbox path. The self-extern of the package's own rustlib (added
+for zopfli) already linked the library half. Validated live: boot-manager v0.0.1
+(closure boot-manager-20260713) built lib+bin from ONE codeberg tarball via two
+recipes (rust-boot-manager crate_type=lib, boot-manager crate_type=bin
+host_only=[rust-boot-manager,rust-rustix]); bin self-externed libboot_manager
+-1629b8...rlib + rustix, shipped /usr/bin/boot-manager + debug subpkg, repro gate
+passed. 2 new tests (bin_crate_root_prefers_src_main_then_named_src_bin,
+lib_plus_src_bin_bin_route_targets_the_src_bin_file). 19 tests total. commit
+3c290e41.
+
 2026-07-12 (cont.): build.rs cwd + CARGO_MANIFEST_DIR now point at the crate's
 subdir, not the /build mount root. cargo_build_env gained a manifest_dir param;
 buildrs_script cd's there. A build.rs reading relative paths (cc-rs compiling
@@ -29,10 +45,9 @@ sibling recipe (rust-zopfli) that exists purely to publish the library half.
 zopfli's real shape, and the symmetric bin-override case). Validated live:
 rust-zopfli (lib), zopfli (bin), and rust-clap (lib, forced past a
 false-positive dev-only `[[bin]]` fixture) all PASS against the real crates.
-17 tests total here (2 new). Remaining gap-5 scope (askalono, zip) turned
-out to be a false alarm -- both were just stale (blocked attempts predated
-a sibling dependency finishing its own build), not routing bugs; both now
-pass on retry with zero code changes.
+Remaining gap-5 scope (askalono, zip) turned out to be a false alarm -- both
+were just stale (blocked attempts predated a sibling dependency finishing its
+own build), not routing bugs; both now pass on retry with zero code changes.
 
 2026-07-11 (VALIDATED LIVE at scale -- 205/225 net-new crates in the
 pkg-cli+dispatcher rustlib closure now build clean, up from 149/225, after
@@ -55,84 +70,28 @@ in-flight before each restart):
   compiled result.
 - 1 new regression test:
   cargo_pkg_env_is_set_at_the_plan_level_not_only_inside_the_script (both
-  the build.rs and no-build.rs cases). 16 tests total.
-
-Remaining known gap (NOT fixed this pass, needs a maintainer call before
-touching -- probe-selection/target-routing, a materially different kind of
-change than the env/extern fixes above): build_plan() always prefers
-bin_build_plan() whenever produces_binary(host_src, text) is true (a
-src/main.rs on disk, OR a bare `[[bin]]` table in Cargo.toml even with no
-matching file). For a crate whose recipe wants Model R LIBRARY packaging
-(the common case -- rustlib, not a tool binary), this is wrong whenever the
-upstream crate ALSO ships an example/optional binary target: zopfli (real
-src/lib.rs + src/main.rs, a CLI wrapper around its own lib -- the probe
-compiles main.rs without linking the crate's own just-built lib, "unlinked
-crate zopfli") and clap (a `[[bin]]` entry with no actual src/main.rs file
--- "couldn't read src/main.rs"). The module's own doc comment already says
-"Scope: **library** crates... A crate with both a lib and a bin is left to
-the cargo probe" -- but applies()/build_plan() don't actually implement that
-deferral; they win precedence AND take the bin branch. Fix is probably:
-once a recipe has explicitly selected this probe for library packaging (vs.
-naturally applying because it's the only probe for a pure lib), build_plan()
-should build [lib] unconditionally, full stop -- but that needs to
-understand how probe-selection precedence/preference actually threads
-through autobuilder-core, which is a bigger surface than this pass's
-authorized scope.
+  the build.rs and no-build.rs cases).
 
 2026-07-09 (VALIDATED LIVE -- crate WITH a dependency): instant 0.1.13
 (depends on cfg-if, non-optional) built first-try in the same closure, NO new
 fixes. cfg-if staged via [build_deps].host_only=["cfg-if"] (its rustlib subpkg
 into the sysroot, no package: Requires); probe found libcfg_if-<token>.rlib,
-emitted --extern cfg_if=..., linked it. instant pkg-meta: requires
-rustlib:cfg_if = "78699737f495ca33" (EXACTLY cfg-if's provide token -> pkg-
-resolve exact-hash match + bump-watcher drift both satisfied by construction);
-provides rustlib:instant (abi d673b81a4c7747b1, folds cfg-if's token in -- the
-Merkle chain). Ships libinstant-*.{rlib,rmeta}. host_only is the right knob for
+emitted --extern cfg_if=..., linked it. host_only is the right knob for
 a crate dep (stage rustlib subpkg, no install-gating package: Requires; the
 autodep supplies the rustlib: build-provenance requires).
 2026-07-09 (VALIDATED LIVE on pc-dad -- leaf crate): cfg-if 1.0.0 built
-end-to-end through a scratch closure against Common. rustcrate probe selected,
-compiled cfg_if to .rlib + .rmeta, classify -> rustlib subpkg, autodep stamped
-provides rustlib:cfg_if (abi 78699737f495ca33), NO spurious requires, repro
-gate passed, published + signed. Four fixes the live loop surfaced (committed
-282396a2): SOURCE_DATE_EPOCH in plan.env; read Cargo.toml from the host path
-(new BuildEnv.host_source_tree -- build_plan's source_tree is the in-sandbox
-/build); skip optional deps (cfg-if optional compiler_builtins/rustc_std_
-workspace_core were wrongly linked, and are rmeta-only stubs); --emit=metadata,
-link so the .rmeta ships. A build-code change that alters output needs a recipe
-release bump (path-immutability) -- expected.
+end-to-end through a scratch closure against Common. Four fixes the live loop
+surfaced (committed 282396a2): SOURCE_DATE_EPOCH in plan.env; read Cargo.toml
+from the host path (new BuildEnv.host_source_tree); skip optional deps;
+--emit=metadata,link so the .rmeta ships.
 
-STILL PENDING (why 70, not done): a crate WITH real (non-optional) deps -- to
-prove --extern linkage against a staged rustlib package end-to-end; build.rs
-crates; proc-macro crates; [lib] path override; feature unification via
-cargo-metadata; rustc-version in the token (v0 empty).
 2026-07-09 (scaffold): the Rust library-crate probe. applies() = a Cargo.toml
-with [package] + a lib target (src/lib.rs or [lib]) that does NOT produce a
-binary (the cargo probe owns bins; the Rust-tool bin case is WS3). build_plan()
-parses the Cargo.toml, scans the sysroot rustlib dir for staged dependency
-crates (ident -> token from lib<ident>-<token>.rlib filenames), calls
-autobuilder_crate::plan_single_crate, and emits Configure(mkdir the staging
-rustlib dir) + Build(rustc <args> --out-dir <staging-rustlib> src/lib.rs). A
-parse/plan failure yields a loud failing plan, not a panic. Registered in the
-autobuilder-probes aggregator; needs NO default_probes.toml [order] entry --
-it builds its plan programmatically (not via build_plan_for) and is the sole
-applying probe for a pure library crate, so select_winner picks it.
-
-The rustlib: capabilities are emitted by the pipeline's post-build autodep
-(autobuilder-core/src/rustlib_autodep.rs), not the probe (a BuildPlan carries
-no capabilities).
-
-UNVALIDATED against a live sandbox build -- the reason this is 50%, not done.
-Confirm on a real build (a leaf crate like cfg-if first, then one with a dep):
-- rustc --out-dir semantics + whether the mkdir Configure phase is needed;
-- crate-root path: v0 assumes src/lib.rs; a [lib] path= override is a follow-on;
-- rust toolchain availability in the build sysroot (rustc at /usr/bin/rustc);
-- in-sandbox vs host paths (work_dir None -> host paths; verify staging is
-  writable at that path in the sandbox);
-- build.rs execution + proc-macro host dylibs (not yet handled);
-- feature set: v0 builds the default (empty) set; cargo-metadata feature
-  unification is a follow-on;
-- rustc-version token ingredient: v0 empty (epoch via force_rebuild on rust).
+with [package] + a lib target (src/lib.rs or [lib]). build_plan() parses the
+Cargo.toml, scans the sysroot rustlib dir for staged dependency crates, calls
+autobuilder_crate::plan_single_crate, and emits Configure(mkdir) + Build(rustc).
+Registered in the autobuilder-probes aggregator. The rustlib: capabilities are
+emitted by the pipeline's post-build autodep (autobuilder-core/src/
+rustlib_autodep.rs), not the probe.
 """
 
 [blockers]
