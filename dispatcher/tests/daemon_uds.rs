@@ -33,6 +33,7 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: PathBuf::from("/nonexistent/stage"),
+            url: None,
             trust_root_path: PathBuf::from("/nonexistent/stage/metadata/1.root.json"),
             retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,
@@ -46,6 +47,7 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     }
 }
 

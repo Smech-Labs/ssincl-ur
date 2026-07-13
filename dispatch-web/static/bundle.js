@@ -2877,7 +2877,11 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const regs = await api("/api/v1/registries");
+      // Hide consume-graph-only registries (0 recipes) -- e.g. federated
+      // remote bases wired as consumable overlays have no recipes to show.
+      const regs = (await api("/api/v1/registries")).filter(
+        (r) => (r.recipes_total || 0) > 0,
+      );
       const names = (regs || []).map((r) => r.name);
       const want = (query && query.get("reg")) || "";
       const active = names.includes(want) ? want : "";
@@ -4267,6 +4271,141 @@
   // stage row links to its repo (#/repos/<name>) for the per-stage
   // run history, and -- conceptually -- to #/convergence for the
   // recipe-level DAG progress within that build.
+  async function viewFederation() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Federation"));
+    root.appendChild(
+      h(
+        "p",
+        { class: "muted" },
+        "Federated bases consumed from upstream peers, mirrored (TUF-verified) into the local build base.",
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const r = await fetch("/local/federation", {
+        headers: { Accept: "application/json" },
+      });
+      if (!r.ok) {
+        const body = await r.json().catch(() => null);
+        clear(slot);
+        slot.appendChild(
+          h(
+            "div",
+            { class: "err" },
+            `federation failed: ${body && body.reason ? body.reason : r.statusText}`,
+          ),
+        );
+        return root;
+      }
+      const data = await r.json();
+      clear(slot);
+      slot.appendChild(renderFederation(data));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderFederation(v) {
+    const wrap = h("div");
+    if (!v.bases || !v.bases.length) {
+      wrap.appendChild(
+        h(
+          "p",
+          { class: "empty" },
+          "no federated bases consumed (no upstream views under state/upstream/)",
+        ),
+      );
+      return wrap;
+    }
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "catalog-list" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "base"),
+            h("th", null, "upstream"),
+            h("th", null, "trust root"),
+            h("th", null, "version"),
+            h("th", null, "packages"),
+            h("th", null, "synced"),
+            h("th", null, "consumed by"),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          v.bases.map((b) =>
+            h(
+              "tr",
+              null,
+              h("td", null, b.name),
+              h(
+                "td",
+                null,
+                b.url
+                  ? h("a", { class: "id-repo", href: b.url }, b.url)
+                  : h("span", { class: "muted" }, "-"),
+              ),
+              h(
+                "td",
+                { title: b.trust_root_sha256 || "" },
+                b.trust_root_sha256 ? b.trust_root_sha256.slice(0, 12) : "-",
+              ),
+              h("td", null, b.timestamp_version ? `v${b.timestamp_version}` : "-"),
+              h("td", { class: "num" }, String(b.packages)),
+              h(
+                "td",
+                null,
+                b.synced ? b.synced_at || "yes" : h("span", { class: "empty" }, "not synced"),
+              ),
+              h(
+                "td",
+                null,
+                b.consumers && b.consumers.length
+                  ? b.consumers.map((c) =>
+                      h(
+                        "div",
+                        null,
+                        h("span", { class: "id-recipe" }, c.role),
+                        " -> ",
+                        h("span", { class: "id-registry" }, c.registry),
+                        ...(c.output_stage
+                          ? [" -> ", h("span", { class: "id-repo" }, c.output_stage)]
+                          : []),
+                      ),
+                    )
+                  : h(
+                      "span",
+                      { class: "empty" },
+                      b.default_buildroot ? "default floor (idle)" : "not consumed",
+                    ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    const c = v.cache || { blobs: 0, bytes: 0 };
+    wrap.appendChild(
+      h(
+        "p",
+        { class: "muted" },
+        `cache: ${c.blobs} blob(s), ${fmtBytes(c.bytes)} (views hardlink into it -- counted once)`,
+      ),
+    );
+    return wrap;
+  }
+
   async function viewStages() {
     const root = h("section");
     root.appendChild(h("h1", null, "Bootstrap stages"));
@@ -9225,7 +9364,20 @@
         slot.appendChild(h("p", { class: "empty" }, "no registries configured"));
         return root;
       }
-      const shown = registry ? data.filter((reg) => reg.registry === registry) : data;
+      // Hide consume-graph-only registries (no recipes in any bucket) from
+      // the overview -- e.g. federated remote bases wired as consumable
+      // overlays converge trivially with nothing to build. An explicit
+      // drill-down (?registry=) still shows the named registry.
+      const hasRecipes = (reg) =>
+        reg.error ||
+        (reg.built || []).length +
+          (reg.buildable || []).length +
+          (reg.blocked || []).length +
+          (reg.suppressed || []).length >
+          0;
+      const shown = registry
+        ? data.filter((reg) => reg.registry === registry)
+        : data.filter(hasRecipes);
       if (registry && !shown.length) {
         slot.appendChild(h("p", { class: "empty" }, `no registry named ${registry}`));
         return root;
@@ -12679,6 +12831,7 @@
       ["catalog", "catalog", viewCatalog],
       ["stages", "stages", viewStages],
       ["trust", "trust", viewTrust],
+      ["federation", "federation", viewFederation],
     ];
     const want = (query && query.get("tab")) || "repos";
     const active = tabs.find((t) => t[0] === want) || tabs[0];

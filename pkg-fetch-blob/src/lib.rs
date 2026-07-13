@@ -51,7 +51,7 @@ pub mod tuf_client;
 
 pub use tuf_client::{ARCHIVE_TARGET_KEY, ArchiveView, TufClient, TufView};
 
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::time::Duration;
 
 pub use error::Error;
@@ -76,6 +76,25 @@ pub const DEFAULT_RETRIES: u32 = 2;
 /// Fixed delay between retry attempts. Small enough to stay
 /// interactive, large enough to let a momentary blip clear.
 pub const DEFAULT_RETRY_BACKOFF: Duration = Duration::from_millis(200);
+
+/// Whole-request deadline backstop for a single GET (connect + body).
+/// Generous so it never trips a legitimate large-blob transfer at even a
+/// few MB/s, but bounds a truly-stalled connection so a fetch cannot hang
+/// a worker/daemon thread forever. This is a wall-clock DEADLINE, not a
+/// per-read timeout: `AgentBuilder::timeout_read` throttles body reads to
+/// ~KB/s (a ureq pathology), so it is deliberately NOT used -- the overall
+/// `timeout()` gives stall protection at full line rate instead.
+pub const DEFAULT_OVERALL_TIMEOUT_SECS: u64 = 1800;
+
+/// Build a ureq agent for one GET: a connect timeout plus the whole-request
+/// deadline above. Shared by the blob store and the TUF metadata client so
+/// both stay off the throughput-throttling `timeout_read` path.
+pub(crate) fn build_agent(connect_timeout_secs: u64) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(connect_timeout_secs))
+        .timeout(Duration::from_secs(DEFAULT_OVERALL_TIMEOUT_SECS))
+        .build()
+}
 
 /// Whether a failed GET is worth retrying: transport-level failures
 /// (connection reset, DNS, timeout) and the retryable status codes
@@ -185,9 +204,7 @@ impl HttpStore {
 impl PayloadStore for HttpStore {
     fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
         let url = self.blob_url(sha256).map_err(|e| e.into_io())?;
-        let agent = ureq::AgentBuilder::new()
-            .timeout_read(Duration::from_secs(self.read_timeout_secs))
-            .build();
+        let agent = build_agent(self.read_timeout_secs);
         let resp = match get_with_retry(&agent, &url, self.retries, self.retry_backoff) {
             Ok(r) => r,
             Err(ureq::Error::Status(404, _)) => {
@@ -213,7 +230,7 @@ impl PayloadStore for HttpStore {
             }
         };
         Ok(Box::new(VerifyingReader::new(
-            resp.into_reader(),
+            BufReader::with_capacity(1 << 20, resp.into_reader()),
             sha256.to_string(),
             url,
             self.max_bytes,

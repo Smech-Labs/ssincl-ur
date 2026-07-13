@@ -238,6 +238,26 @@ impl Daemon {
             tokio::spawn(pins_reconcile_loop(self.config.clone()));
         }
 
+        // Background federated-upstream poll. Fetches each remote
+        // `[[stage_repos]]` (those with a `url`) into the content-addressed
+        // upstream cache + its per-upstream view on an interval; a cheap
+        // timestamp.json version check means a full fetch only when upstream
+        // advanced. First tick fires immediately so a fresh daemon
+        // self-populates. See base_sync + federation_poll_loop.
+        if self.config.federation.enabled
+            && self.config.stage_repos.iter().any(|s| s.url.is_some())
+        {
+            tokio::spawn(federation_poll_loop(
+                self.config.clone(),
+                self.app_state.store.clone(),
+            ));
+            // Upstream-cache GC: reap cache blobs no view references
+            // (unreferenced past the retention grace, or under disk
+            // pressure). Parallel to the builder GC; never touches work
+            // dirs/logs.
+            tokio::spawn(federation_gc_loop(self.config.clone()));
+        }
+
         // Lift out-of-process worker events (phase boundaries) onto the
         // in-process bus so the events SSE live-tail carries them. Runs
         // unconditionally: the job-detail phase diagram is independent of
@@ -352,6 +372,90 @@ async fn gc_sweep_loop(
             }
             Ok(Err(e)) => eprintln!("gc: sweep failed: {e}"),
             Err(e) => eprintln!("gc: sweep task join error: {e}"),
+        }
+    }
+}
+
+/// Periodic federated-upstream poll. Ticks every
+/// `federation.poll_interval_secs`; the first tick fires immediately so a
+/// freshly-started daemon self-populates its upstream views. Each pass runs
+/// on a blocking thread (network + filesystem) and never aborts the loop on
+/// error. A cheap `timestamp.json` version check inside `sync_all` means an
+/// unchanged upstream is a no-op.
+async fn federation_poll_loop(config: Config, store: Arc<dyn crate::state::StateStore>) {
+    let period = std::time::Duration::from_secs(config.federation.poll_interval_secs.max(1));
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let cfg = config.clone();
+        let outcome =
+            tokio::task::spawn_blocking(move || crate::base_sync::sync_all(&cfg, false)).await;
+        match outcome {
+            Ok(Ok(report)) => {
+                for r in &report.repos {
+                    if r.up_to_date {
+                        continue;
+                    }
+                    eprintln!(
+                        "federation: {} v{} synced ({} blob(s) fetched {}, {} reused)",
+                        r.name,
+                        r.timestamp_version,
+                        r.blobs_fetched,
+                        crate::gc::fmt_bytes(r.bytes_fetched),
+                        r.blobs_reused,
+                    );
+                    // Audit the upstream fetch. A background loop has no
+                    // token, so use a synthetic "daemon" subject (empty
+                    // claims hash). Non-fatal: an audit write failure must
+                    // not kill the poll.
+                    let entry = crate::state::AuditEntry {
+                        ts: crate::clock::now_rfc3339(),
+                        subject: "daemon".to_string(),
+                        action: "upstream-fetch".to_string(),
+                        target: format!("upstream/{}@v{}", r.name, r.timestamp_version),
+                        token_claims_hash: String::new(),
+                    };
+                    if let Err(e) = store.audit_append(&entry) {
+                        eprintln!("federation: audit append failed: {e}");
+                    }
+                }
+            }
+            Ok(Err(e)) => eprintln!("federation: poll failed: {e}"),
+            Err(e) => eprintln!("federation: poll task join error: {e}"),
+        }
+    }
+}
+
+/// Periodic upstream-cache GC. Ticks every `federation.gc_interval_secs`;
+/// reaps cache blobs no view references (unreferenced past the retention
+/// grace, or oldest-first under disk pressure). First tick immediate.
+/// Blocking sweep off-reactor; errors logged, never aborts the loop.
+async fn federation_gc_loop(config: Config) {
+    let period = std::time::Duration::from_secs(config.federation.gc_interval_secs.max(1));
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let cache_root = crate::base_sync::cache_root_for(&config.state_dir);
+        let fed = config.federation.clone();
+        let now = now_utc().unix_timestamp();
+        let outcome = tokio::task::spawn_blocking(move || {
+            crate::federation_gc::sweep_cache(&cache_root, &fed, now)
+        })
+        .await;
+        match outcome {
+            Ok(Ok(report)) => {
+                if report.blobs_removed > 0 {
+                    eprintln!(
+                        "federation-gc: reaped {} cache blob(s), {}",
+                        report.blobs_removed,
+                        crate::gc::fmt_bytes(report.bytes_reclaimed)
+                    );
+                }
+            }
+            Ok(Err(e)) => eprintln!("federation-gc: sweep failed: {e}"),
+            Err(e) => eprintln!("federation-gc: sweep task join error: {e}"),
         }
     }
 }
@@ -966,12 +1070,24 @@ fn compute_pass_plan(
         // independently against its own outputs, so the driver plans and
         // dispatches per repo -- one bumped recipe reconverges in every
         // leg. `repos_realizing_for` is every repo declaring `realizes`.
-        let repos = crate::config::repos_realizing_for(stage_repos, &reg.name);
+        let all_realizers = crate::config::repos_realizing_for(stage_repos, &reg.name);
+        // A url-backed realizer is a REMOTE federated mirror: read-only,
+        // consumed as an overlay, never a publish target. Never converge into
+        // one -- a local build published there would corrupt the mirror and be
+        // pruned by the next base-sync. (`Config::validate` also rejects a
+        // remote repo carrying a signing key; this is the runtime backstop.)
+        let repos: Vec<&crate::config::StageRepoConfig> =
+            all_realizers.iter().copied().filter(|s| s.url.is_none()).collect();
         if repos.is_empty() {
-            eprintln!(
-                "converge: registry {} has no realizing stage repo (no repo declares realizes = {})",
-                reg.name, reg.name
-            );
+            // Silent when realized only by remote mirrors: a consume-only
+            // federated base has nothing to converge locally. Warn only when
+            // no repo realizes the registry at all (a genuine misconfig).
+            if all_realizers.is_empty() {
+                eprintln!(
+                    "converge: registry {} has no realizing stage repo (no repo declares realizes = {})",
+                    reg.name, reg.name
+                );
+            }
             continue;
         }
         let load_started = std::time::Instant::now();
@@ -1286,6 +1402,7 @@ mod tests {
         StageRepoConfig {
             name: name.into(),
             root,
+            url: None,
             trust_root_path: PathBuf::from("/tmp/trust"),
             retention_days: 30,
             kind: crate::config::StageRepoKind::Native,

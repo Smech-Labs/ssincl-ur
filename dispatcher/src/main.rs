@@ -4,8 +4,8 @@ use std::process::ExitCode;
 use autobuilder_api::Role;
 use dispatcher::{
     Daemon, DemoWorkerArgs, Error, FilesystemPublisher, SqliteStateStore, build_sweep_plan,
-    check_all, estimate_bytes, fmt_bytes, load_config, reconcile_all, retract_package_nvra,
-    run_demo_worker, run_sweep, signer_from_seed_hex,
+    cache_root_for, check_all, estimate_bytes, fmt_bytes, load_config, reconcile_all,
+    retract_package_nvra, run_demo_worker, run_sweep, signer_from_seed_hex, sweep_cache, sync_all,
 };
 use time::OffsetDateTime;
 
@@ -25,17 +25,19 @@ fn main() -> ExitCode {
         "worker" => worker(&args),
         "token-mint" => token_mint(&args),
         "stage-repo" => stage_repo(&args),
+        "base-sync" => base_sync(&args),
+        "federation-gc" => federation_gc(&args),
         "gc" => gc(&args),
         "reconcile-pins" => reconcile_pins(&args),
         "" => {
             eprintln!(
-                "{exe}: no subcommand. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|gc|reconcile-pins|version>"
+                "{exe}: no subcommand. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|base-sync|federation-gc|gc|reconcile-pins|version>"
             );
             return ExitCode::from(2);
         }
         other => {
             eprintln!(
-                "{exe}: unknown subcommand '{other}'. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|gc|reconcile-pins|version>"
+                "{exe}: unknown subcommand '{other}'. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|base-sync|federation-gc|gc|reconcile-pins|version>"
             );
             return ExitCode::from(2);
         }
@@ -170,6 +172,82 @@ fn worker(args: &[String]) -> Result<(), Error> {
         job_id,
         config_path,
     })
+}
+
+/// `base-sync` subcommand body. Mirror every `[[stage_repos]]` entry
+/// that declares a `url` (a remote/federated base) into its local
+/// `root`: TUF-verify the upstream against its pinned `1.root.json`,
+/// then copy the signed `pkgs/`+`data/` bytes verbatim. The build path
+/// then floors/overlays on the mirror as an ordinary local repo.
+///
+/// Usage:
+///
+/// ```text
+/// dispatch base-sync [--config <path>]
+/// ```
+fn base_sync(args: &[String]) -> Result<(), Error> {
+    let config_path = match parse_flag(args, "--config").map(PathBuf::from) {
+        Some(p) => p,
+        None => implied_config_path("base-sync")?,
+    };
+    let force = args.iter().any(|a| a == "--force");
+    let cfg = load_config(&config_path)?;
+    let report = sync_all(&cfg, force)?;
+    for r in &report.repos {
+        if r.up_to_date {
+            println!("base-sync {}: up to date at v{} (no fetch)", r.name, r.timestamp_version);
+            continue;
+        }
+        println!(
+            "base-sync {}: v{}, {} manifest(s), {} blob(s) fetched ({}), {} reused, {} skipped (debug/doc/lang), from {}",
+            r.name,
+            r.timestamp_version,
+            r.manifests,
+            r.blobs_fetched,
+            fmt_bytes(r.bytes_fetched),
+            r.blobs_reused,
+            r.skipped,
+            r.url,
+        );
+        if r.validate_missing != 0 || r.validate_orphan != 0 {
+            return Err(Error::BaseSync {
+                message: format!(
+                    "mirror {} failed validation: {} missing payload blob(s), {} orphan blob(s)",
+                    r.name, r.validate_missing, r.validate_orphan
+                ),
+            });
+        }
+    }
+    println!("base-sync: {} repo(s) mirrored and validated", report.repos.len());
+    Ok(())
+}
+
+/// `federation-gc` subcommand body. Sweep the upstream blob cache
+/// (`<state_dir>/upstream-cache`) once: reap blobs no upstream view
+/// references (unreferenced past the `[federation].retention_days` grace, or
+/// oldest-first under the disk-pressure floor). The manual trigger for the
+/// daemon's periodic federation GC.
+///
+/// Usage:
+///
+/// ```text
+/// dispatch federation-gc [--config <path>]
+/// ```
+fn federation_gc(args: &[String]) -> Result<(), Error> {
+    let config_path = match parse_flag(args, "--config").map(PathBuf::from) {
+        Some(p) => p,
+        None => implied_config_path("federation-gc")?,
+    };
+    let cfg = load_config(&config_path)?;
+    let cache_root = cache_root_for(&cfg.state_dir);
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let report = sweep_cache(&cache_root, &cfg.federation, now)?;
+    println!(
+        "federation-gc: reaped {} cache blob(s), {}",
+        report.blobs_removed,
+        fmt_bytes(report.bytes_reclaimed)
+    );
+    Ok(())
 }
 
 /// `gc [--dry-run]` subcommand body. Reclaims stale builder work

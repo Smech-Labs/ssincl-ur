@@ -181,6 +181,7 @@ fn build_fixture() -> Fixture {
 fn api_stage_repo(name: &str, root: std::path::PathBuf, realizes: &str, primary: bool) -> StageRepoConfig {
     StageRepoConfig {
         name: name.into(),
+        url: None,
         trust_root_path: root.join("metadata/1.root.json"),
         root,
         retention_days: 30,
@@ -614,6 +615,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         stage_repos: Arc::new(vec![StageRepoConfig {
             name: "test-stage".into(),
             root: stage_root,
+            url: None,
             trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -681,6 +683,7 @@ async fn converge_status_reports_built_buildable_blocked() {
         stage_repos: Arc::new(vec![StageRepoConfig {
             name: "test-stage".into(),
             root: stage_root,
+            url: None,
             trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -773,6 +776,7 @@ async fn converge_realizes_two_repos_independently() {
     ));
     let stage = |name: &str, root: std::path::PathBuf, primary: bool| StageRepoConfig {
         name: name.into(),
+        url: None,
         trust_root_path: root.join("metadata/1.root.json"),
         root,
         retention_days: 30,

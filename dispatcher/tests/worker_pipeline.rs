@@ -100,6 +100,7 @@ fn build_fixture() -> Fixture {
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
+            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
             retention_days: 30,
             // Default the fixture to a real signing key so the worker
@@ -115,6 +116,7 @@ fn build_fixture() -> Fixture {
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -262,6 +264,7 @@ fn demo_worker_rejects_missing_signing_key() {
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
+            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -276,6 +279,7 @@ fn demo_worker_rejects_missing_signing_key() {
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -417,6 +421,7 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
+            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -429,6 +434,7 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -499,6 +505,7 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
+            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -511,6 +518,7 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -557,6 +565,7 @@ fn demo_worker_real_pipeline_requires_signing_key() {
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root,
+            url: None,
             trust_root_path: tmp.path().join("metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -569,6 +578,7 @@ fn demo_worker_real_pipeline_requires_signing_key() {
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -734,6 +744,7 @@ needed = []
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
+            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -746,6 +757,7 @@ needed = []
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
@@ -1015,6 +1027,7 @@ needed = []
         stage_repos: vec![StageRepoConfig {
             name: "test".into(),
             root: stage_repo_root.clone(),
+            url: None,
             trust_root_path: stage_repo_root.join("metadata/1.root.json"),
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
@@ -1027,6 +1040,7 @@ needed = []
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     };
     let config_path = tmp.path().join("runner.toml");
     fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();

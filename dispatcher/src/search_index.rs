@@ -95,6 +95,7 @@ mod tests {
         StageRepoConfig {
             name: name.into(),
             root,
+            url: None,
             trust_root_path: PathBuf::from("/tmp/trust"),
             retention_days: 30,
             kind: crate::config::StageRepoKind::Native,

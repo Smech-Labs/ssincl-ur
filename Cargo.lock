@@ -1469,6 +1469,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "pkg-build",
+ "pkg-fetch-blob",
  "pkg-format",
  "pkg-resolve",
  "pkg-sign",

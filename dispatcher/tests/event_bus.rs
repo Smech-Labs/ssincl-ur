@@ -88,6 +88,7 @@ fn build_state_and_scheduler() -> (Arc<SqliteStateStore>, LocalScheduler, tempfi
         vec![StageRepoConfig {
             name: "test-stage".into(),
             root: tmp.path().join("stage"),
+            url: None,
             trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
             retention_days: 30,
             kind: StageRepoKind::Native,

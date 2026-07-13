@@ -386,6 +386,7 @@ fn sample_config() -> Config {
         stage_repos: vec![StageRepoConfig {
             name: "native".into(),
             root: PathBuf::from("/srv/stage/native"),
+            url: None,
             trust_root_path: PathBuf::from("/srv/stage/native/metadata/1.root.json"),
             retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,
@@ -399,5 +400,6 @@ fn sample_config() -> Config {
         gc: Default::default(),
         interrupt_retry_cap: 3,
         converge: Default::default(),
+        federation: Default::default(),
     }
 }

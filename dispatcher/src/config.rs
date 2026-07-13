@@ -152,6 +152,10 @@ pub struct Config {
     /// `docs/design/rebuilds.md` "Convergence".
     #[serde(default)]
     pub converge: ConvergeConfig,
+    /// Federated-upstream polling + cache-GC policy. Enabled by default;
+    /// the section may be omitted entirely. See [`FederationConfig`].
+    #[serde(default)]
+    pub federation: FederationConfig,
 }
 
 /// Autonomous registry -> stage-repo convergence policy. See
@@ -228,6 +232,72 @@ fn default_converge_max_in_flight() -> usize {
 
 fn default_converge_arch() -> String {
     "x86_64".to_string()
+}
+
+/// Federated-upstream polling + cache policy. The daemon periodically
+/// fetches each remote `[[stage_repos]]` (those with a `url`) into the
+/// content-addressed upstream cache + its per-upstream view, and GCs blobs
+/// no upstream references. Enabled by default; the whole `[federation]`
+/// section may be omitted. See `dispatcher/src/base_sync.rs` and the
+/// federation poll/GC loops.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FederationConfig {
+    /// Master switch. When false the daemon runs no upstream poll and no
+    /// cache GC (the `dispatch base-sync` CLI still works as a one-shot).
+    #[serde(default = "default_federation_enabled")]
+    pub enabled: bool,
+    /// How often, in seconds, to poll each remote upstream for updates
+    /// (a cheap `timestamp.json` version check; a full fetch only when it
+    /// advanced). Default hourly.
+    #[serde(default = "default_federation_poll_interval_secs")]
+    pub poll_interval_secs: u64,
+    /// How often, in seconds, to sweep the upstream cache for blobs no
+    /// current upstream references. Default daily.
+    #[serde(default = "default_federation_gc_interval_secs")]
+    pub gc_interval_secs: u64,
+    /// Grace period, in days, before an unreferenced cache blob is reaped
+    /// (an upstream that briefly drops then re-adds a package should not
+    /// pay a re-download). Default 14.
+    #[serde(default = "default_federation_retention_days")]
+    pub retention_days: u32,
+    /// Disk-pressure floor for the cache, in bytes: when free space on the
+    /// cache filesystem is below this, unreferenced blobs are reaped ahead
+    /// of the retention grace, oldest first. `0` disables the backstop.
+    /// Default 20 GiB.
+    #[serde(default = "default_federation_min_free_bytes")]
+    pub min_free_bytes: u64,
+}
+
+impl Default for FederationConfig {
+    fn default() -> Self {
+        FederationConfig {
+            enabled: default_federation_enabled(),
+            poll_interval_secs: default_federation_poll_interval_secs(),
+            gc_interval_secs: default_federation_gc_interval_secs(),
+            retention_days: default_federation_retention_days(),
+            min_free_bytes: default_federation_min_free_bytes(),
+        }
+    }
+}
+
+fn default_federation_enabled() -> bool {
+    true
+}
+
+fn default_federation_poll_interval_secs() -> u64 {
+    3600
+}
+
+fn default_federation_gc_interval_secs() -> u64 {
+    86400
+}
+
+fn default_federation_retention_days() -> u32 {
+    14
+}
+
+fn default_federation_min_free_bytes() -> u64 {
+    20 * 1024 * 1024 * 1024
 }
 
 /// Reclamation policy for per-job builder work directories and logs.
@@ -398,6 +468,36 @@ impl Config {
                     });
                 }
             }
+            if let Some(url) = s.url.as_deref() {
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return Err(Error::ConfigInvalid {
+                        message: format!(
+                            "stage repo '{}' url must be http:// or https:// (got '{}')",
+                            s.name, url
+                        ),
+                    });
+                }
+                // A url-backed repo is a REMOTE federated mirror: read-only,
+                // its TUF metadata rolled by the upstream peer, populated by
+                // `base-sync`, consumed as a build overlay. A local signing
+                // key exists only to publish INTO a repo (the publisher rolls
+                // metadata with it), so `url` + `signing_key_seed_hex` is a
+                // contradiction -- it configures a read-only mirror as a
+                // publish target. The convergence driver additionally refuses
+                // a url-backed repo as a build target at runtime; this rejects
+                // the intent at load.
+                if s.signing_key_seed_hex.is_some() {
+                    return Err(Error::ConfigInvalid {
+                        message: format!(
+                            "stage repo '{}' is a remote federated mirror (has `url`) but also \
+                             carries `signing_key_seed_hex`: a remote mirror is read-only and \
+                             must never be a publish target. Drop the signing key (to keep it a \
+                             consumed base) or the url (to make it a local publish repo).",
+                            s.name
+                        ),
+                    });
+                }
+            }
         }
         Ok(())
     }
@@ -550,6 +650,18 @@ pub enum StageRepoKind {
 pub struct StageRepoConfig {
     pub name: String,
     pub root: PathBuf,
+    /// Upstream URL when this repo is a REMOTE base consumed from a
+    /// federated peer (e.g. `http://pc-dad.lan:8082/Buildroot-2.5/`).
+    /// When set, `root` is the local mirror directory that
+    /// [`crate::sync_all`] (the `dispatch base-sync` subcommand)
+    /// populates by TUF-verifying the upstream and copying its signed
+    /// `pkgs/`+`data/` verbatim; `trust_root_path` pins the upstream's
+    /// `1.root.json`. When `None`, this is a local repo written by the
+    /// publisher, unchanged from the pre-federation behavior. The build
+    /// path never distinguishes the two: it reads `root` as a local
+    /// repo either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub trust_root_path: PathBuf,
     #[serde(default = "default_retention_days")]
     pub retention_days: u32,
@@ -656,6 +768,7 @@ mod tests {
             gc: GcConfig::default(),
             interrupt_retry_cap: default_interrupt_retry_cap(),
             converge: ConvergeConfig::default(),
+            federation: FederationConfig::default(),
         }
     }
 
@@ -713,6 +826,7 @@ mod tests {
         StageRepoConfig {
             name: name.into(),
             root: PathBuf::from(root),
+            url: None,
             trust_root_path: PathBuf::from("/tmp/trust"),
             retention_days: default_retention_days(),
             kind: StageRepoKind::Native,
@@ -814,6 +928,26 @@ mod tests {
         // Exactly one -> ok.
         c.stage_repos[3].primary = false;
         assert!(c.validate().is_ok(), "{:?}", c.validate());
+    }
+
+    #[test]
+    fn validate_rejects_remote_mirror_carrying_a_signing_key() {
+        let mut c = layered_config();
+        // Base becomes a remote federated mirror (url set, no signing key):
+        // a legitimate consumed base -- validates.
+        c.stage_repos[0].url = Some("http://peer.example/Base/".into());
+        assert!(
+            c.validate().is_ok(),
+            "remote mirror without a signing key is a valid consumed base: {:?}",
+            c.validate()
+        );
+        // A signing key on a remote mirror configures it as a publish target
+        // (read-only repo) -- contradictory, rejected.
+        c.stage_repos[0].signing_key_seed_hex = Some("ab".repeat(32));
+        assert!(
+            c.validate().is_err(),
+            "remote mirror carrying a signing key must be rejected"
+        );
     }
 
     #[test]

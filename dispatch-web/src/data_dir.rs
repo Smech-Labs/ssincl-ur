@@ -101,6 +101,20 @@ pub struct ResolvedDataDir {
     /// dispatcher has run against this data tree yet); the `/local/tests`
     /// endpoint then returns 404.
     pub orchestrator_db_path: Option<PathBuf>,
+    /// Federated-upstream views the daemon maintains under
+    /// `<data-dir>/state/upstream/` (one repo-shaped dir per remote base).
+    /// Drives the `GET /local/federation` topology subtab. `None` if the
+    /// directory is absent (this instance consumes no federated base).
+    pub upstream_root: Option<PathBuf>,
+    /// The content-addressed upstream blob cache at
+    /// `<data-dir>/state/upstream-cache/`, which the views hardlink into.
+    /// `None` if absent.
+    pub upstream_cache_root: Option<PathBuf>,
+    /// The daemon's `<data-dir>/config/dispatch.toml`. Read (best-effort,
+    /// lightly) by `/local/federation` to derive which registry floors on
+    /// each federated base and which stage repo it produces -- the
+    /// consume/floor relations the topology shows. `None` if absent.
+    pub dispatch_config_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,6 +241,25 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         None
     };
 
+    let upstream_candidate = layout.state().join("upstream");
+    let upstream_root = if upstream_candidate.is_dir() {
+        Some(upstream_candidate)
+    } else {
+        None
+    };
+    let upstream_cache_candidate = layout.state().join("upstream-cache");
+    let upstream_cache_root = if upstream_cache_candidate.is_dir() {
+        Some(upstream_cache_candidate)
+    } else {
+        None
+    };
+    let dispatch_config_candidate = layout.config().join("dispatch.toml");
+    let dispatch_config_path = if dispatch_config_candidate.is_file() {
+        Some(dispatch_config_candidate)
+    } else {
+        None
+    };
+
     Ok(ResolvedDataDir {
         config,
         viewer_token,
@@ -243,6 +276,9 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         repo_root,
         search_db_path,
         orchestrator_db_path,
+        upstream_root,
+        upstream_cache_root,
+        dispatch_config_path,
     })
 }
 

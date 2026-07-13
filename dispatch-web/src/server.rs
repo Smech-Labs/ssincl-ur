@@ -44,6 +44,7 @@ use crate::scratch::{
     load_view_for_job as load_scratch_view_for_job,
 };
 use crate::search::{LocalSearch, SearchError, load_search_view};
+use crate::federation::{LocalFederation, load_view as load_federation_view};
 use crate::stages::{LocalStages, load_view as load_stages_view};
 use crate::trust::{LocalTrust, load_view as load_trust_view};
 
@@ -71,6 +72,7 @@ pub struct Server {
     local_repos: LocalRepos,
     local_scratch: LocalScratch,
     local_stages: LocalStages,
+    local_federation: LocalFederation,
     local_trust: LocalTrust,
     local_diskfree: LocalDiskFree,
     local_upstreams: LocalUpstreams,
@@ -99,6 +101,7 @@ impl Server {
             local_repos: LocalRepos::default(),
             local_scratch: LocalScratch::default(),
             local_stages: LocalStages::default(),
+            local_federation: LocalFederation::default(),
             local_trust: LocalTrust::default(),
             local_diskfree: LocalDiskFree::default(),
             local_upstreams: LocalUpstreams::default(),
@@ -123,6 +126,7 @@ impl Server {
             local_repos: LocalRepos::default(),
             local_scratch: LocalScratch::default(),
             local_stages: LocalStages::default(),
+            local_federation: LocalFederation::default(),
             local_trust: LocalTrust::default(),
             local_diskfree: LocalDiskFree::default(),
             local_upstreams: LocalUpstreams::default(),
@@ -215,6 +219,14 @@ impl Server {
     /// status. When both are `None`, the endpoint returns 404.
     pub fn with_local_stages(mut self, ls: LocalStages) -> Self {
         self.local_stages = ls;
+        self
+    }
+
+    /// Attach the federated-upstream view + cache roots used by
+    /// `GET /local/federation` (the topology "federation" subtab). When
+    /// `upstream_root` is unset the endpoint reports no bases.
+    pub fn with_local_federation(mut self, lf: LocalFederation) -> Self {
+        self.local_federation = lf;
         self
     }
 
@@ -318,6 +330,7 @@ impl Server {
             self.local_repos,
             self.local_scratch,
             self.local_stages,
+            self.local_federation,
             self.local_trust,
             self.local_diskfree,
             self.local_upstreams,
@@ -395,6 +408,7 @@ fn router(
     local_repos: LocalRepos,
     local_scratch: LocalScratch,
     local_stages: LocalStages,
+    local_federation: LocalFederation,
     local_trust: LocalTrust,
     local_diskfree: LocalDiskFree,
     local_upstreams: LocalUpstreams,
@@ -432,6 +446,9 @@ fn router(
     let local_stg = Router::new()
         .route("/local/stages", get(serve_local_stages))
         .with_state(local_stages);
+    let local_fed = Router::new()
+        .route("/local/federation", get(serve_local_federation))
+        .with_state(local_federation);
     let local_tst = Router::new()
         .route("/local/trust", get(serve_local_trust))
         .with_state(local_trust);
@@ -501,6 +518,7 @@ fn router(
         .merge(local_rep)
         .merge(local_scr)
         .merge(local_stg)
+        .merge(local_fed)
         .merge(local_tst)
         .merge(local_rnvr)
         .merge(local_df)
@@ -1319,6 +1337,18 @@ async fn serve_local_stages(State(ls): State<LocalStages>) -> Response {
         ls.catalog_root.as_deref().map(|p| p.as_path()),
         ls.owner_key_path.as_deref().map(|p| p.as_path()),
         ls.repo_root.as_deref().map(|p| p.as_path()),
+    );
+    json_ok(&view)
+}
+
+async fn serve_local_federation(State(lf): State<LocalFederation>) -> Response {
+    // Pure local read; an instance that consumes no federated base just
+    // reports an empty base list (not a 404) so the subtab can render a
+    // clean empty state.
+    let view = load_federation_view(
+        lf.upstream_root.as_deref().map(|p| p.as_path()),
+        lf.upstream_cache_root.as_deref().map(|p| p.as_path()),
+        lf.dispatch_config.as_deref().map(|p| p.as_path()),
     );
     json_ok(&view)
 }

@@ -21,6 +21,7 @@ fn test_stage_repo(name: &str, realizes: &str, primary: bool) -> StageRepoConfig
     StageRepoConfig {
         name: name.into(),
         root: PathBuf::from("/tmp").join(name),
+        url: None,
         trust_root_path: PathBuf::from("/tmp/trust"),
         retention_days: 30,
         kind: StageRepoKind::Native,
