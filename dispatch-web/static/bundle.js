@@ -4748,6 +4748,8 @@
       wrap.appendChild(renderClosuresTable(d.closures));
       // Per-closure contents live on the closure detail page
       // (#/closures/<name>), reached by clicking a closure name above.
+      const settled = d.closures.filter((c) => closureSettledIdle(c) != null);
+      if (settled.length) wrap.appendChild(cleanupAllBar(settled));
     }
     wrap.appendChild(renderScratchSection(scratch));
     return wrap;
@@ -4962,6 +4964,61 @@
       null,
       `abandon + reap: all ${t.total} targets settled, idle ${idleDays}d`,
     );
+  }
+
+  // Bulk cleanup bar shown below the matrix when any closure is settled:
+  // one confirm, then abandon + reap each in turn. Per-closure failures
+  // are tallied rather than aborting the run, so one wedged reap does not
+  // strand the rest.
+  function cleanupAllBar(settled) {
+    const totalBytes = settled.reduce((s, c) => s + (c.disk_bytes || 0), 0);
+    const bar = h("div", { class: "closures-cleanup-all" });
+    bar.appendChild(
+      decideBtn(
+        `clean up all ${settled.length} settled closures`,
+        "no",
+        async () => {
+          const go = await modalConfirm({
+            title: "clean up all settled closures",
+            message:
+              `Abandon + reap all ${settled.length} settled closures, freeing ` +
+              `~${fmtBytes(totalBytes)} of store + build logs? Journal history ` +
+              `is kept; the on-disk artifacts cannot be restored.`,
+            confirmLabel: "abandon + reap all",
+            danger: true,
+          });
+          if (!go) return false;
+          let freed = 0;
+          let done = 0;
+          const failed = [];
+          for (const c of settled) {
+            const enc = encodeURIComponent(c.name);
+            const idle = closureSettledIdle(c);
+            try {
+              await apiPost(`/designer/v1/closures/${enc}/abandon`, {
+                reason: `settled + idle ${idle}d (bulk web cleanup)`,
+              });
+              const r = await apiPost(`/designer/v1/closures/${enc}/reap`, {});
+              freed += (r && r.bytes_freed) || 0;
+              done += 1;
+            } catch (e) {
+              failed.push(c.name);
+            }
+          }
+          const tail = failed.length
+            ? ` ${failed.length} failed: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? " ..." : ""}.`
+            : "";
+          await modalInfo(
+            "cleanup complete",
+            `Cleaned up ${done} of ${settled.length}, freed ${fmtBytes(freed)}.${tail}`,
+          );
+          return true;
+        },
+        null,
+        `abandon + reap all ${settled.length} settled closures (~${fmtBytes(totalBytes)})`,
+      ),
+    );
+    return bar;
   }
 
   // Touch a settled closure back into active rotation. It is already

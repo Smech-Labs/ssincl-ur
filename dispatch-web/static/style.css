@@ -511,6 +511,7 @@ table.designer-closures td.cnum-abandoned { color: #555; }
    hover so the row stays legible when you focus on it. */
 table.designer-closures tr.closure-settled td { opacity: 0.5; }
 table.designer-closures tr.closure-settled:hover td { opacity: 1; }
+.closures-cleanup-all { margin: 0.6em 0 0.4em; }
 tr.scratch-orphan td { color: var(--warn); }
 table.designer-suggestions .muted { color: var(--fg-mute); }
 .scratch-orphan-tag { color: var(--warn); font-size: 0.85em; }
