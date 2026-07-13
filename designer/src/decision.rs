@@ -15,7 +15,7 @@
 //! snapshot, designer wake) lives here once so the two adapters
 //! cannot drift. See `docs/design/rbac.md`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::config::RegistrySet;
 use crate::error::Error;
@@ -133,6 +133,27 @@ pub struct ProposalOutcome {
     pub designer_woken: bool,
 }
 
+/// The stage-repo overlay stack the soname-abi gate reads for a proposal
+/// promoting into `registry_name`: the registry's own stage repo first, then
+/// the ones it consumes (`resolve_stack` order), rooted beside the global
+/// `scratch_stage_repo_root`. Falls back to that single root when the
+/// registry declares no `stage_repo` overlay (a legacy single-registry
+/// deployment), so behaviour is unchanged there. Empty when no stage root is
+/// configured at all -- the gate then no-ops, same as before.
+pub(crate) fn abi_gate_stage_roots(
+    set: &RegistrySet,
+    registry_name: &str,
+    scratch_stage_repo_root: Option<&Path>,
+) -> Vec<PathBuf> {
+    if let Some(repo_dir) = scratch_stage_repo_root.and_then(Path::parent) {
+        let stack = set.stage_repo_stack_roots(Some(registry_name), repo_dir);
+        if !stack.is_empty() {
+            return stack;
+        }
+    }
+    scratch_stage_repo_root.map(Path::to_path_buf).into_iter().collect()
+}
+
 pub fn decide_proposal(
     ctx: &DecisionCtx<'_>,
     id: &ProposalId,
@@ -147,7 +168,7 @@ pub fn decide_proposal(
             // + target advance); a bare decide_proposal(Approved)
             // would drift from the canonical tree. Refuse when no
             // canonical root is configured -- same contract as the TUI.
-            let (root, _registry) = crate::promote::resolve_registry_for_proposal(
+            let (root, registry_name) = crate::promote::resolve_registry_for_proposal(
                 ctx.journal,
                 &ctx.registry_set,
                 id,
@@ -160,9 +181,14 @@ pub fn decide_proposal(
                 )),
                 other => DecisionError::Internal(format!("promote: {other}")),
             })?;
+            let stage_roots = abi_gate_stage_roots(
+                &ctx.registry_set,
+                &registry_name,
+                ctx.scratch_stage_repo_root.as_deref(),
+            );
             let gate = crate::promote::AbiGate {
                 data_dirs: ctx.data_dirs,
-                stage_root: ctx.scratch_stage_repo_root.as_deref(),
+                stage_roots: &stage_roots,
             };
             let promote = crate::promote::promote_proposal(ctx.journal, &root, id, actor, note, gate)
                 .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
@@ -599,6 +625,48 @@ mod tests {
 
     fn journal() -> Journal {
         Journal::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn abi_gate_stage_roots_falls_back_to_single_root_without_overlay() {
+        // A legacy single-registry set declares no stage_repo overlay, so the
+        // gate reads exactly the global scratch_stage_repo_root.
+        let set = RegistrySet::single("base", "/data/recipes/base");
+        let global = Path::new("/data/repo/Base");
+        assert_eq!(
+            abi_gate_stage_roots(&set, "base", Some(global)),
+            vec![PathBuf::from("/data/repo/Base")]
+        );
+        // No root configured at all -> empty (gate no-ops).
+        assert!(abi_gate_stage_roots(&set, "base", None).is_empty());
+    }
+
+    #[test]
+    fn abi_gate_stage_roots_layers_overlay_beside_global_root() {
+        // common consumes base; both declare stage repos. The gate reads
+        // [Common, Base] rooted beside the global scratch_stage_repo_root.
+        let mut cfg = crate::config::Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.canonical_registry_name = None;
+        cfg.registries = vec![
+            crate::config::RegistryRoot {
+                name: "base".into(),
+                root: "/data/recipes/base".into(),
+                stage_repo: Some("Base".into()),
+                ..Default::default()
+            },
+            crate::config::RegistryRoot {
+                name: "common".into(),
+                root: "/data/recipes/common".into(),
+                consumes: vec!["base".into()],
+                stage_repo: Some("Common".into()),
+            },
+        ];
+        let set = cfg.registry_set();
+        assert_eq!(
+            abi_gate_stage_roots(&set, "common", Some(Path::new("/data/repo/Base"))),
+            vec![PathBuf::from("/data/repo/Common"), PathBuf::from("/data/repo/Base")]
+        );
     }
 
     fn ctx(j: &Journal) -> DecisionCtx<'_> {

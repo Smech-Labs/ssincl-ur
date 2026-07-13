@@ -91,14 +91,16 @@ pub fn resolve_registry_for_proposal(
 }
 
 /// Filesystem context the soname-abi promotion gate needs: the closure
-/// store (where the candidate's built pkg-meta carries its interface
-/// floors) and the canonical `dev` stage repo (what dev currently
-/// provides). Both `None` -> the gate is skipped, matching how the ABI
-/// cascade seeding no-ops when the stage repo is unconfigured.
+/// store (where the candidate's built pkg-meta carries its interface floors)
+/// and the ordered stage-repo overlay stack the target's registry resolves
+/// against -- the registry's own stage repo first, then the ones it consumes
+/// underneath (e.g. `[Common, Base]` for a `common` target). A missing
+/// `data_dirs` or an empty `stage_roots` -> the gate is skipped, matching how
+/// the ABI cascade seeding no-ops when the stage repo is unconfigured.
 #[derive(Clone, Copy, Default)]
 pub struct AbiGate<'a> {
     pub data_dirs: Option<&'a DataDirs>,
-    pub stage_root: Option<&'a Path>,
+    pub stage_roots: &'a [PathBuf],
 }
 
 /// What `promote_proposal` actually did. The TUI uses this to
@@ -838,20 +840,28 @@ fn refuse_without_license_scan(
 }
 
 /// Refuse promotion when the candidate's built pkg-meta carries a
-/// `>=<interface>` floor on a (stable-major) soname require that `dev`
-/// does not yet satisfy. The floor is the libtool interface the consumer
-/// linked; `dev`'s provider must advertise an interface >= it. This closes
-/// the stable-soname/bumped-interface blind spot the soname capability key
-/// alone cannot see. Skipped when the gate's filesystem context is
-/// unconfigured (no data dirs / stage repo), matching the cascade no-op.
+/// `>=<interface>` floor on a (stable-major) soname require that the target
+/// registry's stage-repo overlay does not yet satisfy. The floor is the
+/// libtool interface the consumer linked; some provider in the overlay stack
+/// (the registry's own stage repo, then the ones it consumes) must advertise
+/// an interface >= it. This closes the stable-soname/bumped-interface blind
+/// spot the soname capability key alone cannot see. Reading the *overlay*
+/// rather than a single global stage repo is what lets a `common` target's
+/// floor on a `common`-provided library (glib's `libglib-2.0.so.0`) resolve
+/// against the Common stage repo instead of falsely reporting "no provider"
+/// from Base. Skipped when the gate's filesystem context is unconfigured (no
+/// data dirs / no stage roots), matching the cascade no-op.
 fn refuse_on_unsatisfied_soname_abi(
     journal: &Journal,
     target: &Target,
     gate: AbiGate,
 ) -> Result<(), Error> {
-    let (Some(dirs), Some(stage_root)) = (gate.data_dirs, gate.stage_root) else {
+    let Some(dirs) = gate.data_dirs else {
         return Ok(());
     };
+    if gate.stage_roots.is_empty() {
+        return Ok(());
+    }
     let Some(closure) = journal.get_closure(&target.closure_id)? else {
         return Ok(());
     };
@@ -861,7 +871,10 @@ fn refuse_on_unsatisfied_soname_abi(
         return Ok(());
     }
     let wanted: std::collections::BTreeSet<String> = floors.keys().cloned().collect();
-    let dev = crate::abi_index::dev_soname_abi(stage_root, &wanted);
+    let dev = crate::abi_index::overlay_soname_abi(gate.stage_roots, &wanted);
+    // Label the stack by its stage-repo basenames (e.g. "Common+Base") so
+    // the refusal names the repos actually consulted rather than a fossil.
+    let repo_label = stage_repo_label(gate.stage_roots);
     // The candidate's own provides: a package always satisfies the sonames it
     // ships itself, even when dev still has an older copy. A version-bumped
     // library whose own tools link it (pcre2's bin -> its new libpcre2) would
@@ -888,7 +901,7 @@ fn refuse_on_unsatisfied_soname_abi(
             Some(Some(a)) => format!("interface {a}"),
             _ => "no provider".to_string(),
         };
-        unmet.push(format!("{soname} >= {floor} (dev offers {have})"));
+        unmet.push(format!("{soname} >= {floor} ({repo_label} offers {have})"));
     }
     if unmet.is_empty() {
         return Ok(());
@@ -896,15 +909,36 @@ fn refuse_on_unsatisfied_soname_abi(
     Err(Error::ConfigInvalid {
         field: "soname-abi",
         reason: format!(
-            "accept refused: '{}' links a newer library interface than dev provides: {}. \
-             The soname major is unchanged, so this gap is invisible to the dependency \
-             graph -- promote the provider package(s) first so dev offers the required \
-             interface, then re-accept '{}'.",
+            "accept refused: '{}' links a newer library interface than the {repo_label} stage \
+             repo provides: {}. The soname major is unchanged, so this gap is invisible to the \
+             dependency graph -- promote the provider package(s) into {repo_label} first so it \
+             offers the required interface, then re-accept '{}'.",
             target.name,
             unmet.join("; "),
             target.name,
         ),
     })
+}
+
+/// Human label for a stage-repo overlay stack: each root's final path
+/// component joined with `+`, e.g. `/data/repo/Common` + `/data/repo/Base`
+/// -> `Common+Base`. Used in the soname-abi refusal so it names the repos it
+/// actually consulted. Falls back to `the stage repo` when a root has no file
+/// name (never happens for a real `/data/repo/<name>` root).
+fn stage_repo_label(roots: &[PathBuf]) -> String {
+    let parts: Vec<String> = roots
+        .iter()
+        .map(|r| {
+            r.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "the stage repo".to_string())
+        })
+        .collect();
+    if parts.is_empty() {
+        "the stage repo".to_string()
+    } else {
+        parts.join("+")
+    }
 }
 
 /// Count regular files under `dir`, recursively. Used for the
@@ -2493,7 +2527,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let j = Journal::open_in_memory().unwrap();
         let (canon, stage, dirs, pid, tid) = seed_abi_floor_case(tmp.path(), &j, Some("38.0"));
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_root: Some(&stage) };
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage) };
         let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
         match err {
             Error::ConfigInvalid { field, reason } => {
@@ -2516,7 +2550,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let j = Journal::open_in_memory().unwrap();
         let (canon, stage, dirs, pid, tid) = seed_abi_floor_case(tmp.path(), &j, Some("42.1"));
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_root: Some(&stage) };
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage) };
         let out = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap();
         assert!(out.target_promoted, "dev meets the floor -> gnupg promotes");
         assert!(canon.join("recipes/gnupg").exists());
@@ -2536,7 +2570,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let j = Journal::open_in_memory().unwrap();
         let (canon, stage, dirs, pid, _tid) = seed_abi_floor_case(tmp.path(), &j, None);
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_root: Some(&stage) };
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage) };
         let out = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap();
         assert!(out.target_promoted, "bare provider satisfies the soname contract");
     }
@@ -2562,7 +2596,7 @@ mod tests {
         );
         let stage = tmp.path().join("stage");
         write_repo_meta_realname(&stage, "libgpg-error", "1.51", "libgpg-error.so.0.38.0");
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_root: Some(&stage) };
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage) };
         let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { field, .. } if field == "soname-abi"));
         assert_eq!(j.get_target(&tid).unwrap().unwrap().state, TargetState::Pending);
@@ -2591,7 +2625,7 @@ mod tests {
         // dev still ships the previous pcre2, providing only interface 14.0.
         let stage = tmp.path().join("stage");
         write_repo_meta(&stage, "pcre2", "10.44", &[], &[("libpcre2-8.so.0", Some("14.0"))]);
-        let gate = AbiGate { data_dirs: Some(&dirs), stage_root: Some(&stage) };
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: std::slice::from_ref(&stage) };
         let out = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap();
         assert!(out.target_promoted, "candidate satisfies the floor on a soname it provides");
         assert_eq!(j.get_target(&tid).unwrap().unwrap().state, TargetState::Promoted);
@@ -2606,5 +2640,46 @@ mod tests {
         let (canon, _stage, _dirs, pid, _tid) = seed_abi_floor_case(tmp.path(), &j, Some("38.0"));
         let out = accept_or_flush(&j, &canon, &pid, "tui", None, None, AbiGate::default()).unwrap();
         assert!(out.target_promoted, "unconfigured gate must not block");
+    }
+
+    #[test]
+    fn accept_allowed_when_overlay_root_meets_floor() {
+        // The bug this closes: a `common` target floors on a `common`-provided
+        // library. The provider lives in the target-registry stage repo
+        // (Common), not the global one (Base). A single-root gate reading only
+        // Base would falsely report "no provider"; the overlay stack finds it.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, _ignored, dirs, pid, tid) = seed_abi_floor_case(tmp.path(), &j, Some("38.0"));
+        let common = tmp.path().join("Common");
+        let base = tmp.path().join("Base");
+        // Provider only in Common; Base has nothing for this soname.
+        write_repo_meta(&common, "libgpg-error", "1.61", &[], &[("libgpg-error.so.0", Some("42.1"))]);
+        let roots = [common, base];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots };
+        let out = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap();
+        assert!(out.target_promoted, "overlay provider satisfies the floor");
+        assert_eq!(j.get_target(&tid).unwrap().unwrap().state, TargetState::Promoted);
+    }
+
+    #[test]
+    fn accept_refused_message_names_overlay_repos() {
+        // No provider in either overlay root -> refused, and the message names
+        // the repos it consulted (Common+Base), not the fossil word "dev".
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, _ignored, dirs, pid, _tid) = seed_abi_floor_case(tmp.path(), &j, Some("38.0"));
+        let roots = [tmp.path().join("Common"), tmp.path().join("Base")];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots };
+        let err = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap_err();
+        match err {
+            Error::ConfigInvalid { field, reason } => {
+                assert_eq!(field, "soname-abi");
+                assert!(reason.contains("Common+Base offers no provider"), "{reason}");
+                assert!(reason.contains("into Common+Base first"), "{reason}");
+                assert!(!reason.contains("dev "), "stale 'dev' repo name leaked: {reason}");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
     }
 }

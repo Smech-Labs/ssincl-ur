@@ -158,6 +158,43 @@ fn merge_soname_provides(out: &mut BTreeMap<String, Option<String>>, manifests: 
     }
 }
 
+/// The interface each of the `wanted` sonames is offered at across a
+/// build-input stage-repo *overlay* stack -- the consumer's own stage repo
+/// first, then the ones it consumes underneath. Each root is indexed with
+/// [`dev_soname_abi`]; the per-root results merge with satisfies-best
+/// precedence: a bare provider (`Some(None)`, soname == realname, whole ABI
+/// contract) in any root wins over a versioned token, and among tokens the
+/// highest wins. A soname absent from every root is absent from the result
+/// (no provider anywhere in the stack). This closes the blind spot where a
+/// `common` target floors on a `common`-provided library: reading only the
+/// single global stage repo (Base) would report "no provider" even though
+/// Common ships it. Passing a single root reduces to [`dev_soname_abi`].
+pub fn overlay_soname_abi(
+    roots: &[PathBuf],
+    wanted: &BTreeSet<String>,
+) -> BTreeMap<String, Option<String>> {
+    let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for root in roots {
+        for (soname, val) in dev_soname_abi(root, wanted) {
+            match out.entry(soname) {
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(val);
+                }
+                std::collections::btree_map::Entry::Occupied(mut e) => {
+                    let merged = match (e.get().as_deref(), val.as_deref()) {
+                        // A bare provider anywhere satisfies any floor.
+                        (None, _) | (_, None) => None,
+                        (Some(cur), Some(new)) if abi_gt(new, cur) => val,
+                        _ => e.get().clone(),
+                    };
+                    *e.get_mut() = merged;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The interface token `dev` offers for each of the `wanted` sonames,
 /// taken from the latest-NVR build that provides it under `<root>/pkgs`.
 /// `wanted` is the candidate's floored soname set; only those keys are
@@ -790,6 +827,39 @@ mod tests {
         assert_eq!(dev.get("libcrypto.so.3"), Some(&Some("5.4".to_string())));
         // libz.so.1 is provided but not wanted -- not computed.
         assert_eq!(dev.get("libz.so.1"), None);
+    }
+
+    #[test]
+    fn overlay_soname_abi_reads_across_roots() {
+        // The consumer's own stage repo (root A) ships the soname at 42.1; the
+        // consumed repo underneath (root B) has an older 38.0 build of it and a
+        // bare-provider libc. The merge takes the highest token per soname and
+        // unions across roots -- neither root alone sees the whole picture.
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("Common");
+        let b = tmp.path().join("Base");
+        write_meta_abi(&a, "libgpg-error", "1.61", 1, &[], &[("libgpg-error.so.0", Some("42.1"))]);
+        write_meta_abi(&b, "libgpg-error", "1.51", 4, &[], &[("libgpg-error.so.0", Some("38.0"))]);
+        write_meta_abi(&b, "libc", "2.42", 1, &[], &[("libc.so.6", None)]);
+        let wanted = ["libgpg-error.so.0", "libc.so.6"].into_iter().map(String::from).collect();
+        let dev = overlay_soname_abi(&[a, b], &wanted);
+        assert_eq!(dev.get("libgpg-error.so.0"), Some(&Some("42.1".to_string())));
+        assert_eq!(dev.get("libc.so.6"), Some(&None));
+    }
+
+    #[test]
+    fn overlay_soname_abi_bare_provider_wins_over_token() {
+        // A bare provider (soname == realname, whole ABI contract) in one root
+        // must dominate a versioned token in another: the bare one satisfies
+        // any floor, so the merged slot is `None` regardless of root order.
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = tmp.path().join("bare");
+        let tok = tmp.path().join("tok");
+        write_meta_abi(&bare, "openssl", "3.5", 1, &[], &[("libssl.so.3", None)]);
+        write_meta_abi(&tok, "openssl-old", "3.0", 1, &[], &[("libssl.so.3", Some("1.0"))]);
+        let wanted = std::iter::once("libssl.so.3".to_string()).collect();
+        assert_eq!(overlay_soname_abi(&[bare.clone(), tok.clone()], &wanted).get("libssl.so.3"), Some(&None));
+        assert_eq!(overlay_soname_abi(&[tok, bare], &wanted).get("libssl.so.3"), Some(&None));
     }
 
     #[test]

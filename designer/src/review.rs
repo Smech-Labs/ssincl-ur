@@ -999,9 +999,11 @@ fn approve_proposal(
             Ok(v) => v,
             Err(e) => return format!("approve failed: {e}"),
         };
+    let stage_roots =
+        crate::decision::abi_gate_stage_roots(registry_set, &registry_name, stage_root);
     let gate = crate::promote::AbiGate {
         data_dirs: dirs,
-        stage_root,
+        stage_roots: &stage_roots,
     };
     match promote_proposal(journal, &root, proposal_id, DECIDED_BY, note, gate) {
         Ok(outcome) if outcome.staged => {
