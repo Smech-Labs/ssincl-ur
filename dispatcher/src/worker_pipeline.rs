@@ -2035,6 +2035,56 @@ fn runtime_closure_specs(
         }
     }
 
+    // A transitive Requires can point at a name that is not itself a pinned
+    // closure member -- e.g. cairo (pinned, a direct build_dep) needs
+    // soname:libX11.so.6, but libX11 is a pre-existing base/common overlay
+    // package, never a build_dep of anything in this closure, so it never
+    // gets a pins.toml entry. The direct-name passes (install_specs_filtered)
+    // already resolve such a name via `pins.get(name) == None` reaching
+    // `subpackages_of`'s `None` arm -- this pass must offer the resolver the
+    // same fallback, or any such name has no candidate provider at all and a
+    // genuinely-published package fails buildroot assembly with "no installed
+    // or candidate package provides". `sole_unpinned_nvr` mirrors that arm's
+    // disambiguation rule exactly: resolve only when exactly one distinct
+    // (version, release) exists for the name (never the highest by
+    // comparison -- docs/design/downgrades.md). Same first-chain-repo-wins
+    // precedence as the pinned loop above.
+    let mut unpinned_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for repo in chain {
+        let Ok(entries) = std::fs::read_dir(repo.join("pkgs")) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !pins.contains_key(&name) {
+                unpinned_names.insert(name);
+            }
+        }
+    }
+    for name in &unpinned_names {
+        for repo in chain {
+            let Some(nvr) = sole_unpinned_nvr(repo, name)? else {
+                continue;
+            };
+            let subs = subpackages_of(repo, name, Some(&nvr))?;
+            if subs.is_empty() {
+                continue;
+            }
+            for sub in &subs {
+                if !seen.insert((name.clone(), sub.clone())) {
+                    continue;
+                }
+                for m in load_pinned_manifests(repo, name, sub, &nvr) {
+                    index.insert(m);
+                }
+            }
+            break; // first chain repo carrying this name wins
+        }
+    }
+
     let goals: Vec<Goal> = seeds
         .iter()
         .map(|p| {
@@ -2471,6 +2521,37 @@ fn load_closure_pins(closure_store: Option<&Path>) -> BTreeMap<String, (String, 
     out
 }
 
+/// The sole `(version, release)` build of `name` published in
+/// `stage_repo` -- mirroring the disambiguation rule `subpackages_of`'s
+/// `None` arm applies (docs/design/downgrades.md: current is a named
+/// pointer, never a computed maximum). Resolves only when exactly one
+/// distinct (version, release) exists across all of `name`'s leaves;
+/// `None` both when the repo does not carry `name` at all and when more
+/// than one distinct build is present with nothing to disambiguate by --
+/// never the highest one by comparison. Lets a caller resolve an unpinned
+/// name's own N-V-R once, then feed it to [`subpackages_of`] and
+/// [`load_pinned_manifests`] the same way a pinned name's exact
+/// (version, release) is used.
+fn sole_unpinned_nvr(stage_repo: &Path, name: &str) -> Result<Option<(String, u32)>, Error> {
+    let base = stage_repo.join("pkgs").join(name);
+    if !base.is_dir() {
+        return Ok(None);
+    }
+    let mut leaves: Vec<(String, PathBuf)> = Vec::new();
+    collect_subpkg_leaves(&base, &base, &mut leaves)?;
+    let mut distinct: Vec<(String, String)> = Vec::new();
+    for (_, leaf_dir) in &leaves {
+        distinct.extend(leaf_builds(leaf_dir)?);
+    }
+    distinct.sort();
+    distinct.dedup();
+    let sole = match distinct.len() {
+        1 => distinct.into_iter().next(),
+        _ => None,
+    };
+    Ok(sole.and_then(|(v, r)| r.parse::<u32>().ok().map(|r| (v, r))))
+}
+
 /// `pin` names the exact `(version, release)` to enumerate subpackages
 /// at (named-pointer selection); `None` keeps the legacy newest-build
 /// behaviour.
@@ -2511,7 +2592,13 @@ fn subpackages_of(
     // is ignored. A pin present but matched by no on-disk build means this
     // repo does not have the package at the named N-V-R -> empty (the
     // caller's chain falls through to the next repo). Unpinned keeps the
-    // newest-build-wins behaviour.
+    // newest-build-wins behaviour -- used only where there is no pin to
+    // consult at all (the buildroot floor / probe-tool / host-only passes,
+    // resolving against a single evolving repo that is not itself a
+    // multi-branch content store with a separate registry pointer); see
+    // `sole_unpinned_nvr` for the stricter never-guess rule the runtime-
+    // requires closure pass applies instead, where the chain DOES include
+    // multi-version-retaining repos (stage-dev, closure_store).
     let newest = match pin {
         Some((pv, pr)) => {
             let target = (pv.clone(), pr.to_string());
@@ -4427,6 +4514,100 @@ mod tests {
 
         let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins).unwrap();
         assert_eq!(specs, vec!["expect/bin".to_string()]);
+    }
+
+    #[test]
+    fn runtime_closure_resolves_transitive_dep_not_pinned_by_closure() {
+        use pkg_format::Capability;
+        // The cairo -> libX11 incident: cairo is a pinned direct build_dep
+        // of this closure, but cairo's OWN soname Requires (libX11.so.6)
+        // names a pre-existing base/common overlay package that is not
+        // itself a build_dep of anything in the closure, so it never gets
+        // a pins.toml entry. libX11 is genuinely published in the repo, as
+        // the sole (version, release) build on disk -- the closure must
+        // still find it (via `sole_unpinned_nvr`'s single-candidate rule,
+        // never a newest-build comparison), not fail with "no installed or
+        // candidate package provides".
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let cairo = manifest_with_deps(
+            "cairo",
+            "lib",
+            "1.18.4",
+            3,
+            &[(Capability::soname("libX11.so.6"), ">=4.0")],
+            &[],
+        );
+        let libx11 = manifest_with_deps(
+            "libX11",
+            "lib",
+            "1.8.7",
+            1,
+            &[],
+            &[Capability::soname("libX11.so.6")],
+        );
+        for m in [&cairo, &libx11] {
+            seed_manifest(repo, m);
+        }
+
+        // Only cairo is pinned -- libX11 is not a closure member.
+        let pins: BTreeMap<String, (String, u32)> =
+            [("cairo".to_string(), ("1.18.4".to_string(), 3))].into_iter().collect();
+
+        let staged = vec![cairo.clone()];
+        let seeds = vec![installed("cairo", "lib", "1.18.4", 3)];
+        let chain: Vec<&Path> = vec![repo];
+
+        let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins).unwrap();
+        assert_eq!(specs, vec!["libX11/lib".to_string()]);
+    }
+
+    #[test]
+    fn runtime_closure_refuses_to_guess_an_ambiguous_unpinned_transitive_dep() {
+        use pkg_format::Capability;
+        // Unlike the sole-build cairo/libX11 case above: two coexisting
+        // builds of an unpinned transitive dep (the openssl 4.0.1/3.5.6
+        // shape, but for a name with no pin anywhere to disambiguate) must
+        // NOT be resolved by picking the higher one. "Current" is a named
+        // pointer, never a computed maximum (docs/design/downgrades.md).
+        // The closure should surface this as a missing provider, the same
+        // loud failure as a name published nowhere at all -- never a
+        // silent guess.
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let cairo = manifest_with_deps(
+            "cairo",
+            "lib",
+            "1.18.4",
+            3,
+            &[(Capability::soname("libX11.so.6"), ">=4.0")],
+            &[],
+        );
+        seed_manifest(repo, &cairo);
+        // Two distinct (version, release) builds of libX11, neither pinned.
+        for (v, r) in [("1.8.6", 3u32), ("1.8.7", 1u32)] {
+            let m = manifest_with_deps(
+                "libX11",
+                "lib",
+                v,
+                r,
+                &[],
+                &[Capability::soname("libX11.so.6")],
+            );
+            seed_manifest(repo, &m);
+        }
+
+        let pins: BTreeMap<String, (String, u32)> =
+            [("cairo".to_string(), ("1.18.4".to_string(), 3))].into_iter().collect();
+        let staged = vec![cairo.clone()];
+        let seeds = vec![installed("cairo", "lib", "1.18.4", 3)];
+        let chain: Vec<&Path> = vec![repo];
+
+        let err = runtime_closure_specs(&staged, &seeds, &chain, &pins).unwrap_err();
+        assert!(
+            matches!(&err, Error::Publish { message } if message.contains("runtime-requires closure")),
+            "got {err:?}"
+        );
     }
 
     #[test]
