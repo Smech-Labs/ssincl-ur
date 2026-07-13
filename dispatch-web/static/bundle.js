@@ -5079,6 +5079,13 @@
   // needs review) / promoted / abandoned (muted) + total. pkgs/disk are
   // the server-computed per-closure scratch-store footprint.
   function renderClosuresTable(closures) {
+    // Settled (cleanup-ready) closures sink to the bottom; the server
+    // already name-orders the rows, and the sort is stable, so each
+    // group stays alphabetical.
+    const settledIdle = new Map(closures.map((c) => [c.id, closureSettledIdle(c)]));
+    const ordered = closures
+      .slice()
+      .sort((a, b) => (settledIdle.get(a.id) != null ? 1 : 0) - (settledIdle.get(b.id) != null ? 1 : 0));
     return h(
       "table",
       { class: "designer-closures" },
@@ -5103,12 +5110,12 @@
       h(
         "tbody",
         null,
-        closures.map((c) => {
+        ordered.map((c) => {
           const t = c.target_counts;
-          const settledIdle = closureSettledIdle(c);
+          const idle = settledIdle.get(c.id);
           return h(
             "tr",
-            settledIdle != null ? { class: "closure-settled" } : null,
+            idle != null ? { class: "closure-settled" } : null,
             h("td", { class: "actions" }, closureActions(c)),
             h(
               "td",
@@ -5117,14 +5124,14 @@
               c.state === "paused"
                 ? h("span", { class: "closure-paused-pill", title: "paused" }, "paused")
                 : null,
-              settledIdle != null
+              idle != null
                 ? h(
                     "span",
                     {
                       class: "closure-settled-pill",
-                      title: `all targets terminal, idle ${settledIdle}d -- ready to clean up`,
+                      title: `all targets terminal, idle ${idle}d -- ready to clean up`,
                     },
-                    `settled ${settledIdle}d`,
+                    `settled ${idle}d`,
                   )
                 : null,
             ),
