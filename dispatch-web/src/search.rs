@@ -66,15 +66,19 @@ pub struct HitView {
 }
 
 /// Kind display order + (wire key, human label) for the faceted UI.
+// Intent-tiered: identity facets (what is named X) lead, then capability
+// reverse-lookups and files, then metadata. A bare-token query wants the
+// recipe/package named X first; empty sections are dropped, so a path query
+// still surfaces Files as its first non-empty section.
 const KINDS: &[(Kind, &str, &str)] = &[
-    (Kind::File, "file", "Files"),
+    (Kind::RecipeName, "recipe_name", "Recipe names"),
+    (Kind::Package, "package", "Packages"),
     (Kind::Provides, "provides", "Provides"),
     (Kind::Requires, "requires", "Requires"),
-    (Kind::RecipeName, "recipe_name", "Recipe names"),
-    (Kind::RecipeFlag, "recipe_flag", "Recipe flags"),
+    (Kind::File, "file", "Files"),
     (Kind::SourceUrl, "source_url", "Source URLs"),
+    (Kind::RecipeFlag, "recipe_flag", "Recipe flags"),
     (Kind::Patch, "patch", "Patches"),
-    (Kind::Package, "package", "Packages"),
 ];
 
 const DEFAULT_LIMIT: usize = 100;
