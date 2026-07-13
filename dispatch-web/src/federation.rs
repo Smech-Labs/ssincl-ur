@@ -86,6 +86,9 @@ struct RegistryLite {
     name: String,
     #[serde(default)]
     buildroot_repo: Option<String>,
+    /// Registries whose published repos this one layers as overlays.
+    #[serde(default)]
+    consumes: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -143,30 +146,74 @@ pub fn load_view(
     }
 }
 
-/// Which registries floor on `base_name` (effective buildroot =
-/// registry's own or the daemon default) and the stage repo each produces.
+/// How `base_name` ties into the build topology:
+///  - `floor`: a registry whose effective buildroot repo IS this base.
+///  - `overlay`: a registry that (transitively) `consumes` the registry this
+///    base realizes, so this base's packages layer above that build's floor.
 fn derive_consumers(base_name: &str, cfg: &DispatchTomlLite) -> Vec<Consumer> {
     let mut out = Vec::new();
+    // Floor relations: a registry that EXPLICITLY floors on this base. The
+    // implicit "everything defaults to default_buildroot_repo" case is shown
+    // by the `default_buildroot` flag instead, so consumable-only stub
+    // registries (no buildroot_repo, no builds) don't add noise here.
     for reg in &cfg.registries {
-        let floor = reg
-            .buildroot_repo
-            .clone()
-            .unwrap_or_else(|| cfg.default_buildroot_repo.clone());
-        if floor == base_name {
-            let output_stage = cfg
-                .stage_repos
-                .iter()
-                .find(|s| s.primary && s.realizes.as_deref() == Some(reg.name.as_str()))
-                .map(|s| s.name.clone())
-                .unwrap_or_default();
+        if reg.buildroot_repo.as_deref() == Some(base_name) {
             out.push(Consumer {
                 registry: reg.name.clone(),
-                output_stage,
+                output_stage: primary_stage_of(&reg.name, cfg),
                 role: "floor".to_string(),
             });
         }
     }
+    // Overlay relations: base_name's stage repo realizes a registry; any
+    // registry that transitively consumes that registry overlays this base.
+    if let Some(realized) = cfg
+        .stage_repos
+        .iter()
+        .find(|s| s.name == base_name)
+        .and_then(|s| s.realizes.clone())
+    {
+        for reg in &cfg.registries {
+            if reg.name != realized && registry_reaches(&reg.name, &realized, &cfg.registries) {
+                out.push(Consumer {
+                    registry: reg.name.clone(),
+                    output_stage: primary_stage_of(&reg.name, cfg),
+                    role: "overlay".to_string(),
+                });
+            }
+        }
+    }
     out
+}
+
+/// The primary realizing stage repo of `registry` (its build output), or "".
+fn primary_stage_of(registry: &str, cfg: &DispatchTomlLite) -> String {
+    cfg.stage_repos
+        .iter()
+        .find(|s| s.primary && s.realizes.as_deref() == Some(registry))
+        .map(|s| s.name.clone())
+        .unwrap_or_default()
+}
+
+/// Does `from` reach `target` by following `consumes` edges (DFS)?
+fn registry_reaches(from: &str, target: &str, registries: &[RegistryLite]) -> bool {
+    let mut stack = vec![from.to_string()];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(cur) = stack.pop() {
+        if !seen.insert(cur.clone()) {
+            continue;
+        }
+        let Some(reg) = registries.iter().find(|r| r.name == cur) else {
+            continue;
+        };
+        for c in &reg.consumes {
+            if c == target {
+                return true;
+            }
+            stack.push(c.clone());
+        }
+    }
+    false
 }
 
 fn load_base(dir: &Path, cfg: &DispatchTomlLite) -> FederationBaseView {
