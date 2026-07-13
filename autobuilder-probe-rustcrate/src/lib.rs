@@ -48,6 +48,36 @@ fn has_lib_target(source_tree: &Path, text: &str) -> bool {
         || text.lines().any(|l| l.trim_start().starts_with("[lib]"))
 }
 
+/// The bin target's crate-root path relative to the crate dir. Cargo's default
+/// bin is `src/main.rs`; a package that ships `src/bin/<name>.rs` (commonly a
+/// thin CLI wrapping its own `[lib]`, e.g. boot-manager) names the bin after
+/// the file. Detected against the host source tree at plan time; the caller
+/// re-joins the returned relative path onto the in-sandbox source tree for the
+/// rustc invocation. Falls back to `src/main.rs` so a missing target surfaces
+/// as a loud rustc "file not found" rather than a silent mis-plan.
+fn bin_crate_root_rel(host_src: &Path, bin_name: &str) -> String {
+    if host_src.join("src/main.rs").is_file() {
+        return "src/main.rs".to_string();
+    }
+    let named = format!("src/bin/{bin_name}.rs");
+    if host_src.join(&named).is_file() {
+        return named;
+    }
+    if let Ok(entries) = fs::read_dir(host_src.join("src/bin")) {
+        let mut rs: Vec<String> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+            .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
+            .collect();
+        rs.sort();
+        if let Some(f) = rs.first() {
+            return format!("src/bin/{f}");
+        }
+    }
+    "src/main.rs".to_string()
+}
+
 /// Mirrors the cargo probe's binary detection: a tree producing a binary is
 /// the cargo probe's (or WS3's), not ours.
 fn produces_binary(source_tree: &Path, text: &str) -> bool {
@@ -277,8 +307,11 @@ impl RustcrateProbe {
         let bindir = env.staging.join("usr/bin");
         let binpath = bindir.join(&plan.bin_name).display().to_string();
         let mkdir = Command::new("/usr/bin/mkdir").arg("-p").arg(bindir.display().to_string());
-        // v1 bin crate root: src/main.rs (cargo's default bin target).
-        let crate_root = source_tree.join("src/main.rs").display().to_string();
+        // Bin crate root: src/main.rs (cargo's default), else src/bin/<name>.rs
+        // for a lib+bin package like boot-manager. Detected on the host tree,
+        // baked as the in-sandbox path.
+        let crate_root_rel = bin_crate_root_rel(host_src, &plan.bin_name);
+        let crate_root = source_tree.join(&crate_root_rel).display().to_string();
         let build = Phase::Build(
             Command::new("/usr/bin/rustc").args(plan.args).arg("-o").arg(binpath).arg(crate_root),
         );
@@ -613,6 +646,42 @@ mod tests {
             .expect("a build phase");
         let joined = build.args.join(" ");
         assert!(joined.contains("--crate-type bin"), "override must force the bin route: {joined}");
+    }
+
+    #[test]
+    fn bin_crate_root_prefers_src_main_then_named_src_bin() {
+        let td = TempDir::new().unwrap();
+        // src/bin/<name>.rs with no src/main.rs -> the named file.
+        write(&td.path().join("src/bin/boot-tool.rs"), "fn main() {}\n");
+        assert_eq!(bin_crate_root_rel(td.path(), "boot-tool"), "src/bin/boot-tool.rs");
+        // src/main.rs, when present, always wins.
+        write(&td.path().join("src/main.rs"), "fn main() {}\n");
+        assert_eq!(bin_crate_root_rel(td.path(), "boot-tool"), "src/main.rs");
+    }
+
+    #[test]
+    fn lib_plus_src_bin_bin_route_targets_the_src_bin_file() {
+        // boot-manager's shape: src/lib.rs + src/bin/<pkg>.rs, no src/main.rs.
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname=\"boot-manager\"\nversion=\"0.0.1\"\n[lib]\nname=\"boot_manager\"\npath=\"src/lib.rs\"\n",
+        );
+        write(&td.path().join("src/lib.rs"), "pub fn f() {}\n");
+        write(&td.path().join("src/bin/boot-manager.rs"), "fn main() {}\n");
+        let staging = TempDir::new().unwrap();
+        let env = BuildEnv { staging: staging.path().to_path_buf(), ..Default::default() };
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+        let build = plan
+            .phases
+            .iter()
+            .find_map(|p| match p {
+                Phase::Build(c) => Some(c),
+                _ => None,
+            })
+            .expect("a build phase");
+        assert!(build.args.iter().any(|a| a.ends_with("src/bin/boot-manager.rs")), "{:?}", build.args);
+        assert!(!build.args.iter().any(|a| a.ends_with("src/main.rs")), "{:?}", build.args);
     }
 
     #[test]
