@@ -2035,6 +2035,53 @@ fn runtime_closure_specs(
         }
     }
 
+    // A transitive Requires can point at a name that is not itself a pinned
+    // closure member -- e.g. cairo (pinned, a direct build_dep) needs
+    // soname:libX11.so.6, but libX11 is a pre-existing base/common overlay
+    // package, never a build_dep of anything in this closure, so it never
+    // gets a pins.toml entry. The direct-name passes (install_specs_filtered)
+    // fall through to newest-build-wins for an unpinned name via
+    // `pins.get(name) == None` reaching `subpackages_of`'s `None` arm; this
+    // pass must offer the resolver the same fallback, or any such name has no
+    // candidate provider at all and a genuinely-published package fails
+    // buildroot assembly with "no installed or candidate package provides".
+    // Same first-chain-repo-wins precedence as the pinned loop above.
+    let mut unpinned_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for repo in chain {
+        let Ok(entries) = std::fs::read_dir(repo.join("pkgs")) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !pins.contains_key(&name) {
+                unpinned_names.insert(name);
+            }
+        }
+    }
+    for name in &unpinned_names {
+        for repo in chain {
+            let Some(nvr) = newest_nvr_of(repo, name)? else {
+                continue;
+            };
+            let subs = subpackages_of(repo, name, Some(&nvr))?;
+            if subs.is_empty() {
+                continue;
+            }
+            for sub in &subs {
+                if !seen.insert((name.clone(), sub.clone())) {
+                    continue;
+                }
+                for m in load_pinned_manifests(repo, name, sub, &nvr) {
+                    index.insert(m);
+                }
+            }
+            break; // first chain repo carrying this name wins
+        }
+    }
+
     let goals: Vec<Goal> = seeds
         .iter()
         .map(|p| {
@@ -2469,6 +2516,34 @@ fn load_closure_pins(closure_store: Option<&Path>) -> BTreeMap<String, (String, 
         }
     }
     out
+}
+
+/// The newest `(version, release)` build of `name` published in
+/// `stage_repo`, by the same coherent-newest selection `subpackages_of`
+/// uses internally (the newest build across all leaves wins, not each
+/// leaf's own latest, so a mid-flight rebuild that drops a subpackage
+/// never mixes files from two different builds). `None` if the repo does
+/// not carry `name` at all, or its release dir names do not parse as
+/// `u32`. Lets a caller resolve an unpinned name's own N-V-R once, then
+/// feed it to [`subpackages_of`] and [`load_pinned_manifests`] the same
+/// way a pinned name's exact (version, release) is used.
+fn newest_nvr_of(stage_repo: &Path, name: &str) -> Result<Option<(String, u32)>, Error> {
+    let base = stage_repo.join("pkgs").join(name);
+    if !base.is_dir() {
+        return Ok(None);
+    }
+    let mut leaves: Vec<(String, PathBuf)> = Vec::new();
+    collect_subpkg_leaves(&base, &base, &mut leaves)?;
+    let mut newest: Option<(String, String)> = None;
+    for (_, leaf_dir) in &leaves {
+        for vr in leaf_builds(leaf_dir)? {
+            newest = match newest {
+                Some(cur) if build_cmp(&cur, &vr) != std::cmp::Ordering::Less => Some(cur),
+                _ => Some(vr),
+            };
+        }
+    }
+    Ok(newest.and_then(|(v, r)| r.parse::<u32>().ok().map(|r| (v, r))))
 }
 
 /// `pin` names the exact `(version, release)` to enumerate subpackages
@@ -4427,6 +4502,50 @@ mod tests {
 
         let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins).unwrap();
         assert_eq!(specs, vec!["expect/bin".to_string()]);
+    }
+
+    #[test]
+    fn runtime_closure_resolves_transitive_dep_not_pinned_by_closure() {
+        use pkg_format::Capability;
+        // The cairo -> libX11 incident: cairo is a pinned direct build_dep
+        // of this closure, but cairo's OWN soname Requires (libX11.so.6)
+        // names a pre-existing base/common overlay package that is not
+        // itself a build_dep of anything in the closure, so it never gets
+        // a pins.toml entry. libX11 is genuinely published in the repo --
+        // the closure must still find it via newest-build fallback, not
+        // fail with "no installed or candidate package provides".
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let cairo = manifest_with_deps(
+            "cairo",
+            "lib",
+            "1.18.4",
+            3,
+            &[(Capability::soname("libX11.so.6"), ">=4.0")],
+            &[],
+        );
+        let libx11 = manifest_with_deps(
+            "libX11",
+            "lib",
+            "1.8.7",
+            1,
+            &[],
+            &[Capability::soname("libX11.so.6")],
+        );
+        for m in [&cairo, &libx11] {
+            seed_manifest(repo, m);
+        }
+
+        // Only cairo is pinned -- libX11 is not a closure member.
+        let pins: BTreeMap<String, (String, u32)> =
+            [("cairo".to_string(), ("1.18.4".to_string(), 3))].into_iter().collect();
+
+        let staged = vec![cairo.clone()];
+        let seeds = vec![installed("cairo", "lib", "1.18.4", 3)];
+        let chain: Vec<&Path> = vec![repo];
+
+        let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins).unwrap();
+        assert_eq!(specs, vec!["libX11/lib".to_string()]);
     }
 
     #[test]
