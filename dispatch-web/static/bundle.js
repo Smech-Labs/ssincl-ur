@@ -12190,6 +12190,8 @@
     clear(main);
     main.appendChild(view);
     if (keepScroll || soft) window.scrollTo(0, y);
+    const af = main.querySelector("[autofocus]");
+    if (af) af.focus();
     scheduleAutoRefresh(parts);
   }
 
