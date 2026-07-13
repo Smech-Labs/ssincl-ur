@@ -4964,6 +4964,24 @@
     );
   }
 
+  // Touch a settled closure back into active rotation. It is already
+  // active, so resume alone would 409 -- pause then resume just refreshes
+  // updated_at (safe: a settled closure has nothing in flight to
+  // interrupt), which drops it off the cleanup-ready list.
+  function reactivateBtn(c) {
+    const enc = encodeURIComponent(c.name);
+    return decideBtn(
+      "reactivate",
+      "ok",
+      async () => {
+        await apiPost(`/designer/v1/closures/${enc}/pause`, {});
+        return apiPost(`/designer/v1/closures/${enc}/resume`, {});
+      },
+      null,
+      "refresh activity so it is no longer flagged for cleanup",
+    );
+  }
+
   function closureActions(c) {
     const enc = encodeURIComponent(c.name);
     const post = (action) => apiPost(`/designer/v1/closures/${enc}/${action}`, {});
@@ -4985,10 +5003,11 @@
       return apiPost(`/designer/v1/closures/${enc}/abandon`, { reason: v.reason.trim() });
     });
     if (c.state === "active") {
-      const acts = [decideBtn("pause", null, () => post("pause")), abandon];
       const idle = closureSettledIdle(c);
-      if (idle != null) acts.unshift(cleanupBtn(c, idle));
-      return acts;
+      // Settled rows swap the normal pause/abandon pair for the two that
+      // actually apply -- reactivate (keep it) or clean up (drop it).
+      if (idle != null) return [reactivateBtn(c), cleanupBtn(c, idle)];
+      return [decideBtn("pause", null, () => post("pause")), abandon];
     }
     if (c.state === "paused") {
       return [decideBtn("resume", "ok", () => post("resume")), abandon];
