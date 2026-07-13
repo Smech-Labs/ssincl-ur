@@ -4896,6 +4896,74 @@
   // the operator token (a missing/insufficient token reads back as
   // 401/403 in the alert). Reap first fetches the reclaim estimate so
   // the confirm can quote the byte total before deleting.
+  // Days since the most recent activity on the closure or any of its
+  // targets. A promotion bumps the target row's updated_at, not always
+  // the closure's, so take the max across both. null when nothing parses.
+  const SETTLED_IDLE_DAYS = 7;
+  function closureIdleDays(c) {
+    let newest = Date.parse(c.updated_at || "");
+    for (const t of c.targets || []) {
+      const ts = Date.parse(t.updated_at || "");
+      if (!isNaN(ts) && (isNaN(newest) || ts > newest)) newest = ts;
+    }
+    if (isNaN(newest)) return null;
+    return Math.floor((Date.now() - newest) / 86400000);
+  }
+
+  // A closure is "settled" when it is still active (paused and terminal
+  // closures are exempt), has built something (total > 0), and nothing
+  // is in flight -- no pending / building / proposed / accepted targets,
+  // only promoted or abandoned. Returns the idle age in days once it has
+  // also been quiet past the threshold, else null: the value is truthy
+  // exactly for the cleanup-ready rows.
+  function closureSettledIdle(c) {
+    if (c.state !== "active") return null;
+    const t = c.target_counts;
+    if (!t || t.total <= 0) return null;
+    if (t.pending + t.building + t.proposed + t.accepted > 0) return null;
+    const d = closureIdleDays(c);
+    if (d == null || d < SETTLED_IDLE_DAYS) return null;
+    return d;
+  }
+
+  // One-click cleanup for a settled closure: abandon (which makes it
+  // terminal) then reap (which reclaims the store + logs), behind a
+  // single confirm that quotes the footprint. Journal history survives.
+  function cleanupBtn(c, idleDays) {
+    const enc = encodeURIComponent(c.name);
+    const t = c.target_counts;
+    return decideBtn(
+      "clean up",
+      "no",
+      async () => {
+        const go = await modalConfirm({
+          title: `clean up ${c.name}`,
+          message:
+            `All ${t.total} targets are settled (promoted / abandoned) and it ` +
+            `has been idle ${idleDays}d. This abandons the closure and reaps ` +
+            `~${fmtBytes(c.disk_bytes || 0)} of store + build logs. Journal ` +
+            `history is kept; the on-disk artifacts cannot be restored.`,
+          confirmLabel: "abandon + reap",
+          danger: true,
+        });
+        if (!go) return false;
+        await apiPost(`/designer/v1/closures/${enc}/abandon`, {
+          reason: `settled + idle ${idleDays}d (web cleanup)`,
+        });
+        const r = await apiPost(`/designer/v1/closures/${enc}/reap`, {});
+        await modalInfo(
+          `cleaned up ${c.name}`,
+          `Freed ${fmtBytes((r && r.bytes_freed) || 0)} ` +
+            `(${(r && r.candidate_dirs_removed) || 0} dirs, ` +
+            `${(r && r.logs_removed) || 0} logs).`,
+        );
+        return r;
+      },
+      null,
+      `abandon + reap: all ${t.total} targets settled, idle ${idleDays}d`,
+    );
+  }
+
   function closureActions(c) {
     const enc = encodeURIComponent(c.name);
     const post = (action) => apiPost(`/designer/v1/closures/${enc}/${action}`, {});
@@ -4917,7 +4985,10 @@
       return apiPost(`/designer/v1/closures/${enc}/abandon`, { reason: v.reason.trim() });
     });
     if (c.state === "active") {
-      return [decideBtn("pause", null, () => post("pause")), abandon];
+      const acts = [decideBtn("pause", null, () => post("pause")), abandon];
+      const idle = closureSettledIdle(c);
+      if (idle != null) acts.unshift(cleanupBtn(c, idle));
+      return acts;
     }
     if (c.state === "paused") {
       return [decideBtn("resume", "ok", () => post("resume")), abandon];
@@ -5015,9 +5086,10 @@
         null,
         closures.map((c) => {
           const t = c.target_counts;
+          const settledIdle = closureSettledIdle(c);
           return h(
             "tr",
-            null,
+            settledIdle != null ? { class: "closure-settled" } : null,
             h("td", { class: "actions" }, closureActions(c)),
             h(
               "td",
@@ -5025,6 +5097,16 @@
               h("a", { class: "id-closure", href: closureHref(c.name) }, c.name),
               c.state === "paused"
                 ? h("span", { class: "closure-paused-pill", title: "paused" }, "paused")
+                : null,
+              settledIdle != null
+                ? h(
+                    "span",
+                    {
+                      class: "closure-settled-pill",
+                      title: `all targets terminal, idle ${settledIdle}d -- ready to clean up`,
+                    },
+                    `settled ${settledIdle}d`,
+                  )
                 : null,
             ),
             h(

@@ -496,6 +496,20 @@ table.designer-closures td.cnum-abandoned { color: #555; }
   color: var(--fg-mute);
   vertical-align: middle;
 }
+/* Settled + idle: all targets terminal, quiet past the threshold --
+   ready to abandon + reap. The pill draws the eye (warn amber) and the
+   row gets a faint tint so the cleanup-ready set is scannable. */
+.closure-settled-pill {
+  margin-left: 0.5em;
+  padding: 0 0.4em;
+  border: 1px solid var(--warn);
+  border-radius: 0.8em;
+  font-size: 0.8em;
+  color: var(--warn);
+  vertical-align: middle;
+}
+table.designer-closures tr.closure-settled td { background: #fffbef; }
+table.designer-closures tr.closure-settled:hover td { background: #fff6df; }
 tr.scratch-orphan td { color: var(--warn); }
 table.designer-suggestions .muted { color: var(--fg-mute); }
 .scratch-orphan-tag { color: var(--warn); font-size: 0.85em; }
