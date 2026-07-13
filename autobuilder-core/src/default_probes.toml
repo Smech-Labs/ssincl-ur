@@ -201,6 +201,20 @@ args = ["--output-on-failure"]
 phases = ["configure", "build", "install"]
 inject_repro = true
 inject_floor = true
+# Meson is itself a Python program: unpinned PYTHONHASHSEED lets its
+# internal set/dict string ordering (e.g. collecting include_directories()
+# across targets) vary per-process, which can make ninja emit -I flags in
+# a different order across separate `meson setup` runs. When a header of
+# the same name is reachable via more than one search-path entry (a stale
+# copy shipped in the source tree alongside a build-time-regenerated one
+# is the recurring case), the compiler's choice of which file it opens
+# -- and thus the path baked into DWARF debug info -- becomes
+# non-deterministic, surfacing as a FailRepro verdict though the compiled
+# code itself is unaffected. pep517/setuptools already pin this for the
+# same reason; meson was missed.
+[[probe.meson.env]]
+key = "PYTHONHASHSEED"
+value = "0"
 
 [probe.meson.configure]
 command = "/usr/bin/meson"
