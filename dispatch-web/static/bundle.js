@@ -2877,7 +2877,11 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const regs = await api("/api/v1/registries");
+      // Hide consume-graph-only registries (0 recipes) -- e.g. federated
+      // remote bases wired as consumable overlays have no recipes to show.
+      const regs = (await api("/api/v1/registries")).filter(
+        (r) => (r.recipes_total || 0) > 0,
+      );
       const names = (regs || []).map((r) => r.name);
       const want = (query && query.get("reg")) || "";
       const active = names.includes(want) ? want : "";
@@ -9360,7 +9364,20 @@
         slot.appendChild(h("p", { class: "empty" }, "no registries configured"));
         return root;
       }
-      const shown = registry ? data.filter((reg) => reg.registry === registry) : data;
+      // Hide consume-graph-only registries (no recipes in any bucket) from
+      // the overview -- e.g. federated remote bases wired as consumable
+      // overlays converge trivially with nothing to build. An explicit
+      // drill-down (?registry=) still shows the named registry.
+      const hasRecipes = (reg) =>
+        reg.error ||
+        (reg.built || []).length +
+          (reg.buildable || []).length +
+          (reg.blocked || []).length +
+          (reg.suppressed || []).length >
+          0;
+      const shown = registry
+        ? data.filter((reg) => reg.registry === registry)
+        : data.filter(hasRecipes);
       if (registry && !shown.length) {
         slot.appendChild(h("p", { class: "empty" }, `no registry named ${registry}`));
         return root;
