@@ -154,11 +154,6 @@ struct DepKind {
     kind: Option<String>,
 }
 
-/// Reduce a cargo metadata string field to a single line of printable ASCII, as
-/// pkg-meta requires (a crate `description` is often multi-line -- that `\n`
-/// breaks the meta parser when a consumer reads the dependency's manifest during
-/// sysroot assembly). Whitespace runs collapse to one space, non-printable and
-/// non-ASCII bytes are dropped, and the result is trimmed.
 /// rustc's crate identifier: hyphens become underscores (mirrors
 /// autobuilder-crate's `crate_ident`, kept local so designer takes no
 /// build-engine dep).
@@ -166,6 +161,11 @@ fn crate_ident(name: &str) -> String {
     name.replace('-', "_")
 }
 
+/// Reduce a cargo metadata string field to a single line of printable ASCII, as
+/// pkg-meta requires (a crate `description` is often multi-line -- that `\n`
+/// breaks the meta parser when a consumer reads the dependency's manifest during
+/// sysroot assembly). Whitespace runs collapse to one space, non-printable and
+/// non-ASCII bytes are dropped, and the result is trimmed.
 fn sanitize_meta(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_space = false;
