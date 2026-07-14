@@ -48,9 +48,10 @@ pub struct Closure {
 
 /// Whether a resolution is assembling an install/runtime transaction or a
 /// build-time sysroot. The two differ only on **build-provenance** namespaces
-/// (`rustlib`): a shipped Rust binary is statically linked, so `rustlib:`
-/// requires must NOT pull crate packages at install time, but the build
-/// closure that compiles a consumer MUST stage the crate `.rlib`s it links.
+/// (`rustlib`, `pkgconfig`): the requires exist to drive the compile sysroot,
+/// not the shipped result, so they must NOT be walked at install time but the
+/// build closure that compiles a consumer MUST honor them (staging the crate
+/// `.rlib`s / the provider's `.pc` + headers).
 /// See docs/design/rustlib-capability.md.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ResolveMode {
@@ -63,8 +64,12 @@ pub enum ResolveMode {
 
 /// True for a namespace whose requires are build-time provenance only --
 /// walked when assembling a build sysroot, skipped at install/runtime.
+/// `rustlib`: a shipped Rust binary is statically linked, so it needs the
+/// `.rlib`s only to compile. `pkgconfig`: a `.pc` module and its headers are
+/// consumed by a `-sys` crate's `build.rs` at compile time; the shipped
+/// artifact needs no `.pc` at runtime.
 fn is_build_provenance_ns(ns: &str) -> bool {
-    ns == "rustlib"
+    matches!(ns, "rustlib" | "pkgconfig")
 }
 
 pub struct Resolver<'a> {
@@ -368,10 +373,11 @@ impl<'a> Session<'a> {
     fn enqueue_requires(&mut self, m: &Manifest) {
         let requirer = PackageId::from_manifest(m);
         for (key, constraint) in &m.deps.requires {
-            // Build-provenance requires (rustlib:) drive the rebuild graph and
-            // the compile sysroot, but a statically-linked shipped binary needs
-            // no crate at run time -- so an install/runtime resolution skips
-            // them. A build-closure resolution (ResolveMode::Build) honors them.
+            // Build-provenance requires (rustlib:, pkgconfig:) drive the rebuild
+            // graph and the compile sysroot, but the shipped result needs
+            // neither the crate nor the `.pc` at run time -- so an
+            // install/runtime resolution skips them. A build-closure resolution
+            // (ResolveMode::Build) honors them.
             if self.mode == ResolveMode::Install && is_build_provenance_ns(key.namespace.as_str()) {
                 continue;
             }
@@ -974,5 +980,15 @@ mod tests {
     fn soname_require_unmatched_when_provider_lacks_the_soname() {
         let prov = soname_provider("libgpg-error.so.0", Some("42.1"));
         assert!(!floor_satisfied(&prov, "libother.so.0", ">=1"));
+    }
+
+    #[test]
+    fn build_provenance_namespaces() {
+        // pkgconfig joins rustlib: a `-sys` crate's `.pc` require drives the
+        // compile sysroot but is inert at install time.
+        assert!(super::is_build_provenance_ns("rustlib"));
+        assert!(super::is_build_provenance_ns("pkgconfig"));
+        assert!(!super::is_build_provenance_ns("soname"));
+        assert!(!super::is_build_provenance_ns(""));
     }
 }
