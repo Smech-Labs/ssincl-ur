@@ -26,8 +26,8 @@ use std::path::Path;
 use autobuilder_core::{BuildEnv, PathPattern, Probe, RustCrateType};
 use autobuilder_crate::{
     CargoManifest, DepArtifact, PlanOptions, find_workspace_package, insandbox_rustlib_lib_dir,
-    parse_manifest_in_workspace, plan_bin_crate, plan_single_crate, rustlib_lib_dir,
-    scan_staged_deps, target_triple,
+    parse_manifest_in_workspace, plan_bin_crate_with_externs, plan_single_crate_with_externs,
+    rustlib_lib_dir, scan_staged_deps, target_triple,
 };
 use std::collections::BTreeMap;
 use pkg_build::{BuildPlan, Command, NetMode, Phase};
@@ -159,6 +159,19 @@ fn cargo_build_env(
         ("PROFILE", "release".into()),
         ("DEBUG", "false".into()),
         ("NUM_JOBS", "1".into()),
+        // pkg-config discovery for `-sys` crates' build scripts (system-deps
+        // and the hand-rolled `pkg_config`-crate path). The buildroot IS the
+        // sysroot, so the staged `.pc` files sit at the canonical prefixes
+        // (urlinux is lib-only -> /usr/lib, plus the arch-independent
+        // datadir tree). PKG_CONFIG_SYSROOT_DIR stays unset: the `.pc`
+        // prefixes are already correct and would otherwise be double-applied.
+        // A fixed literal -> no host leakage, reproducible. See SYS-SYSTEMDEPS.
+        ("PKG_CONFIG_PATH", "/usr/lib/pkgconfig:/usr/share/pkgconfig".into()),
+        ("PKG_CONFIG_ALLOW_SYSTEM_LIBS", "1".into()),
+        ("PKG_CONFIG_ALLOW_SYSTEM_CFLAGS", "1".into()),
+        // Forbid system-deps' vendored-C fallback: we always link the distro
+        // library, never a build-from-source copy, keeping builds hermetic.
+        ("SYSTEM_DEPS_BUILD_INTERNAL", "never".into()),
     ];
     // Cargo always sets all four CARGO_PKG_VERSION_* vars, PRE included --
     // empty string when the version has no `-prerelease` suffix, never
@@ -287,12 +300,13 @@ impl RustcrateProbe {
         opts: &PlanOptions,
         host_src: &Path,
     ) -> BuildPlan {
-        let plan = match plan_bin_crate(
+        let plan = match plan_bin_crate_with_externs(
             manifest,
             available,
             &env.rust_features,
             !env.rust_no_default_features,
             opts,
+            &env.rust_dep_externs,
         ) {
             Ok(p) => p,
             Err(e) => return failing_plan(source_tree, env, format!("plan bin crate: {e}")),
@@ -414,7 +428,7 @@ impl Probe for RustcrateProbe {
         }
         // Features: the recipe's selection over the crate's [features] closure
         // (default features on unless the recipe opts out).
-        let plan = match plan_single_crate(
+        let plan = match plan_single_crate_with_externs(
             &manifest,
             &available,
             &env.rustc_version,
@@ -422,6 +436,7 @@ impl Probe for RustcrateProbe {
             &env.rust_features,
             !env.rust_no_default_features,
             &opts,
+            &env.rust_dep_externs,
         ) {
             Ok(p) => p,
             Err(e) => return failing_plan(source_tree, env, format!("plan crate: {e}")),
@@ -512,7 +527,7 @@ impl Probe for RustcrateProbe {
             lib_dir: libdir.clone(),
             remap_prefix: "/build=.".to_string(),
         };
-        let plan = plan_single_crate(
+        let plan = plan_single_crate_with_externs(
             &manifest,
             &available,
             &env.rustc_version,
@@ -520,6 +535,7 @@ impl Probe for RustcrateProbe {
             &env.rust_features,
             !env.rust_no_default_features,
             &opts,
+            &env.rust_dep_externs,
         )
         .ok()?;
 
@@ -1021,5 +1037,21 @@ mod tests {
         write(&td.path().join("Cargo.toml"), "[package]\nname=\"t\"\nversion=\"1\"\n");
         write(&td.path().join("src/main.rs"), "fn main() {}\n");
         assert_eq!(RustcrateProbe.owned_files(td.path()), vec![PathPattern::new("/usr/bin/**")]);
+    }
+
+    #[test]
+    fn build_env_sets_pkgconfig_discovery() {
+        // A `-sys` crate's build.rs (system-deps / pkg_config) must find the
+        // staged `.pc` files: PKG_CONFIG_PATH + the system-libs allow flags.
+        let m = autobuilder_crate::parse_manifest("[package]\nname=\"glib-sys\"\nversion=\"0.22.0\"\n")
+            .unwrap();
+        let env = cargo_build_env(&m, "x86_64", "x86_64-unknown-linux-gnu", "/build");
+        let get = |k: &str| env.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("PKG_CONFIG_PATH"), Some("/usr/lib/pkgconfig:/usr/share/pkgconfig"));
+        assert_eq!(get("PKG_CONFIG_ALLOW_SYSTEM_LIBS"), Some("1"));
+        assert_eq!(get("PKG_CONFIG_ALLOW_SYSTEM_CFLAGS"), Some("1"));
+        assert_eq!(get("SYSTEM_DEPS_BUILD_INTERNAL"), Some("never"));
+        // PKG_CONFIG_SYSROOT_DIR must NOT be set (would double-prefix paths).
+        assert_eq!(get("PKG_CONFIG_SYSROOT_DIR"), None);
     }
 }

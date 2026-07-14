@@ -44,6 +44,12 @@ pub struct CratePkgPlan {
     pub sha256: String,
     pub is_bin: bool,
     pub is_proc_macro: bool,
+    /// True for a dependency crate whose Cargo.toml declares BOTH a `[lib]` and
+    /// a `[[bin]]` (e.g. weezl, phf_generator): the rustcrate probe's
+    /// `produces_binary` auto-detection would pick the bin, but we want the
+    /// library half, so the recipe carries `[rust] crate_type = "lib"` to force
+    /// it. See docs/design/rust-packaging.md.
+    pub crate_type_lib: bool,
     /// The unified active feature set cargo resolved for this crate, emitted as
     /// `[rust] features` (with `default_features = false`, since the set is
     /// already the full closure).
@@ -51,6 +57,15 @@ pub struct CratePkgPlan {
     /// `host_only` package names (`rust-<dep>`) -- the normal + build deps,
     /// dev-deps excluded.
     pub host_only: Vec<String>,
+    /// Per-dependency `--extern` name overrides: `<dep package ident> -> <import
+    /// ident>`, emitted only when a dependency's crate (lib) name differs from
+    /// its package name (e.g. package `new_debug_unreachable` whose `[lib] name`
+    /// is `debug_unreachable`, so a consumer's source does `extern crate
+    /// debug_unreachable`). Sourced from cargo metadata's authoritative
+    /// `resolve.nodes[].deps[].name` (the renamed/lib target name). Carried as
+    /// `[rust] dep_externs` so the build engine passes `--extern
+    /// debug_unreachable=lib<pkg-ident>-<token>.rlib`.
+    pub dep_externs: BTreeMap<String, String>,
     /// One-line end-user description (cargo `description`), empty if absent.
     pub description: String,
     /// Project homepage (cargo `homepage`, else `repository`), empty if absent.
@@ -123,7 +138,11 @@ struct Node {
 #[derive(Deserialize)]
 struct NodeDep {
     pkg: String,
-    #[allow(dead_code)]
+    /// The import ident cargo resolved for this edge: the dependency's crate
+    /// (lib) target name, or the `package =` rename. This is exactly the
+    /// `--extern` name a consumer's source references; it differs from the
+    /// package name for crates whose `[lib] name` is distinct (e.g. package
+    /// `new_debug_unreachable`, lib `debug_unreachable`).
     name: String,
     dep_kinds: Vec<DepKind>,
 }
@@ -140,6 +159,13 @@ struct DepKind {
 /// breaks the meta parser when a consumer reads the dependency's manifest during
 /// sysroot assembly). Whitespace runs collapse to one space, non-printable and
 /// non-ASCII bytes are dropped, and the result is trimmed.
+/// rustc's crate identifier: hyphens become underscores (mirrors
+/// autobuilder-crate's `crate_ident`, kept local so designer takes no
+/// build-engine dep).
+fn crate_ident(name: &str) -> String {
+    name.replace('-', "_")
+}
+
 fn sanitize_meta(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_space = false;
@@ -230,7 +256,20 @@ pub fn plan_from_metadata(
         }
 
         let is_proc_macro = pkg.targets.iter().any(|t| t.kind.iter().any(|k| k == "proc-macro"));
-        let is_bin = pkg.targets.iter().any(|t| t.kind.iter().any(|k| k == "bin"));
+        let has_lib = pkg.targets.iter().any(|t| {
+            t.kind
+                .iter()
+                .any(|k| matches!(k.as_str(), "lib" | "rlib" | "proc-macro" | "cdylib" | "staticlib"))
+        });
+        let has_bin = pkg.targets.iter().any(|t| t.kind.iter().any(|k| k == "bin"));
+        // A dependency crate is a rustlib library whenever it has a lib target,
+        // even if it also ships a bin (weezl, phf_generator): building the bin
+        // fails ("couldn't read src/main.rs") and yields no rustlib. Only a
+        // pure-bin crate (or the root tool) is a bin. The root keeps its own
+        // bin routing (a urlinux tool at the top of the graph).
+        let is_bin = if is_root { has_bin } else { has_bin && !has_lib };
+        // For a lib+bin dependency, force the probe's lib routing.
+        let crate_type_lib = !is_root && has_lib && has_bin && !is_proc_macro;
         let package_name =
             if is_root { pkg.name.clone() } else { format!("rust-{}", pkg.name) };
 
@@ -239,6 +278,7 @@ pub fn plan_from_metadata(
         features.sort();
 
         let mut host_only: Vec<String> = Vec::new();
+        let mut dep_externs: BTreeMap<String, String> = BTreeMap::new();
         if let Some(node) = node {
             for d in &node.deps {
                 if !is_build_relevant(d) {
@@ -246,6 +286,17 @@ pub fn plan_from_metadata(
                 }
                 if let Some(dep_pkg) = by_id.get(d.pkg.as_str()) {
                     host_only.push(format!("rust-{}", dep_pkg.name));
+                    // cargo's `--extern` name for a dependency is its crate
+                    // (lib) target name, which differs from the package name
+                    // when the package sets a distinct `[lib] name` (or the
+                    // consumer renames via `package =`). Record the override
+                    // only when it actually differs; the build engine defaults
+                    // to the package ident otherwise.
+                    let pkg_ident = crate_ident(&dep_pkg.name);
+                    let import_ident = crate_ident(&d.name);
+                    if !import_ident.is_empty() && import_ident != pkg_ident {
+                        dep_externs.insert(pkg_ident, import_ident);
+                    }
                 }
             }
         }
@@ -268,8 +319,10 @@ pub fn plan_from_metadata(
             sha256,
             is_bin,
             is_proc_macro,
+            crate_type_lib,
             features,
             host_only,
+            dep_externs,
             description: sanitize_meta(pkg.description.as_deref().unwrap_or_default()),
             homepage: sanitize_meta(
                 pkg.homepage.as_deref().or(pkg.repository.as_deref()).unwrap_or_default(),
@@ -361,6 +414,16 @@ pub fn render_recipe(plan: &CratePkgPlan, source_override: Option<(&str, &str)>,
     let mut rust = toml::value::Table::new();
     rust.insert("default_features".into(), toml::Value::Boolean(false));
     rust.insert("features".into(), arr(&plan.features));
+    if plan.crate_type_lib {
+        rust.insert("crate_type".into(), s("lib"));
+    }
+    if !plan.dep_externs.is_empty() {
+        let mut externs = toml::value::Table::new();
+        for (pkg_ident, import_ident) in &plan.dep_externs {
+            externs.insert(pkg_ident.clone(), s(import_ident));
+        }
+        rust.insert("dep_externs".into(), toml::Value::Table(externs));
+    }
 
     let mut doc = toml::value::Table::new();
     doc.insert("recipe".into(), toml::Value::Table(recipe));
@@ -548,6 +611,88 @@ mod tests {
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect()
+    }
+
+    // A root `tool` (bin) -> `wrap` (a crate with BOTH a lib and a bin target,
+    // like weezl/phf_generator) -> package `new_debug_unreachable` whose crate
+    // (lib) name is `debug_unreachable` (so a consumer's source references
+    // `debug_unreachable`, cargo's `resolve` dep `name`).
+    const META2: &str = r#"{
+      "packages": [
+        {"name":"tool","version":"1.0.0","id":"tool 1.0.0 (path+file:///x)","source":null,
+         "targets":[{"kind":["bin"],"name":"tool"}]},
+        {"name":"wrap","version":"0.2.0","id":"wrap 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)","source":"registry+https://github.com/rust-lang/crates.io-index",
+         "targets":[{"kind":["lib"],"name":"wrap"},{"kind":["bin"],"name":"wrap"}]},
+        {"name":"new_debug_unreachable","version":"1.0.6","id":"new_debug_unreachable 1.0.6 (registry+https://github.com/rust-lang/crates.io-index)","source":"registry+https://github.com/rust-lang/crates.io-index",
+         "targets":[{"kind":["lib"],"name":"debug_unreachable"}]}
+      ],
+      "resolve": {
+        "root": "tool 1.0.0 (path+file:///x)",
+        "nodes": [
+          {"id":"tool 1.0.0 (path+file:///x)","features":[],
+           "deps":[{"name":"wrap","pkg":"wrap 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)","dep_kinds":[{"kind":null}]}]},
+          {"id":"wrap 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)","features":[],
+           "deps":[{"name":"debug_unreachable","pkg":"new_debug_unreachable 1.0.6 (registry+https://github.com/rust-lang/crates.io-index)","dep_kinds":[{"kind":null}]}]},
+          {"id":"new_debug_unreachable 1.0.6 (registry+https://github.com/rust-lang/crates.io-index)","features":[],"deps":[]}
+        ]
+      }
+    }"#;
+
+    fn sums2() -> BTreeMap<String, String> {
+        [("wrap 0.2.0", "eeee"), ("new_debug_unreachable 1.0.6", "ffff")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn lib_plus_bin_dependency_builds_as_library_not_bin() {
+        let plan = plan_from_metadata(META2, &sums2()).unwrap();
+        let wrap = plan.packages.iter().find(|p| p.package_name == "rust-wrap").unwrap();
+        // A dep with both lib+bin targets is a rustlib library, not a bin.
+        assert!(!wrap.is_bin, "lib+bin dependency must not plan as a bin");
+        assert!(wrap.crate_type_lib, "lib+bin dependency must force crate_type=lib");
+        // The root tool (bin only) is still a bin.
+        assert!(plan.root().unwrap().is_bin);
+
+        // render_recipe emits the forcing knob.
+        let doc = render_recipe(wrap, None, 1);
+        assert_eq!(
+            doc.get("rust").and_then(|r| r.get("crate_type")).and_then(|v| v.as_str()),
+            Some("lib")
+        );
+    }
+
+    #[test]
+    fn dependency_extern_name_overrides_when_lib_name_differs() {
+        let plan = plan_from_metadata(META2, &sums2()).unwrap();
+        let wrap = plan.packages.iter().find(|p| p.package_name == "rust-wrap").unwrap();
+        // wrap imports new_debug_unreachable by its lib name debug_unreachable.
+        assert_eq!(wrap.dep_externs.get("new_debug_unreachable").map(String::as_str), Some("debug_unreachable"));
+        // The dependency itself (whose lib name matches nothing consuming it in
+        // a differing way) records no self-override.
+        let dbg = plan.packages.iter().find(|p| p.package_name == "rust-new_debug_unreachable").unwrap();
+        assert!(dbg.dep_externs.is_empty());
+        assert!(dbg.crate_type_lib == false && !dbg.is_bin);
+
+        // render_recipe emits [rust].dep_externs as a table.
+        let doc = render_recipe(wrap, None, 1);
+        let ext = doc.get("rust").and_then(|r| r.get("dep_externs")).and_then(|v| v.as_table());
+        assert_eq!(
+            ext.and_then(|t| t.get("new_debug_unreachable")).and_then(|v| v.as_str()),
+            Some("debug_unreachable")
+        );
+    }
+
+    #[test]
+    fn plain_library_dependency_gets_no_crate_type_or_externs() {
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let sha2 = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
+        assert!(!sha2.crate_type_lib);
+        assert!(sha2.dep_externs.is_empty(), "cfg_if/derive_thing lib names match their package idents");
+        let doc = render_recipe(sha2, None, 1);
+        assert!(doc.get("rust").and_then(|r| r.get("crate_type")).is_none());
+        assert!(doc.get("rust").and_then(|r| r.get("dep_externs")).is_none());
     }
 
     #[test]

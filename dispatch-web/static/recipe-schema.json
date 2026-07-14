@@ -415,6 +415,14 @@
           "description": "Seed the crate's `default` feature. Cargo's default is true.",
           "type": "boolean"
         },
+        "dep_externs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Per-dependency `--extern` import-name overrides: `<dep package ident> -> <import ident>`, for deps whose crate (lib) name differs from the package name (see [`Rust::dep_externs`]).",
+          "type": "object"
+        },
         "features": {
           "default": [],
           "description": "Crate features to enable (on top of the default set unless `default_features = false`).",

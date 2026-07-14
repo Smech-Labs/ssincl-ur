@@ -108,6 +108,14 @@ impl Namespace {
         Namespace("rustlib".to_string())
     }
 
+    /// The pkg-config module namespace. A package ships a `<module>.pc` under
+    /// a pkgconfig dir and provides `pkgconfig:<module>`; a `-sys` crate build
+    /// requires it (build-provenance -- the buildroot stages the provider's
+    /// `dev`, the install resolver skips it). See docs/design (SYS-SYSTEMDEPS).
+    pub fn pkgconfig() -> Self {
+        Namespace("pkgconfig".to_string())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -151,6 +159,12 @@ impl Capability {
     /// crate name; the metadata hash lives in the provide's `ProvideAttrs.abi`.
     pub fn rustlib(name: impl Into<String>) -> Self {
         Capability::new(Namespace::rustlib(), name)
+    }
+
+    /// A capability in the pkg-config module namespace. `name` is the module
+    /// (a `.pc` basename without the extension, e.g. `glib-2.0`).
+    pub fn pkgconfig(name: impl Into<String>) -> Self {
+        Capability::new(Namespace::pkgconfig(), name)
     }
 }
 

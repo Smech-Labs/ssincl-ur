@@ -32,7 +32,8 @@ pub use plan::{CompilePlan, CrateType, PlanOptions, compile_plan, lib_stem};
 pub use single::{
     BinCratePlan, CargoDep, CargoManifest, DepArtifact, SingleCratePlan, TargetDeps,
     WorkspacePackage, find_workspace_package, parse_manifest, parse_manifest_in_workspace,
-    parse_workspace_package, plan_bin_crate, plan_single_crate,
+    parse_workspace_package, plan_bin_crate, plan_bin_crate_with_externs, plan_single_crate,
+    plan_single_crate_with_externs,
 };
 pub use sysroot::{
     insandbox_rustlib_lib_dir, parse_rlib_filename, rustlib_lib_dir, scan_staged_deps,

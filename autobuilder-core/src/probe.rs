@@ -130,6 +130,13 @@ pub struct BuildEnv {
     /// `None` for non-Rust recipes and Rust recipes that leave lib-vs-bin
     /// routing to the rustcrate probe's own auto-detection.
     pub rust_crate_type: Option<crate::recipe::RustCrateType>,
+
+    /// Recipe `[rust].dep_externs` -- per-dependency `--extern` import-name
+    /// overrides (`<dep package ident> -> <import ident>`) for deps whose crate
+    /// (lib) name differs from the package name. Empty for non-Rust recipes and
+    /// the common case where every dependency's lib name matches its package
+    /// name.
+    pub rust_dep_externs: std::collections::BTreeMap<String, String>,
 }
 
 /// Decide the libdir name for the assembled sysroot, by reading the
