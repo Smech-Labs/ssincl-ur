@@ -338,6 +338,15 @@ impl Runner {
                 eprintln!("designer stale-block sweep: {r}");
             }
         }
+        // Heal WaitingOnTarget holds whose awaited peer already reached
+        // Proposed (the advance_target_state event that would have resolved
+        // them fired before the hold was opened -- see
+        // Journal::resolve_satisfied_peer_holds). Cheap no-op when clear.
+        if let Ok(n) = self.journal.resolve_satisfied_peer_holds() {
+            if n > 0 {
+                eprintln!("designer peer-hold re-scan: resolved waiters for {n} published peer(s)");
+            }
+        }
         let Some((closure_id, target)) = self.pick_next_target()? else {
             return Ok(Step::Idle);
         };
@@ -400,6 +409,16 @@ impl Runner {
                 }
             }
             if inflight.is_empty() {
+                // Backstop for the peer-hold create-after-publish race
+                // (hold_on_unbacked_peer): heal any WaitingOnTarget hold whose
+                // awaited peer already reached Proposed but whose block was
+                // opened just after that publish event fired, then loop to pick
+                // the freshly-pending targets. Only truly idle when a re-scan
+                // changes nothing -- so a stuck root and its whole cone drain
+                // within this call instead of stranding until an operator retry.
+                if self.journal.resolve_satisfied_peer_holds()? > 0 {
+                    continue;
+                }
                 return Ok(summary);
             }
             // Wait phase: sweep every in-flight build, finalize each
