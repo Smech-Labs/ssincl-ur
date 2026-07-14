@@ -2,8 +2,25 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/bump-watcher.md"
 progress_pct = 90
-last_updated = "2026-07-09"
+last_updated = "2026-07-14"
 notes = """
+2026-07-14 (dispatch.toml schema drift -- registry->repo mapping moved
+repo-side): the config-driven `watch` parser required a per-registry
+`default_stage_repo`, but the dispatcher retired that field. The
+registry->stage-repo mapping is now repo-side: each [[stage_repos]] carries
+`realizes = "<registry>"` + `primary = true` (mirrors
+dispatcher::config::StageRepoConfig). The live /data/config/dispatch.toml
+uses the new shape, so bump-watcher exit-2'd every pass with
+`parse .../dispatch.toml: missing field default_stage_repo` at the first
+[[registries]] (journal spam, no reconcile). Fixed config.rs: dropped
+default_stage_repo from DispatchRegistry, added realizes/primary to
+DispatchStageRepo, and discover_layers now maps each release registry to its
+primary realizer (find s.primary && s.realizes == reg.name), mirroring
+primary_repo_for. Test helper + inline configs + skip test updated to the new
+schema. 27 tests green; `watch --data-root /data --once --dry-run` now parses
+clean and discovers layers. Reminder: the installed unit binary is a
+per-machine copy -- redeploy the rebuilt binary (see 2026-07-05 deploy note).
+
 2026-07-09 (rustlib drift -- generalized from soname to any ABI capability):
 the drift core no longer speaks only soname. autobuilder-rebuild gained
 `AbiCap { namespace, base, token }` + `classify_provides_caps`/

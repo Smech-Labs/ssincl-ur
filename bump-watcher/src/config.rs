@@ -16,8 +16,8 @@
 //! With no `[[layer]]` entries (the default), the layers come from
 //! `dispatch.toml`: every release-mode registry becomes a layer whose
 //! canonical recipe root is the registry's `local_path`, whose provider
-//! repo is the registry's `default_stage_repo` root, and whose closure is
-//! `<closure_prefix>-<registry>`. Bootstrap registries (Fedora-seed
+//! repo is the registry's primary realizing stage repo root, and whose
+//! closure is `<closure_prefix>-<registry>`. Bootstrap registries (Fedora-seed
 //! floors) are skipped -- their winners are not ours to ABI-reconcile.
 //!
 //! An explicit `[[layer]]` list overrides discovery entirely, for an
@@ -79,15 +79,20 @@ struct DispatchConfig {
 struct DispatchRegistry {
     name: String,
     local_path: PathBuf,
-    default_stage_repo: String,
     #[serde(default = "default_release_mode")]
     default_mode: String,
 }
 
 #[derive(Debug, Deserialize)]
 struct DispatchStageRepo {
-    name: String,
     root: PathBuf,
+    /// The registry this repo converges. The registry -> repo mapping is
+    /// repo-side (mirrors dispatcher's `StageRepoConfig::realizes`); the
+    /// primary realizer is the watched output repo.
+    #[serde(default)]
+    realizes: Option<String>,
+    #[serde(default)]
+    primary: bool,
 }
 
 fn default_release_mode() -> String {
@@ -102,9 +107,8 @@ fn anchor(root: &Path, p: &Path) -> PathBuf {
 
 /// Discover the watched layers from the dispatcher's active registries.
 /// Every release-mode registry becomes a layer; bootstrap registries
-/// (Fedora-seed floors) are skipped. A registry whose `default_stage_repo`
-/// names no configured stage repo is skipped with a note rather than
-/// erroring the whole sweep.
+/// (Fedora-seed floors) are skipped. A registry with no primary realizing
+/// stage repo is skipped with a note rather than erroring the whole sweep.
 fn discover_layers(
     layout: &Layout,
     prefix: &str,
@@ -130,11 +134,14 @@ fn discover_layers(
         if reg.default_mode != "release" {
             continue;
         }
-        let Some(sr) = dispatch.stage_repos.iter().find(|s| s.name == reg.default_stage_repo)
+        let Some(sr) = dispatch
+            .stage_repos
+            .iter()
+            .find(|s| s.primary && s.realizes.as_deref() == Some(reg.name.as_str()))
         else {
             eprintln!(
-                "bump-watcher watch: registry {:?} default_stage_repo {:?} not in [[stage_repos]] -- skipped",
-                reg.name, reg.default_stage_repo
+                "bump-watcher watch: registry {:?} has no primary realizing [[stage_repos]] -- skipped",
+                reg.name
             );
             continue;
         };
@@ -214,18 +221,18 @@ mod tests {
     fn write_dispatch(root: &Path, regs: &[(&str, &str, &str, &str)]) {
         std::fs::create_dir_all(root.join("config")).unwrap();
         let mut s = String::new();
-        for (name, mode, sr, _repo) in regs {
+        for (name, mode, _sr, _repo) in regs {
             s.push_str(&format!(
                 "[[registries]]\nname = \"{name}\"\ngit_url = \"x\"\n\
-                 local_path = \"{}/recipes/{name}\"\ndefault_stage_repo = \"{sr}\"\n\
+                 local_path = \"{}/recipes/{name}\"\n\
                  default_mode = \"{mode}\"\n\n",
                 root.display()
             ));
         }
-        for (_name, _mode, sr, repo) in regs {
+        for (name, _mode, sr, repo) in regs {
             s.push_str(&format!(
                 "[[stage_repos]]\nname = \"{sr}\"\nroot = \"{}/repo/{repo}\"\n\
-                 trust_root_path = \"x\"\n\n",
+                 trust_root_path = \"x\"\nrealizes = \"{name}\"\nprimary = true\n\n",
                 root.display()
             ));
         }
@@ -278,11 +285,11 @@ mod tests {
                 ("orphan", "release", "missing-stage", "Orphan"),
             ],
         );
-        // Drop the orphan's stage repo so its default_stage_repo dangles.
+        // Drop the orphan's stage repo so it has no primary realizer.
         let cfg = root.path().join("config/dispatch.toml");
         let text = std::fs::read_to_string(&cfg).unwrap();
         let text = text.replace(
-            &format!("[[stage_repos]]\nname = \"missing-stage\"\nroot = \"{}/repo/Orphan\"\ntrust_root_path = \"x\"\n\n", root.path().display()),
+            &format!("[[stage_repos]]\nname = \"missing-stage\"\nroot = \"{}/repo/Orphan\"\ntrust_root_path = \"x\"\nrealizes = \"orphan\"\nprimary = true\n\n", root.path().display()),
             "",
         );
         std::fs::write(&cfg, text).unwrap();
@@ -302,9 +309,9 @@ mod tests {
             &alt,
             format!(
                 "[[registries]]\nname = \"common\"\ngit_url = \"x\"\n\
-                 local_path = \"{r}/recipes/common\"\ndefault_stage_repo = \"cs\"\n\
+                 local_path = \"{r}/recipes/common\"\n\
                  default_mode = \"release\"\n\n\
-                 [[stage_repos]]\nname = \"cs\"\nroot = \"{r}/repo/Common\"\ntrust_root_path = \"x\"\n",
+                 [[stage_repos]]\nname = \"cs\"\nroot = \"{r}/repo/Common\"\ntrust_root_path = \"x\"\nrealizes = \"common\"\nprimary = true\n",
                 r = root.path().display()
             ),
         )
