@@ -5,7 +5,7 @@ use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_designer");
 
-const NONCANONICAL: &str = "[recipe]\ndescription = \"d\"\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[build_deps]\nneeded = [\"a\", \"b\"]\n";
+const NONCANONICAL: &str = "[recipe]\ndescription = \"d\"\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"MIT\"\n\n[build_deps]\nneeded = [\"a\", \"b\"]\n";
 
 fn write_recipe(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
     fs::create_dir_all(dir).unwrap();
@@ -75,7 +75,7 @@ fn no_path_argument_exits_2() {
 // Already-canonical recipe (no format drift) that names a patch blob
 // which is absent -- a semantic lint ERROR gates even though fmt is a
 // no-op.
-const CANON_MISSING_PATCH: &str = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[[source]]\npath = \"source\"\n\n[[patch]]\nfile = \"0001-x.patch\"\nstrip = 1\nstage = \"build\"\n";
+const CANON_MISSING_PATCH: &str = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"MIT\"\n\n[[source]]\npath = \"source\"\n\n[[patch]]\nfile = \"0001-x.patch\"\nstrip = 1\nstage = \"build\"\n";
 
 #[test]
 fn lint_error_gates_even_when_format_clean() {
@@ -102,7 +102,7 @@ fn lint_warning_does_not_gate() {
     // Canonical recipe whose version is absent from the source url --
     // a `version-drift` WARNING. Warnings advise; exit stays 0.
     let t = tempfile::tempdir().unwrap();
-    let body = "[recipe]\nname = \"n\"\nversion = \"9.9.9\"\nrelease = 1\nlicense_hint = \"L\"\n\n[[source]]\nname = \"main\"\nurl = \"https://x/n-1.0.0.tar.gz\"\nsha256 = \"abc\"\n";
+    let body = "[recipe]\nname = \"n\"\nversion = \"9.9.9\"\nrelease = 1\nlicense_hint = \"MIT\"\n\n[[source]]\nname = \"main\"\nurl = \"https://x/n-1.0.0.tar.gz\"\nsha256 = \"abc\"\n";
     write_recipe(&t.path().join("pkg"), body);
     let out = Command::new(BIN).arg("lint").arg(t.path()).output().unwrap();
     assert_eq!(out.status.code(), Some(0));

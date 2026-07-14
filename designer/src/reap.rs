@@ -337,10 +337,21 @@ pub(crate) fn nvr_in_repo(repo: &Path, name: &str, version: &str, release: i64) 
     let name_dir = repo.join("pkgs").join(name);
     for meta in collect_pkg_meta_files(&name_dir) {
         if let Ok(bytes) = std::fs::read(&meta) {
-            if let Ok(m) = pkg_format::parse(&bytes) {
-                if m.package.version == version && i64::from(m.package.release) == release {
-                    return true;
+            match pkg_format::parse(&bytes) {
+                Ok(m) => {
+                    if m.package.version == version && i64::from(m.package.release) == release {
+                        return true;
+                    }
                 }
+                // A pkg-meta that fails to parse (e.g. an invalid-SPDX
+                // license shipped verbatim by the build pipeline) would
+                // otherwise be silently skipped -- making a present artifact
+                // read as "absent" and stranding every dependent on a
+                // WaitingOnTarget hold with no visible cause. Surface it.
+                Err(e) => eprintln!(
+                    "designer: WARNING skipping unparseable pkg-meta {} while resolving {name} {version}-{release}: {e}",
+                    meta.display()
+                ),
             }
         }
     }

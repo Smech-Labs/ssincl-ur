@@ -23,7 +23,7 @@
 //!   L10 description-missing    WARN -- [recipe].description absent or empty
 //!   L11 description-provenance WARN -- description reads like provenance
 //!                                   or build notes, not end-user text
-//!   L12 license-invalid-spdx   WARN -- [recipe].license_hint is present
+//!   L12 license-invalid-spdx   ERROR -- [recipe].license_hint is present
 //!                                   but not a valid SPDX expression
 //!   L13 deps-bare-package      ERROR -- [deps].extra_requires /
 //!                                   extra_conflicts token is a bare
@@ -433,7 +433,7 @@ fn check_license(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
         return;
     }
     if let Err(e) = spdx::Expression::parse(hint) {
-        out.push(Diagnostic::warn(
+        out.push(Diagnostic::error(
             "license-invalid-spdx",
             format!(
                 "[recipe].license_hint {hint:?} is not a valid SPDX expression \
@@ -694,7 +694,12 @@ mod tests {
     }
 
     #[test]
-    fn license_invalid_spdx_is_warn() {
+    fn license_invalid_spdx_is_error() {
+        // An invalid SPDX license_hint (here the crates.io slash shorthand's
+        // wrong-cased cousin) must GATE: it lowers verbatim into the manifest
+        // aggregate, and pkg-format's parser rejects it -- an artifact whose
+        // pkg-meta cannot be re-parsed reads as "absent" and silently strands
+        // every dependent. Caught at author time as an error, not a warning.
         let dir = tempfile::tempdir().unwrap();
         write_recipe(
             dir.path(),
@@ -702,11 +707,25 @@ mod tests {
         );
         let diags = lint_recipe_dir(dir.path()).unwrap();
         assert_eq!(codes(&diags), vec!["license-invalid-spdx"]);
-        assert_eq!(diags[0].severity, Severity::Warn);
+        assert_eq!(diags[0].severity, Severity::Error);
     }
 
     #[test]
-    fn license_deprecated_id_is_warn() {
+    fn license_slash_shorthand_is_error() {
+        // The exact form that stranded rust-version_check et al.: crates.io's
+        // legacy `A/B` shorthand for `A OR B` is not valid SPDX.
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(
+            dir.path(),
+            "[recipe]\nname = \"m4\"\nversion = \"1.4.19\"\nrelease = 1\ndescription = \"GNU m4 macro processor\"\nlicense_hint = \"MIT/Apache-2.0\"\n\n[[source]]\npath = \"source\"\n",
+        );
+        let diags = lint_recipe_dir(dir.path()).unwrap();
+        assert_eq!(codes(&diags), vec!["license-invalid-spdx"]);
+        assert_eq!(diags[0].severity, Severity::Error);
+    }
+
+    #[test]
+    fn license_deprecated_id_is_error() {
         let dir = tempfile::tempdir().unwrap();
         write_recipe(
             dir.path(),
