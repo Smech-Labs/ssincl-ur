@@ -194,20 +194,34 @@ fn dep_extern(d: &LinkedDep, lib_dir: &str) -> String {
 /// rustc-dep-of-std optionals sit in the std sysroot but no feature turns them
 /// on). A dep that must link but is absent from `available` is a hard error.
 /// Result is sorted by the producer's ident.
+/// `extern_names` overrides the `--extern` LEFT-side (import) ident per
+/// dependency, keyed by the dep's package ident (`crate_ident(crate_name)`).
+/// It exists because a crate's import name is its crate (lib) target name,
+/// which differs from the package name when the package sets a distinct `[lib]
+/// name` -- e.g. package `new_debug_unreachable` whose lib is `debug_unreachable`,
+/// so futf's source does `extern crate debug_unreachable`. cargo's manifest
+/// alone can't tell us the dependency's lib name (it lives in the DEP's
+/// manifest), so the planner (rust_plan, via `resolve.nodes[].deps[].name`)
+/// records it into `[rust] dep_externs`; an empty map keeps the package-ident
+/// default, so hand-written recipes are unaffected.
 fn link_deps(
     of: &str,
     deps: &[CargoDep],
     available: &BTreeMap<String, DepArtifact>,
     enabled: &BTreeSet<String>,
+    extern_names: &BTreeMap<String, String>,
 ) -> Result<Vec<LinkedDep>, Error> {
     let mut linked: Vec<LinkedDep> = Vec::new();
     for dep in deps {
         if dep.optional && !enabled.contains(&dep.key) {
             continue;
         }
-        match available.get(&crate_ident(&dep.crate_name)) {
+        let pkg_ident = crate_ident(&dep.crate_name);
+        match available.get(&pkg_ident) {
             Some(art) => {
-                linked.push(LinkedDep { local_ident: crate_ident(&dep.key), artifact: art.clone() })
+                let local_ident =
+                    extern_names.get(&pkg_ident).cloned().unwrap_or_else(|| crate_ident(&dep.key));
+                linked.push(LinkedDep { local_ident, artifact: art.clone() })
             }
             None => {
                 return Err(Error::UnresolvedDependency {
@@ -242,6 +256,32 @@ pub fn plan_single_crate(
     default_features: bool,
     opts: &PlanOptions,
 ) -> Result<SingleCratePlan, Error> {
+    plan_single_crate_with_externs(
+        manifest,
+        available,
+        rustc_version,
+        source_checksum,
+        requested,
+        default_features,
+        opts,
+        &BTreeMap::new(),
+    )
+}
+
+/// Like [`plan_single_crate`], but with per-dependency `--extern` import-name
+/// overrides (`[rust] dep_externs`; see [`link_deps`]). The rustcrate probe
+/// passes the recipe's map; other callers use the empty-map wrapper above.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_single_crate_with_externs(
+    manifest: &CargoManifest,
+    available: &BTreeMap<String, DepArtifact>,
+    rustc_version: &str,
+    source_checksum: Option<&str>,
+    requested: &[String],
+    default_features: bool,
+    opts: &PlanOptions,
+    extern_names: &BTreeMap<String, String>,
+) -> Result<SingleCratePlan, Error> {
     // Expand the feature selection to its closure: the `--cfg feature="X"` set
     // and which optional deps that turns on.
     // Old-style bare-token feature edges (`buildtime_bindgen = ["pkg-config"]`,
@@ -264,14 +304,20 @@ pub fn plan_single_crate(
     // Resolve the crate's dependencies and (separately) the build script's
     // dependencies to staged artifacts by rustc ident. Feature-enabled
     // optional deps link, in both tables (see below).
-    let linked = link_deps(&manifest.name, &manifest.deps, available, &resolved.enabled_deps)?;
+    let linked =
+        link_deps(&manifest.name, &manifest.deps, available, &resolved.enabled_deps, extern_names)?;
     // Build-deps are gated by the SAME [features] table as regular deps (a
     // `dep:name` edge doesn't care which table `name` lives in), so an
     // optional build-dependency (e.g. libsqlite3-sys's `pkg-config`/`vcpkg`,
     // each behind a same-named feature) must resolve against the same
     // enabled-deps set, not an always-empty one.
-    let build_linked =
-        link_deps(&manifest.name, &manifest.build_deps, available, &resolved.enabled_deps)?;
+    let build_linked = link_deps(
+        &manifest.name,
+        &manifest.build_deps,
+        available,
+        &resolved.enabled_deps,
+        extern_names,
+    )?;
 
     let dep_tokens: Vec<String> = linked.iter().map(|d| d.artifact.token.clone()).collect();
     let token = compute_token(
@@ -442,6 +488,19 @@ pub fn plan_bin_crate(
     default_features: bool,
     opts: &PlanOptions,
 ) -> Result<BinCratePlan, Error> {
+    plan_bin_crate_with_externs(manifest, available, requested, default_features, opts, &BTreeMap::new())
+}
+
+/// Like [`plan_bin_crate`], but with per-dependency `--extern` import-name
+/// overrides (`[rust] dep_externs`; see [`link_deps`]).
+pub fn plan_bin_crate_with_externs(
+    manifest: &CargoManifest,
+    available: &BTreeMap<String, DepArtifact>,
+    requested: &[String],
+    default_features: bool,
+    opts: &PlanOptions,
+    extern_names: &BTreeMap<String, String>,
+) -> Result<BinCratePlan, Error> {
     // Old-style bare-token feature edges (`buildtime_bindgen = ["pkg-config"]`,
     // no `dep:` prefix) resolve an optional dep by KEY membership in this set
     // -- and cargo does not care which table (`[dependencies]` or
@@ -457,7 +516,8 @@ pub fn plan_bin_crate(
         .map(|d| d.key.clone())
         .collect();
     let resolved = resolve_features(&manifest.features, &optional_deps, requested, default_features);
-    let mut linked = link_deps(&manifest.name, &manifest.deps, available, &resolved.enabled_deps)?;
+    let mut linked =
+        link_deps(&manifest.name, &manifest.deps, available, &resolved.enabled_deps, extern_names)?;
     // A package whose Cargo.toml declares BOTH a `[lib]` and a `[[bin]]`
     // (e.g. zopfli: a CLI wrapping its own library) implicitly links the
     // bin against that same-named lib -- cargo does this silently. We drive
@@ -478,8 +538,13 @@ pub fn plan_bin_crate(
     // optional build-dependency (e.g. libsqlite3-sys's `pkg-config`/`vcpkg`,
     // each behind a same-named feature) must resolve against the same
     // enabled-deps set, not an always-empty one.
-    let build_linked =
-        link_deps(&manifest.name, &manifest.build_deps, available, &resolved.enabled_deps)?;
+    let build_linked = link_deps(
+        &manifest.name,
+        &manifest.build_deps,
+        available,
+        &resolved.enabled_deps,
+        extern_names,
+    )?;
 
     let mut args: Vec<String> = vec![
         "--crate-name".into(),
@@ -1017,6 +1082,63 @@ pki-types = { version = "1", package = "rustls-pki-types" }
         let extern_arg = "pki_types=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustls_pki_types-feedface1234beef.rlib";
         assert!(plan.args.iter().any(|a| a == extern_arg), "args: {:?}", plan.args);
         assert!(plan.test_args.iter().any(|a| a == extern_arg), "test_args: {:?}", plan.test_args);
+    }
+
+    #[test]
+    fn dep_externs_override_import_name_for_a_distinct_lib_name() {
+        // futf's real Cargo.toml: `[dependencies] new_debug_unreachable = ...`
+        // (the PACKAGE name, no `package =` rename), but the package's `[lib]
+        // name` is `debug_unreachable`, so futf's source does `extern crate
+        // debug_unreachable`. Without the override rustc gets `--extern
+        // new_debug_unreachable=...` and fails E0463. rust_plan records the
+        // real import name (cargo `resolve` dep name) into `[rust] dep_externs`;
+        // here we pass it explicitly.
+        let m = parse_manifest(
+            r#"
+[package]
+name = "futf"
+version = "0.1.5"
+
+[dependencies]
+new_debug_unreachable = "1"
+"#,
+        )
+        .unwrap();
+        let externs: BTreeMap<String, String> =
+            [("new_debug_unreachable".to_string(), "debug_unreachable".to_string())].into();
+        let plan = plan_single_crate_with_externs(
+            &m,
+            &avail(&[("new_debug_unreachable", "1234abcd1234abcd")]),
+            "1.90.0",
+            None,
+            &[],
+            true,
+            &opts(),
+            &externs,
+        )
+        .unwrap();
+        // The --extern LHS is the dep's lib name; the RHS path is the producer's
+        // package-ident staged filename. The require capability is unchanged
+        // (the producer's own ident).
+        let extern_arg = "debug_unreachable=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libnew_debug_unreachable-1234abcd1234abcd.rlib";
+        assert!(plan.args.iter().any(|a| a == extern_arg), "args: {:?}", plan.args);
+        assert!(plan.test_args.iter().any(|a| a == extern_arg), "test_args: {:?}", plan.test_args);
+        assert_eq!(
+            plan.requires,
+            vec![(Capability::rustlib("new_debug_unreachable"), "1234abcd1234abcd".to_string())]
+        );
+        // Without the override, the empty-map wrapper keeps the package ident.
+        let plain = plan_single_crate(
+            &m,
+            &avail(&[("new_debug_unreachable", "1234abcd1234abcd")]),
+            "1.90.0",
+            None,
+            &[],
+            true,
+            &opts(),
+        )
+        .unwrap();
+        assert!(plain.args.iter().any(|a| a.starts_with("new_debug_unreachable=")));
     }
 
     #[test]

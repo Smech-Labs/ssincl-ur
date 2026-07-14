@@ -22,6 +22,7 @@ mod license_install;
 mod manifest_lint;
 mod overrides;
 mod pipeline;
+mod pkgconfig_autodep;
 mod probe;
 mod probe_policy;
 mod recipe;

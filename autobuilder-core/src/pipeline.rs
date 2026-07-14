@@ -630,6 +630,13 @@ pub fn run_with_progress(
         tree.recipe.rust.default_features,
     );
 
+    // pkgconfig autodep: stamp pkgconfig: provides/requires onto whichever
+    // subpackage ships each `<module>.pc`, so a `-sys` crate build can require
+    // the module and the build closure stages its provider (the transitive
+    // `.pc` Requires chain resolves the way soname autodep chains .so). A
+    // no-op unless the build staged pkgconfig files. See SYS-SYSTEMDEPS.
+    crate::pkgconfig_autodep::apply_pkgconfig_autodep(&mut manifests, &merged_root);
+
     // Naming gate: a rustlib-only crate library package (a `rustlib` subpackage
     // and no `bin`) must carry the `rust-` prefix so compiled crate packages are
     // namespaced away from non-Rust ones (rust-libc the crate vs a libc C
@@ -2429,6 +2436,7 @@ fn collect_build_plans(
                 rust_no_default_features: !tree.recipe.rust.default_features,
                 rustc_version: rustc_version.clone(),
                 rust_crate_type: tree.recipe.rust.crate_type,
+                rust_dep_externs: tree.recipe.rust.dep_externs.clone(),
             };
             // Probes default to `work_dir: None`; the pipeline
             // owns the mapping (work_root host -> /build in-ns),

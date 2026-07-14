@@ -1358,6 +1358,7 @@ fn probe_trait_object_safe_and_usable() {
         rust_no_default_features: false,
         rustc_version: String::new(),
         rust_crate_type: None,
+        rust_dep_externs: std::collections::BTreeMap::new(),
     };
     let plan = p.build_plan(tmp.path(), &env);
     assert_eq!(plan.source_tree, tmp.path());

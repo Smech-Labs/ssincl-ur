@@ -158,6 +158,15 @@ pub struct Rust {
     /// `[rust].crate_type` -- see [`RustCrateType`]. `None` unless the recipe
     /// sets it.
     pub crate_type: Option<RustCrateType>,
+    /// `[rust].dep_externs` -- per-dependency `--extern` import-name overrides,
+    /// keyed by the dependency's package ident (`crate_ident(package name)`)
+    /// mapping to the import ident. Non-empty only when a dependency's crate
+    /// (lib) target name differs from its package name (e.g. package
+    /// `new_debug_unreachable`, lib `debug_unreachable`) -- rust_plan derives
+    /// it from cargo's `resolve.nodes[].deps[].name`. The rustcrate probe uses
+    /// it as the `--extern` left-hand side; empty leaves the package-ident
+    /// default (so hand-written recipes are unaffected).
+    pub dep_externs: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Rust {
@@ -167,6 +176,7 @@ impl Default for Rust {
             features: Vec::new(),
             default_features: true,
             crate_type: None,
+            dep_externs: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -486,6 +496,11 @@ struct RawRust {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     crate_type: Option<RustCrateType>,
+    /// Per-dependency `--extern` import-name overrides: `<dep package ident> ->
+    /// <import ident>`, for deps whose crate (lib) name differs from the
+    /// package name (see [`Rust::dep_externs`]).
+    #[serde(default)]
+    dep_externs: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for RawRust {
@@ -495,6 +510,7 @@ impl Default for RawRust {
             features: Vec::new(),
             default_features: true,
             crate_type: None,
+            dep_externs: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -859,6 +875,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             features: raw.rust.features,
             default_features: raw.rust.default_features,
             crate_type: raw.rust.crate_type,
+            dep_externs: raw.rust.dep_externs,
         },
         deps: ExtraDeps {
             extra_requires: raw.deps.extra_requires,
@@ -1858,6 +1875,40 @@ default_features = false
         let r = parse_recipe(&root).unwrap();
         assert_eq!(r.rust.features, vec!["serde", "std"]);
         assert!(!r.rust.default_features);
+    }
+
+    #[test]
+    fn rust_crate_type_and_dep_externs_parse() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "rust-string_cache"
+version = "0.9.0"
+release = 1
+license_hint = "MIT OR Apache-2.0"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[rust]
+default_features = false
+crate_type = "lib"
+
+[rust.dep_externs]
+new_debug_unreachable = "debug_unreachable"
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(r.rust.crate_type, Some(RustCrateType::Lib));
+        assert_eq!(
+            r.rust.dep_externs.get("new_debug_unreachable").map(String::as_str),
+            Some("debug_unreachable")
+        );
     }
 
     #[test]
