@@ -1401,12 +1401,21 @@ fn load_targets_grouped(
 /// approvable rows (and make `totals.pending_proposals` lie).
 fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalView>> {
     let mut stmt = conn.prepare(
+        // Pending proposals whose closure is terminal (completed /
+        // abandoned) are dead weight -- abandoning or reaping a closure
+        // deliberately leaves its targets in `proposed`, so their
+        // proposals linger; keep them out of the operator's queue.
+        // active / paused closures stay visible (paused is transient);
+        // a NULL closure (orphan / operator target) can't be attributed
+        // to a dead closure, so it stays too. Mirrors
+        // `load_pending_suggestions`.
         "SELECT p.id, p.target_id, p.winning_attempt_id, p.rationale, p.state, p.created_at,
                 t.name, t.recipe_path, c.name
          FROM proposals p
          LEFT JOIN targets t ON t.id = p.target_id
          LEFT JOIN closures c ON c.id = t.closure_id
          WHERE p.state = 'pending'
+           AND (c.id IS NULL OR c.state IN ('active', 'paused'))
          ORDER BY p.created_at DESC",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -2021,6 +2030,49 @@ mod tests {
         assert_eq!(v.recent_proposal_decisions[1].id, "p3");
         assert_eq!(v.recent_proposal_decisions[2].id, "p2");
         assert_eq!(v.recent_proposal_decisions[2].decision_note.as_deref(), Some("LGTM"));
+    }
+
+    #[test]
+    fn load_view_hides_pending_proposals_of_terminal_closures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (7, 'x');
+                 CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
+                 CREATE TABLE targets (id TEXT, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0,
+                                       recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0,
+                                       blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
+                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT);
+                 INSERT INTO closures VALUES ('cA', 'alpha',   'active',    't0', 't0', NULL);
+                 INSERT INTO closures VALUES ('cP', 'paused',  'paused',    't0', 't0', NULL);
+                 INSERT INTO closures VALUES ('cX', 'dropped', 'abandoned', 't0', 't0', NULL);
+                 INSERT INTO closures VALUES ('cC', 'done',    'completed', 't0', 't0', NULL);
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('t1', 'cA', 'live',    'proposed');
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('t2', 'cP', 'held',    'proposed');
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('t3', 'cX', 'reaped',  'proposed');
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('t4', 'cC', 'shipped', 'proposed');
+                 INSERT INTO proposals VALUES ('p1', 't1', 'a', 'r', 'pending', '2026-05-18T00:00:01Z', NULL, NULL, NULL);
+                 INSERT INTO proposals VALUES ('p2', 't2', 'a', 'r', 'pending', '2026-05-18T00:00:02Z', NULL, NULL, NULL);
+                 INSERT INTO proposals VALUES ('p3', 't3', 'a', 'r', 'pending', '2026-05-18T00:00:03Z', NULL, NULL, NULL);
+                 INSERT INTO proposals VALUES ('p4', 't4', 'a', 'r', 'pending', '2026-05-18T00:00:04Z', NULL, NULL, NULL);",
+            )
+            .unwrap();
+        }
+        let v = load_view(&p).unwrap();
+        // active + paused closures stay; abandoned + completed are hidden.
+        let ids: Vec<&str> = v.pending_proposals.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["p2", "p1"]);
+        assert_eq!(v.totals.pending_proposals, 2);
     }
 
     #[test]
