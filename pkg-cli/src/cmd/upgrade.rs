@@ -1,9 +1,10 @@
+use pkg_install::PayloadStore;
 use pkg_resolve::Goal;
 use pkg_state::State;
 
 use crate::cli::UpgradeArgs;
 use crate::cmd::{Ctx, Error, parse_name};
-use crate::common::{repo, store::FilesystemStore};
+use crate::common::{current_repo, payload_store_for, refuse_ambiguous};
 
 pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     let goals: Vec<Goal> = if args.names.is_empty() {
@@ -16,11 +17,18 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     } else {
         args.names.iter().map(|n| Goal::Upgrade(parse_name(n))).collect()
     };
-    let repo_idx = repo::load(&ctx.repo_dir)?;
-    let store = FilesystemStore {
-        dir: ctx.payload_dir.clone(),
-    };
-    let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &store)
+    // Route through the configured repo (honoring --tuf-root, which the old
+    // direct repo::load bypassed) at its current-only index -- the named
+    // pointer, never a max over the on-disk tree.
+    let cr = current_repo(ctx)?;
+    for g in &goals {
+        if let Goal::Upgrade(id) = g {
+            refuse_ambiguous(&cr, id)?;
+        }
+    }
+    let repo_idx = cr.index;
+    let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
+    let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &*store)
         .map_err(|e| Error::Install(e.to_string()))?;
     let plan = engine
         .plan(&goals)

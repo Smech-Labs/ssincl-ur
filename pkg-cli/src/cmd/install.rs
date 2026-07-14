@@ -3,7 +3,7 @@ use pkg_resolve::{Goal, VersionConstraint};
 
 use crate::cli::InstallArgs;
 use crate::cmd::{Ctx, Error, parse_spec};
-use crate::common::{payload_store_for, repo_index_for, repo_index_for_history};
+use crate::common::{current_repo, payload_store_for, refuse_ambiguous, repo_index_for_history};
 
 pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     let goals: Vec<Goal> = args
@@ -13,11 +13,18 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
         .collect::<Result<_, _>>()?;
     // An explicit version (`name=x`) may target a superseded N-V-R that is no
     // longer current -- fold history so it resolves. Plain `install name` stays
-    // on the bounded current set (the hot path).
+    // on the bounded current set (the hot path): the named pointer, or a loud
+    // refusal when a pointerless repo holds the name at several N-V-Rs.
     let repo_idx = if goals.iter().any(goal_pins_version) {
         repo_index_for_history(ctx)?
     } else {
-        repo_index_for(ctx)?
+        let cr = current_repo(ctx)?;
+        for g in &goals {
+            if let Goal::Install(spec) = g {
+                refuse_ambiguous(&cr, &spec.id)?;
+            }
+        }
+        cr.index
     };
     let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
     let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &*store)

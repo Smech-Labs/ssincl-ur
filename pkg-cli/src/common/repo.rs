@@ -1,7 +1,8 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use pkg_format::Manifest;
-use pkg_resolve::RepoIndex;
+use pkg_resolve::{PackageId, RepoIndex};
 
 use crate::cmd::Error;
 
@@ -31,6 +32,87 @@ pub fn load(repo_dir: &Path) -> Result<RepoIndex, Error> {
     let pkgs_root = repo_dir.join("pkgs");
     if pkgs_root.is_dir() {
         load_canonical(&pkgs_root, &mut idx)?;
+    }
+    Ok(idx)
+}
+
+/// A current-only index plus the packages a pointerless repo refused to
+/// resolve. `index` carries at most the current N-V-R per package id; any
+/// id a signer-less repo holds at several coexisting N-V-Rs is absent from
+/// it and recorded in `ambiguous` (id -> the version-release strings on
+/// disk) so a command that needs one can refuse loudly instead of guessing.
+pub struct CurrentLoad {
+    pub index: RepoIndex,
+    pub ambiguous: BTreeMap<PackageId, Vec<String>>,
+}
+
+/// Build a current-only [`RepoIndex`] honoring the named-pointer discipline
+/// (`docs/design/downgrades.md`): current is the pointer, never a max over
+/// the content store.
+///
+/// - `<repo_dir>/metadata/targets.json` present -> index only the pkg-meta
+///   paths that signed pointer names (the current set), mirroring the TUF
+///   remote path's `targets.json` handling.
+/// - absent (a signer-less scratch/closure/dev/bootstrap repo, or the flat
+///   dev layout) -> no pointer exists, so resolve per name by sole-or-refuse:
+///   a package present at exactly one N-V-R is indexed; one present at several
+///   coexisting N-V-Rs is refused (recorded in `ambiguous`, absent from
+///   `index`), never picked by comparison. Mirrors the dispatcher's
+///   `sole_unpinned_nvr` rule.
+pub fn load_current(repo_dir: &Path) -> Result<CurrentLoad, Error> {
+    let targets_path = repo_dir.join("metadata").join("targets.json");
+    if targets_path.is_file() {
+        return Ok(CurrentLoad {
+            index: load_pointer(repo_dir, &targets_path)?,
+            ambiguous: BTreeMap::new(),
+        });
+    }
+    let full = load(repo_dir)?;
+    let mut index = RepoIndex::new();
+    let mut ambiguous: BTreeMap<PackageId, Vec<String>> = BTreeMap::new();
+    for id in full.ids() {
+        let candidates = full.candidates(id);
+        let nvrs: BTreeSet<(String, u32)> = candidates
+            .iter()
+            .map(|m| (m.package.version.clone(), m.package.release))
+            .collect();
+        if nvrs.len() <= 1 {
+            for m in candidates {
+                index.insert(m.clone());
+            }
+        } else {
+            ambiguous.insert(
+                id.clone(),
+                nvrs.iter().map(|(v, r)| format!("{v}-{r}")).collect(),
+            );
+        }
+    }
+    Ok(CurrentLoad { index, ambiguous })
+}
+
+/// Read `metadata/targets.json` (a signed TUF `targets` envelope) and index
+/// only the pkg-meta paths it names -- the current set. A named pkg-meta
+/// missing from disk is a repo inconsistency and errors loudly rather than
+/// being skipped.
+fn load_pointer(repo_dir: &Path, targets_path: &Path) -> Result<RepoIndex, Error> {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        signed: pkg_tuf::Targets,
+    }
+    let bytes = std::fs::read(targets_path).map_err(|e| Error::Io {
+        path: targets_path.to_path_buf(),
+        source: e,
+    })?;
+    let env: Envelope = serde_json::from_slice(&bytes).map_err(|e| Error::Manifest {
+        path: targets_path.to_path_buf(),
+        source: Box::new(e),
+    })?;
+    let mut idx = RepoIndex::new();
+    for key in env.signed.targets.keys() {
+        if !(key.starts_with("pkgs/") && key.ends_with("/pkg-meta")) {
+            continue;
+        }
+        idx.insert(read_manifest(&repo_dir.join(key))?);
     }
     Ok(idx)
 }
@@ -231,6 +313,114 @@ mod tests {
             idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"),
             "a flat .pkg-meta manifest must be indexed"
         );
+    }
+
+    /// Write a signed-targets envelope naming exactly `keys` as current.
+    /// Only the `.signed.targets` keys are read by the loader; the
+    /// signatures array and TargetFile bodies are inert filler.
+    fn write_targets_pointer(root: &Path, keys: &[&str]) {
+        let entries: Vec<String> = keys
+            .iter()
+            .map(|k| format!("\"{k}\":{{\"length\":0,\"hashes\":{{}}}}"))
+            .collect();
+        let json = format!(
+            "{{\"signed\":{{\"_type\":\"targets\",\"spec_version\":\"1.0.0\",\
+             \"version\":1,\"expires\":\"2099-01-01T00:00:00Z\",\"targets\":{{{}}}}},\
+             \"signatures\":[]}}",
+            entries.join(",")
+        );
+        let meta = root.join("metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("targets.json"), json).unwrap();
+    }
+
+    #[test]
+    fn load_current_honors_targets_pointer_over_higher_nvr() {
+        // The openssl-3.5.6-vs-4.0.1 incident shape: both builds on disk, the
+        // pointer names the LOWER one as current. The current index must carry
+        // only the pointed N-V-R, never the max.
+        let tmp = tempfile::tempdir().unwrap();
+        write_canonical(tmp.path(), &fixture("openssl", "3.5.6"));
+        write_canonical(tmp.path(), &fixture("openssl", "4.0.1"));
+        write_targets_pointer(tmp.path(), &["pkgs/openssl/bin/3.5.6/1/x86_64/pkg-meta"]);
+
+        let loaded = load_current(tmp.path()).unwrap();
+        let id = pkg_resolve::PackageId::new("openssl", "bin");
+        let cands = loaded.index.candidates(&id);
+        assert_eq!(cands.len(), 1, "pointer names exactly one current build");
+        assert_eq!(cands[0].package.version, "3.5.6");
+        assert!(loaded.ambiguous.is_empty());
+    }
+
+    #[test]
+    fn load_current_pointer_skips_non_pkg_meta_keys() {
+        // targets.json also carries metadata/archive.json (and provisional
+        // pins) keys; only pkgs/.../pkg-meta targets are manifests.
+        let tmp = tempfile::tempdir().unwrap();
+        write_canonical(tmp.path(), &fixture("libfoo", "1.0.0"));
+        write_targets_pointer(
+            tmp.path(),
+            &["pkgs/libfoo/bin/1.0.0/1/x86_64/pkg-meta", "metadata/archive.json"],
+        );
+        let loaded = load_current(tmp.path()).unwrap();
+        let id = pkg_resolve::PackageId::new("libfoo", "bin");
+        assert_eq!(loaded.index.candidates(&id).len(), 1);
+    }
+
+    #[test]
+    fn load_current_errors_when_pointer_names_missing_manifest() {
+        // A pointer naming a pkg-meta absent from disk is a repo
+        // inconsistency: fail loud, do not silently drop it.
+        let tmp = tempfile::tempdir().unwrap();
+        write_targets_pointer(tmp.path(), &["pkgs/ghost/bin/1.0.0/1/x86_64/pkg-meta"]);
+        assert!(load_current(tmp.path()).is_err());
+    }
+
+    #[test]
+    fn load_current_indexes_sole_nvr_without_pointer() {
+        // No metadata/ (signer-less repo). A single build on disk is
+        // unambiguous -> indexed, no refusal.
+        let tmp = tempfile::tempdir().unwrap();
+        write_canonical(tmp.path(), &fixture("libfoo", "1.0.0"));
+        let loaded = load_current(tmp.path()).unwrap();
+        let id = pkg_resolve::PackageId::new("libfoo", "bin");
+        assert_eq!(loaded.index.candidates(&id).len(), 1);
+        assert!(loaded.ambiguous.is_empty());
+    }
+
+    #[test]
+    fn load_current_refuses_ambiguous_without_pointer() {
+        // Two coexisting N-V-Rs, no pointer -> sole-or-refuse: the id is kept
+        // out of the index and recorded as ambiguous, never picked by max.
+        let tmp = tempfile::tempdir().unwrap();
+        write_canonical(tmp.path(), &fixture("openssl", "3.5.6"));
+        write_canonical(tmp.path(), &fixture("openssl", "4.0.1"));
+        let loaded = load_current(tmp.path()).unwrap();
+        let id = pkg_resolve::PackageId::new("openssl", "bin");
+        assert!(
+            loaded.index.candidates(&id).is_empty(),
+            "an ambiguous id must not be indexed"
+        );
+        let versions = loaded.ambiguous.get(&id).expect("ambiguity recorded");
+        assert_eq!(versions.len(), 2);
+        assert!(versions.contains(&"3.5.6-1".to_string()));
+        assert!(versions.contains(&"4.0.1-1".to_string()));
+    }
+
+    #[test]
+    fn load_current_ambiguity_is_per_name() {
+        // An unambiguous package is still resolvable even when a *different*
+        // package in the same pointerless repo is ambiguous.
+        let tmp = tempfile::tempdir().unwrap();
+        write_canonical(tmp.path(), &fixture("openssl", "3.5.6"));
+        write_canonical(tmp.path(), &fixture("openssl", "4.0.1"));
+        write_canonical(tmp.path(), &fixture("zlib", "1.3.1"));
+        let loaded = load_current(tmp.path()).unwrap();
+        let zlib = pkg_resolve::PackageId::new("zlib", "bin");
+        assert_eq!(loaded.index.candidates(&zlib).len(), 1);
+        assert!(loaded
+            .ambiguous
+            .contains_key(&pkg_resolve::PackageId::new("openssl", "bin")));
     }
 
     #[test]

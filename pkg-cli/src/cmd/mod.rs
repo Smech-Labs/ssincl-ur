@@ -45,6 +45,17 @@ pub enum Error {
     Provenance(String),
     #[error("invalid argument: {0}")]
     InvalidArg(String),
+    #[error(
+        "no current-version pointer for {name}/{subpkg}: {count} versions coexist on disk \
+         ({versions}) and this repo has no metadata/targets.json naming a current one; \
+         pass {name}=<version> to pick one, or publish/sign the repo so it names a current version"
+    )]
+    AmbiguousCurrent {
+        name: String,
+        subpkg: String,
+        count: usize,
+        versions: String,
+    },
     #[error("not implemented: {0}")]
     NotImplemented(&'static str),
 }

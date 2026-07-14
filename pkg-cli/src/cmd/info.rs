@@ -4,7 +4,7 @@ use pkg_format::Manifest;
 
 use crate::cli::InfoArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::{repo, repo_index_for};
+use crate::common::{current_repo, refuse_ambiguous, repo};
 
 pub fn run(ctx: &Ctx, args: InfoArgs) -> Result<(), Error> {
     let m = resolve_manifest(ctx, &args.target)?;
@@ -39,8 +39,10 @@ pub fn run(ctx: &Ctx, args: InfoArgs) -> Result<(), Error> {
 
 /// Resolve `target` to a manifest. If the string names an existing
 /// file, parse it directly. Otherwise treat it as a `name` or
-/// `name/subpkg` spec and look up the highest-versioned candidate
-/// from the configured repo.
+/// `name/subpkg` spec and look up its current build from the configured
+/// repo -- the named pointer (`metadata/targets.json` / TUF current set),
+/// never a max over the on-disk tree. A pointerless repo holding the name
+/// at several N-V-Rs refuses loudly rather than guessing.
 fn resolve_manifest(ctx: &Ctx, target: &str) -> Result<Manifest, Error> {
     let as_path = Path::new(target);
     if as_path.is_file() {
@@ -50,23 +52,28 @@ fn resolve_manifest(ctx: &Ctx, target: &str) -> Result<Manifest, Error> {
         Some((n, s)) => (n.to_string(), s.to_string()),
         None => (target.to_string(), "bin".to_string()),
     };
-    let idx = repo_index_for(ctx)?;
+    let cr = current_repo(ctx)?;
     let id = pkg_resolve::PackageId::new(name.clone(), subpkg.clone());
-    let candidates = idx.candidates(&id);
+    refuse_ambiguous(&cr, &id)?;
+    let candidates = cr.index.candidates(&id);
     if candidates.is_empty() {
         return Err(Error::InvalidArg(format!(
             "no package {name}/{subpkg} in repo (and {target:?} is not an existing file)"
         )));
     }
-    // Pick the highest version (lexicographic on the version string).
-    // pkg-resolve has the proper semver comparator, but for the
-    // `info` pretty-printer's pick-something-sensible default, lex on
-    // the version string is sufficient -- the caller can pin via
-    // name/subpkg or by passing a manifest path directly when they
-    // need an exact version.
+    // The index is current-only (one N-V-R per id), so this picks that
+    // single build; the canonical comparator only matters for a
+    // multi-installable id whose current set names several builds.
     let pick = candidates
         .iter()
-        .max_by_key(|m| m.package.version.clone())
+        .max_by(|a, b| {
+            pkg_resolve::cmp_nvr(
+                &a.package.version,
+                a.package.release.into(),
+                &b.package.version,
+                b.package.release.into(),
+            )
+        })
         .expect("non-empty checked above");
     Ok(pick.clone())
 }
