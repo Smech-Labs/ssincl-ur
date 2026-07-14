@@ -338,6 +338,14 @@ impl Runner {
                 eprintln!("designer stale-block sweep: {r}");
             }
         }
+        // Heal WaitingOnTarget holds whose awaited peer already reached Proposed
+        // (the resolve event fired before the hold was opened); cheap no-op when
+        // clear. See Journal::resolve_satisfied_peer_holds.
+        if let Ok(n) = self.journal.resolve_satisfied_peer_holds() {
+            if n > 0 {
+                eprintln!("designer peer-hold re-scan: resolved waiters for {n} published peer(s)");
+            }
+        }
         let Some((closure_id, target)) = self.pick_next_target()? else {
             return Ok(Step::Idle);
         };
@@ -651,6 +659,17 @@ impl Runner {
             // without acting on a signal that fired while we were
             // already busy.
             let _ = crate::wake::take_wake();
+            // Once-per-tick backstop for the peer-hold create-after-publish
+            // race: heal any WaitingOnTarget hold whose awaited peer already
+            // reached Proposed, so the drain below picks the freshly-pending
+            // targets. Deliberately NOT looped on its own return value -- a
+            // target that re-holds on a still-unbacked peer is left for the
+            // next tick, never spun.
+            if let Ok(n) = self.journal.resolve_satisfied_peer_holds() {
+                if n > 0 {
+                    eprintln!("designer peer-hold re-scan: resolved waiters for {n} published peer(s)");
+                }
+            }
             let local = self.run_until_idle_seeded(seed.take().unwrap_or_default())?;
             summary.iterations += local.iterations;
             summary.proposed += local.proposed;

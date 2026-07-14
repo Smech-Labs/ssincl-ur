@@ -705,6 +705,38 @@ impl Journal {
         Ok(())
     }
 
+    /// Idempotent backstop for the create-after-publish race in
+    /// `hold_on_unbacked_peer`: a `WaitingOnTarget` hold opened a hair *after*
+    /// its awaited peer reached `Proposed` misses the `advance_target_state` ->
+    /// `auto_resolve_waiters_for` event (it already fired) and would stay stuck
+    /// forever, freezing the whole dependency cone behind it. Resolve every open
+    /// `WaitingOnTarget` hold whose awaited peer is ALREADY `Proposed`, returning
+    /// each parent to `Pending`. Returns the number of distinct peers healed.
+    ///
+    /// The caller runs this ONCE per watch tick (not in a tight retry loop): a
+    /// target that immediately re-holds -- because a *different* peer is still
+    /// genuinely unbacked -- must not be re-resolved in a spin. The next tick
+    /// re-evaluates once the outstanding peer publishes.
+    pub fn resolve_satisfied_peer_holds(&self) -> Result<usize, Error> {
+        let tx = self.conn.unchecked_transaction()?;
+        let peers: Vec<TargetId> = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT b.waiting_for_target_id \
+                 FROM blocks b JOIN targets t ON t.id = b.waiting_for_target_id \
+                 WHERE b.state = 'open' AND b.kind = 'waiting_on_target' \
+                   AND b.waiting_for_target_id IS NOT NULL \
+                   AND t.state = 'proposed'",
+            )?;
+            stmt.query_map([], |row| row.get::<_, TargetId>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for peer in &peers {
+            self.auto_resolve_waiters_for(&tx, peer)?;
+        }
+        tx.commit()?;
+        Ok(peers.len())
+    }
+
     /// True if adding a `WaitingOnTarget` block whose parent is
     /// `from` and whose `waiting_for_target_id` is `to` would
     /// create a cycle in the wait-graph. Walks the chain from `to`
@@ -4888,6 +4920,51 @@ mod tests {
         let x_after = j.get_target(&x).unwrap().unwrap();
         assert_eq!(x_after.state, TargetState::Pending);
         assert!(x_after.blocked_on.is_none());
+    }
+
+    #[test]
+    fn resolve_satisfied_peer_holds_heals_a_hold_created_after_peer_published() {
+        let j = open();
+        let c = seed_closure(&j);
+        let x = seed_target(&j, &c, "x");
+        let y = seed_target(&j, &c, "y");
+        // The race: y reaches Proposed FIRST (no waiter yet, so the event is a
+        // no-op)...
+        j.advance_target_state(&y, TargetState::Proposed).unwrap();
+        // ...then x's hold on y is opened -- it missed the event and is stuck.
+        j.open_block(&NewBlock {
+            target_id: Some(x.clone()),
+            closure_id: None,
+            kind: BlockKind::WaitingOnTarget,
+            summary: "x waits on y".into(),
+            detail: "auto".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: Some(y.clone()),
+        }).unwrap();
+        assert_eq!(j.get_target(&x).unwrap().unwrap().state, TargetState::Blocked);
+        assert_eq!(j.resolve_satisfied_peer_holds().unwrap(), 1);
+        let x_after = j.get_target(&x).unwrap().unwrap();
+        assert_eq!(x_after.state, TargetState::Pending);
+        assert!(x_after.blocked_on.is_none());
+    }
+
+    #[test]
+    fn resolve_satisfied_peer_holds_leaves_holds_whose_peer_is_unpublished() {
+        let j = open();
+        let c = seed_closure(&j);
+        let x = seed_target(&j, &c, "x");
+        let y = seed_target(&j, &c, "y"); // y stays unpublished (not Proposed)
+        j.open_block(&NewBlock {
+            target_id: Some(x.clone()),
+            closure_id: None,
+            kind: BlockKind::WaitingOnTarget,
+            summary: "x waits on y".into(),
+            detail: "auto".into(),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: Some(y.clone()),
+        }).unwrap();
+        assert_eq!(j.resolve_satisfied_peer_holds().unwrap(), 0);
+        assert_eq!(j.get_target(&x).unwrap().unwrap().state, TargetState::Blocked);
     }
 
     #[test]
