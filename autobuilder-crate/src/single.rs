@@ -69,6 +69,14 @@ pub struct CargoManifest {
     /// dir. `None` means cargo's default (`src/lib.rs`). Resolve with
     /// `crate_root_rel`.
     pub lib_path: Option<String>,
+    /// The first `[[bin]].name` -- the executable's target name, which may
+    /// differ from the package name (pkg-cli's `[[bin]] name = "pkg"`). `None`
+    /// means cargo's default (the package name). Drives the `/usr/bin/<name>`
+    /// output stem for a bin build.
+    pub bin_name: Option<String>,
+    /// The first `[[bin]].path` -- the bin crate root relative to the crate dir.
+    /// `None` means cargo's default detection (src/main.rs, else src/bin/*.rs).
+    pub bin_path: Option<String>,
     /// `[features]` -- feature name -> the features/deps it enables. Drives the
     /// `--cfg feature="X"` set and which optional deps link (see `features`).
     pub features: BTreeMap<String, Vec<String>>,
@@ -515,7 +523,8 @@ pub fn plan_bin_crate(
         .map(|d| (Capability::rustlib(&d.artifact.ident), d.artifact.token.clone()))
         .collect();
 
-    Ok(BinCratePlan { bin_name: manifest.name.clone(), args, build_script_args, requires })
+    let bin_name = manifest.bin_name.clone().unwrap_or_else(|| manifest.name.clone());
+    Ok(BinCratePlan { bin_name, args, build_script_args, requires })
 }
 
 /// Parse the planner-relevant subset of a `Cargo.toml`.
@@ -605,6 +614,8 @@ pub fn parse_manifest_in_workspace(
         #[serde(default)]
         lib: Option<RawLib>,
         #[serde(default)]
+        bin: Vec<RawBin>,
+        #[serde(default)]
         features: BTreeMap<String, Vec<String>>,
         #[serde(default)]
         target: BTreeMap<String, RawTarget>,
@@ -639,6 +650,13 @@ pub fn parse_manifest_in_workspace(
     struct RawLib {
         #[serde(default, rename = "proc-macro")]
         proc_macro: bool,
+        #[serde(default)]
+        path: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct RawBin {
+        #[serde(default)]
+        name: Option<String>,
         #[serde(default)]
         path: Option<String>,
     }
@@ -712,6 +730,8 @@ pub fn parse_manifest_in_workspace(
         build_script,
         links: raw.package.links,
         lib_path: raw.lib.and_then(|l| l.path),
+        bin_name: raw.bin.first().and_then(|b| b.name.clone()),
+        bin_path: raw.bin.first().and_then(|b| b.path.clone()),
         features: raw.features,
         target_deps,
     })
@@ -1117,6 +1137,31 @@ only-aarch64 = "1"
         assert!(!plan.args.iter().any(|a| a.starts_with("metadata=")));
         // Build-provenance require on the dep, no provide (bins provide none).
         assert_eq!(plan.requires, vec![(Capability::rustlib("cfg_if"), "deadbeefdeadbeef".to_string())]);
+    }
+
+    #[test]
+    fn bin_name_honors_the_bin_target_name_not_the_package_name() {
+        // pkg-cli's shape: package name "pkg-cli" but `[[bin]] name = "pkg"`
+        // path "src/main.rs" -- the executable must be `pkg`, not `pkg-cli`.
+        let m = parse_manifest(
+            "[package]\nname = \"pkg-cli\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"pkg\"\npath = \"src/main.rs\"\n\n[dependencies]\nclap = \"4\"\n",
+        )
+        .unwrap();
+        assert_eq!(m.bin_name.as_deref(), Some("pkg"));
+        assert_eq!(m.bin_path.as_deref(), Some("src/main.rs"));
+        let plan = plan_bin_crate(&m, &avail(&[("clap", "abcdabcdabcdabcd")]), &[], true, &opts()).unwrap();
+        assert_eq!(plan.bin_name, "pkg");
+    }
+
+    #[test]
+    fn bin_name_defaults_to_package_name_without_a_bin_table() {
+        let m = parse_manifest(
+            "[package]\nname = \"my-tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        assert_eq!(m.bin_name, None);
+        let plan = plan_bin_crate(&m, &avail(&[]), &[], true, &opts()).unwrap();
+        assert_eq!(plan.bin_name, "my-tool");
     }
 
     #[test]

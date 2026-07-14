@@ -307,10 +307,13 @@ impl RustcrateProbe {
         let bindir = env.staging.join("usr/bin");
         let binpath = bindir.join(&plan.bin_name).display().to_string();
         let mkdir = Command::new("/usr/bin/mkdir").arg("-p").arg(bindir.display().to_string());
-        // Bin crate root: src/main.rs (cargo's default), else src/bin/<name>.rs
-        // for a lib+bin package like boot-manager. Detected on the host tree,
-        // baked as the in-sandbox path.
-        let crate_root_rel = bin_crate_root_rel(host_src, &plan.bin_name);
+        // Bin crate root: an explicit `[[bin]].path`, else src/main.rs (cargo's
+        // default), else src/bin/<name>.rs for a lib+bin package (boot-manager).
+        // Detected on the host tree, baked as the in-sandbox path.
+        let crate_root_rel = manifest
+            .bin_path
+            .clone()
+            .unwrap_or_else(|| bin_crate_root_rel(host_src, &plan.bin_name));
         let crate_root = source_tree.join(&crate_root_rel).display().to_string();
         let build = Phase::Build(
             Command::new("/usr/bin/rustc").args(plan.args).arg("-o").arg(binpath).arg(crate_root),
