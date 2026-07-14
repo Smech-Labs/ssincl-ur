@@ -34,6 +34,7 @@ impl StageRepoIndex {
     /// under-reports when the repo is absent, never invents consumers.
     pub fn load(stage_root: &Path) -> Self {
         let mut requires: BTreeMap<String, BTreeSet<AbiCap>> = BTreeMap::new();
+        let pins = repo_pins(stage_root);
         let pkgs = stage_root.join("pkgs");
         let Ok(entries) = std::fs::read_dir(&pkgs) else {
             return Self { requires };
@@ -43,7 +44,7 @@ impl StageRepoIndex {
                 continue;
             }
             let recipe = entry.file_name().to_string_lossy().into_owned();
-            let manifests = latest_nvr_manifests(&entry.path());
+            let manifests = latest_nvr_manifests(&entry.path(), pins.get(&recipe));
             if manifests.is_empty() {
                 continue;
             }
@@ -90,7 +91,8 @@ impl ReverseDepIndex for StageRepoIndex {
 /// `package.name` + provides-soname keys); other fields are stubbed.
 pub fn latest_provides_manifest(stage_root: &Path, recipe: &str) -> Option<Manifest> {
     let recipe_dir = stage_root.join("pkgs").join(recipe);
-    let manifests = latest_nvr_manifests(&recipe_dir);
+    let pins = repo_pins(stage_root);
+    let manifests = latest_nvr_manifests(&recipe_dir, pins.get(recipe));
     if manifests.is_empty() {
         return None;
     }
@@ -111,8 +113,9 @@ pub fn latest_provides_manifest(stage_root: &Path, recipe: &str) -> Option<Manif
 /// (the common case: only libtool-versioned-library consumers carry one).
 pub fn latest_soname_floors(root: &Path, recipe: &str) -> BTreeMap<String, String> {
     let recipe_dir = root.join("pkgs").join(recipe);
+    let pins = repo_pins(root);
     let mut out: BTreeMap<String, String> = BTreeMap::new();
-    for m in latest_nvr_manifests(&recipe_dir) {
+    for m in latest_nvr_manifests(&recipe_dir, pins.get(recipe)) {
         for (cap, constraint) in &m.deps.requires {
             if cap.namespace.as_str() != "soname" {
                 continue;
@@ -214,6 +217,7 @@ pub fn dev_soname_abi(root: &Path, wanted: &BTreeSet<String>) -> BTreeMap<String
     if wanted.is_empty() {
         return out;
     }
+    let pins = repo_pins(root);
     let pkgs = root.join("pkgs");
     let Ok(entries) = std::fs::read_dir(&pkgs) else {
         return out;
@@ -222,7 +226,8 @@ pub fn dev_soname_abi(root: &Path, wanted: &BTreeSet<String>) -> BTreeMap<String
         if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
             continue;
         }
-        let providers = latest_nvr_wanted_providers(&entry.path(), wanted);
+        let recipe = entry.file_name().to_string_lossy().into_owned();
+        let providers = latest_nvr_wanted_providers(&entry.path(), wanted, pins.get(&recipe));
         if providers.is_empty() {
             continue;
         }
@@ -315,10 +320,19 @@ fn collect_soname_heads(
 /// provide one of the `wanted` sonames. Empty when the latest build
 /// provides none of them -- the common case that lets the caller skip a
 /// full parse of the whole recipe.
-fn latest_nvr_wanted_providers(recipe_dir: &Path, wanted: &BTreeSet<String>) -> Vec<PathBuf> {
+fn latest_nvr_wanted_providers(
+    recipe_dir: &Path,
+    wanted: &BTreeSet<String>,
+    pin: Option<&(String, i64)>,
+) -> Vec<PathBuf> {
     let mut heads = Vec::new();
     collect_soname_heads(recipe_dir, wanted, &mut heads);
-    let Some(best) = heads.iter().map(|(_, nvr, _)| nvr.clone()).max() else {
+    // Named pointer first: the pinned N-V-R when present here (a lingering
+    // higher build never shadows it), else newest-on-disk (soft fallback).
+    let pinned = pin
+        .and_then(|(pv, pr)| u32::try_from(*pr).ok().map(|r| NvrKey::new(pv, r)))
+        .filter(|target| heads.iter().any(|(_, nvr, _)| nvr == target));
+    let Some(best) = pinned.or_else(|| heads.iter().map(|(_, nvr, _)| nvr.clone()).max()) else {
         return Vec::new();
     };
     heads
@@ -335,7 +349,11 @@ fn latest_nvr_wanted_providers(recipe_dir: &Path, wanted: &BTreeSet<String>) -> 
 /// against dev's older copy of the same library.
 pub fn latest_soname_provides(root: &Path, recipe: &str) -> BTreeMap<String, Option<String>> {
     let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
-    merge_soname_provides(&mut out, &latest_nvr_manifests(&root.join("pkgs").join(recipe)));
+    let pins = repo_pins(root);
+    merge_soname_provides(
+        &mut out,
+        &latest_nvr_manifests(&root.join("pkgs").join(recipe), pins.get(recipe)),
+    );
     out
 }
 
@@ -361,12 +379,93 @@ fn abi_gt(a: &str, b: &str) -> bool {
     abi_components(a) > abi_components(b)
 }
 
-/// Parse every `pkg-meta` under `recipe_dir`, then keep only those at the
-/// highest (version, release) seen. Unreadable / unparsable files are
-/// skipped.
-fn latest_nvr_manifests(recipe_dir: &Path) -> Vec<Manifest> {
+/// Current-N-V-R pointer per recipe for a repo root, read from its named
+/// pointer file: `metadata/targets.json` for a signed stage repo (the
+/// current set repo-server rolled from the registry pins), else `pins.toml`
+/// for a closure store (the overlay `write_closure_pins` stamped). Empty
+/// when neither exists (an unsigned bootstrap root), so callers fall back to
+/// newest-on-disk. This is what keeps a promoted-away higher N-V-R lingering
+/// in the additive store from shadowing the named current one -- the
+/// max-over-store defect docs/design/closure-resolution.md names.
+fn repo_pins(root: &Path) -> BTreeMap<String, (String, i64)> {
+    let targets = root.join("metadata").join("targets.json");
+    if targets.is_file() {
+        if let Some(map) = pins_from_targets(&targets) {
+            return map;
+        }
+    }
+    let pins_toml = root.join("pins.toml");
+    if pins_toml.is_file() {
+        if let Some(map) = pins_from_pins_toml(&pins_toml) {
+            return map;
+        }
+    }
+    BTreeMap::new()
+}
+
+/// Parse the current N-V-R per recipe out of a signed `targets.json`
+/// envelope (`.signed.targets` keys are
+/// `pkgs/<recipe>/<subpkg>/<version>/<release>/<arch>/pkg-meta`). Only the
+/// keys are read; signatures and target bodies are ignored.
+fn pins_from_targets(path: &Path) -> Option<BTreeMap<String, (String, i64)>> {
+    let bytes = std::fs::read(path).ok()?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let targets = json.get("signed")?.get("targets")?.as_object()?;
+    let mut out = BTreeMap::new();
+    for key in targets.keys() {
+        let parts: Vec<&str> = key.split('/').collect();
+        if parts.len() != 7 || parts[0] != "pkgs" || parts[6] != "pkg-meta" {
+            continue;
+        }
+        let Ok(release) = parts[4].parse::<i64>() else {
+            continue;
+        };
+        out.insert(parts[1].to_string(), (parts[3].to_string(), release));
+    }
+    Some(out)
+}
+
+/// Parse a closure store's `pins.toml` (`[pins]` table of `name = "v-r"`)
+/// into the current N-V-R per recipe.
+fn pins_from_pins_toml(path: &Path) -> Option<BTreeMap<String, (String, i64)>> {
+    #[derive(serde::Deserialize)]
+    struct PinsFile {
+        #[serde(default)]
+        pins: BTreeMap<String, String>,
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let pf: PinsFile = toml::from_str(&text).ok()?;
+    let mut out = BTreeMap::new();
+    for (name, vr) in pf.pins {
+        if let Some((v, r)) = vr.rsplit_once('-') {
+            if let Ok(release) = r.parse::<i64>() {
+                out.insert(name, (v.to_string(), release));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Manifests at `recipe_dir`'s current N-V-R. `pin` is the recipe's current
+/// build from the repo's named pointer (see [`repo_pins`]): when it matches
+/// an N-V-R present here, exactly those manifests are returned, so a
+/// promoted-away higher build lingering in the additive store never shadows
+/// the named one. Unpinned, or a pin absent from this repo, falls back to
+/// newest-on-disk -- the soft-pin bootstrap fallback
+/// (docs/design/closure-resolution.md). Unreadable files are skipped.
+fn latest_nvr_manifests(recipe_dir: &Path, pin: Option<&(String, i64)>) -> Vec<Manifest> {
     let mut all: Vec<Manifest> = Vec::new();
     collect_pkg_metas(recipe_dir, &mut all);
+    if let Some((pv, pr)) = pin {
+        let pinned: Vec<Manifest> = all
+            .iter()
+            .filter(|m| &m.package.version == pv && i64::from(m.package.release) == *pr)
+            .cloned()
+            .collect();
+        if !pinned.is_empty() {
+            return pinned;
+        }
+    }
     let Some(best) = all
         .iter()
         .map(|m| NvrKey::new(&m.package.version, m.package.release))
@@ -927,5 +1026,130 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["thing".to_string()]
         );
+    }
+
+    /// Write a signed `targets.json` naming exactly `entries`
+    /// (recipe, subpkg, version, release) as the current set. Only the
+    /// `.signed.targets` keys are read, so target bodies are empty.
+    fn write_targets(root: &Path, entries: &[(&str, &str, &str, u32)]) {
+        let keys: Vec<String> = entries
+            .iter()
+            .map(|(recipe, sub, ver, rel)| {
+                format!("\"pkgs/{recipe}/{sub}/{ver}/{rel}/x86_64/pkg-meta\":{{}}")
+            })
+            .collect();
+        let json = format!("{{\"signed\":{{\"targets\":{{{}}}}}}}", keys.join(","));
+        let meta = root.join("metadata");
+        fs::create_dir_all(&meta).unwrap();
+        fs::write(meta.join("targets.json"), json).unwrap();
+    }
+
+    /// Write a closure-store `pins.toml` naming `entries` (name, version,
+    /// release) as current, in `write_closure_pins`'s format.
+    fn write_pins_toml(root: &Path, entries: &[(&str, &str, u32)]) {
+        let mut body = String::from("[pins]\n");
+        for (name, v, r) in entries {
+            body.push_str(&format!("{name} = \"{v}-{r}\"\n"));
+        }
+        fs::write(root.join("pins.toml"), body).unwrap();
+    }
+
+    #[test]
+    fn repo_pins_prefers_targets_then_pins_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write_pins_toml(r, &[("foo", "1.2", 3)]);
+        assert_eq!(repo_pins(r).get("foo"), Some(&("1.2".to_string(), 3)));
+        // targets.json is authoritative when both exist.
+        write_targets(r, &[("foo", "bin", "2.0", 1)]);
+        assert_eq!(repo_pins(r).get("foo"), Some(&("2.0".to_string(), 1)));
+        // A root with neither pointer yields no pins (max fallback territory).
+        let empty = tempfile::tempdir().unwrap();
+        assert!(repo_pins(empty.path()).is_empty());
+    }
+
+    #[test]
+    fn latest_provides_manifest_honors_targets_pointer_over_higher_release() {
+        // The openssl-incident shape for the ABI gate: libxcrypt's
+        // promoted-away so.2 (rel 11) still sits in the additive store while
+        // the signed pointer names rel 9 (so.1) as current. The provides
+        // manifest must follow the pointer, not the max.
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write_meta(r, "libxcrypt", "lib", "4.5.2", 9, &[], &["libcrypt.so.1"]);
+        write_meta(r, "libxcrypt", "lib", "4.5.2", 11, &[], &["libcrypt.so.2"]);
+        write_targets(r, &[("libxcrypt", "lib", "4.5.2", 9)]);
+        let m = latest_provides_manifest(r, "libxcrypt").unwrap();
+        assert_eq!(
+            classify_provides_caps(&m).iter().map(|s| s.wire()).collect::<Vec<_>>(),
+            vec!["libcrypt.so.1"],
+            "pointer names rel 9 (so.1); the lingering rel 11 (so.2) must not win"
+        );
+    }
+
+    #[test]
+    fn latest_provides_manifest_pin_absent_falls_back_to_max() {
+        // Soft-pin: a pointer naming an N-V-R not built here yet (bootstrap)
+        // falls back to newest-on-disk rather than reporting nothing.
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write_meta(r, "libxcrypt", "lib", "4.5.2", 9, &[], &["libcrypt.so.1"]);
+        write_meta(r, "libxcrypt", "lib", "4.5.2", 11, &[], &["libcrypt.so.2"]);
+        write_targets(r, &[("libxcrypt", "lib", "9.9.9", 1)]);
+        let m = latest_provides_manifest(r, "libxcrypt").unwrap();
+        assert_eq!(
+            classify_provides_caps(&m).iter().map(|s| s.wire()).collect::<Vec<_>>(),
+            vec!["libcrypt.so.2"]
+        );
+    }
+
+    #[test]
+    fn stage_index_consumers_follow_pointer_not_max() {
+        // A consumer's ABI requires changed between releases: rel 1 linked
+        // so.1, a lingering promoted-away rel 2 linked so.2. The pointer names
+        // rel 1 current, so the reverse index reports the so.1 linkage only.
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write_meta(r, "app", "bin", "1.0", 1, &["libcrypt.so.1"], &[]);
+        write_meta(r, "app", "bin", "1.0", 2, &["libcrypt.so.2"], &[]);
+        write_targets(r, &[("app", "bin", "1.0", 1)]);
+        let idx = StageRepoIndex::load(r);
+        assert_eq!(
+            idx.consumers_of(&AbiCap::soname("libcrypt.so.1"))
+                .iter()
+                .map(|p| p.as_str().to_string())
+                .collect::<Vec<_>>(),
+            vec!["app".to_string()]
+        );
+        assert!(idx.consumers_of(&AbiCap::soname("libcrypt.so.2")).is_empty());
+    }
+
+    #[test]
+    fn dev_soname_abi_honors_pointer_over_higher_nvr() {
+        // A provider's interface bumped 38.0 -> 42.1 across N-V-Rs, but the
+        // pointer still names the lower 1.51 build current. The gate must see
+        // 38.0 (what current offers), not 42.1 from the lingering higher one.
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write_meta_abi(r, "libgpg-error", "1.51", 4, &[], &[("libgpg-error.so.0", Some("38.0"))]);
+        write_meta_abi(r, "libgpg-error", "1.61", 1, &[], &[("libgpg-error.so.0", Some("42.1"))]);
+        write_targets(r, &[("libgpg-error", "lib", "1.51", 4)]);
+        let wanted = std::iter::once("libgpg-error.so.0".to_string()).collect();
+        let dev = dev_soname_abi(r, &wanted);
+        assert_eq!(dev.get("libgpg-error.so.0"), Some(&Some("38.0".to_string())));
+    }
+
+    #[test]
+    fn latest_soname_floors_honors_pins_toml_in_closure_store() {
+        // The closure-store side of the gate: gnupg's current build (rel 1)
+        // floors >=42.1; a lingering rel 2 floors >=99.9. pins.toml names
+        // rel 1, so the floor read is 42.1, not the stale 99.9.
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write_meta_abi(r, "gnupg", "2.5.20", 1, &[("libgpg-error.so.0", ">=42.1")], &[]);
+        write_meta_abi(r, "gnupg", "2.5.20", 2, &[("libgpg-error.so.0", ">=99.9")], &[]);
+        write_pins_toml(r, &[("gnupg", "2.5.20", 1)]);
+        let floors = latest_soname_floors(r, "gnupg");
+        assert_eq!(floors.get("libgpg-error.so.0"), Some(&"42.1".to_string()));
     }
 }
