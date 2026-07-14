@@ -705,38 +705,6 @@ impl Journal {
         Ok(())
     }
 
-    /// Idempotent backstop for the create-after-publish race in
-    /// `hold_on_unbacked_peer`: a `WaitingOnTarget` hold opened a hair *after*
-    /// its awaited peer reached `Proposed` misses the `advance_target_state` ->
-    /// `auto_resolve_waiters_for` event (that event already fired, before the
-    /// block existed) and would otherwise stay stuck forever, freezing the
-    /// whole dependency cone behind it. Re-scan every open `WaitingOnTarget`
-    /// hold and resolve those whose awaited peer is ALREADY `Proposed`,
-    /// returning each parent target to `Pending`. The event path handles the
-    /// common case; this is the scan the campaign loop runs whenever it would
-    /// otherwise go idle, so a missed event self-heals on the next pass rather
-    /// than requiring an operator retry. Returns the number of distinct peers
-    /// whose waiters were resolved (0 == nothing to do).
-    pub fn resolve_satisfied_peer_holds(&self) -> Result<usize, Error> {
-        let tx = self.conn.unchecked_transaction()?;
-        let peers: Vec<TargetId> = {
-            let mut stmt = tx.prepare(
-                "SELECT DISTINCT b.waiting_for_target_id \
-                 FROM blocks b JOIN targets t ON t.id = b.waiting_for_target_id \
-                 WHERE b.state = 'open' AND b.kind = 'waiting_on_target' \
-                   AND b.waiting_for_target_id IS NOT NULL \
-                   AND t.state = 'proposed'",
-            )?;
-            stmt.query_map([], |row| row.get::<_, TargetId>(0))?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        for peer in &peers {
-            self.auto_resolve_waiters_for(&tx, peer)?;
-        }
-        tx.commit()?;
-        Ok(peers.len())
-    }
-
     /// True if adding a `WaitingOnTarget` block whose parent is
     /// `from` and whose `waiting_for_target_id` is `to` would
     /// create a cycle in the wait-graph. Walks the chain from `to`
@@ -4920,53 +4888,6 @@ mod tests {
         let x_after = j.get_target(&x).unwrap().unwrap();
         assert_eq!(x_after.state, TargetState::Pending);
         assert!(x_after.blocked_on.is_none());
-    }
-
-    #[test]
-    fn resolve_satisfied_peer_holds_heals_a_hold_created_after_peer_published() {
-        let j = open();
-        let c = seed_closure(&j);
-        let x = seed_target(&j, &c, "x");
-        let y = seed_target(&j, &c, "y");
-        // The race: y reaches Proposed FIRST, when no waiter exists yet, so
-        // auto_resolve_waiters_for(y) is a no-op...
-        j.advance_target_state(&y, TargetState::Proposed).unwrap();
-        // ...then x's hold on y is opened -- it missed the publish event and
-        // would otherwise stay stuck forever.
-        j.open_block(&NewBlock {
-            target_id: Some(x.clone()),
-            closure_id: None,
-            kind: BlockKind::WaitingOnTarget,
-            summary: "x waits on y".into(),
-            detail: "auto".into(),
-            attempts_ladder: "[]".into(),
-            waiting_for_target_id: Some(y.clone()),
-        }).unwrap();
-        assert_eq!(j.get_target(&x).unwrap().unwrap().state, TargetState::Blocked);
-        // The backstop re-scan heals it: y is already Proposed.
-        assert_eq!(j.resolve_satisfied_peer_holds().unwrap(), 1);
-        let x_after = j.get_target(&x).unwrap().unwrap();
-        assert_eq!(x_after.state, TargetState::Pending);
-        assert!(x_after.blocked_on.is_none());
-    }
-
-    #[test]
-    fn resolve_satisfied_peer_holds_leaves_holds_whose_peer_is_unpublished() {
-        let j = open();
-        let c = seed_closure(&j);
-        let x = seed_target(&j, &c, "x");
-        let y = seed_target(&j, &c, "y"); // y stays unpublished (not Proposed)
-        j.open_block(&NewBlock {
-            target_id: Some(x.clone()),
-            closure_id: None,
-            kind: BlockKind::WaitingOnTarget,
-            summary: "x waits on y".into(),
-            detail: "auto".into(),
-            attempts_ladder: "[]".into(),
-            waiting_for_target_id: Some(y.clone()),
-        }).unwrap();
-        assert_eq!(j.resolve_satisfied_peer_holds().unwrap(), 0);
-        assert_eq!(j.get_target(&x).unwrap().unwrap().state, TargetState::Blocked);
     }
 
     #[test]
