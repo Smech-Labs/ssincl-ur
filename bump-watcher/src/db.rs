@@ -1,13 +1,18 @@
-//! Dedup state: which (consumer, provider, provider-nvr) drifts we have
-//! already seeded a rebuild for. Keeps the reconcile loop from re-seeding
+//! Dedup state: which (consumer, provider, provider-nvr, closure) drifts we
+//! have already seeded a rebuild for. Keeps the reconcile loop from re-seeding
 //! (and re-release-bumping) the same stale consumer every scan. A consumer
 //! is seeded again only when the provider bumps to a new N-V-R (a fresh
 //! signature) -- or, once it is rebuilt, the drift clears and never recurs.
+//!
+//! The closure is part of the key so a consumer that moves registries
+//! (base -> common) re-seeds into the new registry's closure: its owning
+//! closure changes (`abi-rebuilds-base` -> `abi-rebuilds-common`), a fresh
+//! key, rather than being suppressed by the pre-move record.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 pub struct Db {
     conn: Connection,
@@ -40,6 +45,44 @@ impl Db {
     }
 
     fn init(conn: Connection) -> Result<Self, String> {
+        // Migrate a legacy table whose UNIQUE was the 3-column drift
+        // signature: rebuild it with the destination closure folded into
+        // the key, preserving every recorded seed (the `closure` column
+        // already exists, so the copy is lossless). Detected off the
+        // stored CREATE text -- a legacy DDL lacks the widened key.
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='seeded'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("inspect schema: {e}"))?;
+        if existing
+            .as_deref()
+            .is_some_and(|sql| !sql.contains("provider_nvr, closure"))
+        {
+            conn.execute_batch(
+                "ALTER TABLE seeded RENAME TO seeded_legacy;
+                 CREATE TABLE seeded (
+                     consumer          TEXT NOT NULL,
+                     provider          TEXT NOT NULL,
+                     provider_nvr      TEXT NOT NULL,
+                     soname            TEXT NOT NULL,
+                     closure           TEXT NOT NULL,
+                     target_id         TEXT NOT NULL,
+                     release_bumped_to INTEGER,
+                     seeded_at         INTEGER NOT NULL,
+                     UNIQUE(consumer, provider, provider_nvr, closure)
+                 );
+                 INSERT OR IGNORE INTO seeded
+                   (consumer, provider, provider_nvr, soname, closure, target_id, release_bumped_to, seeded_at)
+                   SELECT consumer, provider, provider_nvr, soname, closure, target_id, release_bumped_to, seeded_at
+                     FROM seeded_legacy;
+                 DROP TABLE seeded_legacy;",
+            )
+            .map_err(|e| format!("migrate schema: {e}"))?;
+        }
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS seeded (
                  consumer          TEXT NOT NULL,
@@ -50,7 +93,7 @@ impl Db {
                  target_id         TEXT NOT NULL,
                  release_bumped_to INTEGER,
                  seeded_at         INTEGER NOT NULL,
-                 UNIQUE(consumer, provider, provider_nvr)
+                 UNIQUE(consumer, provider, provider_nvr, closure)
              );",
         )
         .map_err(|e| format!("init schema: {e}"))?;
@@ -58,17 +101,20 @@ impl Db {
     }
 
     /// True when a rebuild for exactly this (consumer, provider,
-    /// provider-nvr) signature was already seeded.
+    /// provider-nvr, closure) signature was already seeded. The closure
+    /// scopes the dedup to the destination registry, so a consumer that
+    /// moved registries re-seeds into its new closure.
     pub fn already_seeded(
         &self,
         consumer: &str,
         provider: &str,
         provider_nvr: &str,
+        closure: &str,
     ) -> Result<bool, String> {
         self.conn
             .query_row(
-                "SELECT 1 FROM seeded WHERE consumer=?1 AND provider=?2 AND provider_nvr=?3",
-                (consumer, provider, provider_nvr),
+                "SELECT 1 FROM seeded WHERE consumer=?1 AND provider=?2 AND provider_nvr=?3 AND closure=?4",
+                (consumer, provider, provider_nvr, closure),
                 |_| Ok(()),
             )
             .map(|_| true)
@@ -79,7 +125,7 @@ impl Db {
     }
 
     /// Record a seeded rebuild. Idempotent on the (consumer, provider,
-    /// provider-nvr) key -- a duplicate signature is ignored.
+    /// provider-nvr, closure) key -- a duplicate signature is ignored.
     pub fn record(&self, rec: &SeedRecord<'_>) -> Result<(), String> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -113,20 +159,53 @@ mod tests {
     #[test]
     fn record_then_dedups_on_signature() {
         let db = Db::open_in_memory().unwrap();
-        assert!(!db.already_seeded("gnutls", "nettle", "4.0-2").unwrap());
+        assert!(!db.already_seeded("gnutls", "nettle", "4.0-2", "abi-rebuilds-base").unwrap());
         db.record(&SeedRecord {
             consumer: "gnutls",
             provider: "nettle",
             provider_nvr: "4.0-2",
             soname: "libhogweed.so.6",
-            closure: "abi-rebuilds",
+            closure: "abi-rebuilds-base",
             target_id: "01AAA",
             release_bumped_to: Some(10),
         })
         .unwrap();
-        assert!(db.already_seeded("gnutls", "nettle", "4.0-2").unwrap());
+        assert!(db.already_seeded("gnutls", "nettle", "4.0-2", "abi-rebuilds-base").unwrap());
         // A different provider N-V-R (a later bump) is a fresh signature.
-        assert!(!db.already_seeded("gnutls", "nettle", "4.1-1").unwrap());
+        assert!(!db.already_seeded("gnutls", "nettle", "4.1-1", "abi-rebuilds-base").unwrap());
+    }
+
+    #[test]
+    fn same_drift_different_closure_is_not_deduped() {
+        // A consumer moved base -> common: same drift signature, new
+        // owning closure. The pre-move record must NOT suppress a rebuild
+        // into the common closure.
+        let db = Db::open_in_memory().unwrap();
+        db.record(&SeedRecord {
+            consumer: "openssh",
+            provider: "openssl",
+            provider_nvr: "3.5.6-1",
+            soname: "libssl.so.3",
+            closure: "abi-rebuilds-base",
+            target_id: "01OLD",
+            release_bumped_to: Some(2),
+        })
+        .unwrap();
+        assert!(db.already_seeded("openssh", "openssl", "3.5.6-1", "abi-rebuilds-base").unwrap());
+        assert!(!db.already_seeded("openssh", "openssl", "3.5.6-1", "abi-rebuilds-common").unwrap());
+        // And the common-closure seed can be recorded (the old 3-column
+        // UNIQUE would have silently dropped it as a duplicate).
+        db.record(&SeedRecord {
+            consumer: "openssh",
+            provider: "openssl",
+            provider_nvr: "3.5.6-1",
+            soname: "libssl.so.3",
+            closure: "abi-rebuilds-common",
+            target_id: "01NEW",
+            release_bumped_to: Some(1),
+        })
+        .unwrap();
+        assert!(db.already_seeded("openssh", "openssl", "3.5.6-1", "abi-rebuilds-common").unwrap());
     }
 
     #[test]
@@ -137,12 +216,72 @@ mod tests {
             provider: "nettle",
             provider_nvr: "4.0-2",
             soname: "libnettle.so.8",
-            closure: "abi-rebuilds",
+            closure: "abi-rebuilds-base",
             target_id: "01AAA",
             release_bumped_to: Some(10),
         };
         db.record(&rec).unwrap();
         db.record(&rec).unwrap(); // no error, no duplicate
-        assert!(db.already_seeded("gnutls", "nettle", "4.0-2").unwrap());
+        assert!(db.already_seeded("gnutls", "nettle", "4.0-2", "abi-rebuilds-base").unwrap());
+    }
+
+    #[test]
+    fn migrates_legacy_three_col_unique_preserving_rows_and_widening_key() {
+        // A v1 DB: the drift-signature-only UNIQUE, one recorded seed.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE seeded (
+                 consumer TEXT NOT NULL, provider TEXT NOT NULL,
+                 provider_nvr TEXT NOT NULL, soname TEXT NOT NULL,
+                 closure TEXT NOT NULL, target_id TEXT NOT NULL,
+                 release_bumped_to INTEGER, seeded_at INTEGER NOT NULL,
+                 UNIQUE(consumer, provider, provider_nvr)
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO seeded VALUES
+             ('openssh','openssl','3.5.6-1','libssl.so.3','abi-rebuilds','01OLD',2,123)",
+            [],
+        )
+        .unwrap();
+
+        let db = Db::init(conn).unwrap();
+        // The legacy row survived the migration.
+        assert!(db.already_seeded("openssh", "openssl", "3.5.6-1", "abi-rebuilds").unwrap());
+        // The widened key is now in force: the same drift in a different
+        // closure is a fresh signature (was impossible under v1).
+        assert!(!db.already_seeded("openssh", "openssl", "3.5.6-1", "abi-rebuilds-common").unwrap());
+        db.record(&SeedRecord {
+            consumer: "openssh",
+            provider: "openssl",
+            provider_nvr: "3.5.6-1",
+            soname: "libssl.so.3",
+            closure: "abi-rebuilds-common",
+            target_id: "01NEW",
+            release_bumped_to: Some(1),
+        })
+        .unwrap();
+        assert!(db.already_seeded("openssh", "openssl", "3.5.6-1", "abi-rebuilds-common").unwrap());
+    }
+
+    #[test]
+    fn migration_is_idempotent_on_an_already_widened_db() {
+        // Re-opening a v2 DB (already-widened key) must not migrate again
+        // or lose rows.
+        let db = Db::open_in_memory().unwrap();
+        db.record(&SeedRecord {
+            consumer: "gnutls",
+            provider: "nettle",
+            provider_nvr: "4.0-2",
+            soname: "libhogweed.so.6",
+            closure: "abi-rebuilds-base",
+            target_id: "01AAA",
+            release_bumped_to: Some(10),
+        })
+        .unwrap();
+        // init again over the same connection is a no-op create.
+        let db = Db::init(db.conn).unwrap();
+        assert!(db.already_seeded("gnutls", "nettle", "4.0-2", "abi-rebuilds-base").unwrap());
     }
 }

@@ -115,15 +115,19 @@ impl Reconciler {
         for d in &stale {
             let provider = d.bumped_provider.as_deref().unwrap_or("");
             let provider_nvr = d.provider_nvr.as_deref().unwrap_or("");
-            if db.already_seeded(&d.recipe, provider, provider_nvr)? {
-                summary.skipped += 1;
-                continue;
-            }
+            // Resolve the owning layer first: its closure is part of the
+            // dedup key, so a consumer that moved registries (base ->
+            // common) re-seeds into the new registry's closure instead of
+            // being suppressed by its pre-move record.
             let Some(&li) = owner.get(d.recipe.as_str()) else {
                 summary.notes.push(format!("{}: no owning layer, cannot seed", d.recipe));
                 continue;
             };
             let layer = &self.layers[li];
+            if db.already_seeded(&d.recipe, provider, provider_nvr, &layer.closure)? {
+                summary.skipped += 1;
+                continue;
+            }
             if dry_run {
                 if redone.insert(d.recipe.as_str()) {
                     summary.seeded += 1;
@@ -349,6 +353,6 @@ mod tests {
         assert!(seeder.redos.borrow().is_empty());
         assert!(seeder.closures.borrow().is_empty());
         // Nothing recorded, so a real pass would still seed.
-        assert!(!db.already_seeded("gnutls", "nettle", "4.0-2").unwrap());
+        assert!(!db.already_seeded("gnutls", "nettle", "4.0-2", "abi-rebuilds").unwrap());
     }
 }
