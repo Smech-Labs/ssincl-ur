@@ -1168,35 +1168,48 @@ fn with_strip_toolchain(
     deps
 }
 
-/// Pins for the cross-recipe `needed` pass, with the two names that must not be
-/// hard-pinned to an in-flight closure N-V-R filtered out:
+/// Pins with the recipe's own **self-pin** and every **injected build tool**
+/// dropped, so those names resolve to the newest available build (soft) instead
+/// of hard-pinning to a bumped-but-unbuilt closure N-V-R.
 ///
-/// - The recipe's own **self-pin** (mirrors the host_only pass): a package that
-///   is itself a build input pins its target N-V-R, which is the build that does
-///   not exist yet.
-/// - The **injected strip toolchain** (`elfutils`/debugedit): `with_strip_toolchain`
-///   layers it onto every build, but designer does not model it in the closure
-///   graph and so cannot topo-order it ahead of consumers. Hard-pinning the
-///   injected tool to a bumped-but-unbuilt closure peer (or to elfutils building
-///   itself) would wedge the member. It is dropped only when injected -- a
-///   genuine `[build_deps].needed` on elfutils keeps its hard pin, since designer
-///   orders that build first.
-///
-/// A dropped name falls through to the newest available build (soft), the same
-/// resolution `hard_pin_unbacked` treats as backed.
+/// Dispatcher-injected tools -- the strip toolchain (`elfutils`/debugedit) and a
+/// probe's build-system tools (`autoconf`, `pkgconf`, `meson`, ...) -- are not
+/// declared in the recipe, so designer does not model them in the closure graph
+/// and cannot topo-order them ahead of the member. Hard-pinning one to a closure
+/// peer that was release-bumped in the same wave (or to the tool building
+/// itself) would wedge the member with `PinUnbacked`. A dropped name falls
+/// through to the newest built tool, the resolution `hard_pin_unbacked` treats
+/// as backed. A genuine `[build_deps]` on the same name keeps its hard pin in
+/// the `needed` pass, since designer orders that build first.
+fn injected_tool_pins(
+    pins: &BTreeMap<String, (String, u32)>,
+    recipe_name: &str,
+    injected: &[String],
+) -> BTreeMap<String, (String, u32)> {
+    pins.iter()
+        .filter(|(k, _)| k.as_str() != recipe_name)
+        .filter(|(k, _)| !injected.iter().any(|t| t == k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// Pins for the cross-recipe `needed` pass. The strip toolchain is injected onto
+/// every build by `with_strip_toolchain` when stripping is on and the recipe
+/// does not already declare it as a genuine build-dep; that injected case is the
+/// only name dropped beyond the self-pin. See [`injected_tool_pins`].
 fn needed_pass_pins(
     pins: &BTreeMap<String, (String, u32)>,
     recipe_name: &str,
     genuine_deps: &[String],
     strip: autobuilder_core::StripPolicy,
 ) -> BTreeMap<String, (String, u32)> {
-    let strip_injected =
-        strip.is_on() && !genuine_deps.iter().any(|d| d == STRIP_TOOLCHAIN_PKG);
-    pins.iter()
-        .filter(|(k, _)| k.as_str() != recipe_name)
-        .filter(|(k, _)| !(strip_injected && k.as_str() == STRIP_TOOLCHAIN_PKG))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
+    let injected: Vec<String> =
+        if strip.is_on() && !genuine_deps.iter().any(|d| d == STRIP_TOOLCHAIN_PKG) {
+            vec![STRIP_TOOLCHAIN_PKG.to_string()]
+        } else {
+            Vec::new()
+        };
+    injected_tool_pins(pins, recipe_name, &injected)
 }
 
 /// Per-build strip policy, conditioned on the strip toolchain actually
@@ -1629,9 +1642,18 @@ fn assemble_sysroot_if_needed(
         tool_chain.push(stage0.root.as_path());
         // Host semantics: a build-system tool is run, not linked, so take
         // its bin/data/lib and never its dev.
-        let tool_install = install_specs_filtered(probe_tools, &tool_chain, host_subpkg, pins)?;
+        //
+        // Probe tools are injected by the detected probe, not declared by the
+        // recipe, so designer does not model them in the closure graph and
+        // cannot topo-order them ahead of the member. Resolve them (and the
+        // self-pin) soft so a bumped-but-unbuilt closure N-V-R -- e.g. pkgconf
+        // release-bumped in the same wave, or the tool building itself -- falls
+        // through to the newest built tool instead of failing PinUnbacked. Same
+        // treatment the needed pass gives the injected strip toolchain.
+        let tool_pins = injected_tool_pins(pins, recipe.name.as_str(), probe_tools);
+        let tool_install = install_specs_filtered(probe_tools, &tool_chain, host_subpkg, &tool_pins)?;
         if enforce_hard_pins {
-            let unbacked = hard_pin_unbacked(probe_tools, &tool_chain, pins)?;
+            let unbacked = hard_pin_unbacked(probe_tools, &tool_chain, &tool_pins)?;
             if !unbacked.is_empty() {
                 return Err(Error::PinUnbacked {
                     message: format!(
@@ -1649,7 +1671,7 @@ fn assemble_sysroot_if_needed(
                     stage_repos: &tool_chain,
                     install: &tool_install,
                     sysroot: &sysroot_dir,
-                    pins,
+                    pins: &tool_pins,
                     soft_pins: pins_soft,
                 },
             )
@@ -3565,6 +3587,36 @@ mod tests {
         pins.insert("elfutils".to_string(), ("0.195".to_string(), 12));
         let got = needed_pass_pins(&pins, "bzip2", &[], autobuilder_core::StripPolicy::Off);
         assert_eq!(got.get("elfutils"), Some(&("0.195".to_string(), 12)));
+    }
+
+    #[test]
+    fn injected_tool_pins_drops_injected_probe_tools_and_self() {
+        // The autotools probe injects [autoconf, pkgconf, m4]; when pkgconf is
+        // release-bumped in the same closure its pin is unbuilt. The injected
+        // set (and the self-pin) resolve soft so the member falls through to the
+        // newest built tool instead of failing PinUnbacked.
+        let mut pins: BTreeMap<String, (String, u32)> = BTreeMap::new();
+        pins.insert("pkgconf".to_string(), ("3.0.3".to_string(), 2));
+        pins.insert("m4".to_string(), ("1.4.19".to_string(), 3));
+        pins.insert("zlib".to_string(), ("1.3.2".to_string(), 13));
+        let injected = vec!["autoconf".to_string(), "pkgconf".to_string(), "m4".to_string()];
+        let got = injected_tool_pins(&pins, "zlib", &injected);
+        assert!(!got.contains_key("zlib"), "self-pin dropped");
+        assert!(!got.contains_key("pkgconf"), "injected probe tool dropped");
+        assert!(!got.contains_key("m4"), "injected probe tool dropped");
+        assert!(got.is_empty(), "every name was self or injected: {got:?}");
+    }
+
+    #[test]
+    fn injected_tool_pins_keeps_a_genuine_peer_pin() {
+        // Only pkgconf is an injected probe tool here; a genuine peer (openssl)
+        // keeps its hard pin so designer's ordering still holds.
+        let mut pins: BTreeMap<String, (String, u32)> = BTreeMap::new();
+        pins.insert("pkgconf".to_string(), ("3.0.3".to_string(), 2));
+        pins.insert("openssl".to_string(), ("3.5.7".to_string(), 3));
+        let got = injected_tool_pins(&pins, "curl", &["pkgconf".to_string()]);
+        assert!(!got.contains_key("pkgconf"), "injected probe tool dropped");
+        assert_eq!(got.get("openssl"), Some(&("3.5.7".to_string(), 3)), "genuine peer kept");
     }
 
     #[test]
