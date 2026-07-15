@@ -1168,6 +1168,37 @@ fn with_strip_toolchain(
     deps
 }
 
+/// Pins for the cross-recipe `needed` pass, with the two names that must not be
+/// hard-pinned to an in-flight closure N-V-R filtered out:
+///
+/// - The recipe's own **self-pin** (mirrors the host_only pass): a package that
+///   is itself a build input pins its target N-V-R, which is the build that does
+///   not exist yet.
+/// - The **injected strip toolchain** (`elfutils`/debugedit): `with_strip_toolchain`
+///   layers it onto every build, but designer does not model it in the closure
+///   graph and so cannot topo-order it ahead of consumers. Hard-pinning the
+///   injected tool to a bumped-but-unbuilt closure peer (or to elfutils building
+///   itself) would wedge the member. It is dropped only when injected -- a
+///   genuine `[build_deps].needed` on elfutils keeps its hard pin, since designer
+///   orders that build first.
+///
+/// A dropped name falls through to the newest available build (soft), the same
+/// resolution `hard_pin_unbacked` treats as backed.
+fn needed_pass_pins(
+    pins: &BTreeMap<String, (String, u32)>,
+    recipe_name: &str,
+    genuine_deps: &[String],
+    strip: autobuilder_core::StripPolicy,
+) -> BTreeMap<String, (String, u32)> {
+    let strip_injected =
+        strip.is_on() && !genuine_deps.iter().any(|d| d == STRIP_TOOLCHAIN_PKG);
+    pins.iter()
+        .filter(|(k, _)| k.as_str() != recipe_name)
+        .filter(|(k, _)| !(strip_injected && k.as_str() == STRIP_TOOLCHAIN_PKG))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
 /// Per-build strip policy, conditioned on the strip toolchain actually
 /// having been provisioned. `with_strip_toolchain` layers elfutils from
 /// stage-dev into every sysroot once it exists there; when the assembled
@@ -1435,7 +1466,8 @@ fn assemble_sysroot_if_needed(
     // already installs every seed dev, so the seed buildroot keeps the
     // overlay-only enumeration -- widening it there would pull Fedora-named
     // subpkgs against our names and resolve incompletely.
-    let cross_deps = with_strip_toolchain(collect_registry_closure(recipe), strip);
+    let genuine_deps = collect_registry_closure(recipe);
+    let cross_deps = with_strip_toolchain(genuine_deps.clone(), strip);
     let mut chain: Vec<&Path> = overlay_repos.clone();
     chain.push(stage0.root.as_path());
     let enum_repos: Vec<&Path> = if wholesale_floor {
@@ -1443,9 +1475,13 @@ fn assemble_sysroot_if_needed(
     } else {
         chain.clone()
     };
-    let dev_install = build_dep_install_specs(&cross_deps, &enum_repos, pins)?;
+    // Resolve the INJECTED strip toolchain (and the self-pin) soft -- see
+    // needed_pass_pins -- so a bumped-but-unbuilt elfutils N-V-R does not wedge
+    // the member.
+    let dev_pins = needed_pass_pins(pins, recipe.name.as_str(), &genuine_deps, strip);
+    let dev_install = build_dep_install_specs(&cross_deps, &enum_repos, &dev_pins)?;
     if enforce_hard_pins {
-        let unbacked = hard_pin_unbacked(&cross_deps, &enum_repos, pins)?;
+        let unbacked = hard_pin_unbacked(&cross_deps, &enum_repos, &dev_pins)?;
         if !unbacked.is_empty() {
             return Err(Error::PinUnbacked {
                 message: format!(
@@ -1463,7 +1499,10 @@ fn assemble_sysroot_if_needed(
                 stage_repos: &chain,
                 install: &dev_install,
                 sysroot: &sysroot_dir,
-                pins,
+                // Same injected-tool/self-pin-dropped map the enumeration used,
+                // so assembly resolves the strip toolchain to the newest built
+                // elfutils instead of the unbuilt pinned N-V-R.
+                pins: &dev_pins,
                 soft_pins: pins_soft,
             },
         )
@@ -3479,6 +3518,56 @@ mod tests {
     }
 
     #[test]
+    fn needed_pass_pins_drops_injected_strip_toolchain() {
+        // elfutils is NOT a genuine build-dep here, so with_strip_toolchain
+        // injected it. Bumping elfutils in the closure stamps its pin at an
+        // unbuilt N-V-R; the injected tool must resolve soft (pin dropped) so
+        // the member falls through to the newest built elfutils instead of
+        // failing PinUnbacked. A genuine peer pin (zlib) is untouched.
+        let mut pins: BTreeMap<String, (String, u32)> = BTreeMap::new();
+        pins.insert("elfutils".to_string(), ("0.195".to_string(), 12));
+        pins.insert("zlib".to_string(), ("1.3.2".to_string(), 13));
+        let genuine = vec!["zlib".to_string()];
+        let got = needed_pass_pins(&pins, "bzip2", &genuine, autobuilder_core::StripPolicy::Separate);
+        assert!(!got.contains_key("elfutils"), "injected strip toolchain pin must be dropped");
+        assert_eq!(got.get("zlib"), Some(&("1.3.2".to_string(), 13)), "genuine peer pin kept");
+    }
+
+    #[test]
+    fn needed_pass_pins_keeps_genuine_elfutils_pin() {
+        // elfutils IS a declared build-dep, so it is not the injected tool:
+        // keep its hard pin (designer topo-orders that build first).
+        let mut pins: BTreeMap<String, (String, u32)> = BTreeMap::new();
+        pins.insert("elfutils".to_string(), ("0.195".to_string(), 12));
+        let genuine = vec!["elfutils".to_string()];
+        let got = needed_pass_pins(&pins, "systemd", &genuine, autobuilder_core::StripPolicy::Separate);
+        assert_eq!(got.get("elfutils"), Some(&("0.195".to_string(), 12)), "genuine dep keeps hard pin");
+    }
+
+    #[test]
+    fn needed_pass_pins_drops_self_pin_for_elfutils_building_itself() {
+        // elfutils building itself: the injected strip toolchain IS the recipe.
+        // Both the self-pin filter and the injected-tool filter drop it, so it
+        // resolves to the prior built elfutils rather than pinning its own
+        // unbuilt bump.
+        let mut pins: BTreeMap<String, (String, u32)> = BTreeMap::new();
+        pins.insert("elfutils".to_string(), ("0.195".to_string(), 12));
+        let got = needed_pass_pins(&pins, "elfutils", &[], autobuilder_core::StripPolicy::Separate);
+        assert!(got.is_empty(), "elfutils self-pin must not be honored: {got:?}");
+    }
+
+    #[test]
+    fn needed_pass_pins_keeps_injected_pin_when_stripping_off() {
+        // Stripping off -> no strip toolchain injected -> nothing special to
+        // drop (other than the self-pin). An elfutils pin here is a genuine
+        // dep and is kept.
+        let mut pins: BTreeMap<String, (String, u32)> = BTreeMap::new();
+        pins.insert("elfutils".to_string(), ("0.195".to_string(), 12));
+        let got = needed_pass_pins(&pins, "bzip2", &[], autobuilder_core::StripPolicy::Off);
+        assert_eq!(got.get("elfutils"), Some(&("0.195".to_string(), 12)));
+    }
+
+    #[test]
     fn hard_pin_unbacked_backed_by_any_repo_in_chain() {
         // The pin is absent from the overlay but present in the buildroot
         // (prior stage) -> backed by the chain, not flagged.
@@ -3800,8 +3889,8 @@ mod tests {
             StripPolicy::Separate
         );
         // fleet switch off: stays off regardless.
-        assert_eq!(effective_strip(StripPolicy::Off, true), StripPolicy::Off);
-        assert_eq!(effective_strip(StripPolicy::Off, false), StripPolicy::Off);
+        assert_eq!(effective_strip(StripPolicy::Off, true), autobuilder_core::StripPolicy::Off);
+        assert_eq!(effective_strip(StripPolicy::Off, false), autobuilder_core::StripPolicy::Off);
     }
 
     #[test]
