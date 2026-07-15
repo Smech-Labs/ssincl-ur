@@ -227,3 +227,30 @@ fn empty_repo_reports_no_drift() {
     assert!(repo_abi.recipes.is_empty());
     assert!(compute_drift(&repo_abi, &RepoAbi::default()).is_empty());
 }
+
+#[test]
+fn pinned_read_unions_every_subpkg_and_ignores_other_nvrs() {
+    // The pinned N-V-R spans multiple subpackages (bin + lib); its ABI surface
+    // is their union. An older release of the same recipe lingers on disk with
+    // a different soname and must not leak in -- the targeted per-subpkg descent
+    // reads only the pinned <version>/<release>, never the recipe's history.
+    let base = tempfile::tempdir().unwrap();
+    // Pinned build 2.0-1: lib provides libfoo.so.5, bin requires libbar.so.1.
+    write_pkg(base.path(), &manifest("foo", "lib", "2.0", 1, &["libfoo.so.5"], &[]));
+    write_pkg(base.path(), &manifest("foo", "bin", "2.0", 1, &[], &["libbar.so.1"]));
+    // Superseded 1.0-1 still on disk with the OLD soname.
+    write_pkg(base.path(), &manifest("foo", "lib", "1.0", 1, &["libfoo.so.4"], &[]));
+
+    let winners = pins(&[("foo", "2.0-1")]);
+    let (repo_abi, notes) = RepoAbi::load_pinned_chain(&[base.path()], &winners);
+    assert!(notes.is_empty(), "unexpected notes: {notes:?}");
+
+    let foo = &repo_abi.recipes["foo"];
+    assert_eq!(foo.version, "2.0");
+    assert_eq!(foo.release, 1);
+    // Union across both pinned subpkgs.
+    assert!(foo.provides.iter().any(|s| s.wire() == "libfoo.so.5"), "lib subpkg missing");
+    assert!(foo.requires.iter().any(|s| s.wire() == "libbar.so.1"), "bin subpkg missing");
+    // The old release's soname is not read.
+    assert!(!foo.provides.iter().any(|s| s.wire() == "libfoo.so.4"), "old N-V-R leaked in");
+}

@@ -235,13 +235,34 @@ impl RepoAbi {
 
 /// Every pkg-meta under `dir` (a `pkgs/<recipe>` tree) at exactly `(version,
 /// release)`. Empty when that build is not present.
+///
+/// The N-V-R is encoded in the path
+/// (`pkgs/<recipe>/<subpkg>/<version>/<release>/<arch>/pkg-meta`), so this
+/// descends straight into each subpackage's pinned `<version>/<release>`
+/// directory instead of walking -- and parsing -- the recipe's entire build
+/// history. A live Base carries thousands of superseded pkg-meta per recipe;
+/// reading only the pinned N-V-R keeps a reconcile pass proportional to the
+/// winner set, not to accumulated disk history. The manifest-field check is
+/// kept as the source of truth for the returned set.
 fn read_pinned_metas(dir: &Path, version: &str, release: u32) -> Vec<Manifest> {
-    repo_layout::pkg_meta_paths(dir)
-        .filter_map(Result::ok)
-        .filter_map(|p| std::fs::read(&p).ok())
-        .filter_map(|b| pkg_format::parse(&b).ok())
-        .filter(|m| m.package.version == version && m.package.release == release)
-        .collect()
+    let release_dir = release.to_string();
+    let Ok(subpkgs) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for sub in subpkgs.flatten() {
+        let nvr_dir = sub.path().join(version).join(&release_dir);
+        for path in repo_layout::pkg_meta_paths(&nvr_dir).filter_map(Result::ok) {
+            if let Ok(bytes) = std::fs::read(&path) {
+                if let Ok(m) = pkg_format::parse(&bytes) {
+                    if m.package.version == version && m.package.release == release {
+                        out.push(m);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Every pkg-meta for `recipe` across the whole `chain`, unfiltered.

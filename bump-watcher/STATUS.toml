@@ -2,8 +2,27 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/bump-watcher.md"
 progress_pct = 90
-last_updated = "2026-07-14"
+last_updated = "2026-07-15"
 notes = """
+2026-07-15 (reconcile scan cost cut ~6.5x -- targeted pinned-N-V-R read):
+each pass re-parsed a recipe's ENTIRE pkgs history to keep one pinned build.
+read_pinned_metas walked pkgs/<recipe>/ recursively (all subpkgs, versions,
+releases, arches) and filtered by (version,release) in memory. On live /data
+that is ~24.5k pkg-meta (450 MB, Base alone ~19k historical builds) parsed
+every 900s to find 0 drift -- and it GREW with every landed build (pkg-meta
+is never deleted), so passes got slower over time. This was the periodic
+100%-of-one-core spike observed live. Fix (src/lib.rs): descend straight into
+each subpkg's pinned <version>/<release> dir (the N-V-R is in the path) rather
+than walking history; the manifest-field check is retained as the returned-set
+source of truth. A/B on identical warm cache, live /data: OLD 113.0s user CPU
+/ pass -> NEW 17.5s (-85%). Cost is now proportional to the winner set, not to
+accumulated disk history. 1 new integration test (multi-subpkg union at pinned
+N-V-R, old release on disk ignored); 19 unit + 9 integration green, clippy
+clean. NOTE: the deeper direction is to source the current pkg-meta set from
+metadata/targets.json rather than any pkgs/ tree-walk (see
+[[registry-authoritative-vs-pkgs-reality]] / targets.json-authoritative note) --
+that would drop the walk entirely; out of scope for this CPU-relief fix.
+
 2026-07-14 (dispatch.toml schema drift -- registry->repo mapping moved
 repo-side): the config-driven `watch` parser required a per-registry
 `default_stage_repo`, but the dispatcher retired that field. The
