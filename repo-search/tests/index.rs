@@ -240,6 +240,38 @@ fn publish_delta_indexes_one_target() {
 }
 
 #[test]
+fn reconcile_tolerates_malformed_pkg_meta() {
+    let (_d, repo_root, _r) = fixture();
+    let db = open_in_memory().unwrap();
+
+    // A published artifact with an invalid meta field (homepage has a single
+    // slash) fails to parse -- mirrors a fixed recipe whose old built pkg-meta
+    // still lingers in the repo.
+    let bad = repo_root.join("pkgs/zzz-broken/main/1.0/1/x86_64");
+    fs::create_dir_all(&bad).unwrap();
+    let mut body = pkg_meta("zzz-broken", "1.0", &["/usr/bin/zzz"], &[], &[]);
+    body.push_str("\n[meta]\ndescription = \"broken\"\nhomepage = \"https:/broken\"\n");
+    fs::write(bad.join("pkg-meta"), body).unwrap();
+
+    // The malformed file is counted but does not abort the walk: both good
+    // packages still index.
+    let s = reconcile(&db, "stage0", &repo_root).unwrap();
+    assert_eq!(s.indexed, 2);
+    assert_eq!(s.malformed, 1);
+
+    let mut q = Query::new("/usr/bin/bar");
+    q.kinds = vec![Kind::File];
+    assert!(!search(&db, &q).unwrap().is_empty());
+
+    // The malformed content is watermarked, so a second pass skips it -- no
+    // re-count, no re-log.
+    let again = reconcile(&db, "stage0", &repo_root).unwrap();
+    assert_eq!(again.malformed, 0);
+    assert_eq!(again.indexed, 0);
+    assert_eq!(again.skipped, 3);
+}
+
+#[test]
 fn reconcile_prunes_removed_targets() {
     let (_d, repo_root, _r) = fixture();
     let db = open_in_memory().unwrap();

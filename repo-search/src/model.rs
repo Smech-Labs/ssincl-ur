@@ -124,4 +124,5 @@ pub struct SweepStats {
     pub indexed: u64,
     pub skipped: u64,
     pub pruned: u64,
+    pub malformed: u64,
 }

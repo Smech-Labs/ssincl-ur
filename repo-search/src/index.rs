@@ -116,10 +116,23 @@ fn reconcile_inner(
             stats.skipped += 1;
             continue;
         }
-        let manifest = pkg_format::parse(&bytes).map_err(|source| Error::PkgMeta {
-            path: path.display().to_string(),
-            source,
-        })?;
+        let manifest = match pkg_format::parse(&bytes) {
+            Ok(m) => m,
+            Err(source) => {
+                // A single malformed published artifact must not abort the
+                // whole repo reconcile, nor re-log every tick. Watermark this
+                // exact content (clearing any stale docs) so it is surfaced
+                // once, then skipped until the on-disk file changes.
+                let err = Error::PkgMeta {
+                    path: path.display().to_string(),
+                    source,
+                };
+                eprintln!("search-index: reconcile {repo}: skipping malformed {err}");
+                replace_source(db, &source_key, &[], &hash)?;
+                stats.malformed += 1;
+                continue;
+            }
+        };
         let docs = pkgmeta::documents_from_manifest(repo, &source_key, &manifest);
         replace_source(db, &source_key, &docs, &hash)?;
         stats.indexed += 1;
