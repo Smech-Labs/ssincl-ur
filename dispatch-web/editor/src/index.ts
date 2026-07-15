@@ -1,7 +1,7 @@
 import { EditorState, Compartment } from "@codemirror/state";
 import { EditorView, keymap, hoverTooltip } from "@codemirror/view";
 import { basicSetup } from "codemirror";
-import { StreamLanguage } from "@codemirror/language";
+import { StreamLanguage, indentUnit } from "@codemirror/language";
 import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { linter, lintGutter } from "@codemirror/lint";
 import { indentWithTab, defaultKeymap } from "@codemirror/commands";
@@ -94,6 +94,15 @@ function sectionAtLine(view: EditorView, line: number): string | null {
 
 const recipeLanguage = StreamLanguage.define(toml);
 
+// Indentation per mode. recipe.toml follows TOML convention (soft 2-space).
+// Everything else opened as a "text" blob -- Makefiles, shell, C, Kconfig,
+// patches -- is indented with a real tab: CodeMirror's indentMore (Tab key)
+// and auto-indent (Enter) both honor this facet, so a Makefile recipe line
+// keeps its leading tab instead of being silently rewritten to spaces (which
+// make rejects). tabSize 8 matches how such files render in a terminal.
+const recipeIndent = indentUnit.of("  ");
+const textIndent = [indentUnit.of("\t"), EditorState.tabSize.of(8)];
+
 // Hover docs are no longer a hand-maintained map: they come from the live
 // JSON Schema (opts.schema), so a section/key cannot show stale help.
 type SchemaIndex = Map<string, RecipeSection>;
@@ -165,11 +174,15 @@ export function mount(el: HTMLElement, opts: MountOpts): EditorHandle {
   // Swappable language: recipe.toml gets TOML highlighting; patch blobs
   // and other plain files get none (setMode("text")).
   const language = new Compartment();
+  // Swappable indentation, reconfigured in lockstep with the language:
+  // soft spaces for recipe.toml, hard tabs for every other file.
+  const indent = new Compartment();
   const index = buildIndex(opts.schema);
 
   const extensions = [
     basicSetup,
     language.of(recipeLanguage),
+    indent.of(recipeIndent),
     makeRecipeHover(index),
     lintGutter(),
     keymap.of([indentWithTab, ...defaultKeymap]),
@@ -288,7 +301,10 @@ export function mount(el: HTMLElement, opts: MountOpts): EditorHandle {
       }),
     setMode: (kind: "recipe" | "text") =>
       view.dispatch({
-        effects: language.reconfigure(kind === "recipe" ? recipeLanguage : []),
+        effects: [
+          language.reconfigure(kind === "recipe" ? recipeLanguage : []),
+          indent.reconfigure(kind === "recipe" ? recipeIndent : textIndent),
+        ],
       }),
     insertAtCursor: (text: string) => {
       const at = view.state.selection.main.head;
