@@ -65,11 +65,17 @@ pub enum ResolveMode {
 /// True for a namespace whose requires are build-time provenance only --
 /// walked when assembling a build sysroot, skipped at install/runtime.
 /// `rustlib`: a shipped Rust binary is statically linked, so it needs the
-/// `.rlib`s only to compile. `pkgconfig`: a `.pc` module and its headers are
-/// consumed by a `-sys` crate's `build.rs` at compile time; the shipped
-/// artifact needs no `.pc` at runtime.
+/// `.rlib`s only to compile.
+///
+/// `pkgconfig` is NOT here: its requires are currently inert in every mode (see
+/// [`Session::enqueue_requires`]) because the `-sys` crate consumer edge that
+/// would stage a `.pc` into a build sysroot is not wired yet -- honoring a
+/// `pkgconfig:` require anywhere only wedges resolution against a module nothing
+/// provides. When that edge lands, `pkgconfig:` becomes build-provenance honored
+/// solely in the dedicated `-sys` build-sysroot pass, never the buildroot
+/// runtime-requires closure.
 fn is_build_provenance_ns(ns: &str) -> bool {
-    matches!(ns, "rustlib" | "pkgconfig")
+    matches!(ns, "rustlib")
 }
 
 pub struct Resolver<'a> {
@@ -373,11 +379,21 @@ impl<'a> Session<'a> {
     fn enqueue_requires(&mut self, m: &Manifest) {
         let requirer = PackageId::from_manifest(m);
         for (key, constraint) in &m.deps.requires {
-            // Build-provenance requires (rustlib:, pkgconfig:) drive the rebuild
-            // graph and the compile sysroot, but the shipped result needs
-            // neither the crate nor the `.pc` at run time -- so an
-            // install/runtime resolution skips them. A build-closure resolution
-            // (ResolveMode::Build) honors them.
+            // `pkgconfig:` is provider-side only for now: the `-sys` crate
+            // consumer edge that would stage a `.pc` into a build sysroot is not
+            // wired, and nothing provides these modules, so honoring a
+            // `pkgconfig:` require in ANY closure -- install OR build -- only
+            // wedges resolution (a rebuilt elfutils/dev requiring
+            // `pkgconfig:liblzma` fails the buildroot runtime-requires closure).
+            // Skip unconditionally until the consumer edge lands.
+            if key.namespace.as_str() == "pkgconfig" {
+                continue;
+            }
+            // Other build-provenance requires (rustlib:) drive the rebuild graph
+            // and the compile sysroot, but a statically-linked shipped binary
+            // needs no crate at run time -- so an install/runtime resolution
+            // skips them. A build-closure resolution (ResolveMode::Build) honors
+            // them.
             if self.mode == ResolveMode::Install && is_build_provenance_ns(key.namespace.as_str()) {
                 continue;
             }
@@ -984,11 +1000,37 @@ mod tests {
 
     #[test]
     fn build_provenance_namespaces() {
-        // pkgconfig joins rustlib: a `-sys` crate's `.pc` require drives the
-        // compile sysroot but is inert at install time.
+        // rustlib is build-provenance (install-skip, build-honor). pkgconfig is
+        // NOT: its requires are inert everywhere for now (handled separately in
+        // enqueue_requires), so it is not classified build-provenance here.
         assert!(super::is_build_provenance_ns("rustlib"));
-        assert!(super::is_build_provenance_ns("pkgconfig"));
+        assert!(!super::is_build_provenance_ns("pkgconfig"));
         assert!(!super::is_build_provenance_ns("soname"));
         assert!(!super::is_build_provenance_ns(""));
+    }
+
+    #[test]
+    fn pkgconfig_require_is_inert_in_both_modes() {
+        // A manifest requiring an unprovided `pkgconfig:` module must not wedge
+        // resolution in EITHER mode -- the consumer edge is deferred, so the
+        // require is skipped. Regression for the buildroot runtime-requires
+        // closure (ResolveMode::Build) failing on `elfutils/dev` requiring
+        // `pkgconfig:liblzma`.
+        use pkg_format::Capability;
+        let mut consumer = m("1.0", 1);
+        consumer
+            .deps
+            .requires
+            .insert(Capability::pkgconfig("liblzma"), String::new());
+        let mut repo = crate::RepoIndex::new();
+        repo.insert(consumer);
+        for mode in [crate::ResolveMode::Install, crate::ResolveMode::Build] {
+            let got = crate::Resolver::from_repo(&repo).with_mode(mode).resolve(&[
+                crate::Goal::Install(crate::PackageSpec::any(crate::PackageId::new(
+                    "libxcrypt", "lib",
+                ))),
+            ]);
+            assert!(got.is_ok(), "unprovided pkgconfig require must be skipped in {mode:?}: {got:?}");
+        }
     }
 }
