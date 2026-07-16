@@ -242,6 +242,12 @@ pub struct BuildSection {
     /// `softgap`/`errno` for a noisy test suite that would otherwise flood
     /// the host with SIGSYS coredumps. See `SeccompDenyAction`.
     pub seccomp: Option<SeccompDenyAction>,
+    /// Glob list of source-tree-relative paths excluded from license
+    /// discovery (autobuilder-classify glob alphabet: `*`, `**`). For a
+    /// crate that vendors a license-text corpus that is not its own
+    /// license (e.g. spdx's `src/text/licenses/`), exclude it so discovery
+    /// neither mis-aggregates it nor installs it under pkg-licenses.
+    pub license_scan_exclude: Vec<String>,
 }
 
 impl Default for BuildSection {
@@ -253,6 +259,7 @@ impl Default for BuildSection {
             makefile: None,
             subdir: None,
             seccomp: None,
+            license_scan_exclude: Vec::new(),
         }
     }
 }
@@ -580,6 +587,9 @@ struct RawBuild {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     seccomp: Option<SeccompDenyAction>,
+    /// Glob list of source-tree-relative paths excluded from license discovery.
+    #[serde(default)]
+    license_scan_exclude: Vec<String>,
 }
 
 impl Default for RawBuild {
@@ -591,6 +601,7 @@ impl Default for RawBuild {
             makefile: None,
             subdir: None,
             seccomp: None,
+            license_scan_exclude: Vec::new(),
         }
     }
 }
@@ -895,6 +906,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             makefile: raw.build.makefile,
             subdir: raw.build.subdir,
             seccomp: raw.build.seccomp,
+            license_scan_exclude: raw.build.license_scan_exclude,
         },
         check: CheckSection {
             enabled: raw.check.enabled,
@@ -2316,6 +2328,63 @@ sha256 = "{SHA}"
             ),
         );
         assert_eq!(parse_recipe(&root).unwrap().build.subdir, None);
+    }
+
+    #[test]
+    fn build_license_scan_exclude_parses() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[build]
+license_scan_exclude = ["src/text/licenses/**", "vendor/**"]
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(
+            r.build.license_scan_exclude,
+            vec!["src/text/licenses/**".to_string(), "vendor/**".to_string()]
+        );
+    }
+
+    #[test]
+    fn build_license_scan_exclude_defaults_empty() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        assert!(
+            parse_recipe(&root)
+                .unwrap()
+                .build
+                .license_scan_exclude
+                .is_empty()
+        );
     }
 
     #[test]

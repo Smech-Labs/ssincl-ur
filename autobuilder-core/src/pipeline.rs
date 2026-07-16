@@ -484,10 +484,19 @@ pub fn run_with_progress(
     );
     phases.mark("classify");
 
+    let scan_allow =
+        exclude_license_scan_paths(&pristine_files, &tree.recipe.build.license_scan_exclude);
+    let scan_excluded = pristine_files.len() - scan_allow.len();
+    if scan_excluded > 0 {
+        eprintln!(
+            "autobuilder-core: license scan excluded {} path(s) via [build] license_scan_exclude",
+            scan_excluded
+        );
+    }
     let licenses = discover_licenses(
         &target_root,
         config.license_reference_dir.as_deref(),
-        &pristine_files,
+        &scan_allow,
     )?;
     eprintln!(
         "autobuilder-core: license aggregate {} ({} file(s))",
@@ -1854,6 +1863,32 @@ fn strip_leading_slash(p: &str) -> String {
 /// the build ran (see [`snapshot_source_files`]). The scan is confined
 /// to it, so license files a build system replicates into an in-tree
 /// build directory or a staging install tree never reach the manifest.
+/// Drop source-tree-relative paths matching any `[build] license_scan_exclude`
+/// glob from the license-discovery allow set. Globs use the
+/// autobuilder-classify `Pattern` alphabet (`*`, `**`); an empty list returns
+/// the input unchanged. Deterministic: sorted set in, sorted set out. Excluded
+/// files are neither matched by askalono nor installed under pkg-licenses --
+/// the escape hatch for a crate that vendors a license-text corpus (e.g. spdx's
+/// `src/text/licenses/`) that is not its own license.
+fn exclude_license_scan_paths(
+    pristine: &BTreeSet<PathBuf>,
+    globs: &[String],
+) -> BTreeSet<PathBuf> {
+    if globs.is_empty() {
+        return pristine.clone();
+    }
+    let patterns: Vec<autobuilder_classify::Pattern> =
+        globs.iter().map(|g| autobuilder_classify::Pattern::compile(g)).collect();
+    pristine
+        .iter()
+        .filter(|p| {
+            let s = p.to_string_lossy();
+            !patterns.iter().any(|pat| pat.matches(&s).is_some())
+        })
+        .cloned()
+        .collect()
+}
+
 fn discover_licenses(
     source_tree: &PathBuf,
     reference_dir: Option<&Path>,
@@ -4050,6 +4085,27 @@ mod mutant_coverage_tests {
         let s = p.summary();
         assert!(s.contains("fetch="), "summary missing fetch: {s:?}");
         assert!(s.contains("build="), "summary missing build: {s:?}");
+    }
+
+    #[test]
+    fn license_scan_exclude_drops_matching_and_keeps_root_license() {
+        let mut set = BTreeSet::new();
+        set.insert(PathBuf::from("LICENSE-APACHE"));
+        set.insert(PathBuf::from("src/text/licenses/MIT"));
+        set.insert(PathBuf::from("src/text/licenses/Aspell-RU"));
+        let globs = vec!["src/text/licenses/**".to_string()];
+        let out = exclude_license_scan_paths(&set, &globs);
+        assert!(out.contains(&PathBuf::from("LICENSE-APACHE")));
+        assert!(!out.iter().any(|p| p.starts_with("src/text/licenses")));
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn license_scan_exclude_empty_globs_is_identity() {
+        let mut set = BTreeSet::new();
+        set.insert(PathBuf::from("LICENSE"));
+        set.insert(PathBuf::from("COPYING"));
+        assert_eq!(exclude_license_scan_paths(&set, &[]), set);
     }
 
     #[test]
