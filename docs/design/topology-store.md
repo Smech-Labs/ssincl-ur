@@ -285,8 +285,10 @@ Each step is independently valuable; the order minimizes drift risk.
    removes the fragile watcher inference. Ships against today's TOML first if
    needed.
 2. **Layout API on the dispatcher + write-time validation**, applied live.
-   Storage may start as TOML write-back to prove the API before committing to a
-   DB. This alone kills the restart pain.
+   Storage starts as a daemon-generated config file (workers unchanged) before
+   the DB commits. This alone kills the restart pain. Concrete scope --
+   routes, shapes, hot-swap, auth -- in
+   [`topology-layout-api.md`](topology-layout-api.md).
 3. **Back it with the sqlite topology store; grow `registry-graph` to first-
    class repo nodes.** Add `layout_audit` and the per-build topology snapshot.
    Point designer and bump-watcher at the API (fallback parser retained until
