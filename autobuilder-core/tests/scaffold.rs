@@ -13,6 +13,28 @@ use tempfile::tempdir;
 
 const VALID_SHA: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
 
+/// Verbatim MIT corpus text (autobuilder-license/licenses/MIT.txt) so license
+/// detection scores it high-confidence and it lands in `per_file`.
+const MIT_CORPUS_TEXT: &str = r#"MIT License
+
+Copyright (c) <year> <copyright holders>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial
+portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
+"#;
+
 fn write(path: &Path, contents: &str) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();
@@ -418,6 +440,69 @@ fn run_build_subdir_targets_the_member_crate() {
     assert_eq!(p[0].1, PathBuf::from("/build/staging/autotools"));
     // The member's files unpacked under work_root/member on the host.
     assert_eq!(fs::read(work_root.join("member/hello")).unwrap(), b"hi\n");
+}
+
+#[test]
+fn run_build_subdir_installs_member_crate_license() {
+    // Regression: discover_licenses scans the [build] subdir (target_root) and
+    // records license files subdir-relative, so the install step must read
+    // them back from that same root. Reading from the unpack root (work_root)
+    // instead sent a subdir crate's license to a nonexistent /build/<file>
+    // path and failed the whole build -- the bug that stranded
+    // rust-autobuilder-license, whose source ships a license corpus.
+    let tmp = tempdir().unwrap();
+    let tree_root = tmp.path().join("tree");
+    let work_root = tmp.path().join("work");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+
+    // A member crate that ships a detectable LICENSE, only inside the subdir.
+    let archive = build_simple_tar_gz(&[
+        ("proj/member/hello", b"hi\n"),
+        ("proj/member/LICENSE", MIT_CORPUS_TEXT.as_bytes()),
+    ]);
+    let sha = plant_cache(&cache_root, &archive);
+    write_recipe_at(
+        &tree_root,
+        "hello",
+        "1.0.0",
+        &sha,
+        None,
+        "\n[build]\nsubdir = \"member\"\n",
+    );
+
+    let plans = Arc::new(Mutex::new(Vec::new()));
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(RecordingProbe {
+        name: "autotools",
+        plans_seen: plans.clone(),
+    })];
+    let config = RunConfig {
+        work_root,
+        cache_root,
+        sysroot: None,
+        identity_hint: None,
+        closure_manifests: Vec::new(),
+        seccomp: autobuilder_core::SeccompDenyAction::Fatal,
+        strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
+        cve_journal_path: None,
+    };
+
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    // Before the fix this returned Err(Read { path: /build/LICENSE }).
+    let result = run(&tree, &probes, &config, None)
+        .expect("run must succeed: the member license reads from the subdir root");
+
+    // The member's MIT LICENSE was materialized under the pkg-licenses tree.
+    let installed = result
+        .manifests
+        .iter()
+        .flat_map(|m| m.files.iter())
+        .any(|f| f.path() == "/usr/share/pkg-licenses/hello/LICENSE");
+    assert!(
+        installed,
+        "member subdir license must install under /usr/share/pkg-licenses/hello/"
+    );
 }
 
 #[test]

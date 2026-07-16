@@ -579,9 +579,14 @@ pub fn run_with_progress(
     // as non-absolute. `skeleton` lets the anchor selection match the
     // emit-time prune: a skeleton-only `data` is judged empty and the
     // license routes to `[lib]` instead.
+    // Read the discovered license files back from the SAME root
+    // discover_licenses scanned (`target_root`), not the unpack root: for a
+    // `[build] subdir` crate the two differ (work_root/<subdir> vs work_root),
+    // and per_file paths are relative to the scanned root. Using work_root here
+    // sends a subdir crate's license read to a nonexistent path.
     let license_remap = crate::license_install::inject_license_install(
         &merged_root,
-        &config.work_root,
+        &target_root,
         &identity.name,
         &licenses,
         &mut subpackages,
