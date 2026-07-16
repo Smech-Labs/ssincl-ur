@@ -450,7 +450,8 @@ pub struct TestMetricView {
     pub skipped: i64,
     pub errored: i64,
     pub xfailed: i64,
-    /// `ran` / `no_suite` / `parse_error` / `failed_to_run` / `timed_out`.
+    /// `ran` / `no_suite` / `parse_error` / `failed_to_run` / `timed_out` /
+    /// `no_tests`.
     pub status: String,
 }
 

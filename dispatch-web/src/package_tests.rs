@@ -60,7 +60,7 @@ pub struct PackageTests {
     pub release: u64,
     pub registry: Option<String>,
     /// snake_case token: ran / no_suite / parse_error / failed_to_run /
-    /// timed_out.
+    /// timed_out / no_tests.
     pub status: String,
     pub counts: Counts,
     /// Signed delta versus the previous checked build. `None` when this is the

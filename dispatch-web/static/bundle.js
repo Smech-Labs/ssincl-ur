@@ -12935,13 +12935,14 @@
           null,
           d.packages.map((p) => {
             const dl = p.delta;
-            // parse_error / failed_to_run / timed_out produced no usable
-            // results -- the counts are all zero and meaningless, so blank
-            // the result columns.
+            // parse_error / failed_to_run / timed_out / no_tests produced no
+            // usable results -- the counts are all zero and meaningless, so
+            // blank the result columns.
             const noResults =
               p.status === "parse_error" ||
               p.status === "failed_to_run" ||
-              p.status === "timed_out";
+              p.status === "timed_out" ||
+              p.status === "no_tests";
             return h(
               "tr",
               { class: testRowClass(p) },
@@ -12963,7 +12964,12 @@
               ),
               h(
                 "td",
-                { class: p.status === "ran" || p.status === "no_suite" ? "fg-mute" : "s-failed" },
+                {
+                  class:
+                    p.status === "ran" || p.status === "no_suite" || p.status === "no_tests"
+                      ? "fg-mute"
+                      : "s-failed",
+                },
                 p.status,
               ),
               noResults ? h("td") : testCountCell(p.counts.passed, dl && dl.passed, false),

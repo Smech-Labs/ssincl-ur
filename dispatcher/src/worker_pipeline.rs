@@ -2864,6 +2864,7 @@ fn check_counts_from(cr: &autobuilder_core::CheckResult) -> autobuilder_api::Che
         CheckStatus::ParseError => "parse_error",
         CheckStatus::FailedToRun => "failed_to_run",
         CheckStatus::TimedOut => "timed_out",
+        CheckStatus::NoTests => "no_tests",
     };
     autobuilder_api::CheckCounts {
         passed: cr.passed,

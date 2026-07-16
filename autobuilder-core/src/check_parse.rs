@@ -32,6 +32,13 @@ pub enum CheckStatus {
     /// resolution (raise/lower the cap, fix a blocking test) than a
     /// suite that exits badly on its own.
     TimedOut,
+    /// The suite ran to completion and unambiguously reported that zero
+    /// tests exist (recognized build-tool markers -- meson's "No tests
+    /// defined.", ctest's "No tests were found!!!", or every recursive
+    /// make `check` target answering "Nothing to be done"). Distinct
+    /// from `ParseError`: there is no summary to read because there was
+    /// nothing to run, not because the parser has a gap.
+    NoTests,
 }
 
 /// Normalized aggregate result of one package check run.
@@ -74,7 +81,10 @@ impl CheckResult {
 /// - no summary + timed out -> `TimedOut` (hung suite, killed on overrun).
 /// - no summary + non-zero exit, not timed out -> `FailedToRun` (e.g. no
 ///   `check` target, or a crash).
-/// - no summary + clean exit -> `ParseError` (ran but unreadable output).
+/// - no summary + clean exit + a recognized zero-tests marker -> `NoTests`
+///   (ran fine, nothing to run).
+/// - no summary + clean exit, otherwise -> `ParseError` (ran but unreadable
+///   output).
 pub fn classify(
     probe_name: &str,
     stdout: &[u8],
@@ -96,12 +106,59 @@ pub fn classify(
                 CheckStatus::TimedOut
             } else if !success {
                 CheckStatus::FailedToRun
+            } else if detect_no_tests(&text) {
+                CheckStatus::NoTests
             } else {
                 CheckStatus::ParseError
             },
             ..CheckResult::default()
         },
     }
+}
+
+/// True when the check step ran to completion and unambiguously reported
+/// that zero tests exist. Only fires on markers the build tool itself
+/// owns (stable across every project that uses it), never on
+/// project-specific wording -- a coincidental false positive here would
+/// hide a real gap under a reassuring label.
+fn detect_no_tests(text: &str) -> bool {
+    const MARKER_LINES: &[&str] = &[
+        "No tests defined.",                                        // meson
+        "No tests were found!!!",                                   // ctest
+        "Tests are not supported with your chosen Configure options", // openssl
+    ];
+    if text.lines().any(|l| MARKER_LINES.contains(&l.trim())) {
+        return true;
+    }
+    no_check_rules_ran(text)
+}
+
+/// make/autotools: recursive `make check` visits every subdirectory and
+/// each one answers "Nothing to be done for 'check'" (or the `-am` /
+/// `-local` automake variants) when it has no test rules at all. True
+/// only when EVERY line is that pattern, the `Making check in <dir>`
+/// announcement, `make[N]: Entering/Leaving directory` recursion noise,
+/// the sandbox's own `+`-prefixed shell trace (command echo, env dump),
+/// or blank -- any other content means real output ran and this is not
+/// the zero-tests case.
+fn no_check_rules_ran(text: &str) -> bool {
+    let mut saw_nothing_to_do = false;
+    for line in text.lines() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('+') || l.starts_with("Making check in ") {
+            continue;
+        }
+        if l.contains("Nothing to be done for 'check") {
+            saw_nothing_to_do = true;
+            continue;
+        }
+        if l.starts_with("make") && (l.contains(": Entering directory") || l.contains(": Leaving directory"))
+        {
+            continue;
+        }
+        return false;
+    }
+    saw_nothing_to_do
 }
 
 /// Parse just the counts for a probe, or `None` if no summary is found.
@@ -761,6 +818,86 @@ Timeout:            0
     #[test]
     fn classify_clean_exit_unparseable_is_parse_error() {
         let r = classify("autotools", b"All good, no summary printed\n", b"", true, false);
+        assert_eq!(r.status, CheckStatus::ParseError);
+    }
+
+    // ---- NoTests: ran cleanly, zero tests exist ----
+    //
+    // Captured from real `make check` / `meson test` / `ctest` / openssl
+    // `make test` runs on this host against packages with no test suite at
+    // all -- the dominant class behind the /#/tests parse_error pile-up
+    // (libX11-family, XFCE, freetype, xcb-proto, bzip2, openssl, ...).
+
+    #[test]
+    fn classify_meson_no_tests_defined_is_no_tests() {
+        // Real freetype / xkeyboard-config `meson test` output.
+        let out = b"No tests defined.\n";
+        let r = classify("meson", out, b"", true, false);
+        assert_eq!(r.status, CheckStatus::NoTests);
+    }
+
+    #[test]
+    fn classify_ctest_no_tests_found_is_no_tests() {
+        // Real libxslt `ctest --output-on-failure` output.
+        let out = b"Test project /build/build\nNo tests were found!!!\n";
+        let r = classify("cmake", out, b"", true, false);
+        assert_eq!(r.status, CheckStatus::NoTests);
+    }
+
+    #[test]
+    fn classify_openssl_tests_not_supported_is_no_tests() {
+        // Real openssl `make test` output.
+        let out = b"\
+\"/usr/bin/make\" depend && \"/usr/bin/make\" _tests
+make[1]: Entering directory '/build'
+make[1]: Leaving directory '/build'
+make[1]: Entering directory '/build'
+\"/usr/bin/make\" run_tests
+make[2]: Entering directory '/build'
+Tests are not supported with your chosen Configure options
+make[2]: Leaving directory '/build'
+make[1]: Leaving directory '/build'
+";
+        let r = classify("make", out, b"", true, false);
+        assert_eq!(r.status, CheckStatus::NoTests);
+    }
+
+    #[test]
+    fn classify_make_recursive_nothing_to_do_is_no_tests() {
+        // Real libXext `make check` output: recurses into every subdir,
+        // every one answers "Nothing to be done", nothing else printed.
+        let out = b"\
++ /usr/bin/make check
+Making check in man
+make[1]: Entering directory '/build/build/man'
+make[1]: Nothing to be done for 'check'.
+make[1]: Leaving directory '/build/build/man'
+Making check in src
+make[1]: Entering directory '/build/build/src'
+make[1]: Nothing to be done for 'check'.
+make[1]: Leaving directory '/build/build/src'
+Making check in specs
+make[1]: Entering directory '/build/build/specs'
+make[1]: Nothing to be done for 'check'.
+make[1]: Leaving directory '/build/build/specs'
+";
+        let r = classify("autotools", out, b"", true, false);
+        assert_eq!(r.status, CheckStatus::NoTests);
+    }
+
+    #[test]
+    fn classify_make_recursive_with_real_output_is_not_no_tests() {
+        // A subdir prints a real automake summary box alongside recursion
+        // noise -- there IS a suite, and the box would normally parse (this
+        // text is deliberately garbled to hit the classify() fallback), so
+        // this must NOT be misread as the zero-tests case.
+        let out = b"\
+Making check in src
+make[1]: Entering directory '/build/build/src'
+Some unexpected diagnostic line
+make[1]: Leaving directory '/build/build/src'
+";
+        let r = classify("autotools", out, b"", true, false);
         assert_eq!(r.status, CheckStatus::ParseError);
     }
 

@@ -87,7 +87,7 @@ One aggregate `CheckResult` per build:
 | `skipped` | tests the suite itself skipped |
 | `errored` | tests that errored (setup/crash, distinct from a clean fail) |
 | `xfailed` | expected failures (automake XFAIL, etc.) |
-| `status` | `ran` / `no-suite` / `parse-error` / `failed-to-run` / `timed-out` |
+| `status` | `ran` / `no-suite` / `parse-error` / `failed-to-run` / `timed-out` / `no-tests` |
 | `extra` | free-form JSON for per-probe numbers (durations, per-suite breakdowns) we may want later |
 
 `passed`/`failed`/`skipped` are the load-bearing minimum the maintainer
@@ -106,6 +106,16 @@ despite both producing zero counts: a suite that exited badly on its own
 resolution than a suite still running when the cap fired and got killed
 (see `CHECK_TIMEOUT` in the worker). Conflating them under one status
 hid which fix applied.
+
+`no-tests` is also distinct from `parse-error`, and for the opposite
+reason: the check ran cleanly and unambiguously reported that zero tests
+exist (meson's `No tests defined.`, ctest's `No tests were found!!!`, or
+every recursive make `check` target answering `Nothing to be done` with
+nothing else printed). There is no summary to read because there was
+nothing to run, not because a parser has a gap -- this is a large fraction
+of what used to show up as `parse-error` (most `libX*` clients, many XFCE
+components, openssl's `make test`), and it is "nothing to see here" like
+`no-suite`, not a real gap like `parse-error`.
 
 ### Parsing
 
