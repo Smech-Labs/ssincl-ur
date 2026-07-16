@@ -23,9 +23,15 @@ pub enum CheckStatus {
     NoSuite,
     /// The suite ran but its output could not be parsed for counts.
     ParseError,
-    /// The suite failed to run (no `check` target, crashed, or timed out
-    /// before producing a summary).
+    /// The suite failed to run (no `check` target, or crashed) before
+    /// producing a summary. Distinct from `TimedOut` -- this is a suite
+    /// that exited (however badly) within the wall-clock budget.
     FailedToRun,
+    /// The suite was still running when the wall-clock cap fired and was
+    /// killed. Distinct from `FailedToRun`: a hung suite is a different
+    /// resolution (raise/lower the cap, fix a blocking test) than a
+    /// suite that exits badly on its own.
+    TimedOut,
 }
 
 /// Normalized aggregate result of one package check run.
@@ -65,8 +71,9 @@ impl CheckResult {
 ///
 /// - parsed a summary -> `Ran` (a suite that ran and reported failures is
 ///   still `Ran`; the counts carry the verdict, not the status).
-/// - no summary + timed out -> `FailedToRun` (hung suite).
-/// - no summary + non-zero exit -> `FailedToRun` (e.g. no `check` target).
+/// - no summary + timed out -> `TimedOut` (hung suite, killed on overrun).
+/// - no summary + non-zero exit, not timed out -> `FailedToRun` (e.g. no
+///   `check` target, or a crash).
 /// - no summary + clean exit -> `ParseError` (ran but unreadable output).
 pub fn classify(
     probe_name: &str,
@@ -85,7 +92,9 @@ pub fn classify(
             r
         }
         None => CheckResult {
-            status: if timed_out || !success {
+            status: if timed_out {
+                CheckStatus::TimedOut
+            } else if !success {
                 CheckStatus::FailedToRun
             } else {
                 CheckStatus::ParseError
@@ -737,9 +746,9 @@ Timeout:            0
     }
 
     #[test]
-    fn classify_timeout_without_summary_is_failed_to_run() {
+    fn classify_timeout_without_summary_is_timed_out() {
         let r = classify("autotools", b"hang...\n", b"", false, true);
-        assert_eq!(r.status, CheckStatus::FailedToRun);
+        assert_eq!(r.status, CheckStatus::TimedOut);
     }
 
     #[test]

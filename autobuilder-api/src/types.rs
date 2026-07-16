@@ -169,7 +169,8 @@ pub struct Job {
 
 /// Wire shape of a package check result (the dispatcher->designer
 /// boundary form of `autobuilder_core::CheckResult`). `status` is the
-/// snake_case token `ran` / `no_suite` / `parse_error` / `failed_to_run`.
+/// snake_case token `ran` / `no_suite` / `parse_error` / `failed_to_run` /
+/// `timed_out`.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CheckCounts {
     pub passed: u32,

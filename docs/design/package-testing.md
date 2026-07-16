@@ -87,7 +87,7 @@ One aggregate `CheckResult` per build:
 | `skipped` | tests the suite itself skipped |
 | `errored` | tests that errored (setup/crash, distinct from a clean fail) |
 | `xfailed` | expected failures (automake XFAIL, etc.) |
-| `status` | `ran` / `no-suite` / `parse-error` / `failed-to-run` |
+| `status` | `ran` / `no-suite` / `parse-error` / `failed-to-run` / `timed-out` |
 | `extra` | free-form JSON for per-probe numbers (durations, per-suite breakdowns) we may want later |
 
 `passed`/`failed`/`skipped` are the load-bearing minimum the maintainer
@@ -99,6 +99,13 @@ without a schema migration.
 all passed (`ran`, `failed=0`) reads very differently from a package with
 no suite (`no-suite`) or a parser that did not understand the output
 (`parse-error`) -- and only the second is "nothing to see here."
+
+`failed-to-run` and `timed-out` are also kept distinct from each other,
+despite both producing zero counts: a suite that exited badly on its own
+(no `check` target, a crash) within the wall-clock budget has a different
+resolution than a suite still running when the cap fired and got killed
+(see `CHECK_TIMEOUT` in the worker). Conflating them under one status
+hid which fix applied.
 
 ### Parsing
 

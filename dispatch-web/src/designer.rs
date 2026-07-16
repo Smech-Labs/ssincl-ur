@@ -227,6 +227,7 @@ pub struct BlockView {
     pub id: String,
     pub target_id: Option<String>,
     pub closure_id: Option<String>,
+    pub closure_name: Option<String>,
     pub kind: String,
     pub summary: String,
     pub state: String,
@@ -449,7 +450,7 @@ pub struct TestMetricView {
     pub skipped: i64,
     pub errored: i64,
     pub xfailed: i64,
-    /// `ran` / `no_suite` / `parse_error` / `failed_to_run`.
+    /// `ran` / `no_suite` / `parse_error` / `failed_to_run` / `timed_out`.
     pub status: String,
 }
 
@@ -1168,15 +1169,17 @@ fn load_open_blocks_for_target(
     let mut stmt = conn.prepare(
         "SELECT b.id, b.target_id, b.closure_id, b.kind, b.summary,
                 b.state, b.created_at,
-                t.name, t.recipe_path
+                t.name, t.recipe_path, c.name
          FROM blocks b
          LEFT JOIN targets t ON t.id = b.target_id
+         LEFT JOIN closures c ON c.id = COALESCE(b.closure_id, t.closure_id)
          WHERE b.target_id = ?1 AND b.state = 'open'
          ORDER BY b.created_at DESC",
     )?;
     let rows = stmt.query_map(rusqlite::params![target_id], |row| {
         let target_name: Option<String> = row.get(7)?;
         let recipe_path: Option<String> = row.get(8)?;
+        let closure_name: Option<String> = row.get(9)?;
         let (target_version, target_release) = recipe_path
             .as_deref()
             .and_then(read_recipe_nvr)
@@ -1186,6 +1189,7 @@ fn load_open_blocks_for_target(
             id: row.get(0)?,
             target_id: row.get(1)?,
             closure_id: row.get(2)?,
+            closure_name,
             kind: row.get(3)?,
             summary: row.get(4)?,
             state: row.get(5)?,
@@ -1640,7 +1644,7 @@ fn load_open_blocks(conn: &Connection) -> rusqlite::Result<Vec<BlockView>> {
     let mut stmt = conn.prepare(
         "SELECT b.id, b.target_id, b.closure_id, b.kind, b.summary,
                 b.state, b.created_at,
-                t.name, t.recipe_path
+                t.name, t.recipe_path, c.name
          FROM blocks b
          LEFT JOIN targets t ON t.id = b.target_id
          LEFT JOIN closures c ON c.id = COALESCE(b.closure_id, t.closure_id)
@@ -1650,6 +1654,7 @@ fn load_open_blocks(conn: &Connection) -> rusqlite::Result<Vec<BlockView>> {
     let rows = stmt.query_map([], |row| {
         let target_name: Option<String> = row.get(7)?;
         let recipe_path: Option<String> = row.get(8)?;
+        let closure_name: Option<String> = row.get(9)?;
         let (target_version, target_release) = recipe_path
             .as_deref()
             .and_then(read_recipe_nvr)
@@ -1659,6 +1664,7 @@ fn load_open_blocks(conn: &Connection) -> rusqlite::Result<Vec<BlockView>> {
             id: row.get(0)?,
             target_id: row.get(1)?,
             closure_id: row.get(2)?,
+            closure_name,
             kind: row.get(3)?,
             summary: row.get(4)?,
             state: row.get(5)?,

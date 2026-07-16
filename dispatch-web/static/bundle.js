@@ -1637,8 +1637,9 @@
       return {
         kind: "closure",
         label: closure.closure_name,
-        href: `#/designer/targets/${encodeURIComponent(closure.target_id)}`,
+        href: `#/closures/${encodeURIComponent(closure.closure_name)}`,
         title: `closure ${closure.closure_name} -> ${closure.target_name}`,
+        target_id: closure.target_id,
       };
     }
     if (run && (run.registry === "_scratch" || run.recipe_path)) {
@@ -1669,6 +1670,7 @@
         last_event_at: null,
         any_unfinished: false,
         recipes: [],
+        recipe_parts: [],
         recipe_seen: new Set(),
         registry: null,
       };
@@ -1698,6 +1700,8 @@
       if (label && !r.recipe_seen.has(label)) {
         r.recipe_seen.add(label);
         r.recipes.push(label);
+        const parts = jobNvrParts(j, recipeMap);
+        r.recipe_parts.push(parts ? { ...parts, label } : { label });
       }
       byRun.set(j.run_id, r);
     }
@@ -5724,6 +5728,7 @@
           h("th", null, "when"),
           h("th", null, "kind"),
           h("th", null, "target"),
+          h("th", null, "closure"),
           h("th", null, "summary"),
         ),
       ),
@@ -5819,6 +5824,11 @@
             h("td", { class: "kind" }, b.kind),
             h("td", { title: targetTitle },
               targetCellLink(b, designerTargetLabel(b)),
+            ),
+            h("td", { class: "closure", title: b.closure_id ? `id=${b.closure_id}` : "" },
+              b.closure_name
+                ? h("a", { class: "id-closure", href: closureHref(b.closure_name) }, b.closure_name)
+                : "",
             ),
             h("td", { class: "summary", title: b.summary || "" }, ellipsize(b.summary, 120)),
           );
@@ -12803,7 +12813,8 @@
       p.counts.failed > 0 ||
       p.counts.errored > 0 ||
       p.status === "parse_error" ||
-      p.status === "failed_to_run"
+      p.status === "failed_to_run" ||
+      p.status === "timed_out"
     );
   }
 
@@ -12883,9 +12894,13 @@
           null,
           d.packages.map((p) => {
             const dl = p.delta;
-            // parse_error / failed_to_run produced no usable results -- the
-            // counts are all zero and meaningless, so blank the result columns.
-            const noResults = p.status === "parse_error" || p.status === "failed_to_run";
+            // parse_error / failed_to_run / timed_out produced no usable
+            // results -- the counts are all zero and meaningless, so blank
+            // the result columns.
+            const noResults =
+              p.status === "parse_error" ||
+              p.status === "failed_to_run" ||
+              p.status === "timed_out";
             return h(
               "tr",
               { class: testRowClass(p) },
@@ -13486,8 +13501,11 @@
   // = blocked on unbuilt deps, yellow = building now, hollow =
   // buildable waiting on a worker. A single green circle when the
   // registry is fully converged. Hidden when the dispatcher is
-  // unreachable. "building now" is split from buildable via the live
-  // job list, same as the convergence view.
+  // unreachable. "building now" is split from buildable via each
+  // registry's OWN running jobs (scoped by registry, same as the
+  // convergence view) -- an unscoped job list would let a scratch /
+  // closure build (registry "_scratch") or another registry's build,
+  // which share the recipe name, light up the wrong chip's building dot.
   const CONV_DOTS_MAX = 3;
   function convDots(cls, glyph, n) {
     const out = [];
@@ -13501,11 +13519,7 @@
     const el = document.getElementById("convbox");
     if (!el) return;
     try {
-      const [data, jobs] = await Promise.all([
-        api("/api/v1/converge/status"),
-        // 30s header poll: running jobs only, not the whole table.
-        api("/api/v1/jobs?state=running").catch(() => []),
-      ]);
+      const data = await api("/api/v1/converge/status");
       // Idle (fully converged) registries carry no signal in the header
       // line -- drop them so only the registries still moving show a chip.
       // If every registry is idle the whole box hides.
@@ -13516,9 +13530,19 @@
         el.hidden = true;
         return;
       }
+      // 30s header poll: running jobs only, not the whole table, and
+      // scoped to each active registry so a same-named scratch/closure or
+      // cross-registry build never reads as building on the wrong chip.
+      const runningSets = await Promise.all(
+        active.map((reg) =>
+          api(`/api/v1/jobs?state=running&registry=${encodeURIComponent(reg.registry)}`)
+            .then(buildingRecipeSet)
+            .catch(() => new Set()),
+        ),
+      );
       clear(el);
-      const running = buildingRecipeSet(jobs);
-      for (const reg of active) {
+      active.forEach((reg, i) => {
+        const running = runningSets[i];
         // Identity is (registry, repo): when a registry is realized by
         // more than one repo the chip is labelled by its leg so the
         // sibling chips are distinguishable; the link still opens the
@@ -13556,7 +13580,7 @@
         }
         chip.setAttribute("aria-label", chip.title);
         el.appendChild(chip);
-      }
+      });
       el.hidden = false;
     } catch (_e) {
       el.hidden = true;
