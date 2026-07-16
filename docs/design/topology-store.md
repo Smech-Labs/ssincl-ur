@@ -1,0 +1,344 @@
+# Topology store -- live registry/repo graph, gated trust
+
+The registry/repo topology (which registries exist, which repos realize them,
+what consumes what, what floors on what) is today a hand-edited graph wearing a
+config-file costume. `dispatch.toml`'s `[[registries]]` and `[[stage_repos]]`
+are nodes; `consumes`, `realizes`, `primary`, and `buildroot_repo` are edges
+encoded as string fields. Three separate daemons re-declare a subset of it
+(dispatcher via `dispatch.toml`, designer via its own `config.toml
+[[registries]]`, bump-watcher by re-parsing `dispatch.toml`), and the dispatcher
+reads its copy **only at startup** -- so every provision / repoint / bless /
+retire needs a hand-edit plus a restart. That last point is the root blocker
+already named in [`buildroot-wave-automation.md`](buildroot-wave-automation.md).
+
+This doc defines the destination: the topology becomes a **live, validated,
+GUI-editable store**, edited through one API (rendered as a node/arrow editor in
+dispatch-web), with a single source of truth that the dispatcher, designer, and
+watchers all query instead of each parsing TOML.
+
+The one thing that makes this safe rather than reckless is a split.
+
+## The split: routing vs trust
+
+Two kinds of fact live in `dispatch.toml` today, mixed together:
+
+- **Routing** -- which repos feed which build, which realizer is primary, what
+  floors on what, which registries consume which, and whether the watchers
+  should monitor a node. This changes constantly during a wave and benefits
+  from live mutation.
+- **Trust** -- signing keys and the external trust anchors (`trust_root_path`)
+  that authenticate a repo's outputs. This is the security spine. Changing it
+  changes what a verifier will accept as genuine.
+
+The classification rule, stated once:
+
+> A field lives in the **live topology store** (mutable, GUI-authored, no
+> restart) if and only if changing it is reversible and does not retroactively
+> change the meaning of an already-issued signature. A field lives in
+> **gated trust material** (git-tracked, PR-reviewed, offline-signed, applied
+> only on a deliberate reload) if and only if it is key or trust-anchor
+> material -- something whose change alters what a verifier authenticates.
+
+Applied to every field in `dispatch.toml` today:
+
+| Field | Store | Why |
+| --- | --- | --- |
+| `consumes` (registry -> registry) | topology | routing edge; the core of the node editor |
+| `realizes` (repo -> registry) | topology | routing edge |
+| `primary` | topology | routing choice; carries the exactly-one invariant (validated on write) |
+| `buildroot_repo` / floor | topology | routing edge (node -> floor node) |
+| `default_mode` (release/bootstrap) | topology | operational; drives watch discovery + build mode |
+| `kind` (seed/native) | topology | floor semantics, not trust |
+| `root` / `git_url` / `local_path` | topology | placement; already declared per-host, not in the signed catalog (see catalog.md) |
+| watch flags (new; see below) | topology | operational monitoring policy |
+| `signing_key_seed_hex` | trust | key material |
+| `trust_root_path` / TUF root | trust | verification anchor |
+
+Note the split is by *mutation cadence and blast radius*, not by "graph vs
+not-graph." The floor edge is graph-shaped but lives in the topology store
+because redrawing it is safe (see next section); the trust anchor is a scalar
+but stays gated because rotating it changes what the world will accept.
+
+## Why moving edges out of the signed declaration is safe
+
+This is the load-bearing argument, and the split collapses without it.
+
+`catalog.md` today puts `consumes` inside the offline-signed `catalog.toml`.
+The intuition is "the graph is security-relevant, so it must be signed." But
+look at what each signature actually vouches for:
+
+- A **trust anchor** answers "is this artifact from who it claims?" -- static,
+  offline-signed, must not be casually mutable. Stays gated.
+- A **routing edge** answers "which artifacts did this build read?" -- and that
+  question is *already answered per-build, after the fact, by the signed build
+  manifest*. `catalog.md` itself records every shadow/overlay hit into the build
+  manifest ("Every shadow hit is recorded in the build manifest --
+  `stage-gnome:foo@1.2 shadowed stage-baseos:foo@2.0`"). The integrity of "what
+  this artifact consumed" is protected by the *artifact's own* signature, not by
+  signing the topology ahead of time.
+
+So moving edges into a mutable store does not weaken artifact integrity: you can
+still ask any built artifact "what did you consume?" and get a signed answer.
+What you give up is the ability to *sign the intent* ("the graph shall be X")
+before the build -- and that intent is operational policy, better served by an
+audited mutable store than by an offline signing ceremony per arrow-drawn.
+
+**The hard requirement this depends on:** every build must snapshot the
+topology it resolved against into its signed manifest -- the resolved overlay
+stack, the floor, the realizer set, by name and content hash. Redrawing a floor
+edge live is safe *only because* every build re-attests against the topology
+snapshot it actually used, so after the fact you can always tell which floor an
+artifact was built on. Without that snapshot, a live-mutable graph makes builds
+unauditable. This requirement lands *with* the store, not after it. The shadow-
+hit recording already specified in `catalog.md` is the seed of this mechanism;
+it must be widened from "shadow hits" to "full resolved topology revision +
+hash."
+
+**Reproducible intent survives via pinnable edges.** `catalog.md`'s snapshot-pin
+form (`stage-baseos@2026-05-23`) does not disappear: a pin is just an edge
+attribute in the store (`follow-live` vs `pinned-at <snapshot>`). Live
+mutability and reproducibility coexist -- you draw the arrow live, and you pin
+it when you want it frozen.
+
+## One API, two stores -- not two APIs
+
+The split is a *storage* split, not an *interface* split. There is exactly one
+write path: the dispatcher's **layout API** (UDS, operator-token gated). It
+owns the topology store (a DB it opens like its existing `orchestrator.db`) and
+reads the gated trust material, and it validates every mutation against the
+*joined* whole before committing. The dispatch-web node editor and any CLI both
+POST to this one API; nothing writes the DB directly and nothing hand-edits a
+live TOML.
+
+The single exception is trust material itself. The layout API cannot write
+signing keys or trust anchors -- if it could, they would not be gated. Trust
+changes land the way `catalog.md` already specifies: a human commits them to the
+trust repo, they are reviewed, offline-signed, and applied on a deliberate
+reload (or restart). This is rare (provisioning or blessing a repo) and *should*
+be the one heavy, auditable step.
+
+That asymmetry is the whole thesis in one line: **mutation mechanism follows
+trust weight.** Routing edges mutate live through an API; trust material mutates
+through a reviewed git commit and a deliberate reload.
+
+## The topology store
+
+A sqlite database owned by the dispatcher (rationale for sqlite over pgsql at
+the end). Tables, roughly:
+
+```
+registries(name PK, default_mode, ...)
+repos(name PK, root, kind, realizes -> registries.name, primary BOOL,
+      floor -> repos.name, watch_upstream BOOL, watch_cve BOOL,
+      watch_bump BOOL, state)              -- state: draft | blessed | retired
+consume_edges(from_registry, to_registry, PRIMARY KEY(from, to))
+edge_pins(edge, mode, snapshot)            -- follow-live | pinned-at
+layout_audit(rev PK, at, actor, op, before_json, after_json)
+```
+
+`registry-graph` already owns the consume-graph algorithms (build/validate/
+`resolve_stack`) over in-memory nodes; a DB-backed loader builds the same
+`ConsumeGraph` from rows exactly as the TOML loader builds it from parsed
+config, so the graph logic does not change. It does need to grow first-class
+repo nodes plus `realizes`/`primary`/floor -- the deferred catalog -> registry-
+graph lowering flagged in `registry-graph/CLAUDE.md`. This design is what
+finally motivates finishing it.
+
+`layout_audit` is not optional bookkeeping: it is what replaces `git log
+dispatch.toml`. Every mutation records actor, timestamp, op, and before/after.
+Combined with the per-build topology snapshot above, this is *strictly better*
+than the git-tracked file for the "what did the graph look like when X was
+built?" question, because it is queryable per-build instead of per-commit.
+
+## Trust material -- gated, git-tracked
+
+What stays out of the store and inside a reviewed, signed declaration
+(converging on `catalog.md`'s `catalog.toml` + `catalog.toml.sig` + `trust/`
+model): signing key references, signing-endpoint URL, external trust anchors
+(`trust_root_path` / TUF roots), and the *registration of a node's identity*
+(that a repo named `Base` is a legitimate, trusted publisher). The store may
+reference a node by name before its trust identity exists; it may not fabricate
+trust.
+
+Applied cadence: the topology store hot-applies via the API with no restart;
+trust material applies on a deliberate reload after a reviewed commit. A repo
+can build and converge with a dev/placeholder key while in `draft`; promoting it
+to a `blessed` publisher is the gated step that installs the real key + anchor.
+
+## Node lifecycle: draft -> blessed
+
+This is where "instantiate a new repo from the GUI" (the felt goal) meets the
+gated trust boundary, and they reconcile cleanly because the lifecycle already
+exists in practice. `Buildroot-2.1` and `Buildroot-2.2` were provisioned with
+placeholder trust anchors "until this round is blessed" -- shape first, trust
+later is already the real workflow.
+
+- **Create a registry** -- pure routing, no keys. Fully GUI, live, no gate.
+- **Create a stage repo** -- the GUI creates the shape live (node + edges +
+  placement + watch flags) in `draft` state. It provisions the repo dir and
+  empty `pkgs/`, and can start building/converging immediately with a dev key,
+  exactly as the placeholder rounds do today.
+- **Bless a repo** -- promote `draft -> blessed`. This is the one gated step: a
+  reviewed commit installs the real signing key + external trust anchor, applied
+  on reload. The node editor renders `draft` vs `blessed` distinctly (the same
+  way dispatch-web already golds proposed-but-unpromoted state).
+
+So the GUI gets you ~90% (draw the shape, provision storage, converge) with the
+gate sitting exactly on the security-critical 10% -- and that gate is a step you
+want to be heavy.
+
+## Watch flags as node properties
+
+Today "should the watchers monitor this node?" is implicit and inconsistent:
+bump-watcher infers it from `default_mode == "release"` plus having a primary
+realizer; cve-watcher takes one hardcoded `stage_repo_root`; upstream-watcher
+works per-recipe off `registry.toml` membership. Make it three explicit boolean
+properties on each node: `watch_upstream`, `watch_cve`, `watch_bump`. This is
+the cleanest possible GUI affordance (a node with three checkboxes), it removes
+the fragile inference (see the bump-watcher `discover_layers` migration-lag bug
+in `buildroot-wave-automation.md`), and it is independently shippable ahead of
+the rest of this design. It is the recommended first concrete step.
+
+## Tensions and how they resolve (the pressure test)
+
+The split was stress-tested against the real workflows before committing to it.
+The tensions and their resolutions:
+
+- **Two-store consistency under partial failure.** If a shape write commits but
+  the paired trust reload fails (or vice versa), is there a dangerous skewed
+  state? No -- the split is *failure-safe by construction*. Trust-without-shape
+  is inert (a key nobody routes to). Shape-without-trust is unpublishable but
+  buildable (a `draft` node). Neither half is dangerous alone, so the stores can
+  fail independently without a destructive intermediate. This is a property of
+  the classification, not luck.
+
+- **Cross-store invariants** (e.g. "a remote mirror must not carry an inline
+  signing key"). The invariant spans both stores, but the dispatcher is the sole
+  joiner and holds both, so it validates the joined model on every mutation. The
+  GUI never sees a half-model because it never writes the store directly -- it
+  goes through the one API.
+
+- **Cold start / bootstrap.** The dispatcher needs topology to start; a fresh
+  deploy has an empty DB. TOML does not fully die -- it becomes the import/seed
+  and export interchange format. `dispatch layout import dispatch.toml` seeds the
+  store on first run; `dispatch layout export` emits a TOML snapshot for backup,
+  review, or diff. You never lose the "one file to look at" affordance; it is a
+  projection, not the source.
+
+- **Designer/bump-watcher gaining a runtime dependency on the dispatcher.**
+  Both already depend on the dispatcher at runtime (designer runs builds through
+  it; bump-watcher POSTs jobs to it), so having them *read* topology from the
+  layout API instead of parsing TOML is not a new dependency direction. Each can
+  keep its TOML parser as a fallback until the API is proven, then drop it. This
+  is what kills the three-declarer drift.
+
+- **Multi-machine (pc-dad + laptop).** A DB-per-dispatcher is per-host, exactly
+  as `dispatch.toml` is deployed per-host today. The existing cross-node
+  import/export tarball flow is unchanged; the TOML export snapshot is the
+  interchange. No regression, and no need for a shared live DB.
+
+The one thing the pressure test did *not* let the split off the hook on is the
+per-build topology snapshot requirement in "Why moving edges out ... is safe."
+That is a hard prerequisite, not a nicety: live topology mutation is auditable
+only because every build records the topology revision it resolved against.
+
+## Validation rules (load-time becomes write-time)
+
+`Config::validate()` today runs once at startup. In a live-mutable store the
+same invariants become *write-time* checks on the layout API -- every mutation
+is validated against the resulting whole-graph and rejected atomically if it
+would violate one:
+
+- Exactly one `primary` realizer per registry.
+- Every `realizes` resolves to a declared registry.
+- The `consumes` graph is acyclic, no self-consume, no dangling edge
+  (`registry-graph::build` is the check).
+- No remote-mirror-with-inline-signing-key contradiction (joined check).
+- A `blessed` publisher has real trust material; a `draft` node may not be a
+  `primary` publisher to a release-mode registry.
+
+`registry-graph`'s existing `GraphError` set (`DuplicateRegistry`,
+`SelfConsume`, `DanglingConsume`, `Cycle`, `UnknownRegistry`) is the core; the
+repo/realizes/primary invariants are added alongside it as it grows repo nodes.
+
+## Relationship to the existing docs
+
+- [`catalog.md`](catalog.md) describes the aspirational single-source-of-truth
+  and the trust model this design keeps. Its `catalog.toml` splits into two: the
+  **trust half** (roots, signing endpoint, node identity registration) stays a
+  signed, PR-reviewed, static declaration exactly as specified; the **routing
+  half** (`consumes`, `publishes_to`/`realizes`, `primary`, snapshot pins) moves
+  into the live topology store. `catalog.md`'s "no dynamic resolution in the
+  catalog" anti-pattern is *preserved*, not violated -- the catalog stays static
+  because the dynamic part was carved out of it.
+- [`buildroot-wave-automation.md`](buildroot-wave-automation.md) names the
+  startup-only blocker and sketches the runtime layout API + dispatch-web layout
+  editor. This doc is the storage-and-trust model underneath that API: the wave
+  object's `add_round` / `promote` / `retire` verbs are mutations on this store,
+  and its "mint key via a key service (no seed-in-TOML)" is the gated trust step.
+
+## Rollout
+
+Each step is independently valuable; the order minimizes drift risk.
+
+1. **Watch flags as explicit node properties.** Smallest, independently useful,
+   removes the fragile watcher inference. Ships against today's TOML first if
+   needed.
+2. **Layout API on the dispatcher + write-time validation**, applied live.
+   Storage may start as TOML write-back to prove the API before committing to a
+   DB. This alone kills the restart pain.
+3. **Back it with the sqlite topology store; grow `registry-graph` to first-
+   class repo nodes.** Add `layout_audit` and the per-build topology snapshot.
+   Point designer and bump-watcher at the API (fallback parser retained until
+   proven). One source of truth from here on.
+4. **dispatch-web node editor.** Renders the DAG (data already available from
+   `/local/repos` + `/local/catalog`), edits POST to the layout API. Hosted in
+   the existing `dispatch-web/editor/` sub-project.
+5. **Trust convergence.** Move signing/anchors onto `catalog.md`'s signed model
+   and the draft/blessed lifecycle; retire inline `signing_key_seed_hex`.
+
+## sqlite, not pgsql (deferred, with a trigger)
+
+The topology is a dozen nodes and a few dozen edges: a mutability-and-ownership
+problem, not a scale problem. sqlite (bundled `rusqlite`) is single-writer,
+embedded, hermetic, and already the shape of the dispatcher's other DBs -- it
+fits the zero-dependency reproducible-build ethos. pgsql adds a network daemon
+to run, secure, and back up, plus a non-hermetic dependency, in exchange for
+concurrency this data does not need.
+
+The trigger for revisiting pgsql is **concurrent multi-writer across machines**
+-- most likely the stashed remote-workers-writing-shared-state work. Until that
+is real, the multi-machine story stays import/export snapshots. Do not couple
+the topology-store project to a DB-engine migration; that coupling is the most
+likely way to sink it.
+
+## Anti-patterns
+
+- **Signing an arrow.** Do not route trust integrity through the topology store
+  by signing the graph shape ahead of a build. Artifact integrity comes from the
+  per-build manifest, which snapshots the resolved topology. Sign artifacts, not
+  intent.
+- **Editing the store directly.** The dispatcher's layout API is the only
+  writer. A GUI or CLI that writes DB rows bypassing validation reintroduces the
+  half-model class of bug the single-joiner design exists to prevent.
+- **A `draft` node publishing to a release-mode primary.** Draft nodes build
+  with placeholder trust; letting one become the primary publisher of a release
+  registry defeats the gate. Blessing is the promotion, and it is gated.
+- **Re-parsing TOML in a fourth daemon.** The whole point is one source of
+  truth. New consumers query the layout API; they do not add a fifth parser.
+- **Dropping the per-build topology snapshot.** Without it, live mutation makes
+  builds unauditable. It is a prerequisite of the store, not a later nicety.
+
+## What's deliberately not here
+
+- **The generation-wave object.** The `Wave { rounds, primary_round, state }`
+  abstraction and its `add_round`/`bless`/`retire` verbs are in
+  [`buildroot-wave-automation.md`](buildroot-wave-automation.md). Those verbs are
+  *clients* of this store's mutations; the store does not model the wave.
+- **The key/signing service.** How keys are minted, held, and delegated is the
+  `signing-farm-controller` domain, referenced by endpoint only (per
+  `catalog.md`). This store references a node's key material; it does not manage
+  it.
+- **Composition-side registries.** Image registries and release repos follow the
+  same routing-vs-trust split, but their rollout waits until the recipe-side
+  topology store is proven.
