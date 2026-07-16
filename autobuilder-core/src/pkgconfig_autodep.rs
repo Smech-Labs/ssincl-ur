@@ -10,40 +10,65 @@
 //! dependency set. A Rust `-sys` crate build then requires the top module and
 //! the build closure stages the provider's `dev` (the `.pc` + headers).
 //!
-//! Build-provenance: honored by the build-dep closure, skipped by the install
-//! resolver. Best-effort -- a package with no `.pc` files is untouched, and an
-//! unreadable `.pc` yields a provide with no requires.
+//! Build-provenance: honored only by the `-sys` crate build-sysroot pass
+//! (`pkg_resolve::ResolveMode::SysBuild`), skipped by both the install resolver
+//! and the buildroot runtime-requires closure. Best-effort -- a package with no
+//! `.pc` files is untouched, and an unreadable `.pc` yields a provide with no
+//! requires.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use pkg_format::{Capability, Manifest, ProvideAttrs};
 
-/// Stamp `pkgconfig:` provides onto the emitted manifests -- **provider side
-/// only**.
+/// Stamp `pkgconfig:` provides AND consumer requires onto the emitted
+/// manifests.
 ///
-/// The consumer edge -- stamping `pkgconfig:<dep>` requires derived from each
-/// `.pc`'s `Requires:`/`Requires.private:` lines -- is intentionally NOT wired
-/// here yet. Those requires have no providers until the whole `.pc`-shipping set
-/// is (re)built, and they leak into the dispatcher's buildroot runtime-requires
-/// closure (which does not skip build-provenance capabilities), so a single
-/// unprovided module -- e.g. `elfutils/dev` requiring `pkgconfig:liblzma` --
-/// hard-fails every build whose buildroot pulls a `.pc` package. Since
-/// elfutils/debugedit is injected into every build, that wedges all of Base.
+/// Provider side: every shipped `<module>.pc` provides `pkgconfig:<module>`.
+/// Consumer side: each `.pc`'s own `Requires:`/`Requires.private:` modules
+/// become `pkgconfig:<dep>` requires on that same subpackage (version
+/// constraints stripped), except modules the subpackage itself provides -- a
+/// self-require is redundant (cairo-gobject.pc Requires cairo, both in
+/// cairo/dev). The transitive `.pc` chain then resolves the way soname autodep
+/// chains shared libraries.
 ///
-/// Re-enable the requires side only once BOTH hold: (a) the provider chain is
-/// built/promoted, and (b) the runtime-requires closure skips build-provenance
-/// (`pkgconfig:`) capabilities the way the install resolver does
-/// (`pkg_resolve::is_build_provenance_ns`). See [`pkgconfig_requires`] /
-/// [`split_pc_modules`], retained for that re-enable. `staging_root` is unused
-/// while the requires side is off.
-pub fn apply_pkgconfig_autodep(manifests: &mut [Manifest], _staging_root: &Path) {
+/// These requires are build-provenance honored only in the `-sys` build-sysroot
+/// pass (`ResolveMode::SysBuild`): the buildroot runtime-requires closure
+/// (`ResolveMode::Build`) and the install resolver skip them, so a stamped
+/// `pkgconfig:` require never leaks into a buildroot -- the `elfutils/dev ->
+/// pkgconfig:liblzma` wedge that motivated deferring this edge stays closed.
+/// `staging_root` is where the `.pc` bodies are read from to parse `Requires:`.
+pub fn apply_pkgconfig_autodep(manifests: &mut [Manifest], staging_root: &Path) {
     for m in manifests.iter_mut() {
+        // Provider pass: stamp provides and collect each shipped `.pc`'s
+        // (module, absolute-install-path) so the consumer pass can read bodies.
+        let mut pc_files: Vec<(String, String)> = Vec::new();
         for f in &m.files {
             if let Some(module) = pkgconfig_module_from_path(f.path()) {
                 m.deps
                     .provides
                     .entry(Capability::pkgconfig(&module))
                     .or_insert_with(ProvideAttrs::default);
+                pc_files.push((module, f.path().to_string()));
+            }
+        }
+        // Consumer pass: parse each `.pc`'s Requires and stamp them, skipping
+        // modules this same subpackage provides.
+        let self_provided: BTreeSet<&str> =
+            pc_files.iter().map(|(module, _)| module.as_str()).collect();
+        for (_module, install_path) in &pc_files {
+            let staged = staging_root.join(install_path.trim_start_matches('/'));
+            let Ok(text) = std::fs::read_to_string(&staged) else {
+                continue;
+            };
+            for dep in pkgconfig_requires(&text) {
+                if self_provided.contains(dep.as_str()) {
+                    continue;
+                }
+                m.deps
+                    .requires
+                    .entry(Capability::pkgconfig(&dep))
+                    .or_insert_with(String::new);
             }
         }
     }
@@ -65,10 +90,8 @@ fn pkgconfig_module_from_path(path: &str) -> Option<String> {
 }
 
 /// The pkg-config modules named on a `.pc`'s `Requires:` and
-/// `Requires.private:` lines, version constraints stripped. Retained for the
-/// deferred consumer edge (see [`apply_pkgconfig_autodep`]); unused while the
-/// requires side is off.
-#[allow(dead_code)]
+/// `Requires.private:` lines, version constraints stripped. Drives the consumer
+/// edge in [`apply_pkgconfig_autodep`].
 fn pkgconfig_requires(pc_text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in pc_text.lines() {
@@ -89,7 +112,6 @@ fn pkgconfig_requires(pc_text: &str) -> Vec<String> {
 /// (`glib-2.0 >= 2.56`, or glued `glib-2.0>=2.56`). A module name starts with
 /// an ASCII letter; version numbers (start with a digit) and unresolved
 /// `${var}` references are dropped.
-#[allow(dead_code)]
 fn split_pc_modules(s: &str) -> Vec<String> {
     s.split(|c: char| c.is_whitespace() || matches!(c, ',' | '>' | '<' | '=' | '!'))
         .filter(|t| t.chars().next().is_some_and(|c| c.is_ascii_alphabetic()))
@@ -198,10 +220,10 @@ Libs: -lcairo
     }
 
     #[test]
-    fn provides_module_only_no_requires_from_pc_body() {
-        // Provider side only: the module is provided; the `.pc`'s Requires:
-        // lines are NOT stamped as `pkgconfig:` requires (the consumer edge is
-        // deferred -- see apply_pkgconfig_autodep).
+    fn provides_and_requires_from_pc_body() {
+        // Provider side stamps the module; consumer side stamps the `.pc`'s
+        // Requires:/Requires.private: modules (versions stripped) on the same
+        // subpackage.
         let staging = TempDir::new().unwrap();
         write_pc(
             staging.path(),
@@ -215,27 +237,31 @@ Libs: -lcairo
         apply_pkgconfig_autodep(&mut manifests, staging.path());
 
         let dev = &manifests[0];
+        assert!(dev.deps.provides.contains_key(&Capability::pkgconfig("cairo")));
         assert!(
-            dev.deps
-                .provides
-                .contains_key(&Capability::pkgconfig("cairo"))
+            dev.deps.requires.contains_key(&Capability::pkgconfig("freetype2")),
+            "consumer edge stamps Requires.private: {:?}",
+            dev.deps.requires
         );
-        // No consumer edge: the `.pc` Requires: bodies produce no requires.
-        assert!(dev.deps.requires.is_empty(), "requires must stay empty: {:?}", dev.deps.requires);
+        assert!(dev.deps.requires.contains_key(&Capability::pkgconfig("fontconfig")));
+        // Requires carry no version floor (module presence is the contract).
+        assert_eq!(dev.deps.requires[&Capability::pkgconfig("freetype2")], "");
         // The lib subpkg ships no .pc -> untouched.
         assert!(manifests[1].deps.provides.is_empty());
         assert!(manifests[1].deps.requires.is_empty());
     }
 
     #[test]
-    fn multiple_pc_files_all_provided_none_required() {
-        // A subpkg shipping several `.pc` files provides every module and
-        // requires none (cairo-gobject.pc Requires cairo, but requires are off).
+    fn self_provided_module_is_not_required() {
+        // cairo-gobject.pc Requires cairo, but the same dev subpkg provides
+        // cairo -- a self-require is redundant and must be filtered. cairo.pc
+        // additionally Requires an external module (freetype2), which IS
+        // stamped, so the filter is not just "requires stay empty".
         let staging = TempDir::new().unwrap();
         write_pc(
             staging.path(),
             "usr/lib/pkgconfig/cairo.pc",
-            "Name: cairo\nVersion: 1.18.0\n",
+            "Name: cairo\nVersion: 1.18.0\nRequires.private: freetype2\n",
         );
         write_pc(
             staging.path(),
@@ -251,17 +277,12 @@ Libs: -lcairo
         )];
         apply_pkgconfig_autodep(&mut manifests, staging.path());
         let dev = &manifests[0];
-        assert!(
-            dev.deps
-                .provides
-                .contains_key(&Capability::pkgconfig("cairo"))
-        );
-        assert!(
-            dev.deps
-                .provides
-                .contains_key(&Capability::pkgconfig("cairo-gobject"))
-        );
-        assert!(dev.deps.requires.is_empty(), "consumer edge is off: {:?}", dev.deps.requires);
+        assert!(dev.deps.provides.contains_key(&Capability::pkgconfig("cairo")));
+        assert!(dev.deps.provides.contains_key(&Capability::pkgconfig("cairo-gobject")));
+        // Self-provided `cairo` filtered; external `freetype2` stamped.
+        assert!(!dev.deps.requires.contains_key(&Capability::pkgconfig("cairo")), "self-require must be filtered");
+        assert!(!dev.deps.requires.contains_key(&Capability::pkgconfig("cairo-gobject")));
+        assert!(dev.deps.requires.contains_key(&Capability::pkgconfig("freetype2")));
     }
 
     #[test]

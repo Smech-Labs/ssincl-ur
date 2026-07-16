@@ -2,8 +2,24 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-07-12"
+last_updated = "2026-07-16"
 notes = """
+2026-07-16: pkgconfig consumer edge ENABLED (emit side). apply_pkgconfig_autodep
+now stamps pkgconfig:<dep> requires from each shipped .pc's Requires:/Requires.private:
+lines onto the same subpackage, in addition to the provides -- the transitive .pc chain
+(cairo -> freetype2/fontconfig -> ...) now resolves the way soname autodep chains .so.
+Self-provided modules are filtered (cairo-gobject.pc Requires cairo, both in cairo/dev ->
+no self-require). Version constraints stripped (module presence is the contract). .pc
+bodies read from merged_root (same join pattern as classify at pipeline.rs:902).
+pkgconfig_requires/split_pc_modules lost #[allow(dead_code)]. SAFE to ship without the
+dispatcher -sys caller: the resolver honors pkgconfig ONLY in ResolveMode::SysBuild
+(pkg-resolve 55a359ac); Build (buildroot closure) + Install still skip it, so stamped
+requires stay inert -- the elfutils/dev -> pkgconfig:liblzma wedge stays closed. Tests:
+provides_and_requires_from_pc_body, self_provided_module_is_not_required (rewritten from
+the provider-only pair); 442 crate tests pass. Deploy = dispatcher restart (build-code
+change), gate on no builds in flight. Remaining: wire dispatcher -sys sysroot pass to
+ResolveMode::SysBuild, then the edge is live end-to-end.
+
 2026-07-12: FIX rustlib_autodep read the wrong Cargo.toml under [build] subdir.
 apply_rustlib_autodep was passed config.work_root (the unpacked source root) instead
 of build_target_root (work_root/subdir). For a workspace-member build that root is the
