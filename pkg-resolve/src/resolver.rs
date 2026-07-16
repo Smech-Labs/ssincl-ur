@@ -46,36 +46,62 @@ pub struct Closure {
     pub upgrade: Vec<(Selected, Selected)>,
 }
 
-/// Whether a resolution is assembling an install/runtime transaction or a
-/// build-time sysroot. The two differ only on **build-provenance** namespaces
-/// (`rustlib`, `pkgconfig`): the requires exist to drive the compile sysroot,
-/// not the shipped result, so they must NOT be walked at install time but the
-/// build closure that compiles a consumer MUST honor them (staging the crate
-/// `.rlib`s / the provider's `.pc` + headers).
+/// Which resolution context a closure is assembling. The three differ only on
+/// **build-provenance** namespaces (`rustlib`, `pkgconfig`) -- requires that
+/// exist to drive a compile sysroot, never the shipped result -- and each
+/// context honors a different subset:
+///
+/// | mode       | context                            | rustlib | pkgconfig |
+/// |------------|------------------------------------|---------|-----------|
+/// | `Install`  | install/runtime transaction        | skip    | skip      |
+/// | `Build`    | buildroot runtime-requires closure | honor   | skip      |
+/// | `SysBuild` | `-sys` crate build-sysroot pass    | honor   | honor     |
+///
+/// `pkgconfig` is honored ONLY in `SysBuild`: a `.pc` require staged into a
+/// `-sys` crate's sysroot chains the provider's `.pc` + headers, but the same
+/// require must NOT leak into the buildroot runtime-requires closure (`Build`)
+/// -- an injected tool's `pkgconfig:` require (e.g. `elfutils/dev` requiring
+/// `pkgconfig:liblzma`) would then wedge every build.
 /// See docs/design/rustlib-capability.md.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ResolveMode {
-    /// Install/runtime transaction: skip build-provenance requires.
+    /// Install/runtime transaction: skip all build-provenance requires.
     #[default]
     Install,
-    /// Build-time sysroot assembly: honor build-provenance requires.
+    /// Buildroot runtime-requires closure: honor `rustlib`, skip `pkgconfig`.
     Build,
+    /// Dedicated `-sys` crate build-sysroot pass: honor both `rustlib` and
+    /// `pkgconfig`, staging the transitive `.pc` chain a `-sys` build.rs
+    /// pkg-config-queries plus any crate `.rlib`s it links.
+    SysBuild,
+}
+
+impl ResolveMode {
+    /// Whether this context honors requires in the given build-provenance
+    /// namespace. Non-build-provenance namespaces are always honored and never
+    /// consult this. `pkgconfig` is honored only in `SysBuild` (see the type
+    /// docs for why it must stay out of the `Build` buildroot closure).
+    fn honors_build_provenance(self, ns: &str) -> bool {
+        match self {
+            ResolveMode::Install => false,
+            ResolveMode::Build => ns == "rustlib",
+            ResolveMode::SysBuild => true,
+        }
+    }
 }
 
 /// True for a namespace whose requires are build-time provenance only --
 /// walked when assembling a build sysroot, skipped at install/runtime.
 /// `rustlib`: a shipped Rust binary is statically linked, so it needs the
-/// `.rlib`s only to compile.
+/// `.rlib`s only to compile. `pkgconfig`: a `.pc` module drives a `-sys`
+/// crate's compile sysroot (its `.pc` + headers), never the shipped result.
 ///
-/// `pkgconfig` is NOT here: its requires are currently inert in every mode (see
-/// [`Session::enqueue_requires`]) because the `-sys` crate consumer edge that
-/// would stage a `.pc` into a build sysroot is not wired yet -- honoring a
-/// `pkgconfig:` require anywhere only wedges resolution against a module nothing
-/// provides. When that edge lands, `pkgconfig:` becomes build-provenance honored
-/// solely in the dedicated `-sys` build-sysroot pass, never the buildroot
+/// Classification is mode-independent; WHICH build context honors each
+/// namespace is [`ResolveMode::honors_build_provenance`] -- `pkgconfig` is
+/// honored only in the `-sys` `SysBuild` pass, never the `Build` buildroot
 /// runtime-requires closure.
 fn is_build_provenance_ns(ns: &str) -> bool {
-    matches!(ns, "rustlib")
+    matches!(ns, "rustlib" | "pkgconfig")
 }
 
 pub struct Resolver<'a> {
@@ -379,22 +405,16 @@ impl<'a> Session<'a> {
     fn enqueue_requires(&mut self, m: &Manifest) {
         let requirer = PackageId::from_manifest(m);
         for (key, constraint) in &m.deps.requires {
-            // `pkgconfig:` is provider-side only for now: the `-sys` crate
-            // consumer edge that would stage a `.pc` into a build sysroot is not
-            // wired, and nothing provides these modules, so honoring a
-            // `pkgconfig:` require in ANY closure -- install OR build -- only
-            // wedges resolution (a rebuilt elfutils/dev requiring
-            // `pkgconfig:liblzma` fails the buildroot runtime-requires closure).
-            // Skip unconditionally until the consumer edge lands.
-            if key.namespace.as_str() == "pkgconfig" {
-                continue;
-            }
-            // Other build-provenance requires (rustlib:) drive the rebuild graph
-            // and the compile sysroot, but a statically-linked shipped binary
-            // needs no crate at run time -- so an install/runtime resolution
-            // skips them. A build-closure resolution (ResolveMode::Build) honors
-            // them.
-            if self.mode == ResolveMode::Install && is_build_provenance_ns(key.namespace.as_str()) {
+            // Build-provenance requires (rustlib:, pkgconfig:) drive a compile
+            // sysroot, never the shipped result, and each build context honors
+            // a different subset: Install honors none; Build (the buildroot
+            // runtime-requires closure) honors rustlib but NOT pkgconfig -- a
+            // leaked `pkgconfig:` require from an injected tool (elfutils/dev ->
+            // pkgconfig:liblzma) would wedge every build; SysBuild (the `-sys`
+            // crate sysroot pass) honors both. A non-build-provenance require
+            // (soname:, interp:, package) is always walked.
+            let ns = key.namespace.as_str();
+            if is_build_provenance_ns(ns) && !self.mode.honors_build_provenance(ns) {
                 continue;
             }
             self.queue.push_back(DepWork {
@@ -794,6 +814,13 @@ fn provides(m: &Manifest, cap: &Capability, constraint: &VersionConstraint) -> b
             None => matches!(constraint, VersionConstraint::Any),
         };
     }
+    // A `pkgconfig:` require carries no version floor: the autodep strips the
+    // `.pc`'s `Requires:` version tokens and the provide records only the
+    // module name, so the module name is the whole contract. Shipping the
+    // module (the contains_key check above) satisfies the require.
+    if cap.namespace.as_str() == "pkgconfig" {
+        return true;
+    }
     constraint.matches(&m.package.version)
 }
 
@@ -1000,22 +1027,37 @@ mod tests {
 
     #[test]
     fn build_provenance_namespaces() {
-        // rustlib is build-provenance (install-skip, build-honor). pkgconfig is
-        // NOT: its requires are inert everywhere for now (handled separately in
-        // enqueue_requires), so it is not classified build-provenance here.
+        // rustlib and pkgconfig are both build-provenance (skipped at install).
+        // WHICH build context honors each is ResolveMode::honors_build_provenance;
+        // this classifier is mode-independent.
         assert!(super::is_build_provenance_ns("rustlib"));
-        assert!(!super::is_build_provenance_ns("pkgconfig"));
+        assert!(super::is_build_provenance_ns("pkgconfig"));
         assert!(!super::is_build_provenance_ns("soname"));
         assert!(!super::is_build_provenance_ns(""));
     }
 
     #[test]
-    fn pkgconfig_require_is_inert_in_both_modes() {
-        // A manifest requiring an unprovided `pkgconfig:` module must not wedge
-        // resolution in EITHER mode -- the consumer edge is deferred, so the
-        // require is skipped. Regression for the buildroot runtime-requires
-        // closure (ResolveMode::Build) failing on `elfutils/dev` requiring
-        // `pkgconfig:liblzma`.
+    fn honors_build_provenance_per_mode() {
+        use crate::ResolveMode::{Build, Install, SysBuild};
+        // Install honors no build-provenance ns.
+        assert!(!Install.honors_build_provenance("rustlib"));
+        assert!(!Install.honors_build_provenance("pkgconfig"));
+        // Build (buildroot closure) honors rustlib but NOT pkgconfig.
+        assert!(Build.honors_build_provenance("rustlib"));
+        assert!(!Build.honors_build_provenance("pkgconfig"));
+        // SysBuild (-sys sysroot pass) honors both.
+        assert!(SysBuild.honors_build_provenance("rustlib"));
+        assert!(SysBuild.honors_build_provenance("pkgconfig"));
+    }
+
+    #[test]
+    fn pkgconfig_require_honored_only_in_sysbuild() {
+        // pkgconfig is build-provenance honored solely in the `-sys` SysBuild
+        // pass. In Install and Build (the buildroot runtime-requires closure)
+        // an unprovided `pkgconfig:` require must be SKIPPED, never wedge
+        // resolution -- regression for `elfutils/dev` requiring
+        // `pkgconfig:liblzma` in every build. In SysBuild the same require is
+        // honored, so with no provider it fails.
         use pkg_format::Capability;
         let mut consumer = m("1.0", 1);
         consumer
@@ -1024,13 +1066,18 @@ mod tests {
             .insert(Capability::pkgconfig("liblzma"), String::new());
         let mut repo = crate::RepoIndex::new();
         repo.insert(consumer);
+        let goal = || {
+            [crate::Goal::Install(crate::PackageSpec::any(
+                crate::PackageId::new("libxcrypt", "lib"),
+            ))]
+        };
         for mode in [crate::ResolveMode::Install, crate::ResolveMode::Build] {
-            let got = crate::Resolver::from_repo(&repo).with_mode(mode).resolve(&[
-                crate::Goal::Install(crate::PackageSpec::any(crate::PackageId::new(
-                    "libxcrypt", "lib",
-                ))),
-            ]);
+            let got = crate::Resolver::from_repo(&repo).with_mode(mode).resolve(&goal());
             assert!(got.is_ok(), "unprovided pkgconfig require must be skipped in {mode:?}: {got:?}");
         }
+        let got = crate::Resolver::from_repo(&repo)
+            .with_mode(crate::ResolveMode::SysBuild)
+            .resolve(&goal());
+        assert!(got.is_err(), "SysBuild honors pkgconfig: an unprovided module must fail");
     }
 }

@@ -2,8 +2,27 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
-last_updated = "2026-06-24"
+last_updated = "2026-07-16"
 notes = """
+2026-07-16: pkgconfig consumer edge wired (the resolver half of "prereq b").
+pkgconfig is now build-provenance (is_build_provenance_ns matches
+`rustlib | pkgconfig`) but honored per-mode via a new ResolveMode::SysBuild:
+Install skips all build-provenance; Build (the dispatcher's buildroot
+runtime-requires closure) honors rustlib but NOT pkgconfig; SysBuild (the `-sys`
+crate build-sysroot pass) honors both. enqueue_requires collapsed its two ad-hoc
+skips into one mode-aware predicate (ResolveMode::honors_build_provenance).
+provides() gains a pkgconfig arm: the module match is presence-based (the autodep
+strips the `.pc`'s version tokens), like interp. Build mode and the single
+dispatcher caller (worker_pipeline.rs:2163) are byte-for-byte unchanged, so the
+buildroot closure still skips pkgconfig -- the `elfutils/dev -> pkgconfig:liblzma`
+wedge stays closed. No SysBuild caller exists yet: wiring the dispatcher's `-sys`
+sysroot pass to pass ResolveMode::SysBuild is the remaining step (out of this
+crate's lane). Tests: build_provenance_namespaces (pkgconfig now true),
+honors_build_provenance_per_mode, pkgconfig_require_honored_only_in_sysbuild
+(in-module) + new tests/pkgconfig.rs (SysBuild stages the provider + transitive
+`.pc` chain; Build/Install skip; unprovided module wedges only in SysBuild).
+rustlib tests unchanged; clippy clean; dispatcher builds.
+
 2026-06-24: now owns/exports the canonical N-V-R ordering. New public
 cmp_nvr (full name-version-release compare over rpmvercmp, the workspace
 ordering of record) and parse_release (the dedup of the release-parse
