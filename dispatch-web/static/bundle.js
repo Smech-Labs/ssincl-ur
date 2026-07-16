@@ -1814,21 +1814,45 @@
 
   // Brief recipe hint for the builds list. Single-package runs show
   // just the seed; larger runs show up to three names plus a +N tail.
+  // A closure build's packages are its proposal, so each links to the
+  // designer target and reads proposal-purple; a repo/convergence
+  // build's packages are published N-V-Rs, linked to their repo
+  // package target.
   function renderBuildPackages(r) {
-    if (r.recipes.length === 0) {
+    const parts = r.recipe_parts || [];
+    if (parts.length === 0) {
       return h("span", { class: "fg-mute" }, "--");
     }
-    const pkg = (name) => h("span", { class: "id-package" }, name);
-    const joinPkgs = (names) =>
-      names.flatMap((n, i) => (i === 0 ? [pkg(n)] : [", ", pkg(n)]));
-    if (r.recipes.length <= 3) {
-      return h("span", null, ...joinPkgs(r.recipes));
+    const isClosure = r.target && r.target.kind === "closure";
+    const proposalHref =
+      isClosure && r.target.target_id
+        ? `#/designer/targets/${encodeURIComponent(r.target.target_id)}`
+        : null;
+    const pkg = (p) => {
+      if (isClosure) {
+        return proposalHref
+          ? h("a", { class: "id-target", href: proposalHref }, p.label)
+          : h("span", { class: "id-target" }, p.label);
+      }
+      if (p.name && p.version != null && p.release != null) {
+        return h(
+          "a",
+          { class: "id-package", href: nvrHref(p.name, p.version, p.release) },
+          p.label,
+        );
+      }
+      return h("span", { class: "id-package" }, p.label);
+    };
+    const joinPkgs = (ps) =>
+      ps.flatMap((p, i) => (i === 0 ? [pkg(p)] : [", ", pkg(p)]));
+    if (parts.length <= 3) {
+      return h("span", null, ...joinPkgs(parts));
     }
     return h(
       "span",
-      { title: r.recipes.join(", ") },
-      ...joinPkgs(r.recipes.slice(0, 3)),
-      ` +${r.recipes.length - 3}`,
+      { title: parts.map((p) => p.label).join(", ") },
+      ...joinPkgs(parts.slice(0, 3)),
+      ` +${parts.length - 3}`,
     );
   }
 
@@ -1872,13 +1896,13 @@
           "tr",
           null,
           h("th", null, "build"),
+          h("th", null, "status"),
+          h("th", null, "packages"),
           h("th", null, "target"),
           h("th", null, "started"),
           h("th", null, "duration"),
           h("th", null, "jobs"),
           h("th", null, "progress"),
-          h("th", null, "status"),
-          h("th", null, "packages"),
         ),
       ),
       h(
@@ -1898,13 +1922,13 @@
               null,
               h("a", { class: "id-build", href: `#/builds/${r.run_id}` }, r.run_id),
             ),
+            h("td", null, renderBuildStatusStrip(r.states)),
+            h("td", { class: "build-packages" }, renderBuildPackages(r)),
             h("td", null, renderBuildTarget(r.target)),
             h("td", null, fmtAgo(r.anchor_at)),
             h("td", null, dur != null ? fmtDuration(dur) : "--"),
             h("td", null, String(r.jobs.length)),
             h("td", null, live ? renderLivePhaseCell(r.jobs[0]) : renderBuildProgress(r)),
-            h("td", null, renderBuildStatusStrip(r.states)),
-            h("td", { class: "build-packages" }, renderBuildPackages(r)),
           );
         });
         })(),
