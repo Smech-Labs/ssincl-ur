@@ -138,6 +138,7 @@ fn explicit_backend(ov: Option<&Override>) -> Option<GenKind> {
 }
 
 /// Infer a backend for a recipe from its source URL: github.com -> GitHub,
+/// crates.io -> CratesIo, a known vendor directory-listing host -> Index,
 /// else Anitya by name; source-less / unreadable -> Skipped. Reused by the
 /// on-demand `bump` subcommand to bump a recipe given only its name.
 pub fn infer(recipe_root: &Path, name: &str) -> Result<GenKind, Error> {
@@ -152,6 +153,11 @@ pub fn infer(recipe_root: &Path, name: &str) -> Result<GenKind, Error> {
             GenKind::Github(repo)
         } else if let Some(crate_name) = cratesio_crate(&url) {
             GenKind::CratesIo(crate_name)
+        } else if let Some(index_url) = vendor_index_url(&url) {
+            GenKind::Index {
+                url: index_url,
+                pattern: None,
+            }
         } else {
             GenKind::Anitya {
                 distro: None,
@@ -159,6 +165,32 @@ pub fn infer(recipe_root: &Path, name: &str) -> Result<GenKind, Error> {
             }
         }),
     }
+}
+
+/// Source-url prefixes for vendor archive hosts that release.monitoring.org
+/// (Anitya) has no reliable Fedora tie for -- x.org, xfce.org, GNOME, and
+/// the Debian source pool -- but that publish every release as a plain
+/// directory listing the `index` backend already knows how to poll (see
+/// `isl`, the hand-curated precedent this generalizes). A recipe under one
+/// of these hosts needs no per-package override: the index target is the
+/// source url's own parent directory and the version pattern auto-derives
+/// from the recipe's current filename (`index::derive_pattern`).
+const VENDOR_INDEX_PREFIXES: &[&str] = &[
+    "https://mirror.csclub.uwaterloo.ca/x.org/individual/",
+    "https://xorg.freedesktop.org/archive/individual/",
+    "https://archive.xfce.org/",
+    "https://download.gnome.org/sources/",
+    "https://deb.debian.org/debian/pool/",
+];
+
+/// The parent-directory listing url for a source url under one of
+/// [`VENDOR_INDEX_PREFIXES`], else `None`.
+fn vendor_index_url(url: &str) -> Option<String> {
+    if !VENDOR_INDEX_PREFIXES.iter().any(|p| url.starts_with(p)) {
+        return None;
+    }
+    let (parent, _filename) = url.rsplit_once('/')?;
+    Some(format!("{parent}/"))
 }
 
 /// The crate name from a crates.io / static.crates.io source url, else `None`.
@@ -338,6 +370,11 @@ mod tests {
             "[recipe]\nname=\"isl\"\nversion=\"0.27\"\nrelease=1\n\n[[source]]\nurl=\"https://libisl.sourceforge.io/isl-0.27.tar.xz\"\nsha256=\"0\"\n",
         );
         plant(root, "filesystem", "[recipe]\nname=\"filesystem\"\nversion=\"1\"\nrelease=1\n");
+        plant(
+            root,
+            "libX11",
+            "[recipe]\nname=\"libX11\"\nversion=\"1.8.7\"\nrelease=1\n\n[[source]]\nurl=\"https://mirror.csclub.uwaterloo.ca/x.org/individual/lib/libX11-1.8.7.tar.gz\"\nsha256=\"0\"\n",
+        );
         dir
     }
 
@@ -367,6 +404,20 @@ mod tests {
             GenKind::Anitya {
                 distro: None,
                 package: "zlib".into()
+            }
+        );
+    }
+
+    #[test]
+    fn infers_index_for_a_known_vendor_directory_listing() {
+        let dir = registry();
+        let entries = generate(dir.path(), &Overrides::new()).unwrap();
+        let lib_x11 = entries.iter().find(|e| e.name == "libX11").unwrap();
+        assert_eq!(
+            lib_x11.kind,
+            GenKind::Index {
+                url: "https://mirror.csclub.uwaterloo.ca/x.org/individual/lib/".into(),
+                pattern: None,
             }
         );
     }
@@ -414,9 +465,9 @@ mod tests {
         let toml = render(&header, &entries);
         // Re-parse through the real watch-config parser.
         let set = crate::watchfile::parse(&toml, Path::new("gen.toml")).unwrap();
-        // rhash, gnupg, isl watched; zlib excluded, filesystem skipped.
+        // rhash, gnupg, isl, libX11 watched; zlib excluded, filesystem skipped.
         let names: Vec<&str> = set.entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["gnupg", "isl", "rhash"]);
+        assert_eq!(names, vec!["gnupg", "isl", "libX11", "rhash"]);
         // Coverage against the same registry: zero drift -- zlib is
         // excluded (not drift), filesystem is unwatchable.
         let cov = crate::watchfile::coverage(&set).unwrap().unwrap();
@@ -451,5 +502,45 @@ mod tests {
         );
         assert_eq!(cratesio_crate("https://github.com/x/y/z.tar.gz"), None);
         assert_eq!(cratesio_crate("https://gnupg.org/x.tar.gz"), None);
+    }
+
+    #[test]
+    fn vendor_index_url_matches_known_hosts() {
+        assert_eq!(
+            vendor_index_url(
+                "https://mirror.csclub.uwaterloo.ca/x.org/individual/lib/libX11-1.8.7.tar.gz"
+            )
+            .as_deref(),
+            Some("https://mirror.csclub.uwaterloo.ca/x.org/individual/lib/")
+        );
+        assert_eq!(
+            vendor_index_url("https://xorg.freedesktop.org/archive/individual/lib/libXpresent-1.0.1.tar.xz").as_deref(),
+            Some("https://xorg.freedesktop.org/archive/individual/lib/")
+        );
+        assert_eq!(
+            vendor_index_url("https://archive.xfce.org/xfce/4.20/src/thunar-4.20.0.tar.bz2")
+                .as_deref(),
+            Some("https://archive.xfce.org/xfce/4.20/src/")
+        );
+        assert_eq!(
+            vendor_index_url(
+                "https://download.gnome.org/sources/glib/2.88/glib-2.88.2.tar.xz"
+            )
+            .as_deref(),
+            Some("https://download.gnome.org/sources/glib/2.88/")
+        );
+        assert_eq!(
+            vendor_index_url(
+                "https://deb.debian.org/debian/pool/main/f/fontconfig/fontconfig_2.17.1.orig.tar.gz"
+            )
+            .as_deref(),
+            Some("https://deb.debian.org/debian/pool/main/f/fontconfig/")
+        );
+    }
+
+    #[test]
+    fn vendor_index_url_none_for_unrecognized_host() {
+        assert_eq!(vendor_index_url("https://gnupg.org/ftp/gcrypt/gnupg/gnupg-2.4.9.tar.bz2"), None);
+        assert_eq!(vendor_index_url("https://github.com/x/y/z.tar.gz"), None);
     }
 }
