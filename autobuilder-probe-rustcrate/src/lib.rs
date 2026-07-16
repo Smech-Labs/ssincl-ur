@@ -310,6 +310,16 @@ fn buildrs_script(
     s.push_str("awk '/^cargo::?rustc-cfg=/ { v=$0; sub(/^cargo::?rustc-cfg=/,\"\",v); print \"--cfg\"; print v }' \"$BS/stdout\" >> \"$BS/cfg.args\"\n");
     s.push_str("echo '--- build.rs applied rustc-cfg ---' >&2\n");
     s.push_str("cat \"$BS/cfg.args\" >&2\n");
+    // 3b. Native link directives -> the crate's OWN compile, mirroring the
+    //     rustc-cfg handling above. A build script names the C libraries and
+    //     search paths the crate needs (cargo:rustc-link-lib / -link-search);
+    //     rustc bundles a build-produced static (ring_core, bundled sqlite3/
+    //     bzip2/lua) into the rlib and records a dynamic one (zstd) in the
+    //     metadata, so both reach any downstream binary link automatically.
+    //     This is exactly the set cargo passes a `-sys` crate's rustc; dropping
+    //     it left the final binary link with undefined C symbols.
+    s.push_str("awk '/^cargo::?rustc-link-search=/ { v=$0; sub(/^cargo::?rustc-link-search=/,\"\",v); print \"-L\"; print v }' \"$BS/stdout\" >> \"$BS/cfg.args\"\n");
+    s.push_str("awk '/^cargo::?rustc-link-lib=/ { v=$0; sub(/^cargo::?rustc-link-lib=/,\"\",v); print \"-l\"; print v }' \"$BS/stdout\" >> \"$BS/cfg.args\"\n");
     // 4. rustc-env -> exports (env!() reads process env).
     s.push_str("awk '/^cargo::?rustc-env=/ { v=$0; sub(/^cargo::?rustc-env=/,\"\",v); print v }' \"$BS/stdout\" > \"$BS/env.list\"\n");
     s.push_str("while IFS= read -r kv; do export \"$kv\"; done < \"$BS/env.list\"\n");
@@ -934,6 +944,54 @@ mod tests {
         // The run env exports CARGO_FEATURE_* (normalized: '-' -> '_', upper).
         assert!(script.contains("export CARGO_FEATURE_BUNDLED=1"), "missing CARGO_FEATURE env: {script}");
         assert!(script.contains("export CARGO_FEATURE_PKG_CONFIG=1"), "missing normalized CARGO_FEATURE env: {script}");
+    }
+
+    #[test]
+    fn build_script_feeds_native_link_directives_to_the_crate_compile() {
+        // A build script's cargo:rustc-link-lib / -link-search must reach the
+        // crate's OWN rustc compile as -l / -L (appended to the same cfg.args
+        // fed to it), mirroring rustc-cfg -- so rustc bundles a build-produced
+        // static into the rlib and records a dynamic lib in metadata, both
+        // reaching the final binary link. Dropping them stranded pkg's link on
+        // undefined ZSTD_*/ring_core symbols. Verified on the generated script:
+        // the awk runs in-sandbox against the real build.rs output.
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n",
+        );
+        write(&td.path().join("src/lib.rs"), "pub fn f() {}\n");
+        write(&td.path().join("build.rs"), "fn main() {}\n");
+        let staging = TempDir::new().unwrap();
+        let env = BuildEnv {
+            arch: "x86_64".to_string(),
+            staging: staging.path().to_path_buf(),
+            sysroot: None,
+            libdir: "lib".to_string(),
+            ..Default::default()
+        };
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+        let script = plan
+            .phases
+            .iter()
+            .find_map(|p| match p {
+                Phase::Build(c) => c.args.last().cloned(),
+                _ => None,
+            })
+            .unwrap_or_default();
+        assert!(script.contains("build_script_build"), "not a build.rs plan: {script}");
+        // rustc-link-search -> -L, appended to the cfg argfile fed to the compile.
+        assert!(
+            script.contains("rustc-link-search=") && script.contains("print \"-L\""),
+            "link-search must become -L: {script}"
+        );
+        // rustc-link-lib -> -l (covers `static=`/`dylib=` specs verbatim).
+        assert!(
+            script.contains("rustc-link-lib=") && script.contains("print \"-l\""),
+            "link-lib must become -l: {script}"
+        );
+        // Both stream into the same @argfile the crate compile already consumes.
+        assert!(script.contains(">> \"$BS/cfg.args\""), "link flags must feed cfg.args: {script}");
     }
 
     #[test]
