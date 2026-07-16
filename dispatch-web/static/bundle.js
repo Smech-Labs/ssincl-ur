@@ -4735,6 +4735,23 @@
         h("span", { class: stateClass(c.state) }, c.state),
       ),
     );
+    if (c.registry) {
+      slot.appendChild(
+        h(
+          "p",
+          { class: "closure-target" },
+          "target: ",
+          h(
+            "a",
+            {
+              class: "id-registry",
+              href: `#/registries/${encodeURIComponent(c.registry)}/recipes`,
+            },
+            c.registry,
+          ),
+        ),
+      );
+    }
     slot.appendChild(
       h(
         "div",

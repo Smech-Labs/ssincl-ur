@@ -639,13 +639,24 @@ table.tests tr.t-warn td.num { color: var(--warn); }
 .s-interrupted { color: var(--interrupted); }
 .s-accepted  { color: var(--link); }
 /* Designer target states (shared stateClass; previously uncolored).
-   Follows the designer count-table convention: proposed/promoted read as
-   succeeded, blocked as failed, building as running, abandoned as muted. */
+   Follows the designer count-table convention: proposed reads gold like the
+   closure it belongs to, promoted as succeeded, blocked as failed, building as
+   running, abandoned as muted. */
 .s-building  { color: var(--running); }
-.s-proposed  { color: var(--ok); }
+.s-proposed  { color: var(--c-closure); }
 .s-promoted  { color: var(--ok); }
 .s-blocked   { color: var(--fail); }
 .s-abandoned { color: var(--cancelled); }
+
+/* Closure detail targets table: give the name column room (recipe n-v-r
+   labels are long) and let the rank/attempts/updated columns shrink to
+   their content. */
+table.designer-targets th:first-child,
+table.designer-targets td:first-child { width: 45%; }
+table.designer-targets th:nth-child(3),
+table.designer-targets td:nth-child(3),
+table.designer-targets th:nth-child(5),
+table.designer-targets td:nth-child(5) { width: 1%; white-space: nowrap; text-align: right; }
 
 li.job.s-failed       { border-color: var(--fail); }
 li.job.s-running      { border-color: var(--running); }
