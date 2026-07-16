@@ -233,22 +233,23 @@ fn cargo_feature_var(name: &str) -> String {
     format!("CARGO_FEATURE_{norm}")
 }
 
-/// The `sh -c` orchestration for a build-script crate: compile the script,
-/// run it (cargo env, cwd = manifest dir) capturing its `cargo:` directives,
-/// turn `rustc-cfg` into an `@argfile` and `rustc-env` into exports, then
-/// compile the crate with the base args plus those. rustc-check-cfg is ignored
-/// -- `--cap-lints=allow` (already in the base args) silences unexpected-cfg.
-/// v0: the build script is compiled std-only (no build-dependencies).
+/// The build.rs prologue: compile the build script, run it (cargo env, cwd =
+/// manifest dir) capturing its `cargo:` directives, turn `rustc-cfg` and the
+/// native `rustc-link-search`/`-link-lib` into the `$BS/cfg.args` argfile and
+/// `rustc-env` into exports -- leaving both ready for a following rustc compile.
+/// Shared by the lib build ([`buildrs_script`]) and the post-build check, so a
+/// `-sys`/vendored crate's test harness links the C library its build.rs names
+/// just like the lib build does. rustc-check-cfg is ignored -- `--cap-lints=
+/// allow` silences unexpected-cfg. v0: `base_args` supplies the feature set the
+/// script is compiled with; `build_script_args` its [build-dependencies].
 #[allow(clippy::too_many_arguments)]
-fn buildrs_script(
+fn buildrs_prologue(
     base_args: &[String],
     build_script_args: &[String],
     manifest: &autobuilder_crate::CargoManifest,
     arch: &str,
     triple: &str,
     bs_path: &str,
-    out_dir: &str,
-    crate_root: &str,
     manifest_dir: &str,
 ) -> String {
     let edition = manifest.edition.as_deref().unwrap_or("2015");
@@ -323,7 +324,26 @@ fn buildrs_script(
     // 4. rustc-env -> exports (env!() reads process env).
     s.push_str("awk '/^cargo::?rustc-env=/ { v=$0; sub(/^cargo::?rustc-env=/,\"\",v); print v }' \"$BS/stdout\" > \"$BS/env.list\"\n");
     s.push_str("while IFS= read -r kv; do export \"$kv\"; done < \"$BS/env.list\"\n");
-    // 5. Compile the crate with the base args + captured cfgs.
+    s
+}
+
+/// The full `sh -c` orchestration for a lib build with a build script: the
+/// [`buildrs_prologue`] (compile + run build.rs, capture cfg/link/env) then the
+/// crate compile with the base args plus the captured `@cfg.args`.
+#[allow(clippy::too_many_arguments)]
+fn buildrs_script(
+    base_args: &[String],
+    build_script_args: &[String],
+    manifest: &autobuilder_crate::CargoManifest,
+    arch: &str,
+    triple: &str,
+    bs_path: &str,
+    out_dir: &str,
+    crate_root: &str,
+    manifest_dir: &str,
+) -> String {
+    let mut s = buildrs_prologue(base_args, build_script_args, manifest, arch, triple, bs_path, manifest_dir);
+    // Compile the crate with the base args + the captured cfgs/link flags.
     let base = base_args.iter().map(|a| shq(a)).collect::<Vec<_>>().join(" ");
     s.push_str(&format!(
         "/usr/bin/rustc {} @\"$BS/cfg.args\" --out-dir {} {}\n",
@@ -602,19 +622,40 @@ impl Probe for RustcrateProbe {
 
         let testbin = source_tree.join("rustcrate-check-testbin").display().to_string();
         let crate_root = source_tree.join(manifest.crate_root_rel()).display().to_string();
-        // rustc --test <args> -o <bin> <root>; then run <bin> (libstd.so lives
-        // in the rustlib dir, so point the loader there).
-        let mut compile: Vec<String> = vec!["/usr/bin/rustc".to_string()];
-        compile.extend(plan.test_args);
-        compile.push("-o".into());
-        compile.push(testbin.clone());
-        compile.push(crate_root);
-        let compile_str = compile.iter().map(|a| shq(a)).collect::<Vec<_>>().join(" ");
-        let script = format!(
-            "{compile_str} && LD_LIBRARY_PATH={} {}",
-            shq(&libdir),
-            shq(&testbin)
-        );
+        // rustc --test <args> [@cfg.args] -o <bin> <root>; then run <bin>
+        // (libstd.so lives in the rustlib dir, so point the loader there).
+        let compile_str = std::iter::once("/usr/bin/rustc".to_string())
+            .chain(plan.test_args.iter().cloned())
+            .map(|a| shq(&a))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let run = format!("LD_LIBRARY_PATH={} {}", shq(&libdir), shq(&testbin));
+        // A build.rs crate's test harness links the same C libraries as the lib
+        // build (pkg-lua's vendored lua, the -sys statics). Run build.rs first
+        // and feed its captured cfg/link flags (@cfg.args) into the --test
+        // compile, exactly like the build; otherwise the harness fails to link
+        // and the tests silently do not run (check failed_to_run, 0 passed).
+        let script = match build_script_rel(&manifest, host_src) {
+            Some(bs_rel) => {
+                let bs_path = source_tree.join(&bs_rel).display().to_string();
+                let manifest_dir = source_tree.display().to_string();
+                let prologue = buildrs_prologue(
+                    &plan.test_args,
+                    &plan.build_script_args,
+                    &manifest,
+                    &env.arch,
+                    &triple,
+                    &bs_path,
+                    &manifest_dir,
+                );
+                format!(
+                    "{prologue}{compile_str} @\"$BS/cfg.args\" -o {} {} && {run}",
+                    shq(&testbin),
+                    shq(&crate_root)
+                )
+            }
+            None => format!("{compile_str} -o {} {} && {run}", shq(&testbin), shq(&crate_root)),
+        };
         Some(Command::new("/bin/sh").arg("-c").arg(script))
     }
 }
@@ -1174,6 +1215,35 @@ mod tests {
         }
         // A bin gets no rustc --test check harness.
         assert!(RustcrateProbe.check_command(td.path(), &env).is_none());
+    }
+
+    #[test]
+    fn check_runs_build_rs_and_feeds_its_link_flags_to_the_harness() {
+        // A `-sys`/vendored lib crate's test harness links the same C library
+        // as the lib build (pkg-lua's vendored lua). The check must run build.rs
+        // and feed the captured cfg/link flags (@cfg.args) into the --test
+        // compile; otherwise the harness fails to link and the tests silently
+        // do not run (check failed_to_run, 0 passed).
+        let sysroot = TempDir::new().unwrap();
+        fs::create_dir_all(sysroot.path().join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib")).unwrap();
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n",
+        );
+        write(&td.path().join("src/lib.rs"), "pub fn f() {}\n");
+        write(&td.path().join("build.rs"), "fn main() {}\n");
+        let staging = TempDir::new().unwrap();
+        let env = env_with_sysroot(sysroot.path(), staging.path());
+        let cmd = RustcrateProbe.check_command(td.path(), &env).expect("a lib crate gets a check");
+        let script = cmd.args.last().cloned().unwrap_or_default();
+        // build.rs is compiled + run before the harness...
+        assert!(script.contains("--crate-name build_script_build"), "check must run build.rs: {script}");
+        // ...and the --test compile consumes the captured cfg/link argfile.
+        assert!(
+            script.contains("--test") && script.contains("@\"$BS/cfg.args\""),
+            "harness must consume @cfg.args: {script}"
+        );
     }
 
     #[test]
