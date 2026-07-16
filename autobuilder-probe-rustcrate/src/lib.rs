@@ -198,6 +198,41 @@ fn cargo_build_env(
     out
 }
 
+/// Enabled cargo feature names, recovered from a compile plan's
+/// `--cfg feature="NAME"` pairs. Cargo hands a crate's features to its build
+/// script two ways -- `--cfg feature="NAME"` on the script's OWN compile (for
+/// `cfg!(feature = ...)`) and `CARGO_FEATURE_<NAME>` in the run env (for
+/// `env::var`) -- and a feature-selecting build.rs takes a wrong branch if
+/// either is absent (libsqlite3-sys picks its bindgen file this way, falling
+/// back to stale pre-generated bindings when the features are not visible).
+fn features_from_args(base_args: &[String]) -> Vec<String> {
+    let mut feats = Vec::new();
+    let mut it = base_args.iter();
+    while let Some(a) = it.next() {
+        if a == "--cfg" {
+            if let Some(name) = it
+                .next()
+                .and_then(|v| v.strip_prefix("feature=\""))
+                .and_then(|r| r.strip_suffix('"'))
+            {
+                feats.push(name.to_string());
+            }
+        }
+    }
+    feats
+}
+
+/// A feature name as cargo's `CARGO_FEATURE_<NAME>` env var: upper-cased with
+/// every non-alphanumeric byte mapped to `_` (so `pkg-config` ->
+/// `CARGO_FEATURE_PKG_CONFIG`).
+fn cargo_feature_var(name: &str) -> String {
+    let norm: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+        .collect();
+    format!("CARGO_FEATURE_{norm}")
+}
+
 /// The `sh -c` orchestration for a build-script crate: compile the script,
 /// run it (cargo env, cwd = manifest dir) capturing its `cargo:` directives,
 /// turn `rustc-cfg` into an `@argfile` and `rustc-env` into exports, then
@@ -236,10 +271,20 @@ fn buildrs_script(
         .map(|a| shq(a))
         .collect::<Vec<_>>()
         .join(" ");
+    // Cargo compiles the build script WITH the crate's features, so its own
+    // `cfg!(feature = ...)` sees them. Mirror the `--cfg feature="NAME"` pairs
+    // from the crate compile onto the script compile.
+    let feats = features_from_args(base_args);
+    let feat_cfgs = feats
+        .iter()
+        .map(|f| format!("--cfg {}", shq(&format!("feature=\"{f}\""))))
+        .collect::<Vec<_>>()
+        .join(" ");
     s.push_str(&format!(
-        "/usr/bin/rustc --edition {} --crate-name build_script_build {} -o \"$BS/script\" {}\n",
+        "/usr/bin/rustc --edition {} --crate-name build_script_build {} {} -o \"$BS/script\" {}\n",
         shq(edition),
         bs_deps,
+        feat_cfgs,
         shq(bs_path),
     ));
     // 2. Export the cargo env, then run the script (cwd = the crate's manifest
@@ -249,6 +294,12 @@ fn buildrs_script(
         s.push_str(&format!("export {}={}\n", k, shq(&val)));
     }
     s.push_str("export OUT_DIR=\"$BS/out\"\n");
+    // Cargo sets CARGO_FEATURE_<NAME>=1 for every enabled feature when running
+    // a build script; a build.rs that selects behaviour by feature via
+    // `env::var` (libsqlite3-sys's bindings choice) needs these present.
+    for f in &feats {
+        s.push_str(&format!("export {}=1\n", cargo_feature_var(f)));
+    }
     s.push_str(&format!("cd {}\n", shq(manifest_dir)));
     s.push_str("\"$BS/script\" > \"$BS/stdout\"\n");
     // Surface what the build script emitted -- otherwise this is invisible.
@@ -838,6 +889,51 @@ mod tests {
             script.contains("autocfg=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libautocfg-0badcafe0badcafe.rlib"),
             "build script must link the build-dep: {script}"
         );
+    }
+
+    #[test]
+    fn build_script_gets_feature_cfgs_and_cargo_feature_env() {
+        // Cargo compiles a build script WITH the crate's features
+        // (--cfg feature="x") and runs it with CARGO_FEATURE_<X>=1.
+        // libsqlite3-sys's build.rs picks its bindgen file from exactly this;
+        // without it the script fell back to stale 3.34.1 pre-generated
+        // bindings (no sqlite3_changes64), stranding rusqlite's modern_sqlite.
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n\n[features]\nbundled = []\n\"pkg-config\" = []\n",
+        );
+        write(&td.path().join("src/lib.rs"), "pub fn f() {}\n");
+        write(&td.path().join("build.rs"), "fn main() {}\n");
+        let staging = TempDir::new().unwrap();
+        let env = BuildEnv {
+            arch: "x86_64".to_string(),
+            staging: staging.path().to_path_buf(),
+            sysroot: None,
+            libdir: "lib".to_string(),
+            rust_features: vec!["bundled".to_string(), "pkg-config".to_string()],
+            rust_no_default_features: true,
+            ..Default::default()
+        };
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+        let script = plan
+            .phases
+            .iter()
+            .find_map(|p| match p {
+                Phase::Build(c) => c.args.last().cloned(),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let bs_line = script
+            .lines()
+            .find(|l| l.contains("build_script_build"))
+            .unwrap_or_else(|| panic!("not a build.rs plan: {script}"));
+        // The build-script compile carries the feature cfgs (shq single-quoted).
+        assert!(bs_line.contains(r#"--cfg 'feature="bundled"'"#), "build.rs compile missing feature cfg: {bs_line}");
+        assert!(bs_line.contains(r#"--cfg 'feature="pkg-config"'"#), "build.rs compile missing feature cfg: {bs_line}");
+        // The run env exports CARGO_FEATURE_* (normalized: '-' -> '_', upper).
+        assert!(script.contains("export CARGO_FEATURE_BUNDLED=1"), "missing CARGO_FEATURE env: {script}");
+        assert!(script.contains("export CARGO_FEATURE_PKG_CONFIG=1"), "missing normalized CARGO_FEATURE env: {script}");
     }
 
     #[test]
