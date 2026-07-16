@@ -29,6 +29,14 @@
           "description": "Apply FORTIFY / stack-protection hardening (default true).",
           "type": "boolean"
         },
+        "license_scan_exclude": {
+          "default": [],
+          "description": "Glob list of source-tree-relative paths excluded from license discovery.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "makefile": {
           "default": null,
           "description": "Recipe-supplied makefile: forces the make probe to win and drives both phases with `make -f <name>`; replaces bootstrap-Makefile patches.",
