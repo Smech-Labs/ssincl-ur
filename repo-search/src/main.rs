@@ -191,6 +191,7 @@ fn cmd_query(args: &[String]) -> ExitCode {
         kinds,
         repo,
         limit,
+        offset: 0,
     };
     let hits = match repo_search::search(&db, &q) {
         Ok(h) => h,

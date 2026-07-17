@@ -6,8 +6,8 @@ use std::fs;
 
 use common::{fixture, write_recipe};
 use repo_search::{
-    Kind, Query, documents_from_recipe, index_target, open_in_memory, open_or_init, open_read_only,
-    reconcile, search, sweep_recipes,
+    Kind, Query, count_by_kind, documents_from_recipe, index_target, open_in_memory, open_or_init,
+    open_read_only, reconcile, search, sweep_recipes,
 };
 
 #[test]
@@ -45,6 +45,65 @@ fn read_only_open_sees_writer_rows() {
     assert_eq!(search(&ro, &q).unwrap().len(), 1);
     // a read-only handle cannot write.
     assert!(ro.execute("DELETE FROM documents", []).is_err());
+}
+
+#[test]
+fn count_by_kind_totals_every_facet_ignoring_kind_and_limit() {
+    let dir = fixture();
+    let path = dir.0.path().join("search.sqlite");
+    {
+        let db = open_or_init(&path).unwrap();
+        reconcile(&db, "stage0", &dir.1).unwrap();
+    }
+    let ro = open_read_only(&path).unwrap();
+    // "libfoo.so.1" lands libfoo's file + provides and both requires rows
+    // (bar requires libfoo.so.1 directly; libfoo's requires-libcrypt row also
+    // matches since MATCH spans the package="libfoo"+version="1.0" columns).
+    // The kind filter and limit are ignored: every facet is counted.
+    let mut q = Query::new("libfoo.so.1");
+    q.kinds = vec![Kind::File];
+    q.limit = 1;
+    let counts = count_by_kind(&ro, &q).unwrap();
+    assert_eq!(counts, vec![(Kind::File, 1), (Kind::Provides, 1), (Kind::Requires, 2)]);
+}
+
+#[test]
+fn count_by_kind_scopes_to_repo() {
+    let dir = fixture();
+    let path = dir.0.path().join("search.sqlite");
+    {
+        let db = open_or_init(&path).unwrap();
+        reconcile(&db, "stage0", &dir.1).unwrap();
+    }
+    let ro = open_read_only(&path).unwrap();
+    let mut q = Query::new("libcrypt.so.1");
+    assert_eq!(count_by_kind(&ro, &q).unwrap(), vec![(Kind::Requires, 2)]);
+    q.repo = Some("nonsuch".to_string());
+    assert!(count_by_kind(&ro, &q).unwrap().is_empty());
+}
+
+#[test]
+fn offset_pages_through_hits_without_overlap() {
+    let dir = fixture();
+    let path = dir.0.path().join("search.sqlite");
+    {
+        let db = open_or_init(&path).unwrap();
+        reconcile(&db, "stage0", &dir.1).unwrap();
+    }
+    let ro = open_read_only(&path).unwrap();
+    // libcrypt.so.1 is required by both libfoo and bar: two Requires hits.
+    let mut q = Query::new("libcrypt.so.1");
+    q.kinds = vec![Kind::Requires];
+    q.limit = 1;
+    q.offset = 0;
+    let page0 = search(&ro, &q).unwrap();
+    assert_eq!(page0.len(), 1);
+    q.offset = 1;
+    let page1 = search(&ro, &q).unwrap();
+    assert_eq!(page1.len(), 1);
+    assert_ne!(page0[0].package, page1[0].package);
+    q.offset = 2;
+    assert!(search(&ro, &q).unwrap().is_empty());
 }
 
 #[test]

@@ -35,8 +35,13 @@ pub fn search(db: &Connection, q: &Query) -> Result<Vec<Hit>, Error> {
         sql.push_str(&format!(" AND repo = ?{}", binds.len() + 1));
         binds.push(Box::new(repo.clone()));
     }
-    sql.push_str(&format!(" ORDER BY rank LIMIT ?{}", binds.len() + 1));
+    sql.push_str(&format!(
+        " ORDER BY rank LIMIT ?{} OFFSET ?{}",
+        binds.len() + 1,
+        binds.len() + 2,
+    ));
     binds.push(Box::new(q.limit as i64));
+    binds.push(Box::new(q.offset as i64));
 
     let mut stmt = db.prepare(&sql)?;
     let hits = stmt
@@ -60,6 +65,56 @@ pub fn search(db: &Connection, q: &Query) -> Result<Vec<Hit>, Error> {
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(hits)
+}
+
+/// Per-facet hit counts for a query -- the faceted-search summary. Runs one
+/// `GROUP BY kind` over the MATCH set (and the optional repo scope), returning
+/// `(kind, count)` in [`Kind`] display order, kinds with zero hits omitted.
+/// `q.kinds`, `q.limit`, and `q.offset` are ignored: a facet summary is over
+/// the whole match set, every kind. Cost is bounded by the matched rows, not
+/// the full `documents` table (unlike [`stats`], which counts the whole index).
+pub fn count_by_kind(db: &Connection, q: &Query) -> Result<Vec<(Kind, u64)>, Error> {
+    let match_expr = fts_match(&q.text);
+    if match_expr.is_empty() {
+        return Err(Error::EmptyQuery);
+    }
+
+    let mut sql = String::from(
+        "SELECT kind, count(*) FROM documents WHERE documents MATCH ?1",
+    );
+    let mut binds: Vec<Box<dyn ToSql>> = vec![Box::new(match_expr)];
+    if let Some(repo) = &q.repo {
+        sql.push_str(&format!(" AND repo = ?{}", binds.len() + 1));
+        binds.push(Box::new(repo.clone()));
+    }
+    sql.push_str(" GROUP BY kind");
+
+    let mut stmt = db.prepare(&sql)?;
+    let mut counts: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    let rows = stmt.query_map(params_from_iter(binds.iter().map(|b| b.as_ref())), |r| {
+        let kind: String = r.get(0)?;
+        let n: i64 = r.get(1)?;
+        Ok((kind, n as u64))
+    })?;
+    for row in rows {
+        let (kind, n) = row?;
+        counts.insert(kind, n);
+    }
+
+    const KINDS: &[Kind] = &[
+        Kind::File,
+        Kind::Provides,
+        Kind::Requires,
+        Kind::SourceUrl,
+        Kind::RecipeFlag,
+        Kind::Patch,
+        Kind::Package,
+        Kind::RecipeName,
+    ];
+    Ok(KINDS
+        .iter()
+        .filter_map(|k| counts.get(k.as_str()).map(|&n| (*k, n)))
+        .collect())
 }
 
 /// Index summary for `repo-search stats` and the dispatch-web header.

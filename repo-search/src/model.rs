@@ -69,16 +69,21 @@ pub struct Query {
     /// None == all repos.
     pub repo: Option<String>,
     pub limit: usize,
+    /// Rows to skip before the first returned hit -- the paging cursor. 0 ==
+    /// first page. Applied only by [`crate::search`]; [`crate::count_by_kind`]
+    /// ignores it (a facet count is over the whole match set).
+    pub offset: usize,
 }
 
 impl Query {
-    /// A plain all-kinds query with a default limit.
+    /// A plain all-kinds query with a default limit, first page.
     pub fn new(text: impl Into<String>) -> Self {
         Query {
             text: text.into(),
             kinds: Vec::new(),
             repo: None,
             limit: 50,
+            offset: 0,
         }
     }
 }
