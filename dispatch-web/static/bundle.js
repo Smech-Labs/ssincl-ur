@@ -12296,10 +12296,24 @@
     return { ok: true, data: await r.json() };
   }
 
+  const SEARCH_PAGE = 100;
+
+  // Build a #/search hash. offset is only carried into a kind-scoped page and
+  // dropped at page 0, so a fresh search / facet click starts clean.
+  function searchHash({ q, kind, repo, offset }) {
+    const p = new URLSearchParams();
+    p.set("q", q);
+    if (kind) p.set("kind", kind);
+    if (repo) p.set("repo", repo);
+    if (kind && offset) p.set("offset", String(offset));
+    return `#/search?${p.toString()}`;
+  }
+
   async function viewSearch(query) {
     const q = (query.get("q") || "").trim();
     const kind = query.get("kind") || "";
     const repo = query.get("repo") || "";
+    const offset = Math.max(0, parseInt(query.get("offset") || "0", 10) || 0);
 
     const root = h("section", { class: "search-view" });
     root.appendChild(h("h1", null, "Search"));
@@ -12333,11 +12347,12 @@
           ev.preventDefault();
           const text = input.value.trim();
           if (!text) return;
-          const p = new URLSearchParams();
-          p.set("q", text);
-          if (kindSel.value) p.set("kind", kindSel.value);
-          if (repoInput.value.trim()) p.set("repo", repoInput.value.trim());
-          window.location.hash = `#/search?${p.toString()}`;
+          window.location.hash = searchHash({
+            q: text,
+            kind: kindSel.value,
+            repo: repoInput.value.trim(),
+            offset: 0,
+          });
         },
       },
       input,
@@ -12357,7 +12372,11 @@
     slot.appendChild(renderLoading());
     const p = new URLSearchParams();
     p.set("q", q);
-    if (kind) p.set("kind", kind);
+    if (kind) {
+      p.set("kind", kind);
+      p.set("limit", String(SEARCH_PAGE));
+      if (offset) p.set("offset", String(offset));
+    }
     if (repo) p.set("repo", repo);
     const [res, reposRes] = await Promise.all([fetchSearch(p.toString()), fetchRepos()]);
     const browsableRepos = new Set(
@@ -12385,88 +12404,181 @@
       data.index_newest_at == null
         ? null
         : Math.max(0, Math.floor(Date.now() / 1000) - data.index_newest_at);
+    const freshness = `${data.index_sources} sources indexed, ${ageSecs == null ? "freshness unknown" : "updated " + fmtDuration(ageSecs) + " ago"}`;
+
+    // One search hit -> <li>. Two substrates: recipe docs carry no repo and
+    // belong to a recipe in a registry; published docs carry a repo and belong
+    // to a package. Owner and container are coloured + linked by that kind.
+    // When the matched atom IS the owner's name (package / recipe_name),
+    // collapse the two.
+    function hitLi(g, hit) {
+      const recipe = hit.repo === "";
+      const shown = hit.text.length > 200 ? hit.text.slice(0, 200) + "..." : hit.text;
+      const ns = hit.namespace ? `${hit.namespace}:` : "";
+      const atomEl = h("span", { class: "search-text" }, `${ns}${shown}`);
+      if (recipe) {
+        const ref = recipeRefFromSourceKey(hit.source_key);
+        const nameEl = ref
+          ? h("a", { class: "id-recipe", href: ref.href }, hit.package)
+          : h("span", { class: "id-recipe" }, hit.package);
+        const regEl = ref
+          ? h(
+              "a",
+              {
+                class: "search-recipe-reg id-registry",
+                href: `#/registries/${encodeURIComponent(ref.registry)}/recipes`,
+              },
+              ref.registry,
+            )
+          : null;
+        const vr = hit.release ? `${hit.version}-${hit.release}` : hit.version;
+        const vrEl = vr ? h("span", { class: "search-recipe-vr fg-mute" }, vr) : null;
+        return g.kind === "recipe_name"
+          ? h("li", { class: "search-hit" }, h("span", { class: "search-text" }, nameEl), regEl, vrEl)
+          : h("li", { class: "search-hit" }, atomEl, h("span", { class: "search-pkg" }, nameEl), regEl, vrEl);
+      }
+      const nvr = hit.release
+        ? `${hit.package}-${hit.version}-${hit.release}`
+        : `${hit.package}-${hit.version}`;
+      const pkgHref = hit.release
+        ? `#/packages/${encodeURIComponent(hit.package)}/${encodeURIComponent(hit.version)}/${encodeURIComponent(hit.release)}`
+        : null;
+      const pkgEl = pkgHref
+        ? h("a", { class: "id-package", href: pkgHref }, nvr)
+        : h("span", { class: "id-package" }, nvr);
+      const repoEl = hit.repo
+        ? browsableRepos.has(hit.repo)
+          ? h(
+              "a",
+              {
+                class: "search-repo-tag id-repo",
+                href: `#/repos/${encodeURIComponent(hit.repo)}`,
+              },
+              hit.repo,
+            )
+          : h("span", { class: "search-repo-tag id-repo" }, hit.repo)
+        : null;
+      return g.kind === "package"
+        ? h("li", { class: "search-hit" }, h("span", { class: "search-text" }, pkgEl), repoEl)
+        : h("li", { class: "search-hit" }, atomEl, h("span", { class: "search-pkg" }, pkgEl), repoEl);
+    }
+
+    const facets = data.facets || [];
+
+    if (!kind) {
+      // All-kinds: a summary of per-facet totals, each a link into that facet.
+      if (!facets.length) {
+        slot.appendChild(h("p", { class: "search-meta fg-mute" }, freshness));
+        slot.appendChild(h("p", { class: "fg-mute" }, `no matches for "${q}"`));
+        return root;
+      }
+      slot.appendChild(
+        h(
+          "p",
+          { class: "search-meta fg-mute" },
+          `${data.total} hit${data.total === 1 ? "" : "s"} across ${facets.length} type${facets.length === 1 ? "" : "s"} -- ${freshness}`,
+        ),
+      );
+      const summary = h("div", { class: "search-facets" });
+      for (const f of facets) {
+        summary.appendChild(
+          h(
+            "a",
+            { class: "search-facet", href: searchHash({ q, kind: f.kind, repo, offset: 0 }) },
+            f.label,
+            " ",
+            h("span", { class: "search-facet-count fg-mute" }, `(${f.count})`),
+          ),
+        );
+      }
+      slot.appendChild(summary);
+      return root;
+    }
+
+    // Kind-scoped: one paged facet. Header carries the facet label, page window,
+    // and a link back to the all-kinds summary; siblings stay reachable via the
+    // facet chips beneath it.
+    const scopedLabel = (facets.find((f) => f.kind === kind) || {}).label ||
+      (SEARCH_KINDS.find(([v]) => v === kind) || [kind, kind])[1];
+    const shownCount = data.groups.length ? data.groups[0].hits.length : 0;
+    const from = data.total === 0 ? 0 : offset + 1;
+    const to = offset + shownCount;
     slot.appendChild(
       h(
         "p",
         { class: "search-meta fg-mute" },
-        `${data.total} hit${data.total === 1 ? "" : "s"}${data.truncated ? " (capped)" : ""} -- ${data.index_sources} sources indexed, ${ageSecs == null ? "freshness unknown" : "updated " + fmtDuration(ageSecs) + " ago"}`,
+        h("a", { href: searchHash({ q, kind: "", repo, offset: 0 }) }, "all types"),
+        ` / ${scopedLabel}: ${data.total === 0 ? "no hits" : `showing ${from}-${to} of ${data.total}`} -- ${freshness}`,
       ),
     );
 
+    // Sibling facet chips so the user can jump kinds without going back.
+    if (facets.length > 1) {
+      const chips = h("div", { class: "search-facets" });
+      for (const f of facets) {
+        chips.appendChild(
+          h(
+            "a",
+            {
+              class: f.kind === kind ? "search-facet is-active" : "search-facet",
+              href: searchHash({ q, kind: f.kind, repo, offset: 0 }),
+            },
+            f.label,
+            " ",
+            h("span", { class: "search-facet-count fg-mute" }, `(${f.count})`),
+          ),
+        );
+      }
+      slot.appendChild(chips);
+    }
+
     if (!data.groups.length) {
-      slot.appendChild(h("p", { class: "fg-mute" }, `no matches for "${q}"`));
+      slot.appendChild(
+        h(
+          "p",
+          { class: "fg-mute" },
+          data.total === 0
+            ? `no matches for "${q}"`
+            : `no rows at offset ${offset}; the last page ends at ${data.total}`,
+        ),
+      );
+      if (offset > 0) {
+        slot.appendChild(
+          h(
+            "div",
+            { class: "search-pager" },
+            h("a", { href: searchHash({ q, kind, repo, offset: Math.max(0, offset - SEARCH_PAGE) }) }, "<- prev"),
+          ),
+        );
+      }
       return root;
     }
 
     for (const g of data.groups) {
       const sec = h("div", { class: "search-group" });
-      sec.appendChild(
-        h("h2", null, g.label, " ", h("span", { class: "fg-mute" }, `(${g.hits.length})`)),
-      );
       const list = h("ul", { class: "search-hits" });
       for (const hit of g.hits) {
-        // Two substrates: recipe docs carry no repo and belong to a recipe in a
-        // registry; published docs carry a repo and belong to a package. Owner
-        // and container are coloured + linked by that kind. When the matched
-        // atom IS the owner's name (package / recipe_name), collapse the two.
-        const recipe = hit.repo === "";
-        const shown = hit.text.length > 200 ? hit.text.slice(0, 200) + "..." : hit.text;
-        const ns = hit.namespace ? `${hit.namespace}:` : "";
-        const atomEl = h("span", { class: "search-text" }, `${ns}${shown}`);
-
-        let li;
-        if (recipe) {
-          const ref = recipeRefFromSourceKey(hit.source_key);
-          const nameEl = ref
-            ? h("a", { class: "id-recipe", href: ref.href }, hit.package)
-            : h("span", { class: "id-recipe" }, hit.package);
-          const regEl = ref
-            ? h(
-                "a",
-                {
-                  class: "search-recipe-reg id-registry",
-                  href: `#/registries/${encodeURIComponent(ref.registry)}/recipes`,
-                },
-                ref.registry,
-              )
-            : null;
-          const vr = hit.release ? `${hit.version}-${hit.release}` : hit.version;
-          const vrEl = vr ? h("span", { class: "search-recipe-vr fg-mute" }, vr) : null;
-          li =
-            g.kind === "recipe_name"
-              ? h("li", { class: "search-hit" }, h("span", { class: "search-text" }, nameEl), regEl, vrEl)
-              : h("li", { class: "search-hit" }, atomEl, h("span", { class: "search-pkg" }, nameEl), regEl, vrEl);
-        } else {
-          const nvr = hit.release
-            ? `${hit.package}-${hit.version}-${hit.release}`
-            : `${hit.package}-${hit.version}`;
-          const pkgHref = hit.release
-            ? `#/packages/${encodeURIComponent(hit.package)}/${encodeURIComponent(hit.version)}/${encodeURIComponent(hit.release)}`
-            : null;
-          const pkgEl = pkgHref
-            ? h("a", { class: "id-package", href: pkgHref }, nvr)
-            : h("span", { class: "id-package" }, nvr);
-          const repoEl = hit.repo
-            ? browsableRepos.has(hit.repo)
-              ? h(
-                  "a",
-                  {
-                    class: "search-repo-tag id-repo",
-                    href: `#/repos/${encodeURIComponent(hit.repo)}`,
-                  },
-                  hit.repo,
-                )
-              : h("span", { class: "search-repo-tag id-repo" }, hit.repo)
-            : null;
-          li =
-            g.kind === "package"
-              ? h("li", { class: "search-hit" }, h("span", { class: "search-text" }, pkgEl), repoEl)
-              : h("li", { class: "search-hit" }, atomEl, h("span", { class: "search-pkg" }, pkgEl), repoEl);
-        }
-        list.appendChild(li);
+        list.appendChild(hitLi(g, hit));
       }
       sec.appendChild(list);
       slot.appendChild(sec);
+    }
+
+    const hasPrev = offset > 0;
+    const hasNext = offset + shownCount < data.total;
+    if (hasPrev || hasNext) {
+      const pager = h("div", { class: "search-pager" });
+      if (hasPrev) {
+        pager.appendChild(
+          h("a", { href: searchHash({ q, kind, repo, offset: Math.max(0, offset - SEARCH_PAGE) }) }, "<- prev"),
+        );
+      }
+      if (hasNext) {
+        pager.appendChild(
+          h("a", { href: searchHash({ q, kind, repo, offset: offset + SEARCH_PAGE }) }, "next ->"),
+        );
+      }
+      slot.appendChild(pager);
     }
     return root;
   }

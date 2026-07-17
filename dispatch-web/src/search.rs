@@ -28,11 +28,19 @@ pub struct LocalSearch {
 #[derive(Debug, Serialize, PartialEq)]
 pub struct SearchView {
     pub query: String,
+    /// True per-facet totals over the whole match set (uncapped), in display
+    /// order. Drives the all-kinds summary and a kind-scoped page's "of N".
+    pub facets: Vec<FacetCount>,
+    /// Materialized hits. Empty for an all-kinds query (summary-only): the
+    /// user picks a facet to see rows. One group for a kind-scoped query, the
+    /// current `offset..offset+limit` page.
     pub groups: Vec<KindGroup>,
-    /// Total hits across every group (after the limit).
+    /// Total hits in scope: sum of `facets` for all-kinds, the one facet's
+    /// count for a kind-scoped query.
     pub total: usize,
-    /// True when the result set was capped at `limit` (more may exist).
-    pub truncated: bool,
+    /// The page window echoed back so the client can render pager controls.
+    pub offset: usize,
+    pub limit: usize,
     /// Indexed sources (packages + recipes) for the header freshness
     /// indicator. A cheap count from `indexed_sources` -- deliberately not a
     /// `documents` row count, which is O(rows) on FTS5 and too slow per
@@ -40,6 +48,16 @@ pub struct SearchView {
     pub index_sources: u64,
     /// Unix seconds of the most recent index write, `None` on an empty index.
     pub index_newest_at: Option<i64>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct FacetCount {
+    /// Wire kind (`file`, `provides`, ...), the `kind=` link target.
+    pub kind: String,
+    /// Human label for the facet.
+    pub label: String,
+    /// Uncapped total hits of this kind for the query.
+    pub count: u64,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -95,51 +113,93 @@ pub enum SearchError {
     Backend(String),
 }
 
-/// Open the index read-only and project a grouped view. `query` is the raw
-/// search text; `kind` optionally narrows to one facet; `repo` optionally
-/// scopes to one repo; `limit` caps the hit count (clamped to `MAX_LIMIT`).
+/// Open the index read-only and project a faceted view.
+///
+/// `kind == None` is the all-kinds summary: `facets` carries the true per-kind
+/// totals and `groups` is empty (the user drills into a facet to see rows).
+/// `kind == Some` is a scoped page: `groups` holds the one facet's
+/// `offset..offset+limit` window and `facets` still carries every kind's total
+/// so the UI can render the sibling counts and this page's "of N".
+///
+/// `limit`/`offset` page the scoped view (clamped to `MAX_LIMIT`); they are
+/// inert for the summary, which never materializes hits.
 pub fn load_search_view(
     db_path: &Path,
     query: &str,
     kind: Option<&str>,
     repo: Option<&str>,
     limit: Option<usize>,
+    offset: Option<usize>,
 ) -> Result<SearchView, SearchError> {
-    let kinds = match kind {
-        Some(k) => vec![Kind::from_str(k).map_err(|_| SearchError::BadKind(k.to_string()))?],
-        None => Vec::new(),
+    let scoped_kind = match kind {
+        Some(k) => Some(Kind::from_str(k).map_err(|_| SearchError::BadKind(k.to_string()))?),
+        None => None,
     };
     let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let offset = offset.unwrap_or(0);
 
     let conn = repo_search::open_read_only(db_path)
         .map_err(|e| SearchError::Backend(format!("open {}: {e}", db_path.display())))?;
 
-    let q = Query {
+    // Facet totals: one GROUP BY over the whole match set, uncapped, always
+    // for every kind (the scoped `kind` filter is deliberately not passed).
+    let facet_q = Query {
         text: query.to_string(),
-        kinds,
+        kinds: Vec::new(),
         repo: repo.map(str::to_string),
         limit,
+        offset: 0,
     };
-    let hits = match repo_search::search(&conn, &q) {
-        Ok(h) => h,
+    let facet_counts = match repo_search::count_by_kind(&conn, &facet_q) {
+        Ok(c) => c,
         Err(repo_search::Error::EmptyQuery) => return Err(SearchError::EmptyQuery),
         Err(e) => return Err(SearchError::Backend(e.to_string())),
     };
-    let total = hits.len();
-    let truncated = total >= limit;
-
-    let mut groups = Vec::new();
-    for (k, key, label) in KINDS {
-        let group_hits: Vec<HitView> =
-            hits.iter().filter(|h| h.kind == *k).map(to_hit_view).collect();
-        if !group_hits.is_empty() {
-            groups.push(KindGroup {
+    let facets: Vec<FacetCount> = KINDS
+        .iter()
+        .filter_map(|(k, key, label)| {
+            facet_counts.iter().find(|(fk, _)| fk == k).map(|(_, n)| FacetCount {
                 kind: key.to_string(),
                 label: label.to_string(),
-                hits: group_hits,
-            });
+                count: *n,
+            })
+        })
+        .collect();
+
+    let (groups, total) = match scoped_kind {
+        None => (Vec::new(), facets.iter().map(|f| f.count as usize).sum()),
+        Some(k) => {
+            let q = Query {
+                text: query.to_string(),
+                kinds: vec![k],
+                repo: repo.map(str::to_string),
+                limit,
+                offset,
+            };
+            let hits = match repo_search::search(&conn, &q) {
+                Ok(h) => h,
+                Err(repo_search::Error::EmptyQuery) => return Err(SearchError::EmptyQuery),
+                Err(e) => return Err(SearchError::Backend(e.to_string())),
+            };
+            let (key, label) = KINDS
+                .iter()
+                .find(|(kk, _, _)| kk == &k)
+                .map(|(_, key, label)| (*key, *label))
+                .unwrap_or((k.as_str(), k.as_str()));
+            let total = facets.iter().find(|f| f.kind == key).map_or(0, |f| f.count as usize);
+            let group_hits: Vec<HitView> = hits.iter().map(to_hit_view).collect();
+            let groups = if group_hits.is_empty() {
+                Vec::new()
+            } else {
+                vec![KindGroup {
+                    kind: key.to_string(),
+                    label: label.to_string(),
+                    hits: group_hits,
+                }]
+            };
+            (groups, total)
         }
-    }
+    };
 
     // Freshness for the header only -- the cheap indexed_sources read, NOT
     // stats() (which scans the documents FTS table ~9x and made a search take
@@ -149,9 +209,11 @@ pub fn load_search_view(
 
     Ok(SearchView {
         query: query.to_string(),
+        facets,
         groups,
         total,
-        truncated,
+        offset,
+        limit,
         index_sources,
         index_newest_at,
     })
@@ -265,19 +327,27 @@ mod tests {
         v.groups.iter().find(|g| g.kind == kind)
     }
 
+    fn facet<'a>(v: &'a SearchView, kind: &str) -> Option<&'a FacetCount> {
+        v.facets.iter().find(|f| f.kind == kind)
+    }
+
     #[test]
-    fn all_kinds_groups_and_freshness() {
+    fn all_kinds_is_summary_only_with_facet_totals() {
         let (_d, db) = fixture();
-        let v = load_search_view(&db, "zlib", None, None, None).unwrap();
+        let v = load_search_view(&db, "zlib", None, None, None, None).unwrap();
+        // summary-only: no rows materialized, the facet counts carry the query.
+        assert!(v.groups.is_empty());
         // package + file + provides + recipe source url all carry "zlib".
-        assert!(group(&v, "package").is_some());
-        assert!(group(&v, "file").is_some());
-        assert!(group(&v, "source_url").is_some());
+        assert!(facet(&v, "package").is_some());
+        assert!(facet(&v, "file").is_some());
+        assert!(facet(&v, "source_url").is_some());
+        // total is the sum of the facet counts.
+        assert_eq!(v.total, v.facets.iter().map(|f| f.count as usize).sum::<usize>());
         assert!(v.total > 0);
         assert!(v.index_sources > 0);
         assert!(v.index_newest_at.is_some());
-        // groups follow the declared display order.
-        let order: Vec<&str> = v.groups.iter().map(|g| g.kind.as_str()).collect();
+        // facets follow the declared display order.
+        let order: Vec<&str> = v.facets.iter().map(|f| f.kind.as_str()).collect();
         assert!(order.windows(2).all(|w| kind_rank(w[0]) < kind_rank(w[1])));
     }
 
@@ -286,22 +356,36 @@ mod tests {
     }
 
     #[test]
-    fn kind_filter_narrows_to_one_facet() {
+    fn kind_scoped_materializes_one_facet_and_keeps_all_totals() {
         let (_d, db) = fixture();
-        let v = load_search_view(&db, "libz.so.1", Some("provides"), None, None).unwrap();
+        let v = load_search_view(&db, "libz.so.1", Some("provides"), None, None, None).unwrap();
         assert_eq!(v.groups.len(), 1);
         let g = group(&v, "provides").unwrap();
         assert_eq!(g.hits[0].package, "zlib");
         assert_eq!(g.hits[0].namespace.as_deref(), Some("soname"));
+        // scoped total is this facet's uncapped count, not the cross-facet sum.
+        assert_eq!(v.total, facet(&v, "provides").unwrap().count as usize);
+        // sibling facet totals still come back so the summary chips render.
+        assert!(facet(&v, "file").is_some());
+    }
+
+    #[test]
+    fn offset_past_the_end_yields_no_rows_but_keeps_the_total() {
+        let (_d, db) = fixture();
+        let v = load_search_view(&db, "libz.so.1", Some("provides"), None, Some(1), Some(50)).unwrap();
+        assert!(v.groups.is_empty());
+        assert!(v.total > 0);
+        assert_eq!(v.offset, 50);
     }
 
     #[test]
     fn repo_filter_scopes_results() {
         let (_d, db) = fixture();
-        let hit = load_search_view(&db, "libz.so.1", None, Some("stage0"), None).unwrap();
+        let hit = load_search_view(&db, "libz.so.1", None, Some("stage0"), None, None).unwrap();
         assert!(hit.total > 0);
-        let miss = load_search_view(&db, "libz.so.1", None, Some("nonsuch"), None).unwrap();
+        let miss = load_search_view(&db, "libz.so.1", None, Some("nonsuch"), None, None).unwrap();
         assert_eq!(miss.total, 0);
+        assert!(miss.facets.is_empty());
         assert!(miss.groups.is_empty());
     }
 
@@ -309,11 +393,11 @@ mod tests {
     fn empty_query_and_bad_kind_error() {
         let (_d, db) = fixture();
         assert!(matches!(
-            load_search_view(&db, "   ", None, None, None),
+            load_search_view(&db, "   ", None, None, None, None),
             Err(SearchError::EmptyQuery)
         ));
         assert!(matches!(
-            load_search_view(&db, "zlib", Some("bogus"), None, None),
+            load_search_view(&db, "zlib", Some("bogus"), None, None, None),
             Err(SearchError::BadKind(_))
         ));
     }
@@ -340,7 +424,7 @@ mod tests {
     #[test]
     fn missing_index_is_a_backend_error() {
         assert!(matches!(
-            load_search_view(Path::new("/no/such/search.sqlite"), "zlib", None, None, None),
+            load_search_view(Path::new("/no/such/search.sqlite"), "zlib", None, None, None, None),
             Err(SearchError::Backend(_))
         ));
     }

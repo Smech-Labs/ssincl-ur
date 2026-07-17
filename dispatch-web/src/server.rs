@@ -830,8 +830,12 @@ struct SearchQuery {
     kind: Option<String>,
     /// Scope to one repo by name. Omitted == all repos.
     repo: Option<String>,
-    /// Cap the hit count (clamped server-side). Omitted == default.
+    /// Cap the hit count (clamped server-side). Omitted == default. Only
+    /// meaningful with `kind=` (the paged, scoped view).
     limit: Option<usize>,
+    /// Rows to skip -- the paging cursor for a `kind=`-scoped view. Omitted ==
+    /// first page. Inert for the all-kinds summary.
+    offset: Option<usize>,
 }
 
 async fn serve_local_search(
@@ -855,7 +859,8 @@ async fn serve_local_search(
         );
     }
     let started = std::time::Instant::now();
-    let result = load_search_view(db, text, q.kind.as_deref(), q.repo.as_deref(), q.limit);
+    let result =
+        load_search_view(db, text, q.kind.as_deref(), q.repo.as_deref(), q.limit, q.offset);
     match result {
         Ok(v) => {
             // Record the served-search timing to <state>/search-timings.log

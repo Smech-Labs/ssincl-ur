@@ -1887,6 +1887,31 @@ button.chip mark.booked-term { font-size: inherit; }
 .search-hit .search-recipe-reg { flex: 0 0 auto; font-size: 0.9em; }
 .search-hit .search-recipe-vr { flex: 0 0 auto; font-family: var(--mono); font-size: 0.9em; }
 
+.search-facets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5em 0.75em;
+  margin: 0 0 1.5em;
+}
+.search-facet {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35em;
+  padding: 0.3em 0.7em;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  text-decoration: none;
+}
+.search-facet:hover { border-color: var(--link); color: var(--link); }
+.search-facet.is-active { border-color: var(--link); color: var(--link); font-weight: 600; }
+.search-facet-count { font-size: 0.9em; }
+.search-pager {
+  display: flex;
+  gap: 1.5em;
+  margin-top: 1em;
+  font-family: var(--mono);
+}
+
 /* -- Reference library (#/reference): embedded design-doc viewer -------- */
 .reference {
   display: grid;
