@@ -443,6 +443,21 @@ impl Config {
     /// A repo whose `realizes` names an unknown registry is also flagged
     /// -- it would silently never converge.
     pub fn validate(&self) -> Result<(), Error> {
+        // The consume DAG must be well-formed: no duplicate registry name,
+        // no self-consume, no dangling consume edge, acyclic.
+        // registry-graph::build is the single validation gate; surface its
+        // GraphError here. Without this, a malformed graph silently degrades
+        // to empty in `consume_graph()` (its `.unwrap_or_default()`), dropping
+        // all overlay layering at build time instead of failing at load.
+        registry_graph::ConsumeGraph::build(
+            self.registries
+                .iter()
+                .map(|r| registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())),
+        )
+        .map_err(|e| Error::ConfigInvalid {
+            message: format!("registry consume graph invalid: {e}"),
+        })?;
+
         for reg in &self.registries {
             let realizers = repos_realizing_for(&self.stage_repos, &reg.name);
             let primaries = realizers.iter().filter(|s| s.primary).count();
@@ -962,6 +977,42 @@ mod tests {
     fn consume_graph_reflects_declared_edges() {
         let g = layered_config().consume_graph();
         assert_eq!(g.resolve_stack("common").unwrap(), vec!["common", "base"]);
+    }
+
+    #[test]
+    fn validate_rejects_consume_cycle() {
+        let mut c = layered_config();
+        // common already consumes base; make base consume common too -> a
+        // cycle. Primaries stay well-formed, so the cycle is the only fault.
+        c.registries[0].consumes = vec!["common".into()];
+        let err = c.validate().expect_err("a consume cycle must be rejected");
+        assert!(
+            format!("{err:?}").contains("consume graph invalid"),
+            "cycle must fail on the graph check: {err:?}"
+        );
+    }
+
+    #[test]
+    fn validate_rejects_self_consume() {
+        let mut c = layered_config();
+        c.registries[0].consumes = vec!["base".into()];
+        assert!(c.validate().is_err(), "a self-consume edge must be rejected");
+    }
+
+    #[test]
+    fn validate_rejects_dangling_consume() {
+        let mut c = layered_config();
+        c.registries[1].consumes = vec!["ghost".into()];
+        assert!(c.validate().is_err(), "a dangling consume edge must be rejected");
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_registry() {
+        let mut c = layered_config();
+        // A duplicate name passes the per-registry primary check (each sees
+        // the same realizer set) but must be caught by the graph gate.
+        c.registries.push(reg("base", &[]));
+        assert!(c.validate().is_err(), "duplicate registry names must be rejected");
     }
 
     #[test]
