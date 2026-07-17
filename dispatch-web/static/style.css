@@ -1911,6 +1911,7 @@ button.chip mark.booked-term { font-size: inherit; }
   margin-top: 1em;
   font-family: var(--mono);
 }
+.search-seeall { margin: 0.5em 0 0; font-size: 0.9em; }
 
 /* -- Reference library (#/reference): embedded design-doc viewer -------- */
 .reference {

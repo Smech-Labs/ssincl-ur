@@ -12466,7 +12466,8 @@
     const facets = data.facets || [];
 
     if (!kind) {
-      // All-kinds: a summary of per-facet totals, each a link into that facet.
+      // All-kinds: the per-facet count chips as a quick index, then a short
+      // relevance preview of each type inline, each linking to its full page.
       if (!facets.length) {
         slot.appendChild(h("p", { class: "search-meta fg-mute" }, freshness));
         slot.appendChild(h("p", { class: "fg-mute" }, `no matches for "${q}"`));
@@ -12492,6 +12493,36 @@
         );
       }
       slot.appendChild(summary);
+
+      for (const g of data.groups) {
+        const total = (facets.find((f) => f.kind === g.kind) || {}).count || g.hits.length;
+        const facetHref = searchHash({ q, kind: g.kind, repo, offset: 0 });
+        const sec = h("div", { class: "search-group" });
+        sec.appendChild(
+          h(
+            "h2",
+            null,
+            h("a", { href: facetHref }, g.label),
+            " ",
+            h("span", { class: "fg-mute" }, `(${total})`),
+          ),
+        );
+        const list = h("ul", { class: "search-hits" });
+        for (const hit of g.hits) {
+          list.appendChild(hitLi(g, hit));
+        }
+        sec.appendChild(list);
+        if (total > g.hits.length) {
+          sec.appendChild(
+            h(
+              "p",
+              { class: "search-seeall" },
+              h("a", { href: facetHref }, `see all ${total} ${g.label.toLowerCase()} ->`),
+            ),
+          );
+        }
+        slot.appendChild(sec);
+      }
       return root;
     }
 

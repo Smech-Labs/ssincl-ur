@@ -101,6 +101,10 @@ const KINDS: &[(Kind, &str, &str)] = &[
 
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 500;
+/// Hits shown per facet in the all-kinds summary before the "see all" link --
+/// enough to surface the most-relevant of each type at a glance without one
+/// large facet burying the rest.
+const PREVIEW_PER_KIND: usize = 5;
 
 /// Outcome of a failed search, mapped to an HTTP status by the handler.
 #[derive(Debug)]
@@ -167,7 +171,37 @@ pub fn load_search_view(
         .collect();
 
     let (groups, total) = match scoped_kind {
-        None => (Vec::new(), facets.iter().map(|f| f.count as usize).sum()),
+        None => {
+            // Summary: a short, per-facet relevance preview of every non-empty
+            // kind (one scoped LIMIT PREVIEW_PER_KIND query each, so no single
+            // facet buries the others). The uncapped totals live in `facets`;
+            // the UI links each group to its paged page for the full set.
+            let mut groups = Vec::new();
+            for f in &facets {
+                let k = Kind::from_str(&f.kind).map_err(|_| SearchError::BadKind(f.kind.clone()))?;
+                let q = Query {
+                    text: query.to_string(),
+                    kinds: vec![k],
+                    repo: repo.map(str::to_string),
+                    limit: PREVIEW_PER_KIND,
+                    offset: 0,
+                };
+                let hits = match repo_search::search(&conn, &q) {
+                    Ok(h) => h,
+                    Err(repo_search::Error::EmptyQuery) => return Err(SearchError::EmptyQuery),
+                    Err(e) => return Err(SearchError::Backend(e.to_string())),
+                };
+                let group_hits: Vec<HitView> = hits.iter().map(to_hit_view).collect();
+                if !group_hits.is_empty() {
+                    groups.push(KindGroup {
+                        kind: f.kind.clone(),
+                        label: f.label.clone(),
+                        hits: group_hits,
+                    });
+                }
+            }
+            (groups, facets.iter().map(|f| f.count as usize).sum())
+        }
         Some(k) => {
             let q = Query {
                 text: query.to_string(),
@@ -332,23 +366,31 @@ mod tests {
     }
 
     #[test]
-    fn all_kinds_is_summary_only_with_facet_totals() {
+    fn all_kinds_summary_previews_every_nonempty_facet() {
         let (_d, db) = fixture();
         let v = load_search_view(&db, "zlib", None, None, None, None).unwrap();
-        // summary-only: no rows materialized, the facet counts carry the query.
-        assert!(v.groups.is_empty());
         // package + file + provides + recipe source url all carry "zlib".
         assert!(facet(&v, "package").is_some());
         assert!(facet(&v, "file").is_some());
         assert!(facet(&v, "source_url").is_some());
-        // total is the sum of the facet counts.
+        // every non-empty facet gets a preview group, capped per kind.
+        assert_eq!(v.groups.len(), v.facets.len());
+        for g in &v.groups {
+            assert!(!g.hits.is_empty());
+            assert!(g.hits.len() <= PREVIEW_PER_KIND);
+            // preview never exceeds the facet's true total.
+            assert!(g.hits.len() <= facet(&v, &g.kind).unwrap().count as usize);
+        }
+        // total is the sum of the facet counts, not the previewed rows.
         assert_eq!(v.total, v.facets.iter().map(|f| f.count as usize).sum::<usize>());
         assert!(v.total > 0);
         assert!(v.index_sources > 0);
         assert!(v.index_newest_at.is_some());
-        // facets follow the declared display order.
+        // groups + facets follow the declared display order.
         let order: Vec<&str> = v.facets.iter().map(|f| f.kind.as_str()).collect();
         assert!(order.windows(2).all(|w| kind_rank(w[0]) < kind_rank(w[1])));
+        let gorder: Vec<&str> = v.groups.iter().map(|g| g.kind.as_str()).collect();
+        assert!(gorder.windows(2).all(|w| kind_rank(w[0]) < kind_rank(w[1])));
     }
 
     fn kind_rank(k: &str) -> usize {
