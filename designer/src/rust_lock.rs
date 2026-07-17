@@ -57,6 +57,12 @@ pub struct CratePkgPlan {
     /// `host_only` package names (`rust-<dep>`) -- the normal + build deps,
     /// dev-deps excluded.
     pub host_only: Vec<String>,
+    /// `pkgconfig:<module>` build-deps derived from the crate's
+    /// `[package.metadata.system-deps]` -- the native pkg-config modules a
+    /// dynamic `-sys` crate's build.rs queries. Emitted into `[build_deps]
+    /// needed`; the dispatcher's SysBuild pass stages the `.pc` chain from
+    /// them. Empty for a crate with no system-deps metadata.
+    pub pkgconfig: Vec<String>,
     /// Per-dependency `--extern` name overrides: `<dep package ident> -> <import
     /// ident>`, emitted only when a dependency's crate (lib) name differs from
     /// its package name (e.g. package `new_debug_unreachable` whose `[lib] name`
@@ -113,6 +119,10 @@ struct PkgMeta {
     repository: Option<String>,
     #[serde(default)]
     license: Option<String>,
+    /// `[package.metadata]` as raw JSON. We consume only `system-deps`, to
+    /// derive the `pkgconfig:<module>` build-deps a dynamic `-sys` crate needs.
+    #[serde(default)]
+    metadata: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -159,6 +169,53 @@ struct DepKind {
 /// build-engine dep).
 fn crate_ident(name: &str) -> String {
     name.replace('-', "_")
+}
+
+/// Extract `pkgconfig:<module>` build-deps from a crate's cargo-metadata
+/// `metadata` table (`[package.metadata.system-deps]`). The dispatcher's
+/// SysBuild pass resolves these to the `.pc`-shipping `-devel` provider; the
+/// dispatcher cannot derive them itself (the source is not unpacked when the
+/// buildroot is assembled), so this is where the module names enter the recipe.
+/// Returns sorted, deduped `pkgconfig:<module>`; empty when the crate ships no
+/// system-deps metadata (every non-`-sys` crate).
+fn pkgconfig_deps_from_metadata(metadata: &Option<serde_json::Value>) -> Vec<String> {
+    let mut modules: BTreeSet<String> = BTreeSet::new();
+    if let Some(sd) = metadata.as_ref().and_then(|m| m.get("system-deps")) {
+        collect_system_deps_modules(sd, &mut modules);
+    }
+    modules.into_iter().map(|m| format!("pkgconfig:{m}")).collect()
+}
+
+/// Walk a `system-deps` JSON table collecting pkg-config module names. An entry
+/// is either a version string (`glib_2_0 = "2.64"` -> module = the key,
+/// system-deps' own default) or a table: a table carrying an explicit `name`
+/// gives that module; a table with a `version`/`feature`/`optional` scalar but
+/// no `name` is a keyed entry (module = the key); any other table is a
+/// `cfg(...)`/feature group whose values are recursed. Feature/cfg-gated
+/// modules are collected too -- an unused `.pc` staged into the sysroot is
+/// harmless, a missing one breaks build.rs's pkg-config query.
+fn collect_system_deps_modules(node: &serde_json::Value, out: &mut BTreeSet<String>) {
+    let Some(obj) = node.as_object() else { return };
+    for (key, val) in obj {
+        match val {
+            serde_json::Value::String(_) => {
+                out.insert(key.clone());
+            }
+            serde_json::Value::Object(fields) => {
+                if let Some(name) = fields.get("name").and_then(|n| n.as_str()) {
+                    out.insert(name.to_string());
+                } else if fields.contains_key("version")
+                    || fields.contains_key("feature")
+                    || fields.contains_key("optional")
+                {
+                    out.insert(key.clone());
+                } else {
+                    collect_system_deps_modules(val, out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Reduce a cargo metadata string field to a single line of printable ASCII, as
@@ -323,6 +380,7 @@ pub fn plan_from_metadata(
             features,
             host_only,
             dep_externs,
+            pkgconfig: pkgconfig_deps_from_metadata(&pkg.metadata),
             description: sanitize_meta(pkg.description.as_deref().unwrap_or_default()),
             homepage: sanitize_meta(
                 pkg.homepage.as_deref().or(pkg.repository.as_deref()).unwrap_or_default(),
@@ -408,7 +466,10 @@ pub fn render_recipe(plan: &CratePkgPlan, source_override: Option<(&str, &str)>,
     source.insert("unpack_to".into(), s("."));
 
     let mut build_deps = toml::value::Table::new();
-    build_deps.insert("needed".into(), toml::Value::Array(Vec::new()));
+    // pkgconfig:<module> capability deps for a dynamic -sys crate; the
+    // dispatcher's SysBuild pass stages their .pc chain. Empty for every
+    // non-sys crate, so `needed` stays `[]` in the common case.
+    build_deps.insert("needed".into(), arr(&plan.pkgconfig));
     build_deps.insert("host_only".into(), arr(&plan.host_only));
 
     let mut rust = toml::value::Table::new();
@@ -841,5 +902,91 @@ mod tests {
         assert_eq!(sums.get("sha2 0.10.9").map(String::as_str), Some("aaaa"));
         // The path member (no checksum) is skipped.
         assert!(!sums.contains_key("myapp 1.0.0"));
+    }
+
+    #[test]
+    fn system_deps_string_entry_module_is_the_key() {
+        let md = Some(serde_json::json!({
+            "system-deps": { "glib_2_0": "2.64", "x11": "1.0" }
+        }));
+        assert_eq!(
+            pkgconfig_deps_from_metadata(&md),
+            vec!["pkgconfig:glib_2_0".to_string(), "pkgconfig:x11".to_string()]
+        );
+    }
+
+    #[test]
+    fn system_deps_table_uses_explicit_pkgconfig_name_else_key() {
+        let md = Some(serde_json::json!({
+            "system-deps": {
+                "glib_2_0": { "name": "glib-2.0", "version": "2.64" },
+                "gio": { "version": "2.64", "optional": true }
+            }
+        }));
+        // explicit `name` wins for glib; the keyed entry (no name) uses its key.
+        assert_eq!(
+            pkgconfig_deps_from_metadata(&md),
+            vec!["pkgconfig:gio".to_string(), "pkgconfig:glib-2.0".to_string()]
+        );
+    }
+
+    #[test]
+    fn system_deps_recurses_cfg_and_feature_groups() {
+        let md = Some(serde_json::json!({
+            "system-deps": {
+                "glib_2_0": { "name": "glib-2.0", "version": "2.0" },
+                "cfg(unix)": { "x11": "1.0" }
+            }
+        }));
+        assert_eq!(
+            pkgconfig_deps_from_metadata(&md),
+            vec!["pkgconfig:glib-2.0".to_string(), "pkgconfig:x11".to_string()]
+        );
+    }
+
+    #[test]
+    fn no_system_deps_metadata_yields_no_pkgconfig() {
+        assert!(pkgconfig_deps_from_metadata(&None).is_empty());
+        let md = Some(serde_json::json!({ "docs": { "rs": { "features": ["x"] } } }));
+        assert!(pkgconfig_deps_from_metadata(&md).is_empty());
+    }
+
+    #[test]
+    fn plan_emits_pkgconfig_from_system_deps_into_needed() {
+        let meta = r#"{
+          "packages": [
+            {"name":"app","version":"1.0.0","id":"app 1.0.0 (path+file:///x)","source":null,
+             "targets":[{"kind":["bin"],"name":"app"}]},
+            {"name":"glib-sys","version":"0.19.0","id":"glib-sys 0.19.0 (registry+https://github.com/rust-lang/crates.io-index)","source":"registry+https://github.com/rust-lang/crates.io-index",
+             "metadata":{"system-deps":{"glib_2_0":{"name":"glib-2.0","version":"2.56"}}},
+             "targets":[{"kind":["lib"],"name":"glib_sys"}]}
+          ],
+          "resolve":{
+            "root":"app 1.0.0 (path+file:///x)",
+            "nodes":[
+              {"id":"app 1.0.0 (path+file:///x)","features":[],
+               "deps":[{"name":"glib_sys","pkg":"glib-sys 0.19.0 (registry+https://github.com/rust-lang/crates.io-index)","dep_kinds":[{"kind":null}]}]},
+              {"id":"glib-sys 0.19.0 (registry+https://github.com/rust-lang/crates.io-index)","features":[],"deps":[]}
+            ]
+          }
+        }"#;
+        let checksums: BTreeMap<String, String> =
+            [("glib-sys 0.19.0".to_string(), "ab".repeat(32))].into_iter().collect();
+        let plan = plan_from_metadata(meta, &checksums).unwrap();
+        let glib = plan
+            .packages
+            .iter()
+            .find(|p| p.package_name == "rust-glib-sys")
+            .expect("rust-glib-sys in plan");
+        assert_eq!(glib.pkgconfig, vec!["pkgconfig:glib-2.0".to_string()]);
+
+        let doc = render_recipe(glib, None, 1);
+        let needed = doc
+            .get("build_deps")
+            .and_then(|b| b.get("needed"))
+            .and_then(|n| n.as_array())
+            .expect("[build_deps].needed array");
+        assert_eq!(needed.len(), 1);
+        assert_eq!(needed[0].as_str(), Some("pkgconfig:glib-2.0"));
     }
 }
