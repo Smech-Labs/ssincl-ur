@@ -3104,6 +3104,19 @@
           },
           "edit",
         ),
+        h(
+          "button",
+          {
+            class: "btn",
+            type: "button",
+            onclick: async () => {
+              const closure = await pickClosure(registryName, recipeName);
+              if (!closure) return;
+              location.hash = `#/registries/${encodeURIComponent(registryName)}/recipes/${encodeURIComponent(recipeName)}/edit?closure=${encodeURIComponent(closure)}`;
+            },
+          },
+          "edit in closure...",
+        ),
       ),
     );
     const slot = h("div");
@@ -3379,6 +3392,9 @@
   // straight to it. `registryName` is only consulted on the redo path.
   function wireRecipeEditor(host, actions, opts) {
     const { recipeName, registryName, session, files, saveLabel } = opts;
+    // When set, the first-save redo files the recipe into this named
+    // closure instead of the auto-derived `web-edit-<name>` one.
+    const redoClosure = opts.redoClosure || null;
     const schema = opts.schema || [];
     // Wrap the host in a split row so the context glossary panel sits to
     // the right of the editor. fileBar (host.before) lands inside the
@@ -3644,6 +3660,7 @@
               const r = await apiPost("/designer/v1/recipes/redo", {
                 name: recipeName,
                 registry: registryName,
+                ...(redoClosure ? { closure: redoClosure } : {}),
               });
               session.closure = r.closure;
               session.targetId = r.target_id;
@@ -3677,7 +3694,111 @@
     updateModeButtons();
   }
 
-  async function viewRecipeEditor(registryName, recipeName) {
+  // Closure picker for "edit in closure...". Resolves to a chosen closure
+  // name -- an existing repo-correct one, or a new name typed by the
+  // operator -- or null on cancel. Repo-correct = the closure's registry
+  // matches the recipe's registry, or is unscoped (the first-save redo
+  // scopes an unscoped closure to this registry). Reaped and terminal
+  // (completed/abandoned) closures are excluded; redo cannot reopen them.
+  async function pickClosure(registryName, recipeName) {
+    const res = await fetchDesigner();
+    const editable = ((res.ok && res.data && res.data.closures) || [])
+      .filter((c) => !c.reaped_at)
+      .filter((c) => c.state === "active" || c.state === "paused")
+      .filter((c) => c.registry == null || c.registry === registryName)
+      .sort((a, b) => {
+        const rank = (c) => (c.registry === registryName ? 0 : 1);
+        return rank(a) - rank(b) || a.name.localeCompare(b.name);
+      });
+    return new Promise((resolve) => {
+      const shell = dialogShell(`edit ${recipeName} in closure`, () => resolve(null));
+      const input = h("input", {
+        type: "text",
+        class: "mono",
+        placeholder: `web-edit-${recipeName}`,
+        onkeydown: (ev) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            submitNew();
+          }
+        },
+      });
+      const submitNew = () => {
+        const name = input.value.trim();
+        if (!name) {
+          input.classList.add("invalid");
+          input.focus();
+          return;
+        }
+        if (shell.finish()) resolve(name);
+      };
+      const choose = (name) => {
+        if (shell.finish()) resolve(name);
+      };
+      const newWrap = h("div", { class: "modal-field" });
+      newWrap.appendChild(h("label", null, "new closure"));
+      newWrap.appendChild(input);
+      newWrap.appendChild(
+        h(
+          "div",
+          { class: "modal-foot" },
+          h(
+            "button",
+            { class: "act ok", type: "button", onclick: submitNew },
+            "create & edit",
+          ),
+        ),
+      );
+      shell.body.appendChild(newWrap);
+      shell.body.appendChild(
+        h("label", { class: "picker-label" }, "or edit in an existing closure"),
+      );
+      if (!res.ok) {
+        shell.body.appendChild(
+          h("p", { class: "modal-msg" }, `closures unavailable: ${res.reason || "read failed"}`),
+        );
+      } else if (!editable.length) {
+        shell.body.appendChild(
+          h("p", { class: "modal-msg" }, "no repo-correct closures yet"),
+        );
+      } else {
+        const list = h("div", { class: "closure-picker-list" });
+        for (const c of editable) {
+          list.appendChild(
+            h(
+              "button",
+              {
+                class: "closure-picker-row",
+                type: "button",
+                onclick: () => choose(c.name),
+              },
+              h("span", { class: "closure-picker-name mono" }, c.name),
+              h("span", { class: stateClass(c.state) }, c.state),
+              c.registry
+                ? h("span", { class: "id-registry" }, c.registry)
+                : h("span", { class: "picker-unscoped" }, "unscoped"),
+              h(
+                "span",
+                { class: "closure-picker-count" },
+                `${(c.target_counts && c.target_counts.total) || 0} targets`,
+              ),
+            ),
+          );
+        }
+        shell.body.appendChild(list);
+      }
+      shell.body.appendChild(
+        h(
+          "div",
+          { class: "modal-foot" },
+          h("button", { class: "act", type: "button", onclick: shell.dismiss }, "cancel"),
+        ),
+      );
+      input.focus();
+    });
+  }
+
+  async function viewRecipeEditor(registryName, recipeName, presetClosure) {
     const root = h("section", { class: "recipe-editor" });
     root.appendChild(
       h(
@@ -3708,7 +3829,9 @@
       h(
         "p",
         { class: "note" },
-        "Live lint is on. 'save as candidate' clones this recipe into an editable candidate (release bumped) and writes your edits; 'build & preview' runs it and opens the designer target. Use the file tabs to edit patch blobs ('+ patch' to add, 'delete file' to remove).",
+        presetClosure
+          ? `Live lint is on. On first save this recipe is filed into closure '${presetClosure}' as an editable candidate (release bumped); 'build & preview' runs it and opens the designer target. Use the file tabs to edit patch blobs ('+ patch' to add, 'delete file' to remove).`
+          : "Live lint is on. 'save as candidate' clones this recipe into an editable candidate (release bumped) and writes your edits; 'build & preview' runs it and opens the designer target. Use the file tabs to edit patch blobs ('+ patch' to add, 'delete file' to remove).",
       ),
     );
     const host = h("div", { class: "editor-host" });
@@ -3735,6 +3858,7 @@
         recipeName,
         registryName,
         session: { closure: null, targetId: null },
+        redoClosure: presetClosure || null,
         files,
         saveLabel: "save as candidate",
         schema,
@@ -12106,7 +12230,7 @@
           parts[2] === "recipes" &&
           parts[4] === "edit"
         ) {
-          view = await viewRecipeEditor(parts[1], parts[3]);
+          view = await viewRecipeEditor(parts[1], parts[3], query.get("closure") || undefined);
         } else {
           view = h(
             "section",
