@@ -106,6 +106,18 @@ const MAX_LIMIT: usize = 500;
 /// large facet burying the rest.
 const PREVIEW_PER_KIND: usize = 5;
 
+/// The interactive box is search-as-you-type: a bare term should partial-match
+/// (`harfb` -> `harfbuzz`), so unless the user already typed a trailing `*` we
+/// append one, turning the final token into a repo-search prefix query. The
+/// user's original text is still echoed back verbatim in `SearchView.query`.
+fn prefix_match_text(query: &str) -> String {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || trimmed.ends_with('*') {
+        return trimmed.to_string();
+    }
+    format!("{trimmed}*")
+}
+
 /// Outcome of a failed search, mapped to an HTTP status by the handler.
 #[derive(Debug)]
 pub enum SearchError {
@@ -141,6 +153,7 @@ pub fn load_search_view(
     };
     let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let offset = offset.unwrap_or(0);
+    let match_text = prefix_match_text(query);
 
     let conn = repo_search::open_read_only(db_path)
         .map_err(|e| SearchError::Backend(format!("open {}: {e}", db_path.display())))?;
@@ -148,7 +161,7 @@ pub fn load_search_view(
     // Facet totals: one GROUP BY over the whole match set, uncapped, always
     // for every kind (the scoped `kind` filter is deliberately not passed).
     let facet_q = Query {
-        text: query.to_string(),
+        text: match_text.clone(),
         kinds: Vec::new(),
         repo: repo.map(str::to_string),
         limit,
@@ -180,7 +193,7 @@ pub fn load_search_view(
             for f in &facets {
                 let k = Kind::from_str(&f.kind).map_err(|_| SearchError::BadKind(f.kind.clone()))?;
                 let q = Query {
-                    text: query.to_string(),
+                    text: match_text.clone(),
                     kinds: vec![k],
                     repo: repo.map(str::to_string),
                     limit: PREVIEW_PER_KIND,
@@ -204,7 +217,7 @@ pub fn load_search_view(
         }
         Some(k) => {
             let q = Query {
-                text: query.to_string(),
+                text: match_text.clone(),
                 kinds: vec![k],
                 repo: repo.map(str::to_string),
                 limit,
@@ -395,6 +408,27 @@ mod tests {
 
     fn kind_rank(k: &str) -> usize {
         KINDS.iter().position(|(_, key, _)| *key == k).unwrap()
+    }
+
+    #[test]
+    fn bare_term_partial_matches_by_prefix() {
+        let (_d, db) = fixture();
+        // "zli" is not a whole token, but search-as-you-type prefixes it, so
+        // the package "zlib" surfaces without the user typing a trailing '*'.
+        let v = load_search_view(&db, "zli", None, None, None, None).unwrap();
+        assert!(facet(&v, "package").is_some());
+        assert_eq!(group(&v, "package").unwrap().hits[0].package, "zlib");
+        // the echoed query stays exactly what the user typed.
+        assert_eq!(v.query, "zli");
+    }
+
+    #[test]
+    fn prefix_match_text_appends_star_once() {
+        assert_eq!(prefix_match_text("zli"), "zli*");
+        assert_eq!(prefix_match_text("  zli  "), "zli*");
+        assert_eq!(prefix_match_text("zli*"), "zli*");
+        assert_eq!(prefix_match_text(""), "");
+        assert_eq!(prefix_match_text("   "), "");
     }
 
     #[test]
