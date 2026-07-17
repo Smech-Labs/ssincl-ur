@@ -1562,6 +1562,7 @@ fn assemble_sysroot_if_needed(
         .build_deps_host_only
         .iter()
         .map(|n| n.as_str().to_string())
+        .filter(|n| !is_pkgconfig_dep(n))
         .collect();
     if !host_only_names.is_empty() {
         let mut host_chain: Vec<&Path> = overlay_repos.clone();
@@ -1741,6 +1742,53 @@ fn assemble_sysroot_if_needed(
             total_bytes += summary_rt.bytes_extracted;
             closure_manifests
                 .extend(collect_closure_manifests(&summary_rt.installed, &closure_chain));
+        }
+    }
+
+    // Dedicated `-sys` pkgconfig build-sysroot pass. A dynamic pkg-config
+    // `-sys` crate (glib-sys, ...) declares its native modules as
+    // `pkgconfig:<module>` build-deps (rust_plan derives them from the crate's
+    // `[package.metadata.system-deps]`); those are invisible to the name-based
+    // passes above. Resolve them in SysBuild so the `.pc`-shipping `-devel`
+    // package plus its transitive `.pc` chain land in the compile sysroot
+    // before build.rs runs pkg-config. Inert for every recipe with no
+    // `pkgconfig:` build-dep (the overwhelmingly common case).
+    {
+        let pkgconfig_reqs = collect_pkgconfig_reqs(recipe);
+        let mut sys_chain: Vec<&Path> = overlay_repos.clone();
+        sys_chain.push(stage0.root.as_path());
+        let sys_specs =
+            sysbuild_pkgconfig_specs(&closure_manifests, &pkgconfig_reqs, &sys_chain, pins)?;
+        if !sys_specs.is_empty() {
+            let (summary_sys, pending_sys) = pkg_sysroot::assemble_deferred_dir_chmod(
+                &pkg_sysroot::AssembleRequest {
+                    stage_repos: &sys_chain,
+                    install: &sys_specs,
+                    sysroot: &sysroot_dir,
+                    pins,
+                    soft_pins: pins_soft,
+                },
+            )
+            .map_err(|e| Error::Publish {
+                message: format!("sysroot assembly (-sys pkgconfig pass) failed: {e}"),
+            })?;
+            all_pending.extend(pending_sys);
+            installed_pkgs.extend(
+                summary_sys
+                    .installed
+                    .iter()
+                    .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
+            );
+            inputs.extend(
+                summary_sys
+                    .installed
+                    .iter()
+                    .map(|p| input_ref(p, repo_label(&p.origin, &repo_labels), "sys_pkgconfig")),
+            );
+            total_pkgs += summary_sys.installed.len();
+            total_bytes += summary_sys.bytes_extracted;
+            closure_manifests
+                .extend(collect_closure_manifests(&summary_sys.installed, &sys_chain));
         }
     }
 
@@ -2068,7 +2116,7 @@ fn runtime_closure_specs(
     chain: &[&Path],
     pins: &BTreeMap<String, (String, u32)>,
 ) -> Result<Vec<String>, Error> {
-    use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, Resolver, StateView};
+    use pkg_resolve::{Goal, PackageId, PackageSpec, Resolver, StateView};
 
     if seeds.is_empty() {
         return Ok(Vec::new());
@@ -2076,7 +2124,52 @@ fn runtime_closure_specs(
 
     let state = StateView::from_manifests(staged.iter().cloned());
 
-    let mut index = RepoIndex::new();
+    let index = build_pinned_candidate_index(chain, pins)?;
+
+    let goals: Vec<Goal> = seeds
+        .iter()
+        .map(|p| {
+            Goal::Install(PackageSpec::exact(
+                PackageId::new(p.name.clone(), p.subpkg.clone()),
+                p.version.clone(),
+            ))
+        })
+        .collect();
+
+    // Build-time sysroot assembly: honor build-provenance requires (rustlib:)
+    // so a Rust consumer's crate .rlibs are staged for the compile. The
+    // install/runtime resolver skips them (statically-linked binaries).
+    let resolver =
+        Resolver::from_both(&index, &state).with_mode(pkg_resolve::ResolveMode::Build);
+    let closure = resolver.resolve(&goals).map_err(|e| Error::Publish {
+        message: format!(
+            "buildroot runtime-requires closure failed: {}",
+            resolver.explain_failure(&e)
+        ),
+    })?;
+
+    let mut specs: Vec<String> = closure
+        .install
+        .iter()
+        .map(|s| format!("{}/{}", s.id.name, s.id.subpkg))
+        .collect();
+    specs.sort();
+    specs.dedup();
+    Ok(specs)
+}
+
+/// The candidate provider index for a build-sysroot resolve: every subpackage
+/// carried by the pinned chain snapshot, pinned at its named-pointer N-V-R
+/// (first chain repo wins), plus a fallback for any transitive name that is
+/// not itself a pinned closure member (resolved only when a sole distinct
+/// N-V-R exists -- docs/design/downgrades.md). Shared by the runtime-requires
+/// closure (`Build`) and the pkgconfig SysBuild pass so both resolve against
+/// the identical reproducible snapshot.
+fn build_pinned_candidate_index(
+    chain: &[&Path],
+    pins: &BTreeMap<String, (String, u32)>,
+) -> Result<pkg_resolve::RepoIndex, Error> {
+    let mut index = pkg_resolve::RepoIndex::new();
     let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
     for (name, pin) in pins {
         for repo in chain {
@@ -2146,24 +2239,77 @@ fn runtime_closure_specs(
         }
     }
 
-    let goals: Vec<Goal> = seeds
-        .iter()
-        .map(|p| {
-            Goal::Install(PackageSpec::exact(
-                PackageId::new(p.name.clone(), p.subpkg.clone()),
-                p.version.clone(),
-            ))
-        })
-        .collect();
+    Ok(index)
+}
 
-    // Build-time sysroot assembly: honor build-provenance requires (rustlib:)
-    // so a Rust consumer's crate .rlibs are staged for the compile. The
-    // install/runtime resolver skips them (statically-linked binaries).
+/// A `[build_deps]` entry naming a pkgconfig module capability
+/// (`pkgconfig:<module>`) rather than a package. rust_plan emits these for a
+/// dynamic pkg-config `-sys` crate from its `[package.metadata.system-deps]`.
+/// They are invisible to the name-based direct passes (there is no package by
+/// that name) and drive the SysBuild pass instead.
+fn is_pkgconfig_dep(name: &str) -> bool {
+    name.starts_with("pkgconfig:")
+}
+
+/// The `pkgconfig:<module>` build-deps a recipe declares across `needed` +
+/// `host_only`, sorted + deduped. Empty for a recipe with no dynamic
+/// pkg-config `-sys` deps -- the common case, so the SysBuild pass is skipped.
+fn collect_pkgconfig_reqs(recipe: &autobuilder_deps::RecipeRef) -> Vec<String> {
+    let mut out: Vec<String> = recipe
+        .build_deps_needed
+        .iter()
+        .chain(recipe.build_deps_host_only.iter())
+        .map(|n| n.as_str().to_string())
+        .filter(|n| is_pkgconfig_dep(n))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Dedicated `-sys` crate build-sysroot pass. Given a recipe's declared
+/// `pkgconfig:<module>` build-deps, resolve them in `ResolveMode::SysBuild`
+/// against the pinned chain snapshot and return `name/subpkg` install specs
+/// for every provider (the `.pc`-shipping `-devel` package plus its transitive
+/// `.pc` chain) not already staged.
+///
+/// Wedge safety: the requires are carried by a synthetic goal whose ONLY
+/// requires are the target's own pkgconfig modules. The resolver walks a
+/// goal's requires, not the requires of already-installed (`staged`) state, so
+/// an injected tool's `pkgconfig:` require (elfutils/dev -> pkgconfig:liblzma)
+/// -- which lives only in `staged` -- is never followed. Its `.pc` chain stays
+/// out of the compile sysroot, exactly the leak `Build` mode was designed to
+/// prevent (pkg-resolve/src/resolver.rs L60-64).
+fn sysbuild_pkgconfig_specs(
+    staged: &[pkg_format::Manifest],
+    pkgconfig_reqs: &[String],
+    chain: &[&Path],
+    pins: &BTreeMap<String, (String, u32)>,
+) -> Result<Vec<String>, Error> {
+    use pkg_resolve::{Goal, PackageId, PackageSpec, Resolver, StateView};
+
+    if pkgconfig_reqs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let state = StateView::from_manifests(staged.iter().cloned());
+    let mut index = build_pinned_candidate_index(chain, pins)?;
+
+    let synth = synthetic_pkgconfig_goal(pkgconfig_reqs);
+    let synth_name = synth.package.name.clone();
+    let synth_subpkg = synth.package.subpkg.clone();
+    let synth_version = synth.package.version.clone();
+    index.insert(synth.clone());
+
+    let goal = Goal::Install(PackageSpec::exact(
+        PackageId::new(synth_name.clone(), synth_subpkg),
+        synth_version,
+    ));
     let resolver =
-        Resolver::from_both(&index, &state).with_mode(pkg_resolve::ResolveMode::Build);
-    let closure = resolver.resolve(&goals).map_err(|e| Error::Publish {
+        Resolver::from_both(&index, &state).with_mode(pkg_resolve::ResolveMode::SysBuild);
+    let closure = resolver.resolve(&[goal]).map_err(|e| Error::Publish {
         message: format!(
-            "buildroot runtime-requires closure failed: {}",
+            "-sys pkgconfig build-sysroot closure failed: {}",
             resolver.explain_failure(&e)
         ),
     })?;
@@ -2171,11 +2317,56 @@ fn runtime_closure_specs(
     let mut specs: Vec<String> = closure
         .install
         .iter()
+        .filter(|s| s.id.name != synth_name)
         .map(|s| format!("{}/{}", s.id.name, s.id.subpkg))
         .collect();
     specs.sort();
     specs.dedup();
     Ok(specs)
+}
+
+/// Build the synthetic goal manifest that carries the target `-sys` crate's
+/// `pkgconfig:<module>` requires into a SysBuild resolve. It ships nothing and
+/// is filtered out of the resulting install set; its sole purpose is to give
+/// the resolver a goal whose requires are exactly the modules to stage.
+fn synthetic_pkgconfig_goal(pkgconfig_reqs: &[String]) -> pkg_format::Manifest {
+    use pkg_format::*;
+    let requires = pkgconfig_reqs
+        .iter()
+        .map(|r| {
+            let module = r.strip_prefix("pkgconfig:").unwrap_or(r);
+            (Capability::pkgconfig(module), String::new())
+        })
+        .collect();
+    Manifest {
+        meta: Default::default(),
+        package: PackageHeader {
+            name: "__sysbuild_pkgconfig_root__".into(),
+            subpkg: "bin".into(),
+            version: "0".into(),
+            release: 0,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: "00".repeat(32),
+            size: 0,
+        },
+        deps: Deps {
+            requires,
+            provides: Default::default(),
+            conflicts: Default::default(),
+        },
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Default::default(),
+        license: License { spdx: "MIT".into(), files: vec![] },
+        files: vec![],
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    }
 }
 
 /// Format one assembled sysroot package as the `repo:name/subpkg-version-release.arch (N files)`
@@ -2834,7 +3025,13 @@ fn dir_has_pkg_meta_layout(dir: &Path) -> bool {
 /// transitively; callers that load the full registry can pass a smarter
 /// closure later.
 fn collect_registry_closure(recipe: &autobuilder_deps::RecipeRef) -> Vec<String> {
+    // pkgconfig:<module> entries name a capability, not a package -- the
+    // name-based passes cannot stage them; they drive the SysBuild pass
+    // (sysbuild_pkgconfig_specs) instead. Filter them out here.
     merge_build_dep_names(&recipe.build_deps_needed, &recipe.build_deps_host_only)
+        .into_iter()
+        .filter(|n| !is_pkgconfig_dep(n))
+        .collect()
 }
 
 /// Union of needed + host_only dep names, sorted and deduped. Split out
@@ -4492,6 +4689,137 @@ mod tests {
         // Re-point atomically onto the second target.
         point_build_symlink(&link, &t2).unwrap();
         assert_eq!(std::fs::read_link(&link).unwrap(), t2);
+    }
+
+    // ---- -sys pkgconfig SysBuild pass ----
+
+    #[test]
+    fn is_pkgconfig_dep_matches_only_the_namespace() {
+        assert!(is_pkgconfig_dep("pkgconfig:glib-2.0"));
+        assert!(!is_pkgconfig_dep("glib2-devel"));
+        assert!(!is_pkgconfig_dep("rust-libc"));
+    }
+
+    #[test]
+    fn sysbuild_stages_the_pkgconfig_pc_chain() {
+        use pkg_format::Capability;
+        // glib-sys wants pkgconfig:glib-2.0. glib2/dev provides it and its
+        // glib-2.0.pc Requires libpcre2 -- a transitive .pc edge honored only
+        // in SysBuild. Both the provider and its chain must land.
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let glib2 = manifest_with_deps(
+            "glib2",
+            "dev",
+            "2.80.0",
+            1,
+            &[(Capability::pkgconfig("libpcre2"), "")],
+            &[Capability::pkgconfig("glib-2.0")],
+        );
+        let pcre2 = manifest_with_deps(
+            "pcre2",
+            "dev",
+            "10.44",
+            1,
+            &[],
+            &[Capability::pkgconfig("libpcre2")],
+        );
+        for m in [&glib2, &pcre2] {
+            seed_manifest(repo, m);
+        }
+        let pins: BTreeMap<String, (String, u32)> = [
+            ("glib2".to_string(), ("2.80.0".to_string(), 1)),
+            ("pcre2".to_string(), ("10.44".to_string(), 1)),
+        ]
+        .into_iter()
+        .collect();
+        let staged: Vec<pkg_format::Manifest> = vec![];
+        let chain: Vec<&Path> = vec![repo];
+        let reqs = vec!["pkgconfig:glib-2.0".to_string()];
+        let specs = sysbuild_pkgconfig_specs(&staged, &reqs, &chain, &pins).unwrap();
+        assert_eq!(specs, vec!["glib2/dev".to_string(), "pcre2/dev".to_string()]);
+    }
+
+    #[test]
+    fn sysbuild_does_not_follow_injected_tool_pkgconfig_require() {
+        use pkg_format::Capability;
+        // The wedge the Build mode was designed to avoid: elfutils/dev is an
+        // already-staged injected tool whose .pc Requires liblzma. It lives in
+        // `staged` (state), not the goal, so SysBuild must NOT follow its
+        // pkgconfig require -- lzma/dev is never pulled. Only the target's own
+        // glib-2.0 resolves.
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let glib2 = manifest_with_deps(
+            "glib2",
+            "dev",
+            "2.80.0",
+            1,
+            &[],
+            &[Capability::pkgconfig("glib-2.0")],
+        );
+        let elfutils = manifest_with_deps(
+            "elfutils",
+            "dev",
+            "0.191",
+            1,
+            &[(Capability::pkgconfig("liblzma"), "")],
+            &[Capability::pkgconfig("libelf")],
+        );
+        let lzma = manifest_with_deps(
+            "lzma",
+            "dev",
+            "5.6.2",
+            1,
+            &[],
+            &[Capability::pkgconfig("liblzma")],
+        );
+        // glib2 + lzma are candidates in the repo; elfutils is only in state.
+        for m in [&glib2, &lzma] {
+            seed_manifest(repo, m);
+        }
+        let pins: BTreeMap<String, (String, u32)> = [
+            ("glib2".to_string(), ("2.80.0".to_string(), 1)),
+            ("lzma".to_string(), ("5.6.2".to_string(), 1)),
+        ]
+        .into_iter()
+        .collect();
+        let staged = vec![elfutils.clone()];
+        let chain: Vec<&Path> = vec![repo];
+        let reqs = vec!["pkgconfig:glib-2.0".to_string()];
+        let specs = sysbuild_pkgconfig_specs(&staged, &reqs, &chain, &pins).unwrap();
+        assert_eq!(specs, vec!["glib2/dev".to_string()]);
+    }
+
+    #[test]
+    fn sysbuild_skips_a_provider_already_staged() {
+        use pkg_format::Capability;
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let glib2 = manifest_with_deps(
+            "glib2",
+            "dev",
+            "2.80.0",
+            1,
+            &[],
+            &[Capability::pkgconfig("glib-2.0")],
+        );
+        seed_manifest(repo, &glib2);
+        let pins: BTreeMap<String, (String, u32)> =
+            [("glib2".to_string(), ("2.80.0".to_string(), 1))].into_iter().collect();
+        // Already staged (floor) -> the require is satisfied by state.
+        let staged = vec![glib2.clone()];
+        let chain: Vec<&Path> = vec![repo];
+        let reqs = vec!["pkgconfig:glib-2.0".to_string()];
+        let specs = sysbuild_pkgconfig_specs(&staged, &reqs, &chain, &pins).unwrap();
+        assert!(specs.is_empty(), "already-staged provider must not restage: {specs:?}");
+    }
+
+    #[test]
+    fn sysbuild_empty_reqs_is_a_noop() {
+        let specs =
+            sysbuild_pkgconfig_specs(&[], &[], &[], &BTreeMap::new()).unwrap();
+        assert!(specs.is_empty());
     }
 
     // ---- runtime-requires closure pass ----
