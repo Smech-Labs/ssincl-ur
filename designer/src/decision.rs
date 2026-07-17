@@ -145,8 +145,27 @@ pub(crate) fn abi_gate_stage_roots(
     registry_name: &str,
     scratch_stage_repo_root: Option<&Path>,
 ) -> Vec<PathBuf> {
+    closure_stage_roots(set, Some(registry_name), scratch_stage_repo_root)
+}
+
+/// Stage-repo overlay roots for a closure in `closure_registry` (`None` = the
+/// default registry): the registry's own stage repo first, then the ones it
+/// consumes (`resolve_stack` order), rooted beside the global
+/// `scratch_stage_repo_root`. Falls back to that single root when the registry
+/// declares no `stage_repo` overlay (a legacy single-registry deployment), so
+/// behaviour is unchanged there. Empty when no stage root is configured at all.
+///
+/// The promoted-member deference gates (pin-drop, store-eviction, peer hold)
+/// read this: a `common` closure's promoted member lands in the Common stage
+/// repo, so checking only the global Base root would never see it and the
+/// member would shadow base forever.
+pub(crate) fn closure_stage_roots(
+    set: &RegistrySet,
+    closure_registry: Option<&str>,
+    scratch_stage_repo_root: Option<&Path>,
+) -> Vec<PathBuf> {
     if let Some(repo_dir) = scratch_stage_repo_root.and_then(Path::parent) {
-        let stack = set.stage_repo_stack_roots(Some(registry_name), repo_dir);
+        let stack = set.stage_repo_stack_roots(closure_registry, repo_dir);
         if !stack.is_empty() {
             return stack;
         }
@@ -666,6 +685,47 @@ mod tests {
         assert_eq!(
             abi_gate_stage_roots(&set, "common", Some(Path::new("/data/repo/Base"))),
             vec![PathBuf::from("/data/repo/Common"), PathBuf::from("/data/repo/Base")]
+        );
+    }
+
+    #[test]
+    fn closure_stage_roots_resolves_none_to_default_registry() {
+        // The promoted-member gates pass the closure's registry as Option: None
+        // must resolve to the default registry (base) and yield its stage repo,
+        // while an explicit consuming registry yields the full overlay stack.
+        let mut cfg = crate::config::Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.canonical_registry_name = None;
+        cfg.registries = vec![
+            crate::config::RegistryRoot {
+                name: "base".into(),
+                root: "/data/recipes/base".into(),
+                stage_repo: Some("Base".into()),
+                ..Default::default()
+            },
+            crate::config::RegistryRoot {
+                name: "common".into(),
+                root: "/data/recipes/common".into(),
+                consumes: vec!["base".into()],
+                stage_repo: Some("Common".into()),
+            },
+        ];
+        let set = cfg.registry_set();
+        let global = Some(Path::new("/data/repo/Base"));
+        assert_eq!(
+            closure_stage_roots(&set, None, global),
+            vec![PathBuf::from("/data/repo/Base")],
+            "None -> default registry (base) stage repo"
+        );
+        assert_eq!(
+            closure_stage_roots(&set, Some("common"), global),
+            vec![PathBuf::from("/data/repo/Common"), PathBuf::from("/data/repo/Base")]
+        );
+        // Legacy single-registry: no overlay declared -> the single global root.
+        let plain = crate::config::Config::default_for_init().registry_set();
+        assert_eq!(
+            closure_stage_roots(&plain, Some("common"), global),
+            vec![PathBuf::from("/data/repo/Base")]
         );
     }
 

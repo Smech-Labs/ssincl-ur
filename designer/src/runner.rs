@@ -917,8 +917,14 @@ impl Runner {
         }
 
         // In-flight members override the base pointer; promoted-in-canonical
-        // and abandoned members do not (they defer to base).
-        let stage_dev = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
+        // and abandoned members do not (they defer to base). The "canonical
+        // caught up" check reads the closure registry's stage-repo stack
+        // (Common over Base for a common closure), not the single global root
+        // -- else a promoted common member is never seen as landed and shadows
+        // base forever.
+        let scratch = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
+        let stage_roots =
+            crate::decision::closure_stage_roots(&set, closure.registry.as_deref(), scratch);
         for t in self.journal.all_targets_in_closure(&closure.id)? {
             if t.state == TargetState::Abandoned {
                 continue;
@@ -929,12 +935,12 @@ impl Runner {
             let Ok((name, v, r)) = crate::closure::recipe_nvr(Path::new(rp)) else {
                 continue;
             };
-            if t.state == TargetState::Promoted {
-                if let Some(dev) = stage_dev {
-                    if crate::reap::repo_has_ge(dev, &name, &v, r) {
-                        continue;
-                    }
-                }
+            if t.state == TargetState::Promoted
+                && stage_roots
+                    .iter()
+                    .any(|dev| crate::reap::repo_has_ge(dev, &name, &v, r))
+            {
+                continue;
             }
             pins.insert(name, (v, r));
         }
@@ -976,7 +982,14 @@ impl Runner {
         let Some(store) = self.closure_store_for(target)? else {
             return Ok(None);
         };
-        let stage_dev = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
+        let scratch = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
+        let closure_registry = self
+            .journal
+            .get_closure(&target.closure_id)?
+            .and_then(|c| c.registry);
+        let set = self.config.registry_set();
+        let stage_roots =
+            crate::decision::closure_stage_roots(&set, closure_registry.as_deref(), scratch);
         let mut dep_names = crate::closure::read_build_deps_needed(recipe_path);
         dep_names.extend(crate::closure::read_build_deps_host_only(recipe_path));
 
@@ -1000,12 +1013,12 @@ impl Runner {
             let Ok((n, v, r)) = crate::closure::recipe_nvr(Path::new(rp)) else {
                 continue;
             };
-            if peer.state == TargetState::Promoted {
-                if let Some(dev) = stage_dev {
-                    if crate::reap::repo_has_ge(dev, &n, &v, r) {
-                        continue;
-                    }
-                }
+            if peer.state == TargetState::Promoted
+                && stage_roots
+                    .iter()
+                    .any(|dev| crate::reap::repo_has_ge(dev, &n, &v, r))
+            {
+                continue;
             }
             if !crate::reap::nvr_in_repo(&store, &n, &v, r) {
                 unbacked.push((n, v, r, peer.id.clone()));
@@ -1632,8 +1645,12 @@ impl Runner {
         let Some(closure) = self.journal.get_closure(&target.closure_id)? else {
             return Ok(());
         };
-        let dev = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
-        let out = crate::reap::reconcile_store(&self.dirs, &self.journal, &closure.name, dev)?;
+        let scratch = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
+        let set = self.config.registry_set();
+        let roots =
+            crate::decision::closure_stage_roots(&set, closure.registry.as_deref(), scratch);
+        let out =
+            crate::reap::reconcile_store(&self.dirs, &self.journal, &closure.name, &roots)?;
         if out.builds_reaped > 0 || out.blobs_reaped > 0 {
             eprintln!(
                 "designer closure-store reconcile [{}]: reaped {} build(s), {} blob(s), {} bytes",

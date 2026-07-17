@@ -1970,8 +1970,12 @@ fn tool_target_abandon(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
     // cascade: reopen Proposed dependents, surface Promoted ones.
     if let Some(dirs) = ctx.data_dirs.as_ref() {
         if let Ok(Some(closure)) = ctx.journal.get_closure(&after.closure_id) {
-            let dev = ctx.scratch_stage_repo_root.as_deref();
-            let _ = crate::reap::reconcile_store(dirs, ctx.journal, &closure.name, dev);
+            let roots = crate::decision::closure_stage_roots(
+                &ctx.registry_set,
+                closure.registry.as_deref(),
+                ctx.scratch_stage_repo_root.as_deref(),
+            );
+            let _ = crate::reap::reconcile_store(dirs, ctx.journal, &closure.name, &roots);
         }
     }
     let cascade =

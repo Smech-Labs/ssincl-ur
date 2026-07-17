@@ -22,7 +22,7 @@
 //! under [`DataDirs::candidates`] / [`DataDirs::logs`]; anything that
 //! resolves outside designer's data dir is left untouched.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::Error;
 use crate::journal::Journal;
@@ -216,7 +216,7 @@ pub fn reconcile_store(
     dirs: &DataDirs,
     journal: &Journal,
     closure_name: &str,
-    stage_dev_root: Option<&Path>,
+    stage_dev_roots: &[PathBuf],
 ) -> Result<StoreReconcileOutcome, Error> {
     let closure = journal
         .closure_by_name(closure_name)?
@@ -260,12 +260,12 @@ pub fn reconcile_store(
         let Ok((name, version, release)) = crate::closure::recipe_nvr(Path::new(rp)) else {
             continue;
         };
-        if t.state == TargetState::Promoted {
-            if let Some(dev) = stage_dev_root {
-                if repo_has_ge(dev, &name, &version, release) {
-                    continue; // promotion landed (canonical >= it) -> evict
-                }
-            }
+        if t.state == TargetState::Promoted
+            && stage_dev_roots
+                .iter()
+                .any(|dev| repo_has_ge(dev, &name, &version, release))
+        {
+            continue; // promotion landed (canonical >= it) -> evict
         }
         keep.insert(name, (version, release.to_string()));
     }
@@ -778,7 +778,7 @@ mod tests {
         write_blob(&store, &old_sha);
         write_blob(&store, &new_sha);
 
-        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", None).unwrap();
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", &[]).unwrap();
         assert_eq!(out.builds_reaped, 1, "the superseded -1 build");
         assert_eq!(out.blobs_reaped, 1, "its now-orphan blob");
 
@@ -800,7 +800,7 @@ mod tests {
         write_meta(&store, "m4", "1.4.19", 2, &sha);
         write_blob(&store, &sha);
 
-        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", None).unwrap();
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", &[]).unwrap();
         assert_eq!(out.builds_reaped, 0);
         assert_eq!(out.blobs_reaped, 0);
         assert!(store.join("pkgs/m4/bin/1.4.19/2/x86_64/pkg-meta").is_file());
@@ -820,13 +820,13 @@ mod tests {
 
         // Canonical does NOT have it yet: verify-before-delete keeps it.
         let empty_dev = fx._tmp.path().join("stage-dev");
-        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", Some(&empty_dev)).unwrap();
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", std::slice::from_ref(&empty_dev)).unwrap();
         assert_eq!(out.builds_reaped, 0, "kept until canonical proves it");
         assert!(store.join("pkgs/m4/bin/1.4.19/2/x86_64/pkg-meta").is_file());
 
         // Now canonical has m4 1.4.19-2 -> evict the store copy.
         write_meta(&empty_dev, "m4", "1.4.19", 2, &sha);
-        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", Some(&empty_dev)).unwrap();
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", std::slice::from_ref(&empty_dev)).unwrap();
         assert_eq!(out.builds_reaped, 1, "evicted once in canonical");
         assert!(!store.join("pkgs/m4").exists());
     }
@@ -863,9 +863,34 @@ mod tests {
 
         let dev = fx._tmp.path().join("stage-dev");
         write_meta(&dev, "m4", "1.4.19", 3, &sha64("cccc"));
-        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", Some(&dev)).unwrap();
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", std::slice::from_ref(&dev)).unwrap();
         assert_eq!(out.builds_reaped, 1, "canonical ahead -> evict the frozen copy");
         assert_eq!(out.blobs_reaped, 1);
+        assert!(!store.join("pkgs/m4").exists());
+    }
+
+    #[test]
+    fn reconcile_evicts_promoted_member_found_in_a_consumed_stage_root() {
+        // The multi-registry gate passes the whole stage-repo stack. A promoted
+        // member absent from the first root (an empty Base) but present in the
+        // second (Common) must still be recognised as landed and evicted -- the
+        // common-closure case the single-Base-root gate missed entirely.
+        let fx = fixture();
+        let tid = seed_member(&fx, "stage1", "m4", "1.4.19", 2);
+        fx.journal
+            .advance_target_state(&tid, TargetState::Promoted)
+            .unwrap();
+        let store = fx.dirs.closure_store("stage1");
+        let sha = sha64("bbbb");
+        write_meta(&store, "m4", "1.4.19", 2, &sha);
+        write_blob(&store, &sha);
+
+        let base = fx._tmp.path().join("Base"); // empty
+        let common = fx._tmp.path().join("Common");
+        write_meta(&common, "m4", "1.4.19", 2, &sha64("cccc"));
+        let roots = vec![base, common];
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", &roots).unwrap();
+        assert_eq!(out.builds_reaped, 1, "found in a consumed stage root -> evict");
         assert!(!store.join("pkgs/m4").exists());
     }
 
@@ -879,13 +904,13 @@ mod tests {
         write_blob(&store, &sha);
 
         // While live, the build is kept.
-        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", None).unwrap();
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", &[]).unwrap();
         assert_eq!(out.builds_reaped, 0);
 
         fx.journal
             .advance_target_state(&tid, TargetState::Abandoned)
             .unwrap();
-        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", None).unwrap();
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", &[]).unwrap();
         assert_eq!(out.builds_reaped, 1, "abandoned member evicted");
         assert_eq!(out.blobs_reaped, 1);
         assert!(!store.join("pkgs/m4").exists());
@@ -910,7 +935,7 @@ mod tests {
             .advance_target_state(&sibling, TargetState::Building)
             .unwrap();
 
-        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", None).unwrap();
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", &[]).unwrap();
         assert_eq!(out, StoreReconcileOutcome::default(), "deferred while building");
         assert!(store.join("pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta").is_file());
         assert!(store
@@ -924,7 +949,7 @@ mod tests {
         fx.journal
             .advance_target_state(&sibling, TargetState::Proposed)
             .unwrap();
-        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", None).unwrap();
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", &[]).unwrap();
         assert_eq!(out.builds_reaped, 1, "reaps once quiescent");
         assert_eq!(out.blobs_reaped, 1);
         assert!(!store.join("pkgs/m4/bin/1.4.19/1").exists());
@@ -934,7 +959,7 @@ mod tests {
     fn reconcile_absent_store_is_noop() {
         let fx = fixture();
         seed_member(&fx, "stage1", "m4", "1.4.19", 1);
-        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", None).unwrap();
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", &[]).unwrap();
         assert_eq!(out, StoreReconcileOutcome::default());
     }
 
