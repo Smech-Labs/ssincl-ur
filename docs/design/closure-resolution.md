@@ -88,6 +88,32 @@ required for correctness.** The `4.0.1` bytes lingering in `closure_store` /
 `stage-dev` / Base are unreferenced history that GC reclaims; they stop being a
 selection input the instant the resolver reads pointers instead of `max`.
 
+### Deference is gated on canonical catching up (`>=`, not exact)
+
+"Leaves the overlay on promotion" has one safety qualifier: the member stops
+overriding *once canonical can actually serve the package it defers to*. A target
+is marked `Promoted` in the journal before its bytes are guaranteed present in the
+canonical stage repo; deferring to a base pointer that nothing backs would
+hard-pin siblings at an unbacked N-V-R (`PackageNotFound`). So the pin-drop
+(`write_closure_pins`), the store-eviction (`reconcile_store`), and the peer gate
+(`hold_on_unbacked_peer`) share one predicate: **does canonical hold this package
+at the promoted N-V-R or newer** (`reap::repo_has_ge`, canonical rpmvercmp)?
+
+- canonical `>=` the promoted N-V-R -> promotion has landed (possibly advanced
+  further); drop the pin, evict the store copy, defer to base.
+- canonical `<` it, or absent -> promotion not yet reflected; keep the pin and the
+  store copy so in-flight siblings still build (the transient-safety window).
+
+The `>=` (not exact `==`) is load-bearing. An ABI re-cascade bumps a promoted
+package's release under the closure's feet -- base rebuilds `rust-sha2 0.10.9-4`
+into `0.10.9-7` to track a new `cfg_if` ABI. With an exact-match gate the promoted
+`-4` leaves canonical, the gate reads "not landed," and the closure re-pins and
+re-keeps its frozen `-4` forever -- shadowing an ahead-of-it base with a stale ABI
+and wedging every later consumer (observed: `ca-trust` could not close its
+buildroot runtime-requires because the closure served `sha2` requiring the old
+`cfg_if` hash). `>=` dissolves the promoted member the instant base reaches or
+passes it, which is the whole point of "the overlay is transient scaffolding."
+
 ### Deletion is hygiene, not correctness
 
 Reap-on-promote (`retract_package_nvra`, `repo-server/src/lib.rs`, today reachable

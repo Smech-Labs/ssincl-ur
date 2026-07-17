@@ -262,8 +262,8 @@ pub fn reconcile_store(
         };
         if t.state == TargetState::Promoted {
             if let Some(dev) = stage_dev_root {
-                if nvr_in_repo(dev, &name, &version, release) {
-                    continue; // accepted + present in canonical -> evict
+                if repo_has_ge(dev, &name, &version, release) {
+                    continue; // promotion landed (canonical >= it) -> evict
                 }
             }
         }
@@ -353,6 +353,45 @@ pub(crate) fn nvr_in_repo(repo: &Path, name: &str, version: &str, release: i64) 
                     meta.display()
                 ),
             }
+        }
+    }
+    false
+}
+
+/// True when `repo` holds a build of `name` at `version`/`release` **or newer**,
+/// by the canonical N-V-R ordering (`pkg_resolve::cmp_nvr`). This is the "has
+/// canonical caught up to (or past) this promoted member" test that gates
+/// pin-drop and store-eviction of a promoted closure member.
+///
+/// `nvr_in_repo` (exact match) was the original gate, but it clings forever once
+/// base advances the package PAST the promoted release: an ABI re-cascade bumps
+/// e.g. `rust-sha2 0.10.9-4 -> 0.10.9-7`, the exact `-4` leaves canonical, the
+/// gate goes false, and the closure re-pins/re-keeps its frozen `-4` -- shadowing
+/// an ahead-of-it base with a stale ABI. `>=` defers the instant canonical
+/// reflects the promotion; `<`/absent still keeps the bridge for a
+/// promoted-but-not-yet-landed member (the transient-safety case).
+pub(crate) fn repo_has_ge(repo: &Path, name: &str, version: &str, release: i64) -> bool {
+    let name_dir = repo.join("pkgs").join(name);
+    for meta in collect_pkg_meta_files(&name_dir) {
+        let Ok(bytes) = std::fs::read(&meta) else {
+            continue;
+        };
+        match pkg_format::parse(&bytes) {
+            Ok(m) => {
+                if pkg_resolve::cmp_nvr(
+                    &m.package.version,
+                    m.package.release.into(),
+                    version,
+                    release as u64,
+                ) != std::cmp::Ordering::Less
+                {
+                    return true;
+                }
+            }
+            Err(e) => eprintln!(
+                "designer: WARNING skipping unparseable pkg-meta {} while resolving {name} >= {version}-{release}: {e}",
+                meta.display()
+            ),
         }
     }
     false
@@ -789,6 +828,44 @@ mod tests {
         write_meta(&empty_dev, "m4", "1.4.19", 2, &sha);
         let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", Some(&empty_dev)).unwrap();
         assert_eq!(out.builds_reaped, 1, "evicted once in canonical");
+        assert!(!store.join("pkgs/m4").exists());
+    }
+
+    #[test]
+    fn repo_has_ge_matches_equal_or_newer_only() {
+        let fx = fixture();
+        let repo = fx._tmp.path().join("repo");
+        write_meta(&repo, "m4", "1.4.19", 5, &sha64("aaaa"));
+        assert!(!repo_has_ge(&repo, "m4", "1.4.19", 6), "older release -> false");
+        assert!(repo_has_ge(&repo, "m4", "1.4.19", 5), "equal N-V-R -> true");
+        assert!(repo_has_ge(&repo, "m4", "1.4.19", 4), "newer release -> true");
+        assert!(repo_has_ge(&repo, "m4", "1.4.18", 9), "newer version -> true");
+        assert!(!repo_has_ge(&repo, "m4", "1.4.20", 1), "older version -> false");
+        assert!(!repo_has_ge(&repo, "absent", "1.0", 1), "absent package -> false");
+    }
+
+    #[test]
+    fn reconcile_evicts_promoted_member_when_canonical_advanced_past_it() {
+        // The ABI re-cascade case. A promoted member (m4 1.4.19-2) whose exact
+        // release has left canonical because base rebuilt it to 1.4.19-3. The
+        // frozen store copy must dissipate (canonical is ahead of it), not cling
+        // and shadow base with a stale ABI. Exact-match kept it forever; the
+        // `repo_has_ge` gate (3 >= 2) evicts it.
+        let fx = fixture();
+        let tid = seed_member(&fx, "stage1", "m4", "1.4.19", 2);
+        fx.journal
+            .advance_target_state(&tid, TargetState::Promoted)
+            .unwrap();
+        let store = fx.dirs.closure_store("stage1");
+        let sha = sha64("bbbb");
+        write_meta(&store, "m4", "1.4.19", 2, &sha);
+        write_blob(&store, &sha);
+
+        let dev = fx._tmp.path().join("stage-dev");
+        write_meta(&dev, "m4", "1.4.19", 3, &sha64("cccc"));
+        let out = reconcile_store(&fx.dirs, &fx.journal, "stage1", Some(&dev)).unwrap();
+        assert_eq!(out.builds_reaped, 1, "canonical ahead -> evict the frozen copy");
+        assert_eq!(out.blobs_reaped, 1);
         assert!(!store.join("pkgs/m4").exists());
     }
 

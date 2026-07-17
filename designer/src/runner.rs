@@ -882,11 +882,14 @@ impl Runner {
     ///
     /// The map is the base registry pointer per package, overridden by each
     /// in-flight closure member's current candidate N-V-R. A member that is
-    /// `promoted` and already present in the canonical stage repo -- or
-    /// `abandoned` -- is NOT an override: it falls through to the base
-    /// pointer, exactly as `reconcile_store` evicts it from the store. This
-    /// is what makes a promoted member (openssl 4.0.1) stop shadowing the
-    /// base's named version (3.5.6) for its siblings.
+    /// `promoted` and whose canonical stage repo has caught up to it (holds
+    /// the package at that N-V-R or newer, `repo_has_ge`) -- or `abandoned` --
+    /// is NOT an override: it falls through to the base pointer, exactly as
+    /// `reconcile_store` evicts it from the store. This is what makes a promoted
+    /// member (openssl 4.0.1) stop shadowing the base's named version (3.5.6)
+    /// for its siblings, and what lets a promoted member dissolve once base
+    /// advances the package PAST it (an ABI re-cascade, sha2 0.10.9-4 -> -7)
+    /// instead of clinging to the frozen release forever.
     fn write_closure_pins(&self, target: &Target, store: &Path) -> Result<(), Error> {
         let Some(closure) = self.journal.get_closure(&target.closure_id)? else {
             return Ok(());
@@ -928,7 +931,7 @@ impl Runner {
             };
             if t.state == TargetState::Promoted {
                 if let Some(dev) = stage_dev {
-                    if crate::reap::nvr_in_repo(dev, &name, &v, r) {
+                    if crate::reap::repo_has_ge(dev, &name, &v, r) {
                         continue;
                     }
                 }
@@ -961,9 +964,10 @@ impl Runner {
     /// `advance_target_state(peer, Proposed)` auto-resolves it once the peer
     /// publishes -- the same machinery `reblock_dependents_on_dropped_option`
     /// leans on, applied proactively rather than after a drop. A promoted peer
-    /// already in stage-dev defers to the base pointer (reachable there),
-    /// exactly as `write_closure_pins` does, so it is never held. Returns the
-    /// held step, or None when every peer pin is backed.
+    /// whose canonical stage-dev has caught up to it (`repo_has_ge`) defers to
+    /// the base pointer (reachable there), exactly as `write_closure_pins` does,
+    /// so it is never held. Returns the held step, or None when every peer pin
+    /// is backed.
     fn hold_on_unbacked_peer(
         &self,
         target: &Target,
@@ -998,7 +1002,7 @@ impl Runner {
             };
             if peer.state == TargetState::Promoted {
                 if let Some(dev) = stage_dev {
-                    if crate::reap::nvr_in_repo(dev, &n, &v, r) {
+                    if crate::reap::repo_has_ge(dev, &n, &v, r) {
                         continue;
                     }
                 }
@@ -3761,6 +3765,79 @@ recipe_path = "/abs/libxcrypt"
         assert!(
             pins.contains("zlib = \"1.3.1-2\""),
             "in-flight zlib must override the base 1.3.0-5, got:\n{pins}"
+        );
+    }
+
+    #[test]
+    fn write_closure_pins_defers_promoted_member_after_base_advances_past_it() {
+        // ABI re-cascade. The closure promoted rust-sha2 0.10.9-4, then base
+        // rebuilt sha2 to 0.10.9-7 (new registry pointer, landed in stage-dev).
+        // The promoted member's exact -4 is gone from canonical, but the
+        // promotion plainly landed and base is ahead -> the pin must defer to
+        // base's 0.10.9-7, not re-stamp the frozen -4 (the closure-store shadow
+        // bug that wedged ca-trust).
+        let tmp = tempdir().unwrap();
+        let write_recipe = |dir: &Path, name: &str, ver: &str, rel: u32| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(
+                dir.join("recipe.toml"),
+                format!(
+                    "[recipe]\nname = \"{name}\"\nversion = \"{ver}\"\nrelease = {rel}\nlicense_hint = \"MIT\"\n"
+                ),
+            )
+            .unwrap();
+        };
+
+        let cand_sha2 = tmp.path().join("cand/rust-sha2");
+        write_recipe(&cand_sha2, "rust-sha2", "0.10.9", 4);
+        let spec_body = format!(
+            "[closure]\nname = \"abi\"\n\
+             [[seeds]]\nname = \"rust-sha2\"\nupstream = \"https://x/s.tgz\"\nrecipe_path = {:?}\n",
+            cand_sha2.to_string_lossy(),
+        );
+        let spec = ClosureSpec::parse_str(&spec_body).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", &spec_body);
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+
+        // Base registry pointer: sha2 advanced to 0.10.9-7.
+        let canon = tmp.path().join("canon");
+        std::fs::create_dir_all(canon.join("recipes")).unwrap();
+        std::fs::write(
+            canon.join("registry.toml"),
+            "[[recipe]]\npath = \"recipes/rust-sha2\"\n",
+        )
+        .unwrap();
+        write_recipe(&canon.join("recipes/rust-sha2"), "rust-sha2", "0.10.9", 7);
+        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+
+        // Canonical stage repo holds 0.10.9-7 (ahead of the promoted -4), NOT -4.
+        let stage = tmp.path().join("stage");
+        write_cascade_pkgmeta(&stage, "rust-sha2", "rustlib", "0.10.9", 7, &[], &[]);
+        runner.config.scratch_stage_repo_root = Some(stage.to_string_lossy().into());
+
+        let closure = runner.journal.closure_by_name("abi").unwrap().unwrap();
+        let sha2 = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "rust-sha2")
+            .unwrap()
+            .unwrap();
+        runner
+            .journal
+            .advance_target_state(&sha2.id, TargetState::Promoted)
+            .unwrap();
+
+        let store = runner.dirs.closure_store("abi");
+        std::fs::create_dir_all(&store).unwrap();
+        runner.write_closure_pins(&sha2, &store).unwrap();
+
+        let pins = std::fs::read_to_string(store.join("pins.toml")).unwrap();
+        assert!(
+            pins.contains("rust-sha2 = \"0.10.9-7\""),
+            "promoted member must defer to base's advanced 0.10.9-7, got:\n{pins}"
+        );
+        assert!(
+            !pins.contains("0.10.9-4"),
+            "the frozen promoted 0.10.9-4 must not be re-pinned, got:\n{pins}"
         );
     }
 
