@@ -43,6 +43,7 @@ mod federation_gc;
 mod fixed_point;
 mod floor_cache;
 mod gc;
+mod layout;
 mod pin_reconcile;
 mod publisher;
 mod publisher_fs;
@@ -81,6 +82,7 @@ pub use gc::{
 };
 pub use daemon::Daemon;
 pub use error::Error;
+pub use layout::{LayoutControl, LayoutWriter};
 pub use event_bus::{EventBus, EventBusHandle, EventMessage};
 pub use publisher::{PublishItem, PublishOutcome, StageRepoPublisher};
 pub use publisher_fs::{

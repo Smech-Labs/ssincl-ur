@@ -443,78 +443,7 @@ impl Config {
     /// A repo whose `realizes` names an unknown registry is also flagged
     /// -- it would silently never converge.
     pub fn validate(&self) -> Result<(), Error> {
-        // The consume DAG must be well-formed: no duplicate registry name,
-        // no self-consume, no dangling consume edge, acyclic.
-        // registry-graph::build is the single validation gate; surface its
-        // GraphError here. Without this, a malformed graph silently degrades
-        // to empty in `consume_graph()` (its `.unwrap_or_default()`), dropping
-        // all overlay layering at build time instead of failing at load.
-        registry_graph::ConsumeGraph::build(
-            self.registries
-                .iter()
-                .map(|r| registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())),
-        )
-        .map_err(|e| Error::ConfigInvalid {
-            message: format!("registry consume graph invalid: {e}"),
-        })?;
-
-        for reg in &self.registries {
-            let realizers = repos_realizing_for(&self.stage_repos, &reg.name);
-            let primaries = realizers.iter().filter(|s| s.primary).count();
-            if primaries != 1 {
-                return Err(Error::ConfigInvalid {
-                    message: format!(
-                        "registry '{}' must have exactly one realizing stage repo with `primary = true`, found {} (of {} realizing repos)",
-                        reg.name,
-                        primaries,
-                        realizers.len()
-                    ),
-                });
-            }
-        }
-        for s in &self.stage_repos {
-            if let Some(reg) = s.realizes.as_deref() {
-                if !self.registries.iter().any(|r| r.name == reg) {
-                    return Err(Error::ConfigInvalid {
-                        message: format!(
-                            "stage repo '{}' realizes unknown registry '{}'",
-                            s.name, reg
-                        ),
-                    });
-                }
-            }
-            if let Some(url) = s.url.as_deref() {
-                if !(url.starts_with("http://") || url.starts_with("https://")) {
-                    return Err(Error::ConfigInvalid {
-                        message: format!(
-                            "stage repo '{}' url must be http:// or https:// (got '{}')",
-                            s.name, url
-                        ),
-                    });
-                }
-                // A url-backed repo is a REMOTE federated mirror: read-only,
-                // its TUF metadata rolled by the upstream peer, populated by
-                // `base-sync`, consumed as a build overlay. A local signing
-                // key exists only to publish INTO a repo (the publisher rolls
-                // metadata with it), so `url` + `signing_key_seed_hex` is a
-                // contradiction -- it configures a read-only mirror as a
-                // publish target. The convergence driver additionally refuses
-                // a url-backed repo as a build target at runtime; this rejects
-                // the intent at load.
-                if s.signing_key_seed_hex.is_some() {
-                    return Err(Error::ConfigInvalid {
-                        message: format!(
-                            "stage repo '{}' is a remote federated mirror (has `url`) but also \
-                             carries `signing_key_seed_hex`: a remote mirror is read-only and \
-                             must never be a publish target. Drop the signing key (to keep it a \
-                             consumed base) or the url (to make it a local publish repo).",
-                            s.name
-                        ),
-                    });
-                }
-            }
-        }
-        Ok(())
+        validate_topology(&self.registries, &self.stage_repos)
     }
 
     /// The consume DAG over the configured registries. A malformed graph
@@ -629,6 +558,90 @@ impl Topology {
             stage_repos: config.stage_repos.clone(),
         }
     }
+
+    /// Same invariants as [`Config::validate`], checked on the topology
+    /// alone -- the layout mutation API validates a candidate `Topology`
+    /// before swapping it in.
+    pub fn validate(&self) -> Result<(), Error> {
+        validate_topology(&self.registries, &self.stage_repos)
+    }
+}
+
+/// The topology invariants, shared by load-time [`Config::validate`] and
+/// the layout API's write-time check: the consume graph is well-formed
+/// (no duplicate/self/dangling edge, acyclic), every registry has exactly
+/// one primary realizer, every `realizes` resolves, and no remote mirror
+/// (`url`) also carries a signing key.
+pub fn validate_topology(
+    registries: &[RegistryConfig],
+    stage_repos: &[StageRepoConfig],
+) -> Result<(), Error> {
+    // registry-graph::build is the single validation gate; surface its
+    // GraphError. Without this, a malformed graph silently degrades to
+    // empty in `consume_graph()` (its `.unwrap_or_default()`), dropping all
+    // overlay layering at build time instead of failing here.
+    registry_graph::ConsumeGraph::build(
+        registries
+            .iter()
+            .map(|r| registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())),
+    )
+    .map_err(|e| Error::ConfigInvalid {
+        message: format!("registry consume graph invalid: {e}"),
+    })?;
+
+    for reg in registries {
+        let realizers = repos_realizing_for(stage_repos, &reg.name);
+        let primaries = realizers.iter().filter(|s| s.primary).count();
+        if primaries != 1 {
+            return Err(Error::ConfigInvalid {
+                message: format!(
+                    "registry '{}' must have exactly one realizing stage repo with `primary = true`, found {} (of {} realizing repos)",
+                    reg.name,
+                    primaries,
+                    realizers.len()
+                ),
+            });
+        }
+    }
+    for s in stage_repos {
+        if let Some(reg) = s.realizes.as_deref() {
+            if !registries.iter().any(|r| r.name == reg) {
+                return Err(Error::ConfigInvalid {
+                    message: format!(
+                        "stage repo '{}' realizes unknown registry '{}'",
+                        s.name, reg
+                    ),
+                });
+            }
+        }
+        if let Some(url) = s.url.as_deref() {
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err(Error::ConfigInvalid {
+                    message: format!(
+                        "stage repo '{}' url must be http:// or https:// (got '{}')",
+                        s.name, url
+                    ),
+                });
+            }
+            // A url-backed repo is a REMOTE federated mirror: read-only, its
+            // TUF metadata rolled by the upstream peer, consumed as a build
+            // overlay. A local signing key exists only to publish INTO a
+            // repo, so `url` + `signing_key_seed_hex` is a contradiction --
+            // it configures a read-only mirror as a publish target.
+            if s.signing_key_seed_hex.is_some() {
+                return Err(Error::ConfigInvalid {
+                    message: format!(
+                        "stage repo '{}' is a remote federated mirror (has `url`) but also \
+                         carries `signing_key_seed_hex`: a remote mirror is read-only and \
+                         must never be a publish target. Drop the signing key (to keep it a \
+                         consumed base) or the url (to make it a local publish repo).",
+                        s.name
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Shared, hot-swappable [`Topology`] handle. `std::sync::RwLock` (not

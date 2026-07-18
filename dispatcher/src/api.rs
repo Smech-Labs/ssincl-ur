@@ -64,6 +64,9 @@ pub struct AppState {
     /// API. Read through [`AppState::topology`]; the convergence planner
     /// and every read handler observe swaps without a restart.
     pub topology: crate::config::SharedTopology,
+    /// Layout-mutation control: serializes mutations and persists a swap
+    /// to the worker-facing config file. See [`crate::layout`].
+    pub layout: Arc<crate::layout::LayoutControl>,
     /// Convergence policy (arch + concurrency cap) shared by the
     /// daemon driver and the `POST /api/v1/converge` one-shot.
     pub converge: ConvergeConfig,
@@ -109,7 +112,11 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/jobs/{id}/log", get(job_log_stream))
         .route("/api/v1/runs", get(list_runs))
         .route("/api/v1/runs/{id}", get(get_run))
-        .route("/api/v1/layout", get(get_layout))
+        .route(
+            "/api/v1/layout",
+            get(get_layout),
+        )
+        .route("/api/v1/layout/repos/{name}", axum::routing::patch(patch_repo))
         .route("/api/v1/registries", get(list_registries))
         .route(
             "/api/v1/registries/{name}/recipes",
@@ -1564,6 +1571,88 @@ async fn get_layout(
     let _ = require_role(&app, &headers, Role::Viewer)?;
     let topo = app.topology();
     Ok(Json(build_layout_snapshot(&topo.registries, &topo.stage_repos)))
+}
+
+/// Sparse patch of one stage repo's routing. A present field is applied;
+/// an absent (or null) field is left unchanged. Trust material (signing
+/// key, trust root) and identity (name, root, url) are not patchable here
+/// -- the routing side is live, the trust side is gated.
+#[derive(Debug, Deserialize)]
+struct RepoPatch {
+    #[serde(default)]
+    realizes: Option<String>,
+    #[serde(default)]
+    primary: Option<bool>,
+    #[serde(default)]
+    buildroot_repo: Option<String>,
+    #[serde(default)]
+    kind: Option<StageRepoKind>,
+}
+
+/// PATCH /api/v1/layout/repos/{name} -- mutate one stage repo's routing
+/// (realizes / primary / floor / kind), validated against the whole
+/// topology and applied live: persisted to the worker-facing config file,
+/// then swapped in memory. role = Admin, scoped to the stage repo.
+async fn patch_repo(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(patch): Json<RepoPatch>,
+) -> Result<Json<LayoutSnapshot>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Admin)?;
+    require_scope(&app, &claims, None, Some(name.as_str()))?;
+
+    // Serialize every mutation: one read-modify-validate-persist-swap at a
+    // time so two concurrent PATCHes cannot race the swap.
+    let _guard = app.layout.lock.lock().await;
+
+    let mut candidate = app.topology().clone();
+    {
+        let repo = candidate
+            .stage_repos
+            .iter_mut()
+            .find(|s| s.name == name)
+            .ok_or_else(|| {
+                ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("stage repo {name}"))
+            })?;
+        if let Some(r) = patch.realizes {
+            repo.realizes = Some(r);
+        }
+        if let Some(p) = patch.primary {
+            repo.primary = p;
+        }
+        if let Some(b) = patch.buildroot_repo {
+            repo.buildroot_repo = Some(b);
+        }
+        if let Some(k) = patch.kind {
+            repo.kind = k;
+        }
+    }
+
+    candidate
+        .validate()
+        .map_err(|e| ApiErr::new(StatusCode::CONFLICT, ERR_CONFLICT, e.to_string()))?;
+
+    // Persist to the file BEFORE swapping memory: if the write fails, the
+    // swap does not happen and the daemon keeps the old topology. The next
+    // spawned worker reads the new file; the in-process planner reads the
+    // swapped memory.
+    if app.layout.writer.is_some() {
+        let layout = app.layout.clone();
+        let to_write = candidate.clone();
+        tokio::task::spawn_blocking(move || {
+            layout.writer.as_ref().expect("writer present").persist(&to_write)
+        })
+        .await
+        .map_err(|e| {
+            ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, format!("persist join: {e}"))
+        })?
+        .map_err(ApiErr::from)?;
+    }
+
+    *app.topology.write().unwrap_or_else(|e| e.into_inner()) = candidate.clone();
+    audit_action(&app, &claims, "layout-patch-repo", &format!("repo/{name}"));
+    Ok(Json(build_layout_snapshot(&candidate.registries, &candidate.stage_repos)))
 }
 
 async fn list_registries(

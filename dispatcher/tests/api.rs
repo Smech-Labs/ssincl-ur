@@ -18,7 +18,7 @@ use ed25519_dalek::SigningKey;
 use http_body_util::BodyExt as _;
 use dispatcher::{
     AppState, BuildMode, Job, JobEvent, JobId, JobState, JobSubmitRequest, LayerExecutor,
-    LocalScheduler, NoopWorkerHarness, PasetoTokenVerifier, RecipeDetail, RecipeName,
+    LayoutControl, LocalScheduler, NoopWorkerHarness, PasetoTokenVerifier, RecipeDetail, RecipeName,
     RecipeSummary, RegistryConfig, RegistryName, RegistrySummary, Role, Run, RunId, RunSummary,
     Scope, SourceDiffCache, SourceDiffFile, SourceDiffStat, SqliteStateStore, StageRepoConfig,
     StageRepoName, StateStore, TOKEN_AUDIENCE, TokenClaims, Topology, Trigger, routes,
@@ -160,6 +160,7 @@ fn build_fixture() -> Fixture {
         executor,
         events: bus,
         topology: Arc::new(RwLock::new(Topology { registries, stage_repos })),
+        layout: Arc::new(LayoutControl::new(None)),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
@@ -506,6 +507,193 @@ async fn submit_job_with_unknown_registry_returns_404() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let registries = vec![RegistryConfig {
+        name: "base".into(),
+        git_url: "file:///r/base".into(),
+        local_path: tmp.path().join("r/base"),
+        default_mode: BuildMode::Release,
+        buildroot_repo: Some("Buildroot-1.5".into()),
+        consumes: Vec::new(),
+    }];
+    let scheduler = Arc::new(LocalScheduler::new(
+        registries.clone(),
+        Vec::new(),
+        store.clone() as Arc<dyn StateStore>,
+    ));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        topology: Arc::new(RwLock::new(Topology {
+            registries,
+            stage_repos: vec![StageRepoConfig {
+                name: "Base".into(),
+                root: tmp.path().join("repo/Base"),
+                url: None,
+                trust_root_path: tmp.path().join("t/Base.root.json"),
+                retention_days: 30,
+                kind: dispatcher::StageRepoKind::Native,
+                signing_key_seed_hex: None,
+                realizes: Some("base".into()),
+                primary: true,
+                buildroot_repo: None,
+            }],
+        })),
+        layout: Arc::new(LayoutControl::new(None)),
+        converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
+        search_index: None,
+        state_dir,
+    };
+
+    let patch = |role: Role, body: &'static str| {
+        let (name, value) = auth_header(role);
+        Request::builder()
+            .method("PATCH")
+            .uri("/api/v1/layout/repos/Base")
+            .header(name, value)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+
+    // Operator is below Admin -> forbidden.
+    let (status, _) = send(routes(app_state.clone()), patch(Role::Operator, r#"{"buildroot_repo":"Buildroot-2.1"}"#)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Admin repoints the floor live -> 200.
+    let (status, body) =
+        send(routes(app_state.clone()), patch(Role::Admin, r#"{"buildroot_repo":"Buildroot-2.1"}"#)).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+
+    // The swap is visible on the shared state: GET /layout reflects it.
+    let (name, value) = auth_header(Role::Viewer);
+    let get = Request::builder()
+        .method("GET")
+        .uri("/api/v1/layout")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(routes(app_state.clone()), get).await;
+    assert_eq!(status, StatusCode::OK);
+    let snap: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(snap["repos"][0]["buildroot_repo"], "Buildroot-2.1");
+
+    // A mutation that breaks an invariant (drop the sole primary) -> 409,
+    // and leaves the live topology unchanged.
+    let (status, _) = send(routes(app_state.clone()), patch(Role::Admin, r#"{"primary":false}"#)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        app_state.topology.read().unwrap().stage_repos[0].primary,
+        "rejected patch must not mutate"
+    );
+}
+
+#[tokio::test]
+async fn patch_repo_persists_to_the_worker_facing_config_file() {
+    use dispatcher::{LayoutControl, LayoutWriter, Topology, load_config};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let cfg_path = tmp.path().join("dispatch.toml");
+    let toml = format!(
+        r#"socket_path = "{sock}"
+state_dir = "{state}"
+auth_verify_key_hex = "{key}"
+
+[[registries]]
+name = "base"
+git_url = "file:///r/base"
+local_path = "{base}"
+default_mode = "release"
+
+[[stage_repos]]
+name = "Base"
+root = "{repo}"
+trust_root_path = "{trust}"
+kind = "native"
+realizes = "base"
+primary = true
+"#,
+        sock = tmp.path().join("api.sock").display(),
+        state = state_dir.display(),
+        key = "00".repeat(32),
+        base = tmp.path().join("r/base").display(),
+        repo = tmp.path().join("repo/Base").display(),
+        trust = tmp.path().join("t/Base.root.json").display(),
+    );
+    fs::write(&cfg_path, &toml).unwrap();
+    let base = load_config(&cfg_path).expect("load base config");
+
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let scheduler = Arc::new(LocalScheduler::new(
+        base.registries.clone(),
+        Vec::new(),
+        store.clone() as Arc<dyn StateStore>,
+    ));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        topology: Arc::new(RwLock::new(Topology::from_config(&base))),
+        layout: Arc::new(LayoutControl::new(Some(LayoutWriter::new(cfg_path.clone(), base)))),
+        converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
+        search_index: None,
+        state_dir,
+    };
+
+    let (name, value) = auth_header(Role::Admin);
+    let req = Request::builder()
+        .method("PATCH")
+        .uri("/api/v1/layout/repos/Base")
+        .header(name, value)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"buildroot_repo":"Buildroot-2.1"}"#))
+        .unwrap();
+    let (status, body) = send(routes(app_state), req).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+
+    // The worker-facing file was rewritten and still re-loads, carrying the
+    // change -- this is what a freshly-spawned worker would read.
+    let reloaded = load_config(&cfg_path).expect("reload rewritten config");
+    assert_eq!(
+        reloaded.stage_repos[0].buildroot_repo.as_deref(),
+        Some("Buildroot-2.1")
+    );
+}
+
 fn converge_request(registry: Option<&str>) -> Request<Body> {
     let (name, value) = auth_header(Role::Operator);
     let body = serde_json::json!({ "registry": registry });
@@ -625,7 +813,8 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
                 buildroot_repo: None,
             }],
         })),
-            converge: Default::default(),
+            layout: Arc::new(LayoutControl::new(None)),
+        converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
@@ -698,7 +887,8 @@ async fn converge_status_reports_built_buildable_blocked() {
                 buildroot_repo: None,
             }],
         })),
-            converge: Default::default(),
+            layout: Arc::new(LayoutControl::new(None)),
+        converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
@@ -808,6 +998,7 @@ async fn converge_realizes_two_repos_independently() {
                 stage("test-leg-2", leg2_root, false),
             ],
         })),
+        layout: Arc::new(LayoutControl::new(None)),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
@@ -1197,6 +1388,7 @@ unpack_to = "."
         executor,
         events: bus,
         topology: Arc::new(RwLock::new(Topology { registries, stage_repos })),
+        layout: Arc::new(LayoutControl::new(None)),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,

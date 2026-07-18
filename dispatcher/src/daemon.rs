@@ -137,6 +137,14 @@ impl Daemon {
             topology: Arc::new(std::sync::RwLock::new(crate::config::Topology::from_config(
                 &config,
             ))),
+            // A layout writer only when the config path is known (Subprocess
+            // mode). Without it, mutations still validate + swap in memory but
+            // are not persisted for workers -- correct for Noop/dev.
+            layout: Arc::new(crate::layout::LayoutControl::new(
+                config_path
+                    .clone()
+                    .map(|p| crate::layout::LayoutWriter::new(p, config.clone())),
+            )),
             converge: config.converge.clone(),
             events: bus,
             state_dir: config.state_dir.clone(),

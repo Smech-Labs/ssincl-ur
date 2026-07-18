@@ -599,10 +599,50 @@ fn layout(args: &[String]) -> Result<(), Error> {
             println!("{}", serde_json::to_string_pretty(&v)?);
             Ok(())
         }
+        "set-repo" => layout_set_repo(args),
         other => Err(Error::Usage(format!(
-            "unknown layout subcommand '{other}' (expected show|export)"
+            "unknown layout subcommand '{other}' (expected show|export|set-repo)"
         ))),
     }
+}
+
+/// `layout set-repo NAME [--primary BOOL] [--floor REPO] [--realizes REG]
+/// [--kind seed|native]` -- PATCH one stage repo's routing (Admin token).
+/// Only the flags given are changed.
+fn layout_set_repo(args: &[String]) -> Result<(), Error> {
+    let name = args.get(3).filter(|n| !n.starts_with("--")).ok_or_else(|| {
+        Error::Usage(
+            "layout set-repo NAME [--primary BOOL] [--floor REPO] [--realizes REG] [--kind seed|native]"
+                .into(),
+        )
+    })?;
+    let mut patch = serde_json::Map::new();
+    if let Some(v) = parse_flag(args, "--realizes") {
+        patch.insert("realizes".into(), v.into());
+    }
+    if let Some(v) = parse_flag(args, "--floor") {
+        patch.insert("buildroot_repo".into(), v.into());
+    }
+    if let Some(v) = parse_flag(args, "--kind") {
+        patch.insert("kind".into(), v.into());
+    }
+    if let Some(v) = parse_flag(args, "--primary") {
+        let b: bool = v
+            .parse()
+            .map_err(|_| Error::Usage("--primary must be true or false".into()))?;
+        patch.insert("primary".into(), b.into());
+    }
+    if patch.is_empty() {
+        return Err(Error::Usage(
+            "layout set-repo needs at least one of --primary/--floor/--realizes/--kind".into(),
+        ));
+    }
+    let body = serde_json::to_vec(&serde_json::Value::Object(patch))?;
+    let (status, resp) = call("PATCH", &format!("/api/v1/layout/repos/{name}"), Some(&body), true)?;
+    check_status(status, &resp)?;
+    let v: serde_json::Value = serde_json::from_slice(&resp)?;
+    println!("{}", serde_json::to_string_pretty(&v)?);
+    Ok(())
 }
 
 /// Buffered request against the daemon. Read timeouts and unclean
@@ -999,6 +1039,9 @@ mod tests {
                 ),
                 ("GET", "/api/v1/registries") => (200, r#"{"registries":[]}"#.into()),
                 ("GET", "/api/v1/layout") => (200, r#"{"registries":[],"repos":[]}"#.into()),
+                ("PATCH", p) if p.starts_with("/api/v1/layout/repos/") => {
+                    (200, r#"{"registries":[],"repos":[]}"#.into())
+                }
                 ("GET", "/api/v1/closed-check") => (
                     200,
                     r#"{"repo":"stage-dev","closed":true,"escape_count":0,"escapes":[]}"#.into(),
@@ -1144,6 +1187,28 @@ mod tests {
             layout(&argv(&["bogus"])),
             Err(Error::Usage(_))
         ));
+    }
+
+    #[test]
+    fn layout_set_repo_patches_the_repo_endpoint() {
+        let seen = with_daemon(ok_responder(), || {
+            layout(&argv(&["set-repo", "Base", "--floor", "Buildroot-2.1", "--primary", "true"]))
+                .unwrap();
+        });
+        assert!(
+            seen.iter().any(|r| r.contains("PATCH /api/v1/layout/repos/Base")),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn layout_set_repo_requires_a_name_and_at_least_one_flag() {
+        assert!(matches!(layout(&argv(&["set-repo"])), Err(Error::Usage(_))));
+        assert!(matches!(
+            layout(&argv(&["set-repo", "--floor", "X"])),
+            Err(Error::Usage(_))
+        ));
+        assert!(matches!(layout(&argv(&["set-repo", "Base"])), Err(Error::Usage(_))));
     }
 
     #[test]
