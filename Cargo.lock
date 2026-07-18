@@ -905,6 +905,7 @@ name = "compose-disk"
 version = "0.0.0"
 dependencies = [
  "compose-core",
+ "compose-fhs",
  "compose-slice",
  "pkg-format",
  "pkg-install",
