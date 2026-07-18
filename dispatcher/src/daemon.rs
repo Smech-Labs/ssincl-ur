@@ -236,7 +236,10 @@ impl Daemon {
             // provisional_pins.json to the registry's current pins when they
             // drift. A no-op right after a build (which already published the
             // same map). Piggybacks the convergence switch and interval.
-            tokio::spawn(pins_reconcile_loop(self.config.clone()));
+            tokio::spawn(pins_reconcile_loop(
+                self.config.clone(),
+                self.app_state.topology.clone(),
+            ));
         }
 
         // Background federated-upstream poll. Fetches each remote
@@ -251,6 +254,7 @@ impl Daemon {
             tokio::spawn(federation_poll_loop(
                 self.config.clone(),
                 self.app_state.store.clone(),
+                self.app_state.topology.clone(),
             ));
             // Upstream-cache GC: reap cache blobs no view references
             // (unreferenced past the retention grace, or under disk
@@ -383,13 +387,30 @@ async fn gc_sweep_loop(
 /// on a blocking thread (network + filesystem) and never aborts the loop on
 /// error. A cheap `timestamp.json` version check inside `sync_all` means an
 /// unchanged upstream is a no-op.
-async fn federation_poll_loop(config: Config, store: Arc<dyn crate::state::StateStore>) {
+/// A `Config` clone with its registry/repo topology replaced by the live
+/// [`SharedTopology`] snapshot. The background reconcilers take `&Config`
+/// but only read the topology slice of it; splicing the live topology in
+/// each tick lets them follow layout swaps without a restart, while every
+/// static field (state_dir, federation, converge) stays the startup value.
+fn config_with_topology(base: &Config, topology: &crate::config::SharedTopology) -> Config {
+    let topo = topology.read().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = base.clone();
+    cfg.registries = topo.registries.clone();
+    cfg.stage_repos = topo.stage_repos.clone();
+    cfg
+}
+
+async fn federation_poll_loop(
+    config: Config,
+    store: Arc<dyn crate::state::StateStore>,
+    topology: crate::config::SharedTopology,
+) {
     let period = std::time::Duration::from_secs(config.federation.poll_interval_secs.max(1));
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        let cfg = config.clone();
+        let cfg = config_with_topology(&config, &topology);
         let outcome =
             tokio::task::spawn_blocking(move || crate::base_sync::sync_all(&cfg, false)).await;
         match outcome {
@@ -468,11 +489,13 @@ async fn federation_gc_loop(config: Config) {
 /// the gap where a registry pin moves with NO new build. Loads registries from
 /// disk, so it runs on a blocking thread; a per-pass error is logged, never
 /// aborts the loop.
-async fn pins_reconcile_loop(config: crate::config::Config) {
+async fn pins_reconcile_loop(config: crate::config::Config, topology: crate::config::SharedTopology) {
     // The daemon's shared publisher carries no signers; provisional_pins.json
     // is a TUF target that needs one, so build a signer-bearing publisher
     // here. With no stage-repo signing keys the reconciler can roll nothing --
-    // log once and stop.
+    // log once and stop. Signers come from the STARTUP stage-repo set (trust
+    // material is the gated side of the split); a repoint among existing repos
+    // reuses their signers, while a brand-new repo's signer needs a reload.
     let publisher = match crate::publisher_fs::FilesystemPublisher::from_stage_repo_configs(
         &config.stage_repos,
     )
@@ -484,16 +507,17 @@ async fn pins_reconcile_loop(config: crate::config::Config) {
             return;
         }
     };
-    let config = Arc::new(config);
     let period = std::time::Duration::from_secs(config.converge.interval_secs.max(1));
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        let config = config.clone();
+        // Splice the live topology so a layout swap (repoint/floor) is
+        // followed on the next tick, not frozen at startup.
+        let cfg = Arc::new(config_with_topology(&config, &topology));
         let publisher = publisher.clone();
         let outcome = tokio::task::spawn_blocking(move || {
-            crate::pin_reconcile::reconcile_all(&config, publisher.as_ref())
+            crate::pin_reconcile::reconcile_all(&cfg, publisher.as_ref())
         })
         .await;
         match outcome {
