@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use autobuilder_classify::ClassifyOverrides;
 
-use crate::recipe::{EnvOps, EnvValue, RecipeToml};
+use crate::recipe::{EnvOps, EnvValue, RecipeToml, RustCrateType};
 
 /// `[build]` shape. `serial` forces probes to omit `-jN` and run
 /// sequentially. `timeout_secs` raises pkg-build's per-phase
@@ -127,6 +127,11 @@ pub struct OverridesToml {
     /// `[probes].allow_multiple` -- run every applying probe instead of
     /// selecting one, and check their owned-file sets do not overlap.
     pub allow_multiple_probes: bool,
+    /// `[rust].crate_type` -- the lib/bin routing signal. `Lib` marks the
+    /// rustlib-only sibling recipe of a lib+bin crate; the selector keeps
+    /// the bin-building cargo probe off it (the binary is a separate
+    /// `<name>/bin` recipe).
+    pub rust_crate_type: Option<RustCrateType>,
     pub classify: ClassifyOverrides,
     pub build_deps: BuildDepsOverrides,
     pub stage: StageOverrides,
@@ -157,6 +162,7 @@ impl OverridesToml {
             disabled_probes: recipe.probes.disabled.clone(),
             preferred_probe: recipe.probes.preferred.clone(),
             allow_multiple_probes: recipe.probes.allow_multiple,
+            rust_crate_type: recipe.rust.crate_type,
             classify: recipe.classify.clone(),
             build_deps: BuildDepsOverrides {
                 needed: recipe.build_deps.needed.clone(),

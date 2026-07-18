@@ -18,10 +18,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Instant;
 
-use crate::recipe::RecipeHeader;
+use crate::recipe::{RecipeHeader, RustCrateType};
 use crate::result::Warning;
 
-use crate::dispatch::{ProbePlan, detect_applying, filter_disabled, force_applying, select_winner};
+use crate::dispatch::{
+    ProbePlan, detect_applying, filter_disabled, filter_lib_recipe, force_applying, select_winner,
+};
 use crate::probe_policy::ProbePolicy;
 use crate::error::Error;
 use crate::fetch::fetch;
@@ -231,6 +233,11 @@ fn materialize_and_select<'p>(
 
     let applying = detect_applying(probes, &build_target_root(&config.work_root, tree))?;
     let applying = filter_disabled(applying, &tree.overrides.disabled_probes);
+    // A `[rust] crate_type = "lib"` recipe is the rustlib-only sibling of a
+    // lib+bin crate: keep the bin-building cargo probe off it (the executable
+    // is a separate `<name>/bin` recipe), so rustcrate wins the lib build.
+    let applying =
+        filter_lib_recipe(applying, tree.overrides.rust_crate_type == Some(RustCrateType::Lib));
     // `[build] makefile` forces the make probe to run with a custom
     // makefile (`make -f <name>`), even when an in-tree build-system
     // marker would otherwise make it back off. It also implies
