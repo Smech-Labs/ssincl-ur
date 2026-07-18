@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::error::Error;
 use crate::single::DepArtifact;
 
 /// The rustc target triple for a urlinux arch. x86_64 only today; aarch64 is
@@ -64,22 +65,40 @@ pub fn parse_rlib_filename(fname: &str) -> Option<DepArtifact> {
 /// `.rlib` (library) and `.so` (proc-macro); the `.rmeta` is skipped, since it
 /// rides alongside and would otherwise mis-set the proc-macro flag (a
 /// proc-macro ships `.so` + `.rmeta`).
-pub fn scan_staged_deps(rustlib_lib_dir: &Path) -> BTreeMap<String, DepArtifact> {
-    let mut out: BTreeMap<String, DepArtifact> = BTreeMap::new();
+pub fn scan_staged_deps(rustlib_lib_dir: &Path) -> Result<BTreeMap<String, DepArtifact>, Error> {
     let Ok(entries) = std::fs::read_dir(rustlib_lib_dir) else {
-        return out;
+        return Ok(BTreeMap::new());
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
+    // read_dir yields filesystem order, so sort before selecting: an
+    // unsorted scan makes the .rlib-vs-.so pick for one ident vary per run.
+    let mut names: Vec<String> =
+        entries.flatten().filter_map(|e| e.file_name().to_str().map(str::to_string)).collect();
+    names.sort();
+
+    let mut by_ident: BTreeMap<String, BTreeMap<String, DepArtifact>> = BTreeMap::new();
+    for name in names {
         if name.ends_with(".rmeta") {
             continue;
         }
-        if let Some(art) = parse_rlib_filename(name) {
-            out.entry(art.ident.clone()).or_insert(art);
+        if let Some(art) = parse_rlib_filename(&name) {
+            by_ident
+                .entry(art.ident.clone())
+                .or_default()
+                .entry(art.token.clone())
+                .or_insert(art);
         }
     }
-    out
+
+    let mut out = BTreeMap::new();
+    for (ident, variants) in by_ident {
+        if variants.len() > 1 {
+            return Err(Error::AmbiguousStagedDep { ident, tokens: variants.into_keys().collect() });
+        }
+        if let Some(art) = variants.into_values().next() {
+            out.insert(ident, art);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -136,7 +155,7 @@ mod tests {
         fs::write(dir.join("libserde-aaaa1111.rmeta"), b"").unwrap();
         fs::write(dir.join("libcfg_if-bbbb2222.rlib"), b"").unwrap();
         fs::write(dir.join("README"), b"").unwrap();
-        let deps = scan_staged_deps(dir);
+        let deps = scan_staged_deps(dir).unwrap();
         assert_eq!(deps.len(), 2);
         assert_eq!(deps["serde"].token, "aaaa1111");
         assert_eq!(deps["cfg_if"].token, "bbbb2222");
@@ -144,6 +163,37 @@ mod tests {
 
     #[test]
     fn missing_dir_is_empty_not_error() {
-        assert!(scan_staged_deps(Path::new("/no/such/dir/at/all")).is_empty());
+        assert!(scan_staged_deps(Path::new("/no/such/dir/at/all")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn two_token_variants_of_one_crate_are_refused() {
+        // Which one `--extern` binds was read_dir order, so a sysroot holding
+        // both linked an arbitrary ABI (or failed at rustc far from the
+        // cause). Old- and new-scheme artifacts of one crate coexist in the
+        // repo, so this is reachable, not theoretical.
+        let td = TempDir::new().unwrap();
+        let dir = td.path();
+        fs::write(dir.join("libpkg_format-6f76b0081d1f101a.rlib"), b"").unwrap();
+        fs::write(dir.join("libpkg_format-cc2d6966d9c3cb11.rlib"), b"").unwrap();
+
+        match scan_staged_deps(dir) {
+            Err(Error::AmbiguousStagedDep { ident, tokens }) => {
+                assert_eq!(ident, "pkg_format");
+                assert_eq!(tokens, vec!["6f76b0081d1f101a", "cc2d6966d9c3cb11"]);
+            }
+            other => panic!("expected AmbiguousStagedDep, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn one_crate_shipping_rlib_and_rmeta_at_one_token_is_not_a_conflict() {
+        // The .rmeta rides alongside its .rlib; only distinct TOKENS conflict.
+        let td = TempDir::new().unwrap();
+        let dir = td.path();
+        fs::write(dir.join("libserde-aaaa1111.rlib"), b"").unwrap();
+        fs::write(dir.join("libserde-aaaa1111.rmeta"), b"").unwrap();
+        let deps = scan_staged_deps(dir).unwrap();
+        assert_eq!(deps["serde"].token, "aaaa1111");
     }
 }

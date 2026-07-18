@@ -2,8 +2,26 @@ phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
 progress_pct = 72
-last_updated = "2026-07-12"
+last_updated = "2026-07-18"
 notes = """
+2026-07-18 (staged-dep scan is deterministic and refuses ambiguity):
+scan_staged_deps walked std::fs::read_dir (filesystem order) and did
+out.entry(ident).or_insert(art) -- first-wins. Two token-variants of one crate
+staged in the same sysroot meant the --extern binding was chance: either an
+arbitrary ABI linked silently, or rustc rejected it far from the cause, and
+either way the pick could differ between runs and break the repro gate.
+Latent before, reachable now: the rustcrate probe's source-content token
+(autobuilder-probe-rustcrate, commit 1f1dfbbc) means old-scheme and
+new-scheme artifacts of one crate coexist in the repo indefinitely unless a
+rebuild wave collapses them, and the maintainer has elected to skip that wave
+and let natural bumps carry it. Entries are now sorted before selection, and
+distinct tokens under one ident return the new Error::AmbiguousStagedDep
+instead of picking one. Signature is now Result<BTreeMap<..>, Error>; three
+call sites updated -- probe build_plan fails the plan, probe check_command
+returns None, rustlib_autodep stays best-effort (an ambiguous sysroot already
+failed at plan time). Same ident at ONE token via .rlib + .rmeta is not a
+conflict. 2 new tests. 74 tests total.
+
 2026-07-12: workspace field inheritance in parse_manifest. A workspace-member
 Cargo.toml is not self-contained -- `version.workspace = true` / `edition.workspace
 = true` inherit from the root `[workspace.package]`. parse_manifest's RawPackage
