@@ -60,11 +60,10 @@ pub struct AppState {
     pub scheduler: Arc<dyn Scheduler>,
     pub verifier: Arc<dyn TokenVerifier>,
     pub executor: Arc<LayerExecutor>,
-    pub registries: Arc<Vec<RegistryConfig>>,
-    /// Stage repos, by name, for the convergence built-state check
-    /// (resolving a registry's `default_stage_repo` to an on-disk
-    /// root).
-    pub stage_repos: Arc<Vec<StageRepoConfig>>,
+    /// The live registry/repo topology, hot-swappable via the layout
+    /// API. Read through [`AppState::topology`]; the convergence planner
+    /// and every read handler observe swaps without a restart.
+    pub topology: crate::config::SharedTopology,
     /// Convergence policy (arch + concurrency cap) shared by the
     /// daemon driver and the `POST /api/v1/converge` one-shot.
     pub converge: ConvergeConfig,
@@ -83,6 +82,16 @@ pub struct AppState {
     /// repo-search index writer. `None` when the index could not be opened
     /// (logged at startup); a derived cache, so its absence is non-fatal.
     pub search_index: Option<Arc<crate::search_index::SearchIndex>>,
+}
+
+impl AppState {
+    /// A read guard over the live [`crate::config::Topology`]. Poison-
+    /// tolerant (matching the state-store Mutex convention). Callers must
+    /// not hold the guard across an `.await`: clone out (`.registries.clone()`)
+    /// or finish the read within a single statement.
+    pub(crate) fn topology(&self) -> std::sync::RwLockReadGuard<'_, crate::config::Topology> {
+        self.topology.read().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 /// Build the API router with all v1 endpoints attached.
@@ -631,7 +640,7 @@ async fn converge(
     let audit_target = match req.registry.as_deref() {
         Some(reg) => {
             require_scope(&app, &claims, Some(reg), None)?;
-            if !app.registries.iter().any(|r| r.name == reg) {
+            if !app.topology().registries.iter().any(|r| r.name == reg) {
                 return Err(ApiErr::new(
                     StatusCode::NOT_FOUND,
                     ERR_NOT_FOUND,
@@ -674,7 +683,7 @@ async fn round(
 ) -> Result<Json<crate::round::RoundOutcome>, ApiErr> {
     let claims = require_role(&app, &headers, Role::Operator)?;
     require_scope(&app, &claims, Some(&req.registry), None)?;
-    if !app.registries.iter().any(|r| r.name == req.registry) {
+    if !app.topology().registries.iter().any(|r| r.name == req.registry) {
         return Err(ApiErr::new(
             StatusCode::NOT_FOUND,
             ERR_NOT_FOUND,
@@ -709,31 +718,33 @@ async fn closed_check(
     Query(q): Query<ClosedCheckQuery>,
 ) -> Result<Json<crate::ClosedReport>, ApiErr> {
     let _ = require_role(&app, &headers, Role::Viewer)?;
-    let reg = app
-        .registries
-        .iter()
-        .find(|r| r.name == q.registry)
-        .ok_or_else(|| {
-            ApiErr::new(
-                StatusCode::NOT_FOUND,
-                ERR_NOT_FOUND,
-                format!("registry {}", q.registry),
-            )
-        })?;
-    let repo = match q.repo.clone() {
-        Some(r) => r,
-        None => crate::config::primary_repo_for(&app.stage_repos, &reg.name)
-            .map(|s| s.name.clone())
+    let (local_path, repo, stage_repos) = {
+        let topo = app.topology();
+        let reg = topo
+            .registries
+            .iter()
+            .find(|r| r.name == q.registry)
             .ok_or_else(|| {
                 ApiErr::new(
                     StatusCode::NOT_FOUND,
                     ERR_NOT_FOUND,
-                    format!("registry {} has no primary stage repo", q.registry),
+                    format!("registry {}", q.registry),
                 )
-            })?,
+            })?;
+        let repo = match q.repo.clone() {
+            Some(r) => r,
+            None => crate::config::primary_repo_for(&topo.stage_repos, &reg.name)
+                .map(|s| s.name.clone())
+                .ok_or_else(|| {
+                    ApiErr::new(
+                        StatusCode::NOT_FOUND,
+                        ERR_NOT_FOUND,
+                        format!("registry {} has no primary stage repo", q.registry),
+                    )
+                })?,
+        };
+        (reg.local_path.clone(), repo, topo.stage_repos.clone())
     };
-    let local_path = reg.local_path.clone();
-    let stage_repos = app.stage_repos.clone();
     let report = tokio::task::spawn_blocking(move || {
         let registry = autobuilder_deps::load(&local_path)?;
         crate::report_round_closed(&registry, &stage_repos, &repo)
@@ -756,8 +767,10 @@ async fn converge_status(
     headers: HeaderMap,
 ) -> Result<Json<Vec<crate::convergence::ConvergenceStatus>>, ApiErr> {
     let _ = require_role(&app, &headers, Role::Viewer)?;
-    let registries = app.registries.clone();
-    let stage_repos = app.stage_repos.clone();
+    let (registries, stage_repos) = {
+        let topo = app.topology();
+        (topo.registries.clone(), topo.stage_repos.clone())
+    };
     let arch = app.converge.arch.clone();
     let store = app.store.clone();
     let backoff = crate::convergence::BackoffCfg {
@@ -1424,23 +1437,21 @@ async fn refresh_registry(
     let claims = require_role(&app, &headers, Role::Operator)?;
     require_scope(&app, &claims, Some(name.as_str()), None)?;
 
-    let cfg = app
-        .registries
-        .iter()
-        .find(|r| r.name == name)
-        .ok_or_else(|| {
-            ApiErr::new(
-                StatusCode::NOT_FOUND,
-                ERR_NOT_FOUND,
-                format!("registry {name}"),
-            )
-        })?;
+    let local_path = {
+        let topo = app.topology();
+        topo.registries
+            .iter()
+            .find(|r| r.name == name)
+            .map(|r| r.local_path.clone())
+            .ok_or_else(|| {
+                ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("registry {name}"))
+            })?
+    };
 
     // autobuilder_deps::load parses registry.toml + every recipe's
     // recipe.toml and cross-checks; an error here means the on-disk
     // registry is malformed. The multi-file synchronous scan runs on
     // spawn_blocking so it never stalls the async executor.
-    let local_path = cfg.local_path.clone();
     tokio::task::spawn_blocking(move || {
         autobuilder_deps::load(&local_path)
             .map_err(|e| ApiErr::from(Error::Deps(e)))
@@ -1521,7 +1532,7 @@ fn build_layout_snapshot(
                 name: r.name.clone(),
                 git_url: r.git_url.clone(),
                 local_path: r.local_path.display().to_string(),
-                default_mode: r.default_mode.clone(),
+                default_mode: r.default_mode,
                 buildroot_repo: r.buildroot_repo.clone(),
                 consumes: r.consumes.clone(),
             })
@@ -1551,7 +1562,8 @@ async fn get_layout(
     headers: HeaderMap,
 ) -> Result<Json<LayoutSnapshot>, ApiErr> {
     let _ = require_role(&app, &headers, Role::Viewer)?;
-    Ok(Json(build_layout_snapshot(&app.registries, &app.stage_repos)))
+    let topo = app.topology();
+    Ok(Json(build_layout_snapshot(&topo.registries, &topo.stage_repos)))
 }
 
 async fn list_registries(
@@ -1559,8 +1571,10 @@ async fn list_registries(
     headers: HeaderMap,
 ) -> Result<Json<Vec<RegistrySummary>>, ApiErr> {
     let _ = require_role(&app, &headers, Role::Viewer)?;
-    let registries = app.registries.clone();
-    let stage_repos = app.stage_repos.clone();
+    let (registries, stage_repos) = {
+        let topo = app.topology();
+        (topo.registries.clone(), topo.stage_repos.clone())
+    };
     let out = tokio::task::spawn_blocking(move || {
         registries
             .iter()
@@ -1662,13 +1676,14 @@ async fn get_registry_recipe(
     Ok(Json(detail))
 }
 
-fn registry_by_name<'a>(
-    app: &'a AppState,
-    name: &str,
-) -> Result<&'a RegistryConfig, ApiErr> {
-    app.registries
+/// Returns an owned clone (not a borrow): the topology lives behind an
+/// RwLock, so a reference would outlive the read guard.
+fn registry_by_name(app: &AppState, name: &str) -> Result<RegistryConfig, ApiErr> {
+    app.topology()
+        .registries
         .iter()
         .find(|r| r.name == name)
+        .cloned()
         .ok_or_else(|| {
             ApiErr::new(
                 StatusCode::NOT_FOUND,

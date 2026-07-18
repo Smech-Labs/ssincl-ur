@@ -611,6 +611,31 @@ fn parallel_builds_for(cpus: usize) -> usize {
     (cpus / 2).max(1)
 }
 
+/// The mutable slice of a [`Config`]: the registry/repo topology. Held
+/// behind an `RwLock` at runtime (see [`SharedTopology`]) so the layout
+/// API can hot-swap it without a restart. Registries and stage repos are
+/// swapped as one unit so a reader never sees a torn (registries,
+/// stage_repos) pair -- e.g. a new realizer without its registry.
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
+pub struct Topology {
+    pub registries: Vec<RegistryConfig>,
+    pub stage_repos: Vec<StageRepoConfig>,
+}
+
+impl Topology {
+    pub fn from_config(config: &Config) -> Self {
+        Topology {
+            registries: config.registries.clone(),
+            stage_repos: config.stage_repos.clone(),
+        }
+    }
+}
+
+/// Shared, hot-swappable [`Topology`] handle. `std::sync::RwLock` (not
+/// tokio): every reader clones out or finishes under the guard within a
+/// single statement -- the guard is never held across an `.await`.
+pub type SharedTopology = std::sync::Arc<std::sync::RwLock<Topology>>;
+
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RegistryConfig {
     pub name: String,

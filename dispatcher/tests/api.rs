@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
@@ -21,7 +21,7 @@ use dispatcher::{
     LocalScheduler, NoopWorkerHarness, PasetoTokenVerifier, RecipeDetail, RecipeName,
     RecipeSummary, RegistryConfig, RegistryName, RegistrySummary, Role, Run, RunId, RunSummary,
     Scope, SourceDiffCache, SourceDiffFile, SourceDiffStat, SqliteStateStore, StageRepoConfig,
-    StageRepoName, StateStore, TOKEN_AUDIENCE, TokenClaims, Trigger, routes,
+    StageRepoName, StateStore, TOKEN_AUDIENCE, TokenClaims, Topology, Trigger, routes,
 };
 use rusty_paseto::core::{Key, Paseto, PasetoAsymmetricPrivateKey, Payload, Public, V4};
 use tower::ServiceExt;
@@ -159,8 +159,7 @@ fn build_fixture() -> Fixture {
         verifier,
         executor,
         events: bus,
-        registries: Arc::new(registries),
-        stage_repos: Arc::new(stage_repos),
+        topology: Arc::new(RwLock::new(Topology { registries, stage_repos })),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
@@ -611,16 +610,21 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         verifier,
         executor,
         events: bus,
-        registries: Arc::new(registries),
-        stage_repos: Arc::new(vec![StageRepoConfig {
-            name: "test-stage".into(),
-            root: stage_root,
-            url: None,
-            trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
-            signing_key_seed_hex: None,
-            realizes: Some("test".into()), primary: true,        buildroot_repo: None,        }]),
+        topology: Arc::new(RwLock::new(Topology {
+            registries,
+            stage_repos: vec![StageRepoConfig {
+                name: "test-stage".into(),
+                root: stage_root,
+                url: None,
+                trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
+                retention_days: 30,
+                kind: dispatcher::StageRepoKind::Native,
+                signing_key_seed_hex: None,
+                realizes: Some("test".into()),
+                primary: true,
+                buildroot_repo: None,
+            }],
+        })),
             converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
@@ -679,16 +683,21 @@ async fn converge_status_reports_built_buildable_blocked() {
         verifier,
         executor,
         events: bus,
-        registries: Arc::new(registries),
-        stage_repos: Arc::new(vec![StageRepoConfig {
-            name: "test-stage".into(),
-            root: stage_root,
-            url: None,
-            trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
-            retention_days: 30,
-            kind: dispatcher::StageRepoKind::Native,
-            signing_key_seed_hex: None,
-            realizes: Some("test".into()), primary: true,        buildroot_repo: None,        }]),
+        topology: Arc::new(RwLock::new(Topology {
+            registries,
+            stage_repos: vec![StageRepoConfig {
+                name: "test-stage".into(),
+                root: stage_root,
+                url: None,
+                trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
+                retention_days: 30,
+                kind: dispatcher::StageRepoKind::Native,
+                signing_key_seed_hex: None,
+                realizes: Some("test".into()),
+                primary: true,
+                buildroot_repo: None,
+            }],
+        })),
             converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
@@ -792,11 +801,13 @@ async fn converge_realizes_two_repos_independently() {
         verifier,
         executor,
         events: bus,
-        registries: Arc::new(registries),
-        stage_repos: Arc::new(vec![
-            stage("test-stage", leg1_root, true),
-            stage("test-leg-2", leg2_root, false),
-        ]),
+        topology: Arc::new(RwLock::new(Topology {
+            registries,
+            stage_repos: vec![
+                stage("test-stage", leg1_root, true),
+                stage("test-leg-2", leg2_root, false),
+            ],
+        })),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
@@ -1185,8 +1196,7 @@ unpack_to = "."
         verifier,
         executor,
         events: bus,
-        registries: Arc::new(registries),
-        stage_repos: Arc::new(stage_repos),
+        topology: Arc::new(RwLock::new(Topology { registries, stage_repos })),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,

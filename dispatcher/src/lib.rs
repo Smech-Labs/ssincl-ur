@@ -69,7 +69,8 @@ pub use closed_check::{ClosedReport, check_native_closed, check_round_closed, re
 pub use fixed_point::{Coord, Divergence, FixedPoint, compare, files_root};
 pub use round::{DispatcherRoundEnv, RoundEnv, RoundOutcome, StageProgress, run_round};
 pub use config::{
-    Config, GcConfig, RegistryConfig, StageRepoConfig, StageRepoKind, WorkerMode, load_config,
+    Config, GcConfig, RegistryConfig, SharedTopology, StageRepoConfig, StageRepoKind, Topology,
+    WorkerMode, load_config,
 };
 pub use pin_reconcile::{
     CheckReport, NameDrift, ReconcileStats, RepoDrift, check_all, reconcile_all,

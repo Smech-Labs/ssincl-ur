@@ -134,8 +134,9 @@ impl Daemon {
             scheduler,
             verifier,
             executor,
-            registries: Arc::new(config.registries.clone()),
-            stage_repos: Arc::new(config.stage_repos.clone()),
+            topology: Arc::new(std::sync::RwLock::new(crate::config::Topology::from_config(
+                &config,
+            ))),
             converge: config.converge.clone(),
             events: bus,
             state_dir: config.state_dir.clone(),
@@ -744,8 +745,10 @@ pub(crate) async fn converge_once(
     only_registry: Option<&str>,
 ) -> crate::convergence::ConvergeReport {
     let store = app.store.clone();
-    let registries = app.registries.clone();
-    let stage_repos = app.stage_repos.clone();
+    let (registries, stage_repos) = {
+        let topo = app.topology();
+        (topo.registries.clone(), topo.stage_repos.clone())
+    };
     let cfg = app.converge.clone();
     let only = only_registry.map(|s| s.to_string());
     let plan = tokio::task::spawn_blocking(move || {
@@ -829,8 +832,10 @@ pub(crate) async fn round_once(
     stage1: &str,
     stage2: &str,
 ) -> Result<crate::round::RoundOutcome, Error> {
-    let registries = app.registries.clone();
-    let stage_repos = app.stage_repos.clone();
+    let (registries, stage_repos) = {
+        let topo = app.topology();
+        (topo.registries.clone(), topo.stage_repos.clone())
+    };
     let arch = app.converge.arch.clone();
     let att_seed = app.attestation_key_seed_hex.clone();
     let registry_name = registry_name.to_string();
