@@ -695,6 +695,107 @@ primary = true
 }
 
 #[tokio::test]
+async fn delete_guards_references_and_layout_audit_records_ops() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let registries = vec![RegistryConfig {
+        name: "buildroot".into(),
+        git_url: "file:///r/buildroot".into(),
+        local_path: tmp.path().join("r/buildroot"),
+        default_mode: BuildMode::Bootstrap,
+        buildroot_repo: None,
+        consumes: Vec::new(),
+    }];
+    let mk = |name: &str, primary: bool, floor: Option<&str>| StageRepoConfig {
+        name: name.into(),
+        root: tmp.path().join("repo").join(name),
+        url: None,
+        trust_root_path: tmp.path().join("t").join(format!("{name}.root.json")),
+        retention_days: 30,
+        kind: dispatcher::StageRepoKind::Native,
+        signing_key_seed_hex: Some("ab".repeat(32)),
+        realizes: Some("buildroot".into()),
+        primary,
+        buildroot_repo: floor.map(|s| s.to_string()),
+    };
+    let scheduler = Arc::new(LocalScheduler::new(
+        registries.clone(),
+        Vec::new(),
+        store.clone() as Arc<dyn StateStore>,
+    ));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        topology: Arc::new(RwLock::new(Topology {
+            registries,
+            // 2.6 floors on 2.5, so 2.5 is a live floor.
+            stage_repos: vec![mk("Buildroot-2.5", true, None), mk("Buildroot-2.6", false, Some("Buildroot-2.5"))],
+        })),
+        layout: Arc::new(LayoutControl::new(None)),
+        converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
+        search_index: None,
+        state_dir,
+    };
+
+    let del = |uri: &str| {
+        let (name, value) = auth_header(Role::Admin);
+        Request::builder()
+            .method("DELETE")
+            .uri(uri.to_string())
+            .header(name, value)
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    // 2.5 is a live floor for 2.6 -> refused.
+    let (status, _) = send(routes(app_state.clone()), del("/api/v1/layout/repos/Buildroot-2.5")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // buildroot still has realizers -> refused.
+    let (status, _) = send(routes(app_state.clone()), del("/api/v1/layout/registries/buildroot")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // 2.6 floors on nothing and is not primary -> deletable.
+    let (status, _) = send(routes(app_state.clone()), del("/api/v1/layout/repos/Buildroot-2.6")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !app_state.topology.read().unwrap().stage_repos.iter().any(|s| s.name == "Buildroot-2.6"),
+        "delete must remove the repo"
+    );
+
+    // The layout-audit surface carries the delete.
+    let (name, value) = auth_header(Role::Viewer);
+    let get = Request::builder()
+        .method("GET")
+        .uri("/api/v1/layout/audit")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(routes(app_state), get).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(
+        rows.as_array().unwrap().iter().any(|e| e["action"] == "layout-delete-repo"
+            && e["target"] == "repo/Buildroot-2.6"),
+        "layout audit must record the delete: {rows}"
+    );
+}
+
+#[tokio::test]
 async fn create_repo_makes_a_draft_then_set_primary_promotes_it() {
     let tmp = tempfile::tempdir().unwrap();
     let state_dir = tmp.path().join("state");

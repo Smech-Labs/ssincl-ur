@@ -112,23 +112,21 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/jobs/{id}/log", get(job_log_stream))
         .route("/api/v1/runs", get(list_runs))
         .route("/api/v1/runs/{id}", get(get_run))
-        .route(
-            "/api/v1/layout",
-            get(get_layout),
-        )
+        .route("/api/v1/layout", get(get_layout))
+        .route("/api/v1/layout/audit", get(layout_audit))
         .route(
             "/api/v1/layout/registries/{name}",
-            axum::routing::patch(patch_registry),
+            axum::routing::patch(patch_registry).delete(delete_registry),
         )
         .route(
             "/api/v1/layout/registries/{name}/primary",
             post(set_primary),
         )
+        .route("/api/v1/layout/repos", post(create_repo))
         .route(
-            "/api/v1/layout/repos",
-            post(create_repo),
+            "/api/v1/layout/repos/{name}",
+            axum::routing::patch(patch_repo).delete(delete_repo),
         )
-        .route("/api/v1/layout/repos/{name}", axum::routing::patch(patch_repo))
         .route("/api/v1/registries", get(list_registries))
         .route(
             "/api/v1/registries/{name}/recipes",
@@ -1830,6 +1828,121 @@ async fn create_repo(
         buildroot_repo: new.buildroot_repo,
     });
     apply_topology(&app, candidate, &claims, "layout-create-repo", &format!("repo/{}", new.name)).await
+}
+
+/// DELETE /api/v1/layout/repos/{name} -- remove a stage repo. Refused if
+/// anything still floors on it (validate does not check floor existence,
+/// so this guard is load-bearing) or -- via post-removal validation -- if
+/// it was the sole primary of its registry (promote another first).
+/// role = Admin, scoped to the repo.
+async fn delete_repo(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Result<Json<LayoutSnapshot>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Admin)?;
+    require_scope(&app, &claims, None, Some(name.as_str()))?;
+
+    let _guard = app.layout.lock.lock().await;
+    let mut candidate = app.topology().clone();
+    if !candidate.stage_repos.iter().any(|s| s.name == name) {
+        return Err(ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("stage repo {name}")));
+    }
+
+    let floored_by: Vec<String> = candidate
+        .registries
+        .iter()
+        .filter(|r| r.buildroot_repo.as_deref() == Some(name.as_str()))
+        .map(|r| format!("registry {}", r.name))
+        .chain(
+            candidate
+                .stage_repos
+                .iter()
+                .filter(|s| s.buildroot_repo.as_deref() == Some(name.as_str()))
+                .map(|s| format!("repo {}", s.name)),
+        )
+        .collect();
+    if !floored_by.is_empty() {
+        return Err(ApiErr::new(
+            StatusCode::CONFLICT,
+            ERR_CONFLICT,
+            format!("stage repo {name} is a live floor for: {}", floored_by.join(", ")),
+        ));
+    }
+
+    candidate.stage_repos.retain(|s| s.name != name);
+    apply_topology(&app, candidate, &claims, "layout-delete-repo", &format!("repo/{name}")).await
+}
+
+/// DELETE /api/v1/layout/registries/{name} -- remove a registry. Refused
+/// while any stage repo still realizes it, or any other registry still
+/// consumes it. role = Admin, scoped to the registry.
+async fn delete_registry(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Result<Json<LayoutSnapshot>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Admin)?;
+    require_scope(&app, &claims, Some(name.as_str()), None)?;
+
+    let _guard = app.layout.lock.lock().await;
+    let mut candidate = app.topology().clone();
+    if !candidate.registries.iter().any(|r| r.name == name) {
+        return Err(ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("registry {name}")));
+    }
+
+    let realizers: Vec<&str> = candidate
+        .stage_repos
+        .iter()
+        .filter(|s| s.realizes.as_deref() == Some(name.as_str()))
+        .map(|s| s.name.as_str())
+        .collect();
+    if !realizers.is_empty() {
+        return Err(ApiErr::new(
+            StatusCode::CONFLICT,
+            ERR_CONFLICT,
+            format!("registry {name} is still realized by: {}", realizers.join(", ")),
+        ));
+    }
+    let consumers: Vec<&str> = candidate
+        .registries
+        .iter()
+        .filter(|r| r.consumes.iter().any(|c| c == &name))
+        .map(|r| r.name.as_str())
+        .collect();
+    if !consumers.is_empty() {
+        return Err(ApiErr::new(
+            StatusCode::CONFLICT,
+            ERR_CONFLICT,
+            format!("registry {name} is still consumed by: {}", consumers.join(", ")),
+        ));
+    }
+
+    candidate.registries.retain(|r| r.name != name);
+    apply_topology(&app, candidate, &claims, "layout-delete-registry", &format!("registry/{name}")).await
+}
+
+/// GET /api/v1/layout/audit -- the layout-mutation history: audit rows
+/// whose action is a `layout-*` verb (who / what / when). Filters the
+/// recent audit tail; layout changes are infrequent, so this surfaces them
+/// without a dedicated index (the phase-3 store adds a first-class
+/// layout_audit with before/after). role = Viewer.
+async fn layout_audit(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AuditQuery>,
+) -> Result<Json<Vec<crate::state::AuditEntry>>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    let limit = q.limit.unwrap_or(50).min(1000);
+    let entries: Vec<crate::state::AuditEntry> = app
+        .store
+        .audit_tail(1000)
+        .map_err(ApiErr::from)?
+        .into_iter()
+        .filter(|e| e.action.starts_with("layout-"))
+        .take(limit)
+        .collect();
+    Ok(Json(entries))
 }
 
 async fn list_registries(

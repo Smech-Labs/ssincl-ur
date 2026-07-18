@@ -603,11 +603,33 @@ fn layout(args: &[String]) -> Result<(), Error> {
         "set-registry" => layout_set_registry(args),
         "add-repo" => layout_add_repo(args),
         "set-primary" => layout_set_primary(args),
+        "rm-repo" => layout_delete(args, "repos"),
+        "rm-registry" => layout_delete(args, "registries"),
+        "audit" => {
+            let (status, resp) = call("GET", "/api/v1/layout/audit", None, true)?;
+            check_status(status, &resp)?;
+            let v: serde_json::Value = serde_json::from_slice(&resp)?;
+            println!("{}", serde_json::to_string_pretty(&v)?);
+            Ok(())
+        }
         other => Err(Error::Usage(format!(
-            "unknown layout subcommand '{other}' \
-             (expected show|export|set-repo|set-registry|add-repo|set-primary)"
+            "unknown layout subcommand '{other}' (expected \
+             show|export|audit|set-repo|set-registry|add-repo|set-primary|rm-repo|rm-registry)"
         ))),
     }
+}
+
+/// `layout rm-repo NAME` / `layout rm-registry NAME` -- DELETE a node
+/// (Admin). Refused by the server while the node is still referenced.
+fn layout_delete(args: &[String], kind: &str) -> Result<(), Error> {
+    let name = args.get(3).filter(|n| !n.starts_with("--")).ok_or_else(|| {
+        Error::Usage(format!("layout rm-{} NAME", if kind == "repos" { "repo" } else { "registry" }))
+    })?;
+    let (status, resp) = call("DELETE", &format!("/api/v1/layout/{kind}/{name}"), None, true)?;
+    check_status(status, &resp)?;
+    let v: serde_json::Value = serde_json::from_slice(&resp)?;
+    println!("{}", serde_json::to_string_pretty(&v)?);
+    Ok(())
 }
 
 /// `layout add-repo NAME --root PATH --trust-root PATH [--realizes REG]
@@ -1157,6 +1179,10 @@ mod tests {
                 ("POST", p) if p.ends_with("/primary") => {
                     (200, r#"{"registries":[],"repos":[]}"#.into())
                 }
+                ("GET", "/api/v1/layout/audit") => (200, "[]".into()),
+                ("DELETE", p) if p.starts_with("/api/v1/layout/") => {
+                    (200, r#"{"registries":[],"repos":[]}"#.into())
+                }
                 ("GET", "/api/v1/closed-check") => (
                     200,
                     r#"{"repo":"stage-dev","closed":true,"escape_count":0,"escapes":[]}"#.into(),
@@ -1388,6 +1414,30 @@ mod tests {
             layout(&argv(&["set-primary", "buildroot"])),
             Err(Error::Usage(_))
         ));
+    }
+
+    #[test]
+    fn layout_rm_repo_and_rm_registry_hit_delete_endpoints() {
+        let seen = with_daemon(ok_responder(), || {
+            layout(&argv(&["rm-repo", "Buildroot-2.6"])).unwrap();
+            layout(&argv(&["rm-registry", "extras"])).unwrap();
+        });
+        assert!(seen.iter().any(|r| r.contains("DELETE /api/v1/layout/repos/Buildroot-2.6")), "{seen:?}");
+        assert!(seen.iter().any(|r| r.contains("DELETE /api/v1/layout/registries/extras")), "{seen:?}");
+    }
+
+    #[test]
+    fn layout_rm_requires_a_name() {
+        assert!(matches!(layout(&argv(&["rm-repo"])), Err(Error::Usage(_))));
+        assert!(matches!(layout(&argv(&["rm-registry"])), Err(Error::Usage(_))));
+    }
+
+    #[test]
+    fn layout_audit_gets_the_layout_audit_endpoint() {
+        let seen = with_daemon(ok_responder(), || {
+            layout(&argv(&["audit"])).unwrap();
+        });
+        assert!(seen.iter().any(|r| r.contains("GET /api/v1/layout/audit")), "{seen:?}");
     }
 
     #[test]
