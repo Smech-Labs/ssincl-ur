@@ -23,7 +23,7 @@
 use std::sync::Arc;
 
 use autobuilder_api::{
-    ApiError, ERR_BAD_REQUEST, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
+    ApiError, BuildMode, ERR_BAD_REQUEST, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
     ERR_NOT_IMPLEMENTED, ERR_SOURCE_NOT_CACHED, ERR_UNAUTHORIZED, Job, JobState, JobSubmitRequest,
     RecipeDetail, RecipeFile, RecipeName, RecipeSummary, RegistryName, RegistrySummary, Role, Run,
     RunId, SourceDiffFile, SourceDiffStat, TokenClaims,
@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use crate::Error;
 use crate::clock::now_rfc3339;
 use crate::auth::{AuthorizationDecision, TokenVerifier};
-use crate::config::{ConvergeConfig, RegistryConfig, StageRepoConfig};
+use crate::config::{ConvergeConfig, RegistryConfig, StageRepoConfig, StageRepoKind};
 use crate::executor::LayerExecutor;
 use crate::scheduler::{DispatchRequest, Scheduler};
 use crate::state::{JobFilter, StateStore};
@@ -100,6 +100,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/jobs/{id}/log", get(job_log_stream))
         .route("/api/v1/runs", get(list_runs))
         .route("/api/v1/runs/{id}", get(get_run))
+        .route("/api/v1/layout", get(get_layout))
         .route("/api/v1/registries", get(list_registries))
         .route(
             "/api/v1/registries/{name}/recipes",
@@ -1357,6 +1358,46 @@ mod tests {
     }
 
     #[test]
+    fn build_layout_snapshot_maps_topology_and_never_serializes_the_signing_seed() {
+        use crate::config::{RegistryConfig, StageRepoConfig, StageRepoKind};
+        use std::path::PathBuf;
+
+        let seed = "ab".repeat(32);
+        let registries = vec![RegistryConfig {
+            name: "common".into(),
+            git_url: "file:///data/recipes/common".into(),
+            local_path: PathBuf::from("/data/recipes/common"),
+            default_mode: BuildMode::Release,
+            buildroot_repo: Some("Buildroot-1.5".into()),
+            consumes: vec!["base".into()],
+        }];
+        let repos = vec![StageRepoConfig {
+            name: "Common".into(),
+            root: PathBuf::from("/data/repo/Common"),
+            url: None,
+            trust_root_path: PathBuf::from("/data/catalog/trust/Common.root.json"),
+            retention_days: 30,
+            kind: StageRepoKind::Native,
+            signing_key_seed_hex: Some(seed.clone()),
+            realizes: Some("common".into()),
+            primary: true,
+            buildroot_repo: None,
+        }];
+
+        let snap = build_layout_snapshot(&registries, &repos);
+        assert_eq!(snap.registries.len(), 1);
+        assert_eq!(snap.registries[0].consumes, vec!["base".to_string()]);
+        assert_eq!(snap.repos[0].realizes.as_deref(), Some("common"));
+        assert!(snap.repos[0].primary);
+        assert!(snap.repos[0].trust.has_signing_key);
+
+        // The signing seed must be reported only as a boolean, never emitted.
+        let json = serde_json::to_string(&snap).expect("serialize layout");
+        assert!(!json.contains(&seed), "signing seed leaked into layout: {json}");
+        assert!(json.contains("\"has_signing_key\":true"), "{json}");
+    }
+
+    #[test]
     fn next_complete_lines_handles_invalid_utf8_via_lossy() {
         // 0xFF is not valid UTF-8; lossy conversion replaces it.
         let buf = [b'a', 0xFFu8, b'\n'];
@@ -1419,6 +1460,98 @@ async fn refresh_registry(
         &format!("registry/{name}"),
     );
     Ok(StatusCode::ACCEPTED)
+}
+
+// -- Layout (topology) read surface --------------------------------
+
+/// Read-only projection of the dispatcher's live registry/repo
+/// topology -- the graph the layout editor loads. The mutation half
+/// (docs/design/topology-layout-api.md) lands in a later slice; this
+/// is the GET half, backed by the same in-memory config the daemon
+/// planner and workers already resolve against.
+#[derive(Debug, Serialize)]
+struct LayoutSnapshot {
+    registries: Vec<LayoutRegistry>,
+    repos: Vec<LayoutRepo>,
+}
+
+#[derive(Debug, Serialize)]
+struct LayoutRegistry {
+    name: String,
+    git_url: String,
+    local_path: String,
+    default_mode: BuildMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buildroot_repo: Option<String>,
+    consumes: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct LayoutRepo {
+    name: String,
+    root: String,
+    kind: StageRepoKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    realizes: Option<String>,
+    primary: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buildroot_repo: Option<String>,
+    trust: LayoutTrust,
+}
+
+/// Trust material is read-only metadata here -- never the signing seed,
+/// only whether one is configured. The phase-5 routing/trust split moves
+/// these fields off the mutation path entirely.
+#[derive(Debug, Serialize)]
+struct LayoutTrust {
+    trust_root_path: String,
+    has_signing_key: bool,
+}
+
+fn build_layout_snapshot(
+    registries: &[RegistryConfig],
+    stage_repos: &[StageRepoConfig],
+) -> LayoutSnapshot {
+    LayoutSnapshot {
+        registries: registries
+            .iter()
+            .map(|r| LayoutRegistry {
+                name: r.name.clone(),
+                git_url: r.git_url.clone(),
+                local_path: r.local_path.display().to_string(),
+                default_mode: r.default_mode.clone(),
+                buildroot_repo: r.buildroot_repo.clone(),
+                consumes: r.consumes.clone(),
+            })
+            .collect(),
+        repos: stage_repos
+            .iter()
+            .map(|s| LayoutRepo {
+                name: s.name.clone(),
+                root: s.root.display().to_string(),
+                kind: s.kind,
+                url: s.url.clone(),
+                realizes: s.realizes.clone(),
+                primary: s.primary,
+                buildroot_repo: s.buildroot_repo.clone(),
+                trust: LayoutTrust {
+                    trust_root_path: s.trust_root_path.display().to_string(),
+                    has_signing_key: s.signing_key_seed_hex.is_some(),
+                },
+            })
+            .collect(),
+    }
+}
+
+/// GET /api/v1/layout -- the live topology snapshot. role = Viewer.
+async fn get_layout(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<LayoutSnapshot>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    Ok(Json(build_layout_snapshot(&app.registries, &app.stage_repos)))
 }
 
 async fn list_registries(

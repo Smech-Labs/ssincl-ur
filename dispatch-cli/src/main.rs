@@ -78,6 +78,7 @@ fn main() -> ExitCode {
         "log" => log(&args),
         "events" => events(&args),
         "registries" => registries(&args),
+        "layout" => layout(&args),
         "" => Err(Error::Usage(usage(&exe))),
         other => Err(Error::Usage(format!(
             "unknown subcommand '{other}'. {}",
@@ -123,7 +124,7 @@ fn reset_sigpipe() {
 
 fn usage(exe: &str) -> String {
     format!(
-        "usage: {exe} <submit|rebuild|rebuild-world|converge|round|closed-check|cancel|runs|jobs|job|log|events|registries|version> [args]\n\
+        "usage: {exe} <submit|rebuild|rebuild-world|converge|round|closed-check|cancel|runs|jobs|job|log|events|registries|layout|version> [args]\n\
          see `{exe} <cmd> --help` (planned) for per-command options"
     )
 }
@@ -583,6 +584,27 @@ fn registries(_args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+/// `layout show` (default) and `layout export` both print the live
+/// topology snapshot from GET /api/v1/layout. `export` is intended for
+/// redirect to a file (`layout export > topology.json`). The mutating
+/// `layout` verbs arrive with the write path
+/// (docs/design/topology-layout-api.md).
+fn layout(args: &[String]) -> Result<(), Error> {
+    let sub = args.get(2).map(String::as_str).unwrap_or("show");
+    match sub {
+        "show" | "export" => {
+            let (status, resp) = call("GET", "/api/v1/layout", None, true)?;
+            check_status(status, &resp)?;
+            let v: serde_json::Value = serde_json::from_slice(&resp)?;
+            println!("{}", serde_json::to_string_pretty(&v)?);
+            Ok(())
+        }
+        other => Err(Error::Usage(format!(
+            "unknown layout subcommand '{other}' (expected show|export)"
+        ))),
+    }
+}
+
 /// Buffered request against the daemon. Read timeouts and unclean
 /// EOF are hard errors -- a partial body is never presented as a
 /// successful response.
@@ -976,6 +998,7 @@ mod tests {
                     r#"{"dispatched":[],"built":0,"buildable":0,"blocked":0}"#.into(),
                 ),
                 ("GET", "/api/v1/registries") => (200, r#"{"registries":[]}"#.into()),
+                ("GET", "/api/v1/layout") => (200, r#"{"registries":[],"repos":[]}"#.into()),
                 ("GET", "/api/v1/closed-check") => (
                     200,
                     r#"{"repo":"stage-dev","closed":true,"escape_count":0,"escapes":[]}"#.into(),
@@ -1099,6 +1122,28 @@ mod tests {
             registries(&argv(&[])).unwrap();
         });
         assert!(saw(&seen, "GET /api/v1/registries"), "{seen:?}");
+    }
+
+    #[test]
+    fn layout_show_gets_the_layout_endpoint() {
+        // argv prefixes ["dispatch-cli","submit"], so index 2 is the
+        // subcommand; bare `layout` defaults to `show`.
+        let seen = with_daemon(ok_responder(), || {
+            layout(&argv(&[])).unwrap();
+        });
+        assert!(saw(&seen, "GET /api/v1/layout"), "{seen:?}");
+        let seen = with_daemon(ok_responder(), || {
+            layout(&argv(&["export"])).unwrap();
+        });
+        assert!(saw(&seen, "GET /api/v1/layout"), "{seen:?}");
+    }
+
+    #[test]
+    fn layout_rejects_unknown_subcommand() {
+        assert!(matches!(
+            layout(&argv(&["bogus"])),
+            Err(Error::Usage(_))
+        ));
     }
 
     #[test]
