@@ -46,23 +46,25 @@ pub struct Cli {
         help = "Base URL of a remote repo. When combined with --tuf-root, \
                 pkg-cli builds a TUF client that fetches + verifies signed \
                 metadata from <url>/metadata/ and fetches manifests + blobs \
-                under <url>/. Without --tuf-root, only blobs come from HTTP \
-                via pkg-fetch-blob and manifests still load from --repo on \
-                local FS. Takes precedence over --payload-dir for blobs."
+                under <url>/. Repeatable: pass one --repo-url + one --tuf-root \
+                per stage repo (Base, Common, ...) and pkg-cli resolves across \
+                the union, newest release winning. The Nth --repo-url is \
+                verified by the Nth --tuf-root. Takes precedence over \
+                --payload-dir for blobs; blob fetches try each repo in turn."
     )]
-    pub repo_url: Option<String>,
+    pub repo_url: Vec<String>,
 
     #[arg(
         long,
         global = true,
         help = "Path to a TUF 1.root.json file holding the operator's trust \
-                anchor for --repo-url. Required when --repo-url is used for \
-                manifest discovery (without it, --repo-url only routes blob \
-                fetches). The root must be obtained out-of-band (with the \
-                installer, on a USB stick, baked into a release image -- not \
-                over the same URL the metadata lives at)."
+                anchor for the correspondingly-positioned --repo-url. Required \
+                once per --repo-url used for manifest discovery. The root must \
+                be obtained out-of-band (with the installer, on a USB stick, \
+                baked into a release image -- not over the same URL the \
+                metadata lives at)."
     )]
-    pub tuf_root: Option<PathBuf>,
+    pub tuf_root: Vec<PathBuf>,
 
     #[command(subcommand)]
     pub command: Command,

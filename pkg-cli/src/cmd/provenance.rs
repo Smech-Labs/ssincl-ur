@@ -1076,8 +1076,8 @@ mod tests {
             state_root: root.to_path_buf(),
             repo_dir: root.to_path_buf(),
             payload_dir: root.to_path_buf(),
-            repo_url: None,
-            tuf_root: None,
+            repo_url: Vec::new(),
+            tuf_root: Vec::new(),
             json: false,
         }
     }

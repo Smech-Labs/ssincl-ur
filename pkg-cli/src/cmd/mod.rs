@@ -64,8 +64,8 @@ pub struct Ctx {
     pub state_root: PathBuf,
     pub repo_dir: PathBuf,
     pub payload_dir: PathBuf,
-    pub repo_url: Option<String>,
-    pub tuf_root: Option<PathBuf>,
+    pub repo_url: Vec<String>,
+    pub tuf_root: Vec<PathBuf>,
     pub json: bool,
 }
 

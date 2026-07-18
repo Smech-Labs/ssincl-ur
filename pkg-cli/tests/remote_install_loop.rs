@@ -184,8 +184,8 @@ fn ctx_with(
         state_root,
         repo_dir: repo_dir.clone(),
         payload_dir: repo_dir,
-        repo_url,
-        tuf_root,
+        repo_url: repo_url.into_iter().collect(),
+        tuf_root: tuf_root.into_iter().collect(),
         json: false,
     }
 }
@@ -248,6 +248,84 @@ fn install_loop_against_signed_http_repo_lands_file() {
     assert_eq!(std::fs::read(&extracted).unwrap(), content);
     let mode = std::fs::metadata(&extracted).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode, 0o755);
+}
+
+#[test]
+fn install_across_two_signed_http_repos_lands_second_repo_package() {
+    // Two independently-signed stage repos, each on its own HTTP server with
+    // its own trust root. The requested package lives only in the SECOND
+    // repo; the merged index must resolve it and the multi-store must fetch
+    // its blob from the repo that actually holds it.
+    let tmp = tempfile::tempdir().unwrap();
+    let base_root = tmp.path().join("base");
+    let common_root = tmp.path().join("common");
+    let state_root = tmp.path().join("state");
+    let rootfs = tmp.path().join("rootfs");
+    let proc_dir = tmp.path().join("proc");
+    for p in [&base_root, &common_root, &state_root, &rootfs, &proc_dir] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+
+    let base_signer = fresh_signer();
+    let common_signer = fresh_signer();
+    let base_item = build_item("hello", "/usr/bin/hello", b"i am base\n");
+    let common_content = b"i am common\n";
+    let common_item = build_item("world", "/usr/bin/world", common_content);
+    publish_current(&base_root, &base_item, &base_signer);
+    publish_current(&common_root, &common_item, &common_signer);
+
+    let base_server = StaticServer::new(base_root.clone());
+    let common_server = StaticServer::new(common_root.clone());
+
+    let ctx = Ctx {
+        state_root: state_root.clone(),
+        repo_dir: base_root.clone(),
+        payload_dir: base_root.clone(),
+        repo_url: vec![base_server.base_url.clone(), common_server.base_url.clone()],
+        tuf_root: vec![
+            base_root.join("metadata/1.root.json"),
+            common_root.join("metadata/1.root.json"),
+        ],
+        json: false,
+    };
+
+    let repo_idx = repo_index_for(&ctx).expect("repo_index_for");
+    // The union carries both repos' packages.
+    assert!(!repo_idx.candidates(&PackageId::new("hello", "bin")).is_empty());
+    assert!(!repo_idx.candidates(&PackageId::new("world", "bin")).is_empty());
+
+    let store = payload_store_for(&ctx).expect("payload_store_for");
+    let mut engine =
+        Engine::open_with(&ctx.state_root, &repo_idx, &*store, rootfs.clone(), proc_dir.clone())
+            .expect("engine open");
+
+    let plan = engine
+        .plan(&[Goal::Install(PackageSpec::any(PackageId::new("world", "bin")))])
+        .expect("plan");
+    let result = engine.apply(plan).expect("apply");
+    assert_eq!(result.installed.len(), 1);
+    assert_eq!(std::fs::read(rootfs.join("usr/bin/world")).unwrap(), common_content);
+}
+
+#[test]
+fn repo_index_for_rejects_mismatched_repo_url_and_tuf_root_counts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("1.root.json");
+    std::fs::write(&root, b"not parsed in this path").unwrap();
+    let ctx = Ctx {
+        state_root: tmp.path().to_path_buf(),
+        repo_dir: tmp.path().to_path_buf(),
+        payload_dir: tmp.path().to_path_buf(),
+        repo_url: vec!["http://a.invalid".into(), "http://b.invalid".into()],
+        tuf_root: vec![root],
+        json: false,
+    };
+    let err = match repo_index_for(&ctx) {
+        Ok(_) => panic!("expected InvalidArg on count mismatch"),
+        Err(e) => e,
+    };
+    let msg = format!("{err}");
+    assert!(msg.contains("2 --repo-url but 1 --tuf-root"), "{msg}");
 }
 
 #[test]

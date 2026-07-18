@@ -7,10 +7,12 @@ use crate::cmd::{Ctx, Error};
 
 /// Build the payload-store backend for `ctx`.
 ///
-/// - `ctx.repo_url = Some(url)` -> [`pkg_fetch_blob::HttpStore`]
-///   rooted at the URL, fetching blobs over HTTP via the canonical
-///   `<base>/data/<sha[:2]>/<sha[2:4]>/<sha>` layout.
-/// - `ctx.repo_url = None`      -> [`store::FilesystemStore`]
+/// - `ctx.repo_url` non-empty -> [`store::MultiHttpStore`] holding one
+///   [`pkg_fetch_blob::HttpStore`] per URL, each fetching blobs over HTTP
+///   via the canonical `<base>/data/<sha[:2]>/<sha[2:4]>/<sha>` layout;
+///   `open` tries each repo in turn. A single URL is the same single-repo
+///   fetch as before.
+/// - `ctx.repo_url` empty -> [`store::FilesystemStore`]
 ///   reading from `ctx.payload_dir` (canonical layout under
 ///   `<dir>/data/...` or flat `<dir>/<sha>.pkg-data` fallback).
 ///
@@ -18,16 +20,19 @@ use crate::cmd::{Ctx, Error};
 /// boxes the chosen variant so the engine doesn't care which
 /// transport landed the bytes.
 pub fn payload_store_for(ctx: &Ctx) -> Result<Box<dyn PayloadStore>, Error> {
-    match &ctx.repo_url {
-        Some(url) => {
-            let s = pkg_fetch_blob::HttpStore::new(url.clone())
-                .map_err(|e| Error::InvalidArg(e.to_string()))?;
-            Ok(Box::new(s))
-        }
-        None => Ok(Box::new(store::FilesystemStore {
+    if ctx.repo_url.is_empty() {
+        return Ok(Box::new(store::FilesystemStore {
             dir: ctx.payload_dir.clone(),
-        })),
+        }));
     }
+    let mut stores = Vec::with_capacity(ctx.repo_url.len());
+    for url in &ctx.repo_url {
+        stores.push(
+            pkg_fetch_blob::HttpStore::new(url.clone())
+                .map_err(|e| Error::InvalidArg(e.to_string()))?,
+        );
+    }
+    Ok(Box::new(store::MultiHttpStore { stores }))
 }
 
 /// Build the [`pkg_resolve::RepoIndex`] backing `ctx`'s repo
@@ -73,15 +78,14 @@ pub struct CurrentRepo {
 /// [`refuse_ambiguous`] so an ambiguous name fails loudly instead of being
 /// silently maxed. Identical index to [`repo_index_for`] for every path.
 pub fn current_repo(ctx: &Ctx) -> Result<CurrentRepo, Error> {
-    match (&ctx.repo_url, &ctx.tuf_root) {
-        (None, None) => {
-            let l = repo::load_current(&ctx.repo_dir)?;
-            Ok(CurrentRepo { index: l.index, ambiguous: l.ambiguous })
-        }
-        _ => Ok(CurrentRepo {
+    if ctx.repo_url.is_empty() && ctx.tuf_root.is_empty() {
+        let l = repo::load_current(&ctx.repo_dir)?;
+        Ok(CurrentRepo { index: l.index, ambiguous: l.ambiguous })
+    } else {
+        Ok(CurrentRepo {
             index: repo_index_inner(ctx, false)?,
             ambiguous: std::collections::BTreeMap::new(),
-        }),
+        })
     }
 }
 
@@ -113,71 +117,110 @@ pub fn repo_index_for_history(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error
 }
 
 fn repo_index_inner(ctx: &Ctx, include_history: bool) -> Result<pkg_resolve::RepoIndex, Error> {
-    match (&ctx.repo_url, &ctx.tuf_root) {
-        (Some(url), Some(root_path)) => {
-            let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
-                path: root_path.clone(),
-                source,
-            })?;
-            let client = pkg_fetch_blob::TufClient::with_root_bytes(url.clone(), &root_bytes)
-                .map_err(|e| Error::InvalidArg(e.to_string()))?;
-            let view = client
-                .refresh()
-                .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
-            let mut idx = pkg_resolve::RepoIndex::new();
-            let parse_into = |idx: &mut pkg_resolve::RepoIndex, key: &str, bytes: &[u8]| {
-                let manifest = pkg_format::parse(bytes).map_err(|e| Error::Manifest {
-                    path: std::path::PathBuf::from(key),
-                    source: Box::new(e),
-                })?;
-                idx.insert(manifest);
-                Ok::<(), Error>(())
-            };
-            if include_history {
-                // archive.json is the full history (a superset of the current
-                // set), so index it alone -- no double-fetch of current keys.
-                let archive = client
-                    .fetch_archive(&view)
-                    .map_err(|e| Error::Resolve(format!("fetch archive.json: {e}")))?;
-                for key in archive.pkg_meta_keys() {
-                    let bytes = client
-                        .fetch_archived_bytes(&archive, key)
-                        .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
-                    parse_into(&mut idx, key, &bytes)?;
-                }
-            } else {
-                for key in view.pkg_meta_keys() {
-                    let bytes = client
-                        .fetch_target_bytes(&view, key)
-                        .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
-                    parse_into(&mut idx, key, &bytes)?;
-                }
-            }
-            Ok(idx)
-        }
-        (Some(_), None) => Err(Error::InvalidArg(
-            "--repo-url is set but --tuf-root is not; \
-             remote manifest discovery needs an operator-supplied trust root"
-                .into(),
-        )),
-        (None, Some(_)) => Err(Error::InvalidArg(
-            "--tuf-root is set but --repo-url is not; \
-             the trust root only applies to a remote repo"
-                .into(),
-        )),
+    match (ctx.repo_url.is_empty(), ctx.tuf_root.is_empty()) {
         // Local FS: the default (current-only) index honors the
         // `metadata/targets.json` pointer when present, else resolves each
         // name by sole-or-refuse (never max over the on-disk tree). The
         // history variant keeps the full-tree walk for explicit-version /
         // rollback lookups, where every N-V-R must be visible.
-        (None, None) => {
+        (true, true) => {
             if include_history {
                 repo::load(&ctx.repo_dir)
             } else {
                 Ok(repo::load_current(&ctx.repo_dir)?.index)
             }
         }
+        (false, true) => Err(Error::InvalidArg(
+            "--repo-url is set but --tuf-root is not; \
+             remote manifest discovery needs an operator-supplied trust root"
+                .into(),
+        )),
+        (true, false) => Err(Error::InvalidArg(
+            "--tuf-root is set but --repo-url is not; \
+             the trust root only applies to a remote repo"
+                .into(),
+        )),
+        // One --repo-url + --tuf-root pair per stage repo, paired by
+        // position. Each pair builds a per-repo index exactly as the
+        // single-remote path always has; the indexes are unioned so the
+        // resolver picks the newest release across the composed repos.
+        (false, false) => {
+            if ctx.repo_url.len() != ctx.tuf_root.len() {
+                return Err(Error::InvalidArg(format!(
+                    "{} --repo-url but {} --tuf-root; each --repo-url needs a \
+                     positionally-paired --tuf-root",
+                    ctx.repo_url.len(),
+                    ctx.tuf_root.len()
+                )));
+            }
+            let mut per_repo = Vec::with_capacity(ctx.repo_url.len());
+            for (url, root_path) in ctx.repo_url.iter().zip(&ctx.tuf_root) {
+                per_repo.push(remote_index_one(url, root_path, include_history)?);
+            }
+            Ok(union(per_repo))
+        }
     }
+}
+
+/// Build the [`RepoIndex`] for a single remote TUF repo -- verbatim the logic
+/// the single-`--repo-url` path has always run.
+fn remote_index_one(
+    url: &str,
+    root_path: &std::path::Path,
+    include_history: bool,
+) -> Result<pkg_resolve::RepoIndex, Error> {
+    let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
+        path: root_path.to_path_buf(),
+        source,
+    })?;
+    let client = pkg_fetch_blob::TufClient::with_root_bytes(url.to_string(), &root_bytes)
+        .map_err(|e| Error::InvalidArg(e.to_string()))?;
+    let view = client
+        .refresh()
+        .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
+    let mut idx = pkg_resolve::RepoIndex::new();
+    let parse_into = |idx: &mut pkg_resolve::RepoIndex, key: &str, bytes: &[u8]| {
+        let manifest = pkg_format::parse(bytes).map_err(|e| Error::Manifest {
+            path: std::path::PathBuf::from(key),
+            source: Box::new(e),
+        })?;
+        idx.insert(manifest);
+        Ok::<(), Error>(())
+    };
+    if include_history {
+        // archive.json is the full history (a superset of the current
+        // set), so index it alone -- no double-fetch of current keys.
+        let archive = client
+            .fetch_archive(&view)
+            .map_err(|e| Error::Resolve(format!("fetch archive.json: {e}")))?;
+        for key in archive.pkg_meta_keys() {
+            let bytes = client
+                .fetch_archived_bytes(&archive, key)
+                .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
+            parse_into(&mut idx, key, &bytes)?;
+        }
+    } else {
+        for key in view.pkg_meta_keys() {
+            let bytes = client
+                .fetch_target_bytes(&view, key)
+                .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
+            parse_into(&mut idx, key, &bytes)?;
+        }
+    }
+    Ok(idx)
+}
+
+/// Fold several per-repo indexes into one. `RepoIndex::insert` appends
+/// candidates, so a package present in more than one repo keeps every
+/// N-V-R and the resolver selects the newest across the union.
+fn union<I: IntoIterator<Item = pkg_resolve::RepoIndex>>(indexes: I) -> pkg_resolve::RepoIndex {
+    let mut merged = pkg_resolve::RepoIndex::new();
+    for idx in indexes {
+        for m in idx.manifests() {
+            merged.insert(m.clone());
+        }
+    }
+    merged
 }
 
 #[cfg(test)]
@@ -190,8 +233,8 @@ mod tests {
             state_root: dir.to_path_buf(),
             repo_dir: dir.to_path_buf(),
             payload_dir: dir.to_path_buf(),
-            repo_url: None,
-            tuf_root: None,
+            repo_url: Vec::new(),
+            tuf_root: Vec::new(),
             json: false,
         }
     }
@@ -220,5 +263,78 @@ mod tests {
         let cr = current_repo(&local_ctx(tmp.path())).unwrap();
         assert!(cr.ambiguous.is_empty());
         assert_eq!(cr.index.ids().count(), 0);
+    }
+
+    fn manifest(name: &str, ver: &str, release: u32) -> pkg_format::Manifest {
+        use pkg_format::*;
+        Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: "lib".into(),
+                version: ver.into(),
+                release,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "00".repeat(32),
+                size: 0,
+            },
+            deps: Deps::default(),
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: Vec::new() },
+            files: Vec::new(),
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        }
+    }
+
+    fn index_of(ms: &[pkg_format::Manifest]) -> pkg_resolve::RepoIndex {
+        let mut idx = pkg_resolve::RepoIndex::new();
+        for m in ms {
+            idx.insert(m.clone());
+        }
+        idx
+    }
+
+    #[test]
+    fn union_resolves_package_only_in_second_repo() {
+        // Base holds only `audit/lib` at 4.1.4; Common holds `zlib/lib`. A
+        // request for zlib must resolve against the union even though Base
+        // alone cannot satisfy it -- the motivating cross-repo case.
+        let base = index_of(&[manifest("audit", "4.1.4", 1)]);
+        let common = index_of(&[manifest("zlib", "1.3.1", 1)]);
+        let merged = union([base, common]);
+
+        let id = PackageId::new("zlib", "lib");
+        let goals = [pkg_resolve::Goal::Install(pkg_resolve::PackageSpec::any(id.clone()))];
+        let closure = pkg_resolve::Resolver::from_repo(&merged).resolve(&goals).unwrap();
+        assert!(
+            closure.install.iter().any(|s| s.id == id && s.version == "1.3.1"),
+            "zlib from the second repo must resolve across the union: {:?}",
+            closure.install
+        );
+    }
+
+    #[test]
+    fn union_picks_newest_release_of_name_in_both_repos() {
+        // `audit/lib` exists in both repos at different releases; the union
+        // keeps both candidates and the resolver selects the newer one.
+        let base = index_of(&[manifest("audit", "4.1.4", 1)]);
+        let common = index_of(&[manifest("audit", "4.1.5", 1)]);
+        let merged = union([base, common]);
+
+        let id = PackageId::new("audit", "lib");
+        assert_eq!(merged.candidates(&id).len(), 2, "union keeps every N-V-R");
+
+        let goals = [pkg_resolve::Goal::Install(pkg_resolve::PackageSpec::any(id.clone()))];
+        let closure = pkg_resolve::Resolver::from_repo(&merged).resolve(&goals).unwrap();
+        let sel = closure.install.iter().find(|s| s.id == id).expect("audit resolved");
+        assert_eq!(sel.version, "4.1.5", "newest release wins across the union");
     }
 }

@@ -32,6 +32,35 @@ impl FilesystemStore {
     }
 }
 
+/// PayloadStore fanning a blob fetch across several remote repos.
+///
+/// One [`pkg_fetch_blob::HttpStore`] per configured `--repo-url`; `open`
+/// tries each in turn and returns the first success. A blob lives in
+/// exactly one of the composed stage repos, so a `NotFound` (or any other
+/// error) from one repo just advances to the next; the last error is
+/// surfaced only when every repo fails.
+pub struct MultiHttpStore {
+    pub stores: Vec<pkg_fetch_blob::HttpStore>,
+}
+
+impl PayloadStore for MultiHttpStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        let mut last_err = None;
+        for store in &self.stores {
+            match store.open(sha256) {
+                Ok(r) => return Ok(r),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| {
+            std::io::Error::new(
+                ErrorKind::NotFound,
+                format!("payload {} not found: no repo-url configured", sha256),
+            )
+        }))
+    }
+}
+
 impl PayloadStore for FilesystemStore {
     fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
         let canonical = self.canonical_path(sha256)?;
