@@ -49,6 +49,14 @@ const SELECTION: &[(&str, &str)] = &[
     ("linux-kernel-stable", "mod"),
     // Kernel/boot custody tool, driven by hand inside the guest for now.
     ("boot-manager", "bin"),
+    // Basics for a usable dogfooding shell (ps/top/free, text tools).
+    ("procps-ng", "bin"),
+    ("grep", "bin"),
+    ("sed", "bin"),
+    ("gawk", "bin"),
+    ("findutils", "bin"),
+    ("which", "bin"),
+    ("less", "bin"),
 ];
 
 /// crypt(5) SHA-512 hash of the password `pass` (fixed salt so the image
@@ -161,7 +169,10 @@ fn build_vm_with_pkg() {
     // VM is a real pkg-managed system that can `pkg update` later. This
     // is the whole reason we go through compose-fhs rather than the
     // compose-disk writable-root spike (which laid down files only).
-    let state_root = staging_dir.join("var/lib/pkg");
+    // Canonical runtime state root: the booted `pkg` defaults --state-root
+    // to /var/lib/urlinux (pkg-cli/src/cli.rs), so the DB must live there
+    // for bare `pkg query`/`upgrade` to see the installed set.
+    let state_root = staging_dir.join("var/lib/urlinux");
     std::fs::create_dir_all(&state_root).unwrap();
     let mut composer =
         FhsComposer::open_at(&state_root, &staging_dir, &repo, &store).expect("open FhsComposer");
@@ -178,6 +189,12 @@ fn build_vm_with_pkg() {
     // VM conveniences: serial autologin + a known root password.
     write_autologin_drop(&staging_dir);
     set_root_password(&staging_dir);
+
+    // Dogfooding: DHCP networking + the repo TUF root, so the guest can
+    // `pkg --repo-url http://10.0.2.2:8082/Common --tuf-root
+    // /etc/pkg/1.root.json update` against this host's nginx repo.
+    bake_dhcp_network(&staging_dir);
+    bake_tuf_root(&staging_dir, &dirs);
 
     // Image the populated tree. build_ext4 is used here purely as an
     // `mke2fs -d` wrapper, not the compose-disk spec disk layout.
@@ -221,6 +238,56 @@ fn collect_changed(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     rec(root, root, &mut out);
     out
+}
+
+/// DHCP on any ethernet NIC + enable systemd-networkd, so a qemu
+/// user-net guest reaches the host at 10.0.2.2.
+fn bake_dhcp_network(staging: &Path) {
+    let netdir = staging.join("etc/systemd/network");
+    std::fs::create_dir_all(&netdir).unwrap();
+    std::fs::write(
+        netdir.join("20-dhcp.network"),
+        "[Match]\nName=en* eth*\n\n[Network]\nDHCP=yes\n",
+    )
+    .unwrap();
+
+    let enable = |target: &str, unit: &str| {
+        let dir = staging.join("etc/systemd/system").join(target);
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join(unit);
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(
+            format!("/usr/lib/systemd/system/{unit}"),
+            &link,
+        )
+        .unwrap();
+    };
+    enable("multi-user.target.wants", "systemd-networkd.service");
+    enable("sockets.target.wants", "systemd-networkd.socket");
+}
+
+/// Copy the repo's TUF root into the guest at /etc/pkg/1.root.json so
+/// `pkg --tuf-root` can verify signed metadata fetched over HTTP. Prefers
+/// the Common repo's root (what the guest consumes).
+fn bake_tuf_root(staging: &Path, repo_dirs: &[PathBuf]) {
+    let dst_dir = staging.join("etc/pkg");
+    std::fs::create_dir_all(&dst_dir).unwrap();
+    let pick = repo_dirs
+        .iter()
+        .find(|d| d.file_name().and_then(|s| s.to_str()) == Some("Common"))
+        .or_else(|| repo_dirs.last());
+    if let Some(d) = pick {
+        let src = d.join("metadata/1.root.json");
+        match std::fs::read(&src) {
+            Ok(bytes) => {
+                std::fs::write(dst_dir.join("1.root.json"), bytes).unwrap();
+                eprintln!("baked TUF root from {}", src.display());
+                return;
+            }
+            Err(e) => eprintln!("warn: TUF root {} unreadable: {e}", src.display()),
+        }
+    }
+    eprintln!("warn: no TUF root baked; guest pkg --tuf-root will be absent");
 }
 
 /// Serial autologin so the qemu console drops straight to a root shell.
