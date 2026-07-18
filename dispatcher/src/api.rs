@@ -120,6 +120,14 @@ pub fn routes(state: AppState) -> Router {
             "/api/v1/layout/registries/{name}",
             axum::routing::patch(patch_registry),
         )
+        .route(
+            "/api/v1/layout/registries/{name}/primary",
+            post(set_primary),
+        )
+        .route(
+            "/api/v1/layout/repos",
+            post(create_repo),
+        )
         .route("/api/v1/layout/repos/{name}", axum::routing::patch(patch_repo))
         .route("/api/v1/registries", get(list_registries))
         .route(
@@ -1720,6 +1728,108 @@ async fn patch_repo(
     }
 
     apply_topology(&app, candidate, &claims, "layout-patch-repo", &format!("repo/{name}")).await
+}
+
+#[derive(Debug, Deserialize)]
+struct SetPrimary {
+    /// The stage repo to make the sole primary realizer of the registry.
+    repo: String,
+}
+
+/// POST /api/v1/layout/registries/{name}/primary -- atomically make `repo`
+/// the sole primary realizer of the registry, demoting whatever was
+/// primary. This is the wave "promote" op; it cannot be expressed as
+/// single-repo PATCHes (both-primary and zero-primary are both invalid
+/// intermediate states). role = Admin, scoped to the registry.
+async fn set_primary(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(req): Json<SetPrimary>,
+) -> Result<Json<LayoutSnapshot>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Admin)?;
+    require_scope(&app, &claims, Some(name.as_str()), None)?;
+
+    let _guard = app.layout.lock.lock().await;
+    let mut candidate = app.topology().clone();
+
+    if !candidate
+        .stage_repos
+        .iter()
+        .any(|s| s.name == req.repo && s.realizes.as_deref() == Some(name.as_str()))
+    {
+        return Err(ApiErr::new(
+            StatusCode::NOT_FOUND,
+            ERR_NOT_FOUND,
+            format!("stage repo {} does not realize registry {name}", req.repo),
+        ));
+    }
+    for s in &mut candidate.stage_repos {
+        if s.realizes.as_deref() == Some(name.as_str()) {
+            s.primary = s.name == req.repo;
+        }
+    }
+    apply_topology(&app, candidate, &claims, "layout-set-primary", &format!("registry/{name}")).await
+}
+
+/// Create a stage repo. Trust material is not accepted: the node is born a
+/// draft with no signing key.
+#[derive(Debug, Deserialize)]
+struct RepoCreate {
+    name: String,
+    root: std::path::PathBuf,
+    trust_root_path: std::path::PathBuf,
+    #[serde(default)]
+    realizes: Option<String>,
+    #[serde(default)]
+    primary: bool,
+    #[serde(default)]
+    buildroot_repo: Option<String>,
+    #[serde(default)]
+    kind: StageRepoKind,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+/// POST /api/v1/layout/repos -- create a stage repo. Gated-create (option
+/// a): the node is created live with routing only and NO signing key -- a
+/// draft that appears in the graph and can be a build target, but cannot
+/// publish until a signing key is added via the gated file edit + reload.
+/// The API never mints trust material. role = Admin, scoped to the repo.
+async fn create_repo(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(new): Json<RepoCreate>,
+) -> Result<Json<LayoutSnapshot>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Admin)?;
+    require_scope(&app, &claims, None, Some(new.name.as_str()))?;
+
+    let _guard = app.layout.lock.lock().await;
+    let mut candidate = app.topology().clone();
+    if candidate.stage_repos.iter().any(|s| s.name == new.name) {
+        return Err(ApiErr::new(
+            StatusCode::CONFLICT,
+            ERR_CONFLICT,
+            format!("stage repo {} already exists", new.name),
+        ));
+    }
+    candidate.stage_repos.push(StageRepoConfig {
+        name: new.name.clone(),
+        root: new.root,
+        url: new.url,
+        trust_root_path: new.trust_root_path,
+        // Matches StageRepoConfig's serde default; retention is not part of
+        // the routing surface and is tuned via the config, not this API.
+        retention_days: 30,
+        kind: new.kind,
+        // Draft: no signing key. Publishing needs a key added via the gated
+        // file edit + reload -- the "bless" step.
+        signing_key_seed_hex: None,
+        realizes: new.realizes,
+        primary: new.primary,
+        buildroot_repo: new.buildroot_repo,
+    });
+    apply_topology(&app, candidate, &claims, "layout-create-repo", &format!("repo/{}", new.name)).await
 }
 
 async fn list_registries(

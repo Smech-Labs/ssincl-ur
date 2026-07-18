@@ -601,10 +601,79 @@ fn layout(args: &[String]) -> Result<(), Error> {
         }
         "set-repo" => layout_set_repo(args),
         "set-registry" => layout_set_registry(args),
+        "add-repo" => layout_add_repo(args),
+        "set-primary" => layout_set_primary(args),
         other => Err(Error::Usage(format!(
-            "unknown layout subcommand '{other}' (expected show|export|set-repo|set-registry)"
+            "unknown layout subcommand '{other}' \
+             (expected show|export|set-repo|set-registry|add-repo|set-primary)"
         ))),
     }
+}
+
+/// `layout add-repo NAME --root PATH --trust-root PATH [--realizes REG]
+/// [--primary] [--floor REPO] [--kind seed|native] [--url URL]` -- create a
+/// draft stage repo (Admin). No signing key: it cannot publish until one is
+/// added via the config file + a reload.
+fn layout_add_repo(args: &[String]) -> Result<(), Error> {
+    let name = args.get(3).filter(|n| !n.starts_with("--")).ok_or_else(|| {
+        Error::Usage(
+            "layout add-repo NAME --root PATH --trust-root PATH [--realizes REG] [--primary] \
+             [--floor REPO] [--kind seed|native] [--url URL]"
+                .into(),
+        )
+    })?;
+    let root = parse_flag(args, "--root")
+        .ok_or_else(|| Error::Usage("layout add-repo requires --root PATH".into()))?;
+    let trust = parse_flag(args, "--trust-root")
+        .ok_or_else(|| Error::Usage("layout add-repo requires --trust-root PATH".into()))?;
+    let mut body = serde_json::Map::new();
+    body.insert("name".into(), name.clone().into());
+    body.insert("root".into(), root.into());
+    body.insert("trust_root_path".into(), trust.into());
+    if let Some(v) = parse_flag(args, "--realizes") {
+        body.insert("realizes".into(), v.into());
+    }
+    if let Some(v) = parse_flag(args, "--floor") {
+        body.insert("buildroot_repo".into(), v.into());
+    }
+    if let Some(v) = parse_flag(args, "--kind") {
+        body.insert("kind".into(), v.into());
+    }
+    if let Some(v) = parse_flag(args, "--url") {
+        body.insert("url".into(), v.into());
+    }
+    if args.iter().any(|a| a == "--primary") {
+        body.insert("primary".into(), true.into());
+    }
+    let payload = serde_json::to_vec(&serde_json::Value::Object(body))?;
+    let (status, resp) = call("POST", "/api/v1/layout/repos", Some(&payload), true)?;
+    check_status(status, &resp)?;
+    let v: serde_json::Value = serde_json::from_slice(&resp)?;
+    println!("{}", serde_json::to_string_pretty(&v)?);
+    Ok(())
+}
+
+/// `layout set-primary REGISTRY REPO` -- atomically make REPO the sole
+/// primary realizer of REGISTRY (the wave "promote" op; Admin).
+fn layout_set_primary(args: &[String]) -> Result<(), Error> {
+    let registry = args.get(3).filter(|n| !n.starts_with("--"));
+    let repo = args.get(4).filter(|n| !n.starts_with("--"));
+    let (registry, repo) = match (registry, repo) {
+        (Some(r), Some(p)) => (r, p),
+        _ => return Err(Error::Usage("layout set-primary REGISTRY REPO".into())),
+    };
+    let body = serde_json::json!({ "repo": repo });
+    let payload = serde_json::to_vec(&body)?;
+    let (status, resp) = call(
+        "POST",
+        &format!("/api/v1/layout/registries/{registry}/primary"),
+        Some(&payload),
+        true,
+    )?;
+    check_status(status, &resp)?;
+    let v: serde_json::Value = serde_json::from_slice(&resp)?;
+    println!("{}", serde_json::to_string_pretty(&v)?);
+    Ok(())
 }
 
 /// `layout set-registry NAME [--consumes a,b] [--mode release|bootstrap]
@@ -1084,6 +1153,10 @@ mod tests {
                 {
                     (200, r#"{"registries":[],"repos":[]}"#.into())
                 }
+                ("POST", "/api/v1/layout/repos") => (200, r#"{"registries":[],"repos":[]}"#.into()),
+                ("POST", p) if p.ends_with("/primary") => {
+                    (200, r#"{"registries":[],"repos":[]}"#.into())
+                }
                 ("GET", "/api/v1/closed-check") => (
                     200,
                     r#"{"repo":"stage-dev","closed":true,"escape_count":0,"escapes":[]}"#.into(),
@@ -1268,6 +1341,53 @@ mod tests {
     fn layout_set_registry_requires_a_name_and_at_least_one_flag() {
         assert!(matches!(layout(&argv(&["set-registry"])), Err(Error::Usage(_))));
         assert!(matches!(layout(&argv(&["set-registry", "common"])), Err(Error::Usage(_))));
+    }
+
+    #[test]
+    fn layout_add_repo_posts_to_the_repos_endpoint() {
+        let seen = with_daemon(ok_responder(), || {
+            layout(&argv(&[
+                "add-repo",
+                "Buildroot-2.6",
+                "--root",
+                "/data/repo/Buildroot-2.6",
+                "--trust-root",
+                "/t/Buildroot-2.6.root.json",
+                "--realizes",
+                "buildroot",
+            ]))
+            .unwrap();
+        });
+        assert!(seen.iter().any(|r| r.contains("POST /api/v1/layout/repos")), "{seen:?}");
+    }
+
+    #[test]
+    fn layout_add_repo_requires_root_and_trust_root() {
+        assert!(matches!(layout(&argv(&["add-repo", "X"])), Err(Error::Usage(_))));
+        assert!(matches!(
+            layout(&argv(&["add-repo", "X", "--root", "/r"])),
+            Err(Error::Usage(_))
+        ));
+    }
+
+    #[test]
+    fn layout_set_primary_posts_to_the_primary_endpoint() {
+        let seen = with_daemon(ok_responder(), || {
+            layout(&argv(&["set-primary", "buildroot", "Buildroot-2.6"])).unwrap();
+        });
+        assert!(
+            seen.iter().any(|r| r.contains("POST /api/v1/layout/registries/buildroot/primary")),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn layout_set_primary_requires_registry_and_repo() {
+        assert!(matches!(layout(&argv(&["set-primary"])), Err(Error::Usage(_))));
+        assert!(matches!(
+            layout(&argv(&["set-primary", "buildroot"])),
+            Err(Error::Usage(_))
+        ));
     }
 
     #[test]

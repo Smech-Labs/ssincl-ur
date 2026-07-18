@@ -695,6 +695,119 @@ primary = true
 }
 
 #[tokio::test]
+async fn create_repo_makes_a_draft_then_set_primary_promotes_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let registries = vec![RegistryConfig {
+        name: "buildroot".into(),
+        git_url: "file:///r/buildroot".into(),
+        local_path: tmp.path().join("r/buildroot"),
+        default_mode: BuildMode::Bootstrap,
+        buildroot_repo: None,
+        consumes: Vec::new(),
+    }];
+    let scheduler = Arc::new(LocalScheduler::new(
+        registries.clone(),
+        Vec::new(),
+        store.clone() as Arc<dyn StateStore>,
+    ));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        topology: Arc::new(RwLock::new(Topology {
+            registries,
+            stage_repos: vec![StageRepoConfig {
+                name: "Buildroot-2.5".into(),
+                root: tmp.path().join("repo/Buildroot-2.5"),
+                url: None,
+                trust_root_path: tmp.path().join("t/Buildroot-2.5.root.json"),
+                retention_days: 30,
+                kind: dispatcher::StageRepoKind::Native,
+                signing_key_seed_hex: Some("ab".repeat(32)),
+                realizes: Some("buildroot".into()),
+                primary: true,
+                buildroot_repo: None,
+            }],
+        })),
+        layout: Arc::new(LayoutControl::new(None)),
+        converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
+        search_index: None,
+        state_dir,
+    };
+
+    let admin_post = |uri: &str, body: String| {
+        let (name, value) = auth_header(Role::Admin);
+        Request::builder()
+            .method("POST")
+            .uri(uri.to_string())
+            .header(name, value)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let get_layout = || {
+        let (name, value) = auth_header(Role::Viewer);
+        Request::builder()
+            .method("GET")
+            .uri("/api/v1/layout")
+            .header(name, value)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let repo_by_name = |snap: &serde_json::Value, n: &str| -> serde_json::Value {
+        snap["repos"].as_array().unwrap().iter().find(|r| r["name"] == n).unwrap().clone()
+    };
+
+    // Create Buildroot-2.6 as a non-primary draft realizer.
+    let create = format!(
+        r#"{{"name":"Buildroot-2.6","root":"{root}","trust_root_path":"{trust}","realizes":"buildroot"}}"#,
+        root = tmp.path().join("repo/Buildroot-2.6").display(),
+        trust = tmp.path().join("t/Buildroot-2.6.root.json").display(),
+    );
+    let (status, _) = send(routes(app_state.clone()), admin_post("/api/v1/layout/repos", create.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, body) = send(routes(app_state.clone()), get_layout()).await;
+    let snap: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let new = repo_by_name(&snap, "Buildroot-2.6");
+    assert_eq!(new["primary"], false, "created realizer must not steal primary");
+    assert_eq!(new["trust"]["has_signing_key"], false, "created repo is a draft with no key");
+
+    // A duplicate create is rejected.
+    let (status, _) = send(routes(app_state.clone()), admin_post("/api/v1/layout/repos", create)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Promote the new round: atomic set-primary demotes 2.5, promotes 2.6.
+    let (status, _) = send(
+        routes(app_state.clone()),
+        admin_post("/api/v1/layout/registries/buildroot/primary", r#"{"repo":"Buildroot-2.6"}"#.into()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, body) = send(routes(app_state), get_layout()).await;
+    let snap: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(repo_by_name(&snap, "Buildroot-2.6")["primary"], true);
+    assert_eq!(repo_by_name(&snap, "Buildroot-2.5")["primary"], false);
+}
+
+#[tokio::test]
 async fn patch_registry_edits_consumes_and_rejects_a_cycle() {
     let tmp = tempfile::tempdir().unwrap();
     let state_dir = tmp.path().join("state");
