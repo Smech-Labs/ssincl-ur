@@ -266,28 +266,34 @@ fn bake_dhcp_network(staging: &Path) {
     enable("sockets.target.wants", "systemd-networkd.socket");
 }
 
-/// Copy the repo's TUF root into the guest at /etc/pkg/1.root.json so
-/// `pkg --tuf-root` can verify signed metadata fetched over HTTP. Prefers
-/// the Common repo's root (what the guest consumes).
+/// Copy each repo's TUF root into the guest at /etc/pkg/<repo>.root.json so
+/// the guest can point one `--tuf-root` per `--repo-url` (multi-repo), e.g.
+///   pkg --repo-url .../Base   --tuf-root /etc/pkg/base.root.json \
+///       --repo-url .../Common --tuf-root /etc/pkg/common.root.json upgrade
+/// resolving across the same repo set the image was composed from.
 fn bake_tuf_root(staging: &Path, repo_dirs: &[PathBuf]) {
     let dst_dir = staging.join("etc/pkg");
     std::fs::create_dir_all(&dst_dir).unwrap();
-    let pick = repo_dirs
-        .iter()
-        .find(|d| d.file_name().and_then(|s| s.to_str()) == Some("Common"))
-        .or_else(|| repo_dirs.last());
-    if let Some(d) = pick {
+    let mut baked = 0;
+    for d in repo_dirs {
+        let name = d
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("repo")
+            .to_lowercase();
         let src = d.join("metadata/1.root.json");
         match std::fs::read(&src) {
             Ok(bytes) => {
-                std::fs::write(dst_dir.join("1.root.json"), bytes).unwrap();
-                eprintln!("baked TUF root from {}", src.display());
-                return;
+                std::fs::write(dst_dir.join(format!("{name}.root.json")), bytes).unwrap();
+                eprintln!("baked TUF root {name}.root.json from {}", src.display());
+                baked += 1;
             }
             Err(e) => eprintln!("warn: TUF root {} unreadable: {e}", src.display()),
         }
     }
-    eprintln!("warn: no TUF root baked; guest pkg --tuf-root will be absent");
+    if baked == 0 {
+        eprintln!("warn: no TUF roots baked; guest pkg --tuf-root will be absent");
+    }
 }
 
 /// Serial autologin so the qemu console drops straight to a root shell.
