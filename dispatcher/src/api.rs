@@ -116,6 +116,10 @@ pub fn routes(state: AppState) -> Router {
             "/api/v1/layout",
             get(get_layout),
         )
+        .route(
+            "/api/v1/layout/registries/{name}",
+            axum::routing::patch(patch_registry),
+        )
         .route("/api/v1/layout/repos/{name}", axum::routing::patch(patch_repo))
         .route("/api/v1/registries", get(list_registries))
         .route(
@@ -1573,6 +1577,92 @@ async fn get_layout(
     Ok(Json(build_layout_snapshot(&topo.registries, &topo.stage_repos)))
 }
 
+/// Validate a candidate topology, persist it to the worker-facing config
+/// file, swap it in live, and audit -- the shared tail of every layout
+/// mutation. The caller must already hold `app.layout.lock`. Persist
+/// happens BEFORE the swap: if the write fails, the daemon keeps the old
+/// topology and a worker never reads a half-applied file.
+async fn apply_topology(
+    app: &AppState,
+    candidate: crate::config::Topology,
+    claims: &TokenClaims,
+    action: &str,
+    target: &str,
+) -> Result<Json<LayoutSnapshot>, ApiErr> {
+    candidate
+        .validate()
+        .map_err(|e| ApiErr::new(StatusCode::CONFLICT, ERR_CONFLICT, e.to_string()))?;
+
+    if app.layout.writer.is_some() {
+        let layout = app.layout.clone();
+        let to_write = candidate.clone();
+        tokio::task::spawn_blocking(move || {
+            layout.writer.as_ref().expect("writer present").persist(&to_write)
+        })
+        .await
+        .map_err(|e| {
+            ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, format!("persist join: {e}"))
+        })?
+        .map_err(ApiErr::from)?;
+    }
+
+    *app.topology.write().unwrap_or_else(|e| e.into_inner()) = candidate.clone();
+    audit_action(app, claims, action, target);
+    Ok(Json(build_layout_snapshot(&candidate.registries, &candidate.stage_repos)))
+}
+
+/// Sparse patch of one registry. A present field is applied; an absent
+/// field is left unchanged. `consumes` replaces the whole edge list (this
+/// is how the node editor redraws a registry's consume arrows).
+#[derive(Debug, Deserialize)]
+struct RegistryPatch {
+    #[serde(default)]
+    consumes: Option<Vec<String>>,
+    #[serde(default)]
+    default_mode: Option<BuildMode>,
+    #[serde(default)]
+    buildroot_repo: Option<String>,
+}
+
+/// PATCH /api/v1/layout/registries/{name} -- mutate one registry's
+/// consume edges / mode / floor, validated against the whole topology
+/// (a consume cycle or dangling edge is rejected) and applied live.
+/// role = Admin, scoped to the registry.
+async fn patch_registry(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(patch): Json<RegistryPatch>,
+) -> Result<Json<LayoutSnapshot>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Admin)?;
+    require_scope(&app, &claims, Some(name.as_str()), None)?;
+
+    let _guard = app.layout.lock.lock().await;
+
+    let mut candidate = app.topology().clone();
+    {
+        let reg = candidate
+            .registries
+            .iter_mut()
+            .find(|r| r.name == name)
+            .ok_or_else(|| {
+                ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("registry {name}"))
+            })?;
+        if let Some(c) = patch.consumes {
+            reg.consumes = c;
+        }
+        if let Some(m) = patch.default_mode {
+            reg.default_mode = m;
+        }
+        if let Some(b) = patch.buildroot_repo {
+            reg.buildroot_repo = Some(b);
+        }
+    }
+
+    apply_topology(&app, candidate, &claims, "layout-patch-registry", &format!("registry/{name}"))
+        .await
+}
+
 /// Sparse patch of one stage repo's routing. A present field is applied;
 /// an absent (or null) field is left unchanged. Trust material (signing
 /// key, trust root) and identity (name, root, url) are not patchable here
@@ -1629,30 +1719,7 @@ async fn patch_repo(
         }
     }
 
-    candidate
-        .validate()
-        .map_err(|e| ApiErr::new(StatusCode::CONFLICT, ERR_CONFLICT, e.to_string()))?;
-
-    // Persist to the file BEFORE swapping memory: if the write fails, the
-    // swap does not happen and the daemon keeps the old topology. The next
-    // spawned worker reads the new file; the in-process planner reads the
-    // swapped memory.
-    if app.layout.writer.is_some() {
-        let layout = app.layout.clone();
-        let to_write = candidate.clone();
-        tokio::task::spawn_blocking(move || {
-            layout.writer.as_ref().expect("writer present").persist(&to_write)
-        })
-        .await
-        .map_err(|e| {
-            ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, format!("persist join: {e}"))
-        })?
-        .map_err(ApiErr::from)?;
-    }
-
-    *app.topology.write().unwrap_or_else(|e| e.into_inner()) = candidate.clone();
-    audit_action(&app, &claims, "layout-patch-repo", &format!("repo/{name}"));
-    Ok(Json(build_layout_snapshot(&candidate.registries, &candidate.stage_repos)))
+    apply_topology(&app, candidate, &claims, "layout-patch-repo", &format!("repo/{name}")).await
 }
 
 async fn list_registries(

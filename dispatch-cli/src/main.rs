@@ -600,10 +600,49 @@ fn layout(args: &[String]) -> Result<(), Error> {
             Ok(())
         }
         "set-repo" => layout_set_repo(args),
+        "set-registry" => layout_set_registry(args),
         other => Err(Error::Usage(format!(
-            "unknown layout subcommand '{other}' (expected show|export|set-repo)"
+            "unknown layout subcommand '{other}' (expected show|export|set-repo|set-registry)"
         ))),
     }
+}
+
+/// `layout set-registry NAME [--consumes a,b] [--mode release|bootstrap]
+/// [--floor REPO]` -- PATCH one registry's consume edges / mode / floor
+/// (Admin token). `--consumes` replaces the whole list; pass "" to clear.
+fn layout_set_registry(args: &[String]) -> Result<(), Error> {
+    let name = args.get(3).filter(|n| !n.starts_with("--")).ok_or_else(|| {
+        Error::Usage(
+            "layout set-registry NAME [--consumes a,b] [--mode release|bootstrap] [--floor REPO]"
+                .into(),
+        )
+    })?;
+    let mut patch = serde_json::Map::new();
+    if let Some(v) = parse_flag(args, "--consumes") {
+        let list: Vec<serde_json::Value> = if v.is_empty() {
+            Vec::new()
+        } else {
+            v.split(',').map(|s| s.trim().into()).collect()
+        };
+        patch.insert("consumes".into(), serde_json::Value::Array(list));
+    }
+    if let Some(v) = parse_flag(args, "--mode") {
+        patch.insert("default_mode".into(), v.into());
+    }
+    if let Some(v) = parse_flag(args, "--floor") {
+        patch.insert("buildroot_repo".into(), v.into());
+    }
+    if patch.is_empty() {
+        return Err(Error::Usage(
+            "layout set-registry needs at least one of --consumes/--mode/--floor".into(),
+        ));
+    }
+    let body = serde_json::to_vec(&serde_json::Value::Object(patch))?;
+    let (status, resp) = call("PATCH", &format!("/api/v1/layout/registries/{name}"), Some(&body), true)?;
+    check_status(status, &resp)?;
+    let v: serde_json::Value = serde_json::from_slice(&resp)?;
+    println!("{}", serde_json::to_string_pretty(&v)?);
+    Ok(())
 }
 
 /// `layout set-repo NAME [--primary BOOL] [--floor REPO] [--realizes REG]
@@ -1039,7 +1078,10 @@ mod tests {
                 ),
                 ("GET", "/api/v1/registries") => (200, r#"{"registries":[]}"#.into()),
                 ("GET", "/api/v1/layout") => (200, r#"{"registries":[],"repos":[]}"#.into()),
-                ("PATCH", p) if p.starts_with("/api/v1/layout/repos/") => {
+                ("PATCH", p)
+                    if p.starts_with("/api/v1/layout/repos/")
+                        || p.starts_with("/api/v1/layout/registries/") =>
+                {
                     (200, r#"{"registries":[],"repos":[]}"#.into())
                 }
                 ("GET", "/api/v1/closed-check") => (
@@ -1209,6 +1251,23 @@ mod tests {
             Err(Error::Usage(_))
         ));
         assert!(matches!(layout(&argv(&["set-repo", "Base"])), Err(Error::Usage(_))));
+    }
+
+    #[test]
+    fn layout_set_registry_patches_the_registry_endpoint() {
+        let seen = with_daemon(ok_responder(), || {
+            layout(&argv(&["set-registry", "common", "--consumes", "base,extras"])).unwrap();
+        });
+        assert!(
+            seen.iter().any(|r| r.contains("PATCH /api/v1/layout/registries/common")),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn layout_set_registry_requires_a_name_and_at_least_one_flag() {
+        assert!(matches!(layout(&argv(&["set-registry"])), Err(Error::Usage(_))));
+        assert!(matches!(layout(&argv(&["set-registry", "common"])), Err(Error::Usage(_))));
     }
 
     #[test]

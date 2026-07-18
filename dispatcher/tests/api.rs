@@ -694,6 +694,106 @@ primary = true
     );
 }
 
+#[tokio::test]
+async fn patch_registry_edits_consumes_and_rejects_a_cycle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let reg = |name: &str, consumes: Vec<String>| RegistryConfig {
+        name: name.into(),
+        git_url: format!("file:///r/{name}"),
+        local_path: tmp.path().join("r").join(name),
+        default_mode: BuildMode::Release,
+        buildroot_repo: None,
+        consumes,
+    };
+    let registries = vec![reg("base", vec![]), reg("common", vec!["base".into()])];
+    let repo = |name: &str, realizes: &str| StageRepoConfig {
+        name: name.into(),
+        root: tmp.path().join("repo").join(name),
+        url: None,
+        trust_root_path: tmp.path().join("t").join(format!("{name}.root.json")),
+        retention_days: 30,
+        kind: dispatcher::StageRepoKind::Native,
+        signing_key_seed_hex: None,
+        realizes: Some(realizes.into()),
+        primary: true,
+        buildroot_repo: None,
+    };
+    let scheduler = Arc::new(LocalScheduler::new(
+        registries.clone(),
+        Vec::new(),
+        store.clone() as Arc<dyn StateStore>,
+    ));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        topology: Arc::new(RwLock::new(Topology {
+            registries,
+            stage_repos: vec![repo("Base", "base"), repo("Common", "common")],
+        })),
+        layout: Arc::new(LayoutControl::new(None)),
+        converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
+        search_index: None,
+        state_dir,
+    };
+
+    let patch = |reg: &str, body: &'static str| {
+        let (name, value) = auth_header(Role::Admin);
+        Request::builder()
+            .method("PATCH")
+            .uri(format!("/api/v1/layout/registries/{reg}"))
+            .header(name, value)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+
+    // base consuming common while common consumes base is a cycle -> 409,
+    // and the live topology is unchanged.
+    let (status, _) = send(routes(app_state.clone()), patch("base", r#"{"consumes":["common"]}"#)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        app_state.topology.read().unwrap().registries[0].consumes.is_empty(),
+        "rejected cycle must not mutate"
+    );
+
+    // Clearing common's consume edges is valid -> 200 and visible via GET.
+    let (status, _) = send(routes(app_state.clone()), patch("common", r#"{"consumes":[]}"#)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (name, value) = auth_header(Role::Viewer);
+    let get = Request::builder()
+        .method("GET")
+        .uri("/api/v1/layout")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (_, body) = send(routes(app_state), get).await;
+    let snap: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let common = snap["registries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "common")
+        .unwrap();
+    assert_eq!(common["consumes"].as_array().unwrap().len(), 0);
+}
+
 fn converge_request(registry: Option<&str>) -> Request<Body> {
     let (name, value) = auth_header(Role::Operator);
     let body = serde_json::json!({ "registry": registry });
