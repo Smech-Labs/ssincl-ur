@@ -19,6 +19,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+compose-fhs = { path = "../compose-fhs" }
 pkg-format = { path = "../pkg-format" }
 pkg-sign = { path = "../pkg-sign" }
 repo-layout = { path = "../repo-layout" }
