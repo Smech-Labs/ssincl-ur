@@ -1,0 +1,241 @@
+//! Pin-based `pkg upgrade`: convergence onto the repo's named current pointer,
+//! never a synthesized `>version` inequality. Drives the real `pkg` binary
+//! against a local canonical repo carrying a `metadata/provisional_pins.json`
+//! (and, for the tiering test, a `metadata/pins.json`) pointer.
+
+use std::process::Output;
+
+use pkg_format::{Capability, Manifest, ProvideAttrs};
+
+mod support;
+use support::{fixture_manifest, pkg_bin, write_manifest_canonical};
+
+fn run(args: &[&str]) -> Output {
+    std::process::Command::new(pkg_bin())
+        .args(args)
+        .output()
+        .expect("spawn pkg")
+}
+
+fn ok(out: &Output) -> String {
+    assert!(
+        out.status.success(),
+        "expected success\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn at_release(name: &str, version: &str, release: u32) -> Manifest {
+    let mut m = fixture_manifest(name, version);
+    m.package.release = release;
+    m
+}
+
+/// A canonical local repo scaffold with a `metadata/` dir for pin files.
+struct Repo {
+    _tmp: tempfile::TempDir,
+    root: std::path::PathBuf,
+    state_root: std::path::PathBuf,
+}
+
+impl Repo {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        let state_root = tmp.path().join("state");
+        std::fs::create_dir_all(root.join("metadata")).unwrap();
+        std::fs::create_dir_all(&state_root).unwrap();
+        Self { _tmp: tmp, root, state_root }
+    }
+
+    fn publish(&self, m: &Manifest) {
+        write_manifest_canonical(&self.root, m);
+    }
+
+    fn install(&self, m: &Manifest) {
+        let mut state = pkg_state::open(&self.state_root).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        tx.add(m.clone()).unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn write_pin_file(&self, name: &str, pins: &[(&str, &str, u32)]) {
+        let entries: Vec<String> = pins
+            .iter()
+            .map(|(n, v, r)| format!("\"{n}\":{{\"version\":\"{v}\",\"release\":{r}}}"))
+            .collect();
+        let json = format!("{{\"pins\":{{{}}}}}", entries.join(","));
+        std::fs::write(self.root.join("metadata").join(name), json).unwrap();
+    }
+
+    fn provisional(&self, pins: &[(&str, &str, u32)]) {
+        self.write_pin_file("provisional_pins.json", pins);
+    }
+
+    fn blessed(&self, pins: &[(&str, &str, u32)]) {
+        self.write_pin_file("pins.json", pins);
+    }
+
+    fn upgrade(&self, extra: &[&str]) -> Output {
+        let mut args = vec![
+            "--repo".to_string(),
+            self.root.to_str().unwrap().to_string(),
+            "--state-root".to_string(),
+            self.state_root.to_str().unwrap().to_string(),
+            "upgrade".to_string(),
+            "--dry-run".to_string(),
+        ];
+        args.extend(extra.iter().map(|s| s.to_string()));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run(&refs)
+    }
+}
+
+/// (a) Upgrade of a package already at the pinned-current N-V-R is a clean
+/// no-op, not the old `no candidate satisfies '>x'` error.
+#[test]
+fn upgrade_at_pin_is_noop() {
+    let repo = Repo::new();
+    let audit = at_release("audit", "4.1.4", 17);
+    repo.publish(&audit);
+    repo.install(&audit);
+    repo.provisional(&[("audit", "4.1.4", 17)]);
+
+    let out = repo.upgrade(&["audit"]);
+    let stdout = ok(&out);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stdout.contains("upgrade:"), "nothing to upgrade: {stdout}");
+    assert!(!stdout.contains("install:"), "nothing to install: {stdout}");
+    assert!(!stderr.contains('>'), "no synthesized > constraint: {stderr}");
+}
+
+/// (b) Upgrade moves an installed package from an older version to the pinned
+/// newer version.
+#[test]
+fn upgrade_moves_to_pinned_newer_version() {
+    let repo = Repo::new();
+    repo.publish(&at_release("grep", "3.11", 1));
+    repo.publish(&at_release("grep", "3.12", 11));
+    repo.install(&at_release("grep", "3.11", 1));
+    // Pointer names the newer build as current.
+    repo.provisional(&[("grep", "3.12", 11)]);
+
+    let out = repo.upgrade(&["grep"]);
+    let stdout = ok(&out);
+    assert!(stdout.contains("upgrade:"), "an upgrade is planned: {stdout}");
+    assert!(stdout.contains("3.11") && stdout.contains("3.12"), "3.11 -> 3.12: {stdout}");
+}
+
+/// A pin that names a LOWER build than what is installed converges downward:
+/// the pointer, not a version-greater test, is the authority (the openssl
+/// 3.5.6-over-4.0.1 incident shape).
+#[test]
+fn upgrade_converges_down_to_pin() {
+    let repo = Repo::new();
+    repo.publish(&at_release("openssl", "3.5.6", 14));
+    repo.publish(&at_release("openssl", "4.0.1", 1));
+    repo.install(&at_release("openssl", "4.0.1", 1));
+    repo.provisional(&[("openssl", "3.5.6", 14)]);
+
+    let out = repo.upgrade(&["openssl"]);
+    let stdout = ok(&out);
+    assert!(stdout.contains("upgrade:"), "converge to pin: {stdout}");
+    assert!(stdout.contains("3.5.6"), "moves onto pinned 3.5.6: {stdout}");
+}
+
+/// (c) A bare upgrade over the whole installed set resolves cleanly and never
+/// synthesizes an unsatisfiable `>version` constraint -- the core reported bug.
+#[test]
+fn bare_upgrade_full_set_no_version_synthesis() {
+    let repo = Repo::new();
+    for (n, v, r) in [("grep", "3.12", 11), ("sed", "4.9", 3), ("bash", "5.3", 13)] {
+        let m = at_release(n, v, r);
+        repo.publish(&m);
+        repo.install(&m);
+    }
+    repo.provisional(&[("grep", "3.12", 11), ("sed", "4.9", 3), ("bash", "5.3", 13)]);
+
+    let out = repo.upgrade(&[]);
+    let stdout = ok(&out);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stdout.contains("upgrade:"), "all at pin: {stdout}");
+    assert!(!stderr.contains('>'), "no > synthesis anywhere: {stderr}");
+}
+
+/// (d) The reported soname-transitive shape: `audit/lib` is pulled in by a
+/// consumer that requires `soname:libaudit.so.1`, and it is already at the
+/// pinned-current N-V-R. Neither a bare nor a scoped upgrade fails.
+#[test]
+fn soname_transitive_provider_at_pin_does_not_fail() {
+    let repo = Repo::new();
+
+    let mut audit = at_release("audit", "4.1.4", 17);
+    audit.package.subpkg = "lib".into();
+    audit
+        .deps
+        .provides
+        .insert(Capability::soname("libaudit.so.1"), ProvideAttrs::default());
+
+    let mut pam = at_release("linux-pam", "1.7.2", 1);
+    pam.deps
+        .requires
+        .insert(Capability::soname("libaudit.so.1"), String::new());
+
+    repo.publish(&audit);
+    repo.publish(&pam);
+    repo.install(&audit);
+    repo.install(&pam);
+    repo.provisional(&[("audit", "4.1.4", 17), ("linux-pam", "1.7.2", 1)]);
+
+    // Bare sweep.
+    let bare = repo.upgrade(&[]);
+    let bare_out = ok(&bare);
+    assert!(!bare_out.contains("upgrade:"), "bare no-op: {bare_out}");
+
+    // Scoped upgrade of the transitively-pulled provider.
+    let scoped = repo.upgrade(&["audit/lib"]);
+    let scoped_out = ok(&scoped);
+    let scoped_err = String::from_utf8_lossy(&scoped.stderr);
+    assert!(!scoped_out.contains("upgrade:"), "audit/lib at pin: {scoped_out}");
+    assert!(
+        !scoped_err.contains(">4.1.4"),
+        "the exact reported failure must be gone: {scoped_err}"
+    );
+}
+
+/// `--provisional` targets the staged pins even when a blessed `pins.json`
+/// names an older build; the default prefers the blessed pins.
+#[test]
+fn provisional_flag_selects_staged_over_blessed() {
+    let repo = Repo::new();
+    repo.publish(&at_release("curl", "8.20.0", 1)); // blessed
+    repo.publish(&at_release("curl", "8.21.0", 5)); // staged
+    repo.install(&at_release("curl", "8.20.0", 1));
+    repo.blessed(&[("curl", "8.20.0", 1)]);
+    repo.provisional(&[("curl", "8.21.0", 5)]);
+
+    // Default: blessed pin == installed -> no-op.
+    let default_out = ok(&repo.upgrade(&["curl"]));
+    assert!(!default_out.contains("upgrade:"), "blessed is a no-op: {default_out}");
+
+    // --provisional: converge onto the staged 8.21.0.
+    let prov_out = ok(&repo.upgrade(&["--provisional", "curl"]));
+    assert!(prov_out.contains("upgrade:"), "provisional upgrades: {prov_out}");
+    assert!(prov_out.contains("8.21.0"), "onto staged 8.21.0: {prov_out}");
+}
+
+/// Scoped upgrade of a name that is not installed is refused -- upgrade
+/// converges installed packages, it does not install fresh names.
+#[test]
+fn scoped_upgrade_of_uninstalled_name_errors() {
+    let repo = Repo::new();
+    repo.publish(&at_release("wget", "1.25", 1));
+    repo.provisional(&[("wget", "1.25", 1)]);
+
+    let out = repo.upgrade(&["wget"]);
+    assert!(!out.status.success(), "upgrade of uninstalled name must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("not installed"), "clear message: {stderr}");
+}

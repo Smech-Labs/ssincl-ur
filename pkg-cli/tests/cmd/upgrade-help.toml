@@ -12,6 +12,7 @@ Arguments:
 Options:
       --dry-run                    Compute plan only; do not apply
       --json                       Emit JSON output instead of human text
+      --provisional                Converge onto the staged provisional pins (provisional_pins.json) instead of the blessed current pins (pins.json)
       --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
       --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]
       --payload-dir <PAYLOAD_DIR>  Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.

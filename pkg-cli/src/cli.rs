@@ -231,6 +231,12 @@ pub struct UpgradeArgs {
     pub names: Vec<String>,
     #[arg(long, help = "Compute plan only; do not apply")]
     pub dry_run: bool,
+    #[arg(
+        long,
+        help = "Converge onto the staged provisional pins (provisional_pins.json) \
+                instead of the blessed current pins (pins.json)"
+    )]
+    pub provisional: bool,
 }
 
 #[derive(Args, Debug)]

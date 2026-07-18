@@ -2,8 +2,76 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 80
-last_updated = "2026-07-01"
+last_updated = "2026-07-18"
 notes = """
+
+2026-07-18: pin-based `pkg upgrade` -- convergence onto the repo's named
+current pointer, replacing the N-V-R version-greater semantics.
+
+The bug (live FHS dogfood VM): `pkg upgrade` (bare AND scoped) failed on
+effectively every package with `no candidate satisfies '>VERSION'` -- a
+strict `>version` constraint the RESOLVER synthesized from Goal::Upgrade
+(pkg-resolve src/resolver.rs::upgrade_goal, the
+`format!(">{}", highest_installed.package.version)` NoCandidate arm,
+~line 364). urlinux advances almost entirely by RELEASE at a stable
+version (the "rebuild = N-V-R only" policy), so a version-greater can
+never be satisfied and even audit/lib-already-at-pin errored.
+
+Fix -- pkg-cli lane ONLY (pkg-resolve / pkg-install UNTOUCHED, their
+tests stay green): cmd/upgrade.rs no longer emits Goal::Upgrade at all.
+It reads the PINNED current N-V-R for each target from the pointer-aware
+current index and drives
+Goal::Install(PackageSpec::exact(id, pinned_version)), reusing the
+install engine. Already-at-pin = clean no-op (exact version matches the
+installed one); an older installed version moves to the pin; a lower pin
+converges DOWN (the openssl 3.5.6-over-4.0.1 pointer discipline); nothing
+fabricates a version comparison. Bare upgrade = every installed id;
+scoped requires the name already be installed (upgrade converges
+installed packages, never installs a fresh name); an id the pointer no
+longer names is skipped, never errored (a bare sweep must not fail on it).
+
+Pins / provisional_pins are BOTH pre-existing REPO artifacts (not
+invented here): metadata/pins.json (blessed, release-signed) and
+metadata/provisional_pins.json (staged, stage-signed), schema
+{"pins":{name:{version,release}}} -- one current N-V-R per package NAME.
+Client-side consumption is new: common/repo.rs::load_current_tiered
+implements the documented client order (docs/design/repo.md:204)
+pins.json -> provisional_pins.json -> targets.json -> sole-or-refuse;
+load_from_pins selects, per pinned (name, version, release), every subpkg
+pkg-meta on disk (release-exact). New `--provisional` flag on `upgrade`
+skips the blessed tier so the caller deliberately converges onto the
+staged leading edge. common/mod.rs::current_repo_for_upgrade routes the
+local-FS pointer through the tiered loader; the remote/TUF arm resolves
+through the signed targets.json pointer (repo-server re-rolls it to the
+current/provisional set, so for a stage repo without pins.json blessed ==
+provisional). Fetching a distinct blessed pins.json over TUF and
+selecting from archive.json is a documented follow-up.
+
+Tests: tests/upgrade_pins.rs (7, driving the real `pkg` binary against a
+local canonical repo carrying pin files) -- no-op-at-pin, older->pinned
+version move, converge-down-to-pin, bare full-set with no `>` synthesis,
+soname-transitive provider at pin (the audit/linux-pam reported shape),
+--provisional staged-over-blessed, scoped-not-installed refusal.
+common/repo.rs unit tests (5) -- pinned-N-V-R-only, release-exact match,
+blessed-over-provisional tiering, targets.json fallback, unbuilt-pin
+omission. Trycmd upgrade-help snapshot updated for --provisional.
+
+Host smoke (live Base+Common repos at :8082, full current set loaded into
+a temp state): `upgrade audit/lib`, `upgrade grep sed`, `upgrade
+linux-pam` all exit 0 with an empty plan (nothing to do) -- the reported
+`>4.1.4` / `>3.12` / `>1.7.2` errors are GONE.
+
+FINDING (out of lane -- surfaced, not fixed): bare `upgrade` over the
+WHOLE current set now reaches the dependency walk and exposes a genuine
+broken package: linux-kernel-stable/dev 7.1.3-4 (Common) carries an
+autodep `interp:drgn` require (from a shipped
+tools/testing/selftests/damon/drgn_dump_damon_status.py) that nothing
+provides. It was masked before because bare upgrade died at the first
+Goal::Upgrade's `>version` synthesis. Needs a linux-kernel-stable recipe
+fix (the selftest .py should not generate a runtime interp autodep); not
+a pkg-cli issue.
+
+---
 
 2026-07-01: `pkg provenance` -- buildroot-attestation consumer.
   verify (3ca58ad3): stub->record, sig over canonical body, output

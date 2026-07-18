@@ -90,6 +90,79 @@ pub fn load_current(repo_dir: &Path) -> Result<CurrentLoad, Error> {
     Ok(CurrentLoad { index, ambiguous })
 }
 
+/// Tiered current-pointer resolution for `pkg upgrade`, honoring the
+/// documented client order (`docs/design/repo.md`): the blessed,
+/// release-signed `metadata/pins.json` wins, then the stage-signed
+/// `metadata/provisional_pins.json`, then the `metadata/targets.json` TUF
+/// pointer, then sole-or-refuse (see [`load_current`]).
+///
+/// `provisional = true` skips the blessed tier so the caller deliberately
+/// converges onto the staged leading edge (`provisional_pins.json`), matching
+/// `pkg upgrade --provisional`.
+///
+/// A pin file (`{ "pins": { name: { version, release } } }`) names one current
+/// N-V-R per package *name*; every subpkg of that name at that N-V-R is the
+/// current set. Pins carry no ambiguity -- they are the authoritative pointer.
+pub fn load_current_tiered(repo_dir: &Path, provisional: bool) -> Result<CurrentLoad, Error> {
+    let meta = repo_dir.join("metadata");
+    if !provisional {
+        let pins = meta.join("pins.json");
+        if pins.is_file() {
+            return Ok(CurrentLoad {
+                index: load_from_pins(repo_dir, &pins)?,
+                ambiguous: BTreeMap::new(),
+            });
+        }
+    }
+    let prov = meta.join("provisional_pins.json");
+    if prov.is_file() {
+        return Ok(CurrentLoad {
+            index: load_from_pins(repo_dir, &prov)?,
+            ambiguous: BTreeMap::new(),
+        });
+    }
+    load_current(repo_dir)
+}
+
+/// Build a current-only [`RepoIndex`] from a pin file. Each pin names a current
+/// N-V-R for a package *name*; we walk the full on-disk tree and keep, for
+/// every subpkg id whose name is pinned, only the candidate at the pinned
+/// `(version, release)`. A pinned name with no matching build on disk is
+/// omitted (the repo lags -- the pin will resolve once the build lands),
+/// never errored, since a pin is name-level rather than a concrete target key.
+fn load_from_pins(repo_dir: &Path, pins_path: &Path) -> Result<RepoIndex, Error> {
+    #[derive(serde::Deserialize)]
+    struct PinFile {
+        pins: BTreeMap<String, PinEntry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct PinEntry {
+        version: String,
+        release: u32,
+    }
+    let bytes = std::fs::read(pins_path).map_err(|e| Error::Io {
+        path: pins_path.to_path_buf(),
+        source: e,
+    })?;
+    let pf: PinFile = serde_json::from_slice(&bytes).map_err(|e| Error::Manifest {
+        path: pins_path.to_path_buf(),
+        source: Box::new(e),
+    })?;
+    let full = load(repo_dir)?;
+    let mut idx = RepoIndex::new();
+    for id in full.ids() {
+        let Some(pin) = pf.pins.get(&id.name) else {
+            continue;
+        };
+        for m in full.candidates(id) {
+            if m.package.version == pin.version && m.package.release == pin.release {
+                idx.insert(m.clone());
+            }
+        }
+    }
+    Ok(idx)
+}
+
 /// Read `metadata/targets.json` (a signed TUF `targets` envelope) and index
 /// only the pkg-meta paths it names -- the current set. A named pkg-meta
 /// missing from disk is a repo inconsistency and errors loudly rather than
@@ -421,6 +494,115 @@ mod tests {
         assert!(loaded
             .ambiguous
             .contains_key(&pkg_resolve::PackageId::new("openssl", "bin")));
+    }
+
+    fn write_pins(root: &Path, file: &str, pins: &[(&str, &str, u32)]) {
+        let entries: Vec<String> = pins
+            .iter()
+            .map(|(n, v, r)| format!("\"{n}\":{{\"version\":\"{v}\",\"release\":{r}}}"))
+            .collect();
+        let json = format!("{{\"pins\":{{{}}}}}", entries.join(","));
+        let meta = root.join("metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join(file), json).unwrap();
+    }
+
+    fn at_rel(name: &str, ver: &str, release: u32) -> Manifest {
+        let mut m = fixture(name, ver);
+        m.package.release = release;
+        m
+    }
+
+    #[test]
+    fn load_from_pins_keeps_only_pinned_nvr_per_name() {
+        // Two builds of openssl on disk; the pin names the lower one. The
+        // pin-file loader keeps exactly the pinned N-V-R, mirroring the
+        // targets.json pointer discipline -- release included.
+        let tmp = tempfile::tempdir().unwrap();
+        write_canonical(tmp.path(), &at_rel("openssl", "3.5.6", 14));
+        write_canonical(tmp.path(), &at_rel("openssl", "4.0.1", 1));
+        write_pins(tmp.path(), "provisional_pins.json", &[("openssl", "3.5.6", 14)]);
+
+        let loaded = load_current_tiered(tmp.path(), true).unwrap();
+        let id = pkg_resolve::PackageId::new("openssl", "bin");
+        let cands = loaded.index.candidates(&id);
+        assert_eq!(cands.len(), 1, "only the pinned N-V-R is current");
+        assert_eq!(cands[0].package.version, "3.5.6");
+        assert_eq!(cands[0].package.release, 14);
+        assert!(loaded.ambiguous.is_empty());
+    }
+
+    #[test]
+    fn load_from_pins_matches_release_not_just_version() {
+        // Same version, two releases on disk; the pin names release 17. A
+        // version-only match would wrongly keep both -- the loader must key on
+        // the full (version, release).
+        let tmp = tempfile::tempdir().unwrap();
+        write_canonical(tmp.path(), &at_rel("audit", "4.1.4", 16));
+        write_canonical(tmp.path(), &at_rel("audit", "4.1.4", 17));
+        write_pins(tmp.path(), "provisional_pins.json", &[("audit", "4.1.4", 17)]);
+
+        let loaded = load_current_tiered(tmp.path(), false).unwrap();
+        let id = pkg_resolve::PackageId::new("audit", "bin");
+        let cands = loaded.index.candidates(&id);
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].package.release, 17);
+    }
+
+    #[test]
+    fn tiered_prefers_blessed_pins_over_provisional() {
+        // Both pin files present; the default (blessed) tier follows pins.json,
+        // and --provisional follows provisional_pins.json.
+        let tmp = tempfile::tempdir().unwrap();
+        write_canonical(tmp.path(), &at_rel("curl", "8.20.0", 1));
+        write_canonical(tmp.path(), &at_rel("curl", "8.21.0", 5));
+        write_pins(tmp.path(), "pins.json", &[("curl", "8.20.0", 1)]);
+        write_pins(tmp.path(), "provisional_pins.json", &[("curl", "8.21.0", 5)]);
+        let id = pkg_resolve::PackageId::new("curl", "bin");
+
+        let blessed = load_current_tiered(tmp.path(), false).unwrap();
+        assert_eq!(blessed.index.candidates(&id)[0].package.version, "8.20.0");
+
+        let staged = load_current_tiered(tmp.path(), true).unwrap();
+        assert_eq!(staged.index.candidates(&id)[0].package.version, "8.21.0");
+    }
+
+    #[test]
+    fn tiered_falls_back_to_targets_pointer_without_pin_files() {
+        // No pin files -> the tiered loader defers to load_current, which reads
+        // the targets.json pointer.
+        let tmp = tempfile::tempdir().unwrap();
+        write_canonical(tmp.path(), &fixture("libfoo", "1.0.0"));
+        write_targets_pointer(tmp.path(), &["pkgs/libfoo/bin/1.0.0/1/x86_64/pkg-meta"]);
+        let loaded = load_current_tiered(tmp.path(), false).unwrap();
+        let id = pkg_resolve::PackageId::new("libfoo", "bin");
+        assert_eq!(loaded.index.candidates(&id).len(), 1);
+    }
+
+    #[test]
+    fn load_from_pins_omits_unbuilt_pinned_name() {
+        // A pin naming a name with no matching build on disk is skipped (the
+        // repo lags the registry), not errored -- unlike a targets.json target
+        // key, a name-level pin tolerates a not-yet-landed build.
+        let tmp = tempfile::tempdir().unwrap();
+        write_canonical(tmp.path(), &at_rel("bash", "5.3", 13));
+        write_pins(
+            tmp.path(),
+            "provisional_pins.json",
+            &[("bash", "5.3", 13), ("ghost", "9.9", 1)],
+        );
+        let loaded = load_current_tiered(tmp.path(), true).unwrap();
+        assert_eq!(
+            loaded.index.candidates(&pkg_resolve::PackageId::new("bash", "bin")).len(),
+            1
+        );
+        assert!(
+            loaded
+                .index
+                .candidates(&pkg_resolve::PackageId::new("ghost", "bin"))
+                .is_empty(),
+            "an unbuilt pinned name is omitted, not errored"
+        );
     }
 
     #[test]

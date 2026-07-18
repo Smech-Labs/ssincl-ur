@@ -89,6 +89,31 @@ pub fn current_repo(ctx: &Ctx) -> Result<CurrentRepo, Error> {
     }
 }
 
+/// Like [`current_repo`], but tiered for `pkg upgrade`: the local-FS pointer
+/// honors the documented client order `pins.json` (blessed) ->
+/// `provisional_pins.json` (staged) -> `targets.json` -> sole-or-refuse.
+/// `provisional = true` deliberately skips the blessed tier and converges onto
+/// the staged leading edge (`pkg upgrade --provisional`).
+///
+/// The remote/TUF arm resolves through the signed `targets.json` pointer, which
+/// repo-server re-rolls to the current (provisional) pin set on every
+/// registry-pin change -- so for a stage repo that carries no blessed
+/// `pins.json`, `targets.json` already answers "current" and provisional and
+/// blessed coincide. Fetching a distinct blessed `pins.json` over TUF and
+/// selecting from `archive.json` is a follow-up; the signed pointer stays
+/// authoritative here.
+pub fn current_repo_for_upgrade(ctx: &Ctx, provisional: bool) -> Result<CurrentRepo, Error> {
+    if ctx.repo_url.is_empty() && ctx.tuf_root.is_empty() {
+        let l = repo::load_current_tiered(&ctx.repo_dir, provisional)?;
+        Ok(CurrentRepo { index: l.index, ambiguous: l.ambiguous })
+    } else {
+        Ok(CurrentRepo {
+            index: repo_index_inner(ctx, false)?,
+            ambiguous: std::collections::BTreeMap::new(),
+        })
+    }
+}
+
 /// Refuse loudly when `id` has no current pointer and several N-V-Rs
 /// coexist on disk (see [`CurrentRepo`]). A no-op for an unambiguous or
 /// pointer-backed repo.
