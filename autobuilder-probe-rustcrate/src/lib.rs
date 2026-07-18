@@ -491,10 +491,7 @@ impl Probe for RustcrateProbe {
         // Available deps: scan the sysroot's rustlib dir on the host (plan
         // time); rustc reads them at the in-sandbox path.
         let available = match &env.sysroot {
-            Some(root) => match scan_staged_deps(&rustlib_lib_dir(root, &triple)) {
-                Ok(a) => a,
-                Err(e) => return failing_plan(source_tree, env, format!("scan sysroot: {e}")),
-            },
+            Some(root) => scan_staged_deps(&rustlib_lib_dir(root, &triple)),
             None => Default::default(),
         };
         let opts = PlanOptions {
@@ -614,7 +611,7 @@ impl Probe for RustcrateProbe {
             .resolve_target(&env.arch);
         let triple = target_triple(&env.arch);
         let available = match &env.sysroot {
-            Some(root) => scan_staged_deps(&rustlib_lib_dir(root, &triple)).ok()?,
+            Some(root) => scan_staged_deps(&rustlib_lib_dir(root, &triple)),
             None => Default::default(),
         };
         let libdir = insandbox_rustlib_lib_dir(&triple);

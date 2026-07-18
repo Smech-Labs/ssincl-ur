@@ -119,10 +119,8 @@ fn compute_requires(
         return Vec::new();
     };
     let manifest = manifest.resolve_target(arch);
-    // Best-effort, as the rest of this fn: an ambiguous sysroot already failed
-    // the build at plan time, so there is no second warning to add here.
     let available = sysroot
-        .and_then(|s| scan_staged_deps(&rustlib_lib_dir(s, triple)).ok())
+        .map(|s| scan_staged_deps(&rustlib_lib_dir(s, triple)))
         .unwrap_or_default();
     let opts = PlanOptions {
         lib_dir: insandbox_rustlib_lib_dir(triple),

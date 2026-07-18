@@ -22,11 +22,4 @@ pub enum Error {
     /// The resolved graph is not a DAG.
     #[error("dependency cycle detected involving crate {0:?}")]
     Cycle(String),
-
-    /// Two token-variants of one crate are staged in the same sysroot. Which
-    /// one `--extern` binds would otherwise be `read_dir` order, i.e. chance:
-    /// either an arbitrary ABI links silently, or rustc rejects it far from
-    /// the cause. Refuse the plan instead.
-    #[error("crate {ident:?} is staged at conflicting tokens {tokens:?}: the build sysroot is inconsistent")]
-    AmbiguousStagedDep { ident: String, tokens: Vec<String> },
 }
