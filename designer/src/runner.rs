@@ -1428,15 +1428,25 @@ impl Runner {
                     return Ok(Step::Idle);
                 }
             }
-            // Dedup: an identical rebuild (same recipe path -> same
-            // N-V-R) must not stack a second pending proposal on the
-            // first. The target is already Proposed; hand the caller the
-            // existing proposal rather than piling on a duplicate.
+            // Dedup: an identical rebuild (same recipe path AND same
+            // content digest) must not stack a second pending proposal
+            // on the first. The target is already Proposed; hand the
+            // caller the existing proposal rather than piling on a
+            // duplicate. Keyed on the digest too because the candidate
+            // editor rewrites in place: on path alone an edited rebuild
+            // dedups against the pre-edit proposal, which then stays
+            // pinned to bytes no longer on disk and the target can never
+            // promote (promote::refuse_on_content_drift).
             let recipe_path_str = recipe_path.to_string_lossy();
-            if let Some(existing) = self
+            let built_digest = self
                 .journal
-                .pending_proposal_for_target_recipe(&target.id, &recipe_path_str)?
-            {
+                .get_attempt(&attempt_id)?
+                .and_then(|a| a.recipe_digest);
+            if let Some(existing) = self.journal.pending_proposal_for_target_recipe(
+                &target.id,
+                &recipe_path_str,
+                built_digest.as_deref(),
+            )? {
                 eprintln!(
                     "designer: {} already has a pending proposal for this recipe; \
                      not filing a duplicate",
@@ -1456,11 +1466,19 @@ impl Runner {
                 });
             }
             let rationale = self.proposal_rationale(&target, &attempt_id, &run_id_str)?;
-            let proposal_id = self.journal.propose_promotion(&NewProposal {
-                target_id: target.id.clone(),
-                winning_attempt_id: attempt_id.clone(),
-                rationale,
-            })?;
+            let (proposal_id, superseded) =
+                self.journal.propose_promotion_superseding(&NewProposal {
+                    target_id: target.id.clone(),
+                    winning_attempt_id: attempt_id.clone(),
+                    rationale,
+                })?;
+            for old in &superseded {
+                eprintln!(
+                    "designer: {} rebuilt from edited content; withdrew stale proposal {}",
+                    target.name,
+                    old.as_str(),
+                );
+            }
             self.journal
                 .advance_target_state(&target.id, TargetState::Proposed)?;
             // Best-effort manifest scan: each Pass artifact's
@@ -4593,6 +4611,70 @@ recipe_path = "/abs/libxcrypt"
             runner.journal.get_target(&target.id).unwrap().unwrap().state,
             TargetState::Proposed,
             "dedup path advances state, not strand in Building",
+        );
+    }
+
+    #[test]
+    fn finalize_pass_supersedes_proposal_when_candidate_was_edited_in_place() {
+        // The candidate editor rewrites a recipe at the SAME path. On a
+        // path-only dedup the edited rebuild folded into the pre-edit
+        // proposal, which stayed pinned to bytes no longer on disk --
+        // promote's content-drift gate then refused it forever, and no
+        // rebuild could clear it. The rebuild must supersede instead.
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(socket.clone(), vec![]);
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let (_cid, target) = runner.pick_next_target().unwrap().unwrap();
+        let candidate = tmp.path().join("candidates/m4/01CAND00000000000000000000");
+        std::fs::create_dir_all(&candidate).unwrap();
+        let recipe_toml = candidate.join("recipe.toml");
+        std::fs::write(&recipe_toml, "[recipe]\nname = \"m4\"\nrelease = 1\n").unwrap();
+        let recipe = candidate.to_string_lossy().into_owned();
+
+        let (f1, o1) = passing_inflight(&runner, &target, &recipe, "01RUN0000000000000000000A");
+        let p1 = match runner.finalize_attempt(f1, o1).unwrap() {
+            Step::Proposed { proposal_id, .. } => proposal_id,
+            other => panic!("expected Proposed, got {other:?}"),
+        };
+
+        // Operator edits the candidate in place and rebuilds.
+        std::fs::write(&recipe_toml, "[recipe]\nname = \"m4\"\nrelease = 2\n").unwrap();
+        runner
+            .journal
+            .advance_target_state(&target.id, TargetState::Building)
+            .unwrap();
+        let (f2, o2) = passing_inflight(&runner, &target, &recipe, "01RUN0000000000000000000B");
+        let p2 = match runner.finalize_attempt(f2, o2).unwrap() {
+            Step::Proposed { proposal_id, .. } => proposal_id,
+            other => panic!("expected Proposed, got {other:?}"),
+        };
+        assert_ne!(p2, p1, "edited content files a fresh proposal, not the stale one");
+
+        let pending = runner
+            .journal
+            .list_proposals_by_state(crate::model::ProposalState::Pending)
+            .unwrap();
+        assert_eq!(pending.len(), 1, "the stale proposal is withdrawn, not stacked");
+        assert_eq!(pending[0].id, p2);
+        assert_eq!(
+            runner.journal.get_proposal(&p1).unwrap().unwrap().state,
+            crate::model::ProposalState::Withdrawn,
+            "pre-edit proposal is superseded",
+        );
+        // The surviving proposal must vouch for what is on disk now --
+        // this is exactly what promote's drift gate compares.
+        let winner = runner
+            .journal
+            .get_attempt(&pending[0].winning_attempt_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            winner.recipe_digest.as_deref(),
+            Some(crate::promote::recipe_dir_digest(&candidate).unwrap().as_str()),
+            "surviving proposal is pinned to the current bytes",
         );
     }
 

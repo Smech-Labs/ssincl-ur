@@ -1832,6 +1832,46 @@ impl Journal {
         Ok(id)
     }
 
+    /// File a promotion proposal, withdrawing any still-`pending`
+    /// proposal on the same target in the same transaction. Returns the
+    /// new id plus the superseded ones so the caller can log the repair.
+    ///
+    /// A target must never carry two live proposals: the older one is
+    /// pinned to a superseded candidate, and approving it would land
+    /// bytes the newest build never vouched for. The runner files
+    /// through here so a rebuild of edited content supersedes rather
+    /// than stacking, whatever path put the target back in `building`.
+    pub fn propose_promotion_superseding(
+        &self,
+        new: &NewProposal,
+    ) -> Result<(ProposalId, Vec<ProposalId>), Error> {
+        let id = ProposalId::new();
+        let now = now_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        let superseded = Self::withdraw_pending_for_target_tx(
+            &tx,
+            &new.target_id,
+            &now,
+            "system:supersede",
+            "superseded by a rebuild of edited candidate content",
+        )?;
+        tx.execute(
+            "INSERT INTO proposals (id, target_id, winning_attempt_id, rationale, state, \
+                                    created_at, decided_at, decided_by, decision_note) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, NULL)",
+            params![
+                &id,
+                &new.target_id,
+                &new.winning_attempt_id,
+                &new.rationale,
+                ProposalState::Pending.as_str(),
+                &now,
+            ],
+        )?;
+        tx.commit()?;
+        Ok((id, superseded))
+    }
+
     pub fn get_proposal(&self, id: &ProposalId) -> Result<Option<Proposal>, Error> {
         self.conn
             .query_row(
@@ -1858,24 +1898,35 @@ impl Journal {
     }
 
     /// The most recent pending proposal for `target_id` whose winning
-    /// attempt was built from `recipe_path`, if any. An identical
-    /// rebuild (same recipe -> same N-V-R) must not stack a second
-    /// pending proposal on the first; the runner consults this before
-    /// filing a promotion proposal so duplicate same-N-V-R proposals
-    /// never accumulate.
+    /// attempt was built from `recipe_path` *and* from the same bytes
+    /// (`recipe_digest`), if any. An identical rebuild must not stack a
+    /// second pending proposal on the first; the runner consults this
+    /// before filing a promotion proposal so duplicate proposals never
+    /// accumulate.
+    ///
+    /// The digest is part of the key because the candidate editor
+    /// rewrites a recipe in place: path alone would dedup an edited
+    /// rebuild against the pre-edit proposal, pinning the proposal to
+    /// bytes that no longer exist on disk and leaving the target
+    /// permanently unpromotable (`refuse_on_content_drift`). Matching
+    /// on `IS` rather than `=` keeps NULL semantics honest -- a
+    /// pre-migration attempt with no digest never dedups against a
+    /// digested one, so the runner supersedes instead, and the fresh
+    /// proposal is one the promote gate can actually verify.
     pub fn pending_proposal_for_target_recipe(
         &self,
         target_id: &TargetId,
         recipe_path: &str,
+        recipe_digest: Option<&str>,
     ) -> Result<Option<ProposalId>, Error> {
         self.conn
             .query_row(
                 "SELECT p.id FROM proposals p \
                       JOIN attempts a ON a.id = p.winning_attempt_id \
                  WHERE p.target_id = ?1 AND p.state = 'pending' \
-                       AND a.recipe_path = ?2 \
+                       AND a.recipe_path = ?2 AND a.recipe_digest IS ?3 \
                  ORDER BY p.created_at DESC LIMIT 1",
-                params![target_id, recipe_path],
+                params![target_id, recipe_path, recipe_digest],
                 |row| row.get::<_, ProposalId>(0),
             )
             .optional()
