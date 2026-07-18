@@ -23,7 +23,7 @@
 use std::fs;
 use std::path::Path;
 
-use autobuilder_core::{BuildEnv, PathPattern, Probe, RustCrateType};
+use autobuilder_core::{BuildEnv, PathPattern, Probe, RustCrateType, intree_content_digest};
 use autobuilder_crate::{
     CargoManifest, DepArtifact, PlanOptions, find_workspace_package, insandbox_rustlib_lib_dir,
     parse_manifest_in_workspace, plan_bin_crate_with_externs, plan_single_crate_with_externs,
@@ -127,6 +127,17 @@ fn build_script_rel(manifest: &autobuilder_crate::CargoManifest, host_src: &Path
         return Some("build.rs".to_string());
     }
     None
+}
+
+/// The crate's source identity for `compute_token`. Without it the token
+/// ignores source content, so a crate rebuilt at a static version reuses its
+/// `.rlib` filename with a new rustc SVH and every built consumer wedges on
+/// `E0463`. The member dir, not the recipe's `[[source]] sha256` -- the
+/// self-hosted crates share one workspace tarball. `edition` rides along: it
+/// changes how the same bytes compile and is inherited from outside the dir.
+fn source_identity(host_src: &Path, manifest: &CargoManifest) -> Option<String> {
+    let tree = intree_content_digest(host_src).ok()?;
+    Some(format!("{tree}+edition={}", manifest.edition.as_deref().unwrap_or("")))
 }
 
 /// The cargo environment a build script reads. v0 targets x86_64-linux-gnu
@@ -513,7 +524,7 @@ impl Probe for RustcrateProbe {
             &manifest,
             &available,
             &env.rustc_version,
-            None,
+            source_identity(host_src, &manifest).as_deref(),
             &env.rust_features,
             !env.rust_no_default_features,
             &opts,
@@ -612,7 +623,7 @@ impl Probe for RustcrateProbe {
             &manifest,
             &available,
             &env.rustc_version,
-            None,
+            source_identity(host_src, &manifest).as_deref(),
             &env.rust_features,
             !env.rust_no_default_features,
             &opts,
@@ -836,6 +847,81 @@ mod tests {
         let a = meta_for("1.96.1-3");
         let b = meta_for("1.97.0-1");
         assert_ne!(a, b, "a rustc epoch must flip the metadata token");
+    }
+
+    /// The `-C metadata=` token baked into a crate's build phase.
+    fn metadata_token(src: &Path, staging: &Path) -> String {
+        let env = BuildEnv {
+            arch: "x86_64".to_string(),
+            staging: staging.to_path_buf(),
+            sysroot: None,
+            libdir: "lib".to_string(),
+            rustc_version: "1.97.0-1".to_string(),
+            ..Default::default()
+        };
+        let plan = RustcrateProbe.build_plan(src, &env);
+        let Phase::Build(c) = plan.phases.last().unwrap() else { panic!("no build phase") };
+        let i = c.args.iter().position(|a| a == "-C").unwrap();
+        c.args[i + 1].strip_prefix("metadata=").unwrap().to_string()
+    }
+
+    #[test]
+    fn source_content_flows_into_the_metadata_token() {
+        // The wedge this guards against: name/version/features/deps/rustc were
+        // the whole token, so a crate built from a mutable tree at a static
+        // version kept one token across source edits. The rebuilt .rlib reused
+        // the filename with a new rustc SVH, already-built consumers still
+        // resolved it by name, and rustc rejected it as E0463 -- while
+        // existence-only convergence never rebuilt them.
+        let staging = TempDir::new().unwrap();
+        let tok = |td: &TempDir| metadata_token(td.path(), staging.path());
+
+        let base_td = lib_crate("");
+        let base = tok(&base_td);
+
+        // An identity, not a nonce: identical inputs must reproduce it, or
+        // every build would be a spurious ABI break.
+        assert_eq!(base, tok(&lib_crate("")), "identical source must reproduce the token");
+
+        let edited = lib_crate("");
+        write(&edited.path().join("src/lib.rs"), "pub fn f() {}\npub fn g() {}\n");
+        assert_ne!(base, tok(&edited), "an edited source file must flip the token");
+
+        let added = lib_crate("");
+        write(&added.path().join("src/extra.rs"), "pub mod extra;\n");
+        assert_ne!(base, tok(&added), "an added source file must flip the token");
+    }
+
+    #[test]
+    fn workspace_inherited_edition_flows_into_the_metadata_token() {
+        // edition changes how the same bytes compile, and a workspace member
+        // inherits it from the root manifest -- which sits OUTSIDE the member
+        // dir the content digest walks. Without folding it in, two crates with
+        // byte-identical sources but different editions would collide.
+        let staging = TempDir::new().unwrap();
+
+        let ws_member = |edition: &str| -> TempDir {
+            let td = TempDir::new().unwrap();
+            write(
+                &td.path().join("Cargo.toml"),
+                &format!("[workspace.package]\nversion = \"1.0.0\"\nedition = \"{edition}\"\n"),
+            );
+            write(
+                &td.path().join("member/Cargo.toml"),
+                "[package]\nname = \"demo\"\nversion.workspace = true\nedition.workspace = true\n",
+            );
+            write(&td.path().join("member/src/lib.rs"), "pub fn f() {}\n");
+            td
+        };
+
+        let a = ws_member("2021");
+        let b = ws_member("2024");
+        // Member dirs are byte-identical; only the root manifest differs.
+        assert_ne!(
+            metadata_token(&a.path().join("member"), staging.path()),
+            metadata_token(&b.path().join("member"), staging.path()),
+            "an inherited edition change must flip the metadata token"
+        );
     }
 
     #[test]

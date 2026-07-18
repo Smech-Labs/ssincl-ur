@@ -2,8 +2,35 @@ phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
 progress_pct = 92
-last_updated = "2026-07-13"
+last_updated = "2026-07-18"
 notes = """
+2026-07-18 (source content now folds into the metadata token): the probe passed
+None for compute_token's source_checksum, so the token covered only
+rustc/name/version/features/dep_tokens. The self-hosted crates build from one
+mutable workspace tarball at a static version, so a crate whose source changed
+kept its token: the rebuilt .rlib reused its filename with a new rustc SVH,
+already-built consumers still resolved it by name, and rustc rejected it as
+E0463 "can't find crate". The rustlib: provides/requires pair carries that same
+token, so the solver compared equal and could not see the drift, and
+existence-only convergence never rebuilt the consumers. Live wedge:
+rust-pkg-lua 0.0.2-1 (built 05:42:48) against pkg_format SVH 9c36..., then
+rust-pkg-format 0.0.2-1 rebuilt 25s later to SVH 039e... under the same N-V-R;
+4 Common recipes failed to exhaustion and 24 more blocked behind them. New
+source_identity() hashes the member source dir via
+autobuilder_core::intree_content_digest at plan time (after build-stage
+patches, so a patch-only change counts) and folds in the resolved edition,
+which is inherited from the workspace root outside the hashed dir and is
+otherwise absent from the token. Deliberately NOT the recipe [[source]]
+sha256: every self-hosted recipe pins the same workspace tarball, so that
+digest is identical across all of them. Verified against the live tree:
+pkg-format 6f76b0081d1f101a -> cc2d6966d9c3cb11, stable across runs. 2 new
+tests (source_content_flows_into_the_metadata_token,
+workspace_inherited_edition_flows_into_the_metadata_token), both confirmed to
+FAIL without the fix. 25 tests total. NOTE: every rustlib token changes, so
+this lands with a release-bump wave across the rustlib recipes; old N-V-Rs
+stay resolvable meanwhile, and a consumer rebuilt ahead of its dep fails loud
+with UnresolvedDependency rather than silently.
+
 2026-07-13 (VALIDATED LIVE -- bin crate root at src/bin/<name>.rs): bin_build_plan
 hardcoded src/main.rs as the crate root, so a lib+bin package whose executable
 lives at src/bin/<name>.rs (boot-manager: src/lib.rs + src/bin/boot-manager.rs, a
