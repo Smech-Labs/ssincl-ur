@@ -62,11 +62,12 @@ When a package emits both `bin` and `data`, the autobuilder adds an implicit sam
 
 Per-package classify overrides can introduce new subpackages or reassign files.
 
-### `python`: interpreter-requiring scripts in an otherwise-compiled package
+### Interpreter-requiring scripts in an otherwise-compiled package
 
 A compiled package that also ships a stray Python helper hands its whole `bin`
 a runtime `interp:/usr/bin/python3` requirement, so installing the C program
-drags in an interpreter. Split the script into a `python` subpackage:
+drags in an interpreter. Split the script out, naming the subpackage after the
+interpreter it pulls in:
 
 ```toml
 [[classify.prepend]]
@@ -77,11 +78,22 @@ target = "python"
 The interp dependency follows the script, `bin` stays interpreter-free, and
 whoever wants the script installs `<name>/python` and accepts python3 with it.
 
-`data` is *not* the place for this, even though unclassified Python content
-otherwise lands there: `bin` implicitly Requires `data` (above), so the
-interpreter dependency would come straight back transitively. The same
-reasoning applies to any other interpreter -- name the subpackage after the
-interpreter it pulls in.
+| Subpkg | Split out when `bin` would otherwise require |
+|---|---|
+| `python` | `/usr/bin/python3` |
+| `perl` | `/usr/bin/perl` |
+| `bash` | `/usr/bin/bash` |
+| `lua` | `/usr/bin/lua` |
+
+Plain `#!/bin/sh` scripts are the exception and do not warrant a split: `sh` is
+present on any usable system. Note that `bash` is what currently *provides*
+`/usr/bin/sh`, so splitting a bash-specific script buys nothing today -- it
+matters for a minimal composition that would rather satisfy `sh` from a
+lighter shell and not carry bash at all.
+
+`data` is *not* the place for any of these, even though unclassified script
+content otherwise lands there: `bin` implicitly Requires `data` (above), so the
+interpreter dependency would come straight back transitively.
 
 Each subpackage's `arch` is detected from its file contents, not inherited from the package-level arch. A subpackage with no arch-specific binary content (`doc`, `man`, `lang/<L>`, pure data) is emitted as `noarch`. See [`arch.md`](arch.md) for the detection rule.
 
