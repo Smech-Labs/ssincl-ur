@@ -338,9 +338,12 @@ fn buildrs_prologue(
     s
 }
 
-/// The full `sh -c` orchestration for a lib build with a build script: the
+/// The full `sh -c` orchestration for a build with a build script: the
 /// [`buildrs_prologue`] (compile + run build.rs, capture cfg/link/env) then the
-/// crate compile with the base args plus the captured `@cfg.args`.
+/// crate compile with the base args plus the captured `@cfg.args`. `out_flag` /
+/// `out_value` are the output spec, which is the only thing that differs
+/// between the two consumers: `--out-dir <rustlib dir>` for a library,
+/// `-o <staging>/usr/bin/<name>` for a binary.
 #[allow(clippy::too_many_arguments)]
 fn buildrs_script(
     base_args: &[String],
@@ -349,7 +352,8 @@ fn buildrs_script(
     arch: &str,
     triple: &str,
     bs_path: &str,
-    out_dir: &str,
+    out_flag: &str,
+    out_value: &str,
     crate_root: &str,
     manifest_dir: &str,
 ) -> String {
@@ -357,9 +361,10 @@ fn buildrs_script(
     // Compile the crate with the base args + the captured cfgs/link flags.
     let base = base_args.iter().map(|a| shq(a)).collect::<Vec<_>>().join(" ");
     s.push_str(&format!(
-        "/usr/bin/rustc {} @\"$BS/cfg.args\" --out-dir {} {}\n",
+        "/usr/bin/rustc {} @\"$BS/cfg.args\" {} {} {}\n",
         base,
-        shq(out_dir),
+        out_flag,
+        shq(out_value),
         shq(crate_root),
     ));
     s
@@ -379,8 +384,10 @@ fn canonical_env(env: &BuildEnv) -> Vec<(String, String)> {
 impl RustcrateProbe {
     /// Build plan for a binary crate: compile `--crate-type bin` linking the
     /// staged dependency crates, output the executable to `/usr/bin/<name>`.
-    /// `build.rs` in a bin crate is not yet supported (a failing plan surfaces
-    /// it) -- ca-trust, the first consumer, has none.
+    /// A `build.rs` is driven exactly as the library path drives it -- same
+    /// prologue, same captured cfg/link/env -- differing only in the output
+    /// spec (`-o <binpath>` rather than `--out-dir`). pkg-cli is the first bin
+    /// consumer with one: it bakes the release version into `pkg --version`.
     #[allow(clippy::too_many_arguments)]
     fn bin_build_plan(
         &self,
@@ -388,7 +395,7 @@ impl RustcrateProbe {
         env: &BuildEnv,
         manifest: &CargoManifest,
         available: &BTreeMap<String, DepArtifact>,
-        _triple: &str,
+        triple: &str,
         opts: &PlanOptions,
         host_src: &Path,
     ) -> BuildPlan {
@@ -403,13 +410,6 @@ impl RustcrateProbe {
             Ok(p) => p,
             Err(e) => return failing_plan(source_tree, env, format!("plan bin crate: {e}")),
         };
-        if build_script_rel(manifest, host_src).is_some() {
-            return failing_plan(
-                source_tree,
-                env,
-                "bin crate with a build.rs is not yet supported".to_string(),
-            );
-        }
         let bindir = env.staging.join("usr/bin");
         let binpath = bindir.join(&plan.bin_name).display().to_string();
         let mkdir = Command::new("/usr/bin/mkdir").arg("-p").arg(bindir.display().to_string());
@@ -421,13 +421,45 @@ impl RustcrateProbe {
             .clone()
             .unwrap_or_else(|| bin_crate_root_rel(host_src, &plan.bin_name));
         let crate_root = source_tree.join(&crate_root_rel).display().to_string();
-        let build = Phase::Build(
-            Command::new("/usr/bin/rustc").args(plan.args).arg("-o").arg(binpath).arg(crate_root),
-        );
+        // The in-sandbox crate dir: build.rs cwd + CARGO_MANIFEST_DIR + the
+        // build-script scratch root. Under `[build] subdir` this is
+        // /build/<subdir>, not the /build mount root.
+        let manifest_dir = source_tree.display().to_string();
+        // A build script must be compiled and run before the crate compile so
+        // its rustc-cfg/link/env directives reach rustc. Static phases cannot
+        // pipe between commands, so that becomes one sh orchestration -- the
+        // same one the library path uses.
+        let build = match build_script_rel(manifest, host_src) {
+            Some(bs_rel) => {
+                let bs_path = source_tree.join(&bs_rel).display().to_string();
+                let script = buildrs_script(
+                    &plan.args,
+                    &plan.build_script_args,
+                    manifest,
+                    &env.arch,
+                    triple,
+                    &bs_path,
+                    "-o",
+                    &binpath,
+                    &crate_root,
+                    &manifest_dir,
+                );
+                Phase::Build(Command::new("/bin/sh").arg("-c").arg(script))
+            }
+            None => Phase::Build(
+                Command::new("/usr/bin/rustc").args(plan.args).arg("-o").arg(binpath).arg(crate_root),
+            ),
+        };
+        // CARGO_PKG_*/CARGO_CFG_*/etc. ride in the plan-level env for the same
+        // reason the library path puts them there: the build script's OWN
+        // compile reads env!() at compile time, which a later export inside the
+        // orchestration cannot retroactively supply.
+        let mut plan_env = canonical_env(env);
+        plan_env.extend(cargo_build_env(manifest, &env.arch, triple, &manifest_dir));
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
             phases: vec![Phase::Configure(mkdir), build],
-            env: canonical_env(env),
+            env: plan_env,
             net: NetMode::None,
             sysroot: env.sysroot.clone(),
             work_dir: None,
@@ -561,7 +593,7 @@ impl Probe for RustcrateProbe {
         let build_phase = match build_script_rel(&manifest, host_src) {
             Some(bs_rel) => {
                 let bs_path = source_tree.join(&bs_rel).display().to_string();
-                let script = buildrs_script(&plan.args, &plan.build_script_args, &manifest, &env.arch, &triple, &bs_path, &out_dir, &crate_root, &manifest_dir);
+                let script = buildrs_script(&plan.args, &plan.build_script_args, &manifest, &env.arch, &triple, &bs_path, "--out-dir", &out_dir, &crate_root, &manifest_dir);
                 Phase::Build(Command::new("/bin/sh").arg("-c").arg(script))
             }
             None => Phase::Build(
@@ -1339,6 +1371,88 @@ mod tests {
             RustcrateProbe.owned_files(td.path()),
             vec![PathPattern::new("/usr/lib/rustlib/**")]
         );
+    }
+
+    #[test]
+    fn bin_crate_with_a_build_rs_is_orchestrated_like_a_lib() {
+        // pkg-cli (urlinux 0.0.4) is the first bin consumer with a build.rs:
+        // it bakes the release version into `pkg --version`. This used to
+        // return a failing plan ("bin crate with a build.rs is not yet
+        // supported"), which blocked the whole Model R chain on its last
+        // target. The bin path now runs the same prologue as the lib path and
+        // differs only in the output spec.
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n",
+        );
+        write(&td.path().join("src/main.rs"), "fn main() {}\n");
+        write(&td.path().join("build.rs"), "fn main() {}\n");
+
+        let sysroot = TempDir::new().unwrap();
+        let staging = TempDir::new().unwrap();
+        let env = env_with_sysroot(sysroot.path(), staging.path());
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+
+        let build = plan
+            .phases
+            .iter()
+            .find_map(|p| match p {
+                Phase::Build(c) => Some(c),
+                _ => None,
+            })
+            .expect("a build phase");
+        let script = build.args.last().cloned().unwrap_or_default();
+
+        // Not a failing plan, and genuinely the build.rs orchestration.
+        assert!(!script.contains("not yet supported"), "still refused: {script}");
+        assert!(script.contains("build_script_build"), "no build.rs prologue: {script}");
+        // The captured directives feed the crate compile...
+        assert!(script.contains("@\"$BS/cfg.args\""), "cfg.args not applied: {script}");
+        // ...which emits a binary, not a rustlib dir.
+        // shq single-quotes the path, so match the quoted form the script emits.
+        let binpath = staging.path().join("usr/bin/demo").display().to_string();
+        assert!(
+            script.contains(&format!("-o '{binpath}'")),
+            "wrong output spec: {script}"
+        );
+        assert!(!script.contains("--out-dir"), "bin must not use --out-dir: {script}");
+
+        // CARGO_PKG_* must be plan-level: the build script's own compile reads
+        // env!() at compile time, before any export inside the orchestration.
+        assert!(
+            plan.env.iter().any(|(k, v)| k == "CARGO_PKG_NAME" && v == "demo"),
+            "CARGO_PKG_NAME missing from plan env: {:?}",
+            plan.env
+        );
+    }
+
+    #[test]
+    fn bin_crate_without_a_build_rs_still_compiles_directly() {
+        // The no-build.rs bin path must stay a plain rustc invocation -- no
+        // shell orchestration, no regression for ca-trust / boot-manager.
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+        );
+        write(&td.path().join("src/main.rs"), "fn main() {}\n");
+
+        let sysroot = TempDir::new().unwrap();
+        let staging = TempDir::new().unwrap();
+        let env = env_with_sysroot(sysroot.path(), staging.path());
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+
+        let build = plan
+            .phases
+            .iter()
+            .find_map(|p| match p {
+                Phase::Build(c) => Some(c),
+                _ => None,
+            })
+            .expect("a build phase");
+        assert_eq!(build.program, Path::new("/usr/bin/rustc"), "should be a direct rustc call");
+        assert!(build.args.iter().any(|a| a == "-o"));
     }
 
     #[test]
