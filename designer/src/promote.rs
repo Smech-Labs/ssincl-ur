@@ -70,6 +70,17 @@ pub fn resolve_registry_for_proposal(
     let closure = journal
         .get_closure(&target.closure_id)?
         .ok_or(Error::NotImplemented("promote: target closure row missing"))?;
+    resolve_registry_for_closure(set, &closure)
+}
+
+/// The registry root + name a closure's promotions land in. Split out
+/// of `resolve_registry_for_proposal` so a closure-scoped flush can
+/// resolve the same destination without routing through one of its
+/// proposals.
+pub fn resolve_registry_for_closure(
+    set: &RegistrySet,
+    closure: &crate::rows::Closure,
+) -> Result<(PathBuf, String), Error> {
     let closure_registry = closure.registry.as_deref();
     let name = set.name_for(closure_registry).ok_or_else(|| Error::ConfigInvalid {
         field: "closure.registry",

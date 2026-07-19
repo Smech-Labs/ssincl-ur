@@ -231,6 +231,16 @@ pub fn handle_request(
                 closure_reap(st, name)
             })
         }
+        ("POST", ["closures", name, "stage-mode"]) => {
+            guarded(state, auth_header, Role::Curator, |_claims, st| {
+                closure_stage_mode(st, name, &body_json)
+            })
+        }
+        ("POST", ["closures", name, "flush"]) => {
+            guarded(state, auth_header, Role::Curator, |_claims, st| {
+                closure_flush(st, name)
+            })
+        }
         ("POST", ["suggestions", id, "accept"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
                 suggestion_accept(st, claims, id, &body_json)
@@ -359,7 +369,75 @@ fn closure_json(c: &crate::rows::Closure) -> Value {
         "note": c.note,
         "reaped_at": c.reaped_at,
         "updated_at": c.updated_at,
+        "stage_mode": c.stage_mode,
     })
+}
+
+/// Toggle staged promotion for a closure. Idempotent: setting the mode
+/// to what it already is succeeds, so an operator double-click is not
+/// an error. Never touches target states -- turning the mode off leaves
+/// staged targets `Accepted` for an explicit flush. See
+/// docs/design/staged-promotion.md.
+fn closure_stage_mode(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
+    let Some(enabled) = body.get("enabled").and_then(|v| v.as_bool()) else {
+        return HttpResponse::err(400, "missing required boolean field \"enabled\"");
+    };
+    let journal = state.journal();
+    if let Some(r) = require_closure(&journal, name) {
+        return r;
+    }
+    match journal.set_closure_stage_mode(name, enabled) {
+        Ok(c) => HttpResponse::ok(json!({ "closure": closure_json(&c) })),
+        Err(e) => HttpResponse::err(409, e.to_string()),
+    }
+}
+
+/// Flush a closure's staged batch to canonical as one all-or-nothing
+/// operation. Runs no promotion gates: each member cleared every gate
+/// at accept time against these same candidate bytes.
+fn closure_flush(state: &ApiState, name: &str) -> HttpResponse {
+    let journal = state.journal();
+    let closure = match journal.closure_by_name(name) {
+        Ok(Some(c)) => c,
+        Ok(None) => return HttpResponse::err(404, format!("closure {name:?} not found")),
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    };
+    let (root, registry) =
+        match crate::promote::resolve_registry_for_closure(&state.registry_set, &closure) {
+            Ok(v) => v,
+            Err(e) => {
+                return HttpResponse::err(
+                    400,
+                    format!(
+                        "flush refused: {e}; configure the registry in \
+                         data/designer/config.toml and restart"
+                    ),
+                )
+            }
+        };
+    match crate::promote::flush_closure(&journal, &root, &closure.id) {
+        Ok(o) => {
+            drop(journal);
+            let woken = wake_after(state);
+            HttpResponse::ok(json!({
+                "closure": name,
+                "registry": registry,
+                "flushed": o.flushed,
+                "held": o.held.iter().map(|h| json!({
+                    "name": h.name,
+                    "reason": h.reason,
+                })).collect::<Vec<_>>(),
+                "files_copied": o.files_copied,
+                "registry_updated": o.registry_updated,
+                "rebuild_requests": o.rebuild_requests.iter().map(|r| json!({
+                    "suggester_name": r.suggester_name,
+                    "reason": r.reason,
+                })).collect::<Vec<_>>(),
+                "designer_woken": woken,
+            }))
+        }
+        Err(e) => HttpResponse::err(409, e.to_string()),
+    }
 }
 
 fn wake_after(state: &ApiState) -> bool {
@@ -2164,6 +2242,117 @@ mod tests {
         let r = post(&st, "/designer/v1/closures/stage1/resume", Role::Curator, "{}");
         assert_eq!(r.status, 200);
         assert_eq!(r.body["closure"]["state"], "active");
+    }
+
+    #[test]
+    fn viewer_cannot_toggle_stage_mode_or_flush() {
+        let st = state_with(Some("dev"));
+        seed_closure_row(&st, "stage1");
+        let m = post(
+            &st,
+            "/designer/v1/closures/stage1/stage-mode",
+            Role::Viewer,
+            r#"{"enabled":true}"#,
+        );
+        assert_eq!(m.status, 403);
+        let f = post(&st, "/designer/v1/closures/stage1/flush", Role::Viewer, "{}");
+        assert_eq!(f.status, 403);
+    }
+
+    #[test]
+    fn curator_toggles_stage_mode_idempotently() {
+        let st = state_with(Some("dev"));
+        seed_closure_row(&st, "stage1");
+        let on = post(
+            &st,
+            "/designer/v1/closures/stage1/stage-mode",
+            Role::Curator,
+            r#"{"enabled":true}"#,
+        );
+        assert_eq!(on.status, 200, "body: {}", on.body);
+        assert_eq!(on.body["closure"]["stage_mode"], true);
+        // Idempotent: a double-click is not an error.
+        let again = post(
+            &st,
+            "/designer/v1/closures/stage1/stage-mode",
+            Role::Curator,
+            r#"{"enabled":true}"#,
+        );
+        assert_eq!(again.status, 200);
+        assert_eq!(again.body["closure"]["stage_mode"], true);
+        let off = post(
+            &st,
+            "/designer/v1/closures/stage1/stage-mode",
+            Role::Curator,
+            r#"{"enabled":false}"#,
+        );
+        assert_eq!(off.status, 200);
+        assert_eq!(off.body["closure"]["stage_mode"], false);
+    }
+
+    #[test]
+    fn stage_mode_requires_the_enabled_field() {
+        let st = state_with(Some("dev"));
+        seed_closure_row(&st, "stage1");
+        let r = post(
+            &st,
+            "/designer/v1/closures/stage1/stage-mode",
+            Role::Curator,
+            "{}",
+        );
+        assert_eq!(r.status, 400);
+    }
+
+    #[test]
+    fn stage_mode_and_flush_on_unknown_closure_are_404() {
+        let st = state_with(Some("dev"));
+        let m = post(
+            &st,
+            "/designer/v1/closures/ghost/stage-mode",
+            Role::Curator,
+            r#"{"enabled":true}"#,
+        );
+        assert_eq!(m.status, 404);
+        let f = post(&st, "/designer/v1/closures/ghost/flush", Role::Curator, "{}");
+        assert_eq!(f.status, 404);
+    }
+
+    #[test]
+    fn flush_refuses_when_no_registry_is_configured() {
+        // Same "refuse, don't guess" contract as approve: with no
+        // canonical root there is nowhere to write the batch.
+        let st = state_with(Some("dev"));
+        seed_closure_row(&st, "stage1");
+        let r = post(&st, "/designer/v1/closures/stage1/flush", Role::Curator, "{}");
+        assert_eq!(r.status, 400, "body: {}", r.body);
+        assert!(
+            r.body["error"].as_str().unwrap().contains("flush refused"),
+            "body: {}",
+            r.body
+        );
+    }
+
+    #[test]
+    fn flush_with_nothing_staged_reports_an_empty_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("recipes/base");
+        std::fs::create_dir_all(root.join("recipes")).unwrap();
+        let mut st = state_with(Some("base"));
+        let mut cfg = crate::config::Config::default_for_init();
+        cfg.registries = vec![crate::config::RegistryRoot {
+            name: "base".into(),
+            root: root.to_str().unwrap().into(),
+            consumes: vec![],
+            stage_repo: Some("Base".into()),
+        }];
+        st.registry_set = cfg.registry_set();
+        seed_closure_row(&st, "stage1");
+
+        let r = post(&st, "/designer/v1/closures/stage1/flush", Role::Curator, "{}");
+        assert_eq!(r.status, 200, "body: {}", r.body);
+        assert_eq!(r.body["flushed"].as_array().unwrap().len(), 0);
+        assert_eq!(r.body["held"].as_array().unwrap().len(), 0);
+        assert_eq!(r.body["registry"], "base");
     }
 
     #[test]
