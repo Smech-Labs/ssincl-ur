@@ -37,6 +37,11 @@ pub struct FilesystemPublisher {
     /// absent, the on-disk layout is just data + pkg-meta + runs
     /// (no TUF metadata).
     tuf_signers: BTreeMap<String, Arc<pkg_tuf::Signer>>,
+    /// Per-stage-repo consume edge, as repo names, highest-precedence consumed
+    /// repo first. Published into the repo's own pins pointer so a client can
+    /// order its chain from the repos themselves rather than being told the
+    /// layering out of band. Empty for a root repo.
+    consumes: BTreeMap<String, Vec<String>>,
     /// One global lock serialises every disk-touching method
     /// across all repos. v0 acceptable; revisit when write
     /// contention shows up in real traffic.
@@ -57,8 +62,29 @@ impl FilesystemPublisher {
         FilesystemPublisher {
             roots: roots.into_iter().collect(),
             tuf_signers: BTreeMap::new(),
+            consumes: BTreeMap::new(),
             write_lock: Mutex::new(()),
         }
+    }
+
+    /// Record each stage repo's consume edge, lowered from the registry
+    /// consume graph to repo names.
+    pub fn with_consume_edges(
+        mut self,
+        registries: &[crate::config::RegistryConfig],
+        stage_repos: &[StageRepoConfig],
+    ) -> Self {
+        for cfg in stage_repos {
+            let Some(registry) = &cfg.realizes else {
+                continue;
+            };
+            let consumed =
+                crate::config::consumed_repo_names_for(registries, stage_repos, registry);
+            if !consumed.is_empty() {
+                self.consumes.insert(cfg.name.clone(), consumed);
+            }
+        }
+        self
     }
 
     pub fn with_tuf_signer(
@@ -305,7 +331,11 @@ impl StageRepoPublisher for FilesystemPublisher {
         if gated.is_empty() {
             return Ok(());
         }
-        let pinset = pins_to_pinset(&gated);
+        let mut pinset = pins_to_pinset(&gated);
+        // Restate the edge on every roll we know it for; leaving it None would
+        // preserve whatever is on disk, which is right for a repo we have no
+        // configured edge for but wrong for one whose edge just changed.
+        pinset.consumes = self.consumes.get(stage_repo.as_str()).cloned();
         let repo = Repo::open(root).map_err(repo_server_err)?;
         // Empty-layer publish: writes provisional_pins.json + rolls TUF to
         // hash-pin it, without touching pkgs/ or data/ (the reconcile path).
@@ -413,6 +443,7 @@ fn pins_to_pinset(pins: &BTreeMap<String, (String, u32)>) -> repo_server::PinSet
                 )
             })
             .collect(),
+        consumes: None,
     }
 }
 

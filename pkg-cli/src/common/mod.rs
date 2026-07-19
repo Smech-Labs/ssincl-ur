@@ -224,15 +224,15 @@ pub fn build_chain(ctx: &Ctx, provisional: bool) -> Result<chain::RepoChain, Err
         }
         let mut repos = Vec::new();
         for (url, root) in ctx.repo_url.iter().zip(&ctx.tuf_root) {
-            repos.push(remote_chain_repo(url.clone(), url, root)?);
+            repos.push(remote_chain_repo(url.clone(), url, root)?.0);
         }
         return Ok(chain::RepoChain::new(repos));
     }
 
     if !ctx.configured.is_empty() {
-        let mut repos = Vec::new();
+        let mut built: Vec<(chain::ChainRepo, Vec<String>)> = Vec::new();
         for cfg in &ctx.configured {
-            repos.push(match (&cfg.url, &cfg.path) {
+            built.push(match (&cfg.url, &cfg.path) {
                 (Some(url), _) => {
                     let root = cfg.tuf_root.as_ref().ok_or_else(|| {
                         Error::InvalidArg(format!("repo {} has url but no tuf_root", cfg.name))
@@ -248,21 +248,40 @@ pub fn build_chain(ctx: &Ctx, provisional: bool) -> Result<chain::RepoChain, Err
                 }
             });
         }
+
+        // Re-order using each repo's OWN attested edge where it publishes one.
+        // The repos know their layering; the local config is a fallback for
+        // repos that do not declare it, and must not override a repo that does.
+        let mut cfgs = ctx.configured.clone();
+        for cfg in &mut cfgs {
+            if let Some((_, attested)) = built.iter().find(|(r, _)| r.name == cfg.name) {
+                if !attested.is_empty() {
+                    cfg.consumes = attested.clone();
+                }
+            }
+        }
+        let ordered = repos::order(cfgs).map_err(|e| Error::InvalidArg(e.to_string()))?;
+        let mut by_name: std::collections::BTreeMap<String, chain::ChainRepo> =
+            built.into_iter().map(|(r, _)| (r.name.clone(), r)).collect();
+        let repos: Vec<chain::ChainRepo> = ordered
+            .iter()
+            .filter_map(|c| by_name.remove(&c.name))
+            .collect();
         return Ok(chain::RepoChain::new(repos));
     }
 
-    Ok(chain::RepoChain::new(vec![local_chain_repo(
-        "local".to_string(),
-        &ctx.repo_dir,
-        provisional,
-    )?]))
+    Ok(chain::RepoChain::new(vec![
+        local_chain_repo("local".to_string(), &ctx.repo_dir, provisional)?.0,
+    ]))
 }
 
+/// Returns the repo plus the consume edge it attests to (empty when it
+/// publishes none).
 fn local_chain_repo(
     name: String,
     dir: &std::path::Path,
     provisional: bool,
-) -> Result<chain::ChainRepo, Error> {
+) -> Result<(chain::ChainRepo, Vec<String>), Error> {
     // Tiered pointer resolution builds the current set FROM the pins, so a
     // name published at several N-V-Rs resolves to the pinned one. Going
     // through load_current instead would drop such a name as ambiguous and
@@ -276,7 +295,10 @@ fn local_chain_repo(
     let pins = pins
         .or_else(|| read_pins(&meta.join("provisional_pins.json")))
         .unwrap_or_else(|| chain::pins_from_index(&index));
-    Ok(chain::ChainRepo { name, index, pins })
+    let consumes = std::fs::read(meta.join("provisional_pins.json"))
+        .map(|b| chain::parse_consumes(&b))
+        .unwrap_or_default();
+    Ok((chain::ChainRepo { name, index, pins }, consumes))
 }
 
 fn read_pins(path: &std::path::Path) -> Option<chain::Pins> {
@@ -287,21 +309,25 @@ fn remote_chain_repo(
     name: String,
     url: &str,
     root_path: &std::path::Path,
-) -> Result<chain::ChainRepo, Error> {
+) -> Result<(chain::ChainRepo, Vec<String>), Error> {
     let index = remote_index_one(url, root_path, false)?;
-    // The pin file is a hash-pinned target, so it arrives verified through the
-    // same signature chain as the manifests. A repo that predates it falls
-    // back to the pointer-derived current set.
-    let pins = remote_pins(url, root_path)
-        .unwrap_or(None)
+    // The pin file is a hash-pinned target, so it and the consume edge it
+    // carries arrive verified through the same signature chain as the
+    // manifests. A repo that predates it falls back to the pointer-derived
+    // current set and no edge.
+    let raw = remote_pins_bytes(url, root_path).unwrap_or(None);
+    let pins = raw
+        .as_deref()
+        .and_then(chain::parse_pins)
         .unwrap_or_else(|| chain::pins_from_index(&index));
-    Ok(chain::ChainRepo { name, index, pins })
+    let consumes = raw.as_deref().map(chain::parse_consumes).unwrap_or_default();
+    Ok((chain::ChainRepo { name, index, pins }, consumes))
 }
 
-fn remote_pins(
+fn remote_pins_bytes(
     url: &str,
     root_path: &std::path::Path,
-) -> Result<Option<chain::Pins>, Error> {
+) -> Result<Option<Vec<u8>>, Error> {
     let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
         path: root_path.to_path_buf(),
         source,
@@ -314,7 +340,7 @@ fn remote_pins(
     let Ok(bytes) = client.fetch_target_bytes(&view, repo_server_pins_key()) else {
         return Ok(None);
     };
-    Ok(chain::parse_pins(&bytes))
+    Ok(Some(bytes))
 }
 
 fn repo_server_pins_key() -> &'static str {

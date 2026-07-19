@@ -493,6 +493,7 @@ fn pins(entries: &[(&str, &str, u64)]) -> PinSet {
                 )
             })
             .collect(),
+        consumes: None,
     }
 }
 
@@ -528,6 +529,88 @@ fn publish_with_pins_writes_provisional_pins_and_targets_it() {
         sha256_hex(&on_disk)
     );
     assert_eq!(tgt["length"].as_u64(), Some(on_disk.len() as u64));
+}
+
+#[test]
+fn consumes_edge_is_published_and_hash_pinned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    let mut pinset = pins(&[("acl", "2.3.2", 7)]);
+    pinset.consumes = Some(vec!["Base".to_string()]);
+    repo.publish_layer(&[], Some(&pinset), Some(&signer)).unwrap();
+
+    let doc = read_json(&tmp.path().join(PROVISIONAL_PINS_FILE));
+    assert_eq!(doc["consumes"][0].as_str(), Some("Base"));
+    // The pin map still describes only this repo's own contents.
+    assert_eq!(doc["pins"]["acl"]["version"].as_str(), Some("2.3.2"));
+    assert!(doc["pins"].get("Base").is_none());
+
+    // It rides the same signature chain as the pins themselves.
+    let targets = read_json(&tmp.path().join("metadata/targets.json"));
+    let on_disk = std::fs::read(tmp.path().join(PROVISIONAL_PINS_FILE)).unwrap();
+    assert_eq!(
+        targets["signed"]["targets"][PROVISIONAL_PINS_FILE]["hashes"]["sha256"]
+            .as_str()
+            .unwrap(),
+        sha256_hex(&on_disk)
+    );
+}
+
+// A pins reconcile that does not restate the edge must not drop the repo out
+// of its stack.
+#[test]
+fn consumes_edge_survives_a_pins_roll_that_omits_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    let mut first = pins(&[("acl", "2.3.2", 7)]);
+    first.consumes = Some(vec!["Base".to_string()]);
+    repo.publish_layer(&[], Some(&first), Some(&signer)).unwrap();
+
+    let second = pins(&[("acl", "2.3.2", 8)]);
+    assert!(second.consumes.is_none());
+    repo.publish_layer(&[], Some(&second), Some(&signer)).unwrap();
+
+    let doc = read_json(&tmp.path().join(PROVISIONAL_PINS_FILE));
+    assert_eq!(doc["pins"]["acl"]["release"].as_u64(), Some(8));
+    assert_eq!(doc["consumes"][0].as_str(), Some("Base"));
+}
+
+// A root repo consumes nothing, and must not gain the key -- the bytes (and
+// so the TUF hash) stay exactly as they were before the edge existed.
+#[test]
+fn repo_with_no_edge_omits_the_key_entirely() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    repo.publish_layer(&[], Some(&pins(&[("acl", "2.3.2", 7)])), Some(&signer))
+        .unwrap();
+
+    let doc = read_json(&tmp.path().join(PROVISIONAL_PINS_FILE));
+    assert!(doc.get("consumes").is_none());
+}
+
+// Some(vec![]) is an explicit clear, distinct from None (preserve).
+#[test]
+fn empty_consumes_clears_a_previously_published_edge() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    let mut first = pins(&[("acl", "2.3.2", 7)]);
+    first.consumes = Some(vec!["Base".to_string()]);
+    repo.publish_layer(&[], Some(&first), Some(&signer)).unwrap();
+
+    let mut second = pins(&[("acl", "2.3.2", 7)]);
+    second.consumes = Some(Vec::new());
+    repo.publish_layer(&[], Some(&second), Some(&signer)).unwrap();
+
+    let doc = read_json(&tmp.path().join(PROVISIONAL_PINS_FILE));
+    assert!(doc.get("consumes").is_none());
 }
 
 #[test]

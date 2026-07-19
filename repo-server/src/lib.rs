@@ -189,6 +189,16 @@ pub struct PublishItem {
 #[derive(Debug, Clone, Default)]
 pub struct PinSet {
     pub current: BTreeMap<String, Nvr>,
+    /// The repos this repo sits on top of, by repo name, highest-precedence
+    /// consumed repo first. `None` preserves whatever the last roll published,
+    /// so a plain pins reconcile never drops the edge; `Some` sets it (an
+    /// empty vec clears it).
+    ///
+    /// This is a repo-level fact published alongside the pin map, not part of
+    /// it: the map still describes only this repo's own contents. Consumers
+    /// need the edge to resolve a name across the stack, and it is the one
+    /// thing they cannot derive from any repo's contents.
+    pub consumes: Option<Vec<String>>,
 }
 
 /// A version-release pair -- the value side of a [`PinSet`] entry.
@@ -1136,11 +1146,20 @@ fn target_payload_custom(manifest_bytes: &[u8]) -> Option<serde_json::Value> {
 }
 
 /// Serialize a [`PinSet`] to the on-disk `provisional_pins.json` bytes:
-/// `{"schema":1,"pins":{"<name>":{"version":"..","release":N}, ..}}`.
+/// `{"schema":1,"pins":{"<name>":{"version":"..","release":N}, ..}}`, plus a
+/// top-level `"consumes":[..]` when this repo declares one.
+///
+/// `consumes` is added as a sibling key rather than a new file because both
+/// readers ignore unknown top-level keys, so an existing client sees no
+/// change: the file is already a hash-pinned target inside `targets.json` and
+/// so already arrives signature-verified. The key is omitted entirely when
+/// empty, keeping the bytes (and therefore the TUF hash) identical to before
+/// for a repo that consumes nothing.
+///
 /// Deterministic (`serde_json::Map` keeps a stable order) so the TUF hash is
 /// stable for a given pin map. Built as a `serde_json::Value` to avoid a
 /// serde-derive dependency, matching `target_payload_custom`.
-fn provisional_pins_bytes(pins: &PinSet) -> Vec<u8> {
+fn provisional_pins_bytes(pins: &PinSet, consumes: &[String]) -> Vec<u8> {
     let mut map = serde_json::Map::new();
     for (name, nvr) in &pins.current {
         let mut entry = serde_json::Map::new();
@@ -1151,8 +1170,29 @@ fn provisional_pins_bytes(pins: &PinSet) -> Vec<u8> {
     let mut doc = serde_json::Map::new();
     doc.insert("schema".to_string(), serde_json::Value::from(1u32));
     doc.insert("pins".to_string(), serde_json::Value::Object(map));
+    if !consumes.is_empty() {
+        doc.insert(
+            "consumes".to_string(),
+            serde_json::Value::from(consumes.to_vec()),
+        );
+    }
     serde_json::to_vec(&serde_json::Value::Object(doc))
         .expect("serde_json::to_vec of an owned Value map is infallible")
+}
+
+/// The consume edge the last roll published, so a pins reconcile that does not
+/// restate it keeps it rather than silently dropping the repo out of its stack.
+fn read_disk_consumes(root: &Path) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(root.join(PROVISIONAL_PINS_FILE)) else {
+        return Vec::new();
+    };
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Vec::new();
+    };
+    doc.get("consumes")
+        .and_then(|c| c.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default()
 }
 
 /// Load the cold history index (`archive.json`) as a target map. Absent -> an
@@ -1462,7 +1502,11 @@ fn roll_tuf_metadata(
 
     // Record the current-version pointer as a hash-pinned target when supplied.
     if let Some(pins) = pins {
-        let bytes = provisional_pins_bytes(pins);
+        let consumes = match &pins.consumes {
+            Some(c) => c.clone(),
+            None => read_disk_consumes(root),
+        };
+        let bytes = provisional_pins_bytes(pins, &consumes);
         let pins_path = root.join(PROVISIONAL_PINS_FILE);
         repo_layout::atomic_write(&pins_path, &bytes).map_err(|source| Error::Io {
             path: pins_path.clone(),

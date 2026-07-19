@@ -365,6 +365,7 @@ fn reconcile_pins(args: &[String]) -> Result<(), Error> {
     // Apply: a signer-bearing publisher -- provisional_pins.json is a TUF
     // target that needs a stage key.
     let publisher = FilesystemPublisher::from_stage_repo_configs(&cfg.stage_repos)
+        .with_consume_edges(&cfg.registries, &cfg.stage_repos)
         .with_tuf_signers_from_configs(&cfg.stage_repos)?;
     let stats = reconcile_all(&cfg, &publisher);
     println!(

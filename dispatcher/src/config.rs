@@ -465,6 +465,35 @@ impl Config {
     pub fn consumed_repo_roots(&self, registry: &str) -> Vec<PathBuf> {
         consumed_repo_roots_for(&self.registries, &self.stage_repos, registry)
     }
+
+    /// The same stack as [`Config::consumed_repo_roots`], but as repo *names*
+    /// for publishing into the repo's own metadata. Clients only ever see repo
+    /// names -- the registry names and the registry-to-repo mapping are
+    /// server-private -- so the published edge has to be lowered here.
+    pub fn consumed_repo_names(&self, registry: &str) -> Vec<String> {
+        consumed_repo_names_for(&self.registries, &self.stage_repos, registry)
+    }
+}
+
+/// Repo-name form of [`consumed_repo_roots_for`].
+pub fn consumed_repo_names_for(
+    registries: &[RegistryConfig],
+    stage_repos: &[StageRepoConfig],
+    registry: &str,
+) -> Vec<String> {
+    let graph = registry_graph::ConsumeGraph::build(
+        registries
+            .iter()
+            .map(|r| registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())),
+    )
+    .unwrap_or_default();
+    graph
+        .resolve_stack(registry)
+        .unwrap_or_default()
+        .into_iter()
+        .skip(1)
+        .filter_map(|n| primary_repo_for(stage_repos, &n).map(|s| s.name.clone()))
+        .collect()
 }
 
 /// Ordered published-repo roots the registries `registry` consumes,
