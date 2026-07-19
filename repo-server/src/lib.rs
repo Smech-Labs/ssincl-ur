@@ -183,9 +183,12 @@ pub struct PublishItem {
 /// context). repo-server RECORDS it verbatim into
 /// [`PROVISIONAL_PINS_FILE`]; it never derives a version by max-over-repo.
 /// A pin may name an N-V-R with no build present yet (the repo-lags-registry
-/// case) -- it is carried in the pins file regardless. One pin per name; no
-/// `consume_from` resolution (pins never cross repos). See docs/design/repo.md
-/// "Pins, the current set, and the archive split".
+/// case) -- it is carried in the pins file regardless. One pin per name; the
+/// map never contains a consumed repo's packages and the consume graph is
+/// never resolved into it. The repo's own position in the stack IS published
+/// alongside the map -- see [`PinSet::consumes`], which declares the edge
+/// without resolving it. See docs/design/repo.md "Pins, the current set, and
+/// the archive split".
 #[derive(Debug, Clone, Default)]
 pub struct PinSet {
     pub current: BTreeMap<String, Nvr>,

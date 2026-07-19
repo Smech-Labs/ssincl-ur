@@ -73,7 +73,9 @@ A **pin** is the single current `N-V-R` for a package name `N` within one repo. 
 
 - **Downgrade and upgrade are one operation: "move to current".** A client follows the pin wherever it points, up or down. A pin that resolves below an installed version is a legitimate move, never refused.
 - **One pin per (name, repo).** No "latest stable / latest dev" fan-out; a repo has exactly one current `N-V-R` per name. Stream/channel semantics, if ever wanted, are a higher composition-layer concern, not a repo concept.
-- **Pins never cross repos.** A repo's pins describe only its own contents; the pins file never resolves `consume_from` or the registry consume graph. Cross-repo layering (a stack where one repo overlays another) is resolved by the *consumer* reading each configured repo's pins, not baked into any single repo's file.
+- **Pins never cross repos.** A repo's pin *map* describes only its own contents; it never contains a consumed repo's packages, and the consume graph is never resolved into it. Cross-repo layering (a stack where one repo overlays another) is resolved by the *consumer* reading each configured repo's pins, not baked into any single repo's pin map.
+- **A repo does declare its own position, though.** The pins file carries a top-level `consumes` array naming the repos this one sits on top of, by repo name, highest-precedence consumed repo first. Declaring the edge is not resolving it: the map stays repo-local, and the consumer still does the layering. Without it a client cannot order its chain at all, and has to be told the layering out of band -- per machine, by hand, and silently wrong the moment the server's graph changes. The key is omitted entirely for a root repo, so its bytes (and TUF hash) are unchanged. See "Declaring the consume edge" below.
+- **Convergence is identity, not comparison.** A client follows the pin by asking "is this the artifact the pin names?", never "is this newer than what I have?". Identity is the payload digest, because the N-V-R label is not unique: two repos in a stack publish genuinely different builds under one N-V-R (Base and Common both ship `expect 5.45.4-8`, differing in `bin`, `lib` and `debug`), and a rebuild often reproduces byte-identical payloads across a release bump. So moving between repos at an identical N-V-R is real work, a release bump that changed nothing is not, and a downgrade needs no special case.
 - **The repo lags the registry, deliberately (built-ness gating).** The registry's pin is authoritative, but the pointer only ever names an N-V-R this repo has actually built. So the published pin is the registry-pinned version at its latest *built* release; if the registry has moved the pin to a version this repo has not built at all, the name is omitted from the pointer until that build lands. The pointer never names an unbuilt N-V-R (a consumer that follows it never `404`s) and never a version other than the registry's current pin. The lag closes when the build lands. See "Producing the provisional set" below.
 
 ### `targets.json` (current) vs `archive.json` (history)
@@ -106,6 +108,22 @@ pins.json  ->  provisional_pins.json  ->  derive from targets.json / archive.jso
 ```
 
 The final tier always works because the pin set is a subset of what `targets.json` + `archive.json` already prove; the pin files are an accelerator (and, for `pins.json`, a curation), never an authority exceeding the signed target set.
+
+### Declaring the consume edge
+
+A repo that sits on top of others names them in a top-level `consumes` array alongside its pin map:
+
+```json
+{"schema": 1, "pins": {"openssh": {"version": "10.4p1", "release": 4}}, "consumes": ["Base"]}
+```
+
+- **Repo names, not registry names.** The registry consume graph and the registry-to-repo mapping are server-private; a client only ever sees repos. The producer lowers the graph to repo names before publishing.
+- **Ordered, highest-precedence consumed repo first.** The consumer's chain is this repo, then its `consumes` in order, transitively.
+- **Carried in the pins file rather than a new one**, because that file is already a hash-pinned target inside `targets.json`, so the edge inherits the targets signature and the snapshot/timestamp freshness chain with no new target entry and no TUF schema change. Both existing readers ignore unknown top-level keys, so adding it is backward compatible with clients already deployed.
+- **Omitted entirely when empty.** A root repo's bytes, and therefore its TUF hash, are identical to what they were before the edge existed.
+- **Sticky across rolls.** A pins reconcile that does not restate the edge preserves it; a producer clears it by publishing an explicitly empty list. Otherwise a routine pin update would quietly drop a repo out of its own stack.
+
+The consumer prefers a repo's attested edge over any locally configured layering: a repo that states its own position outranks whatever the client's configuration guesses. Local configuration (`/etc/pkg/repos.d`, `priority`) orders only the repos that declare no edge.
 
 ### Producing the provisional set (reconcile, not max)
 

@@ -182,8 +182,12 @@ One entry per recipe registry the orchestrator walks.
   registry->repo form above (stage/release-repo references, snapshot
   pins, shadow-audit rows) lowers into `registry-graph` when the
   catalog is wired -- it does not replace it. The build side resolves
-  the ordered repo stack through `pkg-sysroot`'s existing first-hit
-  chain (dispatcher `assemble_overlay_repos`); the full
+  the ordered repo stack through `pkg-sysroot`'s first-hit chain
+  (dispatcher `assemble_overlay_repos`), which now shadows on the
+  **name**: the first repo carrying a name owns every subpkg of it, and
+  a subpkg the owning repo lacks is a hard miss rather than a fall-through
+  to a lower repo. That closes the mixed-N-V-R hole the earlier
+  per-`(name, subpkg)` walk left open. The full
   `pkg-resolve::from_overlay` resolver and `[[shadowed]]` manifest rows
   remain deferred.
 - `stage_max` -- bootstrap stage ceiling for this registry. Defaults
