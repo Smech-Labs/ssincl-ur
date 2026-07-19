@@ -59,24 +59,40 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         ids
     };
 
-    let mut goals: Vec<Goal> = Vec::new();
+    // Classify first: a subpkg going away changes what its siblings need to do.
     let mut orphaned: Vec<PackageId> = Vec::new();
+    let mut dropped: Vec<PackageId> = Vec::new();
+    let mut shedding: BTreeSet<String> = BTreeSet::new();
+    let mut converge: Vec<(PackageId, Selected)> = Vec::new();
     for id in &target_ids {
-        let Some(pinned) = chain.pinned(id) else {
-            // Only drop a subpkg when the winning repo demonstrably carries
-            // the pinned build WITHOUT it. An empty subpkg set means the repo
-            // cannot answer for the name at all, which is a reason to hold,
-            // never to remove.
-            let siblings = chain.subpkgs_of(&id.name);
-            if siblings.is_empty() {
-                orphaned.push(id.clone());
-            } else {
-                goals.push(Goal::Remove(id.clone()));
+        match chain.pinned(id) {
+            Some(pinned) => converge.push((id.clone(), Selected::from_manifest(pinned))),
+            None => {
+                // Only drop a subpkg when the winning repo demonstrably carries
+                // the pinned build WITHOUT it. An empty subpkg set means the
+                // repo cannot answer for the name at all, which is a reason to
+                // hold, never to remove.
+                if chain.subpkgs_of(&id.name).is_empty() {
+                    orphaned.push(id.clone());
+                } else {
+                    dropped.push(id.clone());
+                    shedding.insert(id.name.clone());
+                }
             }
-            continue;
-        };
-        let sel = Selected::from_manifest(pinned);
-        if installed_digest.get(id) == Some(&sel.digest) {
+        }
+    }
+
+    let mut goals: Vec<Goal> = dropped.into_iter().map(Goal::Remove).collect();
+    for (id, sel) in converge {
+        let at_pin = installed_digest.get(&id) == Some(&sel.digest);
+        // A sibling of this subpkg is being removed, so the rest of the name
+        // must join the closure even when it is already at the pin: only then
+        // are its requires walked, and only then can a replacement provider be
+        // pulled in. util-linux 2.42.2-8 dropped its own lib subpkg and the
+        // soname moved to a split-out util-linux-lib -- skipping the unchanged
+        // util-linux/bin left nothing to discover that, and the removal failed
+        // as breaking an installed dependent.
+        if at_pin && !shedding.contains(&id.name) {
             continue;
         }
         goals.push(Goal::Converge(sel));

@@ -96,15 +96,23 @@ pub struct CurrentRepo {
 /// [`refuse_ambiguous`] so an ambiguous name fails loudly instead of being
 /// silently maxed. Identical index to [`repo_index_for`] for every path.
 pub fn current_repo(ctx: &Ctx) -> Result<CurrentRepo, Error> {
-    if ctx.repo_url.is_empty() && ctx.tuf_root.is_empty() {
+    if is_bare_local(ctx) {
         let l = repo::load_current(&ctx.repo_dir)?;
-        Ok(CurrentRepo { index: l.index, ambiguous: l.ambiguous })
-    } else {
-        Ok(CurrentRepo {
-            index: repo_index_inner(ctx, false)?,
-            ambiguous: std::collections::BTreeMap::new(),
-        })
+        return Ok(CurrentRepo { index: l.index, ambiguous: l.ambiguous });
     }
+    // Chain-backed: per-repo pins and name-level shadowing. Every command
+    // resolves against the same view -- install and search reading a
+    // different repo set from upgrade is how `pkg install` ended up looking
+    // at an empty /var/lib/urlinux/repo while repos.d was configured.
+    Ok(CurrentRepo {
+        index: build_chain(ctx, false)?.shadowed_index(),
+        ambiguous: std::collections::BTreeMap::new(),
+    })
+}
+
+/// No repo flags and no configured repos: the single local `--repo` dir.
+fn is_bare_local(ctx: &Ctx) -> bool {
+    ctx.repo_url.is_empty() && ctx.tuf_root.is_empty() && ctx.configured.is_empty()
 }
 
 /// Like [`current_repo`], but tiered for `pkg upgrade`: the local-FS pointer
@@ -160,6 +168,15 @@ pub fn repo_index_for_history(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error
 }
 
 fn repo_index_inner(ctx: &Ctx, include_history: bool) -> Result<pkg_resolve::RepoIndex, Error> {
+    if !is_bare_local(ctx) {
+        if !include_history {
+            return Ok(build_chain(ctx, false)?.shadowed_index());
+        }
+        // History spans superseded N-V-Rs, which the pin-backed chain
+        // deliberately does not carry, so fold each configured repo's full
+        // enumeration instead. Cold path (explicit `name=version`, rollback).
+        return history_index(ctx);
+    }
     match (ctx.repo_url.is_empty(), ctx.tuf_root.is_empty()) {
         // Local FS: the default (current-only) index honors the
         // `metadata/targets.json` pointer when present, else resolves each
@@ -213,6 +230,13 @@ fn repo_index_inner(ctx: &Ctx, include_history: bool) -> Result<pkg_resolve::Rep
 /// - `/etc/pkg/repos.d`, ordered by consume edges then priority
 /// - the single local `--repo` directory
 pub fn build_chain(ctx: &Ctx, provisional: bool) -> Result<chain::RepoChain, Error> {
+    if ctx.repo_url.is_empty() && !ctx.tuf_root.is_empty() {
+        return Err(Error::InvalidArg(
+            "--tuf-root is set but --repo-url is not; \
+             the trust root only applies to a remote repo"
+                .into(),
+        ));
+    }
     if !ctx.repo_url.is_empty() {
         if ctx.repo_url.len() != ctx.tuf_root.len() {
             return Err(Error::InvalidArg(format!(
@@ -345,6 +369,44 @@ fn remote_pins_bytes(
 
 fn repo_server_pins_key() -> &'static str {
     "metadata/provisional_pins.json"
+}
+
+/// Full-history index across the configured repos (or the flag-supplied
+/// ones), unioned. Used only for explicit-version / rollback lookups.
+fn history_index(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
+    let mut per_repo = Vec::new();
+    if !ctx.repo_url.is_empty() {
+        if ctx.repo_url.len() != ctx.tuf_root.len() {
+            return Err(Error::InvalidArg(format!(
+                "{} --repo-url but {} --tuf-root; each --repo-url needs a \
+                 positionally-paired --tuf-root",
+                ctx.repo_url.len(),
+                ctx.tuf_root.len()
+            )));
+        }
+        for (url, root) in ctx.repo_url.iter().zip(&ctx.tuf_root) {
+            per_repo.push(remote_index_one(url, root, true)?);
+        }
+    } else {
+        for cfg in &ctx.configured {
+            per_repo.push(match (&cfg.url, &cfg.path) {
+                (Some(url), _) => {
+                    let root = cfg.tuf_root.as_ref().ok_or_else(|| {
+                        Error::InvalidArg(format!("repo {} has url but no tuf_root", cfg.name))
+                    })?;
+                    remote_index_one(url, root, true)?
+                }
+                (None, Some(path)) => repo::load(path)?,
+                (None, None) => {
+                    return Err(Error::InvalidArg(format!(
+                        "repo {} has neither url nor path",
+                        cfg.name
+                    )));
+                }
+            });
+        }
+    }
+    Ok(union(per_repo))
 }
 
 /// Build the [`RepoIndex`] for a single remote TUF repo -- verbatim the logic

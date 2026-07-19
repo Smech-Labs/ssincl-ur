@@ -279,3 +279,59 @@ fn a_malformed_superseded_build_does_not_break_the_pinned_read() {
     );
     assert!(ok(&out).contains("1.1.0-7"), "converges onto the pin: {}", ok(&out));
 }
+
+/// A subpkg the pin dropped, whose soname moved to a split-out package.
+///
+/// The live shape: util-linux 2.42.2-8 no longer ships a `lib` subpkg, and
+/// libblkid.so.1 now comes from a separate util-linux-lib. Removing the stale
+/// util-linux/lib on its own breaks util-linux/bin, which still requires that
+/// soname -- the replacement has to enter the closure in the same
+/// transaction. It only does if the unchanged sibling is converged too, so
+/// that its requires are walked; skipping it as "already at the pin" left
+/// nothing to discover the new provider.
+#[test]
+fn dropped_subpkg_pulls_in_the_split_out_provider() {
+    let repo = Repo::new();
+
+    // Old layout: tool/bin + tool/lib, the latter providing the soname.
+    let mut old_lib = at_release("tool", "1.0", 1);
+    old_lib.package.subpkg = "lib".into();
+    old_lib
+        .deps
+        .provides
+        .insert(Capability::soname("libtool.so.1"), ProvideAttrs::default());
+
+    // bin requires the soname and is ALREADY at the pinned release, so it is
+    // the "no work needed" sibling.
+    let mut bin = at_release("tool", "1.0", 2);
+    bin.deps
+        .requires
+        .insert(Capability::soname("libtool.so.1"), String::new());
+
+    // New layout: the soname moved to its own package.
+    let mut split = at_release("tool-lib", "1.0", 1);
+    split.package.subpkg = "lib".into();
+    split
+        .deps
+        .provides
+        .insert(Capability::soname("libtool.so.1"), ProvideAttrs::default());
+
+    repo.publish(&old_lib);
+    repo.publish(&bin);
+    repo.publish(&split);
+    repo.install(&old_lib);
+    repo.install(&bin);
+    // The pin drops tool/lib (release 2 carries only bin) and adds tool-lib.
+    repo.provisional(&[("tool", "1.0", 2), ("tool-lib", "1.0", 1)]);
+
+    let out = repo.upgrade(&[]);
+    let stdout = ok(&out);
+    assert!(
+        stdout.contains("+ tool-lib/lib"),
+        "the split-out provider must be pulled in: {stdout}"
+    );
+    assert!(
+        stdout.contains("- tool/lib"),
+        "the dropped subpkg must be removed: {stdout}"
+    );
+}
