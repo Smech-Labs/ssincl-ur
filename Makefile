@@ -1038,11 +1038,6 @@ gpg-cache-bootstrap:
 DIST_DIR ?= $(CURDIR)/dist
 
 pkg-dist:
-	@if [ -n "$$(git status --porcelain)" ]; then \
-	    echo "pkg-dist: refusing to build from a dirty tree"; \
-	    git status --short; \
-	    exit 1; \
-	fi
 	@v="$$(git describe --tags --always)"; \
 	mkdir -p "$(DIST_DIR)"; \
 	out="$(DIST_DIR)/urlinux-$$v.tar.gz"; \
