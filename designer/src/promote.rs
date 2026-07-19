@@ -731,6 +731,28 @@ fn flush_member(
     })
 }
 
+/// Soname interfaces provided by the targets already `Accepted` in this
+/// target's closure, read from the closure store where their built
+/// pkg-meta lives. These are the batch members that will flush to
+/// canonical alongside `target`, so for floor purposes they count as
+/// present even though nothing has reached the stage repo yet.
+fn accepted_sibling_provides(
+    journal: &Journal,
+    target: &Target,
+    store: &Path,
+) -> Result<std::collections::BTreeMap<String, Option<String>>, Error> {
+    let mut out = std::collections::BTreeMap::new();
+    for sib in journal.all_targets_in_closure(&target.closure_id)? {
+        if sib.name == target.name || !matches!(sib.state, TargetState::Accepted) {
+            continue;
+        }
+        for (soname, abi) in crate::abi_index::latest_soname_provides(store, &sib.name) {
+            out.entry(soname).or_insert(abi);
+        }
+    }
+    Ok(out)
+}
+
 /// The in-closure targets that are ABI-cascade dependents of `dep_name`
 /// -- those the runner seeded with `upstream = "abi-rebuild-of: <dep>@..."`.
 fn cascade_consumers(
@@ -1173,6 +1195,16 @@ fn refuse_on_unsatisfied_soname_abi(
     // library whose own tools link it (pcre2's bin -> its new libpcre2) would
     // otherwise be refused against dev's previous build of the same library.
     let own = crate::abi_index::latest_soname_provides(&store, &target.name);
+    // Siblings already accepted in this closure. They are held in the
+    // closure store rather than the stage repo -- staged by an operator
+    // (stage mode) or by the ABI cascade -- so a floor met by one is
+    // invisible to the overlay above even though the flush lands it in
+    // the same atomic step as this target. Without this, accepting a
+    // provider and then its consumer inside one staged batch is
+    // impossible: the provider never reaches the stage repo until the
+    // batch flushes, and the batch cannot flush until the consumer is
+    // accepted. See docs/design/staged-promotion.md.
+    let staged = accepted_sibling_provides(journal, target, &store)?;
     let mut unmet: Vec<String> = Vec::new();
     for (soname, floor) in &floors {
         // A bare provider (Some(None): realname == soname, e.g. OpenSSL's
@@ -1186,8 +1218,9 @@ fn refuse_on_unsatisfied_soname_abi(
             Some(None) => true,
             None => false,
         };
-        // Satisfied by the candidate's own build, or by what dev provides.
-        if sat(own.get(soname)) || sat(dev.get(soname)) {
+        // Satisfied by the candidate's own build, by a sibling already
+        // accepted into this closure's batch, or by what dev provides.
+        if sat(own.get(soname)) || sat(staged.get(soname)) || sat(dev.get(soname)) {
             continue;
         }
         let have = match dev.get(soname) {
@@ -1205,7 +1238,8 @@ fn refuse_on_unsatisfied_soname_abi(
             "accept refused: '{}' links a newer library interface than the {repo_label} stage \
              repo provides: {}. The soname major is unchanged, so this gap is invisible to the \
              dependency graph -- promote the provider package(s) into {repo_label} first so it \
-             offers the required interface, then re-accept '{}'.",
+             offers the required interface, then re-accept '{}'. (A provider accepted into this \
+             same closure also satisfies the floor, since the flush lands them together.)",
             target.name,
             unmet.join("; "),
             target.name,
@@ -2974,6 +3008,62 @@ mod tests {
             }
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    #[test]
+    fn accepted_sibling_satisfies_a_soname_floor_within_the_batch() {
+        // The live case that surfaced this: a closure in stage mode where
+        // libmnl (provider) is accepted first, then ethtool (consumer,
+        // floor libmnl.so.0 >= 2.0) is accepted. The provider is held in
+        // the closure store, never the stage repo, so without counting
+        // accepted siblings the consumer can never be accepted -- and the
+        // batch can never flush, because flushing needs both.
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "netbatch".into(),
+                spec_path: "/s".into(),
+            })
+            .unwrap();
+        enable_stage_mode(&j, "netbatch");
+        let dirs = DataDirs::at(tmp.path().join("data"));
+        let store = dirs.closure_store("netbatch");
+
+        let prov = write_candidate(tmp.path(), "libmnl");
+        let cons = write_candidate(tmp.path(), "ethtool");
+        let (prov_pid, _prov_tid) = seed_member(&j, &cid, "libmnl", &prov, "u");
+        let (cons_pid, cons_tid) = seed_member(&j, &cid, "ethtool", &cons, "u");
+        write_repo_meta(&store, "libmnl", "1.0.5", &[], &[("libmnl.so.0", Some("2.0"))]);
+        write_repo_meta(&store, "ethtool", "6.15", &[("libmnl.so.0", ">=2.0")], &[]);
+
+        // An empty stage repo: nothing has been promoted into Common+Base.
+        let stage = tmp.path().join("stage");
+        std::fs::create_dir_all(&stage).unwrap();
+        let roots = [stage];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots };
+
+        // Consumer first: refused, because no provider exists anywhere yet.
+        let err = accept_or_flush(&j, &canon, &cons_pid, "tui", None, None, gate).unwrap_err();
+        match err {
+            Error::ConfigInvalid { field, .. } => assert_eq!(field, "soname-abi"),
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // Stage the provider, then the consumer clears the floor.
+        let p = accept_or_flush(&j, &canon, &prov_pid, "tui", None, None, gate).unwrap();
+        assert!(p.staged);
+        let c = accept_or_flush(&j, &canon, &cons_pid, "tui", None, None, gate).unwrap();
+        assert!(c.staged);
+        assert_eq!(
+            j.get_target(&cons_tid).unwrap().unwrap().state,
+            TargetState::Accepted
+        );
+
+        // And the batch flushes both.
+        let out = flush_closure(&j, &canon, &cid).unwrap();
+        assert_eq!(out.flushed, vec!["ethtool", "libmnl"]);
     }
 
     // ---- staged promotion (docs/design/staged-promotion.md) ----
