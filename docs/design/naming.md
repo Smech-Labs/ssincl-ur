@@ -62,6 +62,27 @@ When a package emits both `bin` and `data`, the autobuilder adds an implicit sam
 
 Per-package classify overrides can introduce new subpackages or reassign files.
 
+### `python`: interpreter-requiring scripts in an otherwise-compiled package
+
+A compiled package that also ships a stray Python helper hands its whole `bin`
+a runtime `interp:/usr/bin/python3` requirement, so installing the C program
+drags in an interpreter. Split the script into a `python` subpackage:
+
+```toml
+[[classify.prepend]]
+pattern = "/usr/bin/lsusb.py"
+target = "python"
+```
+
+The interp dependency follows the script, `bin` stays interpreter-free, and
+whoever wants the script installs `<name>/python` and accepts python3 with it.
+
+`data` is *not* the place for this, even though unclassified Python content
+otherwise lands there: `bin` implicitly Requires `data` (above), so the
+interpreter dependency would come straight back transitively. The same
+reasoning applies to any other interpreter -- name the subpackage after the
+interpreter it pulls in.
+
 Each subpackage's `arch` is detected from its file contents, not inherited from the package-level arch. A subpackage with no arch-specific binary content (`doc`, `man`, `lang/<L>`, pure data) is emitted as `noarch`. See [`arch.md`](arch.md) for the detection rule.
 
 ## Filenames inside repos
