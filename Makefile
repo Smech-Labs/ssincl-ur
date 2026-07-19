@@ -125,7 +125,7 @@ export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key designer-init prime-recipes \
         seed-recipes seed-suggest init import-stage0 mcp install-units enable restart shutdown build \
-        web-auth-token designer-token gpg-cache-bootstrap license-corpus export clean-work clean
+        web-auth-token designer-token gpg-cache-bootstrap license-corpus export pkg-dist clean-work clean
 
 # --- help (default) --------------------------------------------------
 
@@ -1021,6 +1021,34 @@ gpg-cache-bootstrap:
 # bootstrap/, images/). Paths inside the tar are data-root-relative,
 # so import is `tar x -C <data-root>`.
 # Output: $(EXPORT_TAR); override with EXPORT_TAR=/path/foo.tar.
+
+# --- pkg-dist: release source tarball with the version baked in ------
+#
+# `git archive` expands $Format:%(describe:tags)$ in pkg-cli/src/version.txt
+# (see pkg-cli/.gitattributes), so the tarball carries its own version as
+# source content. pkg-cli's build.rs prefers that file over calling git, which
+# means a build from the tarball needs no .git and produces the same bytes
+# every time -- what the reproducibility gate requires.
+#
+# Refuses a dirty tree: a released tarball must not claim a version that no
+# commit corresponds to.
+#
+# Output: dist/urlinux-<version>.tar.gz. Override the dir with DIST_DIR=.
+
+DIST_DIR ?= $(CURDIR)/dist
+
+pkg-dist:
+	@if [ -n "$$(git status --porcelain)" ]; then \
+	    echo "pkg-dist: refusing to build from a dirty tree"; \
+	    git status --short; \
+	    exit 1; \
+	fi
+	@v="$$(git describe --tags --always)"; \
+	mkdir -p "$(DIST_DIR)"; \
+	out="$(DIST_DIR)/urlinux-$$v.tar.gz"; \
+	git archive --format=tar.gz --prefix="urlinux-$$v/" -o "$$out" HEAD; \
+	echo "pkg-dist: wrote $$out"; \
+	echo "pkg-dist: baked version = $$(tar -xzOf "$$out" "urlinux-$$v/pkg-cli/src/version.txt")"
 
 EXPORT_TAR ?= $(CURDIR)/export-$(shell date +%Y-%m%d).tar
 
