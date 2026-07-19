@@ -225,7 +225,11 @@ dispatch-cli round --registry buildroot ...        # [G1] wave-aware; else manua
 ## Mechanization gaps
 
 These are what stand between the checklist above and true pushbutton. Tracked
-in `dispatcher/STATUS.toml`.
+in `dispatcher/STATUS.toml`. For the forward-looking design -- making the whole
+wave lifecycle a dispatcher-native, dispatch-web-driven capability with no
+scripts / restarts / hand-edited TOML -- see
+[`buildroot-wave-automation.md`](buildroot-wave-automation.md), the friction
+inventory captured after running the gen-2 wave.
 
 - **G1 -- wave-aware round driver + triple-double.** `dispatcher/src/round.rs`
   and `dispatch-cli round` model a single two-leg round
