@@ -872,8 +872,7 @@ mod tests {
             };
             let plan = RustcrateProbe.build_plan(crate_td.path(), &env);
             let Phase::Build(c) = plan.phases.last().unwrap() else { panic!("no build phase") };
-            let i = c.args.iter().position(|a| a == "-C").unwrap();
-            c.args[i + 1].strip_prefix("metadata=").unwrap().to_string()
+            metadata_of(&c.args)
         };
 
         let a = meta_for("1.96.1-3");
@@ -893,8 +892,18 @@ mod tests {
         };
         let plan = RustcrateProbe.build_plan(src, &env);
         let Phase::Build(c) = plan.phases.last().unwrap() else { panic!("no build phase") };
-        let i = c.args.iter().position(|a| a == "-C").unwrap();
-        c.args[i + 1].strip_prefix("metadata=").unwrap().to_string()
+        metadata_of(&c.args)
+    }
+
+    /// The `-C metadata=` value. Scans for the codegen option by name rather
+    /// than assuming it is the first `-C`: several are passed now (opt-level
+    /// among them) and their order is not part of the contract.
+    fn metadata_of(args: &[String]) -> String {
+        args.iter()
+            .filter_map(|a| a.strip_prefix("metadata="))
+            .next()
+            .expect("build args carry -C metadata=")
+            .to_string()
     }
 
     #[test]

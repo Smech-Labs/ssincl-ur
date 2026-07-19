@@ -56,6 +56,27 @@ fn crate_ident(name: &str) -> String {
     name.replace('-', "_")
 }
 
+/// Optimization level for every crate the distro compiles.
+///
+/// rustc defaults to `opt-level=0`, and nothing here used to override it, so
+/// every Rust binary the distro shipped ran unoptimized -- roughly a tenth of
+/// its speed. It is why `pkg upgrade` took ~20s on the VM where the same work
+/// takes ~2s from an optimized build on the same CPU.
+///
+/// `2` is what cargo's release profile uses. Build scripts deliberately do NOT
+/// get this: they run once and are thrown away, and cargo likewise leaves
+/// `build-override` at 0.
+///
+/// Fixed policy for now. A recipe-level override (`[rust] opt_level`) is the
+/// obvious extension but is deliberately not wired yet -- per-package
+/// optimization levels are easy to reach for and hard to reason about.
+pub const OPT_LEVEL: &str = "2";
+
+/// `-C opt-level=<OPT_LEVEL>`, as an argv pair.
+pub fn opt_level_args() -> [String; 2] {
+    ["-C".to_string(), format!("opt-level={OPT_LEVEL}")]
+}
+
 /// The `lib<ident>-<token>` stem rustc produces with `-C extra-filename`.
 pub fn lib_stem(name: &str, token: &str) -> String {
     format!("lib{}-{}", crate_ident(name), token)
@@ -79,6 +100,8 @@ pub fn compile_plan(
         format!("metadata={}", c.token),
         "-C".into(),
         format!("extra-filename=-{}", c.token),
+        "-C".into(),
+        format!("opt-level={OPT_LEVEL}"),
         "--remap-path-prefix".into(),
         opts.remap_prefix.clone(),
         "-L".into(),

@@ -345,6 +345,7 @@ pub fn plan_single_crate_with_externs(
             _ => "lib".into(),
         },
     ];
+    args.extend(crate::plan::opt_level_args());
     // Cap upstream lints to `allow`: a crate's own #![deny(warnings)] (or
     // similar) must not break the distro build/check on a newer rustc than the
     // crate was written for. This is standard distro posture -- cargo caps
@@ -405,6 +406,7 @@ pub fn plan_single_crate_with_externs(
     // takes NO --crate-type / --emit / -C metadata; it keeps the same
     // edition, dep links, and features as the build.
     let mut test_args: Vec<String> = vec!["--test".into(), "--crate-name".into(), self_ident.clone()];
+    test_args.extend(crate::plan::opt_level_args());
     test_args.push("--cap-lints".into());
     test_args.push("allow".into());
     if let Some(edition) = &manifest.edition {
@@ -554,6 +556,7 @@ pub fn plan_bin_crate_with_externs(
         "--cap-lints".into(),
         "allow".into(),
     ];
+    args.extend(crate::plan::opt_level_args());
     if let Some(edition) = &manifest.edition {
         args.push("--edition".into());
         args.push(edition.clone());

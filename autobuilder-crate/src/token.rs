@@ -26,6 +26,16 @@ pub fn compute_token(
     // Length-prefixed, domain-separated framing so no two distinct input sets
     // can serialize to the same byte stream.
     field(&mut h, b"rustc", rustc_version.as_bytes());
+    // Optimization level is a codegen input: it changes the emitted .rlib and
+    // with it rustc's SVH. Leaving it out would let a rebuilt crate reuse the
+    // same token, and therefore the same `lib<ident>-<token>.rlib` filename,
+    // with different content -- the exact wedge folding rustc version and
+    // source content into the token was added to close. Already-built
+    // consumers would then link a mismatched SVH.
+    //
+    // A fixed policy constant rather than a parameter for now; it becomes an
+    // argument when a recipe-level override lands.
+    field(&mut h, b"optlevel", crate::plan::OPT_LEVEL.as_bytes());
     field(&mut h, b"name", name.as_bytes());
     field(&mut h, b"version", version.as_bytes());
     field(&mut h, b"checksum", source_checksum.unwrap_or("").as_bytes());
@@ -107,5 +117,29 @@ mod tests {
         let ab_c = compute_token("1.90.0", "ab", "c", None, &[], &[]);
         let a_bc = compute_token("1.90.0", "a", "bc", None, &[], &[]);
         assert_ne!(ab_c, a_bc);
+    }
+
+    /// The optimization level is a codegen input, so it must be part of the
+    /// ABI token: otherwise a rebuild at a different level reuses the same
+    /// `lib<ident>-<token>.rlib` filename with different content and a
+    /// different rustc SVH, and already-built consumers link a mismatch.
+    #[test]
+    fn opt_level_is_part_of_the_token() {
+        let seen = compute_token("1.90.0", "serde", "1.0.200", Some("cafe"), &[], &[]);
+        // Recomputed with the same policy: stable.
+        assert_eq!(
+            seen,
+            compute_token("1.90.0", "serde", "1.0.200", Some("cafe"), &[], &[])
+        );
+        // And the policy really is folded in -- hashing without it differs.
+        let mut h = sha2::Sha256::new();
+        field(&mut h, b"rustc", b"1.90.0");
+        field(&mut h, b"name", b"serde");
+        field(&mut h, b"version", b"1.0.200");
+        field(&mut h, b"checksum", b"cafe");
+        count(&mut h, b"features", 0);
+        count(&mut h, b"deps", 0);
+        let without_opt = hex::encode(&h.finalize()[..8]);
+        assert_ne!(seen, without_opt, "opt-level must change the token");
     }
 }
