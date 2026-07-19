@@ -602,6 +602,7 @@ fn layout(args: &[String]) -> Result<(), Error> {
         "set-repo" => layout_set_repo(args),
         "set-registry" => layout_set_registry(args),
         "add-repo" => layout_add_repo(args),
+        "add-registry" => layout_add_registry(args),
         "set-primary" => layout_set_primary(args),
         "rm-repo" => layout_delete(args, "repos"),
         "rm-registry" => layout_delete(args, "registries"),
@@ -613,8 +614,8 @@ fn layout(args: &[String]) -> Result<(), Error> {
             Ok(())
         }
         other => Err(Error::Usage(format!(
-            "unknown layout subcommand '{other}' (expected \
-             show|export|audit|set-repo|set-registry|add-repo|set-primary|rm-repo|rm-registry)"
+            "unknown layout subcommand '{other}' (expected show|export|audit|set-repo|set-registry|\
+             add-repo|add-registry|set-primary|rm-repo|rm-registry)"
         ))),
     }
 }
@@ -669,6 +670,47 @@ fn layout_add_repo(args: &[String]) -> Result<(), Error> {
     }
     let payload = serde_json::to_vec(&serde_json::Value::Object(body))?;
     let (status, resp) = call("POST", "/api/v1/layout/repos", Some(&payload), true)?;
+    check_status(status, &resp)?;
+    let v: serde_json::Value = serde_json::from_slice(&resp)?;
+    println!("{}", serde_json::to_string_pretty(&v)?);
+    Ok(())
+}
+
+/// `layout add-registry NAME --git-url URL --local-path PATH [--consumes a,b]
+/// [--mode release|bootstrap] [--floor REPO]` -- create a registry (Admin).
+/// Standalone is fine: it is a draft until a repo realizes it.
+fn layout_add_registry(args: &[String]) -> Result<(), Error> {
+    let name = args.get(3).filter(|n| !n.starts_with("--")).ok_or_else(|| {
+        Error::Usage(
+            "layout add-registry NAME --git-url URL --local-path PATH [--consumes a,b] \
+             [--mode release|bootstrap] [--floor REPO]"
+                .into(),
+        )
+    })?;
+    let git_url = parse_flag(args, "--git-url")
+        .ok_or_else(|| Error::Usage("layout add-registry requires --git-url URL".into()))?;
+    let local_path = parse_flag(args, "--local-path")
+        .ok_or_else(|| Error::Usage("layout add-registry requires --local-path PATH".into()))?;
+    let mut body = serde_json::Map::new();
+    body.insert("name".into(), name.clone().into());
+    body.insert("git_url".into(), git_url.into());
+    body.insert("local_path".into(), local_path.into());
+    if let Some(v) = parse_flag(args, "--consumes") {
+        let list: Vec<serde_json::Value> = if v.is_empty() {
+            Vec::new()
+        } else {
+            v.split(',').map(|s| s.trim().into()).collect()
+        };
+        body.insert("consumes".into(), serde_json::Value::Array(list));
+    }
+    if let Some(v) = parse_flag(args, "--mode") {
+        body.insert("default_mode".into(), v.into());
+    }
+    if let Some(v) = parse_flag(args, "--floor") {
+        body.insert("buildroot_repo".into(), v.into());
+    }
+    let payload = serde_json::to_vec(&serde_json::Value::Object(body))?;
+    let (status, resp) = call("POST", "/api/v1/layout/registries", Some(&payload), true)?;
     check_status(status, &resp)?;
     let v: serde_json::Value = serde_json::from_slice(&resp)?;
     println!("{}", serde_json::to_string_pretty(&v)?);
@@ -1176,6 +1218,9 @@ mod tests {
                     (200, r#"{"registries":[],"repos":[]}"#.into())
                 }
                 ("POST", "/api/v1/layout/repos") => (200, r#"{"registries":[],"repos":[]}"#.into()),
+                ("POST", "/api/v1/layout/registries") => {
+                    (200, r#"{"registries":[],"repos":[]}"#.into())
+                }
                 ("POST", p) if p.ends_with("/primary") => {
                     (200, r#"{"registries":[],"repos":[]}"#.into())
                 }
@@ -1392,6 +1437,33 @@ mod tests {
         assert!(matches!(layout(&argv(&["add-repo", "X"])), Err(Error::Usage(_))));
         assert!(matches!(
             layout(&argv(&["add-repo", "X", "--root", "/r"])),
+            Err(Error::Usage(_))
+        ));
+    }
+
+    #[test]
+    fn layout_add_registry_posts_to_the_registries_endpoint() {
+        let seen = with_daemon(ok_responder(), || {
+            layout(&argv(&[
+                "add-registry",
+                "extras",
+                "--git-url",
+                "file:///r/extras",
+                "--local-path",
+                "/data/recipes/extras",
+                "--consumes",
+                "base,common",
+            ]))
+            .unwrap();
+        });
+        assert!(seen.iter().any(|r| r.contains("POST /api/v1/layout/registries")), "{seen:?}");
+    }
+
+    #[test]
+    fn layout_add_registry_requires_git_url_and_local_path() {
+        assert!(matches!(layout(&argv(&["add-registry", "x"])), Err(Error::Usage(_))));
+        assert!(matches!(
+            layout(&argv(&["add-registry", "x", "--git-url", "u"])),
             Err(Error::Usage(_))
         ));
     }

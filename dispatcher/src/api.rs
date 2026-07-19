@@ -114,6 +114,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/runs/{id}", get(get_run))
         .route("/api/v1/layout", get(get_layout))
         .route("/api/v1/layout/audit", get(layout_audit))
+        .route("/api/v1/layout/registries", post(create_registry))
         .route(
             "/api/v1/layout/registries/{name}",
             axum::routing::patch(patch_registry).delete(delete_registry),
@@ -1828,6 +1829,66 @@ async fn create_repo(
         buildroot_repo: new.buildroot_repo,
     });
     apply_topology(&app, candidate, &claims, "layout-create-repo", &format!("repo/{}", new.name)).await
+}
+
+fn create_default_mode() -> BuildMode {
+    BuildMode::Release
+}
+
+/// Create a registry. It may be created standalone with no realizing repo
+/// yet -- a draft, inert until a repo realizes it (validation permits a
+/// registry with zero realizers).
+#[derive(Debug, Deserialize)]
+struct RegistryCreate {
+    name: String,
+    git_url: String,
+    local_path: std::path::PathBuf,
+    #[serde(default = "create_default_mode")]
+    default_mode: BuildMode,
+    #[serde(default)]
+    buildroot_repo: Option<String>,
+    #[serde(default)]
+    consumes: Vec<String>,
+}
+
+/// POST /api/v1/layout/registries -- create a registry. Standalone create
+/// is allowed: the registry is born a draft with no realizer and does
+/// nothing until a repo realizes it (then set-primary / add-repo make it
+/// live). A consume edge to an unknown registry, or a duplicate name, is
+/// rejected. role = Admin, scoped to the registry.
+async fn create_registry(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(new): Json<RegistryCreate>,
+) -> Result<Json<LayoutSnapshot>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Admin)?;
+    require_scope(&app, &claims, Some(new.name.as_str()), None)?;
+
+    let _guard = app.layout.lock.lock().await;
+    let mut candidate = app.topology().clone();
+    if candidate.registries.iter().any(|r| r.name == new.name) {
+        return Err(ApiErr::new(
+            StatusCode::CONFLICT,
+            ERR_CONFLICT,
+            format!("registry {} already exists", new.name),
+        ));
+    }
+    candidate.registries.push(RegistryConfig {
+        name: new.name.clone(),
+        git_url: new.git_url,
+        local_path: new.local_path,
+        default_mode: new.default_mode,
+        buildroot_repo: new.buildroot_repo,
+        consumes: new.consumes,
+    });
+    apply_topology(
+        &app,
+        candidate,
+        &claims,
+        "layout-create-registry",
+        &format!("registry/{}", new.name),
+    )
+    .await
 }
 
 /// DELETE /api/v1/layout/repos/{name} -- remove a stage repo. Refused if

@@ -591,11 +591,19 @@ pub fn validate_topology(
 
     for reg in registries {
         let realizers = repos_realizing_for(stage_repos, &reg.name);
+        // A registry with no realizers is a draft -- inert (nothing realizes
+        // it, so nothing builds or resolves against it) until a repo is
+        // created to realize it. A *realized* registry must have exactly one
+        // primary. This is what lets a registry be created standalone before
+        // its first realizing repo exists.
+        if realizers.is_empty() {
+            continue;
+        }
         let primaries = realizers.iter().filter(|s| s.primary).count();
         if primaries != 1 {
             return Err(Error::ConfigInvalid {
                 message: format!(
-                    "registry '{}' must have exactly one realizing stage repo with `primary = true`, found {} (of {} realizing repos)",
+                    "realized registry '{}' must have exactly one realizing stage repo with `primary = true`, found {} (of {} realizing repos)",
                     reg.name,
                     primaries,
                     realizers.len()
@@ -980,6 +988,28 @@ mod tests {
 
         // Exactly one -> ok.
         c.stage_repos[3].primary = false;
+        assert!(c.validate().is_ok(), "{:?}", c.validate());
+    }
+
+    #[test]
+    fn validate_allows_a_draft_registry_then_requires_a_primary_once_realized() {
+        let mut c = layered_config();
+        // A brand-new registry with no realizing repo yet is a valid draft.
+        c.registries.push(reg("extras", &["base"]));
+        assert!(
+            c.validate().is_ok(),
+            "draft registry (0 realizers) must be valid: {:?}",
+            c.validate()
+        );
+        // Add a realizer but leave it non-primary: now it must have a primary.
+        c.stage_repos
+            .push(stage_realizing("Extras", "/r/extras", "extras", false));
+        assert!(
+            c.validate().is_err(),
+            "a realized registry with no primary must fail"
+        );
+        // Promote it -> valid again.
+        c.stage_repos.last_mut().unwrap().primary = true;
         assert!(c.validate().is_ok(), "{:?}", c.validate());
     }
 

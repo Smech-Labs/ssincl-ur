@@ -695,6 +695,131 @@ primary = true
 }
 
 #[tokio::test]
+async fn create_registry_standalone_then_realize_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let registries = vec![RegistryConfig {
+        name: "base".into(),
+        git_url: "file:///r/base".into(),
+        local_path: tmp.path().join("r/base"),
+        default_mode: BuildMode::Release,
+        buildroot_repo: None,
+        consumes: Vec::new(),
+    }];
+    let scheduler = Arc::new(LocalScheduler::new(
+        registries.clone(),
+        Vec::new(),
+        store.clone() as Arc<dyn StateStore>,
+    ));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        topology: Arc::new(RwLock::new(Topology {
+            registries,
+            stage_repos: vec![StageRepoConfig {
+                name: "Base".into(),
+                root: tmp.path().join("repo/Base"),
+                url: None,
+                trust_root_path: tmp.path().join("t/Base.root.json"),
+                retention_days: 30,
+                kind: dispatcher::StageRepoKind::Native,
+                signing_key_seed_hex: Some("ab".repeat(32)),
+                realizes: Some("base".into()),
+                primary: true,
+                buildroot_repo: None,
+            }],
+        })),
+        layout: Arc::new(LayoutControl::new(None)),
+        converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
+        search_index: None,
+        state_dir,
+    };
+
+    let admin_post = |uri: &'static str, body: String| {
+        let (name, value) = auth_header(Role::Admin);
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(name, value)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+
+    // A registry consuming an unknown registry is rejected.
+    let (status, _) = send(
+        routes(app_state.clone()),
+        admin_post(
+            "/api/v1/layout/registries",
+            r#"{"name":"bad","git_url":"file:///r/bad","local_path":"/r/bad","consumes":["ghost"]}"#.into(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Create "extras" standalone -- a draft with no realizer yet.
+    let (status, _) = send(
+        routes(app_state.clone()),
+        admin_post(
+            "/api/v1/layout/registries",
+            r#"{"name":"extras","git_url":"file:///r/extras","local_path":"/r/extras","consumes":["base"]}"#.into(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        app_state.topology.read().unwrap().registries.iter().any(|r| r.name == "extras"),
+        "standalone registry must be created"
+    );
+
+    // A duplicate is rejected.
+    let (status, _) = send(
+        routes(app_state.clone()),
+        admin_post(
+            "/api/v1/layout/registries",
+            r#"{"name":"extras","git_url":"file:///r/extras","local_path":"/r/extras"}"#.into(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Realize the draft: create a primary repo for it -> now valid & live.
+    let (status, _) = send(
+        routes(app_state.clone()),
+        admin_post(
+            "/api/v1/layout/repos",
+            format!(
+                r#"{{"name":"Extras","root":"{}","trust_root_path":"{}","realizes":"extras","primary":true}}"#,
+                tmp.path().join("repo/Extras").display(),
+                tmp.path().join("t/Extras.root.json").display(),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let topo = app_state.topology.read().unwrap();
+    let extras_repo = topo.stage_repos.iter().find(|s| s.name == "Extras").unwrap();
+    assert_eq!(extras_repo.realizes.as_deref(), Some("extras"));
+    assert!(extras_repo.primary);
+}
+
+#[tokio::test]
 async fn delete_guards_references_and_layout_audit_records_ops() {
     let tmp = tempfile::tempdir().unwrap();
     let state_dir = tmp.path().join("state");
