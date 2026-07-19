@@ -497,6 +497,45 @@
     );
   }
 
+  const PROPOSAL_DECIDE_TITLES = {
+    approve:
+      "Approve the candidate: the recipe and its build outputs are promoted into the closure (becomes canonical).",
+    withdraw:
+      "Withdraw: stop this recipe from being considered for mutation and remove it from the review list. No verdict is recorded.",
+    reject:
+      "Reject the candidate: it is not promoted and the recipe is sent back to be rebuilt / re-proposed.",
+  };
+
+  // The proposal decision triplet, in one canonical order everywhere it
+  // appears (designer overview, target detail, closure detail):
+  // approve / withdraw / reject -- destructive last. `titles` supplies
+  // the long-form hover text where there's room for it.
+  function proposalDecideButtons(proposalId, afterDecide, titles) {
+    const t = titles || {};
+    const decide = (body) =>
+      apiPost(`/designer/v1/proposals/${encodeURIComponent(proposalId)}/decide`, body);
+    return [
+      decideBtn("approve", "ok", () => decide({ decision: "approve" }), afterDecide, t.approve),
+      decideBtn("withdraw", "mid", () => decide({ decision: "withdraw" }), afterDecide, t.withdraw),
+      decideBtn("reject", "no", async () => {
+        const v = await modalForm({
+          title: "reject proposal",
+          submitLabel: "reject",
+          danger: true,
+          fields: [
+            {
+              key: "note",
+              label: "reason (optional)",
+              canned: ["not needed", "wrong approach", "duplicate"],
+            },
+          ],
+        });
+        if (!v) return false;
+        return decide({ decision: "reject", note: v.note || null });
+      }, afterDecide, t.reject),
+    ];
+  }
+
   // True for job states a build can still be cancelled from. Terminal
   // states (succeeded/failed/cancelled/skipped) have nothing to stop.
   function isCancellableState(s) {
@@ -5523,6 +5562,7 @@
         h(
           "tr",
           null,
+          h("th", null, "actions"),
           h("th", null, "name"),
           h("th", null, "recipe"),
           h("th", null, "state"),
@@ -5558,6 +5598,17 @@
           return h(
             "tr",
             null,
+            h(
+              "td",
+              { class: "actions" },
+              t.pending_proposal_id
+                ? proposalDecideButtons(
+                    t.pending_proposal_id,
+                    undefined,
+                    PROPOSAL_DECIDE_TITLES,
+                  )
+                : null,
+            ),
             h(
               "td",
               { title: t.name },
@@ -5638,35 +5689,14 @@
             p.target_name || null,
             p.target_id ? `id=${p.target_id}` : null,
           ].filter(Boolean).join(" ");
-          const decide = (body) =>
-            apiPost(`/designer/v1/proposals/${encodeURIComponent(p.id)}/decide`, body);
           // Same table renders both pending and already-decided
           // proposals (e.g. on the target detail page). For decided
-          // ones, hide the action buttons -- approve/reject/withdraw
+          // ones, hide the action buttons -- approve/withdraw/reject
           // on something already approved is a footgun (server 4xxes
           // it but the operator only sees the buttons not going away)
           // -- and show a state badge with decided_by instead.
           const actionCell = p.state === "pending"
-            ? [
-                decideBtn("approve", "ok", () => decide({ decision: "approve" }), afterDecide),
-                decideBtn("reject", "no", async () => {
-                  const v = await modalForm({
-                    title: "reject proposal",
-                    submitLabel: "reject",
-                    danger: true,
-                    fields: [
-                      {
-                        key: "note",
-                        label: "reason (optional)",
-                        canned: ["not needed", "wrong approach", "duplicate"],
-                      },
-                    ],
-                  });
-                  if (!v) return false;
-                  return decide({ decision: "reject", note: v.note || null });
-                }, afterDecide),
-                decideBtn("withdraw", null, () => decide({ decision: "withdraw" }), afterDecide),
-              ]
+            ? proposalDecideButtons(p.id, afterDecide)
             : h(
                 "span",
                 {
@@ -7573,46 +7603,7 @@
     let codeFree = null;
     if (pp && pp.state === "pending") {
       codeState = h("span", { class: "st-action" }, "needs decision");
-      const decide = (body) =>
-        apiPost(`/designer/v1/proposals/${encodeURIComponent(pp.id)}/decide`, body);
-      codeDispo = [
-        decideBtn(
-          "approve",
-          "ok",
-          () => decide({ decision: "approve" }),
-          undefined,
-          "Approve the candidate: the recipe and its build outputs are promoted into the closure (becomes canonical).",
-        ),
-        decideBtn(
-          "withdraw",
-          "mid",
-          () => decide({ decision: "withdraw" }),
-          undefined,
-          "Withdraw: stop this recipe from being considered for mutation and remove it from the review list. No verdict is recorded.",
-        ),
-        decideBtn(
-          "reject",
-          "no",
-          async () => {
-            const v = await modalForm({
-              title: "reject proposal",
-              submitLabel: "reject",
-              danger: true,
-              fields: [
-                {
-                  key: "note",
-                  label: "reason (optional)",
-                  canned: ["not needed", "wrong approach", "duplicate"],
-                },
-              ],
-            });
-            if (!v) return false;
-            return decide({ decision: "reject", note: v.note || null });
-          },
-          undefined,
-          "Reject the candidate: it is not promoted and the recipe is sent back to be rebuilt / re-proposed.",
-        ),
-      ];
+      codeDispo = proposalDecideButtons(pp.id, undefined, PROPOSAL_DECIDE_TITLES);
       const kind = d.recipe_kind && d.recipe_kind !== "unknown" ? `${d.recipe_kind}: ` : "";
       const prose = `${kind}${pp.rationale || "(no rationale)"}`;
       codeFree = h("span", { title: prose }, prose);

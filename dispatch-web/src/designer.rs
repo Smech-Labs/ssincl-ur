@@ -138,6 +138,10 @@ pub struct TargetView {
     pub attempts_used: i64,
     pub blocked_on: Option<String>,
     pub updated_at: String,
+    /// Id of the open proposal for this target, when one exists.
+    /// Lets the closure page offer approve/withdraw/reject inline
+    /// without a round-trip to each target's detail page.
+    pub pending_proposal_id: Option<String>,
     /// Version + release lifted from `<recipe_path>/recipe.toml`
     /// when `recipe_path` is set and the file is parseable.
     /// `None` for auto-seeded rows that haven't received a recipe
@@ -1364,7 +1368,10 @@ fn load_targets_grouped(
     let mut stmt = conn.prepare(
         "SELECT closure_id, id, name, state, topo_rank,
                 recipe_path,
-                attempts_used, blocked_on, updated_at
+                attempts_used, blocked_on, updated_at,
+                (SELECT p.id FROM proposals p
+                  WHERE p.target_id = targets.id AND p.state = 'pending'
+                  ORDER BY p.created_at DESC LIMIT 1)
          FROM targets
          ORDER BY closure_id ASC,
                   CASE state
@@ -1396,6 +1403,7 @@ fn load_targets_grouped(
             attempts_used: row.get(6)?,
             blocked_on: row.get(7)?,
             updated_at: row.get(8)?,
+            pending_proposal_id: row.get(9)?,
             version,
             release,
         };
@@ -1963,6 +1971,48 @@ mod tests {
         assert!(c.targets[1].has_recipe_path,
             "row with explicit recipe_path");
         assert_eq!(c.targets[1].attempts_used, 3);
+    }
+
+    #[test]
+    fn closure_targets_carry_pending_proposal_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (8, 'x');
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT);
+                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0,
+                                       recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0,
+                                       blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE seed_suggestions (id TEXT, name TEXT, source_kind TEXT, detail TEXT, confidence TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT, closure_id TEXT);
+                 CREATE TABLE knowledge_rules (id TEXT, slug TEXT, state TEXT, description TEXT, successes INTEGER, failures INTEGER, promoted_at TEXT, promoted_by TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, rule_id TEXT);
+                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('t-open', 'c1', 'aaa', 'proposed');
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('t-done', 'c1', 'bbb', 'promoted');
+                 INSERT INTO targets (id, closure_id, name, state) VALUES ('t-none', 'c1', 'ccc', 'pending');
+                 INSERT INTO proposals (id, target_id, winning_attempt_id, rationale, state, created_at) VALUES ('p-old', 't-open', 'a1', 'r', 'pending', 't1');
+                 INSERT INTO proposals (id, target_id, winning_attempt_id, rationale, state, created_at) VALUES ('p-new', 't-open', 'a2', 'r', 'pending', 't2');
+                 INSERT INTO proposals (id, target_id, winning_attempt_id, rationale, state, created_at) VALUES ('p-gone', 't-done', 'a3', 'r', 'approved', 't1');",
+            )
+            .unwrap();
+        }
+        let v = load_view(&p).unwrap();
+        let by_name = |n: &str| {
+            v.closures[0].targets.iter().find(|t| t.name == n).unwrap()
+        };
+        // Newest open proposal wins when a target has more than one.
+        assert_eq!(by_name("aaa").pending_proposal_id.as_deref(), Some("p-new"));
+        // A decided proposal is not actionable, so it must not surface.
+        assert_eq!(by_name("bbb").pending_proposal_id, None);
+        assert_eq!(by_name("ccc").pending_proposal_id, None);
     }
 
     #[test]
