@@ -100,3 +100,75 @@ fn assemble_subpkg_syntax_resolves_to_name_slash_subpkg() {
         "got {err:?}"
     );
 }
+
+/// Name-level shadowing: the first repo carrying a name owns every subpkg of
+/// it. A subpkg only the lower repo has must NOT be pulled in -- doing so
+/// assembles one package from two repos, at two different builds. Both repos
+/// here publish `expect 5.45.4-8`, which is the live Base/Common case.
+#[test]
+fn subpkg_missing_from_the_owning_repo_is_not_taken_from_a_lower_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let upper = tmp.path().join("common");
+    let lower = tmp.path().join("base");
+    // Upper owns the name (ships bin); only the lower ships dev.
+    touch_pkg_meta(&upper, "expect", "bin", "5.45.4", 8, "x86_64");
+    touch_pkg_meta(&lower, "expect", "bin", "5.45.4", 8, "x86_64");
+    touch_pkg_meta(&lower, "expect", "dev", "5.45.4", 8, "noarch");
+
+    let sysroot = tmp.path().join("sysroot");
+    let install: Vec<String> = vec!["expect/dev".into()];
+    let pins = std::collections::BTreeMap::new();
+    let req = AssembleRequest {
+        stage_repos: &[&upper as &std::path::Path, &lower as &std::path::Path],
+        install: &install,
+        sysroot: &sysroot,
+        pins: &pins,
+        soft_pins: false,
+    };
+    let err = assemble(&req).unwrap_err();
+    assert!(
+        matches!(&err, Error::PackageNotFound { name, subpkg, .. }
+                 if name == "expect" && subpkg == "dev"),
+        "expect/dev must be shadowed with the rest of the name, got {err:?}"
+    );
+}
+
+/// Shadowing hides a name the upper repo owns; it does not truncate the
+/// chain. A name only the lower repo carries still resolves -- it gets past
+/// resolution and fails later, on the placeholder manifest bytes.
+#[test]
+fn name_only_in_a_lower_repo_still_resolves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let upper = tmp.path().join("common");
+    let lower = tmp.path().join("base");
+    touch_pkg_meta(&upper, "expect", "bin", "5.45.4", 8, "x86_64");
+    touch_pkg_meta(&lower, "openssl", "lib", "3.5.7", 3, "x86_64");
+
+    let sysroot = tmp.path().join("sysroot");
+    let install: Vec<String> = vec!["openssl/lib".into()];
+    let pins = std::collections::BTreeMap::new();
+    let req = AssembleRequest {
+        stage_repos: &[&upper as &std::path::Path, &lower as &std::path::Path],
+        install: &install,
+        sysroot: &sysroot,
+        pins: &pins,
+        soft_pins: false,
+    };
+    let err = assemble(&req).unwrap_err();
+    assert!(
+        !matches!(&err, Error::PackageNotFound { .. }),
+        "openssl/lib is only in the lower repo and must still resolve, got {err:?}"
+    );
+}
+
+fn touch_pkg_meta(root: &std::path::Path, name: &str, sub: &str, ver: &str, rel: u32, arch: &str) {
+    let dir = root
+        .join("pkgs")
+        .join(name)
+        .join(sub)
+        .join(ver)
+        .join(rel.to_string())
+        .join(arch);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("pkg-meta"), b"# placeholder: resolution never gets past this\n").unwrap();
+}

@@ -277,9 +277,15 @@ pub fn apply_dir_chmod_pass(
     })
 }
 
-/// Try each stage repo in priority order; return the first that
-/// has a manifest for (name, subpkg) along with the repo path so
-/// the payload lookup can use the matching `data/` blob store.
+/// Resolve (name, subpkg) against the chain with **name-level** shadowing:
+/// the first repo carrying `name` owns every subpkg of it.
+///
+/// Per-subpkg first-hit would assemble one package from two repos. Two repos
+/// in a consume stack publish genuinely different builds under one N-V-R
+/// (Base and Common both ship `expect 5.45.4-8`, differing in bin, lib and
+/// debug), and their subpkg sets differ (Common ships `expect/debugsrc`, Base
+/// does not), so falling through per subpkg silently mixes N-V-Rs within a
+/// single package. Shadowing on the name makes that unrepresentable.
 fn resolve_manifest<'a>(
     stage_repos: &'a [&'a Path],
     name: &str,
@@ -287,41 +293,83 @@ fn resolve_manifest<'a>(
     pin: Option<&(String, u32)>,
     soft: bool,
 ) -> Result<(&'a Path, PathBuf), Error> {
-    // First pass: honor the pin exactly, first repo that has the named
-    // N-V-R wins. A pin matched by no repo drops through to the fallback.
-    let mut last_err: Option<Error> = None;
-    for repo in stage_repos {
-        let pkgs_dir = repo.join("pkgs");
-        match find_manifest(&pkgs_dir, name, subpkg, pin) {
-            Ok(p) => return Ok((repo, p)),
-            Err(e @ Error::PackageNotFound { .. }) => {
-                last_err = Some(e);
-            }
-            Err(e) => return Err(e),
-        }
-    }
+    // The owner is chosen on the NAME: first repo carrying it at the pin.
+    let owner = stage_repos
+        .iter()
+        .find(|repo| repo_carries_name(&repo.join("pkgs"), name, pin))
+        .copied();
+
     // Soft fallback: the pinned N-V-R is absent from the WHOLE chain, so
-    // resolve by max-over-available instead (a canonical bootstrap dep not
-    // yet built at its registry N-V-R falls back to the prior stage). This
-    // is chain-level, not per-repo: only reached when no repo had the named
-    // build, so it never lets a higher build shadow a present named one.
-    if soft && pin.is_some() {
-        for repo in stage_repos {
-            let pkgs_dir = repo.join("pkgs");
-            match find_manifest(&pkgs_dir, name, subpkg, None) {
-                Ok(p) => return Ok((repo, p)),
-                Err(e @ Error::PackageNotFound { .. }) => {
-                    last_err = Some(e);
-                }
-                Err(e) => return Err(e),
+    // resolve by max-over-available instead (a canonical bootstrap dep not yet
+    // built at its registry N-V-R falls back to the prior stage). Chain-level,
+    // not per-repo, so a higher build never shadows a present named one.
+    let (owner, effective_pin) = match owner {
+        Some(repo) => (Some(repo), pin),
+        None if soft && pin.is_some() => (
+            stage_repos
+                .iter()
+                .find(|repo| repo_carries_name(&repo.join("pkgs"), name, None))
+                .copied(),
+            None,
+        ),
+        None => (None, pin),
+    };
+
+    let Some(owner) = owner else {
+        return Err(Error::PackageNotFound {
+            name: name.into(),
+            subpkg: subpkg.into(),
+            root: PathBuf::from("<none>"),
+        });
+    };
+    // Only the owning repo is consulted. A subpkg it does not carry is a hard
+    // miss, NOT a reason to drop to a lower repo -- that is the shadowing.
+    find_manifest(&owner.join("pkgs"), name, subpkg, effective_pin).map(|p| (owner, p))
+}
+
+/// Whether this repo publishes `name` at all (at `pin`, when given) -- across
+/// every subpkg, so the owner is decided once per name rather than per subpkg.
+fn repo_carries_name(pkgs_dir: &Path, name: &str, pin: Option<&(String, u32)>) -> bool {
+    let name_dir = pkgs_dir.join(name);
+    if !name_dir.is_dir() {
+        return false;
+    }
+    let Some((pv, pr)) = pin else {
+        return true;
+    };
+    // Subpkg names encode to a variable number of path segments (`lang/ar`),
+    // so walk to any depth and read the N-V-R off the tail, which is always
+    // <version>/<release>/<arch>/pkg-meta.
+    any_pkg_meta(&name_dir, &mut |p| {
+        matches!(nvr_from_tail(p), Some((v, r)) if v == *pv && r == *pr)
+    })
+}
+
+fn any_pkg_meta(dir: &Path, pred: &mut dyn FnMut(&Path) -> bool) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if any_pkg_meta(&p, pred) {
+                return true;
             }
+        } else if p.file_name().is_some_and(|f| f == "pkg-meta") && pred(&p) {
+            return true;
         }
     }
-    Err(last_err.unwrap_or(Error::PackageNotFound {
-        name: name.into(),
-        subpkg: subpkg.into(),
-        root: PathBuf::from("<none>"),
-    }))
+    false
+}
+
+/// `(version, release)` from a `.../<version>/<release>/<arch>/pkg-meta` tail.
+fn nvr_from_tail(pkg_meta: &Path) -> Option<(String, u32)> {
+    let mut it = pkg_meta.iter().rev();
+    it.next()?; // pkg-meta
+    it.next()?; // arch
+    let release = it.next()?.to_str()?.parse().ok()?;
+    let version = it.next()?.to_str()?.to_string();
+    Some((version, release))
 }
 
 /// Resolve `pkgs/<n>/<subpkg>/.../pkg-meta` from a stage repo.
