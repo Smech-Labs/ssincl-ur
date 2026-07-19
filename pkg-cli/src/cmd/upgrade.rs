@@ -32,16 +32,6 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         .list()
         .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
         .collect();
-    let installed_digest: std::collections::BTreeMap<PackageId, String> = state
-        .list()
-        .map(|(id, m)| {
-            (
-                PackageId::new(id.name.clone(), id.subpkg.clone()),
-                m.payload.sha256.clone(),
-            )
-        })
-        .collect();
-
     // Bare upgrade converges every installed package; a scoped upgrade
     // converges the named ones, which must already be installed (upgrade
     // touches installed packages only -- it never installs a fresh name).
@@ -76,14 +66,23 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         ids
     };
 
-    // Classify first: a subpkg going away changes what its siblings need to do.
+    // Classify: a package with a pin converges; one whose name the chain no
+    // longer pins is either a shed subpkg (removed) or fully orphaned (held).
     let mut orphaned: Vec<PackageId> = Vec::new();
-    let mut dropped: Vec<PackageId> = Vec::new();
-    let mut shedding: BTreeSet<String> = BTreeSet::new();
-    let mut converge: Vec<(PackageId, Selected)> = Vec::new();
+    let mut goals: Vec<Goal> = Vec::new();
     for id in &target_ids {
         match chain.pinned(id) {
-            Some(pinned) => converge.push((id.clone(), Selected::from_manifest(pinned))),
+            // Converge EVERY installed target, even one already at its pin
+            // digest. Upgrade makes the system match the pins AND their
+            // dependency closures, not just each package's own identity:
+            // converging an already-current package emits no work (the resolver
+            // skips it on the digest match) but still walks its requires, which
+            // is the only thing that pulls in a dependency the package gained,
+            // or one an earlier install left behind, or a replacement provider
+            // for a shed sibling (util-linux 2.42.2-8 dropped its lib subpkg
+            // and the soname moved to a split-out util-linux-lib). Skipping
+            // at-pin packages meant a newly-required dependency went uninstalled.
+            Some(pinned) => goals.push(Goal::Converge(Selected::from_manifest(pinned))),
             None => {
                 // Only drop a subpkg when the winning repo demonstrably carries
                 // the pinned build WITHOUT it. An empty subpkg set means the
@@ -92,27 +91,10 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
                 if chain.subpkgs_of(&id.name).is_empty() {
                     orphaned.push(id.clone());
                 } else {
-                    dropped.push(id.clone());
-                    shedding.insert(id.name.clone());
+                    goals.push(Goal::Remove(id.clone()));
                 }
             }
         }
-    }
-
-    let mut goals: Vec<Goal> = dropped.into_iter().map(Goal::Remove).collect();
-    for (id, sel) in converge {
-        let at_pin = installed_digest.get(&id) == Some(&sel.digest);
-        // A sibling of this subpkg is being removed, so the rest of the name
-        // must join the closure even when it is already at the pin: only then
-        // are its requires walked, and only then can a replacement provider be
-        // pulled in. util-linux 2.42.2-8 dropped its own lib subpkg and the
-        // soname moved to a split-out util-linux-lib -- skipping the unchanged
-        // util-linux/bin left nothing to discover that, and the removal failed
-        // as breaking an installed dependent.
-        if at_pin && !shedding.contains(&id.name) {
-            continue;
-        }
-        goals.push(Goal::Converge(sel));
     }
     report_orphaned(&orphaned, ctx.json);
 

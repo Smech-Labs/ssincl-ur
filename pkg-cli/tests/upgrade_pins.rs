@@ -335,3 +335,98 @@ fn dropped_subpkg_pulls_in_the_split_out_provider() {
         "the dropped subpkg must be removed: {stdout}"
     );
 }
+
+/// A package upgraded to a build that gained a NEW runtime requires must pull
+/// that dependency in, even though it was not installed before.
+#[test]
+fn upgrade_installs_a_newly_required_dependency() {
+    let repo = Repo::new();
+
+    // Old openssh: no dependency. Installed.
+    repo.install(&at_release("openssh", "10.4p1", 1));
+
+    // New openssh gains a soname requires on a library it did not need before.
+    let mut new_ssh = at_release("openssh", "10.4p1", 4);
+    new_ssh
+        .deps
+        .requires
+        .insert(Capability::soname("libfido2.so.1"), String::new());
+    repo.publish(&new_ssh);
+
+    // The provider of that soname, present in the repo, NOT installed.
+    let mut fido = at_release("libfido2", "1.15", 1);
+    fido.package.subpkg = "lib".into();
+    fido.deps
+        .provides
+        .insert(Capability::soname("libfido2.so.1"), ProvideAttrs::default());
+    repo.publish(&fido);
+
+    repo.provisional(&[("openssh", "10.4p1", 4), ("libfido2", "1.15", 1)]);
+
+    let out = ok(&repo.upgrade(&[]));
+    assert!(
+        out.contains("+ libfido2/lib"),
+        "the newly-required dependency must be installed: {out}"
+    );
+}
+
+/// Same as above but the new requires is a `package:` name/subpkg edge, and
+/// the provider itself has a further requires (transitive pull-in).
+#[test]
+fn upgrade_installs_a_new_package_dep_and_its_transitive() {
+    let repo = Repo::new();
+    repo.install(&at_release("tool", "1.0", 1));
+
+    // tool 1.0-2 now requires the package foo/lib.
+    let mut new_tool = at_release("tool", "1.0", 2);
+    new_tool
+        .deps
+        .requires
+        .insert(Capability::package("foo/lib"), String::new());
+    repo.publish(&new_tool);
+
+    // foo/lib, not installed, and it in turn requires bar/lib.
+    let mut foo = at_release("foo", "2.0", 1);
+    foo.package.subpkg = "lib".into();
+    foo.deps
+        .requires
+        .insert(Capability::package("bar/lib"), String::new());
+    repo.publish(&foo);
+
+    let mut bar = at_release("bar", "3.0", 1);
+    bar.package.subpkg = "lib".into();
+    repo.publish(&bar);
+
+    repo.provisional(&[("tool", "1.0", 2), ("foo", "2.0", 1), ("bar", "3.0", 1)]);
+
+    let out = ok(&repo.upgrade(&[]));
+    assert!(out.contains("+ foo/lib"), "direct new dep installed: {out}");
+    assert!(out.contains("+ bar/lib"), "transitive new dep installed: {out}");
+}
+
+/// The requiring package is ALREADY at the pin (no digest change), but a
+/// dependency it declares was never installed. Does a bare upgrade repair it?
+#[test]
+fn upgrade_when_requirer_is_at_pin_but_dep_missing() {
+    let repo = Repo::new();
+
+    // Installed tool already requires foo/lib -- but foo was never installed
+    // (a broken prior install, or a dep added in a build the user already runs).
+    let mut tool = at_release("tool", "1.0", 1);
+    tool.deps
+        .requires
+        .insert(Capability::package("foo/lib"), String::new());
+    repo.install(&tool);
+    repo.publish(&tool);
+
+    let mut foo = at_release("foo", "2.0", 1);
+    foo.package.subpkg = "lib".into();
+    repo.publish(&foo);
+
+    repo.provisional(&[("tool", "1.0", 1), ("foo", "2.0", 1)]);
+
+    let out = ok(&repo.upgrade(&[]));
+    // tool is at-pin so it is skipped; is the missing dep noticed?
+    eprintln!("PLAN:\n{out}");
+    assert!(out.contains("+ foo/lib"), "missing dep of an at-pin package: {out}");
+}
