@@ -67,21 +67,37 @@ pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool) {
     if !plan.closure.install.is_empty() {
         println!("  install:");
         for s in &plan.closure.install {
-            println!("    + {}/{} {}", s.id.name, s.id.subpkg, s.version);
+            println!("    + {}/{} {}", s.id.name, s.id.subpkg, s.nvr());
         }
     }
     if !plan.closure.remove.is_empty() {
         println!("  remove:");
         for s in &plan.closure.remove {
-            println!("    - {}/{} {}", s.id.name, s.id.subpkg, s.version);
+            println!("    - {}/{} {}", s.id.name, s.id.subpkg, s.nvr());
         }
     }
     if !plan.closure.upgrade.is_empty() {
         println!("  upgrade:");
         for (old, new) in &plan.closure.upgrade {
+            // A move between repos in the chain carries the same N-V-R on both
+            // sides, so the label alone reads as a no-op. Show the digests that
+            // actually differ.
+            let detail = if old.nvr() == new.nvr() {
+                format!(
+                    " (rebuild {} -> {})",
+                    short_digest(&old.digest),
+                    short_digest(&new.digest)
+                )
+            } else {
+                String::new()
+            };
             println!(
-                "    ~ {}/{} {} -> {}",
-                old.id.name, old.id.subpkg, old.version, new.version
+                "    ~ {}/{} {} -> {}{}",
+                old.id.name,
+                old.id.subpkg,
+                old.nvr(),
+                new.nvr(),
+                detail
             );
         }
     }
@@ -121,7 +137,13 @@ fn sel_json(s: &pkg_resolve::Selected) -> serde_json::Value {
         "name":    s.id.name,
         "subpkg":  s.id.subpkg,
         "version": s.version,
+        "release": s.release,
+        "digest":  s.digest,
     })
+}
+
+fn short_digest(d: &str) -> &str {
+    &d[..d.len().min(12)]
 }
 
 #[cfg(test)]
