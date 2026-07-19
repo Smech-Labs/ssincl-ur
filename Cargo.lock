@@ -216,7 +216,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -258,7 +258,7 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
  "triggers-core",
  "ureq",
@@ -275,7 +275,7 @@ dependencies = [
  "serde",
  "sha2",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
 ]
 
@@ -287,7 +287,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "ulid",
  "version-line",
 ]
@@ -302,7 +302,7 @@ dependencies = [
  "proptest",
  "serde",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
 ]
 
@@ -313,7 +313,7 @@ dependencies = [
  "askalono",
  "spdx",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "walkdir",
 ]
 
@@ -323,7 +323,7 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
 ]
 
@@ -486,7 +486,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -757,7 +757,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
 ]
 
@@ -895,7 +895,7 @@ dependencies = [
  "pkg-payload",
  "pkg-resolve",
  "pkg-sign",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "triggers-core",
  "triggers-runner",
 ]
@@ -915,7 +915,7 @@ dependencies = [
  "repo-layout",
  "tempfile",
  "test-vm",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -932,7 +932,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "test-vm",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -942,7 +942,7 @@ dependencies = [
  "compose-core",
  "compose-slice",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -958,7 +958,7 @@ dependencies = [
  "pkg-sign",
  "sha2",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1145,7 +1145,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "uds-http",
 ]
 
@@ -1161,7 +1161,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
  "ureq",
  "zip",
@@ -1380,7 +1380,7 @@ dependencies = [
  "spdx",
  "tar",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "time",
  "toml",
  "toml_edit 0.22.27",
@@ -1410,7 +1410,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "uds-http",
 ]
 
@@ -1424,7 +1424,7 @@ dependencies = [
  "rusty_paseto",
  "serde_json",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1449,7 +1449,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "tokio",
  "toml",
 ]
@@ -1489,7 +1489,7 @@ dependencies = [
  "similar",
  "tar",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "time",
  "tokio",
  "tokio-stream",
@@ -1613,7 +1613,7 @@ version = "0.0.0"
 dependencies = [
  "object",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -2383,7 +2383,7 @@ dependencies = [
  "serde_json",
  "spdx",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
  "uds-http",
  "ulid",
@@ -2858,7 +2858,7 @@ dependencies = [
  "pkg-strip",
  "sha2",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -2890,7 +2890,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "tiny_http",
  "toml",
  "trycmd",
@@ -2913,7 +2913,7 @@ dependencies = [
  "sha2",
  "smallvec",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "ureq",
 ]
 
@@ -2931,7 +2931,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "tiny_http",
  "ureq",
 ]
@@ -2944,7 +2944,7 @@ dependencies = [
  "serde",
  "sha2",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
 ]
 
@@ -2956,7 +2956,7 @@ dependencies = [
  "pkg-format",
  "pkg-state",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -2972,7 +2972,7 @@ dependencies = [
  "proptest",
  "sha2",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "triggers-core",
  "triggers-runner",
 ]
@@ -2983,7 +2983,7 @@ version = "0.0.0"
 dependencies = [
  "cc",
  "pkg-format",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -2996,7 +2996,7 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
  "zstd",
 ]
@@ -3007,7 +3007,7 @@ version = "0.0.0"
 dependencies = [
  "pkg-format",
  "proptest",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -3019,7 +3019,7 @@ dependencies = [
  "seccompiler",
  "serde",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -3031,7 +3031,7 @@ dependencies = [
  "pkg-format",
  "rand_core 0.6.4",
  "sha2",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "zeroize",
 ]
 
@@ -3044,7 +3044,7 @@ dependencies = [
  "repo-layout",
  "serde",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
 ]
 
@@ -3055,7 +3055,7 @@ dependencies = [
  "elf-read",
  "hex",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -3069,7 +3069,7 @@ dependencies = [
  "repo-layout",
  "sha2",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -3084,7 +3084,7 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "zstd",
 ]
 
@@ -3097,7 +3097,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
 ]
 
@@ -3397,7 +3397,7 @@ dependencies = [
  "serde",
  "sha2",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
 ]
 
@@ -3415,7 +3415,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -4088,7 +4088,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
 ]
 
@@ -4099,7 +4099,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
 ]
 
@@ -4111,7 +4111,7 @@ dependencies = [
  "pkg-format",
  "sha2",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -4121,7 +4121,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -4470,7 +4470,7 @@ name = "uds-http"
 version = "0.0.0"
 dependencies = [
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "tiny_http",
 ]
 
@@ -4572,7 +4572,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "toml",
  "uds-http",
  "ureq",
@@ -4592,7 +4592,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "tiny_http",
  "toml",
  "ureq",

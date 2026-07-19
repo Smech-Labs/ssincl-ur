@@ -86,7 +86,7 @@ rust-version = "1.85"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
-thiserror = "1"
+thiserror = "2"
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "rand_core", "zeroize"] }
 rand_core = { version = "0.6", default-features = false, features = ["std", "getrandom"] }
 hex = { version = "0.4", default-features = false, features = ["std"] }
