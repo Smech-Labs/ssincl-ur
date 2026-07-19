@@ -1165,3 +1165,70 @@ fn plan_from_closure_runs_gc_scan() {
         BlockerReason::RunningProcessHolds { pid: 4242, .. }
     ));
 }
+
+/// A removal whose soname and files have been taken over by another package
+/// is not a removal at all -- the thing the blocker protects changed owner.
+///
+/// The live shape: util-linux 2.42.2-8 dropped its lib subpkg, and
+/// libblkid.so.1 plus /usr/lib/libblkid.so.1 moved to a split-out
+/// util-linux-lib. pkg-gc scans the state as it is now, so removing the stale
+/// util-linux/lib looked like it broke util-linux/bin (still DT_NEEDs the
+/// soname) and yanked a mapped file, even though the replacement was already
+/// installed and shipping both.
+#[test]
+fn removal_is_not_blocked_when_the_post_state_still_supplies_it() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let so = "/usr/lib/libtaken.so.1";
+    let bytes = b"\x7fELF\x02\x01\x01\x00mock-so";
+
+    // The outgoing package: owns the path and provides the soname.
+    let mut old = manifest_with_one_file("oldlib", "1.0.0", so, bytes);
+    old.package.subpkg = "lib".into();
+    old.deps
+        .provides
+        .insert(pkg_format::Capability::soname("libtaken.so.1"), Default::default());
+    pre_install(state_root.path(), rootfs.path(), so, bytes, old);
+
+    // The successor, ALREADY installed, shipping the same path and soname.
+    let mut successor = manifest_with_one_file("newlib", "1.0.0", so, bytes);
+    successor.package.subpkg = "lib".into();
+    successor
+        .deps
+        .provides
+        .insert(pkg_format::Capability::soname("libtaken.so.1"), Default::default());
+    {
+        let mut state = pkg_state::open(state_root.path()).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        tx.add(successor).unwrap();
+        tx.commit().unwrap();
+    }
+
+    // A process has the path mapped -- the other half of the false positive.
+    let pid_dir = proc_dir.path().join("777");
+    std::fs::create_dir_all(&pid_dir).unwrap();
+    std::fs::write(pid_dir.join("comm"), "user\n").unwrap();
+    std::fs::write(
+        pid_dir.join("maps"),
+        format!("7f0000000000-7f0000001000 r-xp 00000000 fd:00 1000 {so}\n"),
+    )
+    .unwrap();
+
+    let repo = RepoIndex::new();
+    let store = MapStore::new();
+    let engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Remove(PackageId::new("oldlib", "lib"))])
+        .unwrap();
+    assert!(
+        plan.gc_checks.is_empty(),
+        "the successor still supplies the soname and the path: {:?}",
+        plan.gc_checks
+    );
+}

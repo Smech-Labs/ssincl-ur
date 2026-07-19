@@ -412,6 +412,52 @@ impl<'r, 's> Engine<'r, 's> {
         let scanner = pkg_gc::Scanner::new(self.rootfs.clone(), self.proc_dir.clone());
         let raw = scanner.check_removable_set(&self.state, &all_candidates);
 
+        // The POST-STATE: what is present once this transaction lands, i.e.
+        // everything installed that is not being removed, plus everything
+        // coming in. pkg-gc scans the state as it is NOW, so a package whose
+        // job another package has taken over looks like a package being taken
+        // away. Closing the documented post-state gap: a blocker whose subject
+        // the post-state still supplies is not a blocker.
+        //
+        // The live shape: util-linux 2.42.2-8 dropped its lib subpkg and
+        // libblkid.so.1 moved to a split-out util-linux-lib shipping the very
+        // same /usr/lib/libblkid.so.1. Removing util-linux/lib looked like it
+        // broke util-linux/bin and yanked a mapped file, whether the
+        // replacement arrived in this transaction or was already installed.
+        let incoming: Vec<&pkg_format::Manifest> = closure
+            .install
+            .iter()
+            .chain(closure.upgrade.iter().map(|(_, new)| new))
+            .filter_map(|sel| self.repo.by_digest(&sel.id, &sel.digest))
+            .collect();
+        let retained = self
+            .state
+            .list()
+            .filter(|(id, _)| !all_candidates.contains(id))
+            .map(|(_, m)| m);
+        let post_state: Vec<&pkg_format::Manifest> =
+            incoming.into_iter().chain(retained).collect();
+        let post_provides: BTreeSet<&pkg_format::Capability> = post_state
+            .iter()
+            .flat_map(|m| m.deps.provides.keys())
+            .collect();
+        let post_paths: BTreeSet<&str> = post_state
+            .iter()
+            .flat_map(|m| m.files.iter().map(|f| f.path()))
+            .collect();
+        let still_supplied = |reason: &pkg_gc::RemoveBlocker| match reason {
+            pkg_gc::RemoveBlocker::InstalledBinaryNeeds { soname, .. } => {
+                post_provides.contains(&pkg_format::Capability::soname(soname.clone()))
+            }
+            pkg_gc::RemoveBlocker::RunningProcessHolds { mapped_path, .. } => mapped_path
+                .to_str()
+                .is_some_and(|p| post_paths.contains(p)),
+            // A loaded module is not fixed by the replacement arriving, and an
+            // unavailable scan is not evidence of anything -- both stand.
+            pkg_gc::RemoveBlocker::KernelModuleHolds { .. }
+            | pkg_gc::RemoveBlocker::ScanUnavailable { .. } => false,
+        };
+
         // Upgrade-old candidates drop two of the three blocker kinds, because
         // an upgrade REPLACES the files rather than taking them away:
         //
@@ -443,7 +489,10 @@ impl<'r, 's> Engine<'r, 's> {
                         pkg_gc::RemoveBlocker::InstalledBinaryNeeds { .. }
                             | pkg_gc::RemoveBlocker::RunningProcessHolds { .. }
                     );
-                if replaced_not_removed {
+                // ... and any candidate whose subject the post-state still
+                // supplies: the thing the blocker protects has not gone away,
+                // it has changed owner.
+                if replaced_not_removed || still_supplied(&reason) {
                     None
                 } else {
                     Some(RemoveBlocker { package, reason })

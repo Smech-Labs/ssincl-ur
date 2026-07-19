@@ -48,13 +48,30 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     let target_ids: Vec<PackageId> = if args.names.is_empty() {
         installed.iter().cloned().collect()
     } else {
-        let ids: Vec<PackageId> = args.names.iter().map(|n| parse_name(n)).collect();
-        for id in &ids {
-            if !installed.contains(id) {
+        let mut ids: Vec<PackageId> = Vec::new();
+        for arg in &args.names {
+            if arg.contains('/') {
+                // An explicit name/subpkg targets exactly that subpkg.
+                let id = parse_name(arg);
+                if !installed.contains(&id) {
+                    return Err(Error::Resolve(format!(
+                        "{id} is not installed; upgrade only converges installed packages"
+                    )));
+                }
+                ids.push(id);
+                continue;
+            }
+            // A bare name means the package, not one guessed subpkg of it.
+            // Defaulting to <name>/bin refused linux-kernel-stable, whose
+            // installed subpkgs are boot, data and mod.
+            let matching: Vec<PackageId> =
+                installed.iter().filter(|id| &id.name == arg).cloned().collect();
+            if matching.is_empty() {
                 return Err(Error::Resolve(format!(
-                    "{id} is not installed; upgrade only converges installed packages"
+                    "{arg} is not installed; upgrade only converges installed packages"
                 )));
             }
+            ids.extend(matching);
         }
         ids
     };
