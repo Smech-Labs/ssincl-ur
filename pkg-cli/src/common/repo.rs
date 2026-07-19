@@ -125,12 +125,61 @@ pub fn load_current_tiered(repo_dir: &Path, provisional: bool) -> Result<Current
 }
 
 /// Build a current-only [`RepoIndex`] from a pin file. Each pin names a current
-/// N-V-R for a package *name*; we walk the full on-disk tree and keep, for
-/// every subpkg id whose name is pinned, only the candidate at the pinned
-/// `(version, release)`. A pinned name with no matching build on disk is
-/// omitted (the repo lags -- the pin will resolve once the build lands),
-/// never errored, since a pin is name-level rather than a concrete target key.
+/// N-V-R for a package *name*; every subpkg of that name at that N-V-R is the
+/// current set. A pinned name with no matching build on disk is omitted (the
+/// repo lags -- the pin will resolve once the build lands), never errored,
+/// since a pin is name-level rather than a concrete target key.
+///
+/// Only the pinned builds are read. Walking the whole tree and filtering
+/// afterwards parses every superseded N-V-R to answer a question about the
+/// current ones -- on the live Base repo that is 19,029 manifests (350 MiB) to
+/// select 1,862, about 10s of pure TOML parsing. It also makes one unparseable
+/// manifest anywhere in history fail every command, which is how a typo in a
+/// long-superseded ca-trust build took out the whole local path.
 fn load_from_pins(repo_dir: &Path, pins_path: &Path) -> Result<RepoIndex, Error> {
+    let pins = read_pin_file(pins_path)?;
+
+    // Flat dev layout (no pkgs/): no canonical paths to resolve against, and
+    // such fixtures are tiny, so the walk-and-filter shape is fine there.
+    let pkgs_root = repo_dir.join("pkgs");
+    if !pkgs_root.is_dir() {
+        let full = load(repo_dir)?;
+        let mut idx = RepoIndex::new();
+        for id in full.ids() {
+            let Some(pin) = pins.get(&id.name) else { continue };
+            for m in full.candidates(id) {
+                if m.package.version == pin.0 && m.package.release == pin.1 {
+                    idx.insert(m.clone());
+                }
+            }
+        }
+        return Ok(idx);
+    }
+
+    let mut idx = RepoIndex::new();
+    for (name, (version, release)) in &pins {
+        let name_dir = pkgs_root.join(name);
+        if !name_dir.is_dir() {
+            continue;
+        }
+        for path in pkg_metas_under(&name_dir)? {
+            // The subpkg is variable-depth, so anchor version/release/arch off
+            // the pkg-meta leaf -- repo-layout owns that parse.
+            let Some(rel) = path.strip_prefix(repo_dir).ok().and_then(Path::to_str) else {
+                continue;
+            };
+            let Some(t) = repo_layout::parse_pkgs_target_key(rel) else {
+                continue;
+            };
+            if t.version == *version && t.release == release.to_string() {
+                idx.insert(read_manifest(&path)?);
+            }
+        }
+    }
+    Ok(idx)
+}
+
+fn read_pin_file(pins_path: &Path) -> Result<BTreeMap<String, (String, u32)>, Error> {
     #[derive(serde::Deserialize)]
     struct PinFile {
         pins: BTreeMap<String, PinEntry>,
@@ -148,19 +197,40 @@ fn load_from_pins(repo_dir: &Path, pins_path: &Path) -> Result<RepoIndex, Error>
         path: pins_path.to_path_buf(),
         source: Box::new(e),
     })?;
-    let full = load(repo_dir)?;
-    let mut idx = RepoIndex::new();
-    for id in full.ids() {
-        let Some(pin) = pf.pins.get(&id.name) else {
-            continue;
-        };
-        for m in full.candidates(id) {
-            if m.package.version == pin.version && m.package.release == pin.release {
-                idx.insert(m.clone());
+    Ok(pf
+        .pins
+        .into_iter()
+        .map(|(n, e)| (n, (e.version, e.release)))
+        .collect())
+}
+
+/// Every `pkg-meta` at any depth under `dir`. Paths only -- nothing is parsed
+/// here, so an unreadable manifest costs nothing unless it is actually wanted.
+fn pkg_metas_under(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).map_err(|e| Error::Io {
+            path: d.clone(),
+            source: e,
+        })? {
+            let entry = entry.map_err(|e| Error::Io {
+                path: d.clone(),
+                source: e,
+            })?;
+            let path = entry.path();
+            let ft = entry.file_type().map_err(|e| Error::Io {
+                path: path.clone(),
+                source: e,
+            })?;
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_file() && path.file_name().is_some_and(|s| s == "pkg-meta") {
+                out.push(path);
             }
         }
     }
-    Ok(idx)
+    Ok(out)
 }
 
 /// Read `metadata/targets.json` (a signed TUF `targets` envelope) and index

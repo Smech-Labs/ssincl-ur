@@ -243,3 +243,39 @@ fn scoped_upgrade_of_uninstalled_name_errors() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("not installed"), "clear message: {stderr}");
 }
+
+/// Only the pinned builds are read. A superseded N-V-R that no longer parses
+/// must not fail the command, because it is not part of the answer.
+///
+/// This is the live ca-trust case: releases 4 and 5 in Common carry a
+/// malformed `homepage`, the pin is at release 7, and the old walk-then-filter
+/// shape parsed all of them and took out every command against that repo.
+#[test]
+fn a_malformed_superseded_build_does_not_break_the_pinned_read() {
+    let repo = Repo::new();
+    let current = at_release("ca-trust", "1.1.0", 7);
+    repo.publish(&current);
+    repo.install(&at_release("ca-trust", "1.1.0", 6));
+
+    // A superseded build whose bytes pkg-format refuses.
+    let junk = repo
+        .root
+        .join("pkgs/ca-trust/bin/1.1.0/5/x86_64");
+    std::fs::create_dir_all(&junk).unwrap();
+    std::fs::write(
+        junk.join("pkg-meta"),
+        b"[package]\nname = \"ca-trust\"\nhomepage = \"https:/example.invalid/oops\"\n",
+    )
+    .unwrap();
+
+    repo.provisional(&[("ca-trust", "1.1.0", 7)]);
+
+    let out = repo.upgrade(&[]);
+    assert!(
+        out.status.success(),
+        "a malformed superseded build must not fail the pinned read\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(ok(&out).contains("1.1.0-7"), "converges onto the pin: {}", ok(&out));
+}
