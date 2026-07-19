@@ -227,6 +227,14 @@ pub struct InstallArgs {
     pub specs: Vec<String>,
     #[arg(long, help = "Compute plan only; do not apply")]
     pub dry_run: bool,
+    #[arg(
+        long,
+        help = "Proceed even when the pre-flight GC scan flags a removal as \
+                unsafe (a running process maps an outgoing file, an installed \
+                binary still needs a soname, a kernel module is loaded). \
+                Bypassed blockers are reported, never silenced."
+    )]
+    pub force: bool,
 }
 
 #[derive(Args, Debug)]
@@ -235,6 +243,14 @@ pub struct RemoveArgs {
     pub names: Vec<String>,
     #[arg(long, help = "Compute plan only; do not apply")]
     pub dry_run: bool,
+    #[arg(
+        long,
+        help = "Proceed even when the pre-flight GC scan flags a removal as \
+                unsafe (a running process maps an outgoing file, an installed \
+                binary still needs a soname, a kernel module is loaded). \
+                Bypassed blockers are reported, never silenced."
+    )]
+    pub force: bool,
 }
 
 #[derive(Args, Debug)]
@@ -249,6 +265,14 @@ pub struct UpgradeArgs {
                 instead of the blessed current pins (pins.json)"
     )]
     pub provisional: bool,
+    #[arg(
+        long,
+        help = "Proceed even when the pre-flight GC scan flags a removal as \
+                unsafe (a running process maps an outgoing file, an installed \
+                binary still needs a soname, a kernel module is loaded). \
+                Bypassed blockers are reported, never silenced."
+    )]
+    pub force: bool,
 }
 
 #[derive(Args, Debug)]

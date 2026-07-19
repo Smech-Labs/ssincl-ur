@@ -629,19 +629,14 @@ fn upgrade_surfaces_needs_restart_for_pinned_processes() {
     let plan = engine
         .plan(&[Goal::Upgrade(PackageId::new("foo", "bin"))])
         .unwrap();
-    let result = engine
-        .apply_with(
-            plan,
-            ApplyOptions {
-                force: true,
-                skip_triggers: false,
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        result.overridden_blockers.len(),
-        1,
-        "force must record the bypassed blocker on TxResult, got: {:?}",
+    // Plain apply: a process mapping the old side is a needs-restart, so no
+    // force is required and nothing is bypassed. (Force recording is covered
+    // by force_overrides_kernel_module_blocker_and_records_it, kernel modules
+    // being the blocker kind an upgrade still cannot talk its way out of.)
+    let result = engine.apply(plan).unwrap();
+    assert!(
+        result.overridden_blockers.is_empty(),
+        "nothing to override on an upgrade, got: {:?}",
         result.overridden_blockers
     );
 
@@ -658,15 +653,22 @@ fn upgrade_surfaces_needs_restart_for_pinned_processes() {
 }
 
 #[test]
-fn upgrade_blocks_strict_when_old_lib_held_by_running_process() {
-    // Regression: pre-fix, scan_remove_blockers fed only closure.remove
-    // to pkg-gc, so the upgrade-old side was never scanned. A running
-    // process pinned to the old library went undetected, apply()
-    // succeeded silently, and the --force machinery was unreachable
-    // for the entire upgrade flow. Post-fix, the upgrade-old PackageId
-    // joins the candidate set and the pinned process surfaces as a
-    // RunningProcessHolds blocker. Strict apply() bounces with
-    // Error::Blocked; force is the only way through.
+fn upgrade_proceeds_when_old_lib_held_by_running_process() {
+    // A running process mapping the OLD side of an upgrade is a
+    // needs-restart, not a refusal. The path is rename-replaced rather
+    // than unlinked (unlink_files_for skips paths the new manifest now
+    // owns), so the process keeps the inode it mapped and simply runs
+    // stale code until restarted -- which is what
+    // docs/design/install.md:85 specifies: "The same scan answers
+    // needs-restart after upgrade".
+    //
+    // This previously produced Error::Blocked. That made every upgrade
+    // of an in-use package refuse (glibc/lib is mapped by every process
+    // on the system; pkg could not replace itself), which trains
+    // operators to pass --force habitually and so bypass the removal
+    // blockers the mechanism exists for. Removal keeps the blocker --
+    // see remove_blocked_by_running_process below; there the file really
+    // does go away.
     let (state_root, rootfs, proc_dir) = dirs_for_engine();
     let v1_bytes = b"\x7fELF\x02\x01\x01\x00mock-v1";
     let lib_path = "/usr/lib/libpinned.so.1";
@@ -710,28 +712,32 @@ fn upgrade_blocks_strict_when_old_lib_held_by_running_process() {
     let plan = engine
         .plan(&[Goal::Upgrade(PackageId::new("pinned", "bin"))])
         .unwrap();
-    // Blocker must show up in the dry-run-able Plan, not just at apply.
-    assert_eq!(
-        plan.gc_checks.len(),
-        1,
-        "upgrade-old GC scan must surface the pinned process: {:?}",
+    // The pinned process must NOT block the plan: an upgrade replaces the
+    // file, it does not take it away.
+    assert!(
+        plan.gc_checks.is_empty(),
+        "a running process must not block an upgrade: {:?}",
         plan.gc_checks
     );
-    let err = engine.apply(plan).unwrap_err();
-    match err {
-        Error::Blocked(blockers) => {
-            assert_eq!(blockers.len(), 1);
-            assert!(matches!(
-                blockers[0].reason,
-                BlockerReason::RunningProcessHolds { pid: 999, .. }
-            ));
-        }
-        other => panic!("expected Error::Blocked, got {other:?}"),
-    }
-    // Pre-upgrade state is preserved: v1 still installed.
+    let result = engine.apply(plan).expect("upgrade proceeds without --force");
+
+    // The signal is not dropped, it is reclassified: the operator is told to
+    // restart the process that is still on the old inode.
+    let nr = result
+        .needs_restart
+        .iter()
+        .find(|n| n.pid == 999)
+        .expect("pinned process reported as needing a restart");
+    assert!(
+        nr.stale_mappings.contains(&std::path::PathBuf::from(lib_path)),
+        "stale mapping reported: {:?}",
+        nr.stale_mappings
+    );
+
+    // The upgrade actually landed.
     let state = pkg_state::open(state_root.path()).unwrap();
     let m = state.get(&pkg_state::PackageId::new("pinned", "bin")).unwrap();
-    assert_eq!(m.package.version, "1.0.0");
+    assert_eq!(m.package.version, "2.0.0");
 }
 
 #[test]

@@ -95,7 +95,10 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         return Ok(());
     }
     let result = engine
-        .apply(plan)
+        .apply_with(
+            plan,
+            pkg_install::ApplyOptions { force: args.force, skip_triggers: false },
+        )
         .map_err(|e| Error::Install(e.to_string()))?;
     println!("{}", super::install::render_result(&result, ctx.json));
     Ok(())

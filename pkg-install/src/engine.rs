@@ -412,22 +412,38 @@ impl<'r, 's> Engine<'r, 's> {
         let scanner = pkg_gc::Scanner::new(self.rootfs.clone(), self.proc_dir.clone());
         let raw = scanner.check_removable_set(&self.state, &all_candidates);
 
-        // For upgrade-old candidates, drop `InstalledBinaryNeeds`
-        // blockers: those soname references are almost always still
-        // satisfied by the new-side manifest (in-place upgrade
-        // preserves sonames). A real soname-breaking upgrade should
-        // produce a blocker via a different mechanism (cf. the
-        // post-state-model TODO on the spec). Process and kernel-
-        // module blockers stay: those reflect a state the new-side
-        // can't paper over -- a process is still running the old
-        // mapped inode, a kernel module is still loaded against the
-        // old image -- and the operator must consciously --force or
-        // arrange a restart / rmmod.
+        // Upgrade-old candidates drop two of the three blocker kinds, because
+        // an upgrade REPLACES the files rather than taking them away:
+        //
+        // - `InstalledBinaryNeeds`: those soname references are almost always
+        //   still satisfied by the new-side manifest (in-place upgrade
+        //   preserves sonames). A real soname-breaking upgrade should produce
+        //   a blocker via a different mechanism (cf. the post-state-model TODO
+        //   on the spec).
+        // - `RunningProcessHolds`: the process keeps the inode it already
+        //   mapped, and the path is rename-replaced rather than unlinked
+        //   (`unlink_files_for` skips paths the new manifest now owns), so
+        //   nothing is pulled out from under it -- it just runs stale code
+        //   until restarted. That is a needs-restart, which `apply_with`
+        //   already reports on `TxResult.needs_restart`, and is what
+        //   docs/design/install.md specifies: "The same scan answers
+        //   needs-restart after upgrade". Keeping it a blocker made every
+        //   upgrade of an in-use package refuse -- glibc/lib is mapped by
+        //   every process on the system, and pkg cannot even replace itself --
+        //   which trains operators to pass --force habitually and so bypass
+        //   the removal blockers that are the point of the mechanism.
+        //
+        // `KernelModuleHolds` stays a blocker for both: a module loaded
+        // against the old image is not fixed by a userspace restart.
         raw.into_iter()
             .filter_map(|(package, reason)| {
-                if upgrade_old_candidates.contains(&package)
-                    && matches!(reason, pkg_gc::RemoveBlocker::InstalledBinaryNeeds { .. })
-                {
+                let replaced_not_removed = upgrade_old_candidates.contains(&package)
+                    && matches!(
+                        reason,
+                        pkg_gc::RemoveBlocker::InstalledBinaryNeeds { .. }
+                            | pkg_gc::RemoveBlocker::RunningProcessHolds { .. }
+                    );
+                if replaced_not_removed {
                     None
                 } else {
                     Some(RemoveBlocker { package, reason })

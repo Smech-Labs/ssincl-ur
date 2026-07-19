@@ -37,7 +37,10 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
         return Ok(());
     }
     let result = engine
-        .apply(plan)
+        .apply_with(
+            plan,
+            pkg_install::ApplyOptions { force: args.force, skip_triggers: false },
+        )
         .map_err(|e| Error::Install(e.to_string()))?;
     println!("{}", render_result(&result, ctx.json));
     Ok(())
@@ -116,14 +119,39 @@ pub(crate) fn render_result(r: &pkg_install::TxResult, json: bool) -> String {
             "kind": "tx-result",
             "installed_count": r.installed.len(),
             "removed_count":   r.removed.len(),
+            "needs_restart": r.needs_restart.iter().map(|n| serde_json::json!({
+                "pid":     n.pid,
+                "command": n.command,
+                "stale":   n.stale_mappings,
+            })).collect::<Vec<_>>(),
+            "overridden_blockers": r.overridden_blockers.len(),
         });
         return serde_json::to_string_pretty(&v).unwrap();
     }
-    format!(
+    let mut out = format!(
         "Transaction complete: {} installed, {} removed",
         r.installed.len(),
         r.removed.len()
-    )
+    );
+    // A process still on the old inode keeps running the old code. This is the
+    // signal that replaces the blocker an upgrade used to raise, so it has to
+    // be visible or the operator simply never learns.
+    if !r.needs_restart.is_empty() {
+        out.push_str("\nneeds restart (still running the replaced files):");
+        for n in &r.needs_restart {
+            out.push_str(&format!("\n  pid {} {}", n.pid, n.command));
+        }
+    }
+    if !r.overridden_blockers.is_empty() {
+        out.push_str(&format!(
+            "\n--force bypassed {} blocker(s):",
+            r.overridden_blockers.len()
+        ));
+        for b in &r.overridden_blockers {
+            out.push_str(&format!("\n  {} {:?}", b.package.name, b.reason));
+        }
+    }
+    out
 }
 
 /// True when an install goal pins an explicit version (`name=x`), so the

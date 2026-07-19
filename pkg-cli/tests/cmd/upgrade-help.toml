@@ -14,6 +14,7 @@ Options:
       --json                       Emit JSON output instead of human text
       --provisional                Converge onto the staged provisional pins (provisional_pins.json) instead of the blessed current pins (pins.json)
       --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
+      --force                      Proceed even when the pre-flight GC scan flags a removal as unsafe (a running process maps an outgoing file, an installed binary still needs a soname, a kernel module is loaded). Bypassed blockers are reported, never silenced.
       --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]
       --payload-dir <PAYLOAD_DIR>  Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.
       --repos-dir <REPOS_DIR>      Directory of drop-in repo definitions (*.toml), one file per repo, each carrying name, url, tuf_root, priority, enabled and optional consumes. This is the normal way to configure repos; --repo-url / --tuf-root override it entirely when given. A missing directory simply means no configured repos. [default: /etc/pkg/repos.d]
