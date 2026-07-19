@@ -11,6 +11,7 @@ Arguments:
 
 Options:
       --json                       Emit JSON output instead of human text
+  -v, --verbose...                 Trace what pkg is doing, to stderr: phase timings, per-repo manifest counts with the fetch/parse split, and resolver outcomes. Repeat (-vv) for per-repo and per-goal detail.
       --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
       --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]
       --payload-dir <PAYLOAD_DIR>  Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.

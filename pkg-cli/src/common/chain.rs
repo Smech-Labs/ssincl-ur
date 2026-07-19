@@ -80,13 +80,23 @@ impl RepoChain {
             }
         }
         let mut out = RepoIndex::new();
+        let mut shadowed = 0usize;
         for repo in &self.repos {
             for m in repo.index.manifests() {
                 if owner.get(m.package.name.as_str()) == Some(&repo.name.as_str()) {
                     out.insert(m.clone());
+                } else {
+                    shadowed += 1;
                 }
             }
         }
+        crate::common::verbose::log(
+            1,
+            format!(
+                "index: {} ids visible, {shadowed} manifest(s) shadowed by a higher repo",
+                out.ids().count()
+            ),
+        );
         out
     }
 

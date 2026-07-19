@@ -14,6 +14,17 @@ pub struct Cli {
     pub json: bool,
 
     #[arg(
+        short = 'v',
+        long,
+        global = true,
+        action = clap::ArgAction::Count,
+        help = "Trace what pkg is doing, to stderr: phase timings, per-repo \
+                manifest counts with the fetch/parse split, and resolver \
+                outcomes. Repeat (-vv) for per-repo and per-goal detail."
+    )]
+    pub verbose: u8,
+
+    #[arg(
         long,
         global = true,
         default_value = "/var/lib/urlinux",

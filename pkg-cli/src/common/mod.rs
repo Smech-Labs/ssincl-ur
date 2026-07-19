@@ -2,6 +2,7 @@ pub mod chain;
 pub mod repo;
 pub mod repos;
 pub mod store;
+pub mod verbose;
 
 use pkg_install::PayloadStore;
 
@@ -285,6 +286,13 @@ pub fn build_chain(ctx: &Ctx, provisional: bool) -> Result<chain::RepoChain, Err
             }
         }
         let ordered = repos::order(cfgs).map_err(|e| Error::InvalidArg(e.to_string()))?;
+        verbose::log(
+            1,
+            format!(
+                "chain: {}",
+                ordered.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(" -> ")
+            ),
+        );
         let mut by_name: std::collections::BTreeMap<String, chain::ChainRepo> =
             built.into_iter().map(|(r, _)| (r.name.clone(), r)).collect();
         let repos: Vec<chain::ChainRepo> = ordered
@@ -310,7 +318,10 @@ fn local_chain_repo(
     // name published at several N-V-Rs resolves to the pinned one. Going
     // through load_current instead would drop such a name as ambiguous and
     // leave the pin unanswerable.
-    let index = repo::load_current_tiered(dir, provisional)?.index;
+    let index = verbose::timed(1, &format!("repo {name} (local {})", dir.display()), || {
+        repo::load_current_tiered(dir, provisional)
+    })?
+    .index;
     let meta = dir.join("metadata");
     let mut pins = None;
     if !provisional {
@@ -426,11 +437,19 @@ fn remote_index_one(
         .refresh()
         .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
     let mut idx = pkg_resolve::RepoIndex::new();
-    let parse_into = |idx: &mut pkg_resolve::RepoIndex, key: &str, bytes: &[u8]| {
+    let mut tally = verbose::Tally::default();
+    let parse_into = |idx: &mut pkg_resolve::RepoIndex,
+                      tally: &mut verbose::Tally,
+                      key: &str,
+                      bytes: &[u8]| {
+        let t = std::time::Instant::now();
         let manifest = pkg_format::parse(bytes).map_err(|e| Error::Manifest {
             path: std::path::PathBuf::from(key),
             source: Box::new(e),
         })?;
+        tally.parse += t.elapsed();
+        tally.bytes += bytes.len() as u64;
+        tally.count += 1;
         idx.insert(manifest);
         Ok::<(), Error>(())
     };
@@ -441,19 +460,24 @@ fn remote_index_one(
             .fetch_archive(&view)
             .map_err(|e| Error::Resolve(format!("fetch archive.json: {e}")))?;
         for key in archive.pkg_meta_keys() {
+            let t = std::time::Instant::now();
             let bytes = client
                 .fetch_archived_bytes(&archive, key)
                 .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
-            parse_into(&mut idx, key, &bytes)?;
+            tally.fetch += t.elapsed();
+            parse_into(&mut idx, &mut tally, key, &bytes)?;
         }
     } else {
         for key in view.pkg_meta_keys() {
+            let t = std::time::Instant::now();
             let bytes = client
                 .fetch_target_bytes(&view, key)
                 .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
-            parse_into(&mut idx, key, &bytes)?;
+            tally.fetch += t.elapsed();
+            parse_into(&mut idx, &mut tally, key, &bytes)?;
         }
     }
+    verbose::log(1, tally.render(&format!("repo {url}")));
     Ok(idx)
 }
 

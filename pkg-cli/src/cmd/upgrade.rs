@@ -120,9 +120,28 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
     let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &*store)
         .map_err(|e| Error::Install(e.to_string()))?;
-    let plan = engine
-        .plan(&goals)
-        .map_err(|e| Error::Install(e.to_string()))?;
+    crate::common::verbose::log(
+        1,
+        format!(
+            "goals: {} converge, {} remove, {} held",
+            goals.iter().filter(|g| matches!(g, Goal::Converge(_))).count(),
+            goals.iter().filter(|g| matches!(g, Goal::Remove(_))).count(),
+            orphaned.len(),
+        ),
+    );
+    let plan = crate::common::verbose::timed(1, "resolve + plan", || {
+        engine.plan(&goals).map_err(|e| Error::Install(e.to_string()))
+    })?;
+    crate::common::verbose::log(
+        1,
+        format!(
+            "closure: {} install, {} upgrade, {} remove, {} gc blocker(s)",
+            plan.closure.install.len(),
+            plan.closure.upgrade.len(),
+            plan.closure.remove.len(),
+            plan.gc_checks.len(),
+        ),
+    );
     super::install::print_plan(&plan, ctx.json);
     if args.dry_run {
         return Ok(());

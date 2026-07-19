@@ -74,6 +74,7 @@ pub struct Ctx {
 }
 
 pub fn dispatch(cli: Cli) -> Result<(), Error> {
+    crate::common::verbose::set_level(cli.verbose);
     let payload_dir = cli.payload_dir.unwrap_or_else(|| cli.repo.clone());
     // Explicit flags win outright: a caller naming repos on the command line
     // is deliberately bypassing whatever the machine is configured with.
