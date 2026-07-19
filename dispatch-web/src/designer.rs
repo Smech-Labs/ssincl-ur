@@ -91,6 +91,11 @@ pub struct ClosureView {
     /// (`base` / `common` / ...), or `None` for an unscoped closure
     /// (and on a pre-0016 journal that predates the `registry` column).
     pub registry: Option<String>,
+    /// Staged promotion: accepts in this closure run every promotion
+    /// gate and stop at `accepted`, writing nothing to canonical until
+    /// the operator flushes the batch. `false` on a pre-0020 journal
+    /// that predates the column. See docs/design/staged-promotion.md.
+    pub stage_mode: bool,
     pub target_counts: TargetCounts,
     /// On-disk scratch-store footprint, filled in by the server handler
     /// (the journal has no disk sizes). `pkgs` is the published package
@@ -1293,6 +1298,11 @@ fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
     } else {
         "NULL"
     };
+    let stage_col = if column_exists(conn, "closures", "stage_mode")? {
+        "c.stage_mode"
+    } else {
+        "0"
+    };
     let sql = format!(
         "SELECT c.id, c.name, c.state, c.created_at, c.updated_at, c.reaped_at,
                 SUM(CASE WHEN t.state = 'pending'   THEN 1 ELSE 0 END),
@@ -1302,7 +1312,7 @@ fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
                 SUM(CASE WHEN t.state = 'blocked'   THEN 1 ELSE 0 END),
                 SUM(CASE WHEN t.state = 'abandoned' THEN 1 ELSE 0 END),
                 SUM(CASE WHEN t.state = 'accepted'  THEN 1 ELSE 0 END),
-                COUNT(t.id), {reg_col}
+                COUNT(t.id), {reg_col}, {stage_col}
          FROM closures c
          LEFT JOIN targets t ON t.closure_id = c.id
          WHERE c.reaped_at IS NULL
@@ -1319,6 +1329,7 @@ fn load_closures(conn: &Connection) -> rusqlite::Result<Vec<ClosureView>> {
                 updated_at: row.get(4)?,
                 reaped_at: row.get(5)?,
                 registry: row.get(14)?,
+                stage_mode: row.get::<_, i64>(15)? != 0,
                 target_counts: TargetCounts {
                     pending: row.get(6)?,
                     building: row.get(7)?,

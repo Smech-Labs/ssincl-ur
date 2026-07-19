@@ -419,7 +419,14 @@
         },
         opts.confirmLabel || "confirm",
       );
-      shell.body.appendChild(h("p", { class: "modal-msg" }, opts.message));
+      // A string message is a paragraph; a caller that built its own
+      // node (e.g. a confirm listing every affected recipe) keeps its
+      // structure rather than being nested inside a <p>.
+      shell.body.appendChild(
+        opts.message instanceof Node
+          ? opts.message
+          : h("p", { class: "modal-msg" }, opts.message),
+      );
       shell.body.appendChild(
         h(
           "div",
@@ -3954,7 +3961,17 @@
       null,
       h("option", { value: "auto" }, "verify: auto"),
       h("option", { value: "none" }, "verify: none"),
+      h("option", { value: "gpg" }, "verify: gpg signature"),
     );
+    const pubkeyI = h("textarea", {
+      rows: "8",
+      placeholder:
+        "-----BEGIN PGP PUBLIC KEY BLOCK-----\n...armored upstream signing key...",
+    });
+    const sigUrlI = h("input", {
+      type: "text",
+      placeholder: "signature URL (optional; default = <url>.sig)",
+    });
     const closureI = h("input", {
       type: "text",
       placeholder: "blank = new web-new-<name>",
@@ -3979,6 +3996,16 @@
     const status = h("span", { class: "editor-status" });
     const row = (label, input) =>
       h("div", { class: "form-row" }, h("label", null, label), input);
+    // GPG mode needs the armored key (and an optional sig URL); hide those
+    // rows unless the operator actually picks "verify: gpg signature".
+    const pubkeyRow = row("pubkey", pubkeyI);
+    const sigUrlRow = row("sig url", sigUrlI);
+    const syncVerifyRows = () => {
+      const show = verI.value === "gpg" ? "" : "none";
+      pubkeyRow.style.display = show;
+      sigUrlRow.style.display = show;
+    };
+    verI.addEventListener("change", syncVerifyRows);
     const submit = h(
       "button",
       {
@@ -3994,6 +4021,11 @@
               url: urlI.value.trim(),
               license_hint: licI.value.trim(),
               verify: verI.value,
+              pubkey: verI.value === "gpg" ? pubkeyI.value.trim() : undefined,
+              sig_url:
+                verI.value === "gpg"
+                  ? sigUrlI.value.trim() || undefined
+                  : undefined,
               closure: closureI.value.trim() || undefined,
               homepage: homeI.value.trim() || undefined,
               description: descI.value.trim() || undefined,
@@ -4017,12 +4049,15 @@
         row("license", licI),
         row("homepage", homeI),
         row("verify", verI),
+        pubkeyRow,
+        sigUrlRow,
         row("closure", closureI),
         row("description", descI),
         closureList,
         h("div", { class: "recipe-actions" }, submit, status),
       ),
     );
+    syncVerifyRows();
     return root;
   }
 
@@ -4876,6 +4911,7 @@
         ),
       );
     }
+    slot.appendChild(stageModeBar(c));
     slot.appendChild(
       h(
         "div",
@@ -5206,6 +5242,101 @@
       null,
       "refresh activity so it is no longer flagged for cleanup",
     );
+  }
+
+  // Targets a flush would write: reviewed, gated, and sitting at
+  // `accepted` with nothing yet in canonical. Same set the server
+  // computes; the UI only needs it for the count and the confirm list.
+  function stagedTargets(c) {
+    return (c.targets || []).filter((t) => t.state === "accepted");
+  }
+
+  // The stage-mode header for a closure: a toggle, an explanation of
+  // what accept currently means, and -- once anything is staged -- the
+  // flush that lands the whole batch. The per-proposal accept/reject
+  // buttons are deliberately unchanged; this bar is what tells the
+  // operator where an accept will land.
+  function stageModeBar(c) {
+    const enc = encodeURIComponent(c.name);
+    const staged = stagedTargets(c);
+    const on = !!c.stage_mode;
+    const bar = h("div", { class: on ? "stage-mode-bar on" : "stage-mode-bar" });
+
+    bar.appendChild(
+      h(
+        "span",
+        { class: "stage-mode-label" },
+        on ? "STAGE MODE" : "stage mode off",
+      ),
+    );
+    bar.appendChild(
+      h(
+        "span",
+        { class: "stage-mode-hint" },
+        on
+          ? "accept reviews + gates a recipe and holds it; nothing reaches canonical until you flush"
+          : "accept promotes each recipe to canonical immediately",
+      ),
+    );
+    bar.appendChild(
+      decideBtn(
+        on ? "turn stage mode off" : "turn stage mode on",
+        on ? null : "ok",
+        () => apiPost(`/designer/v1/closures/${enc}/stage-mode`, { enabled: !on }),
+        null,
+        on
+          ? "resume promoting on accept; already-staged recipes stay staged until flushed"
+          : "hold accepted recipes so they can be promoted as one batch",
+      ),
+    );
+
+    if (staged.length) {
+      bar.appendChild(
+        decideBtn(
+          `promote ${staged.length} staged`,
+          "ok",
+          async () => {
+            const list = h("div", { class: "stage-flush-list" });
+            for (const t of staged) {
+              list.appendChild(h("div", { class: "id-target" }, t.name));
+            }
+            const msg = h("div", { class: "modal-msg" });
+            msg.appendChild(
+              h(
+                "p",
+                null,
+                `Write all ${staged.length} staged recipes into ` +
+                  `${c.registry || "the default registry"} and promote them ` +
+                  `as one batch? Every one has already passed its promotion ` +
+                  `gates. The flush is all-or-nothing: if any member fails, ` +
+                  `the tree is restored and nothing is promoted.`,
+              ),
+            );
+            msg.appendChild(list);
+            const go = await modalConfirm({
+              title: `promote ${staged.length} staged recipes`,
+              message: msg,
+              confirmLabel: `promote all ${staged.length}`,
+            });
+            if (!go) return false;
+            const r = await apiPost(`/designer/v1/closures/${enc}/flush`, {});
+            const flushed = (r && r.flushed) || [];
+            const held = (r && r.held) || [];
+            const tail = held.length
+              ? ` ${held.length} held: ${held.map((x) => x.name).join(", ")}.`
+              : "";
+            await modalInfo(
+              "flush complete",
+              `Promoted ${flushed.length} of ${staged.length}.${tail}`,
+            );
+            return true;
+          },
+          null,
+          `promote all ${staged.length} staged recipes in one transaction`,
+        ),
+      );
+    }
+    return bar;
   }
 
   function closureActions(c) {

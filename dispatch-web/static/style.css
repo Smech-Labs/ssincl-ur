@@ -2046,3 +2046,48 @@ button.chip mark.booked-term { font-size: inherit; }
   .ref-side, .ref-toc { position: static; max-height: none; }
   .ref-toc { display: none; }
 }
+
+/* Stage mode: a closure holding accepted recipes for a batch flush.
+   The bar is the only thing distinguishing a staging accept from a
+   promoting one, so the active state gets a full-contrast rule and a
+   tinted panel rather than a quiet badge. */
+.stage-mode-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.7em;
+  flex-wrap: wrap;
+  margin: 0.6em 0;
+  padding: 0.5em 0.7em;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-panel);
+}
+.stage-mode-bar.on {
+  border-color: var(--warn);
+  border-left-width: 4px;
+}
+.stage-mode-label {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  color: var(--fg-mute);
+}
+.stage-mode-bar.on .stage-mode-label {
+  color: var(--warn);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+.stage-mode-hint {
+  color: var(--fg-mute);
+  font-size: 0.9em;
+  flex: 1 1 18em;
+}
+.stage-flush-list {
+  max-height: 18em;
+  overflow-y: auto;
+  margin: 0.6em 0;
+  padding: 0.4em 0.6em;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
