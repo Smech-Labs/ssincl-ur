@@ -1,4 +1,5 @@
 pub mod repo;
+pub mod repos;
 pub mod store;
 
 use pkg_install::PayloadStore;

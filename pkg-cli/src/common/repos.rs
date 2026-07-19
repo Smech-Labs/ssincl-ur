@@ -1,0 +1,332 @@
+//! Client repo configuration: `/etc/pkg/repos.d/*.toml`, one file per repo,
+//! plus the ordered chain those files describe.
+//!
+//! The chain is a precedence order, highest first. It is NOT a version
+//! comparison: the first repo in the chain that pins a name answers for that
+//! name, full stop. A repo that has deleted a package simply has no answer,
+//! so a lower repo's stale copy never wins by accident.
+//!
+//! Order comes from the repos' own `consumes` edges when they declare them
+//! (Common consumes Base, so Common sits above Base). `priority` is the
+//! fallback for repos that declare no edge.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+pub const DEFAULT_REPOS_DIR: &str = "/etc/pkg/repos.d";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoConfig {
+    pub name: String,
+    pub url: Option<String>,
+    pub tuf_root: Option<PathBuf>,
+    pub path: Option<PathBuf>,
+    pub priority: i64,
+    pub enabled: bool,
+    /// Repos this one sits on top of. Operator-asserted here; the repo's own
+    /// signed metadata is authoritative when it carries the edge.
+    pub consumes: Vec<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{path}: {source}")]
+    Io { path: PathBuf, source: std::io::Error },
+    #[error("{path}: {source}")]
+    Parse { path: PathBuf, source: toml::de::Error },
+    #[error("{path}: {msg}")]
+    Invalid { path: PathBuf, msg: String },
+    #[error("repo {name} consumes {missing}, which is not configured")]
+    DanglingConsume { name: String, missing: String },
+    #[error("repo consume edges form a cycle involving {name}")]
+    Cycle { name: String },
+    #[error("duplicate repo name {name}")]
+    Duplicate { name: String },
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRepo {
+    name: String,
+    url: Option<String>,
+    tuf_root: Option<PathBuf>,
+    path: Option<PathBuf>,
+    #[serde(default)]
+    priority: i64,
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default)]
+    consumes: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Read every `*.toml` under `dir`, skipping disabled repos. A missing
+/// directory is not an error -- it means "no configured repos", which lets the
+/// CLI flags stand alone.
+pub fn load_dir(dir: &Path) -> Result<Vec<RepoConfig>, Error> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(Error::Io { path: dir.to_path_buf(), source }),
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| Error::Io { path: dir.to_path_buf(), source })?;
+        let p = entry.path();
+        if p.extension().is_some_and(|e| e == "toml") {
+            files.push(p);
+        }
+    }
+    // Filename order so a numeric prefix reads as intended even before the
+    // consume edges or priorities are applied.
+    files.sort();
+
+    let mut out = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for path in files {
+        let bytes = std::fs::read_to_string(&path)
+            .map_err(|source| Error::Io { path: path.clone(), source })?;
+        let raw: RawRepo = toml::from_str(&bytes)
+            .map_err(|source| Error::Parse { path: path.clone(), source })?;
+        let cfg = validate(raw, &path)?;
+        if !cfg.enabled {
+            continue;
+        }
+        if !seen.insert(cfg.name.clone()) {
+            return Err(Error::Duplicate { name: cfg.name });
+        }
+        out.push(cfg);
+    }
+    Ok(out)
+}
+
+fn validate(raw: RawRepo, path: &Path) -> Result<RepoConfig, Error> {
+    let bad = |msg: &str| Error::Invalid { path: path.to_path_buf(), msg: msg.to_string() };
+    if raw.name.trim().is_empty() {
+        return Err(bad("name must not be empty"));
+    }
+    match (&raw.url, &raw.path) {
+        (Some(_), Some(_)) => return Err(bad("set url or path, not both")),
+        (None, None) => return Err(bad("set either url (remote) or path (local)")),
+        (Some(_), None) if raw.tuf_root.is_none() => {
+            return Err(bad("url needs tuf_root; remote manifests need a trust anchor"));
+        }
+        _ => {}
+    }
+    Ok(RepoConfig {
+        name: raw.name,
+        url: raw.url,
+        tuf_root: raw.tuf_root,
+        path: raw.path,
+        priority: raw.priority,
+        enabled: raw.enabled,
+        consumes: raw.consumes,
+    })
+}
+
+/// Order the configured repos into the precedence chain, highest first.
+///
+/// Repos that declare `consumes` are ordered by those edges: a consumer sits
+/// above everything it consumes. Repos with no edges fall back to `priority`
+/// (descending), then name, for a deterministic order.
+pub fn order(repos: Vec<RepoConfig>) -> Result<Vec<RepoConfig>, Error> {
+    let by_name: BTreeMap<&str, &RepoConfig> =
+        repos.iter().map(|r| (r.name.as_str(), r)).collect();
+    for r in &repos {
+        for c in &r.consumes {
+            if !by_name.contains_key(c.as_str()) {
+                return Err(Error::DanglingConsume {
+                    name: r.name.clone(),
+                    missing: c.clone(),
+                });
+            }
+        }
+    }
+
+    // Seed from roots only -- repos nothing else consumes. A consumed repo can
+    // never outrank its consumer, so seeding by priority would let a
+    // high-priority Base land above the Common that sits on it. Priority
+    // orders the roots among themselves, and anything left over (a cycle, or a
+    // repo reachable only through one) is swept afterwards.
+    let consumed: BTreeSet<&str> = repos
+        .iter()
+        .flat_map(|r| r.consumes.iter().map(|s| s.as_str()))
+        .collect();
+    let by_priority = |a: &&RepoConfig, b: &&RepoConfig| {
+        b.priority.cmp(&a.priority).then(a.name.cmp(&b.name))
+    };
+    let mut roots: Vec<&RepoConfig> = repos
+        .iter()
+        .filter(|r| !consumed.contains(r.name.as_str()))
+        .collect();
+    roots.sort_by(by_priority);
+    let mut rest: Vec<&RepoConfig> = repos.iter().collect();
+    rest.sort_by(by_priority);
+
+    let mut ordered: Vec<String> = Vec::new();
+    let mut placed: BTreeSet<String> = BTreeSet::new();
+    let mut visiting: BTreeSet<String> = BTreeSet::new();
+    for seed in roots.into_iter().chain(rest) {
+        visit(seed, &by_name, &mut ordered, &mut placed, &mut visiting)?;
+    }
+
+    let pos: BTreeMap<String, usize> =
+        ordered.into_iter().enumerate().map(|(i, n)| (n, i)).collect();
+    let mut out = repos;
+    out.sort_by_key(|r| pos.get(&r.name).copied().unwrap_or(usize::MAX));
+    Ok(out)
+}
+
+fn visit(
+    r: &RepoConfig,
+    by_name: &BTreeMap<&str, &RepoConfig>,
+    ordered: &mut Vec<String>,
+    placed: &mut BTreeSet<String>,
+    visiting: &mut BTreeSet<String>,
+) -> Result<(), Error> {
+    // Cycle check must precede the placed check: a back edge lands on a node
+    // that is already placed, so testing placed first would swallow it.
+    if visiting.contains(&r.name) {
+        return Err(Error::Cycle { name: r.name.clone() });
+    }
+    if placed.contains(&r.name) {
+        return Ok(());
+    }
+    visiting.insert(r.name.clone());
+    ordered.push(r.name.clone());
+    placed.insert(r.name.clone());
+    let mut consumed: Vec<&str> = r.consumes.iter().map(|s| s.as_str()).collect();
+    consumed.sort();
+    for c in consumed {
+        if let Some(next) = by_name.get(c) {
+            visit(next, by_name, ordered, placed, visiting)?;
+        }
+    }
+    visiting.remove(&r.name);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(dir: &Path, file: &str, body: &str) {
+        std::fs::write(dir.join(file), body).unwrap();
+    }
+
+    fn remote(name: &str, priority: i64, consumes: &[&str]) -> RepoConfig {
+        RepoConfig {
+            name: name.into(),
+            url: Some(format!("http://h/{name}")),
+            tuf_root: Some(PathBuf::from("/t")),
+            path: None,
+            priority,
+            enabled: true,
+            consumes: consumes.iter().map(|s| (*s).to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn missing_dir_is_no_repos_not_an_error() {
+        let out = load_dir(Path::new("/nonexistent/repos.d")).unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn loads_and_orders_by_consumes_over_priority() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Priority deliberately favours Base; the consume edge must win.
+        write(
+            tmp.path(),
+            "10-base.toml",
+            "name = \"Base\"\nurl = \"http://h/Base\"\ntuf_root = \"/t/b\"\npriority = 99\n",
+        );
+        write(
+            tmp.path(),
+            "20-common.toml",
+            "name = \"Common\"\nurl = \"http://h/Common\"\ntuf_root = \"/t/c\"\n\
+             priority = 1\nconsumes = [\"Base\"]\n",
+        );
+        let chain = order(load_dir(tmp.path()).unwrap()).unwrap();
+        let names: Vec<&str> = chain.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Common", "Base"]);
+    }
+
+    #[test]
+    fn priority_orders_repos_with_no_edges() {
+        let chain = order(vec![remote("A", 1, &[]), remote("B", 5, &[])]).unwrap();
+        let names: Vec<&str> = chain.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["B", "A"]);
+    }
+
+    #[test]
+    fn disabled_repo_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "10-base.toml",
+            "name = \"Base\"\nurl = \"http://h/Base\"\ntuf_root = \"/t\"\nenabled = false\n",
+        );
+        assert!(load_dir(tmp.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn url_without_tuf_root_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "a.toml", "name = \"Base\"\nurl = \"http://h/Base\"\n");
+        assert!(matches!(load_dir(tmp.path()), Err(Error::Invalid { .. })));
+    }
+
+    #[test]
+    fn url_and_path_together_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "a.toml",
+            "name = \"Base\"\nurl = \"http://h/B\"\ntuf_root = \"/t\"\npath = \"/r\"\n",
+        );
+        assert!(matches!(load_dir(tmp.path()), Err(Error::Invalid { .. })));
+    }
+
+    #[test]
+    fn dangling_consume_is_refused() {
+        let err = order(vec![remote("Common", 0, &["Base"])]).unwrap_err();
+        assert!(matches!(err, Error::DanglingConsume { .. }));
+    }
+
+    #[test]
+    fn cyclic_consume_is_refused() {
+        let err = order(vec![remote("A", 0, &["B"]), remote("B", 0, &["A"])]).unwrap_err();
+        assert!(matches!(err, Error::Cycle { .. }));
+    }
+
+    #[test]
+    fn duplicate_name_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "a.toml", "name = \"Base\"\npath = \"/r1\"\n");
+        write(tmp.path(), "b.toml", "name = \"Base\"\npath = \"/r2\"\n");
+        assert!(matches!(load_dir(tmp.path()), Err(Error::Duplicate { .. })));
+    }
+
+    #[test]
+    fn transitive_consume_chain_orders_deepest_last() {
+        let chain = order(vec![
+            remote("Base", 0, &[]),
+            remote("Common", 0, &["Base"]),
+            remote("Apps", 0, &["Common"]),
+        ])
+        .unwrap();
+        let names: Vec<&str> = chain.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Apps", "Common", "Base"]);
+    }
+
+    #[test]
+    fn unknown_field_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "a.toml", "name = \"Base\"\npath = \"/r\"\nmirror = \"x\"\n");
+        assert!(matches!(load_dir(tmp.path()), Err(Error::Parse { .. })));
+    }
+}
