@@ -270,6 +270,13 @@ are authoritative.
      to canonical atomically**.
    - `--abi-override <reason>` deliberately strands a dropped consumer.
 
+   The `Accepted`-but-not-flushed gap this cascade opens is generalised by
+   [staged-promotion.md](staged-promotion.md): a closure in *stage mode*
+   holds every accepted target there, not just cascade consumers, and the
+   operator flushes the batch explicitly. The cascade rules above are
+   unchanged under stage mode -- they still gate acceptance, and a flush
+   still orders dependencies before their consumers.
+
 **Why a release bump, and why convergence does the actual repair.**
 Convergence (`dispatcher/src/convergence.rs`) keys on N-V-R presence and
 will not rebuild an already-built recipe just because a dependency's ABI
