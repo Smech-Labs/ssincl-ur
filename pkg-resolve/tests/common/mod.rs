@@ -8,8 +8,26 @@ use pkg_format::{
 };
 use pkg_resolve::{PackageId, Selected};
 
+/// A distinct payload digest per (name, sub, version, release). Selected now
+/// keys identity on content, so fixtures must not share one hardcoded sha or
+/// every fixture package collapses into a single artifact.
+pub fn digest_for(name: &str, sub: &str, version: &str, release: u32) -> String {
+    let label = format!("{name}/{sub}@{version}-{release}");
+    let mut out: String = label.bytes().map(|b| format!("{b:02x}")).collect();
+    out.truncate(64);
+    while out.len() < 64 {
+        out.push('0');
+    }
+    out
+}
+
 pub fn sel(name: &str, sub: &str, version: &str) -> Selected {
-    Selected::new(PackageId::new(name, sub), version)
+    Selected::new(
+        PackageId::new(name, sub),
+        version,
+        1,
+        digest_for(name, sub, version, 1),
+    )
 }
 
 pub fn manifest(
@@ -44,7 +62,7 @@ pub fn manifest(
         },
         payload: PayloadRef {
             algorithm: "tar.zst".into(),
-            sha256: "00".repeat(32),
+            sha256: digest_for(name, sub, version, 1),
             size: 0,
         },
         deps: Deps { requires: req, provides: prov, conflicts: conf },
@@ -62,4 +80,21 @@ pub fn manifest(
 
 pub fn simple(name: &str, sub: &str, version: &str) -> Manifest {
     manifest(name, sub, version, &[], &[], &[], false)
+}
+
+/// A manifest with an explicit release and payload digest, for fixtures that
+/// need two distinct builds sharing one N-V-R (the same package published by
+/// two repos in a consume stack) or one digest spanning two releases (a
+/// release bump that reproduced identical bytes).
+pub fn build_at(
+    name: &str,
+    sub: &str,
+    version: &str,
+    release: u32,
+    digest: &str,
+) -> Manifest {
+    let mut m = manifest(name, sub, version, &[], &[], &[], false);
+    m.package.release = release;
+    m.payload.sha256 = digest.into();
+    m
 }

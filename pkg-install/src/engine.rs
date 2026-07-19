@@ -494,9 +494,7 @@ pub(crate) fn sum_install_bytes(repo: &RepoIndex, closure: &Closure) -> u64 {
 }
 
 fn repo_manifest<'a>(repo: &'a RepoIndex, selected: &Selected) -> Option<&'a pkg_format::Manifest> {
-    repo.candidates(&selected.id)
-        .iter()
-        .find(|m| m.package.version == selected.version)
+    repo.by_digest(&selected.id, &selected.digest)
 }
 
 fn state_id_for(state: &State, sel: &Selected) -> Option<pkg_state::PackageId> {
@@ -505,7 +503,7 @@ fn state_id_for(state: &State, sel: &Selected) -> Option<pkg_state::PackageId> {
         .find(|(_, m)| {
             m.package.name == sel.id.name
                 && m.package.subpkg == sel.id.subpkg
-                && m.package.version == sel.version
+                && m.payload.sha256 == sel.digest
         })
         .map(|(id, _)| id.clone())
 }

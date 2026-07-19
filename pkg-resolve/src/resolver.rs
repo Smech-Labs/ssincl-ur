@@ -37,6 +37,13 @@ pub enum Goal {
     RemoveOne(Selected),
     Upgrade(PackageId),
     Hold(PackageId),
+    /// Make `sel.id` be exactly the artifact named by `sel.digest`, whatever
+    /// is installed now. This is what following a pin means: the pin is a
+    /// named pointer, so convergence is an identity check against the artifact
+    /// it names, never a comparison against what is installed. Moving to a
+    /// different repo in the consume stack at an identical N-V-R is a real
+    /// convergence; a release bump that reproduced identical bytes is not.
+    Converge(Selected),
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -152,10 +159,12 @@ struct Session<'a> {
     repo: Option<&'a RepoIndex>,
     holds: BTreeSet<PackageId>,
     /// Selected instances chosen for the final state, organised as
-    /// id -> version -> manifest. The nesting keeps per-id lookups
-    /// O(log n + k) (k = versions for that id) so the BFS dep walk
+    /// id -> payload digest -> manifest. The nesting keeps per-id lookups
+    /// O(log n + k) (k = candidates for that id) so the BFS dep walk
     /// stays linear in the number of edges instead of degenerating
-    /// to quadratic as the closure grows.
+    /// to quadratic as the closure grows. Keyed on digest rather than
+    /// version so two builds sharing an N-V-R (the same package from two
+    /// repos in a consume stack) do not collide onto one entry.
     chosen: BTreeMap<PackageId, BTreeMap<String, &'a Manifest>>,
     /// State at session start. Vec lets multi-installable packages hold
     /// several manifests per id; for single-installable the Vec has at
@@ -215,14 +224,14 @@ impl<'a> Session<'a> {
     fn chosen_contains(&self, sel: &Selected) -> bool {
         self.chosen
             .get(&sel.id)
-            .is_some_and(|inner| inner.contains_key(&sel.version))
+            .is_some_and(|inner| inner.contains_key(&sel.digest))
     }
 
     fn chosen_insert(&mut self, sel: Selected, m: &'a Manifest) {
         self.chosen
             .entry(sel.id)
             .or_default()
-            .insert(sel.version, m);
+            .insert(sel.digest, m);
     }
 
     fn is_removed(&self, m: &Manifest) -> bool {
@@ -253,6 +262,7 @@ impl<'a> Session<'a> {
                 Goal::Remove(id) => self.remove_goal(id)?,
                 Goal::RemoveOne(sel) => self.remove_one_goal(sel)?,
                 Goal::Upgrade(id) => self.upgrade_goal(id)?,
+                Goal::Converge(sel) => self.converge_goal(sel)?,
             }
         }
         Ok(())
@@ -315,7 +325,7 @@ impl<'a> Session<'a> {
         let matches = self
             .installed_versions(&sel.id)
             .iter()
-            .any(|m| m.package.version == sel.version);
+            .any(|m| m.payload.sha256 == sel.digest);
         if !matches {
             return Err(ResolutionError::NotFound(sel.id.clone()));
         }
@@ -367,6 +377,26 @@ impl<'a> Session<'a> {
         let sel = Selected::from_manifest(best);
         self.chosen_insert(sel, best);
         self.enqueue_requires(best);
+        Ok(())
+    }
+
+    fn converge_goal(&mut self, sel: &Selected) -> Result<(), ResolutionError> {
+        let installed = self.installed_versions(&sel.id);
+        let already = installed.iter().any(|m| m.payload.sha256 == sel.digest);
+        if self.holds.contains(&sel.id) && !already {
+            return Err(ResolutionError::HoldViolated {
+                id: sel.id.clone(),
+                version: installed
+                    .first()
+                    .map(|m| m.package.version.clone())
+                    .unwrap_or_default(),
+            });
+        }
+        let Some(m) = self.repo.and_then(|r| r.by_digest(&sel.id, &sel.digest)) else {
+            return Err(ResolutionError::NotFound(sel.id.clone()));
+        };
+        self.chosen_insert(Selected::from_manifest(m), m);
+        self.enqueue_requires(m);
         Ok(())
     }
 
@@ -707,7 +737,7 @@ impl<'a> Session<'a> {
             let Some(m) = self
                 .installed_versions(&sel.id)
                 .into_iter()
-                .find(|m| m.package.version == sel.version)
+                .find(|m| m.payload.sha256 == sel.digest)
             else {
                 continue;
             };
@@ -735,12 +765,15 @@ impl<'a> Session<'a> {
         }
 
         for (id, inner) in &self.chosen {
-            for (version, m) in inner {
-                let sel = Selected::new(id.clone(), version.clone());
+            for m in inner.values() {
+                let sel = Selected::from_manifest(m);
                 let installed = self.installed_versions(id);
+                // Content equality, not N-V-R equality. Identical bytes are
+                // the same artifact and need no work even across a repo move;
+                // differing bytes are real work even at an identical N-V-R.
                 let exact_match = installed
                     .iter()
-                    .any(|im| &im.package.version == version);
+                    .any(|im| im.payload.sha256 == sel.digest);
                 if exact_match {
                     continue;
                 }

@@ -269,6 +269,8 @@ fn unknown_manifest_aborts_with_manifest_missing() {
             subpkg: "bin".into(),
         },
         "1.0.0",
+        1,
+        "aa".repeat(32),
     );
     let err = compose(
         composer,
@@ -446,6 +448,8 @@ fn error_manifest_missing_renders_with_selected() {
             subpkg: "bin".into(),
         },
         "1.0.0",
+        1,
+        "bb".repeat(32),
     );
     let e = Error::ManifestMissing(sel);
     let rendered = format!("{e}");
@@ -461,6 +465,8 @@ fn error_signature_untrusted_renders_with_selected() {
             subpkg: "bin".into(),
         },
         "2.0.0",
+        2,
+        "cc".repeat(32),
     );
     let e = Error::SignatureUntrusted(sel);
     let rendered = format!("{e}");

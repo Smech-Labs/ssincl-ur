@@ -69,6 +69,13 @@ impl RepoIndex {
         self.by_id.get(id).map(|v| v.as_slice()).unwrap_or(&[])
     }
 
+    /// The candidate for `id` whose payload matches `digest`. Content lookup
+    /// rather than N-V-R lookup: a consume stack can offer several candidates
+    /// sharing one N-V-R, and only the digest tells them apart.
+    pub fn by_digest(&self, id: &PackageId, digest: &str) -> Option<&Manifest> {
+        self.candidates(id).iter().find(|m| m.payload.sha256 == digest)
+    }
+
     pub fn ids(&self) -> impl Iterator<Item = &PackageId> {
         self.by_id.keys()
     }
@@ -78,29 +85,55 @@ impl RepoIndex {
     }
 }
 
-/// A specific installed-or-selected instance of a package: a `PackageId`
-/// plus the exact version. For single-installable packages there is at
-/// most one Selected per PackageId at any moment; multi-installable
-/// packages (kernels, gcc, etc.) can have several side by side.
+/// A specific installed-or-selected instance of a package. For
+/// single-installable packages there is at most one Selected per PackageId at
+/// any moment; multi-installable packages (kernels, gcc, etc.) can have
+/// several side by side.
+///
+/// `digest` (the payload sha256) is the identity. `version` and `release` are
+/// a human label that is NOT unique: two repos in a consume stack routinely
+/// publish the same N-V-R built against different buildroots (`expect
+/// 5.45.4-8` differs between Base and Common in `bin`/`lib`/`debug`), and a
+/// release bump within one repo often reproduces byte-identical payloads.
+/// Equality therefore keys on content, never on a version or release
+/// comparison -- convergence is "is this the same artifact?", not "is this
+/// newer?".
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Selected {
     pub id: PackageId,
     pub version: String,
+    pub release: u32,
+    pub digest: String,
 }
 
 impl Selected {
-    pub fn new(id: PackageId, version: impl Into<String>) -> Self {
-        Self { id, version: version.into() }
+    pub fn new(
+        id: PackageId,
+        version: impl Into<String>,
+        release: u32,
+        digest: impl Into<String>,
+    ) -> Self {
+        Self { id, version: version.into(), release, digest: digest.into() }
     }
 
     pub fn from_manifest(m: &Manifest) -> Self {
-        Self { id: PackageId::from_manifest(m), version: m.package.version.clone() }
+        Self {
+            id: PackageId::from_manifest(m),
+            version: m.package.version.clone(),
+            release: m.package.release,
+            digest: m.payload.sha256.clone(),
+        }
+    }
+
+    /// The N-V-R label. Not an identity -- see the type docs.
+    pub fn nvr(&self) -> String {
+        format!("{}-{}", self.version, self.release)
     }
 }
 
 impl std::fmt::Display for Selected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}@{}", self.id, self.version)
+        write!(f, "{}@{}-{}", self.id, self.version, self.release)
     }
 }
 
@@ -116,8 +149,9 @@ impl StateView {
 
     /// Add a manifest to the state. Single-installable manifests with the
     /// same `PackageId` replace any prior entry; multi-installable
-    /// manifests are appended unless the same version is already present
-    /// (in which case the call is a no-op).
+    /// manifests are appended unless the identical artifact is already
+    /// present (in which case the call is a no-op). Dedup keys on payload
+    /// digest, not version: two builds can share an N-V-R.
     pub fn insert(&mut self, manifest: Manifest) {
         let id = PackageId::from_manifest(&manifest);
         if !manifest.multi_installable.enabled {
@@ -125,7 +159,7 @@ impl StateView {
             return;
         }
         let bucket = self.by_id.entry(id).or_default();
-        if bucket.iter().any(|m| m.package.version == manifest.package.version) {
+        if bucket.iter().any(|m| m.payload.sha256 == manifest.payload.sha256) {
             return;
         }
         bucket.push(manifest);

@@ -10,11 +10,13 @@ use pkg_resolve::{
     Goal, PackageId, PackageSpec, RepoIndex, Resolver, Selected,
 };
 
-// Selected Display (index.rs:103): the "{id}@{version}" rendering.
+// Selected Display: the "{id}@{version}-{release}" rendering. The release is
+// part of the label because a bare version is not even a unique label.
 #[test]
-fn selected_renders_id_at_version() {
-    let s = Selected::new(PackageId::new("openssl", "lib"), "3.5.0");
-    assert_eq!(s.to_string(), "openssl/lib@3.5.0");
+fn selected_renders_id_at_nvr() {
+    let s = Selected::new(PackageId::new("openssl", "lib"), "3.5.0", 3, "ab".repeat(32));
+    assert_eq!(s.to_string(), "openssl/lib@3.5.0-3");
+    assert_eq!(s.nvr(), "3.5.0-3");
 }
 
 // RepoIndex::from_manifests (index.rs:61): the builder must actually
