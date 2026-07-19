@@ -66,6 +66,25 @@ pub fn filter_disabled<'a>(
         .collect()
 }
 
+/// The probe that builds a crate's executable half. `applies()` is
+/// source-only, so it claims any tree that produces a binary -- including a
+/// lib+bin crate's source. For the `crate_type = "lib"` rustlib sibling recipe
+/// that binary belongs to the separate `<name>/bin` recipe, not here.
+const BIN_PROBE: &str = "cargo";
+
+/// Drop the binary-building probe when this recipe is the `crate_type = "lib"`
+/// rustlib sibling of a lib+bin crate. Both the cargo and rustcrate probes
+/// apply to such a source (it has a `[[bin]]`); `[rust] crate_type = "lib"`
+/// routes rustcrate to the library, but nothing else stopped cargo from also
+/// applying and outranking it under precedence -- building the wrong artifact.
+/// `is_lib` is `recipe.rust.crate_type == Some(Lib)`; a no-op otherwise.
+pub fn filter_lib_recipe(applying: Vec<&dyn Probe>, is_lib: bool) -> Vec<&dyn Probe> {
+    if !is_lib {
+        return applying;
+    }
+    applying.into_iter().filter(|p| p.name() != BIN_PROBE).collect()
+}
+
 /// Force the named probe into `applying`, pulling it from the full
 /// probe set if `applies()` (or `filter_disabled`) left it out.
 ///
@@ -208,6 +227,21 @@ mod tests {
 
     fn boxed(name: &'static str, applies: bool) -> Box<dyn Probe> {
         Box::new(Stub { name, applies })
+    }
+
+    #[test]
+    fn filter_lib_recipe_drops_cargo_only_for_lib() {
+        let probes: Vec<Box<dyn Probe>> = vec![boxed("cargo", true), boxed("rustcrate", true)];
+        let applying: Vec<&dyn Probe> = probes.iter().map(|p| p.as_ref()).collect();
+
+        // Not a crate_type = "lib" recipe: both probes survive.
+        let kept = filter_lib_recipe(applying.clone(), false);
+        assert_eq!(kept.iter().map(|p| p.name()).collect::<Vec<_>>(), ["cargo", "rustcrate"]);
+
+        // The rustlib sibling: the bin-building cargo probe is dropped so
+        // rustcrate builds the library half.
+        let kept = filter_lib_recipe(applying, true);
+        assert_eq!(kept.iter().map(|p| p.name()).collect::<Vec<_>>(), ["rustcrate"]);
     }
 
     #[test]
