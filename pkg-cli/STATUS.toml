@@ -2,8 +2,45 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 80
-last_updated = "2026-07-18"
+last_updated = "2026-07-19"
 notes = """
+2026-07-19: repo chain + content-identity convergence (live-VM first-use fixes).
+
+Three first-use problems on the pkg-0.0.3 VM. (1) No way to tell the client
+which repos exist -- every invocation carried paired --repo-url/--tuf-root.
+(2) The client had no idea Common sits on top of Base, so a package that moved
+between repos never converged. (3) `pkg upgrade` was a silent no-op for the
+dominant case.
+
+(3) was the real bug and it was two bugs stacked. pinned_version() picked the
+max by (version, release) over the candidates -- deriving current instead of
+reading the named pointer, which docs/design/repo.md forbids -- then degraded
+it to a bare version string fed to a constraint matcher. Release and origin
+repo were both lost. openssh installed at Base 10.4p1-1 with Common pinning
+10.4p1-4 produced goal `== 10.4p1`, which the installed build already
+satisfied.
+
+Now: /etc/pkg/repos.d drop-ins (name, url|path, tuf_root, priority, enabled,
+consumes) ordered into a chain; first repo that PINS a name answers for it,
+by position, never by comparison; name-level shadowing so every subpkg of a
+name comes from one repo; convergence by payload digest equality against the
+artifact the pin names. Chain order prefers each repo's own attested consumes
+edge over local config.
+
+Verified against copies of the live Base/Common repos: openssh bin/data/lib
+converge 10.4p1-1 -> 10.4p1-4 while man does not (byte-identical); expect
+bin/lib converge at an IDENTICAL N-V-R 5.45.4-8 (different buildroots) while
+data/dev/man do not.
+
+OPEN, not caused by this work: 4 ca-trust manifests in Common carry
+`homepage = "https:/codeberg.org/..."` (single slash). pkg-format rejects it,
+and since the local path walks the whole tree, EVERY pkg command against
+Common fails. Needs a recipe fix via designer.
+
+OPEN: `pkg upgrade` against a local repo still walks the full pkgs/ tree
+(load_from_pins -> load), ~16s on Base+Common release / far worse in debug.
+Perf work deliberately deferred by the maintainer.
+
 
 2026-07-18: pin-based `pkg upgrade` -- convergence onto the repo's named
 current pointer, replacing the N-V-R version-greater semantics.

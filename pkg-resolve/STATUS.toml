@@ -2,8 +2,28 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
-last_updated = "2026-07-16"
+last_updated = "2026-07-19"
 notes = """
+2026-07-19: Selected is a content identity; Goal::Converge added.
+
+Selected was { id, version } and could not identify an artifact. Two repos in
+a consume stack publish different builds under one N-V-R (live: expect
+5.45.4-8 differs between Base and Common in bin/lib/debug) and a rebuild often
+reproduces identical bytes across a release bump (expect/bin is one sha across
+releases 6, 7, 8). Selected now carries release + payload digest, and the
+digest is the identity.
+
+Everything keyed on coordinates now keys on content: Session.chosen (was
+BTreeMap<version,_>, so two builds of one N-V-R collided), into_closure's
+already-installed check (the site that silently dropped every release-only and
+cross-repo upgrade), remove_one_goal, find_blame_in_removed, StateView
+multi-install dedup, and RepoIndex::by_digest for lookups.
+
+Goal::Converge(Selected) expresses following a pin: make this id be exactly
+this artifact. Goal::Install cannot -- its constraint is satisfied by whatever
+is installed. VersionConstraint is UNCHANGED: no release was added to
+comparison, no ordering introduced. Convergence is equality on content.
+
 2026-07-16: pkgconfig consumer edge wired (the resolver half of "prereq b").
 pkgconfig is now build-provenance (is_build_provenance_ns matches
 `rustlib | pkgconfig`) but honored per-mode via a new ResolveMode::SysBuild:

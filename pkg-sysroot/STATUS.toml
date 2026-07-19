@@ -2,8 +2,22 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-sysroot.md"
 progress_pct = 65
-last_updated = "2026-06-30"
+last_updated = "2026-07-19"
 notes = """
+2026-07-19: resolve_manifest shadows on the name, not on (name, subpkg).
+
+The per-subpkg chain walk could assemble one package from two repos at two
+different builds -- reachable today, since Base and Common both publish expect
+5.45.4-8 with differing bin/lib/debug payloads and differing subpkg sets
+(Common ships expect/debugsrc, Base does not). The owner is now decided once
+per name; a subpkg the owning repo lacks is a hard miss, not a fall-through.
+The chain-level soft-pin fallback is unchanged.
+
+WATCH on the farm: a chain whose upper entry holds a PARTIAL subpkg set for a
+name now fails loudly where it previously back-filled from a lower repo. The
+back-fill was the bug, but this is a behaviour change for any closure store or
+stage-dev repo carrying an incomplete set.
+
 2026-06-30: InstalledPackage gains payload_sha256 + manifest_sha256 (hex
 sha256 of the extracted payload and of the source pkg-meta bytes). Surfaced
 for the buildroot-attestation work (docs/design/buildroot-attestation.md):

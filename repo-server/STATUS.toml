@@ -2,8 +2,22 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
 progress_pct = 78
-last_updated = "2026-07-10"
+last_updated = "2026-07-19"
 notes = """
+2026-07-19: repos publish their consume edge.
+
+PinSet gains `consumes: Option<Vec<String>>`, serialized as a top-level
+"consumes" array in provisional_pins.json beside the pin map. That file is
+already a hash-pinned target in targets.json, so the edge inherits the targets
+signature and snapshot/timestamp chain -- no new file, no new target entry, no
+TUF schema change. Both readers ignore unknown top-level keys, so deployed
+clients are unaffected. Omitted when empty, keeping a root repo's bytes and
+TUF hash unchanged.
+
+None preserves the on-disk edge (a pins reconcile must not drop a repo out of
+its stack), Some sets it, Some(empty) clears it. The pin map still describes
+only this repo's own contents; the edge is declared, not resolved.
+
 2026-07-12 (targets/archive shrink -- ALL SLICES LANDED, deploy-ready):
 slice 2 pkg-fetch-blob (dce48c8c): TufClient.fetch_archive + open/fetch_archived
 -- resolve a non-current N-V-R from the hash-pinned archive.json (2nd
