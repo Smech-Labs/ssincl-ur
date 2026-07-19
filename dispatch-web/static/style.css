@@ -648,21 +648,25 @@ table.tests tr.t-warn td.num { color: var(--warn); }
 .s-blocked   { color: var(--fail); }
 .s-abandoned { color: var(--cancelled); }
 
-/* Closure detail targets table: give the name column room (recipe n-v-r
-   labels are long) and hold the numeric rank/attempts columns to a width
+/* Closure detail targets table: the leading actions column is sized to
+   the decision triplet and no wider (most rows have no open proposal and
+   leave it empty), the name column takes the slack (recipe n-v-r labels
+   are long), and the numeric rank/attempts columns are held to a width
    that fits their header, roughly half of the auto-layout default. */
 table.designer-targets th:first-child,
-table.designer-targets td:first-child { width: 50%; }
+table.designer-targets td:first-child { width: 13em; }
 table.designer-targets th:nth-child(2),
-table.designer-targets td:nth-child(2) { width: 5em; }
+table.designer-targets td:nth-child(2) { width: 50%; }
 table.designer-targets th:nth-child(3),
-table.designer-targets td:nth-child(3) { width: 6em; }
+table.designer-targets td:nth-child(3) { width: 5em; }
 table.designer-targets th:nth-child(4),
 table.designer-targets td:nth-child(4) { width: 6em; }
 table.designer-targets th:nth-child(5),
-table.designer-targets td:nth-child(5) { width: 5em; text-align: right; }
+table.designer-targets td:nth-child(5) { width: 6em; }
 table.designer-targets th:nth-child(6),
-table.designer-targets td:nth-child(6) { width: 6em; text-align: right; }
+table.designer-targets td:nth-child(6) { width: 5em; text-align: right; }
+table.designer-targets th:nth-child(7),
+table.designer-targets td:nth-child(7) { width: 6em; text-align: right; }
 
 li.job.s-failed       { border-color: var(--fail); }
 li.job.s-running      { border-color: var(--running); }
