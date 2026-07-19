@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::RegistrySet;
 use crate::error::Error;
-use crate::id::{ProposalId, TargetId};
+use crate::id::{ClosureId, ProposalId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
 use crate::Target;
@@ -321,7 +321,24 @@ pub fn accept_or_flush(
         decision_note.as_deref(),
     )?;
 
-    // Phase two: flush the cascade set if it is now complete.
+    // Phase two: flush the cascade set if it is now complete -- unless
+    // the closure is in stage mode, in which case the operator flushes
+    // the accumulated batch explicitly. Every gate above already ran,
+    // so staging is a fully reviewed decision; only the canonical write
+    // is deferred. See docs/design/staged-promotion.md.
+    if closure_stage_mode(journal, &target.closure_id)? {
+        return Ok(PromoteOutcome {
+            promoted_name: target.name.clone(),
+            dest_dir: PathBuf::new(),
+            files_copied: 0,
+            registry_updated: false,
+            proposal_approved: true,
+            target_promoted: false,
+            rebuild_requests: Vec::new(),
+            staged: true,
+            also_flushed: Vec::new(),
+        });
+    }
     match try_flush(journal, canonical_root, &target)? {
         FlushResult::Staged => Ok(PromoteOutcome {
             promoted_name: target.name.clone(),
@@ -338,6 +355,271 @@ pub fn accept_or_flush(
             also_flushed: also,
             ..primary
         }),
+    }
+}
+
+/// Whether the target's closure defers canonical writes to an explicit
+/// operator flush. A missing closure row is treated as "not staging" --
+/// the caller is mid-promote and every earlier gate already resolved
+/// the target, so refusing here would strand an approved proposal.
+fn closure_stage_mode(journal: &Journal, closure_id: &ClosureId) -> Result<bool, Error> {
+    Ok(journal.get_closure(closure_id)?.is_some_and(|c| c.stage_mode))
+}
+
+/// A staged member the flush deliberately did not write, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldMember {
+    pub name: String,
+    pub reason: String,
+}
+
+/// What `flush_closure` wrote to canonical.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FlushOutcome {
+    /// Members written to canonical and advanced to `Promoted`, in the
+    /// order they were flushed (cascade dependencies before consumers).
+    pub flushed: Vec<String>,
+    /// Staged members left `Accepted` because their ABI-cascade
+    /// dependency is in this closure but is not part of this batch.
+    pub held: Vec<HeldMember>,
+    /// De-duplicated rebuild requests across the whole batch. The
+    /// caller dispatches these once after the flush commits; the
+    /// per-member landing dispatch is deliberately absent, since
+    /// convergence rebuilds the batch in build-dep order.
+    pub rebuild_requests: Vec<RebuildRequest>,
+    pub registry_updated: bool,
+    pub files_copied: usize,
+}
+
+/// Flush every `Accepted` target in a stage-mode closure to canonical
+/// as one all-or-nothing operation.
+///
+/// No promotion gate is re-run: each member cleared every gate at
+/// accept time against these same candidate bytes, and the
+/// content-drift gate pinned those bytes to the digest captured at
+/// build time. This is the canonical-write half only.
+///
+/// Atomicity spans a filesystem and a database, so it is built rather
+/// than borrowed: snapshot `registry.toml` and move aside every
+/// destination directory that already exists, write all members, then
+/// advance them all in a single journal transaction. Any failure in
+/// either half restores the tree and leaves the journal untouched. See
+/// docs/design/staged-promotion.md.
+pub fn flush_closure(
+    journal: &Journal,
+    canonical_root: &Path,
+    closure_id: &ClosureId,
+) -> Result<FlushOutcome, Error> {
+    if !canonical_root.is_dir() {
+        return Err(Error::ConfigInvalid {
+            field: "canonical_recipes_root",
+            reason: format!(
+                "flush: canonical recipes root {} does not exist or is not a directory",
+                canonical_root.display()
+            ),
+        });
+    }
+    let all = journal.all_targets_in_closure(closure_id)?;
+    let staged: Vec<Target> = all
+        .iter()
+        .filter(|t| matches!(t.state, TargetState::Accepted))
+        .cloned()
+        .collect();
+    if staged.is_empty() {
+        return Ok(FlushOutcome::default());
+    }
+
+    let (members, held) = partition_flushable(&staged, &all);
+    if members.is_empty() {
+        return Ok(FlushOutcome {
+            held,
+            ..Default::default()
+        });
+    }
+
+    let registry_path = canonical_root.join("registry.toml");
+    let registry_before = match fs::read(&registry_path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(io_err("read registry.toml", &registry_path)(e)),
+    };
+    let rollback_dir = canonical_root.join(format!(".flush-rollback-{}", ulid::Ulid::new()));
+    fs::create_dir_all(&rollback_dir).map_err(io_err("create rollback dir", &rollback_dir))?;
+
+    let mut ledger = RollbackLedger {
+        rollback_dir: rollback_dir.clone(),
+        registry_path: registry_path.clone(),
+        registry_before,
+        moved_aside: Vec::new(),
+        created: Vec::new(),
+    };
+
+    let mut outcome = FlushOutcome {
+        held,
+        ..Default::default()
+    };
+    for t in &members {
+        match write_member(canonical_root, t, &mut ledger) {
+            Ok((copied, reg)) => {
+                outcome.files_copied += copied;
+                outcome.registry_updated |= reg;
+                outcome.flushed.push(t.name.clone());
+            }
+            Err(e) => {
+                ledger.roll_back();
+                return Err(e);
+            }
+        }
+    }
+
+    let ids: Vec<TargetId> = members.iter().map(|t| t.id.clone()).collect();
+    if let Err(e) = journal.promote_targets_atomic(&ids) {
+        ledger.roll_back();
+        return Err(e);
+    }
+    ledger.discard();
+
+    // Rebuild requests are gathered only after the commit: a suggester
+    // must not be re-dispatched against a promotion that rolled back.
+    for t in &members {
+        for req in gather_rebuild_requests(journal, &t.name, &t.id)? {
+            if !outcome
+                .rebuild_requests
+                .iter()
+                .any(|r| r.suggester_target_id == req.suggester_target_id)
+            {
+                outcome.rebuild_requests.push(req);
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+/// Split the staged set into what this flush writes and what it holds,
+/// and order the writable members so an ABI-cascade dependency lands
+/// before the consumers seeded against it (convergence then rebuilds
+/// the set in dependency order). Members are otherwise ordered by name
+/// so two flushes over the same set produce comparable logs.
+///
+/// A consumer whose cascade dependency is in this closure but is
+/// neither `Promoted` nor part of this batch is held, matching the
+/// per-proposal path: it waits for the dependency's acceptance to drive
+/// the atomic flush rather than landing against a dependency that is
+/// still absent from canonical.
+fn partition_flushable(staged: &[Target], all: &[Target]) -> (Vec<Target>, Vec<HeldMember>) {
+    let staged_names: Vec<&str> = staged.iter().map(|t| t.name.as_str()).collect();
+    let mut members = Vec::new();
+    let mut held = Vec::new();
+    for t in staged {
+        match cascade_dep_of(&t.upstream) {
+            Some(dep_name) => match all.iter().find(|c| c.name == dep_name) {
+                Some(dep)
+                    if !matches!(dep.state, TargetState::Promoted)
+                        && !staged_names.contains(&dep.name.as_str()) =>
+                {
+                    held.push(HeldMember {
+                        name: t.name.clone(),
+                        reason: format!(
+                            "ABI dependency '{}' is in this closure and still {}; \
+                             it must be accepted before this consumer can land",
+                            dep.name,
+                            dep.state.as_str()
+                        ),
+                    });
+                }
+                _ => members.push(t.clone()),
+            },
+            None => members.push(t.clone()),
+        }
+    }
+    members.sort_by(|a, b| {
+        let a_consumer = cascade_dep_of(&a.upstream).is_some();
+        let b_consumer = cascade_dep_of(&b.upstream).is_some();
+        a_consumer.cmp(&b_consumer).then_with(|| a.name.cmp(&b.name))
+    });
+    held.sort_by(|a, b| a.name.cmp(&b.name));
+    (members, held)
+}
+
+/// Write one member into canonical, recording enough in `ledger` to
+/// undo it. The journal is not touched.
+fn write_member(
+    canonical_root: &Path,
+    target: &Target,
+    ledger: &mut RollbackLedger,
+) -> Result<(usize, bool), Error> {
+    let candidate_dir = target
+        .recipe_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .ok_or_else(|| Error::ConfigInvalid {
+            field: "target.recipe_path",
+            reason: format!(
+                "flush: target '{}' has no candidate recipe dir to promote",
+                target.name
+            ),
+        })?;
+    let dest_dir = canonical_root.join("recipes").join(&target.name);
+    ledger.stash(&dest_dir, &target.name)?;
+    let files_copied = copy_recipe_tree(&candidate_dir, &dest_dir)?;
+    canonicalize_recipe_in_place(&dest_dir)?;
+    let registry_updated = ensure_registry_entry(&ledger.registry_path, &target.name)?;
+    Ok((files_copied, registry_updated))
+}
+
+/// Undo record for an in-progress flush. Holds the pre-flush
+/// `registry.toml` bytes plus, for each destination directory touched,
+/// either the path it was moved aside to or a note that the flush
+/// created it. `roll_back` is best-effort by necessity -- it is already
+/// running on a failure path -- but it leaves the rollback directory in
+/// place when it cannot finish, so a double failure is recoverable by
+/// hand rather than silently lossy.
+struct RollbackLedger {
+    rollback_dir: PathBuf,
+    registry_path: PathBuf,
+    registry_before: Option<Vec<u8>>,
+    moved_aside: Vec<(PathBuf, PathBuf)>,
+    created: Vec<PathBuf>,
+}
+
+impl RollbackLedger {
+    fn stash(&mut self, dest_dir: &Path, name: &str) -> Result<(), Error> {
+        if dest_dir.is_dir() {
+            let aside = self.rollback_dir.join(name);
+            fs::rename(dest_dir, &aside).map_err(io_err("move aside for rollback", dest_dir))?;
+            self.moved_aside.push((dest_dir.to_path_buf(), aside));
+        } else {
+            self.created.push(dest_dir.to_path_buf());
+        }
+        Ok(())
+    }
+
+    fn roll_back(&self) {
+        for dir in &self.created {
+            let _ = fs::remove_dir_all(dir);
+        }
+        for (dest, aside) in &self.moved_aside {
+            let _ = fs::remove_dir_all(dest);
+            let _ = fs::rename(aside, dest);
+        }
+        match &self.registry_before {
+            Some(bytes) => {
+                let _ = fs::write(&self.registry_path, bytes);
+            }
+            None => {
+                let _ = fs::remove_file(&self.registry_path);
+            }
+        }
+        // Only reclaim the staging dir when every move-aside made it
+        // home; otherwise it still holds the only copy of that content.
+        if self.moved_aside.iter().all(|(dest, _)| dest.is_dir()) {
+            let _ = fs::remove_dir_all(&self.rollback_dir);
+        }
+    }
+
+    fn discard(&self) {
+        let _ = fs::remove_dir_all(&self.rollback_dir);
     }
 }
 
@@ -2681,5 +2963,280 @@ mod tests {
             }
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    // ---- staged promotion (docs/design/staged-promotion.md) ----
+
+    /// Put the closure a seeded target belongs to into stage mode.
+    fn enable_stage_mode(j: &Journal, closure: &str) {
+        let c = j.set_closure_stage_mode(closure, true).unwrap();
+        assert!(c.stage_mode);
+    }
+
+    #[test]
+    fn stage_mode_accept_runs_gates_but_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let candidate = write_candidate(tmp.path(), "m4");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, _aid, _cid) = seed_journal(&j, "m4", &candidate);
+        enable_stage_mode(&j, "stage1");
+
+        let outcome =
+            promote_proposal(&j, &canon, &pid, "tui", Some("LGTM"), AbiGate::default()).unwrap();
+
+        assert!(outcome.staged);
+        assert!(outcome.proposal_approved);
+        assert!(!outcome.target_promoted);
+        assert_eq!(outcome.files_copied, 0);
+        assert!(!outcome.registry_updated);
+        assert!(outcome.rebuild_requests.is_empty());
+
+        // Nothing reached canonical.
+        assert!(!canon.join("recipes/m4").exists());
+        let reg = fs::read_to_string(canon.join("registry.toml")).unwrap();
+        assert!(!reg.contains("recipes/m4"), "registry was:\n{reg}");
+
+        // The review decision is still durable.
+        assert_eq!(
+            j.get_proposal(&pid).unwrap().unwrap().state,
+            ProposalState::Approved
+        );
+        assert_eq!(
+            j.get_target(&tid).unwrap().unwrap().state,
+            TargetState::Accepted
+        );
+    }
+
+    #[test]
+    fn stage_mode_still_refuses_a_candidate_that_fails_a_gate() {
+        // The gates are pre-stage checks, not pre-flush checks: a
+        // candidate with no license scan cannot even be staged.
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let candidate = write_candidate(tmp.path(), "m4");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, _aid, _cid) = seed_journal_unscanned(&j, "m4", &candidate);
+        enable_stage_mode(&j, "stage1");
+
+        assert!(promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).is_err());
+        // Refused before phase one: nothing staged, decision not recorded.
+        assert_ne!(
+            j.get_target(&tid).unwrap().unwrap().state,
+            TargetState::Accepted
+        );
+        assert_eq!(
+            j.get_proposal(&pid).unwrap().unwrap().state,
+            ProposalState::Pending
+        );
+    }
+
+    #[test]
+    fn flush_closure_writes_the_whole_batch_and_promotes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "batch".into(),
+                spec_path: "/s".into(),
+            })
+            .unwrap();
+        let mut tids = Vec::new();
+        for name in ["m4", "zlib", "bzip2"] {
+            let cand = write_candidate(tmp.path(), name);
+            let (pid, tid) = seed_member(&j, &cid, name, &cand, "u");
+            enable_stage_mode(&j, "batch");
+            promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
+            tids.push(tid);
+        }
+        // All staged, nothing canonical yet.
+        assert!(!canon.join("recipes/m4").exists());
+
+        let out = flush_closure(&j, &canon, &cid).unwrap();
+
+        assert_eq!(out.flushed, vec!["bzip2", "m4", "zlib"]);
+        assert!(out.held.is_empty());
+        assert!(out.registry_updated);
+        let reg = fs::read_to_string(canon.join("registry.toml")).unwrap();
+        for name in ["m4", "zlib", "bzip2"] {
+            assert!(canon.join("recipes").join(name).join("recipe.toml").is_file());
+            assert!(reg.contains(&format!("path = \"recipes/{name}\"")), "{reg}");
+        }
+        for tid in &tids {
+            assert_eq!(
+                j.get_target(tid).unwrap().unwrap().state,
+                TargetState::Promoted
+            );
+        }
+        // The rollback staging dir is gone on success.
+        let leftovers: Vec<_> = fs::read_dir(&canon)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".flush-rollback-"))
+            .collect();
+        assert!(leftovers.is_empty(), "rollback dir survived a clean flush");
+    }
+
+    #[test]
+    fn flush_closure_is_a_noop_when_nothing_is_staged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let j = Journal::open_in_memory().unwrap();
+        let candidate = write_candidate(tmp.path(), "m4");
+        let (_pid, _tid, _aid, cid) = seed_journal(&j, "m4", &candidate);
+
+        let out = flush_closure(&j, &canon, &cid).unwrap();
+        assert_eq!(out, FlushOutcome::default());
+    }
+
+    #[test]
+    fn flush_closure_orders_cascade_dependency_before_its_consumer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "cascade".into(),
+                spec_path: "/s".into(),
+            })
+            .unwrap();
+        enable_stage_mode(&j, "cascade");
+        // "perl" sorts before "libxcrypt" by name, so a name-only sort
+        // would land the consumer first.
+        let dep = write_candidate(tmp.path(), "libxcrypt");
+        let con = write_candidate(tmp.path(), "perl");
+        let (dep_pid, _dep_tid) = seed_member(&j, &cid, "libxcrypt", &dep, "u");
+        let (con_pid, _con_tid) =
+            seed_member(&j, &cid, "perl", &con, "abi-rebuild-of: libxcrypt@4.5.2");
+
+        // The consumer clears review first; the cascade gate then lets
+        // the dependency through. Both stage.
+        promote_proposal(&j, &canon, &con_pid, "tui", None, AbiGate::default()).unwrap();
+        promote_proposal(&j, &canon, &dep_pid, "tui", None, AbiGate::default()).unwrap();
+
+        let out = flush_closure(&j, &canon, &cid).unwrap();
+        assert_eq!(out.flushed, vec!["libxcrypt", "perl"]);
+        assert!(out.held.is_empty());
+    }
+
+    #[test]
+    fn flush_closure_holds_a_consumer_whose_dependency_is_not_in_the_batch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "cascade".into(),
+                spec_path: "/s".into(),
+            })
+            .unwrap();
+        enable_stage_mode(&j, "cascade");
+        let dep = write_candidate(tmp.path(), "libxcrypt");
+        let con = write_candidate(tmp.path(), "perl");
+        seed_member(&j, &cid, "libxcrypt", &dep, "u");
+        let (con_pid, con_tid) =
+            seed_member(&j, &cid, "perl", &con, "abi-rebuild-of: libxcrypt@4.5.2");
+
+        // Only the consumer is accepted; its dependency stays Proposed.
+        promote_proposal(&j, &canon, &con_pid, "tui", None, AbiGate::default()).unwrap();
+
+        let out = flush_closure(&j, &canon, &cid).unwrap();
+        assert!(out.flushed.is_empty());
+        assert_eq!(out.held.len(), 1);
+        assert_eq!(out.held[0].name, "perl");
+        assert!(out.held[0].reason.contains("libxcrypt"), "{:?}", out.held[0]);
+        assert!(!canon.join("recipes/perl").exists());
+        assert_eq!(
+            j.get_target(&con_tid).unwrap().unwrap().state,
+            TargetState::Accepted
+        );
+    }
+
+    #[test]
+    fn flush_closure_rolls_back_the_whole_batch_on_a_mid_batch_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "batch".into(),
+                spec_path: "/s".into(),
+            })
+            .unwrap();
+        enable_stage_mode(&j, "batch");
+        let mut tids = Vec::new();
+        for name in ["aaa", "zzz"] {
+            let cand = write_candidate(tmp.path(), name);
+            let (pid, tid) = seed_member(&j, &cid, name, &cand, "u");
+            promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
+            tids.push((name, tid, cand));
+        }
+        // "aaa" flushes first; then destroy "zzz"'s candidate so its
+        // write fails mid-batch.
+        fs::remove_dir_all(&tids[1].2).unwrap();
+
+        // "aaa" already has a canonical copy from an earlier promotion,
+        // so rollback must restore that content, not just delete it.
+        let dest_aaa = canon.join("recipes/aaa");
+        fs::create_dir_all(&dest_aaa).unwrap();
+        fs::write(dest_aaa.join("recipe.toml"), "# previous canonical\n").unwrap();
+        let registry_before = fs::read_to_string(canon.join("registry.toml")).unwrap();
+
+        let err = flush_closure(&j, &canon, &cid).unwrap_err();
+        assert!(format!("{err}").contains("zzz"), "{err}");
+
+        // Canonical tree is exactly as it was.
+        assert_eq!(
+            fs::read_to_string(dest_aaa.join("recipe.toml")).unwrap(),
+            "# previous canonical\n"
+        );
+        assert!(!canon.join("recipes/zzz").exists());
+        assert_eq!(
+            fs::read_to_string(canon.join("registry.toml")).unwrap(),
+            registry_before
+        );
+        // Journal is untouched: both members stay staged, retryable.
+        for (_, tid, _) in &tids {
+            assert_eq!(
+                j.get_target(tid).unwrap().unwrap().state,
+                TargetState::Accepted
+            );
+        }
+    }
+
+    #[test]
+    fn stage_mode_toggle_off_leaves_staged_targets_accepted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let candidate = write_candidate(tmp.path(), "m4");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, _aid, _cid) = seed_journal(&j, "m4", &candidate);
+        enable_stage_mode(&j, "stage1");
+        promote_proposal(&j, &canon, &pid, "tui", None, AbiGate::default()).unwrap();
+
+        let c = j.set_closure_stage_mode("stage1", false).unwrap();
+        assert!(!c.stage_mode);
+
+        // A mode change is never a canonical write.
+        assert!(!canon.join("recipes/m4").exists());
+        assert_eq!(
+            j.get_target(&tid).unwrap().unwrap().state,
+            TargetState::Accepted
+        );
+    }
+
+    #[test]
+    fn set_closure_stage_mode_is_idempotent_and_404s_on_unknown() {
+        let j = Journal::open_in_memory().unwrap();
+        j.insert_closure(&NewClosure {
+            name: "c".into(),
+            spec_path: "/s".into(),
+        })
+        .unwrap();
+        assert!(j.set_closure_stage_mode("c", true).unwrap().stage_mode);
+        assert!(j.set_closure_stage_mode("c", true).unwrap().stage_mode);
+        assert!(!j.set_closure_stage_mode("c", false).unwrap().stage_mode);
+        assert!(j.set_closure_stage_mode("nope", true).is_err());
     }
 }

@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 20;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -55,6 +55,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (17, include_str!("../migrations/0017_test_verdicts.sql")),
     (18, include_str!("../migrations/0018_attempt_recipe_digest.sql")),
     (19, include_str!("../migrations/0019_source_attestations.sql")),
+    (20, include_str!("../migrations/0020_closure_stage_mode.sql")),
 ];
 
 pub struct Journal {
@@ -133,7 +134,7 @@ impl Journal {
     pub fn get_closure(&self, id: &ClosureId) -> Result<Option<Closure>, Error> {
         self.conn
             .query_row(
-                "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at, registry \
+                "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at, registry, stage_mode \
                  FROM closures WHERE id = ?1",
                 params![id],
                 row_to_closure,
@@ -145,7 +146,7 @@ impl Journal {
     pub fn closure_by_name(&self, name: &str) -> Result<Option<Closure>, Error> {
         self.conn
             .query_row(
-                "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at, registry \
+                "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at, registry, stage_mode \
                  FROM closures WHERE name = ?1",
                 params![name],
                 row_to_closure,
@@ -173,6 +174,32 @@ impl Journal {
             params![registry, &now, name],
         )?;
         Ok(updated > 0)
+    }
+
+    /// Toggle a closure's staged-promotion mode by name. Returns the
+    /// updated row. Unlike `set_closure_state` this accepts a no-op
+    /// (setting the mode to what it already is) -- the operator toggle
+    /// is idempotent, and a double-click should not surface an error.
+    /// Toggling never touches target states: turning the mode off
+    /// leaves already-staged targets `Accepted` for an explicit flush,
+    /// so a mode change is never a canonical-tree write. See
+    /// docs/design/staged-promotion.md.
+    pub fn set_closure_stage_mode(&self, name: &str, enabled: bool) -> Result<Closure, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE closures SET stage_mode = ?1, updated_at = ?2 WHERE name = ?3",
+            params![i64::from(enabled), &now, name],
+        )?;
+        if updated == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "closure.name",
+                reason: format!("closure {name:?} not found"),
+            });
+        }
+        self.closure_by_name(name)?.ok_or(Error::ConfigInvalid {
+            field: "closure.name",
+            reason: format!("closure {name:?} disappeared after stage-mode update"),
+        })
     }
 
     /// Transition a closure's state by name. Returns the updated
@@ -632,6 +659,31 @@ impl Journal {
         self.get_target(id)?.ok_or_else(|| {
             Error::NotImplemented("target disappeared between update and read")
         })
+    }
+
+    /// Advance every named target to `Promoted` in one transaction.
+    /// The commit half of a staged-promotion flush: the canonical tree
+    /// is already written, and either all members become `Promoted` or
+    /// none do, so a crash can never leave half a batch recorded
+    /// against a fully written tree. `Promoted` never triggers the
+    /// waiter auto-resolve (only `Proposed` does), so this is a plain
+    /// update loop. See docs/design/staged-promotion.md.
+    pub fn promote_targets_atomic(&self, ids: &[TargetId]) -> Result<(), Error> {
+        let now = now_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        for id in ids {
+            let updated = tx.execute(
+                "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
+                params![TargetState::Promoted.as_str(), &now, id],
+            )?;
+            if updated == 0 {
+                return Err(Error::NotImplemented(
+                    "target not found in promote_targets_atomic",
+                ));
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn advance_target_state(
@@ -2856,6 +2908,7 @@ fn row_to_closure(row: &rusqlite::Row<'_>) -> rusqlite::Result<Closure> {
         note: row.get(6)?,
         reaped_at: row.get(7)?,
         registry: row.get(8)?,
+        stage_mode: row.get::<_, i64>(9)? != 0,
     })
 }
 
@@ -4477,12 +4530,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_nineteen() {
+    fn schema_version_is_twenty() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(19));
+        assert_eq!(j.schema_version().unwrap(), Some(20));
     }
 
     #[test]

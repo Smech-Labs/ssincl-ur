@@ -33,6 +33,13 @@ pub struct Closure {
     /// default registry" -- the only value pre-multi-registry rows
     /// carry, and the default for single-registry deployments.
     pub registry: Option<String>,
+    /// Operator-driven staged promotion. When true, accepting a
+    /// proposal in this closure runs every promotion gate and advances
+    /// the target to `Accepted` but writes nothing to canonical; the
+    /// operator flushes the batch explicitly. False (the default) is
+    /// the pre-existing promote-on-accept behaviour. See
+    /// docs/design/staged-promotion.md.
+    pub stage_mode: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
