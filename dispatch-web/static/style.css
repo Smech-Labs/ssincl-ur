@@ -648,17 +648,18 @@ table.tests tr.t-warn td.num { color: var(--warn); }
 .s-blocked   { color: var(--fail); }
 .s-abandoned { color: var(--cancelled); }
 
-/* Closure detail targets table: the leading actions column shrink-wraps
-   the decision triplet -- width:1% against auto table layout is a floor,
-   not a request, so the nowrap on td.actions wins and the column lands at
-   exactly the button width (a hand-picked em value either clipped, and
-   td.actions is overflow:visible so it bled over the name, or wasted
-   space on the majority of rows that have no open proposal). The name
-   column takes the slack (recipe n-v-r labels are long), and the numeric
-   rank/attempts columns are held to a width that fits their header,
-   roughly half of the auto-layout default. */
+/* Closure detail targets table. NOTE: the base `table` rule sets
+   table-layout:fixed and this table never opts out, so every width here is
+   literal -- content does not widen a column, and shrink-to-fit tricks
+   (width:1%, max-content) do nothing but starve it. The actions column
+   must therefore be measured: the decision triplet needs ~15em, so 16em
+   leaves a little slack. Err wide, not narrow -- td.actions is
+   overflow:visible, so an undersized column spills the reject button over
+   the target name, while an oversized one is just whitespace. The name
+   column takes the rest (recipe n-v-r labels are long) and the numeric
+   rank/attempts columns are held to a width that fits their header. */
 table.designer-targets th:first-child,
-table.designer-targets td:first-child { width: 1%; white-space: nowrap; }
+table.designer-targets td:first-child { width: 16em; }
 table.designer-targets th:nth-child(2),
 table.designer-targets td:nth-child(2) { width: 50%; }
 table.designer-targets th:nth-child(3),
