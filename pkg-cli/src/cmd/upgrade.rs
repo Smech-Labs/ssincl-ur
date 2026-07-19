@@ -1,31 +1,45 @@
 use std::collections::BTreeSet;
 
 use pkg_install::PayloadStore;
-use pkg_resolve::{Goal, PackageId, PackageSpec};
+use pkg_resolve::{Goal, PackageId, Selected};
 use pkg_state::State;
 
 use crate::cli::UpgradeArgs;
 use crate::cmd::{Ctx, Error, parse_name};
-use crate::common::{CurrentRepo, current_repo_for_upgrade, payload_store_for, refuse_ambiguous};
+use crate::common::{build_chain, payload_store_for};
 
-/// Upgrade converges the installed set onto the repo's PINNED current N-V-R --
-/// the named pointer (`pins.json` / `provisional_pins.json` / `targets.json`),
-/// never a `>version` inequality. urlinux packages advance mostly by release
-/// at a stable version, so a version-greater constraint can never be satisfied
-/// and, worse, the resolver synthesized an unsatisfiable `>4.1.4` even when the
-/// installed build was already the pinned current. Instead we read the pin for
-/// each id from the current-only index and drive an exact-version install
-/// against it, reusing the install engine: already-at-pin is a clean no-op,
-/// an older installed version moves to the pin, and nothing fabricates a
-/// version comparison.
+/// Upgrade converges the installed set onto the artifact the chain's pin
+/// names. A pin is a named pointer, so convergence is an identity check
+/// against that artifact -- never a comparison against what is installed.
+///
+/// Three things follow, none of which a version comparison can express:
+///
+/// - The first repo in the chain that pins a name answers for it. Base
+///   deleting `openssh` leaves it with no pin, so Common's pin is the pin;
+///   Base's archived copy never wins by sorting higher.
+/// - Identity is the payload digest. Two repos publish the same N-V-R built
+///   against different buildroots, so moving Base -> Common is real work even
+///   at an identical N-V-R; a release bump that reproduced identical bytes is
+///   not work at all and is left alone.
+/// - A subpkg the pin no longer carries is removed, since its files belong to
+///   an N-V-R that is no longer current.
 pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
-    let cr = current_repo_for_upgrade(ctx, args.provisional)?;
+    let chain = build_chain(ctx, args.provisional)?;
 
     let state: State =
         pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     let installed: BTreeSet<PackageId> = state
         .list()
         .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
+        .collect();
+    let installed_digest: std::collections::BTreeMap<PackageId, String> = state
+        .list()
+        .map(|(id, m)| {
+            (
+                PackageId::new(id.name.clone(), id.subpkg.clone()),
+                m.payload.sha256.clone(),
+            )
+        })
         .collect();
 
     // Bare upgrade converges every installed package; a scoped upgrade
@@ -46,17 +60,30 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     };
 
     let mut goals: Vec<Goal> = Vec::new();
+    let mut orphaned: Vec<PackageId> = Vec::new();
     for id in &target_ids {
-        refuse_ambiguous(&cr, id)?;
-        if let Some(version) = pinned_version(&cr, id) {
-            goals.push(Goal::Install(PackageSpec::exact(id.clone(), version)));
+        let Some(pinned) = chain.pinned(id) else {
+            // Only drop a subpkg when the winning repo demonstrably carries
+            // the pinned build WITHOUT it. An empty subpkg set means the repo
+            // cannot answer for the name at all, which is a reason to hold,
+            // never to remove.
+            let siblings = chain.subpkgs_of(&id.name);
+            if siblings.is_empty() {
+                orphaned.push(id.clone());
+            } else {
+                goals.push(Goal::Remove(id.clone()));
+            }
+            continue;
+        };
+        let sel = Selected::from_manifest(pinned);
+        if installed_digest.get(id) == Some(&sel.digest) {
+            continue;
         }
-        // No pin for this id -> the repo names nothing current for it, so there
-        // is nothing to converge onto. Skip it: a bare sweep must not fail on a
-        // package the current pointer no longer carries.
+        goals.push(Goal::Converge(sel));
     }
+    report_orphaned(&orphaned, ctx.json);
 
-    let repo_idx = cr.index;
+    let repo_idx = chain.shadowed_index();
     let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
     let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &*store)
         .map_err(|e| Error::Install(e.to_string()))?;
@@ -74,22 +101,23 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     Ok(())
 }
 
-/// The pinned current version for `id` in the current-only index -- the N-V-R
-/// the pointer names. For a composed (multi-repo) union the newest by
-/// `(version, release)` is the composed current; a single pointer-backed repo
-/// carries exactly one candidate per id. `None` when the pointer names nothing
-/// current for `id`.
-fn pinned_version(cr: &CurrentRepo, id: &PackageId) -> Option<String> {
-    cr.index
-        .candidates(id)
-        .iter()
-        .max_by(|a, b| {
-            pkg_resolve::cmp_nvr(
-                &a.package.version,
-                a.package.release.into(),
-                &b.package.version,
-                b.package.release.into(),
-            )
-        })
-        .map(|m| m.package.version.clone())
+/// Packages no repo in the chain pins any more. They are held, not removed:
+/// no pin means no answer, and guessing one is how a system silently loses a
+/// package that merely moved between repos.
+fn report_orphaned(orphaned: &[PackageId], json: bool) {
+    if orphaned.is_empty() {
+        return;
+    }
+    let names: Vec<String> = orphaned.iter().map(|id| id.to_string()).collect();
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "orphaned": names, "action": "held" })
+        );
+        return;
+    }
+    println!(
+        "held (no repo in the chain pins these): {}",
+        names.join(", ")
+    );
 }

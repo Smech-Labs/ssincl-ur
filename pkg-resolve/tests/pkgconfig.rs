@@ -55,7 +55,11 @@ fn pkg(
             release: 1,
             arch: "x86_64".into(),
         },
-        payload: PayloadRef { algorithm: "tar.zst".into(), sha256: "00".repeat(32), size: 0 },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: common::digest_for(name, subpkg, version, 1),
+            size: 0,
+        },
         deps: Deps { requires, provides, conflicts: BTreeMap::new() },
         multi_installable: MultiInstallable { enabled: false },
         drops: Drops::default(),

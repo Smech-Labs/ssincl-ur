@@ -66,17 +66,31 @@ pub struct Ctx {
     pub payload_dir: PathBuf,
     pub repo_url: Vec<String>,
     pub tuf_root: Vec<PathBuf>,
+    /// Configured repos in precedence order, highest first. Empty when
+    /// --repo-url was given (explicit flags override the config) or when no
+    /// repos.d exists.
+    pub configured: Vec<crate::common::repos::RepoConfig>,
     pub json: bool,
 }
 
 pub fn dispatch(cli: Cli) -> Result<(), Error> {
     let payload_dir = cli.payload_dir.unwrap_or_else(|| cli.repo.clone());
+    // Explicit flags win outright: a caller naming repos on the command line
+    // is deliberately bypassing whatever the machine is configured with.
+    let configured = if cli.repo_url.is_empty() {
+        let loaded = crate::common::repos::load_dir(&cli.repos_dir)
+            .map_err(|e| Error::InvalidArg(e.to_string()))?;
+        crate::common::repos::order(loaded).map_err(|e| Error::InvalidArg(e.to_string()))?
+    } else {
+        Vec::new()
+    };
     let ctx = Ctx {
         state_root: cli.state_root,
         repo_dir: cli.repo,
         payload_dir,
         repo_url: cli.repo_url,
         tuf_root: cli.tuf_root,
+        configured,
         json: cli.json,
     };
     match cli.command {

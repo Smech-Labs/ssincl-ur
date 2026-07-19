@@ -177,7 +177,8 @@ fn bundle_create_missing_tuf_dir_errors() {
     // also need the payload blob to exist
     let payload_dir = tmp.path().join("payloads");
     std::fs::create_dir_all(&payload_dir).unwrap();
-    std::fs::write(payload_dir.join(format!("{}.pkg-data", "00".repeat(32))), b"").unwrap();
+    let blob = support::placeholder_digest("libfoo", "1.0.0");
+    std::fs::write(payload_dir.join(format!("{blob}.pkg-data")), b"").unwrap();
 
     let out = run(&[
         "--repo", repo_dir.to_str().unwrap(),

@@ -47,6 +47,19 @@ impl PayloadStore for MapStore {
     }
 }
 
+#[allow(dead_code)]
+pub fn payload_digest(name: &str, sub: &str, version: &str) -> String {
+    let mut out: String = format!("{name}/{sub}@{version}")
+        .bytes()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    out.truncate(64);
+    while out.len() < 64 {
+        out.push('0');
+    }
+    out
+}
+
 pub fn manifest(name: &str, sub: &str, version: &str, payload_size: u64) -> Manifest {
     Manifest {
         meta: Default::default(),
@@ -59,7 +72,10 @@ pub fn manifest(name: &str, sub: &str, version: &str, payload_size: u64) -> Mani
         },
         payload: PayloadRef {
             algorithm: "tar.zst".into(),
-            sha256: "11".repeat(32),
+            // Distinct per build: identity is the payload digest, so a shared
+            // placeholder makes every fixture the same artifact and lookups
+            // resolve to whichever one happens to be first.
+            sha256: payload_digest(name, sub, version),
             size: payload_size,
         },
         deps: Deps {

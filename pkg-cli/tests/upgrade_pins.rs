@@ -30,6 +30,10 @@ fn ok(out: &Output) -> String {
 fn at_release(name: &str, version: &str, release: u32) -> Manifest {
     let mut m = fixture_manifest(name, version);
     m.package.release = release;
+    // A release bump that changed something ships different bytes. Reusing the
+    // version's digest would model a rebuild that reproduced byte-identically,
+    // which is correctly no work at all.
+    m.payload.sha256 = support::placeholder_digest(name, &format!("{version}-{release}"));
     m
 }
 

@@ -39,7 +39,7 @@ fn pkg(name: &str, version: &str, interp_requires: &[&str], files: &[&str]) -> M
         },
         payload: PayloadRef {
             algorithm: "tar.zst".into(),
-            sha256: "00".repeat(32),
+            sha256: common::digest_for(name, "bin", version, 1),
             size: 0,
         },
         deps: Deps {

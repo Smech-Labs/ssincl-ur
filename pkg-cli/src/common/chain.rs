@@ -1,0 +1,334 @@
+//! The ordered repo chain: several repos kept separate, in precedence order,
+//! so the client can answer "what does the stack say is current for this
+//! name?" the way the producer meant it.
+//!
+//! Two rules, neither of which compares versions:
+//!
+//! - **Position decides.** The first repo in the chain that pins a name
+//!   answers for that name. A repo that deleted a package has no pin, so it
+//!   has no answer -- its archived copy can never win by sorting higher.
+//! - **Shadowing is name-level.** Every subpkg of a name comes from the one
+//!   repo that wins that name. Subpkg-level fall-through would assemble a
+//!   package from two repos at once: Common ships `expect/debugsrc` where Base
+//!   does not, and their `expect/bin` payloads differ at an identical N-V-R.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use pkg_format::Manifest;
+use pkg_resolve::{PackageId, RepoIndex};
+
+/// `name -> (version, release)`, the named pointer for one repo.
+pub type Pins = BTreeMap<String, (String, u32)>;
+
+pub struct ChainRepo {
+    pub name: String,
+    pub index: RepoIndex,
+    pub pins: Pins,
+}
+
+/// Repos in precedence order, highest first.
+#[derive(Default)]
+pub struct RepoChain {
+    pub repos: Vec<ChainRepo>,
+}
+
+impl RepoChain {
+    pub fn new(repos: Vec<ChainRepo>) -> Self {
+        Self { repos }
+    }
+
+    /// The repo that answers for `name`: the first that pins it, else the
+    /// first that carries it at all (a pointerless dev repo).
+    pub fn winner(&self, name: &str) -> Option<&ChainRepo> {
+        if let Some(r) = self.repos.iter().find(|r| r.pins.contains_key(name)) {
+            return Some(r);
+        }
+        self.repos
+            .iter()
+            .find(|r| r.index.manifests().any(|m| m.package.name == name))
+    }
+
+    /// The artifact the winning pin names for `id`, or None when no repo in
+    /// the chain names one (the package is orphaned -- held, never guessed at).
+    pub fn pinned(&self, id: &PackageId) -> Option<&Manifest> {
+        let repo = self.winner(&id.name)?;
+        match repo.pins.get(&id.name) {
+            Some((version, release)) => repo
+                .index
+                .candidates(id)
+                .iter()
+                .find(|m| &m.package.version == version && m.package.release == *release),
+            // Pointerless repo: its current index already holds at most one
+            // N-V-R per id, so a sole candidate is the answer and anything
+            // else is ambiguous rather than maxed over.
+            None => match repo.index.candidates(id) {
+                [only] => Some(only),
+                _ => None,
+            },
+        }
+    }
+
+    /// Union of the chain with name-level shadowing applied.
+    pub fn shadowed_index(&self) -> RepoIndex {
+        let mut owner: BTreeMap<&str, &str> = BTreeMap::new();
+        for repo in &self.repos {
+            let names: BTreeSet<&str> =
+                repo.index.manifests().map(|m| m.package.name.as_str()).collect();
+            for name in names {
+                let winner = self.winner(name).map(|r| r.name.as_str()).unwrap_or(&repo.name);
+                owner.entry(name).or_insert(winner);
+            }
+        }
+        let mut out = RepoIndex::new();
+        for repo in &self.repos {
+            for m in repo.index.manifests() {
+                if owner.get(m.package.name.as_str()) == Some(&repo.name.as_str()) {
+                    out.insert(m.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Every subpkg id the winning repo carries for `name`.
+    pub fn subpkgs_of(&self, name: &str) -> BTreeSet<PackageId> {
+        let Some(repo) = self.winner(name) else {
+            return BTreeSet::new();
+        };
+        let pin = repo.pins.get(name);
+        repo.index
+            .manifests()
+            .filter(|m| m.package.name == name)
+            .filter(|m| match pin {
+                Some((v, r)) => &m.package.version == v && m.package.release == *r,
+                None => true,
+            })
+            .map(PackageId::from_manifest)
+            .collect()
+    }
+}
+
+/// Parse a pin file (`{"pins": {name: {version, release}}}`). Unknown
+/// top-level keys are ignored so the file can carry repo-level facts
+/// alongside the pin map.
+pub fn parse_pins(bytes: &[u8]) -> Option<Pins> {
+    let doc: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let pins = doc.get("pins")?.as_object()?;
+    let mut out = Pins::new();
+    for (name, entry) in pins {
+        let (Some(v), Some(r)) = (
+            entry.get("version").and_then(|x| x.as_str()),
+            entry.get("release").and_then(|x| x.as_u64()),
+        ) else {
+            continue;
+        };
+        out.insert(name.clone(), (v.to_string(), r as u32));
+    }
+    Some(out)
+}
+
+/// The repos this repo declares it sits on top of, if its pin file carries
+/// the edge. Repo names, highest-precedence-first is the caller's business.
+pub fn parse_consumes(bytes: &[u8]) -> Vec<String> {
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return Vec::new();
+    };
+    doc.get("consumes")
+        .and_then(|c| c.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Derive a pin map from a current-only index, for a repo that ships no pin
+/// file. A name carried at more than one N-V-R is left unpinned rather than
+/// resolved by comparison.
+pub fn pins_from_index(index: &RepoIndex) -> Pins {
+    let mut seen: BTreeMap<String, BTreeSet<(String, u32)>> = BTreeMap::new();
+    for m in index.manifests() {
+        seen.entry(m.package.name.clone())
+            .or_default()
+            .insert((m.package.version.clone(), m.package.release));
+    }
+    seen.into_iter()
+        .filter_map(|(name, nvrs)| {
+            let mut it = nvrs.into_iter();
+            match (it.next(), it.next()) {
+                (Some(one), None) => Some((name, one)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE_BUILD: &str = "e765865c4cf4b16f94b8c6bc260e422ffb3db11a3ccb8d2243df2170a9ed375d";
+    const COMMON_BUILD: &str = "7ddbad42603ee4ac67aada870b6f6d6f87eb7694b30397e68483ef596385697b";
+
+    fn m(name: &str, sub: &str, ver: &str, rel: u32, sha: &str) -> Manifest {
+        use pkg_format::*;
+        Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: sub.into(),
+                version: ver.into(),
+                release: rel,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: sha.into(),
+                size: 0,
+            },
+            deps: Deps::default(),
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: Vec::new() },
+            files: Vec::new(),
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        }
+    }
+
+    fn repo(name: &str, ms: Vec<Manifest>, pins: &[(&str, &str, u32)]) -> ChainRepo {
+        ChainRepo {
+            name: name.into(),
+            index: RepoIndex::from_manifests(ms),
+            pins: pins
+                .iter()
+                .map(|(n, v, r)| ((*n).to_string(), ((*v).to_string(), *r)))
+                .collect(),
+        }
+    }
+
+    // openssh: Base published it through 10.4p1-1 and then deleted it; Common
+    // pins 10.4p1-4. Base has no pin, so it has no answer.
+    #[test]
+    fn deleted_from_base_resolves_to_common() {
+        let chain = RepoChain::new(vec![
+            repo("Common", vec![m("openssh", "bin", "10.4p1", 4, COMMON_BUILD)], &[(
+                "openssh", "10.4p1", 4,
+            )]),
+            repo("Base", vec![m("openssh", "bin", "10.4p1", 1, BASE_BUILD)], &[]),
+        ]);
+        let id = PackageId::new("openssh", "bin");
+        assert_eq!(chain.winner("openssh").unwrap().name, "Common");
+        assert_eq!(chain.pinned(&id).unwrap().payload.sha256, COMMON_BUILD);
+    }
+
+    // Both repos pin the same N-V-R; position decides, and the payload proves
+    // which build was chosen.
+    #[test]
+    fn identical_nvr_in_both_repos_resolves_by_position() {
+        let chain = RepoChain::new(vec![
+            repo("Common", vec![m("expect", "bin", "5.45.4", 8, COMMON_BUILD)], &[(
+                "expect", "5.45.4", 8,
+            )]),
+            repo("Base", vec![m("expect", "bin", "5.45.4", 8, BASE_BUILD)], &[(
+                "expect", "5.45.4", 8,
+            )]),
+        ]);
+        let id = PackageId::new("expect", "bin");
+        assert_eq!(chain.pinned(&id).unwrap().payload.sha256, COMMON_BUILD);
+    }
+
+    // A stale Base pin at a HIGHER version must not win: position decides, not
+    // the version. This is the case a max-over-repo union gets wrong.
+    #[test]
+    fn higher_version_lower_in_chain_does_not_win() {
+        let chain = RepoChain::new(vec![
+            repo("Common", vec![m("zlib", "lib", "1.3.1", 1, "aa".repeat(32).as_str())], &[(
+                "zlib", "1.3.1", 1,
+            )]),
+            repo("Base", vec![m("zlib", "lib", "9.9.9", 1, "bb".repeat(32).as_str())], &[(
+                "zlib", "9.9.9", 1,
+            )]),
+        ]);
+        let id = PackageId::new("zlib", "lib");
+        assert_eq!(chain.pinned(&id).unwrap().package.version, "1.3.1");
+    }
+
+    // Name-level shadowing: Base's expect subpkgs must not leak into a package
+    // whose name Common owns, even the ones Common lacks.
+    #[test]
+    fn shadowing_is_name_level_not_subpkg_level() {
+        let chain = RepoChain::new(vec![
+            repo(
+                "Common",
+                vec![
+                    m("expect", "bin", "5.45.4", 8, COMMON_BUILD),
+                    m("expect", "debugsrc", "5.45.4", 8, "cc".repeat(32).as_str()),
+                ],
+                &[("expect", "5.45.4", 8)],
+            ),
+            repo(
+                "Base",
+                vec![
+                    m("expect", "bin", "5.45.4", 8, BASE_BUILD),
+                    m("expect", "dev", "5.45.4", 8, "dd".repeat(32).as_str()),
+                ],
+                &[("expect", "5.45.4", 8)],
+            ),
+        ]);
+        let idx = chain.shadowed_index();
+        let bin = idx.candidates(&PackageId::new("expect", "bin"));
+        assert_eq!(bin.len(), 1, "one build of expect/bin, not two");
+        assert_eq!(bin[0].payload.sha256, COMMON_BUILD);
+        assert!(
+            idx.candidates(&PackageId::new("expect", "dev")).is_empty(),
+            "Base's expect/dev must be shadowed with the rest of the name"
+        );
+        assert_eq!(
+            chain.subpkgs_of("expect"),
+            [PackageId::new("expect", "bin"), PackageId::new("expect", "debugsrc")]
+                .into_iter()
+                .collect()
+        );
+    }
+
+    // A name only the lower repo carries is still reachable -- shadowing hides
+    // a name the winner owns, it does not truncate the chain.
+    #[test]
+    fn name_only_in_lower_repo_still_resolves() {
+        let chain = RepoChain::new(vec![
+            repo("Common", vec![m("openssh", "bin", "10.4p1", 4, COMMON_BUILD)], &[(
+                "openssh", "10.4p1", 4,
+            )]),
+            repo("Base", vec![m("openssl", "lib", "3.5.7", 3, BASE_BUILD)], &[(
+                "openssl", "3.5.7", 3,
+            )]),
+        ]);
+        assert_eq!(chain.winner("openssl").unwrap().name, "Base");
+        let idx = chain.shadowed_index();
+        assert_eq!(idx.candidates(&PackageId::new("openssl", "lib")).len(), 1);
+    }
+
+    #[test]
+    fn unpinned_name_has_no_answer() {
+        let chain = RepoChain::new(vec![repo("Base", vec![], &[])]);
+        assert!(chain.pinned(&PackageId::new("ghost", "bin")).is_none());
+        assert!(chain.winner("ghost").is_none());
+    }
+
+    #[test]
+    fn pins_from_index_leaves_ambiguous_names_unpinned() {
+        let idx = RepoIndex::from_manifests([
+            m("a", "bin", "1.0", 1, "11".repeat(32).as_str()),
+            m("b", "bin", "1.0", 1, "22".repeat(32).as_str()),
+            m("b", "bin", "2.0", 1, "33".repeat(32).as_str()),
+        ]);
+        let pins = pins_from_index(&idx);
+        assert_eq!(pins.get("a"), Some(&("1.0".to_string(), 1)));
+        assert!(pins.get("b").is_none(), "two N-V-Rs -> no pin, never a max");
+    }
+}

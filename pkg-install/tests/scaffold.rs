@@ -36,7 +36,7 @@ fn plan_install_emits_one_fetch_per_selected() {
     assert_eq!(f.selected.id, PackageId::new("hello", "bin"));
     assert_eq!(f.selected.version, "1.0.0");
     assert_eq!(f.data_size, 4096);
-    assert_eq!(f.data_sha256, "11".repeat(32));
+    assert_eq!(f.data_sha256, common::payload_digest("hello", "bin", "1.0.0"));
     assert_eq!(f.meta_sha256.len(), 64);
     assert!(plan.gc_checks.is_empty());
 }

@@ -91,8 +91,15 @@ fn build_item(name: &str, abs_path: &str, content: &[u8]) -> PublishItem {
     manifest.payload.sha256 = sha256_hex(&payload_bytes);
 
     let manifest_bytes = pkg_format::canonical_bytes(&manifest);
-    let payload_path =
-        std::env::temp_dir().join(format!("urlinux-pkgcli-remote-{}-{name}.pkg-data", std::process::id()));
+    // Unique per call: tests run concurrently in one process and several build
+    // an item named "hello", so a pid+name path lets one test's payload
+    // overwrite another's between publish and fetch.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let payload_path = std::env::temp_dir().join(format!(
+        "urlinux-pkgcli-remote-{}-{seq}-{name}.pkg-data",
+        std::process::id()
+    ));
     std::fs::write(&payload_path, &payload_bytes).unwrap();
     PublishItem {
         name: manifest.package.name.clone(),
@@ -186,6 +193,7 @@ fn ctx_with(
         payload_dir: repo_dir,
         repo_url: repo_url.into_iter().collect(),
         tuf_root: tuf_root.into_iter().collect(),
+        configured: Vec::new(),
         json: false,
     }
 }
@@ -286,6 +294,7 @@ fn install_across_two_signed_http_repos_lands_second_repo_package() {
             base_root.join("metadata/1.root.json"),
             common_root.join("metadata/1.root.json"),
         ],
+        configured: Vec::new(),
         json: false,
     };
 
@@ -318,6 +327,7 @@ fn repo_index_for_rejects_mismatched_repo_url_and_tuf_root_counts() {
         payload_dir: tmp.path().to_path_buf(),
         repo_url: vec!["http://a.invalid".into(), "http://b.invalid".into()],
         tuf_root: vec![root],
+        configured: Vec::new(),
         json: false,
     };
     let err = match repo_index_for(&ctx) {

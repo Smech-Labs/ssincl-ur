@@ -1078,6 +1078,7 @@ mod tests {
             payload_dir: root.to_path_buf(),
             repo_url: Vec::new(),
             tuf_root: Vec::new(),
+            configured: Vec::new(),
             json: false,
         }
     }

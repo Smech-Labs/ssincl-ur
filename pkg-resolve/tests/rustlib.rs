@@ -51,7 +51,7 @@ fn pkg(
         },
         payload: PayloadRef {
             algorithm: "tar.zst".into(),
-            sha256: "00".repeat(32),
+            sha256: common::digest_for(name, subpkg, version, 1),
             size: 0,
         },
         deps: Deps { requires: req, provides, conflicts: BTreeMap::new() },

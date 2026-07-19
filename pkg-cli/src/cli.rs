@@ -43,14 +43,26 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
+        default_value = crate::common::repos::DEFAULT_REPOS_DIR,
+        help = "Directory of drop-in repo definitions (*.toml), one file per \
+                repo, each carrying name, url, tuf_root, priority, enabled and \
+                optional consumes. This is the normal way to configure repos; \
+                --repo-url / --tuf-root override it entirely when given. \
+                A missing directory simply means no configured repos."
+    )]
+    pub repos_dir: PathBuf,
+
+    #[arg(
+        long,
+        global = true,
         help = "Base URL of a remote repo. When combined with --tuf-root, \
                 pkg-cli builds a TUF client that fetches + verifies signed \
                 metadata from <url>/metadata/ and fetches manifests + blobs \
                 under <url>/. Repeatable: pass one --repo-url + one --tuf-root \
-                per stage repo (Base, Common, ...) and pkg-cli resolves across \
-                the union, newest release winning. The Nth --repo-url is \
-                verified by the Nth --tuf-root. Takes precedence over \
-                --payload-dir for blobs; blob fetches try each repo in turn."
+                per repo, highest precedence first. The Nth --repo-url is \
+                verified by the Nth --tuf-root. Overrides --repos-dir. \
+                Takes precedence over --payload-dir for blobs; blob fetches \
+                try each repo in turn."
     )]
     pub repo_url: Vec<String>,
 

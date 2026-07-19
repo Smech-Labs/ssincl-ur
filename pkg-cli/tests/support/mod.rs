@@ -11,6 +11,19 @@ pub fn pkg_bin() -> &'static str {
 }
 
 #[allow(dead_code)]
+#[allow(dead_code)]
+pub fn placeholder_digest(name: &str, version: &str) -> String {
+    let mut out: String = format!("{name}@{version}")
+        .bytes()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    out.truncate(64);
+    while out.len() < 64 {
+        out.push('0');
+    }
+    out
+}
+
 pub fn fixture_manifest(name: &str, version: &str) -> Manifest {
     Manifest {
         meta: Default::default(),
@@ -23,7 +36,10 @@ pub fn fixture_manifest(name: &str, version: &str) -> Manifest {
         },
         payload: PayloadRef {
             algorithm: "tar.zst".into(),
-            sha256: "00".repeat(32),
+            // Distinct per (name, version): identity is the payload digest, so
+            // a shared placeholder would make every fixture build the same
+            // artifact and convergence would correctly do nothing.
+            sha256: placeholder_digest(name, version),
             size: 0,
         },
         deps: Deps::default(),

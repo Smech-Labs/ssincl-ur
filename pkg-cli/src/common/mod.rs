@@ -1,3 +1,4 @@
+pub mod chain;
 pub mod repo;
 pub mod repos;
 pub mod store;
@@ -21,19 +22,35 @@ use crate::cmd::{Ctx, Error};
 /// boxes the chosen variant so the engine doesn't care which
 /// transport landed the bytes.
 pub fn payload_store_for(ctx: &Ctx) -> Result<Box<dyn PayloadStore>, Error> {
-    if ctx.repo_url.is_empty() {
+    let urls = blob_urls(ctx);
+    if urls.is_empty() {
         return Ok(Box::new(store::FilesystemStore {
-            dir: ctx.payload_dir.clone(),
+            dir: local_payload_dir(ctx),
         }));
     }
-    let mut stores = Vec::with_capacity(ctx.repo_url.len());
-    for url in &ctx.repo_url {
+    let mut stores = Vec::with_capacity(urls.len());
+    for url in urls {
         stores.push(
-            pkg_fetch_blob::HttpStore::new(url.clone())
-                .map_err(|e| Error::InvalidArg(e.to_string()))?,
+            pkg_fetch_blob::HttpStore::new(url).map_err(|e| Error::InvalidArg(e.to_string()))?,
         );
     }
     Ok(Box::new(store::MultiHttpStore { stores }))
+}
+
+/// Blob-fetch URLs in chain order: explicit flags first, else whatever the
+/// configured repos declare.
+fn blob_urls(ctx: &Ctx) -> Vec<String> {
+    if !ctx.repo_url.is_empty() {
+        return ctx.repo_url.clone();
+    }
+    ctx.configured.iter().filter_map(|r| r.url.clone()).collect()
+}
+
+fn local_payload_dir(ctx: &Ctx) -> std::path::PathBuf {
+    ctx.configured
+        .iter()
+        .find_map(|r| r.path.clone())
+        .unwrap_or_else(|| ctx.payload_dir.clone())
 }
 
 /// Build the [`pkg_resolve::RepoIndex`] backing `ctx`'s repo
@@ -188,6 +205,122 @@ fn repo_index_inner(ctx: &Ctx, include_history: bool) -> Result<pkg_resolve::Rep
     }
 }
 
+/// Build the ordered [`chain::RepoChain`] the client resolves against: each
+/// repo kept separate, highest precedence first, carrying its own pin map.
+///
+/// Sources, in order of precedence:
+/// - `--repo-url` / `--tuf-root` pairs, in the order given
+/// - `/etc/pkg/repos.d`, ordered by consume edges then priority
+/// - the single local `--repo` directory
+pub fn build_chain(ctx: &Ctx, provisional: bool) -> Result<chain::RepoChain, Error> {
+    if !ctx.repo_url.is_empty() {
+        if ctx.repo_url.len() != ctx.tuf_root.len() {
+            return Err(Error::InvalidArg(format!(
+                "{} --repo-url but {} --tuf-root; each --repo-url needs a \
+                 positionally-paired --tuf-root",
+                ctx.repo_url.len(),
+                ctx.tuf_root.len()
+            )));
+        }
+        let mut repos = Vec::new();
+        for (url, root) in ctx.repo_url.iter().zip(&ctx.tuf_root) {
+            repos.push(remote_chain_repo(url.clone(), url, root)?);
+        }
+        return Ok(chain::RepoChain::new(repos));
+    }
+
+    if !ctx.configured.is_empty() {
+        let mut repos = Vec::new();
+        for cfg in &ctx.configured {
+            repos.push(match (&cfg.url, &cfg.path) {
+                (Some(url), _) => {
+                    let root = cfg.tuf_root.as_ref().ok_or_else(|| {
+                        Error::InvalidArg(format!("repo {} has url but no tuf_root", cfg.name))
+                    })?;
+                    remote_chain_repo(cfg.name.clone(), url, root)?
+                }
+                (None, Some(path)) => local_chain_repo(cfg.name.clone(), path, provisional)?,
+                (None, None) => {
+                    return Err(Error::InvalidArg(format!(
+                        "repo {} has neither url nor path",
+                        cfg.name
+                    )));
+                }
+            });
+        }
+        return Ok(chain::RepoChain::new(repos));
+    }
+
+    Ok(chain::RepoChain::new(vec![local_chain_repo(
+        "local".to_string(),
+        &ctx.repo_dir,
+        provisional,
+    )?]))
+}
+
+fn local_chain_repo(
+    name: String,
+    dir: &std::path::Path,
+    provisional: bool,
+) -> Result<chain::ChainRepo, Error> {
+    // Tiered pointer resolution builds the current set FROM the pins, so a
+    // name published at several N-V-Rs resolves to the pinned one. Going
+    // through load_current instead would drop such a name as ambiguous and
+    // leave the pin unanswerable.
+    let index = repo::load_current_tiered(dir, provisional)?.index;
+    let meta = dir.join("metadata");
+    let mut pins = None;
+    if !provisional {
+        pins = read_pins(&meta.join("pins.json"));
+    }
+    let pins = pins
+        .or_else(|| read_pins(&meta.join("provisional_pins.json")))
+        .unwrap_or_else(|| chain::pins_from_index(&index));
+    Ok(chain::ChainRepo { name, index, pins })
+}
+
+fn read_pins(path: &std::path::Path) -> Option<chain::Pins> {
+    chain::parse_pins(&std::fs::read(path).ok()?)
+}
+
+fn remote_chain_repo(
+    name: String,
+    url: &str,
+    root_path: &std::path::Path,
+) -> Result<chain::ChainRepo, Error> {
+    let index = remote_index_one(url, root_path, false)?;
+    // The pin file is a hash-pinned target, so it arrives verified through the
+    // same signature chain as the manifests. A repo that predates it falls
+    // back to the pointer-derived current set.
+    let pins = remote_pins(url, root_path)
+        .unwrap_or(None)
+        .unwrap_or_else(|| chain::pins_from_index(&index));
+    Ok(chain::ChainRepo { name, index, pins })
+}
+
+fn remote_pins(
+    url: &str,
+    root_path: &std::path::Path,
+) -> Result<Option<chain::Pins>, Error> {
+    let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
+        path: root_path.to_path_buf(),
+        source,
+    })?;
+    let client = pkg_fetch_blob::TufClient::with_root_bytes(url.to_string(), &root_bytes)
+        .map_err(|e| Error::InvalidArg(e.to_string()))?;
+    let view = client
+        .refresh()
+        .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
+    let Ok(bytes) = client.fetch_target_bytes(&view, repo_server_pins_key()) else {
+        return Ok(None);
+    };
+    Ok(chain::parse_pins(&bytes))
+}
+
+fn repo_server_pins_key() -> &'static str {
+    "metadata/provisional_pins.json"
+}
+
 /// Build the [`RepoIndex`] for a single remote TUF repo -- verbatim the logic
 /// the single-`--repo-url` path has always run.
 fn remote_index_one(
@@ -261,6 +394,7 @@ mod tests {
             payload_dir: dir.to_path_buf(),
             repo_url: Vec::new(),
             tuf_root: Vec::new(),
+            configured: Vec::new(),
             json: false,
         }
     }
