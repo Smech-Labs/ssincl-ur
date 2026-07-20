@@ -27,6 +27,21 @@ pub struct AuditEntry {
     pub token_claims_hash: String,
 }
 
+/// One layout-mutation audit row (docs/design/topology-store.md). Unlike
+/// [`AuditEntry`], it carries the before/after topology snapshot (JSON) so
+/// the editor can show a diff-able history of layout changes. `rev` is
+/// assigned by the store (monotonic).
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LayoutAuditEntry {
+    pub rev: i64,
+    pub at: String,
+    pub actor: String,
+    pub action: String,
+    pub target: String,
+    pub before_json: Option<String>,
+    pub after_json: Option<String>,
+}
+
 /// The convergence-backoff projection of a job row: only the columns
 /// the failure-backoff guard reads, fetched in one query so the daemon
 /// doesn't pay for full [`Job`] hydration (event log path, artifacts
@@ -221,4 +236,26 @@ pub trait StateStore: Send + Sync {
     fn max_event_id(&self) -> Result<i64, Error>;
     fn audit_append(&self, entry: &AuditEntry) -> Result<(), Error>;
     fn audit_tail(&self, limit: usize) -> Result<Vec<AuditEntry>, Error>;
+
+    // -- Topology store (docs/design/topology-store.md). Default no-op/empty
+    // so in-memory mocks need not implement it; SqliteStateStore overrides. --
+
+    /// The persisted topology, or `None` when never seeded (a fresh DB).
+    /// The daemon seeds it from dispatch.toml on first run.
+    fn load_topology(&self) -> Result<Option<crate::config::Topology>, Error> {
+        Ok(None)
+    }
+    /// Replace the persisted topology atomically (delete-then-insert in one
+    /// transaction). Row order is preserved.
+    fn save_topology(&self, _topology: &crate::config::Topology) -> Result<(), Error> {
+        Ok(())
+    }
+    /// Append a layout-mutation audit row; the store assigns `rev`.
+    fn append_layout_audit(&self, _entry: &LayoutAuditEntry) -> Result<(), Error> {
+        Ok(())
+    }
+    /// Most-recent layout-mutation audit rows, newest first.
+    fn layout_audit_tail(&self, _limit: usize) -> Result<Vec<LayoutAuditEntry>, Error> {
+        Ok(Vec::new())
+    }
 }

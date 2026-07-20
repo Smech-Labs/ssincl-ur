@@ -28,7 +28,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Error;
 use crate::clock::now_rfc3339;
-use crate::state::{AuditEntry, BackoffRow, CheckResultRow, JobFilter, StateStore};
+use crate::state::{AuditEntry, BackoffRow, CheckResultRow, JobFilter, LayoutAuditEntry, StateStore};
 
 /// SQLite-backed state store.
 pub struct SqliteStateStore {
@@ -173,6 +173,47 @@ const MIGRATIONS: &[&str] = &[
         key_fpr     TEXT NOT NULL,
         sig_created TEXT,
         recorded_at TEXT NOT NULL
+    );",
+    // v12: the registry/repo topology store (docs/design/topology-store.md).
+    // Becomes the persistent source of truth for the layout the daemon
+    // resolves against; on first run it is seeded from dispatch.toml, and
+    // thereafter the layout API mutates these rows (and regenerates the
+    // worker-facing config file). `ord` preserves config order (consume
+    // precedence, first-primary). `layout_audit` records every mutation
+    // with a before/after topology snapshot for the editor's history.
+    "CREATE TABLE topology_registries (
+        name           TEXT PRIMARY KEY,
+        git_url        TEXT NOT NULL,
+        local_path     TEXT NOT NULL,
+        default_mode   TEXT NOT NULL,
+        buildroot_repo TEXT,
+        consumes       TEXT NOT NULL DEFAULT '[]',
+        ord            INTEGER NOT NULL
+    );
+    CREATE TABLE topology_repos (
+        name                 TEXT PRIMARY KEY,
+        root                 TEXT NOT NULL,
+        url                  TEXT,
+        trust_root_path      TEXT NOT NULL,
+        retention_days       INTEGER NOT NULL,
+        kind                 TEXT NOT NULL,
+        signing_key_seed_hex TEXT,
+        realizes             TEXT,
+        is_primary           INTEGER NOT NULL,
+        buildroot_repo       TEXT,
+        watch_upstream       INTEGER NOT NULL,
+        watch_cve            INTEGER NOT NULL,
+        watch_bump           INTEGER NOT NULL,
+        ord                  INTEGER NOT NULL
+    );
+    CREATE TABLE layout_audit (
+        rev         INTEGER PRIMARY KEY AUTOINCREMENT,
+        at          TEXT NOT NULL,
+        actor       TEXT NOT NULL,
+        action      TEXT NOT NULL,
+        target      TEXT NOT NULL,
+        before_json TEXT,
+        after_json  TEXT
     );",
 ];
 
@@ -1096,6 +1137,158 @@ impl StateStore for SqliteStateStore {
         }
         Ok(out)
     }
+
+    fn load_topology(&self) -> Result<Option<crate::config::Topology>, Error> {
+        use crate::config::{RegistryConfig, StageRepoConfig, Topology};
+        let conn = self.lock_conn()?;
+        let mut rstmt = conn.prepare(
+            "SELECT name, git_url, local_path, default_mode, buildroot_repo, consumes \
+             FROM topology_registries ORDER BY ord",
+        )?;
+        let registries: Vec<RegistryConfig> = rstmt
+            .query_map([], |row| {
+                let consumes_json: String = row.get(5)?;
+                Ok(RegistryConfig {
+                    name: row.get(0)?,
+                    git_url: row.get(1)?,
+                    local_path: std::path::PathBuf::from(row.get::<_, String>(2)?),
+                    default_mode: parse_build_mode(&row.get::<_, String>(3)?)
+                        .unwrap_or(BuildMode::Release),
+                    buildroot_repo: row.get(4)?,
+                    consumes: serde_json::from_str(&consumes_json).unwrap_or_default(),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut sstmt = conn.prepare(
+            "SELECT name, root, url, trust_root_path, retention_days, kind, signing_key_seed_hex, \
+             realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump \
+             FROM topology_repos ORDER BY ord",
+        )?;
+        let stage_repos: Vec<StageRepoConfig> = sstmt
+            .query_map([], |row| {
+                Ok(StageRepoConfig {
+                    name: row.get(0)?,
+                    root: std::path::PathBuf::from(row.get::<_, String>(1)?),
+                    url: row.get(2)?,
+                    trust_root_path: std::path::PathBuf::from(row.get::<_, String>(3)?),
+                    retention_days: row.get::<_, i64>(4)? as u32,
+                    kind: parse_stage_repo_kind(&row.get::<_, String>(5)?),
+                    signing_key_seed_hex: row.get(6)?,
+                    realizes: row.get(7)?,
+                    primary: row.get::<_, i64>(8)? != 0,
+                    buildroot_repo: row.get(9)?,
+                    watch_upstream: row.get::<_, i64>(10)? != 0,
+                    watch_cve: row.get::<_, i64>(11)? != 0,
+                    watch_bump: row.get::<_, i64>(12)? != 0,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        if registries.is_empty() && stage_repos.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Topology { registries, stage_repos }))
+    }
+
+    fn save_topology(&self, topology: &crate::config::Topology) -> Result<(), Error> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM topology_registries", [])?;
+        tx.execute("DELETE FROM topology_repos", [])?;
+        for (i, r) in topology.registries.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO topology_registries \
+                 (name, git_url, local_path, default_mode, buildroot_repo, consumes, ord) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    r.name,
+                    r.git_url,
+                    r.local_path.to_string_lossy(),
+                    build_mode_str(r.default_mode),
+                    r.buildroot_repo,
+                    serde_json::to_string(&r.consumes).unwrap_or_else(|_| "[]".into()),
+                    i as i64,
+                ],
+            )?;
+        }
+        for (i, s) in topology.stage_repos.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO topology_repos \
+                 (name, root, url, trust_root_path, retention_days, kind, signing_key_seed_hex, \
+                  realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump, ord) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                params![
+                    s.name,
+                    s.root.to_string_lossy(),
+                    s.url,
+                    s.trust_root_path.to_string_lossy(),
+                    s.retention_days as i64,
+                    stage_repo_kind_str(s.kind),
+                    s.signing_key_seed_hex,
+                    s.realizes,
+                    s.primary as i64,
+                    s.buildroot_repo,
+                    s.watch_upstream as i64,
+                    s.watch_cve as i64,
+                    s.watch_bump as i64,
+                    i as i64,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn append_layout_audit(&self, entry: &LayoutAuditEntry) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO layout_audit (at, actor, action, target, before_json, after_json) \
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                entry.at,
+                entry.actor,
+                entry.action,
+                entry.target,
+                entry.before_json,
+                entry.after_json,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn layout_audit_tail(&self, limit: usize) -> Result<Vec<LayoutAuditEntry>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT rev, at, actor, action, target, before_json, after_json \
+             FROM layout_audit ORDER BY rev DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(LayoutAuditEntry {
+                rev: row.get(0)?,
+                at: row.get(1)?,
+                actor: row.get(2)?,
+                action: row.get(3)?,
+                target: row.get(4)?,
+                before_json: row.get(5)?,
+                after_json: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+fn stage_repo_kind_str(k: crate::config::StageRepoKind) -> &'static str {
+    match k {
+        crate::config::StageRepoKind::Seed => "seed",
+        crate::config::StageRepoKind::Native => "native",
+    }
+}
+
+fn parse_stage_repo_kind(s: &str) -> crate::config::StageRepoKind {
+    if s == "seed" {
+        crate::config::StageRepoKind::Seed
+    } else {
+        crate::config::StageRepoKind::Native
+    }
 }
 
 
@@ -1113,6 +1306,70 @@ fn event_ts(event: &JobEvent) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn topology_save_load_round_trips_and_fresh_db_is_none() {
+        use crate::config::{RegistryConfig, StageRepoConfig, StageRepoKind, Topology};
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        assert!(store.load_topology().unwrap().is_none(), "fresh DB -> None");
+
+        let topo = Topology {
+            registries: vec![RegistryConfig {
+                name: "common".into(),
+                git_url: "file:///c".into(),
+                local_path: "/r/c".into(),
+                default_mode: BuildMode::Release,
+                buildroot_repo: Some("Buildroot-1.5".into()),
+                consumes: vec!["base".into()],
+            }],
+            stage_repos: vec![StageRepoConfig {
+                name: "Common".into(),
+                root: "/repo/Common".into(),
+                url: None,
+                trust_root_path: "/t/Common.root.json".into(),
+                retention_days: 30,
+                kind: StageRepoKind::Native,
+                signing_key_seed_hex: Some("ab".repeat(32)),
+                realizes: Some("common".into()),
+                primary: true,
+                buildroot_repo: None,
+                watch_upstream: true,
+                watch_cve: false,
+                watch_bump: true,
+            }],
+        };
+        store.save_topology(&topo).unwrap();
+        assert_eq!(store.load_topology().unwrap().unwrap(), topo);
+
+        // save_topology is replace-all: a second save fully overwrites.
+        let topo2 = Topology { registries: Vec::new(), stage_repos: topo.stage_repos.clone() };
+        store.save_topology(&topo2).unwrap();
+        let loaded = store.load_topology().unwrap().unwrap();
+        assert!(loaded.registries.is_empty());
+        assert_eq!(loaded.stage_repos, topo.stage_repos);
+    }
+
+    #[test]
+    fn layout_audit_append_and_tail_newest_first() {
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        let mk = |at: &str, action: &str, before: Option<&str>| LayoutAuditEntry {
+            rev: 0,
+            at: at.into(),
+            actor: "tester".into(),
+            action: action.into(),
+            target: "repo/Base".into(),
+            before_json: before.map(str::to_string),
+            after_json: Some("{}".into()),
+        };
+        store.append_layout_audit(&mk("t1", "layout-patch-repo", Some("{\"a\":1}"))).unwrap();
+        store.append_layout_audit(&mk("t2", "layout-create-registry", None)).unwrap();
+        let tail = store.layout_audit_tail(10).unwrap();
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[0].action, "layout-create-registry");
+        assert_eq!(tail[0].rev, 2);
+        assert_eq!(tail[1].rev, 1);
+        assert_eq!(tail[1].before_json.as_deref(), Some("{\"a\":1}"));
+    }
 
     /// Round-trip a fresh DB's schema_version, exercising the migration
     /// logic without writing rows.
