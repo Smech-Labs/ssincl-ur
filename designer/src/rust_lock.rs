@@ -31,9 +31,11 @@ use crate::rows::NewClosure;
 /// One planned crate package derived from the resolved graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CratePkgPlan {
-    /// Recipe/package name: `rust-<crate>` for a dependency library or
-    /// proc-macro; the bare crate name for the root binary tool (a tool is not
-    /// a rustlib-only package, so it is exempt from the `rust-` prefix).
+    /// Recipe/package name: `rust-<crate>` for a dependency library/proc-macro
+    /// and for a rustlib-only root (which ships a `rustlib` subpackage and no
+    /// `bin`, so it must carry the `rust-` prefix like any other crate library --
+    /// see docs/design/rust-packaging.md). Only a *binary* root keeps its bare
+    /// crate name.
     pub package_name: String,
     /// The real crate name (`Cargo.toml [package].name`) -- the identity that
     /// rides in the `rustlib:` capability, the `.rlib` filename, and `--extern`.
@@ -42,6 +44,12 @@ pub struct CratePkgPlan {
     /// crates.io `.crate` sha256 (from `Cargo.lock`); empty for the root app,
     /// whose source is whatever the recipe author points at.
     pub sha256: String,
+    /// The operator-provided root of the plan (the app being packaged). Its
+    /// source is the operator's `(url, sha256)`, not a crates.io `.crate`, and
+    /// it wins the rustcrate probe over any in-tree build system it ships. The
+    /// naming heuristic (`rust-` prefix) can no longer identify it, since a
+    /// rustlib-only root is also `rust-`-prefixed.
+    pub is_root: bool,
     pub is_bin: bool,
     pub is_proc_macro: bool,
     /// True for a dependency crate whose Cargo.toml declares BOTH a `[lib]` and
@@ -88,9 +96,9 @@ pub struct RustLockPlan {
 }
 
 impl RustLockPlan {
-    /// The root binary tool (the only entry without a `rust-` prefix), if any.
+    /// The operator-provided root of the plan, if any.
     pub fn root(&self) -> Option<&CratePkgPlan> {
-        self.packages.iter().find(|p| !p.package_name.starts_with("rust-"))
+        self.packages.iter().find(|p| p.is_root)
     }
 }
 
@@ -352,8 +360,14 @@ pub fn plan_from_metadata(
         let is_bin = if is_root { has_bin } else { has_bin && !has_lib };
         // For a lib+bin dependency, force the probe's lib routing.
         let crate_type_lib = !is_root && has_lib && has_bin && !is_proc_macro;
-        let package_name =
-            if is_root { pkg.name.clone() } else { format!("rust-{}", pkg.name) };
+        // Only a binary root keeps its bare crate name; a rustlib-only root
+        // ships a `rustlib` subpackage and no `bin`, so it takes the `rust-`
+        // prefix like any dependency library (docs/design/rust-packaging.md).
+        let package_name = if is_root && is_bin {
+            pkg.name.clone()
+        } else {
+            format!("rust-{}", pkg.name)
+        };
 
         let node = node_by_id.get(id.as_str());
         let mut features = node.map(|n| n.features.clone()).unwrap_or_default();
@@ -399,6 +413,7 @@ pub fn plan_from_metadata(
             crate_name: pkg.name.clone(),
             version: pkg.version.clone(),
             sha256,
+            is_root,
             is_bin,
             is_proc_macro,
             crate_type_lib,
@@ -451,10 +466,11 @@ pub fn parse_lock_checksums(lock_text: &str) -> Result<BTreeMap<String, String>,
 /// Render a crate-package `recipe.toml` (as a typed toml document -- no string
 /// templating, matching `recipe_gen::write_stub`) for one plan entry. Emits the
 /// source, `host_only` edges, and `[rust] default_features = false` + the
-/// unified feature set; a binary additionally gets `[probes] preferred =
-/// "rustcrate"` (the Model R opt-in). `source_override` supplies the root
-/// binary's operator-provided `(url, sha256)`; `None` synthesizes the crates.io
-/// `.crate` source from the crate name/version + the lockfile sha.
+/// unified feature set; a binary and the operator-provided root additionally
+/// get `[probes] preferred = "rustcrate"` (the Model R opt-in). `source_override`
+/// supplies the root's operator-provided `(url, sha256)` and marks it as the
+/// root; `None` synthesizes the crates.io `.crate` source from the crate
+/// name/version + the lockfile sha.
 pub fn render_recipe(plan: &CratePkgPlan, source_override: Option<(&str, &str)>, release: u32) -> toml::Value {
     let s = |v: &str| toml::Value::String(v.to_string());
     let arr = |xs: &[String]| toml::Value::Array(xs.iter().map(|x| s(x)).collect());
@@ -516,7 +532,13 @@ pub fn render_recipe(plan: &CratePkgPlan, source_override: Option<(&str, &str)>,
     doc.insert("source".into(), toml::Value::Array(vec![toml::Value::Table(source)]));
     doc.insert("build_deps".into(), toml::Value::Table(build_deps));
     doc.insert("rust".into(), toml::Value::Table(rust));
-    if plan.is_bin {
+    // Force the rustcrate probe for a binary and for the operator-provided
+    // root. A `-sys`/lib dependency ships only crate source, so rustcrate is
+    // the sole applicant and needs no hint; but the root is a full upstream
+    // tree (librsvg ships meson.build, others carry CMakeLists/configure) whose
+    // in-tree build system would otherwise outrank rustcrate on precedence and
+    // build the wrong artifact. `source_override.is_some()` marks the root.
+    if plan.is_bin || source_override.is_some() {
         let mut probes = toml::value::Table::new();
         probes.insert("preferred".into(), s("rustcrate"));
         doc.insert("probes".into(), toml::Value::Table(probes));
@@ -572,8 +594,7 @@ pub fn write_plan_recipes(
 ) -> Result<Vec<PlannedCandidate>, Error> {
     let mut out = Vec::new();
     for entry in &plan.packages {
-        let is_root = !entry.package_name.starts_with("rust-");
-        let source_override = if is_root {
+        let source_override = if entry.is_root {
             match app_source {
                 Some(src) => Some(src),
                 // No source for the root app -> skip it (deps still planned).
@@ -868,6 +889,53 @@ mod tests {
             doc.get("probes").and_then(|p| p.get("preferred")).and_then(|v| v.as_str()),
             Some("rustcrate")
         );
+    }
+
+    #[test]
+    fn render_recipe_root_lib_gets_probes_preferred() {
+        // A root that is a library (is_bin = false) but ships a foreign build
+        // system (librsvg's meson.build) still gets the rustcrate preference --
+        // source_override marks it as the root.
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let lib = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
+        assert!(!lib.is_bin);
+        let doc = render_recipe(lib, Some(("https://app/librsvg-2.62.1.crate", "deadbeef")), 1);
+        assert_eq!(
+            doc.get("probes").and_then(|p| p.get("preferred")).and_then(|v| v.as_str()),
+            Some("rustcrate"),
+        );
+    }
+
+    #[test]
+    fn lib_root_is_named_with_rust_prefix() {
+        // A root crate that is a rustlib (a [lib] target, no [[bin]]) -- librsvg's
+        // shape -- must be named `rust-<crate>`, not the bare crate name, and
+        // still be detected as the root.
+        let meta = r#"{
+          "packages": [
+            {"name":"librsvg","version":"2.62.1","id":"librsvg 2.62.1 (path+file:///x)","source":null,
+             "targets":[{"kind":["lib"],"name":"librsvg"}]},
+            {"name":"cairo-rs","version":"0.22.0","id":"cairo-rs 0.22.0 (registry+https://github.com/rust-lang/crates.io-index)","source":"registry+https://github.com/rust-lang/crates.io-index",
+             "targets":[{"kind":["lib"],"name":"cairo"}]}
+          ],
+          "resolve": {
+            "root": "librsvg 2.62.1 (path+file:///x)",
+            "nodes": [
+              {"id":"librsvg 2.62.1 (path+file:///x)","features":[],
+               "deps":[{"name":"cairo","pkg":"cairo-rs 0.22.0 (registry+https://github.com/rust-lang/crates.io-index)","dep_kinds":[{"kind":null}]}]},
+              {"id":"cairo-rs 0.22.0 (registry+https://github.com/rust-lang/crates.io-index)","features":[],"deps":[]}
+            ]
+          }
+        }"#;
+        let sums: BTreeMap<String, String> =
+            [("cairo-rs 0.22.0", "aaaa")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let plan = plan_from_metadata(meta, &sums).unwrap();
+        let root = plan.root().expect("root detected via is_root, not the name heuristic");
+        assert_eq!(root.package_name, "rust-librsvg");
+        assert!(!root.is_bin, "a rustlib-only root is not a bin");
+        assert!(root.is_root);
+        // The cairo-rs -> cairo lib-name rename still records as a dep_extern.
+        assert_eq!(root.dep_externs.get("cairo_rs").map(String::as_str), Some("cairo"));
     }
 
     #[test]
