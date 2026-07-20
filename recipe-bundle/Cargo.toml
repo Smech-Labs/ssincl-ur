@@ -1,0 +1,22 @@
+# Temporary [workspace] block so the crate builds in isolation before it is
+# joined to the root workspace members array (in its own isolated commit, per
+# the workspace convention). Package fields are explicit rather than inherited
+# because the empty [workspace] here would otherwise shadow the root table.
+[workspace]
+
+[package]
+name = "recipe-bundle"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+description = "Deterministic tar of a recipe tree, content-addressed by sha256. The schema-5 provenance record pins a build's recipe by the sha of this bundle so a rebuild needs no recipe tree handed to it."
+
+[dependencies]
+tar = { version = "0.4", default-features = false }
+sha2 = { version = "0.10", default-features = false, features = ["std"] }
+hex = { version = "0.4", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3"
