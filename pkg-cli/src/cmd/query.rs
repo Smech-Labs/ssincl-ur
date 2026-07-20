@@ -1,20 +1,25 @@
+use std::collections::BTreeSet;
+
+use pkg_resolve::PackageId;
+
 use crate::cli::QueryArgs;
 use crate::cmd::{Ctx, Error};
+use crate::common::subpkg::expand_installed;
 
 pub fn run(ctx: &Ctx, args: QueryArgs) -> Result<(), Error> {
     let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-    let (name, subpkg) = match args.name.split_once('/') {
-        Some((n, s)) => (n.to_string(), s.to_string()),
-        None => (args.name.clone(), "bin".to_string()),
-    };
+    // A bare name reports every installed subpkg of it. Nothing is filtered:
+    // query is introspection, so hiding an installed debug subpkg would lie.
+    let installed: BTreeSet<PackageId> = state
+        .list()
+        .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
+        .collect();
+    let wanted = expand_installed(&installed, &args.name).map_err(Error::State)?;
     let mut hits = Vec::new();
     for (id, m) in state.list() {
-        if id.name == name && id.subpkg == subpkg {
+        if wanted.iter().any(|w| w.name == id.name && w.subpkg == id.subpkg) {
             hits.push((id.clone(), m.clone()));
         }
-    }
-    if hits.is_empty() {
-        return Err(Error::State(format!("{} is not installed", args.name)));
     }
     if ctx.json {
         let v = serde_json::json!({

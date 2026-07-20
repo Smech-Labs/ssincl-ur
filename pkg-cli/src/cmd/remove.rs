@@ -1,11 +1,29 @@
-use pkg_resolve::Goal;
+use std::collections::BTreeSet;
+
+use pkg_resolve::{Goal, PackageId};
 
 use crate::cli::RemoveArgs;
-use crate::cmd::{Ctx, Error, parse_name};
-use crate::common::{repo, store::FilesystemStore};
+use crate::cmd::{Ctx, Error};
+use crate::common::{repo, store::FilesystemStore, subpkg::expand_installed};
 
 pub fn run(ctx: &Ctx, args: RemoveArgs) -> Result<(), Error> {
-    let goals: Vec<Goal> = args.names.iter().map(|n| Goal::Remove(parse_name(n))).collect();
+    // A bare name removes the package: every subpkg of it that is installed,
+    // including the debug and dev ones an earlier install pulled in.
+    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let installed: BTreeSet<PackageId> = state
+        .list()
+        .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
+        .collect();
+    let mut goals: Vec<Goal> = Vec::new();
+    for name in &args.names {
+        goals.extend(
+            expand_installed(&installed, name)
+                .map_err(Error::State)?
+                .into_iter()
+                .map(Goal::Remove),
+        );
+    }
+    drop(state);
     let repo_idx = repo::load(&ctx.repo_dir)?;
     let store = FilesystemStore {
         dir: ctx.payload_dir.clone(),

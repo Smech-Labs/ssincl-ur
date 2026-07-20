@@ -2,6 +2,7 @@ pub mod chain;
 pub mod repo;
 pub mod repos;
 pub mod store;
+pub mod subpkg;
 pub mod verbose;
 
 use pkg_install::PayloadStore;

@@ -4,6 +4,76 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 80
 last_updated = "2026-07-20"
 notes = """
+2026-07-20: bare package names expand to runtime subpkgs (drop the `/bin`
+guess).
+
+The bug (reported from the live VM): `pkg install bash-completion` failed with
+`constraint conflict: bash-completion/bin requires '*' but bash-completion/bin
+blocks it`. Five independent sites defaulted a bare name to `<name>/bin`
+(cmd/mod.rs parse_spec + parse_name, cmd/info.rs, cmd/query.rs, and out of lane
+pkg-sysroot/src/assemble.rs). But `bin` is a CONTENT class assigned by
+autobuilder-classify (things under /usr/bin), not a designated main package --
+a package shipping no executables has no `bin` subpkg at all. There is no
+"main subpkg" in the data model; docs/design/recipes.md:461 already requires
+recipe [deps] tokens to be `name/subpkg`.
+
+Measured against the live Base+Common repos: 347 of 557 packages carry no
+`bin` and were unreachable by bare name (230 rustlib crates, plus ~117
+lib/dev/data-only packages -- zlib, bash-completion, linux-kernel-stable).
+
+cmd/upgrade.rs already had the right answer for the installed-set side (a bare
+name means every installed subpkg, per its linux-kernel-stable comment); this
+generalizes it and applies it to the repo side.
+
+New common/subpkg.rs, single source of truth:
+  - is_runtime(subpkg): everything except the build-derived classes (debug,
+    debugsrc, source, man, doc, info, lang) and development content (dev,
+    staticdev). Matches on the CLASS, i.e. the part before the first slash --
+    subpkgs carry variant suffixes (`lang/af`), and a whole-string match let
+    all ~40 of coreutils' per-locale translations through as runtime content.
+    Caught by dry-run against the live repo, not by the unit tests.
+  - expand_repo(idx, arg): explicit `name/subpkg` verbatim; a bare name ->
+    every runtime subpkg the index carries. Errors name what IS on offer.
+  - expand_installed(installed, arg): a bare name -> every installed subpkg,
+    UNFILTERED (removing or querying a package covers the debug/dev subpkgs an
+    earlier install pulled in).
+  - expand_goals(idx, specs): install goals, `=version` applied to each
+    expanded subpkg.
+Both expanders return a bare sentence as the error so callers pick the Error
+variant and add their own context (info appends its "not an existing file"
+hint, upgrade appends "upgrade only converges installed packages").
+
+Routed: install, compose, bundle -> expand_goals (repo side); remove, query,
+upgrade -> expand_installed (state side). info renders ONE manifest, so a bare
+name resolving to several runtime subpkgs errors naming them rather than
+picking one -- keeps the documented single-object --json shape (JSON.md,
+docs/components/pkg-cli.md) unchanged. parse_spec/parse_name deleted.
+
+Verified against the live repos (install --dry-run, direct selections):
+  bash-completion -> data          zlib      -> lib
+  coreutils       -> bin data      openssl   -> bin data lib
+  rust-adler2     -> rustlib       bash      -> bin
+Matches the design table exactly. `info zlib` renders; `info openssl` names
+its 3 runtime subpkgs; `info openssl/lib` and `info <path>` unchanged.
+
+Tests: 14 unit tests in common/subpkg.rs pinning each shape above plus the
+lang-variant regression, the dev-only refusal, and version propagation across
+an expansion. One assertion updated in tests/remote_install_loop.rs for the
+improved unknown-name message ("no package named ghost in repo"). Full
+pkg-cli suite green (144 tests); workspace builds clean.
+
+OPEN, out of lane (surfaced, not fixed): pkg-sysroot/src/assemble.rs:212
+(extract_one) carries the same `<name>/bin` default on the build side. It has
+its own agent; not touched here.
+
+OPEN, pre-existing and unchanged by this work: `install <name>=<version>`
+routes through repo_index_for_history, which walks the full local tree and
+exceeds 30s on the live Base repo. Same trigger and same index builder as
+before; the bare-name hot path is ~4.7s. Covered correctly by
+install_explicit_version_resolves_a_superseded_pkg_via_archive.
+
+---
+
 2026-07-20: recipe-free provenance rebuild (schema 5). `pkg provenance rebuild
 <name>` now takes an installed package NAME (locates that build's pkg-meta in
 --repo from the installed N-V-R) as well as a pkg-meta path. When the record

@@ -48,12 +48,24 @@ fn resolve_manifest(ctx: &Ctx, target: &str) -> Result<Manifest, Error> {
     if as_path.is_file() {
         return repo::read_manifest(as_path);
     }
-    let (name, subpkg) = match target.split_once('/') {
-        Some((n, s)) => (n.to_string(), s.to_string()),
-        None => (target.to_string(), "bin".to_string()),
-    };
     let cr = current_repo(ctx)?;
-    let id = pkg_resolve::PackageId::new(name.clone(), subpkg.clone());
+    // info renders one manifest, so a bare name has to land on exactly one
+    // runtime subpkg. When several qualify, name them rather than pick one.
+    let ids = crate::common::subpkg::expand_repo(&cr.index, target).map_err(|e| {
+        // The target doubles as a path, so a typo'd filename lands here too.
+        Error::InvalidArg(format!("{e} (and {target:?} is not an existing file)"))
+    })?;
+    let id = match ids.as_slice() {
+        [only] => only.clone(),
+        several => {
+            return Err(Error::InvalidArg(format!(
+                "{target} is {} runtime subpackages; name one ({})",
+                several.len(),
+                several.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ")
+            )));
+        }
+    };
+    let (name, subpkg) = (id.name.clone(), id.subpkg.clone());
     refuse_ambiguous(&cr, &id)?;
     let candidates = cr.index.candidates(&id);
     if candidates.is_empty() {

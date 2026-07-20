@@ -4,8 +4,10 @@ use pkg_resolve::{Goal, Resolver};
 use pkg_sign::PublicKey;
 
 use crate::cli::{ComposeImageArgs, ComposeOciArgs, ComposeRootArgs, ComposeSliceArgs};
-use crate::cmd::{Ctx, Error, parse_spec};
-use crate::common::{payload_store_for, repo, repo_index_for, store::FilesystemStore};
+use crate::cmd::{Ctx, Error};
+use crate::common::{
+    payload_store_for, repo, repo_index_for, store::FilesystemStore, subpkg::expand_goals,
+};
 
 fn parse_keys(hex_keys: &[String]) -> Result<Vec<PublicKey>, Error> {
     hex_keys
@@ -18,10 +20,7 @@ fn resolve_closure(
     repo_idx: &pkg_resolve::RepoIndex,
     specs: &[String],
 ) -> Result<pkg_resolve::Closure, Error> {
-    let goals: Vec<Goal> = specs
-        .iter()
-        .map(|s| parse_spec(s).map(Goal::Install))
-        .collect::<Result<_, _>>()?;
+    let goals: Vec<Goal> = expand_goals(repo_idx, specs)?;
     let resolver = Resolver::from_repo(repo_idx);
     resolver.resolve(&goals).map_err(|e| Error::Resolve(e.to_string()))
 }

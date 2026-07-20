@@ -122,25 +122,3 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
     }
 }
 
-pub(crate) fn parse_spec(s: &str) -> Result<pkg_resolve::PackageSpec, Error> {
-    let (name, version) = match s.split_once('=') {
-        Some((n, v)) => (n, Some(v)),
-        None => (s, None),
-    };
-    let (name, subpkg) = match name.split_once('/') {
-        Some((n, s)) => (n.to_string(), s.to_string()),
-        None => (name.to_string(), "bin".to_string()),
-    };
-    let id = pkg_resolve::PackageId::new(name, subpkg);
-    Ok(match version {
-        Some(v) => pkg_resolve::PackageSpec::exact(id, v),
-        None => pkg_resolve::PackageSpec::any(id),
-    })
-}
-
-pub(crate) fn parse_name(s: &str) -> pkg_resolve::PackageId {
-    match s.split_once('/') {
-        Some((n, sub)) => pkg_resolve::PackageId::new(n, sub),
-        None => pkg_resolve::PackageId::new(s, "bin"),
-    }
-}

@@ -8,17 +8,14 @@ use pkg_resolve::{Goal, Resolver};
 use pkg_tar::{Closure, Sha256, TufSnapshot};
 
 use crate::cli::{BundleCreateArgs, BundleInstallArgs};
-use crate::cmd::{Ctx, Error, parse_spec};
+use crate::cmd::{Ctx, Error};
 use crate::common::repo;
+use crate::common::subpkg::expand_goals;
 use crate::common::store::FilesystemStore;
 
 pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     let repo_idx = repo::load(&ctx.repo_dir)?;
-    let goals: Vec<Goal> = args
-        .closure
-        .iter()
-        .map(|s| parse_spec(s).map(Goal::Install))
-        .collect::<Result<_, _>>()?;
+    let goals: Vec<Goal> = expand_goals(&repo_idx, &args.closure)?;
     let resolved = Resolver::from_repo(&repo_idx)
         .resolve(&goals)
         .map_err(|e| Error::Resolve(e.to_string()))?;

@@ -537,7 +537,7 @@ fn info_by_unknown_name_without_repo_errors_clearly() {
     assert!(!out.status.success(), "expected non-zero exit");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("no package ghost"),
+        stderr.contains("no package named ghost"),
         "stderr: {}",
         stderr
     );

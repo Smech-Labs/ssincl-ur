@@ -1,0 +1,314 @@
+//! Bare-name expansion.
+//!
+//! There is no "main" subpkg in the data model. `bin` is a content class
+//! (things under `/usr/bin`) assigned by autobuilder-classify, so a package
+//! shipping no executables has no `bin` subpkg at all. Defaulting a bare name
+//! to `<name>/bin` therefore refused zlib, bash-completion, linux-kernel-stable
+//! and every rustlib crate, and surfaced as a resolver constraint conflict
+//! rather than a readable error.
+//!
+//! A bare name expands to the package's runtime content: every subpkg the repo
+//! carries for that name, minus build-derived output and development content.
+//! Both of those are named explicitly when wanted, which is what recipe
+//! `[deps]` tokens already require.
+
+use std::collections::BTreeSet;
+
+use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex};
+
+use crate::cmd::Error;
+
+/// Subpkg classes a bare name never expands to: build-derived output (debug
+/// symbols, sources, docs, translations) and development content (headers,
+/// static archives).
+const NON_RUNTIME: &[&str] = &[
+    "debug",
+    "debugsrc",
+    "source",
+    "man",
+    "doc",
+    "info",
+    "lang",
+    "dev",
+    "staticdev",
+];
+
+/// A subpkg may carry a variant suffix (`lang/af`, `lang/de`), so the class
+/// is the part before the first slash -- matching on the whole string let
+/// every per-locale `lang/<locale>` subpkg through as runtime content.
+pub fn is_runtime(subpkg: &str) -> bool {
+    let class = subpkg.split('/').next().unwrap_or(subpkg);
+    !NON_RUNTIME.contains(&class)
+}
+
+/// Split `name` or `name/subpkg`. A subpkg keeps any variant suffix, so
+/// `coreutils/lang/af` splits into `coreutils` and `lang/af`.
+pub fn split_subpkg(arg: &str) -> (&str, Option<&str>) {
+    match arg.split_once('/') {
+        Some((n, s)) => (n, Some(s)),
+        None => (arg, None),
+    }
+}
+
+/// Split `spec` or `spec=version`.
+pub fn split_version(arg: &str) -> (&str, Option<&str>) {
+    match arg.split_once('=') {
+        Some((n, v)) => (n, Some(v)),
+        None => (arg, None),
+    }
+}
+
+/// Every id a repo-side `arg` names: itself when it carries an explicit
+/// subpkg, else the runtime subpkgs the index carries for the name.
+///
+/// Like [`expand_installed`], the error is a bare sentence so callers can add
+/// their own context before choosing an [`Error`] variant.
+pub fn expand_repo(idx: &RepoIndex, arg: &str) -> Result<Vec<PackageId>, String> {
+    let (name, subpkg) = split_subpkg(arg);
+    if let Some(s) = subpkg {
+        return Ok(vec![PackageId::new(name, s)]);
+    }
+    let present: BTreeSet<&str> = idx
+        .ids()
+        .filter(|id| id.name == name)
+        .map(|id| id.subpkg.as_str())
+        .collect();
+    select_runtime(name, &present)
+}
+
+/// Every installed id a state-side `arg` names. A bare name means every
+/// installed subpkg of it, unfiltered: removing or querying a package covers
+/// the debug and dev subpkgs an earlier install pulled in.
+///
+/// The error is the bare "<what> is not installed" sentence; callers pick the
+/// [`Error`] variant and append whatever their command wants to say about it.
+pub fn expand_installed(
+    installed: &BTreeSet<PackageId>,
+    arg: &str,
+) -> Result<Vec<PackageId>, String> {
+    let (name, subpkg) = split_subpkg(arg);
+    if let Some(s) = subpkg {
+        let id = PackageId::new(name, s);
+        if !installed.contains(&id) {
+            return Err(format!("{id} is not installed"));
+        }
+        return Ok(vec![id]);
+    }
+    let hits: Vec<PackageId> = installed.iter().filter(|id| id.name == name).cloned().collect();
+    if hits.is_empty() {
+        return Err(format!("{name} is not installed"));
+    }
+    Ok(hits)
+}
+
+/// Install goals for `specs`, each `name`, `name/subpkg`, or either with
+/// `=version` appended. A bare name contributes one goal per runtime subpkg.
+pub fn expand_goals(idx: &RepoIndex, specs: &[String]) -> Result<Vec<Goal>, Error> {
+    let mut goals = Vec::new();
+    for spec in specs {
+        let (nameish, version) = split_version(spec);
+        for id in expand_repo(idx, nameish).map_err(Error::InvalidArg)? {
+            goals.push(Goal::Install(match version {
+                Some(v) => PackageSpec::exact(id, v),
+                None => PackageSpec::any(id),
+            }));
+        }
+    }
+    Ok(goals)
+}
+
+fn select_runtime(name: &str, present: &BTreeSet<&str>) -> Result<Vec<PackageId>, String> {
+    if present.is_empty() {
+        return Err(format!("no package named {name} in repo"));
+    }
+    let runtime: Vec<PackageId> = present
+        .iter()
+        .filter(|s| is_runtime(s))
+        .map(|s| PackageId::new(name, *s))
+        .collect();
+    // Every subpkg is dev or debug output: there is no runtime content to mean
+    // by the bare name, so say what is on offer instead of picking one.
+    if runtime.is_empty() {
+        return Err(format!(
+            "{name} has no runtime subpackage; name one explicitly ({})",
+            present.iter().map(|s| format!("{name}/{s}")).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    Ok(runtime)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pkg_format::{
+        Deps, Drops, License, Manifest, MultiInstallable, PackageHeader, PayloadRef, Signature,
+    };
+
+    fn idx(name: &str, subpkgs: &[&str]) -> RepoIndex {
+        let mut idx = RepoIndex::new();
+        for s in subpkgs {
+            idx.insert(Manifest {
+                meta: Default::default(),
+                package: PackageHeader {
+                    name: name.into(),
+                    subpkg: (*s).into(),
+                    version: "1.0".into(),
+                    release: 1,
+                    arch: "x86_64".into(),
+                },
+                payload: PayloadRef {
+                    algorithm: "tar.zst".into(),
+                    sha256: "00".repeat(32),
+                    size: 0,
+                },
+                deps: Deps::default(),
+                multi_installable: MultiInstallable { enabled: false },
+                drops: Drops::default(),
+                license: License { spdx: "MIT".into(), files: Vec::new() },
+                files: Vec::new(),
+                signature: Signature {
+                    algorithm: "ed25519".into(),
+                    public_key: "00".repeat(32),
+                    value: "00".repeat(64),
+                },
+            });
+        }
+        idx
+    }
+
+    fn subpkgs(ids: &[PackageId]) -> Vec<&str> {
+        ids.iter().map(|id| id.subpkg.as_str()).collect()
+    }
+
+    #[test]
+    fn bin_is_not_special() {
+        assert!(is_runtime("bin"));
+        assert!(is_runtime("lib"));
+        assert!(is_runtime("data"));
+        assert!(is_runtime("rustlib"));
+        assert!(is_runtime("boot"));
+        assert!(is_runtime("mod"));
+    }
+
+    #[test]
+    fn derived_and_dev_classes_are_not_runtime() {
+        for s in ["debug", "debugsrc", "source", "man", "doc", "info", "lang", "dev", "staticdev"] {
+            assert!(!is_runtime(s), "{s} should not be runtime");
+        }
+    }
+
+    // The bug: bash-completion ships data + dev and no bin at all.
+    #[test]
+    fn bare_name_without_bin_resolves_to_data() {
+        let i = idx("bash-completion", &["data", "dev"]);
+        assert_eq!(subpkgs(&expand_repo(&i, "bash-completion").unwrap()), ["data"]);
+    }
+
+    #[test]
+    fn library_only_package_resolves_to_lib() {
+        let i = idx("zlib", &["debug", "debugsrc", "dev", "lib", "man", "staticdev"]);
+        assert_eq!(subpkgs(&expand_repo(&i, "zlib").unwrap()), ["lib"]);
+    }
+
+    // The case the upgrade.rs comment records: boot + data + mod, no bin.
+    #[test]
+    fn kernel_expands_to_every_runtime_subpkg() {
+        let i = idx(
+            "linux-kernel-stable",
+            &["boot", "data", "debug", "debugsrc", "dev", "mod", "source"],
+        );
+        assert_eq!(
+            subpkgs(&expand_repo(&i, "linux-kernel-stable").unwrap()),
+            ["boot", "data", "mod"]
+        );
+    }
+
+    // Every locale is its own subpkg, so a class-only match would have let
+    // all ~40 of coreutils' translations into a bare-name install.
+    #[test]
+    fn per_locale_lang_variants_are_not_runtime() {
+        assert!(!is_runtime("lang/af"));
+        assert!(!is_runtime("lang/de"));
+        let i = idx("coreutils", &["bin", "data", "lang/af", "lang/de", "man"]);
+        assert_eq!(subpkgs(&expand_repo(&i, "coreutils").unwrap()), ["bin", "data"]);
+    }
+
+    #[test]
+    fn explicit_lang_variant_is_still_installable() {
+        let i = idx("coreutils", &["bin", "lang/de"]);
+        assert_eq!(subpkgs(&expand_repo(&i, "coreutils/lang/de").unwrap()), ["lang/de"]);
+    }
+
+    #[test]
+    fn multi_content_package_keeps_bin_and_data() {
+        let i = idx("openssl", &["bin", "data", "debug", "dev", "lib", "staticdev"]);
+        assert_eq!(subpkgs(&expand_repo(&i, "openssl").unwrap()), ["bin", "data", "lib"]);
+    }
+
+    #[test]
+    fn explicit_subpkg_is_taken_verbatim() {
+        let i = idx("zlib", &["lib", "dev"]);
+        assert_eq!(subpkgs(&expand_repo(&i, "zlib/dev").unwrap()), ["dev"]);
+        // Even one the index does not carry: the resolver reports that, and it
+        // reports it against the id the caller actually asked for.
+        assert_eq!(subpkgs(&expand_repo(&i, "zlib/nope").unwrap()), ["nope"]);
+    }
+
+    #[test]
+    fn unknown_name_names_itself() {
+        let i = idx("zlib", &["lib"]);
+        let e = expand_repo(&i, "ghost").unwrap_err();
+        assert!(e.contains("no package named ghost"), "{e}");
+    }
+
+    #[test]
+    fn dev_only_package_lists_what_is_on_offer() {
+        let i = idx("libfoo", &["dev", "staticdev"]);
+        let e = expand_repo(&i, "libfoo").unwrap_err();
+        assert!(e.contains("no runtime subpackage"), "{e}");
+        assert!(e.contains("libfoo/dev"), "{e}");
+        assert!(e.contains("libfoo/staticdev"), "{e}");
+    }
+
+    #[test]
+    fn goals_carry_the_version_to_every_expanded_subpkg() {
+        let i = idx("openssl", &["bin", "lib", "dev"]);
+        let goals = expand_goals(&i, &["openssl=3.5.7".to_string()]).unwrap();
+        assert_eq!(goals.len(), 2);
+        let want = PackageSpec::exact(PackageId::new("openssl", "bin"), "3.5.7").constraint;
+        for g in &goals {
+            let Goal::Install(spec) = g else { panic!("expected install goal") };
+            assert_eq!(spec.constraint, want);
+        }
+    }
+
+    #[test]
+    fn installed_bare_name_covers_dev_and_debug() {
+        let installed: BTreeSet<PackageId> = ["bin", "debug", "dev", "lib"]
+            .iter()
+            .map(|s| PackageId::new("openssl", *s))
+            .collect();
+        assert_eq!(
+            subpkgs(&expand_installed(&installed, "openssl").unwrap()),
+            ["bin", "debug", "dev", "lib"]
+        );
+    }
+
+    #[test]
+    fn installed_rejects_a_name_that_is_absent() {
+        let installed: BTreeSet<PackageId> = [PackageId::new("zlib", "lib")].into_iter().collect();
+        assert_eq!(expand_installed(&installed, "ghost").unwrap_err(), "ghost is not installed");
+        assert_eq!(
+            expand_installed(&installed, "zlib/dev").unwrap_err(),
+            "zlib/dev is not installed"
+        );
+        assert!(expand_installed(&installed, "zlib/lib").is_ok());
+    }
+
+    #[test]
+    fn version_and_subpkg_split_independently() {
+        assert_eq!(split_version("openssl/lib=3.5.7"), ("openssl/lib", Some("3.5.7")));
+        assert_eq!(split_subpkg("openssl/lib"), ("openssl", Some("lib")));
+        assert_eq!(split_subpkg("openssl"), ("openssl", None));
+    }
+}

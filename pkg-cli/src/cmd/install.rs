@@ -1,30 +1,35 @@
 use pkg_install::PayloadStore;
-use pkg_resolve::{Goal, VersionConstraint};
+use pkg_resolve::Goal;
 
 use crate::cli::InstallArgs;
-use crate::cmd::{Ctx, Error, parse_spec};
-use crate::common::{current_repo, payload_store_for, refuse_ambiguous, repo_index_for_history};
+use crate::cmd::{Ctx, Error};
+use crate::common::{
+    current_repo, payload_store_for, refuse_ambiguous, repo_index_for_history,
+    subpkg::expand_goals,
+};
 
 pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
-    let goals: Vec<Goal> = args
-        .specs
-        .iter()
-        .map(|s| parse_spec(s).map(Goal::Install))
-        .collect::<Result<_, _>>()?;
     // An explicit version (`name=x`) may target a superseded N-V-R that is no
     // longer current -- fold history so it resolves. Plain `install name` stays
     // on the bounded current set (the hot path): the named pointer, or a loud
     // refusal when a pointerless repo holds the name at several N-V-Rs.
-    let repo_idx = if goals.iter().any(goal_pins_version) {
-        repo_index_for_history(ctx)?
+    //
+    // Goals are expanded against whichever index that picks, because a bare
+    // name means every runtime subpkg the repo carries and only the index
+    // knows which those are.
+    let (goals, repo_idx) = if args.specs.iter().any(|s| s.contains('=')) {
+        let idx = repo_index_for_history(ctx)?;
+        let goals = expand_goals(&idx, &args.specs)?;
+        (goals, idx)
     } else {
         let cr = current_repo(ctx)?;
+        let goals = expand_goals(&cr.index, &args.specs)?;
         for g in &goals {
             if let Goal::Install(spec) = g {
                 refuse_ambiguous(&cr, &spec.id)?;
             }
         }
-        cr.index
+        (goals, cr.index)
     };
     let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
     let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &*store)
@@ -152,12 +157,6 @@ pub(crate) fn render_result(r: &pkg_install::TxResult, json: bool) -> String {
         }
     }
     out
-}
-
-/// True when an install goal pins an explicit version (`name=x`), so the
-/// requested N-V-R may be a superseded one only present in the archive.
-fn goal_pins_version(g: &Goal) -> bool {
-    matches!(g, Goal::Install(spec) if !matches!(spec.constraint, VersionConstraint::Any))
 }
 
 fn sel_json(s: &pkg_resolve::Selected) -> serde_json::Value {
