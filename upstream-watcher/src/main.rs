@@ -150,6 +150,7 @@ impl WatchOpts {
         let mut poll_interval = Duration::from_secs(21_600);
         let mut reconcile_interval = Duration::from_secs(3_600);
         let mut once = false;
+        let mut dispatch_config: Option<PathBuf> = None;
         let mut it = args.iter();
         while let Some(flag) = it.next() {
             let mut value = |what: &str| {
@@ -189,6 +190,11 @@ impl WatchOpts {
                     reconcile_interval = secs(&value("--reconcile-interval")?)?
                 }
                 "--once" => once = true,
+                // Optional dispatcher topology: excludes a registry's root
+                // when its primary realizer sets watch_upstream = false.
+                "--dispatch-config" => {
+                    dispatch_config = Some(PathBuf::from(value("--dispatch-config")?))
+                }
                 other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
             }
         }
@@ -197,6 +203,17 @@ impl WatchOpts {
                 "watch requires at least one --recipe-root DIR (a repo dir with registry.toml)"
                     .into(),
             ));
+        }
+        if let Some(dispatch) = &dispatch_config {
+            for dropped in
+                upstream_watcher::reconcile::watch_disabled_roots(dispatch, &recipe_roots)
+            {
+                eprintln!(
+                    "upstream-watcher: recipe-root {} excluded (registry watch_upstream = false)",
+                    dropped.display()
+                );
+                recipe_roots.retain(|r| r != &dropped);
+            }
         }
         let closure =
             closure.ok_or_else(|| Failure::Usage("watch requires --closure NAME".into()))?;
@@ -847,11 +864,21 @@ fn one_flag(rest: &[String], name: &str) -> Result<Option<String>, Failure> {
 
 fn reconcile_cmd(args: &[String]) -> Result<(), Failure> {
     let (state_root, rest) = state_root_flag(args)?;
-    let recipe_roots: Vec<PathBuf> = many_flag(&rest, "--recipe-root").into_iter().map(PathBuf::from).collect();
+    let mut recipe_roots: Vec<PathBuf> = many_flag(&rest, "--recipe-root").into_iter().map(PathBuf::from).collect();
     if recipe_roots.is_empty() {
         return Err(Failure::Usage(
             "reconcile requires at least one --recipe-root DIR (a repo dir with registry.toml)".into(),
         ));
+    }
+    if let Some(dispatch) = many_flag(&rest, "--dispatch-config").into_iter().next() {
+        let dispatch = PathBuf::from(dispatch);
+        for dropped in upstream_watcher::reconcile::watch_disabled_roots(&dispatch, &recipe_roots) {
+            eprintln!(
+                "upstream-watcher: recipe-root {} excluded (registry watch_upstream = false)",
+                dropped.display()
+            );
+            recipe_roots.retain(|r| r != &dropped);
+        }
     }
     let db = open_db(&state_root)?;
     let now = db.now_iso().map_err(runtime)?;

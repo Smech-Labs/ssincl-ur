@@ -62,6 +62,66 @@ struct RegistryRecipe {
     path: String,
 }
 
+/// The recipe-roots to drop because their registry's primary realizing
+/// stage repo sets `watch_upstream = false` in the dispatcher topology at
+/// `dispatch_path`. A root is matched to a registry by canonicalized
+/// `local_path`. A missing/unreadable dispatch.toml, or a registry with no
+/// primary realizer, drops nothing (fail-open -- over-watching is safe, a
+/// missed disable is not harmful). Dropped roots' recipes are then retired
+/// by the normal prune (absent from the membership union); re-including the
+/// root rediscovers them.
+pub fn watch_disabled_roots(dispatch_path: &Path, roots: &[PathBuf]) -> Vec<PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct D {
+        #[serde(default)]
+        registries: Vec<Reg>,
+        #[serde(default)]
+        stage_repos: Vec<Sr>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Reg {
+        name: String,
+        local_path: PathBuf,
+    }
+    #[derive(serde::Deserialize)]
+    struct Sr {
+        #[serde(default)]
+        realizes: Option<String>,
+        #[serde(default)]
+        primary: bool,
+        #[serde(default = "yes")]
+        watch_upstream: bool,
+    }
+    fn yes() -> bool {
+        true
+    }
+    fn canon(p: &Path) -> PathBuf {
+        std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    }
+    let Ok(text) = std::fs::read_to_string(dispatch_path) else {
+        return Vec::new();
+    };
+    let Ok(d) = toml::from_str::<D>(&text) else {
+        return Vec::new();
+    };
+    let disabled: Vec<PathBuf> = d
+        .registries
+        .iter()
+        .filter_map(|r| {
+            let primary = d
+                .stage_repos
+                .iter()
+                .find(|s| s.primary && s.realizes.as_deref() == Some(r.name.as_str()))?;
+            (!primary.watch_upstream).then(|| canon(&r.local_path))
+        })
+        .collect();
+    roots
+        .iter()
+        .filter(|root| disabled.iter().any(|p| *p == canon(root)))
+        .cloned()
+        .collect()
+}
+
 /// Read `<root>/registry.toml` and resolve each `[[recipe]] path` to an
 /// absolute recipe dir keyed by its terminal directory name (which the
 /// designer target and state row key on).
@@ -360,6 +420,34 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn watch_disabled_roots_drops_only_watch_upstream_false_registries() {
+        let dir = tempdir().unwrap();
+        let base_root = dir.path().join("recipes/base");
+        let common_root = dir.path().join("recipes/common");
+        std::fs::create_dir_all(&base_root).unwrap();
+        std::fs::create_dir_all(&common_root).unwrap();
+        let dispatch = dir.path().join("dispatch.toml");
+        std::fs::write(
+            &dispatch,
+            format!(
+                "[[registries]]\nname = \"base\"\ngit_url = \"x\"\nlocal_path = \"{base}\"\n\n\
+                 [[registries]]\nname = \"common\"\ngit_url = \"x\"\nlocal_path = \"{common}\"\n\n\
+                 [[stage_repos]]\nname = \"Base\"\nroot = \"/r/Base\"\ntrust_root_path = \"x\"\n\
+                 realizes = \"base\"\nprimary = true\nwatch_upstream = false\n\n\
+                 [[stage_repos]]\nname = \"Common\"\nroot = \"/r/Common\"\ntrust_root_path = \"x\"\n\
+                 realizes = \"common\"\nprimary = true\n",
+                base = base_root.display(),
+                common = common_root.display(),
+            ),
+        )
+        .unwrap();
+        let roots = vec![base_root.clone(), common_root.clone()];
+        assert_eq!(watch_disabled_roots(&dispatch, &roots), vec![base_root]);
+        // Missing topology -> fail-open (nothing dropped).
+        assert!(watch_disabled_roots(&dir.path().join("nope.toml"), &roots).is_empty());
+    }
 
     fn plant(root: &Path, name: &str, body: &str) {
         let d = root.join(name);
