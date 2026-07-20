@@ -1119,6 +1119,7 @@ mod tests {
                 version: "2.3.2".into(),
                 release: 7,
                 source_sha256: "0".repeat(64),
+                recipe_bundle_sha256: None,
             },
             input: vec![InputRef {
                 repo: "Base".into(),
@@ -1352,6 +1353,7 @@ mod tests {
                 version: "2.3.2".into(),
                 release: 7,
                 source_sha256: "0".repeat(64),
+                recipe_bundle_sha256: None,
             },
             input: vec![],
             output: outputs,

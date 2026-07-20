@@ -148,6 +148,42 @@ pub fn sources_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
     sources_path(root, &sha).expect("hex of a 32-byte digest is always valid")
 }
 
+/// Compute `<root>/recipes/<sha[:2]>/<sha[2:4]>/<sha>` -- a content-addressed
+/// recipe bundle: the deterministic tar of the recipe tree (`recipe.toml`,
+/// `patches/`, `overrides.lua`, in-tree sources) a build ran, pinned by a
+/// schema-5 provenance record's `recipe_bundle_sha256` (see
+/// `docs/design/buildroot-attestation.md` "Recipe bundle"). A fifth sibling of
+/// `data/`, `provenance/`, `license-refs/`, and `sources/`: the recipe is a
+/// build input like the source archives, so it keeps its own namespace and GC
+/// roots (the records' declared bundle shas). The blob's sha256 is its content
+/// address AND integrity check. Validates the sha spelling and fails closed,
+/// exactly like [`data_path`].
+pub fn recipes_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError> {
+    if !is_valid_sha256_hex(sha256) {
+        return Err(LayoutError::InvalidSha256(sha256.to_string()));
+    }
+    Ok(root.join("recipes")
+        .join(&sha256[..2])
+        .join(&sha256[2..4])
+        .join(sha256))
+}
+
+/// Infallible [`recipes_path`] from a raw 32-byte digest.
+pub fn recipes_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
+    let sha = hex_lower(digest);
+    recipes_path(root, &sha).expect("hex of a 32-byte digest is always valid")
+}
+
+/// The URL-path form for a recipe bundle: `recipes/<sha[:2]>/<sha[2:4]>/<sha>`.
+/// Mirrors [`sources_target_key`] so a remote client fetches a bundle by the
+/// same content-addressed shard the local store uses.
+pub fn recipes_target_key(sha256: &str) -> Result<String, LayoutError> {
+    if !is_valid_sha256_hex(sha256) {
+        return Err(LayoutError::InvalidSha256(sha256.to_string()));
+    }
+    Ok(format!("recipes/{}/{}/{}", &sha256[..2], &sha256[2..4], sha256))
+}
+
 /// Compute `<root>/pkgs/<name>/<encoded subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
 ///
 /// Independent of any specific `ArtifactRef` shape -- callers
@@ -715,6 +751,55 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         assert_eq!(suffix, key);
+    }
+
+    #[test]
+    fn recipes_path_is_a_fifth_content_addressed_sibling() {
+        let rp = recipes_path(Path::new("/srv/repo"), SHA).unwrap();
+        assert_eq!(
+            rp,
+            Path::new("/srv/repo/recipes").join(&SHA[..2]).join(&SHA[2..4]).join(SHA)
+        );
+        // Distinct namespace from the other four siblings.
+        for other in ["data", "provenance", "license-refs", "sources"] {
+            assert!(!rp.starts_with(format!("/srv/repo/{other}")));
+        }
+    }
+
+    #[test]
+    fn recipes_target_key_matches_recipes_path_minus_root() {
+        let key = recipes_target_key(SHA).unwrap();
+        let path = recipes_path(Path::new("/srv/repo"), SHA).unwrap();
+        let suffix = path
+            .strip_prefix(Path::new("/srv/repo"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(suffix, key);
+    }
+
+    #[test]
+    fn recipes_path_rejects_malformed_sha_fail_closed() {
+        for bad in ["", "00", "zz", &SHA[..63], &format!("{}A", &SHA[..63])] {
+            assert_eq!(
+                recipes_path(Path::new("/srv/repo"), bad),
+                Err(LayoutError::InvalidSha256(bad.to_string())),
+                "expected rejection for {bad:?}"
+            );
+            assert!(recipes_target_key(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn recipes_path_for_matches_string_form() {
+        let mut digest = [0u8; 32];
+        for (i, chunk) in SHA.as_bytes().chunks(2).enumerate() {
+            digest[i] = u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap();
+        }
+        assert_eq!(
+            recipes_path_for(Path::new("/srv/repo"), &digest),
+            recipes_path(Path::new("/srv/repo"), SHA).unwrap()
+        );
     }
 
     #[test]

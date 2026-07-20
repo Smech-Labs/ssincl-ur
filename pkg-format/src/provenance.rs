@@ -24,7 +24,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const KIND: &str = "buildroot-attestation";
-pub const SCHEMA: u32 = 4;
+pub const SCHEMA: u32 = 5;
 
 /// One artifact installed into the build sysroot, pinned by content
 /// hash. `payload_sha256` is the replay key (it distinguishes two
@@ -143,6 +143,15 @@ pub struct RecipeSection {
     pub version: String,
     pub release: u32,
     pub source_sha256: String,
+    /// Schema 5: content address of the recipe bundle (a deterministic tar of
+    /// the recipe tree) this build ran, stored under `recipes/<sha>`. Pins the
+    /// build itself, so a rebuild needs no recipe tree handed to it -- it
+    /// fetches the bundle by this sha. Absent on schema 1-4 records (parses as
+    /// `None` via `serde(default)`); skipped when `None` so older records
+    /// byte-preserve their canonical bytes, which the record signature covers.
+    /// See `docs/design/buildroot-attestation.md` "Recipe bundle".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_bundle_sha256: Option<String>,
 }
 
 /// The `[signature]` block: the stage hot key over the record's
@@ -330,6 +339,7 @@ mod tests {
                 version: "1.5.7".into(),
                 release: 13,
                 source_sha256: "zstd-src".into(),
+                recipe_bundle_sha256: None,
             },
             input: inputs,
             output: outputs,
@@ -613,5 +623,38 @@ source_sha256 = \"deadbeef\"\n";
         let body = String::from_utf8(bare.canonical_bytes()).unwrap();
         assert!(!body.contains("[[source]]"), "{body}");
         assert!(parse_record(&body).unwrap().sources.is_empty());
+    }
+
+    /// A record carrying no recipe bundle (schema 1-4 shape) produces
+    /// byte-identical canonical bytes to before the field existed: the field
+    /// skip-serializes when None. If this breaks, every prior record signature
+    /// breaks.
+    #[test]
+    fn absent_bundle_sha_does_not_appear_in_canonical_bytes() {
+        let r = record(Vec::new(), Vec::new());
+        assert!(r.recipe.recipe_bundle_sha256.is_none());
+        let text = String::from_utf8(r.canonical_bytes()).unwrap();
+        assert!(
+            !text.contains("recipe_bundle_sha256"),
+            "an absent bundle sha must not serialize: {text}"
+        );
+    }
+
+    #[test]
+    fn present_bundle_sha_round_trips() {
+        let mut r = record(Vec::new(), Vec::new());
+        r.recipe.recipe_bundle_sha256 = Some("ab".repeat(32));
+        let text = String::from_utf8(r.signed_bytes()).unwrap();
+        assert!(text.contains(&format!("recipe_bundle_sha256 = \"{}\"", "ab".repeat(32))));
+        let parsed = parse_record(&text).expect("parses");
+        assert_eq!(parsed.recipe.recipe_bundle_sha256, Some("ab".repeat(32)));
+    }
+
+    #[test]
+    fn old_blob_parses_forward_with_none() {
+        let r = record(Vec::new(), Vec::new());
+        let text = String::from_utf8(r.signed_bytes()).unwrap();
+        let parsed = parse_record(&text).expect("parses");
+        assert_eq!(parsed.recipe.recipe_bundle_sha256, None);
     }
 }

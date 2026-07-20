@@ -114,6 +114,7 @@ fn fixture_record(input_payload_sha: &str) -> pkg_format::provenance::Record {
             version: "1".into(),
             release: 1,
             source_sha256: "x".into(),
+            recipe_bundle_sha256: None,
         },
         input: vec![InputRef {
             repo: "br".into(),

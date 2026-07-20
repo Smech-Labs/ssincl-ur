@@ -143,7 +143,64 @@ unpinned input that perturbs output. `schema = 3` adds `[[source]]` (see
 "Source archives" below) -- the upstream source archives the build consumed,
 so a consumer can fetch the exact source it was built from. Older records
 carry no `[[source]]` and parse back with an empty set, so schema 1/2 blobs
-still round-trip.
+still round-trip. `schema = 4` adds the per-source signature attestation
+fields (`verified_by`, `key_fpr`, `sig_created`; see
+`upstream-signature-attestation.md`). `schema = 5` adds
+`recipe_bundle_sha256` (see "Recipe bundle" below) -- a content address for
+the recipe itself, so a rebuild no longer needs the recipe tree handed to it
+out of band. Every bump is additive-optional: the new field is
+`skip_serializing_if`-empty and `serde(default)` on read, so a newer record
+byte-preserves an older one's canonical bytes (the record is signed -- a
+non-preserving change would break every prior signature) and an older record
+parses forward with the field absent.
+
+### Recipe bundle (schema 5)
+
+The recipe is a build input like any other, and until schema 5 it was the one
+input the record did not pin -- a rebuild had to be handed the recipe tree
+separately (`pkg provenance rebuild --recipe <dir>`), and a client that only
+consumes a repo has no recipe trees at all. That made "the record is the
+reproduction spec" not quite true: the record pinned the *sources* but not the
+*build*.
+
+Schema 5 closes it by pinning the recipe the same way sources are pinned -- by
+content address, not by inlining. The record carries a single field:
+
+```toml
+[recipe]
+name           = "bash"
+version        = "5.3"
+release        = 13
+source_sha256  = "..."
+recipe_bundle_sha256 = "<sha>"     # schema 5
+```
+
+`recipe_bundle_sha256` addresses a **recipe bundle**: a deterministic tar of
+the recipe tree -- `recipe.toml`, the `patches/` directory, `overrides.lua`,
+and any in-tree source files -- stored content-addressed under a `recipes/`
+sibling of `data/`, `sources/`, `provenance/`, and `license-refs/`, on the
+same `<sha[:2]>/<sha[2:4]>/<sha>` shard. Like the source store it is
+self-verifying (the sha is both address and integrity check) and is **not a
+TUF target**; trust flows through the record's signature, which covers
+`recipe_bundle_sha256`.
+
+Why a bundle rather than inlining the `[build]`/`[rust]`/`[env]` sections into
+the record: the recipe is already a coherent, parseable artifact, and patches
+are files (bytes, not TOML). Content-addressing the whole tree reuses the
+source-store pattern verbatim -- the writer already holds the parsed
+`recipe.tree` at record-assembly time, and the consumer unpacks the bundle and
+runs the existing `UpstreamTree::load` unchanged, rather than reconstructing a
+recipe from record sections. The record stays lean and the recipe parser stays
+the single source of truth for what a recipe means.
+
+The determinism requirement is the same as everywhere else: the bundle tar is
+sorted by path, fixed-mtime, numeric-owner, so the same recipe tree hashes to
+the same `recipe_bundle_sha256`, and a reproduced build that re-bundles its own
+recipe gets the same address.
+
+Older records carry no `recipe_bundle_sha256`; they remain rebuildable only the
+old way (an explicitly supplied `--recipe`), which stays as an override on the
+consumer for exactly that reason.
 
 ### Replay uses the input list, not the policy
 
@@ -161,6 +218,12 @@ patch -- without invalidating any prior attestation, because each
 attestation is a frozen snapshot of what was actually installed. It also
 means the consumer is far simpler than the producer: "fetch these hashes,
 install them, run the canonical phases, diff the output."
+
+The recipe is pinned the same frozen-snapshot way (schema 5): the record
+addresses the exact recipe bundle the build ran, so the *build* -- not just
+its inputs -- is reproduced from the record alone. The recipe tree passed as
+`--recipe` becomes an optional override; with a schema-5 record the consumer
+fetches the bundle by its pinned sha and needs no local recipe at all.
 
 ### License references (schema 2)
 
