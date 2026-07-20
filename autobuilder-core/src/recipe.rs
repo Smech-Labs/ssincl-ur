@@ -146,18 +146,20 @@ pub struct Abi {
     pub reason: Option<String>,
 }
 
-/// `[rust].crate_type` -- force the rustcrate probe's lib-vs-bin routing for
-/// a package whose Cargo.toml declares BOTH a `[lib]` and a `[[bin]]` (e.g.
-/// zopfli: a CLI that wraps its own library). The probe's own auto-detection
-/// (`produces_binary`) always picks bin in that shape, which is right for an
-/// end-user tool recipe but wrong for the rustlib-only sibling recipe that
-/// exists purely so other crates can link the library half. Absent (`None`)
-/// keeps auto-detection.
+/// `[rust].crate_type` -- force the rustcrate probe's output shape. `lib`/`bin`
+/// pick the rustlib-vs-executable routing for a package that declares both (e.g.
+/// zopfli: a CLI wrapping its own library); the auto-detection (`produces_binary`)
+/// otherwise picks bin, right for an end-user tool but wrong for the rustlib-only
+/// sibling recipe. `cdylib` builds a C-ABI shared object (`/usr/lib/lib<crate>.so`)
+/// instead of an rlib -- for a crate whose `#[no_mangle]` exports are the actual
+/// deployable library (librsvg-c -> librsvg-2.so), linking the rustlib deps and
+/// the native `-sys` libraries. Absent (`None`) keeps auto-detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RustCrateType {
     Lib,
     Bin,
+    Cdylib,
 }
 
 /// `[rust]`: Rust crate build controls. Only Rust recipes set this.

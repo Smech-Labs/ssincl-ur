@@ -544,15 +544,21 @@ impl Probe for RustcrateProbe {
         // auto-detection below is unchanged.
         let is_bin = match env.rust_crate_type {
             Some(RustCrateType::Bin) => true,
-            Some(RustCrateType::Lib) => false,
+            Some(RustCrateType::Lib) | Some(RustCrateType::Cdylib) => false,
             None => produces_binary(host_src, &text),
         };
         if is_bin {
             return self.bin_build_plan(source_tree, env, &manifest, &available, &triple, &opts, host_src);
         }
+        // A `cdylib` recipe builds the crate's `#[no_mangle]` C ABI into a shared
+        // object under /usr/lib (librsvg-c -> librsvg-2.so), rather than an rlib
+        // under the rustlib tree. The rlib plan already carries the `--extern`
+        // rustlib deps and the `-sys` native link flags a final link needs; we
+        // retarget the crate-type, emit, and output dir below.
+        let is_cdylib = matches!(env.rust_crate_type, Some(RustCrateType::Cdylib));
         // Features: the recipe's selection over the crate's [features] closure
         // (default features on unless the recipe opts out).
-        let plan = match plan_single_crate_with_externs(
+        let mut plan = match plan_single_crate_with_externs(
             &manifest,
             &available,
             &env.rustc_version,
@@ -565,17 +571,45 @@ impl Probe for RustcrateProbe {
             Ok(p) => p,
             Err(e) => return failing_plan(source_tree, env, format!("plan crate: {e}")),
         };
+        // Retarget the rlib plan to a C shared object: `--crate-type cdylib` and
+        // `--emit link` (a cdylib ships no rmeta), keeping the `--extern` rustlib
+        // deps and the native `-sys` link flags for the final link.
+        if is_cdylib {
+            let mut i = 0;
+            while i < plan.args.len() {
+                if plan.args[i] == "--crate-type" {
+                    if let Some(v) = plan.args.get_mut(i + 1) {
+                        if v == "lib" {
+                            *v = "cdylib".into();
+                        }
+                    }
+                } else if plan.args[i] == "--emit" {
+                    if let Some(v) = plan.args.get_mut(i + 1) {
+                        if v == "metadata,link" {
+                            *v = "link".into();
+                        }
+                    }
+                }
+                i += 1;
+            }
+        }
 
         // Outputs land in staging under the rustlib tree so the `rustlib`
         // classify rule packages them. work_dir is None, so the in-sandbox
         // staging path equals the host path the pipeline handed us.
-        let out_dir = env
-            .staging
-            .join("usr/lib/rustlib")
-            .join(&triple)
-            .join("lib")
-            .display()
-            .to_string();
+        // A cdylib is a normal shared library: it lands in /usr/lib (classified
+        // by the soname rule, no rustlib provide). An rlib lands in the rustlib
+        // tree so the `rustlib` classify rule packages it.
+        let out_dir = if is_cdylib {
+            env.staging.join("usr/lib").display().to_string()
+        } else {
+            env.staging
+                .join("usr/lib/rustlib")
+                .join(&triple)
+                .join("lib")
+                .display()
+                .to_string()
+        };
         // Crate root: `[lib].path` when the manifest sets one, else cargo's
         // default src/lib.rs.
         let crate_root = source_tree.join(manifest.crate_root_rel()).display().to_string();
