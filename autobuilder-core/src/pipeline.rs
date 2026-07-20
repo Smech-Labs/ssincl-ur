@@ -2531,6 +2531,7 @@ fn collect_build_plans(
                 rust_no_default_features: !tree.recipe.rust.default_features,
                 rustc_version: rustc_version.clone(),
                 rust_crate_type: tree.recipe.rust.crate_type,
+                rust_cdylib: tree.recipe.rust.cdylib.clone(),
                 rust_dep_externs: tree.recipe.rust.dep_externs.clone(),
             };
             // Probes default to `work_dir: None`; the pipeline

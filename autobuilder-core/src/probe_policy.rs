@@ -1298,6 +1298,7 @@ args = ["check"]
             rust_no_default_features: false,
             rustc_version: String::new(),
             rust_crate_type: None,
+            rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
         };
         let plan = policy.build_plan_for("demo", &PathBuf::from("/src"), &env);
@@ -1324,6 +1325,7 @@ args = ["check"]
             rust_no_default_features: false,
             rustc_version: String::new(),
             rust_crate_type: None,
+            rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
         }
     }
@@ -1476,6 +1478,7 @@ command = "/usr/bin/make"
             rust_no_default_features: false,
             rustc_version: String::new(),
             rust_crate_type: None,
+            rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
         };
         let plan = policy.build_plan_for("floory", &PathBuf::from("/src"), &env);
@@ -1522,6 +1525,7 @@ command = "/usr/bin/make"
             rust_no_default_features: false,
             rustc_version: String::new(),
             rust_crate_type: None,
+            rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
         };
         let cflags = |env: &BuildEnv| {
@@ -1565,6 +1569,7 @@ command = "/usr/bin/make"
             rust_no_default_features: false,
             rustc_version: String::new(),
             rust_crate_type: None,
+            rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
         };
         let plan = ProbePolicy::builtin().build_plan_for("autotools", &PathBuf::from("/src"), &env);
@@ -1620,6 +1625,7 @@ command = "/usr/bin/make"
             rust_no_default_features: false,
             rustc_version: String::new(),
             rust_crate_type: None,
+            rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
         };
         let plan = ProbePolicy::builtin().build_plan_for("autotools", &PathBuf::from("/src"), &env);
@@ -1672,6 +1678,7 @@ command = "/usr/bin/make"
             rust_no_default_features: false,
             rustc_version: String::new(),
             rust_crate_type: None,
+            rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
         }
     }
@@ -1807,6 +1814,7 @@ command = "/usr/bin/make"
             rust_no_default_features: false,
             rustc_version: String::new(),
             rust_crate_type: None,
+            rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
         };
         let cflags = ProbePolicy::builtin()
@@ -1876,6 +1884,7 @@ command = "/usr/bin/make"
             rust_no_default_features: false,
             rustc_version: String::new(),
             rust_crate_type: None,
+            rust_cdylib: None,
             rust_dep_externs: std::collections::BTreeMap::new(),
         };
         let plan = ProbePolicy::builtin().build_plan_for("make", &PathBuf::from("/src"), &env);

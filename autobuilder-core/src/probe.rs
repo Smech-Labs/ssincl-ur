@@ -131,6 +131,11 @@ pub struct BuildEnv {
     /// routing to the rustcrate probe's own auto-detection.
     pub rust_crate_type: Option<crate::recipe::RustCrateType>,
 
+    /// Recipe `[rust.cdylib]` -- versioned shared-object naming for a cdylib
+    /// build. `Some` emits `lib<name>.so.<version>` + soname + symlink chain;
+    /// `None` leaves the bare `lib<crate>.so`.
+    pub rust_cdylib: Option<crate::recipe::CdylibNaming>,
+
     /// Recipe `[rust].dep_externs` -- per-dependency `--extern` import-name
     /// overrides (`<dep package ident> -> <import ident>`) for deps whose crate
     /// (lib) name differs from the package name. Empty for non-Rust recipes and

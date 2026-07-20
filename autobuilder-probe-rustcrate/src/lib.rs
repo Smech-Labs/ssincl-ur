@@ -592,6 +592,13 @@ impl Probe for RustcrateProbe {
                 }
                 i += 1;
             }
+            // `[rust.cdylib]` -> a versioned, sonamed shared object. Set
+            // DT_SONAME at link time; the file name + symlink chain are laid
+            // below.
+            if let Some(cd) = &env.rust_cdylib {
+                plan.args.push("-C".into());
+                plan.args.push(format!("link-arg=-Wl,-soname,{}.so.{}", cd.name, cd.soversion));
+            }
         }
 
         // Outputs land in staging under the rustlib tree so the `rustlib`
@@ -610,6 +617,18 @@ impl Probe for RustcrateProbe {
                 .display()
                 .to_string()
         };
+        // A named cdylib writes `<name>.so.<crate-version>` directly via `-o`
+        // (not --out-dir auto-naming), so the file carries the version; a
+        // post-build phase then lays the `<name>.so.<soversion>` + `<name>.so`
+        // symlink chain. Unnamed builds keep --out-dir (rlib, or bare cdylib).
+        let cdylib_naming = if is_cdylib { env.rust_cdylib.clone() } else { None };
+        let versioned_so = cdylib_naming
+            .as_ref()
+            .map(|cd| format!("{}.so.{}", cd.name, manifest.version));
+        let (out_flag, out_value) = match &versioned_so {
+            Some(file) => ("-o".to_string(), format!("{out_dir}/{file}")),
+            None => ("--out-dir".to_string(), out_dir.clone()),
+        };
         // Crate root: `[lib].path` when the manifest sets one, else cargo's
         // default src/lib.rs.
         let crate_root = source_tree.join(manifest.crate_root_rel()).display().to_string();
@@ -627,17 +646,29 @@ impl Probe for RustcrateProbe {
         let build_phase = match build_script_rel(&manifest, host_src) {
             Some(bs_rel) => {
                 let bs_path = source_tree.join(&bs_rel).display().to_string();
-                let script = buildrs_script(&plan.args, &plan.build_script_args, &manifest, &env.arch, &triple, &bs_path, "--out-dir", &out_dir, &crate_root, &manifest_dir);
+                let script = buildrs_script(&plan.args, &plan.build_script_args, &manifest, &env.arch, &triple, &bs_path, &out_flag, &out_value, &crate_root, &manifest_dir);
                 Phase::Build(Command::new("/bin/sh").arg("-c").arg(script))
             }
             None => Phase::Build(
                 Command::new("/usr/bin/rustc")
                     .args(plan.args)
-                    .arg("--out-dir")
-                    .arg(out_dir)
+                    .arg(&out_flag)
+                    .arg(&out_value)
                     .arg(crate_root),
             ),
         };
+
+        let mut phases = vec![Phase::Configure(mkdir), build_phase];
+        // Lay the soname + dev symlink chain for a named cdylib:
+        // `<name>.so -> <name>.so.<soversion> -> <name>.so.<crate-version>`.
+        if let (Some(cd), Some(file)) = (&cdylib_naming, &versioned_so) {
+            let soname = format!("{}.so.{}", cd.name, cd.soversion);
+            let dev = format!("{}.so", cd.name);
+            let links = format!(
+                "cd '{out_dir}' && ln -sf '{file}' '{soname}' && ln -sf '{soname}' '{dev}'"
+            );
+            phases.push(Phase::Build(Command::new("/bin/sh").arg("-c").arg(links)));
+        }
 
         // CARGO_PKG_*/CARGO_CFG_*/etc. ride in the plan-level env (not just
         // exported inside the build.rs shell orchestration) so they're set
@@ -650,7 +681,7 @@ impl Probe for RustcrateProbe {
 
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
-            phases: vec![Phase::Configure(mkdir), build_phase],
+            phases,
             env: plan_env,
             net: NetMode::None,
             sysroot: env.sysroot.clone(),
@@ -820,6 +851,45 @@ mod tests {
         let joined = build.args.join(" ");
         assert!(joined.contains("--emit"), "lib path emits rlib/rmeta: {joined}");
         assert!(!joined.contains("--crate-type bin"), "override must skip the bin route: {joined}");
+    }
+
+    #[test]
+    fn cdylib_naming_emits_versioned_output_soname_and_symlinks() {
+        // demo 1.0.0 -> librsvg-2.so.1.0.0, soname librsvg-2.so.2, dev librsvg-2.so.
+        let td = lib_crate("");
+        let staging = TempDir::new().unwrap();
+        let mut env = BuildEnv { staging: staging.path().to_path_buf(), ..Default::default() };
+        env.rust_crate_type = Some(RustCrateType::Cdylib);
+        env.rust_cdylib = Some(autobuilder_core::CdylibNaming {
+            name: "librsvg-2".to_string(),
+            soversion: "2".to_string(),
+        });
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+        let builds: Vec<&Command> = plan
+            .phases
+            .iter()
+            .filter_map(|p| match p {
+                Phase::Build(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        // First build phase is the rustc compile: cdylib, soname, versioned -o.
+        let compile = builds[0].args.join(" ");
+        assert!(compile.contains("--crate-type cdylib"), "{compile}");
+        assert!(compile.contains("--emit link"), "cdylib ships no rmeta: {compile}");
+        assert!(
+            compile.contains("link-arg=-Wl,-soname,librsvg-2.so.2"),
+            "DT_SONAME set at link time: {compile}"
+        );
+        assert!(
+            compile.contains("-o") && compile.contains("usr/lib/librsvg-2.so.1.0.0"),
+            "versioned output via -o: {compile}"
+        );
+        assert!(!compile.contains("--out-dir"), "named cdylib uses -o, not --out-dir: {compile}");
+        // Second build phase lays the soname + dev symlink chain.
+        let links = builds[1].args.join(" ");
+        assert!(links.contains("ln -sf 'librsvg-2.so.1.0.0' 'librsvg-2.so.2'"), "{links}");
+        assert!(links.contains("ln -sf 'librsvg-2.so.2' 'librsvg-2.so'"), "{links}");
     }
 
     #[test]

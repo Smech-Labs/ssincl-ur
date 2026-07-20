@@ -162,10 +162,26 @@ pub enum RustCrateType {
     Cdylib,
 }
 
+/// `[rust.cdylib]` -- versioned shared-object naming for a `crate_type = "cdylib"`
+/// build. Absent leaves the bare `lib<crate>.so`; present emits
+/// `lib<name>.so.<crate-version>` with `DT_SONAME = lib<name>.so.<soversion>` and
+/// the `lib<name>.so.<soversion>` + `lib<name>.so` symlink chain -- the same
+/// scheme cargo-c/meson produce (librsvg -> `librsvg-2.so.2` -> `librsvg-2.so`).
+/// `name` is the library stem after the `lib` prefix (`rsvg-2` -> `librsvg-2.so`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CdylibNaming {
+    pub name: String,
+    pub soversion: String,
+}
+
 /// `[rust]`: Rust crate build controls. Only Rust recipes set this.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rust {
     pub crate_overrides: Vec<CrateOverride>,
+    /// `[rust.cdylib]` -- see [`CdylibNaming`]. `Some` implies a cdylib build
+    /// with a versioned soname; `None` leaves the bare `lib<crate>.so`.
+    pub cdylib: Option<CdylibNaming>,
     /// `[rust].features` -- crate features to enable on top of (or instead of,
     /// when `default_features = false`) the crate's default set.
     pub features: Vec<String>,
@@ -190,6 +206,7 @@ impl Default for Rust {
     fn default() -> Self {
         Rust {
             crate_overrides: Vec::new(),
+            cdylib: None,
             features: Vec::new(),
             default_features: true,
             crate_type: None,
@@ -534,6 +551,9 @@ struct RawRust {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     crate_type: Option<RustCrateType>,
+    /// `[rust.cdylib]` -- versioned shared-object naming (see [`CdylibNaming`]).
+    #[serde(default)]
+    cdylib: Option<CdylibNaming>,
     /// Per-dependency `--extern` import-name overrides: `<dep package ident> ->
     /// <import ident>`, for deps whose crate (lib) name differs from the
     /// package name (see [`Rust::dep_externs`]).
@@ -548,6 +568,7 @@ impl Default for RawRust {
             features: Vec::new(),
             default_features: true,
             crate_type: None,
+            cdylib: None,
             dep_externs: std::collections::BTreeMap::new(),
         }
     }
@@ -936,6 +957,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             features: raw.rust.features,
             default_features: raw.rust.default_features,
             crate_type: raw.rust.crate_type,
+            cdylib: raw.rust.cdylib,
             dep_externs: raw.rust.dep_externs,
         },
         deps: ExtraDeps {
