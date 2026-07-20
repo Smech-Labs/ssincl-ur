@@ -62,7 +62,7 @@ impl Daemon {
     /// loaded from. Required only when `worker_mode = Subprocess`
     /// (the worker subcommand re-reads the config); `None` is fine
     /// for `Noop` mode (tests, dev mode).
-    pub fn from_config(config: Config, config_path: Option<PathBuf>) -> Result<Daemon, Error> {
+    pub fn from_config(mut config: Config, config_path: Option<PathBuf>) -> Result<Daemon, Error> {
         if !config.state_dir.is_dir() {
             return Err(Error::ConfigInvalid {
                 message: format!(
@@ -74,6 +74,25 @@ impl Daemon {
 
         let store: Arc<dyn StateStore> =
             Arc::new(SqliteStateStore::open(&config.state_dir)?);
+
+        // The sqlite topology store is the source of truth once seeded. On a
+        // fresh DB, seed it from the config file's topology; thereafter load
+        // it and splice into `config` so everything the daemon builds
+        // (scheduler, publisher, search index, AppState) uses the DB topology.
+        // The layout API mutates the DB and regenerates the worker-facing file;
+        // no startup file rewrite, so the file keeps its comments until a
+        // mutation. See docs/design/topology-store.md.
+        match store.load_topology()? {
+            Some(topo) => {
+                crate::config::validate_topology(&topo.registries, &topo.stage_repos)?;
+                config.registries = topo.registries;
+                config.stage_repos = topo.stage_repos;
+            }
+            None => {
+                store.save_topology(&crate::config::Topology::from_config(&config))?;
+            }
+        }
+
         let verifier: Arc<dyn TokenVerifier> =
             Arc::new(PasetoTokenVerifier::from_hex_key(&config.auth_verify_key_hex)?);
         let bus = Arc::new(EventBus::default());

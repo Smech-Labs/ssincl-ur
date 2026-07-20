@@ -1617,22 +1617,46 @@ async fn apply_topology(
         .validate()
         .map_err(|e| ApiErr::new(StatusCode::CONFLICT, ERR_CONFLICT, e.to_string()))?;
 
-    if app.layout.writer.is_some() {
-        let layout = app.layout.clone();
-        let to_write = candidate.clone();
-        tokio::task::spawn_blocking(move || {
-            layout.writer.as_ref().expect("writer present").persist(&to_write)
-        })
-        .await
-        .map_err(|e| {
-            ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, format!("persist join: {e}"))
-        })?
-        .map_err(ApiErr::from)?;
-    }
+    // Sanitized before/after snapshots for the layout-audit (the projection
+    // never carries the signing seed).
+    let before = {
+        let t = app.topology();
+        build_layout_snapshot(&t.registries, &t.stage_repos)
+    };
+    let after = build_layout_snapshot(&candidate.registries, &candidate.stage_repos);
+    let audit = crate::state::LayoutAuditEntry {
+        rev: 0,
+        at: now_rfc3339(),
+        actor: claims.sub.clone(),
+        action: action.to_string(),
+        target: target.to_string(),
+        before_json: serde_json::to_string(&before).ok(),
+        after_json: serde_json::to_string(&after).ok(),
+    };
 
-    *app.topology.write().unwrap_or_else(|e| e.into_inner()) = candidate.clone();
+    // Persist BEFORE swapping memory: the sqlite store is the source of truth,
+    // then the worker-facing config file is regenerated. If either fails the
+    // daemon keeps the old topology. Off-reactor on a blocking thread.
+    let store = app.store.clone();
+    let layout = app.layout.clone();
+    let to_persist = candidate.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), crate::Error> {
+        store.save_topology(&to_persist)?;
+        store.append_layout_audit(&audit)?;
+        if let Some(writer) = &layout.writer {
+            writer.persist(&to_persist)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| {
+        ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, format!("persist join: {e}"))
+    })?
+    .map_err(ApiErr::from)?;
+
+    *app.topology.write().unwrap_or_else(|e| e.into_inner()) = candidate;
     audit_action(app, claims, action, target);
-    Ok(Json(build_layout_snapshot(&candidate.registries, &candidate.stage_repos)))
+    Ok(Json(after))
 }
 
 /// Sparse patch of one registry. A present field is applied; an absent
@@ -2028,26 +2052,18 @@ async fn delete_registry(
     apply_topology(&app, candidate, &claims, "layout-delete-registry", &format!("registry/{name}")).await
 }
 
-/// GET /api/v1/layout/audit -- the layout-mutation history: audit rows
-/// whose action is a `layout-*` verb (who / what / when). Filters the
-/// recent audit tail; layout changes are infrequent, so this surfaces them
-/// without a dedicated index (the phase-3 store adds a first-class
-/// layout_audit with before/after). role = Viewer.
+/// GET /api/v1/layout/audit -- the layout-mutation history from the
+/// dedicated `layout_audit` table: each row carries who/what/when plus a
+/// before/after topology snapshot (sanitized -- no signing seed), newest
+/// first. role = Viewer.
 async fn layout_audit(
     State(app): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<AuditQuery>,
-) -> Result<Json<Vec<crate::state::AuditEntry>>, ApiErr> {
+) -> Result<Json<Vec<crate::state::LayoutAuditEntry>>, ApiErr> {
     let _ = require_role(&app, &headers, Role::Viewer)?;
     let limit = q.limit.unwrap_or(50).min(1000);
-    let entries: Vec<crate::state::AuditEntry> = app
-        .store
-        .audit_tail(1000)
-        .map_err(ApiErr::from)?
-        .into_iter()
-        .filter(|e| e.action.starts_with("layout-"))
-        .take(limit)
-        .collect();
+    let entries = app.store.layout_audit_tail(limit).map_err(ApiErr::from)?;
     Ok(Json(entries))
 }
 

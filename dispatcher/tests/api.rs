@@ -913,11 +913,17 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
     let (status, body) = send(routes(app_state), get).await;
     assert_eq!(status, StatusCode::OK);
     let rows: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert!(
-        rows.as_array().unwrap().iter().any(|e| e["action"] == "layout-delete-repo"
-            && e["target"] == "repo/Buildroot-2.6"),
-        "layout audit must record the delete: {rows}"
-    );
+    let del = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["action"] == "layout-delete-repo" && e["target"] == "repo/Buildroot-2.6")
+        .expect("layout audit records the delete");
+    // The row carries a monotonic rev and before/after snapshots; the deleted
+    // repo is present in `before` and gone from `after`.
+    assert!(del["rev"].as_i64().unwrap() >= 1);
+    assert!(del["before_json"].as_str().unwrap().contains("Buildroot-2.6"));
+    assert!(!del["after_json"].as_str().unwrap().contains("Buildroot-2.6"));
 }
 
 #[tokio::test]
