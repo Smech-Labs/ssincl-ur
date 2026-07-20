@@ -2,8 +2,17 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 80
-last_updated = "2026-07-19"
+last_updated = "2026-07-20"
 notes = """
+2026-07-20: recipe-free provenance rebuild (schema 5). `pkg provenance rebuild
+<name>` now takes an installed package NAME (locates that build's pkg-meta in
+--repo from the installed N-V-R) as well as a pkg-meta path. When the record
+pins recipe_bundle_sha256, the recipe is read from the repo's recipes/ store
+(sha-verified, unpacked, UpstreamTree::load'd) -- no --recipe needed; --recipe
+is now an optional override, still required for pre-schema-5 records. Local
+consumer side + bundle plumbing done; full REMOTE client fetch (over HTTP) is
+wired at the primitive level but not driven until live schema-5 records exist.
+
 2026-07-19: repo chain + content-identity convergence (live-VM first-use fixes).
 
 Three first-use problems on the pkg-0.0.3 VM. (1) No way to tell the client

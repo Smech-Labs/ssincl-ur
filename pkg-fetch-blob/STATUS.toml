@@ -2,8 +2,14 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
-last_updated = "2026-07-10"
+last_updated = "2026-07-20"
 notes = """
+2026-07-20: open_content(ContentStore, sha) -- fetch a content-addressed blob
+from any sibling store (data/sources/recipes/provenance), not just data/. Same
+single trust mode (body hashes to sha on EOF), refactored onto a shared
+open_url(). Groundwork for the recipe-free client rebuild (fetch record +
+recipe bundle + inputs + sources by content address).
+
 2026-07-10: transient-HTTP retry (1A RISK GATE -- pkg-fetch
 robustness). New shared get_with_retry() wraps connection
 establishment (before any body byte is handed out, so a

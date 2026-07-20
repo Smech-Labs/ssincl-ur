@@ -2,8 +2,13 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/repo-layout.md"
 progress_pct = 95
-last_updated = "2026-07-10"
+last_updated = "2026-07-20"
 notes = """
+2026-07-20: recipes/ path helpers (recipes_path / recipes_target_key) plus
+provenance_target_key -- a fifth content-addressed sibling of data/,
+provenance/, license-refs/, sources/, holding the schema-5 recipe bundle.
+Same shard + fail-closed sha validation as the others. Additive.
+
 2026-07-10: sources/ path helpers (additive; part of the per-repo sources
 tree -- see repo-server/STATUS.toml 2026-07-10 for the full feature). Four
 new pub fns mirroring the data_* family: sources_path / sources_path_for /

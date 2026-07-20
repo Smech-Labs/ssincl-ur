@@ -2,8 +2,16 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-07-10"
+last_updated = "2026-07-20"
 notes = """
+2026-07-20: provenance schema 5 -- [recipe] gains recipe_bundle_sha256, the
+content address of the recipe bundle a build ran (a deterministic tar of the
+recipe tree). Makes the record self-sufficient for rebuild: it pins inputs,
+outputs, AND the recipe. Additive-optional (skip_serializing_if None), so
+schema 1-4 records keep byte-identical canonical bytes -- proven by test,
+since the record is signed. SCHEMA -> 5. See
+docs/design/buildroot-attestation.md "Recipe bundle".
+
 2026-07-10: provenance schema 3 -- [[source]] (part of the per-repo sources
 tree; see repo-server/STATUS.toml 2026-07-10 for the full feature). Record
 gains sources: Vec<SourceEntry { name, sha256, spdx }> -- the upstream source

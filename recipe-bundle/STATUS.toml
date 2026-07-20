@@ -1,0 +1,27 @@
+phase = "mvp"
+api_stable = true
+spec = "docs/design/buildroot-attestation.md"
+progress_pct = 90
+last_updated = "2026-07-20"
+notes = """
+2026-07-20: new crate. Deterministic tar of a recipe tree (recipe.toml +
+sources.toml + overrides.toml + overrides.lua + patches/), content-addressed
+by the sha256 of its bytes -- the schema-5 provenance record pins a build's
+recipe by this sha (recipe_bundle_sha256) so a rebuild reconstructs the recipe
+from the record alone.
+
+create() normalizes fully (entries sorted, mtime/uid/gid zeroed, mode
+canonical, plain tar -- no gzip mtime/OS byte) so the same tree hashes
+identically on any host; a reproduced build re-bundling its own recipe lands
+the same address. unpack() restores a tree UpstreamTree::load reads unchanged,
+rejecting any entry whose path escapes the destination.
+
+api_stable = true: two consumers depend on it -- the dispatcher writer
+(create) and the pkg-cli rebuild (unpack). 6 unit tests: hash stability, byte
+stability, unpack round-trip, recipe.toml required, incidental files excluded,
+path-escape guard.
+"""
+
+[blockers]
+internal = []
+external = []

@@ -2,8 +2,18 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-07-04"
+last_updated = "2026-07-20"
 notes = """
+2026-07-20: writer embeds the recipe bundle (provenance schema 5). After
+publishing sources, the worker bundles the recipe tree
+(recipe_bundle::create over UpstreamTree.root), stores it content-addressed
+under recipes/<sha> via a new publish_recipe_bundle (idempotent, atomic-write,
+same not-a-TUF-target model as publish_sources), and sets
+record.recipe_bundle_sha256. Published records are now self-sufficient for
+rebuild. Advisory: a bundle/publish error logs and leaves the pin unset rather
+than failing the build. Existing schema-4 records carry no bundle; only builds
+after deploy get one (forced rebuilds, like any flag-day).
+
 2026-07-11 (later): pins deletion handled (commit 0ad711f7). Partial deletion
 already worked (full-replace roll drops a name). Closed the empty case: when a
 repo's last built+pinned name is deleted/retracted, the reconciler now CLEARS
