@@ -2429,6 +2429,7 @@ fn build_provenance_record(
             version: recipe.version.clone(),
             release,
             source_sha256: recipe.sha256.clone(),
+            recipe_bundle_sha256: None,
         },
         input: inputs,
         output: outputs,
@@ -4500,6 +4501,7 @@ mod tests {
                 version: "1.5.7".into(),
                 release: 13,
                 source_sha256: "src".into(),
+                recipe_bundle_sha256: None,
             },
             input: vec![InputRef {
                 repo: "bootstrap-stage4".into(),
