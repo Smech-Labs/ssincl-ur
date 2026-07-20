@@ -71,8 +71,8 @@ Sections appear in exactly this order, top to bottom:
 2. [[source]]    where the bytes come from               <- churn
 3. [[patch]]     patch series, in apply order             <- churn
 4. the rest      [build_deps], [stage], [abi], [rust], [deps],
-                 [probes], [probe_args], [build],
-                 [classify], [env]  -- stable
+                 [probes], [probe_args], [build], [check],
+                 [classify], [[permissions]], [package], [env]  -- stable
 ```
 
 The order is not cosmetic; four rules make it load-bearing:
@@ -560,6 +560,27 @@ runner = "gtest"
 prepend = [
     { pattern = "usr/lib/foo/plugins/*.so", target = "plugins" },
 ]
+
+# [[permissions]] -- force the mode of a staged file at manifest emit,
+# independent of what `make install` produced. This is the setuid/setgid
+# `%attr` analogue: every reference distro declares privileged bits in
+# packaging rather than trusting the install step, because an upstream's
+# setuid install often couples the bit with a `chown root` and silently
+# yields a plain 0755 in a hermetic/DESTDIR build. Declare the intended
+# mode here and it wins.
+#
+# path: absolute staged path (exact match, after [package].exclude).
+# mode: octal string in 0..=7777; an optional `0o` prefix is accepted, so
+#   setuid/setgid/sticky are expressible ("4111", "4755", "2755", "1777").
+# A path that matches no staged regular file is a hard build error (a
+# typo or an uninstalled/excluded file), never a silent no-op.
+[[permissions]]
+path = "/usr/bin/sudo"
+mode = "4111"
+
+[[permissions]]
+path = "/usr/bin/mount"
+mode = "4755"
 
 [env]
 # Build environment overrides. Each entry is EITHER a scalar (replace)

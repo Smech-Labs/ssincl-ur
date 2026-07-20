@@ -50,6 +50,7 @@ fn stub_tree(name: &str) -> UpstreamTree {
         classify: Default::default(),
         env: BTreeMap::new(),
         exclude: Vec::new(),
+        permissions: Vec::new(),
     };
     UpstreamTree {
         root: PathBuf::from(format!("/tmp/{name}")),
@@ -185,7 +186,7 @@ fn missing_repo_is_an_error_not_a_silent_pass() {
 }
 
 fn stage_cfg(name: &str, root: PathBuf) -> dispatcher::StageRepoConfig {
-    dispatcher::StageRepoConfig {
+    dispatcher::StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
         name: name.into(),
         root,
         url: None,

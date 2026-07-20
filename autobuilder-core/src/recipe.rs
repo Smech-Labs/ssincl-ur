@@ -47,6 +47,21 @@ pub struct RecipeToml {
     /// `[package].exclude` -- glob list of staged paths to drop from
     /// the package before classify/emit (the `%exclude` analogue).
     pub exclude: Vec<String>,
+    /// `[[permissions]]` -- explicit mode overrides applied to staged
+    /// files at manifest emit, independent of what `make install`
+    /// produced. The setuid/setgid analogue of Fedora's `%attr`: the
+    /// mechanism every reference distro uses instead of trusting the
+    /// install step to set privileged bits.
+    pub permissions: Vec<Permission>,
+}
+
+/// One `[[permissions]]` entry: force `path`'s mode to `mode` at emit.
+/// `mode` is the parsed octal value masked to the permission bits
+/// (`0o7777`, so setuid/setgid/sticky are expressible).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Permission {
+    pub path: String,
+    pub mode: u32,
 }
 
 /// A single `[env]` entry. A bare string REPLACES the value the probe
@@ -353,6 +368,20 @@ struct RawRecipeToml {
     /// `[package]`: manifest-level controls (file excludes).
     #[serde(default)]
     package: RawPackage,
+    /// `[[permissions]]`: explicit mode overrides on staged files.
+    #[serde(default, rename = "permissions")]
+    permissions: Vec<RawPermission>,
+}
+
+/// A `[[permissions]]` array element: force `path` to octal `mode`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RawPermission {
+    /// Absolute staged path whose mode to override (e.g. `/usr/bin/sudo`).
+    path: String,
+    /// Octal mode string, `0..=7777` (e.g. `"4111"`, `"4755"`). An
+    /// optional `0o` prefix is accepted; leading zeros are fine.
+    mode: String,
 }
 
 /// An `[env]` entry: either a scalar that REPLACES the inherited value,
@@ -847,6 +876,25 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         }
     }
 
+    let mut permissions = Vec::with_capacity(raw.permissions.len());
+    let mut perm_seen: BTreeSet<String> = BTreeSet::new();
+    for p in raw.permissions {
+        if p.path.is_empty() || !p.path.starts_with('/') {
+            return Err(Error::PermissionPathInvalid { path: p.path });
+        }
+        let digits = p.mode.strip_prefix("0o").unwrap_or(p.mode.as_str());
+        let Some(mode) = u32::from_str_radix(digits, 8).ok().filter(|m| *m <= 0o7777) else {
+            return Err(Error::PermissionModeInvalid {
+                path: p.path,
+                mode: p.mode,
+            });
+        };
+        if !perm_seen.insert(p.path.clone()) {
+            return Err(Error::PermissionPathDuplicated { path: p.path });
+        }
+        permissions.push(Permission { path: p.path, mode });
+    }
+
     Ok(RecipeToml {
         recipe: RecipeHeader {
             name: raw.recipe.name,
@@ -919,6 +967,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         classify: ClassifyOverrides { prepend },
         env,
         exclude: raw.package.exclude,
+        permissions,
     })
 }
 
@@ -2107,6 +2156,96 @@ path = "source"
         }
     }
 
+    fn recipe_with_permissions(perm_block: &str) -> String {
+        let sha = "a".repeat(64);
+        format!(
+            r#"[recipe]
+name = "sudo"
+version = "1"
+release = 1
+license_hint = "ISC"
+
+[[source]]
+name = "sudo"
+url = "https://example.com/sudo.tar.gz"
+sha256 = "{sha}"
+
+{perm_block}
+"#
+        )
+    }
+
+    #[test]
+    fn permissions_parse_octal_including_setuid_and_0o_prefix() {
+        let text = recipe_with_permissions(
+            "[[permissions]]\npath = \"/usr/bin/sudo\"\nmode = \"4111\"\n\n\
+             [[permissions]]\npath = \"/usr/bin/mount\"\nmode = \"0o4755\"\n",
+        );
+        let r = parse_recipe_text(&text, std::path::Path::new("/tmp/x")).unwrap();
+        assert_eq!(
+            r.permissions,
+            vec![
+                Permission {
+                    path: "/usr/bin/sudo".into(),
+                    mode: 0o4111,
+                },
+                Permission {
+                    path: "/usr/bin/mount".into(),
+                    mode: 0o4755,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn permission_mode_non_octal_rejected() {
+        let text =
+            recipe_with_permissions("[[permissions]]\npath = \"/usr/bin/sudo\"\nmode = \"8888\"\n");
+        assert!(matches!(
+            parse_recipe_text(&text, std::path::Path::new("/tmp/x")),
+            Err(Error::PermissionModeInvalid { .. })
+        ));
+    }
+
+    #[test]
+    fn permission_mode_out_of_range_rejected() {
+        let text =
+            recipe_with_permissions("[[permissions]]\npath = \"/usr/bin/sudo\"\nmode = \"17777\"\n");
+        assert!(matches!(
+            parse_recipe_text(&text, std::path::Path::new("/tmp/x")),
+            Err(Error::PermissionModeInvalid { .. })
+        ));
+    }
+
+    #[test]
+    fn permission_path_relative_rejected() {
+        let text =
+            recipe_with_permissions("[[permissions]]\npath = \"usr/bin/sudo\"\nmode = \"4111\"\n");
+        assert!(matches!(
+            parse_recipe_text(&text, std::path::Path::new("/tmp/x")),
+            Err(Error::PermissionPathInvalid { .. })
+        ));
+    }
+
+    #[test]
+    fn permission_duplicate_path_rejected() {
+        let text = recipe_with_permissions(
+            "[[permissions]]\npath = \"/usr/bin/su\"\nmode = \"4755\"\n\n\
+             [[permissions]]\npath = \"/usr/bin/su\"\nmode = \"0755\"\n",
+        );
+        assert!(matches!(
+            parse_recipe_text(&text, std::path::Path::new("/tmp/x")),
+            Err(Error::PermissionPathDuplicated { .. })
+        ));
+    }
+
+    #[test]
+    fn no_permissions_is_empty() {
+        let text = recipe_with_permissions("");
+        let r = parse_recipe_text(&text, std::path::Path::new("/tmp/x")).unwrap();
+        assert!(r.permissions.is_empty());
+    }
+
     #[test]
     fn empty_recipe_name_errors() {
         let (_td, root) = minimal_recipe_dir();
@@ -3141,6 +3280,7 @@ path = "source"
             "classify",
             "env",
             "package",
+            "permissions",
         ]
         .into_iter()
         .collect();

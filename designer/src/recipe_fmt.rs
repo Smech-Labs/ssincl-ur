@@ -33,6 +33,7 @@ const SECTION_ORDER: &[&str] = &[
     "probe_args",
     "build",
     "classify",
+    "permissions",
     "env",
 ];
 
@@ -49,6 +50,7 @@ const RECIPE_KEYS: &[&str] = &[
 ];
 const SOURCE_KEYS: &[&str] = &["name", "url", "sha256"];
 const PATCH_KEYS: &[&str] = &["file", "strip", "stage"];
+const PERMISSION_KEYS: &[&str] = &["path", "mode"];
 
 const INDENT: &str = "    ";
 
@@ -248,6 +250,7 @@ fn normalize_table(t: &mut Table, section: &str) {
         "recipe" => t.sort_values_by(|k1, _, k2, _| cmp_keys(RECIPE_KEYS, k1, k2)),
         "source" => t.sort_values_by(|k1, _, k2, _| cmp_keys(SOURCE_KEYS, k1, k2)),
         "patch" => t.sort_values_by(|k1, _, k2, _| cmp_keys(PATCH_KEYS, k1, k2)),
+        "permissions" => t.sort_values_by(|k1, _, k2, _| cmp_keys(PERMISSION_KEYS, k1, k2)),
         _ => {}
     }
 

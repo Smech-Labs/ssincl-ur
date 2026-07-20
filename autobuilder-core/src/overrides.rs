@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use autobuilder_classify::ClassifyOverrides;
 
-use crate::recipe::{EnvOps, EnvValue, RecipeToml, RustCrateType};
+use crate::recipe::{EnvOps, EnvValue, Permission, RecipeToml, RustCrateType};
 
 /// `[build]` shape. `serial` forces probes to omit `-jN` and run
 /// sequentially. `timeout_secs` raises pkg-build's per-phase
@@ -140,6 +140,9 @@ pub struct OverridesToml {
     /// `[package].exclude` -- glob list of staged paths to prune from
     /// the package before classify/emit.
     pub exclude: Vec<String>,
+    /// `[[permissions]]` -- explicit staged-file mode overrides applied
+    /// at emit (the setuid/setgid `%attr` analogue).
+    pub permissions: Vec<Permission>,
 }
 
 impl OverridesToml {
@@ -189,6 +192,7 @@ impl OverridesToml {
                 runner: recipe.check.runner.clone(),
             },
             exclude: recipe.exclude.clone(),
+            permissions: recipe.permissions.clone(),
         }
     }
 }

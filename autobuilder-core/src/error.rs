@@ -131,6 +131,18 @@ pub enum Error {
     #[error("recipe.toml: [build].timeout_secs must be greater than zero")]
     BuildTimeoutZero,
 
+    #[error("recipe.toml: [[permissions]] path must be a non-empty absolute path, got {path:?}")]
+    PermissionPathInvalid { path: String },
+
+    #[error("recipe.toml: [[permissions]] mode {mode:?} for {path} must be octal in 0..=7777")]
+    PermissionModeInvalid { path: String, mode: String },
+
+    #[error("recipe.toml: [[permissions]] path {path} is listed more than once")]
+    PermissionPathDuplicated { path: String },
+
+    #[error("recipe.toml: [[permissions]] path {path} matched no staged file")]
+    PermissionPathNotStaged { path: String },
+
     #[error("recipe.toml: [build].makefile must be a non-empty filename")]
     BuildMakefileEmpty,
 

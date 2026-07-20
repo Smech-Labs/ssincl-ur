@@ -489,6 +489,7 @@ pub fn run_with_progress(
         subpackages.len(),
         subpackages.keys().cloned().collect::<Vec<_>>().join(", ")
     );
+    apply_permission_overrides(&mut subpackages, &tree.overrides.permissions)?;
     phases.mark("classify");
 
     let scan_allow =
@@ -2031,6 +2032,38 @@ fn classify_outputs(
     classifier.with_arch_objects(arch_objects).classify(&files)
 }
 
+/// Apply `[[permissions]]` mode overrides onto the classified staged
+/// files. This is the setuid/setgid `%attr` analogue: the recipe
+/// declares the intended mode and it wins over whatever the install
+/// step produced, so privileged bits do not depend on an install
+/// target that behaves differently in the hermetic sandbox. A path
+/// that matches no staged regular file is a recipe error (a typo, or
+/// the file was excluded / never installed) and fails the build loudly.
+fn apply_permission_overrides(
+    subpackages: &mut BTreeMap<String, Vec<FileEntry>>,
+    perms: &[crate::recipe::Permission],
+) -> Result<(), Error> {
+    for p in perms {
+        let mut matched = false;
+        for files in subpackages.values_mut() {
+            for f in files.iter_mut() {
+                if let FileEntry::Regular(r) = f {
+                    if r.path == p.path {
+                        r.mode = p.mode;
+                        matched = true;
+                    }
+                }
+            }
+        }
+        if !matched {
+            return Err(Error::PermissionPathNotStaged {
+                path: p.path.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Staging directories live under `work_root/staging/<probe-name>`
 /// (matching `collect_build_plans`). They are created here right
 /// before `pkg_build::run` runs, because pkg-build expects the
@@ -2663,6 +2696,40 @@ mod classify_outputs_tests {
                 env_hash: EnvHash([0u8; 32]),
             },
         )
+    }
+
+    fn mode_of(files: &[FileEntry], path: &str) -> Option<u32> {
+        files.iter().find_map(|f| match f {
+            FileEntry::Regular(r) if r.path == path => Some(r.mode),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn permission_override_sets_mode_on_matching_path_only() {
+        let mut sp = BTreeMap::new();
+        sp.insert("bin".to_string(), vec![reg("/usr/bin/sudo"), reg("/usr/bin/visudo")]);
+        let perms = vec![crate::recipe::Permission {
+            path: "/usr/bin/sudo".into(),
+            mode: 0o4111,
+        }];
+        apply_permission_overrides(&mut sp, &perms).unwrap();
+        assert_eq!(mode_of(&sp["bin"], "/usr/bin/sudo"), Some(0o4111));
+        assert_eq!(mode_of(&sp["bin"], "/usr/bin/visudo"), Some(0o644));
+    }
+
+    #[test]
+    fn permission_override_unmatched_path_fails_loudly() {
+        let mut sp = BTreeMap::new();
+        sp.insert("bin".to_string(), vec![reg("/usr/bin/sudo")]);
+        let perms = vec![crate::recipe::Permission {
+            path: "/usr/bin/nope".into(),
+            mode: 0o4755,
+        }];
+        assert!(matches!(
+            apply_permission_overrides(&mut sp, &perms),
+            Err(Error::PermissionPathNotStaged { .. })
+        ));
     }
 
     #[test]

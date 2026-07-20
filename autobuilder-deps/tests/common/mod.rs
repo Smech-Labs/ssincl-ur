@@ -43,6 +43,7 @@ pub fn stub_tree(root: &str, name: &str) -> UpstreamTree {
         classify: Default::default(),
         env: BTreeMap::new(),
         exclude: Vec::new(),
+        permissions: Vec::new(),
     };
     UpstreamTree {
         root: PathBuf::from(root),
