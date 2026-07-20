@@ -405,9 +405,91 @@ pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), 
 /// synthesized here. A rebuild that diverges only on passwd/group-reading
 /// output should be read with that one gap in mind rather than trusted as a
 /// definitive non-repro.
+/// Resolve the rebuild target to a local pkg-meta path. A `target` naming an
+/// existing file is that pkg-meta directly; otherwise it is an installed
+/// package NAME, and we locate its current build's pkg-meta in `--repo` from
+/// the installed N-V-R -- the client already knows what version it runs.
+fn resolve_target(ctx: &Ctx, target: &str) -> Result<PathBuf, Error> {
+    let as_path = Path::new(target);
+    if as_path.is_file() {
+        return Ok(as_path.to_path_buf());
+    }
+
+    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    // Any output of the build shares one provenance record, so the first
+    // installed subpkg of this name whose pkg-meta + stub exist locally is a
+    // fine anchor. Prefer `bin` for a stable, human-expected choice.
+    let mut installed: Vec<(&str, &pkg_format::Manifest)> = state
+        .list()
+        .filter(|(id, _)| id.name == target)
+        .map(|(id, m)| (id.subpkg.as_str(), m))
+        .collect();
+    if installed.is_empty() {
+        return Err(Error::Resolve(format!(
+            "{target} is not an existing pkg-meta path and not an installed package name"
+        )));
+    }
+    installed.sort_by_key(|(sub, _)| (*sub != "bin", *sub));
+    for (subpkg, m) in installed {
+        let p = &m.package;
+        let meta = repo_layout::pkgs_path(
+            &ctx.repo_dir,
+            &p.name,
+            subpkg,
+            &p.version,
+            p.release.into(),
+            &p.arch,
+        );
+        if meta.is_file() && meta.with_file_name("provenance.toml").is_file() {
+            return Ok(meta);
+        }
+    }
+    Err(Error::Resolve(format!(
+        "installed {target}: no pkg-meta with a provenance.toml stub found under {} \
+         at the installed N-V-R",
+        ctx.repo_dir.display()
+    )))
+}
+
+/// Load the recipe tree the record pins by content address: read the bundle
+/// from the local `recipes/<sha>` store, verify its sha, unpack it into a
+/// scratch dir, and `UpstreamTree::load` that. Returns the tree plus the
+/// scratch tempdir, whose lifetime the caller must hold for the run.
+fn load_recipe_from_bundle(
+    root: &Path,
+    bundle_sha: &str,
+) -> Result<(autobuilder_core::UpstreamTree, tempfile::TempDir), Error> {
+    let path = repo_layout::recipes_path(root, bundle_sha)
+        .map_err(|e| prov(format!("recipe bundle path for {bundle_sha}: {e}")))?;
+    let bytes = read(&path)?;
+    let actual = recipe_bundle::sha256_hex(&bytes);
+    if actual != bundle_sha {
+        return Err(prov(format!(
+            "recipe bundle at {} hashes to {actual}, record pins {bundle_sha}",
+            path.display()
+        )));
+    }
+    let scratch = tempfile::tempdir().map_err(|source| Error::Io {
+        path: PathBuf::from("<recipe-bundle-scratch>"),
+        source,
+    })?;
+    recipe_bundle::unpack(&bytes, scratch.path()).map_err(|source| Error::Io {
+        path: scratch.path().to_path_buf(),
+        source,
+    })?;
+    let tree = autobuilder_core::UpstreamTree::load(scratch.path())
+        .map_err(|e| prov(format!("load recipe from bundle {bundle_sha}: {e}")))?;
+    Ok((tree, scratch))
+}
+
 pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     let root = &ctx.repo_dir;
-    let meta_path = &args.meta;
+    // Target is a pkg-meta PATH when it names an existing file, else an
+    // installed package NAME whose current build we locate in --repo. The
+    // latter is what makes `pkg provenance rebuild bash` work: the client
+    // already knows bash's installed N-V-R.
+    let meta_path = resolve_target(ctx, &args.target)?;
+    let meta_path = &meta_path;
 
     let VerifiedRecord {
         manifest: _,
@@ -416,12 +498,28 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
         signed_by,
     } = load_verified_record(root, meta_path)?;
 
-    // The recipe tree supplies the source-archive pins the build fetches
-    // and verifies. Guard its identity against the signed [recipe] so a
-    // rebuild can't silently swap in a different recipe than the one the
-    // record attests.
-    let tree = autobuilder_core::UpstreamTree::load(&args.recipe)
-        .map_err(|e| prov(format!("load recipe tree {}: {e}", args.recipe.display())))?;
+    // The recipe tree supplies the source-archive pins and build spec. Prefer
+    // the bundle the record pins by content address (schema 5) so no recipe
+    // tree need be handed in; an explicit --recipe overrides it, and a
+    // schema-1-4 record with no bundle requires --recipe. `_bundle_scratch`
+    // owns the unpacked-bundle tempdir for the run's lifetime.
+    let _bundle_scratch;
+    let tree = match (&args.recipe, &record.recipe.recipe_bundle_sha256) {
+        (Some(dir), _) => autobuilder_core::UpstreamTree::load(dir)
+            .map_err(|e| prov(format!("load recipe tree {}: {e}", dir.display())))?,
+        (None, Some(bundle_sha)) => {
+            let (tree, scratch) = load_recipe_from_bundle(root, bundle_sha)?;
+            _bundle_scratch = scratch;
+            tree
+        }
+        (None, None) => {
+            return Err(prov(format!(
+                "record for {}-{} rel {} carries no recipe bundle (pre-schema-5); \
+                 pass --recipe <dir>",
+                record.recipe.name, record.recipe.version, record.recipe.release
+            )));
+        }
+    };
     let rh = &tree.recipe.recipe;
     if rh.name != record.recipe.name
         || rh.version != record.recipe.version
@@ -1515,5 +1613,52 @@ mod tests {
         desymlink_lib64(tree).unwrap();
         usrmerge_lib64(tree).unwrap();
         assert!(!tree.join("usr/lib64").exists());
+    }
+
+    #[test]
+    fn load_recipe_from_bundle_reconstructs_the_tree() {
+        let repo = tempfile::tempdir().unwrap();
+        // A minimal but valid recipe tree.
+        let src = tempfile::tempdir().unwrap();
+        std::fs::write(
+            src.path().join("recipe.toml"),
+            b"[recipe]\nname = \"bash\"\nversion = \"5.3\"\nrelease = 13\n\
+              license_hint = \"GPL-3.0-or-later\"\n\n\
+              [[source]]\nname = \"main\"\n\
+              url = \"https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz\"\n\
+              sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+        )
+        .unwrap();
+
+        let bytes = recipe_bundle::create(src.path()).unwrap();
+        let sha = recipe_bundle::sha256_hex(&bytes);
+        let dest = repo_layout::recipes_path(repo.path(), &sha).unwrap();
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, &bytes).unwrap();
+
+        let (tree, _scratch) = load_recipe_from_bundle(repo.path(), &sha).unwrap();
+        assert_eq!(tree.recipe.recipe.name, "bash");
+        assert_eq!(tree.recipe.recipe.version, "5.3");
+        assert_eq!(tree.recipe.recipe.release, 13);
+    }
+
+    #[test]
+    fn load_recipe_from_bundle_rejects_a_tampered_bundle() {
+        let repo = tempfile::tempdir().unwrap();
+        let src = tempfile::tempdir().unwrap();
+        std::fs::write(
+            src.path().join("recipe.toml"),
+            b"[recipe]\nname = \"bash\"\nversion = \"5.3\"\nrelease = 13\n",
+        )
+        .unwrap();
+        let bytes = recipe_bundle::create(src.path()).unwrap();
+        let sha = recipe_bundle::sha256_hex(&bytes);
+        // Store DIFFERENT bytes at the address the record would pin.
+        let dest = repo_layout::recipes_path(repo.path(), &sha).unwrap();
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, b"not the bundle").unwrap();
+
+        let err = load_recipe_from_bundle(repo.path(), &sha).unwrap_err();
+        assert!(format!("{err}").contains("hashes to"), "{err}");
     }
 }

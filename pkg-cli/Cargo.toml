@@ -25,6 +25,8 @@ pkg-fetch-blob = { path = "../pkg-fetch-blob" }
 autobuilder-core = { path = "../autobuilder-core" }
 autobuilder-probes = { path = "../autobuilder-probes" }
 repo-layout = { path = "../repo-layout" }
+recipe-bundle = { path = "../recipe-bundle" }
+tempfile = { workspace = true }
 compose-core = { path = "../compose-core" }
 compose-fhs = { path = "../compose-fhs" }
 compose-slice = { path = "../compose-slice" }

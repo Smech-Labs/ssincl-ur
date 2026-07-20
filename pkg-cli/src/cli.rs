@@ -192,20 +192,23 @@ pub struct ProvDownloadSourcesArgs {
 pub struct ProvRebuildArgs {
     #[arg(
         required = true,
-        help = "Path to a published pkg-meta; its sibling provenance.toml stub \
-                points at the signed record. Input repos are resolved as \
-                siblings of the global --repo root."
+        help = "An installed package NAME (its current build is rebuilt, its \
+                pkg-meta located in --repo from the installed N-V-R) or a PATH \
+                to a published pkg-meta. Either way the sibling provenance.toml \
+                stub points at the signed record; input repos resolve as \
+                siblings of --repo."
     )]
-    pub meta: PathBuf,
+    pub target: String,
 
     #[arg(
         long,
-        required = true,
         help = "Recipe tree (dir holding recipe.toml + sidecars) whose n-v-r \
-                matches the record's [recipe]. Supplies the source archive \
-                pins the build fetches and verifies."
+                matches the record's [recipe]. Optional for a schema-5 record, \
+                which pins the recipe by content address -- the bundle is read \
+                from the repo's recipes/ store and this flag overrides it. \
+                Required for older (schema 1-4) records that carry no bundle."
     )]
-    pub recipe: PathBuf,
+    pub recipe: Option<PathBuf>,
 
     #[arg(
         long,

@@ -2884,6 +2884,7 @@ dependencies = [
  "pkg-state",
  "pkg-tar",
  "pkg-tuf",
+ "recipe-bundle",
  "repo-layout",
  "repo-server",
  "serde",
