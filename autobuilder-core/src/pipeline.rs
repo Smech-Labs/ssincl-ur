@@ -489,7 +489,6 @@ pub fn run_with_progress(
         subpackages.len(),
         subpackages.keys().cloned().collect::<Vec<_>>().join(", ")
     );
-    apply_permission_overrides(&mut subpackages, &tree.overrides.permissions)?;
     phases.mark("classify");
 
     let scan_allow =
@@ -544,6 +543,15 @@ pub fn run_with_progress(
             );
         }
     }
+
+    // Force recipe-declared setuid/setgid bits onto the classified files
+    // (the %attr analogue). In-memory only: the manifest and the payload
+    // tar header both take their mode from this FileEntry, so an on-disk
+    // chmod is both unnecessary and harmful -- a mode that drops owner-read
+    // (e.g. 4111 for sudo) would make the file unreadable to the following
+    // soname scan and the payload's content read. Runs after prune so a
+    // path that no longer ships is reported as unmatched.
+    apply_permission_overrides(&mut subpackages, &tree.overrides.permissions)?;
 
     // Repair DESTDIR-leak symlink targets (/build/staging/<probe>/X -> /X)
     // and hard-fail any other /build target -- the sandbox build root
@@ -2043,6 +2051,12 @@ fn apply_permission_overrides(
     subpackages: &mut BTreeMap<String, Vec<FileEntry>>,
     perms: &[crate::recipe::Permission],
 ) -> Result<(), Error> {
+    if !perms.is_empty() {
+        eprintln!(
+            "autobuilder-core: applying {} [[permissions]] mode override(s)",
+            perms.len()
+        );
+    }
     for p in perms {
         let mut matched = false;
         for files in subpackages.values_mut() {
@@ -2060,6 +2074,7 @@ fn apply_permission_overrides(
                 path: p.path.clone(),
             });
         }
+        eprintln!("autobuilder-core:   {} -> {:o}", p.path, p.mode);
     }
     Ok(())
 }
@@ -2714,6 +2729,8 @@ mod classify_outputs_tests {
             mode: 0o4111,
         }];
         apply_permission_overrides(&mut sp, &perms).unwrap();
+        // Both the manifest and the payload tar header take their mode from
+        // this FileEntry; the override is in-memory only, never chmods disk.
         assert_eq!(mode_of(&sp["bin"], "/usr/bin/sudo"), Some(0o4111));
         assert_eq!(mode_of(&sp["bin"], "/usr/bin/visudo"), Some(0o644));
     }
