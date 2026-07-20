@@ -972,6 +972,33 @@ fn run_real_pipeline(
         })
         .collect();
     publisher.publish_sources(publish_target, &source_blobs)?;
+
+    // Pin the recipe itself (schema 5): bundle the recipe tree deterministically,
+    // store it content-addressed under recipes/<sha>, and record the sha so a
+    // rebuild reconstructs the recipe from the record alone. Advisory like the
+    // source attestation -- a bundle/publish error degrades to no pin (the
+    // record is then rebuildable only with an explicit --recipe) rather than
+    // failing the build.
+    let recipe_bundle_sha256 = match recipe_bundle::create(&recipe.tree.root) {
+        Ok(bytes) => {
+            let sha = sha256_hex(&bytes);
+            match publisher.publish_recipe_bundle(publish_target, &sha, &bytes) {
+                Ok(()) => Some(sha),
+                Err(e) => {
+                    eprintln!("provenance: recipe bundle publish failed, no pin: {e}");
+                    None
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!(
+                "provenance: recipe bundle of {} failed, no pin: {e}",
+                recipe.tree.root.display()
+            );
+            None
+        }
+    };
+
     let mut record = build_provenance_record(
         job_id,
         registry,
@@ -983,6 +1010,7 @@ fn run_real_pipeline(
         outputs,
         source_entries,
         license_ref,
+        recipe_bundle_sha256,
     );
     // Sign the canonical body with the stage key, then store body +
     // [signature] content-addressed by the blob's own sha256.
@@ -2397,6 +2425,7 @@ fn build_provenance_record(
     outputs: Vec<pkg_format::provenance::OutputRef>,
     sources: Vec<pkg_format::provenance::SourceEntry>,
     license_ref: Vec<pkg_format::provenance::LicenseRef>,
+    recipe_bundle_sha256: Option<String>,
 ) -> pkg_format::provenance::Record {
     let release = u32::try_from(recipe.release).unwrap_or(u32::MAX);
     let epoch = pkg_build::canonical_source_date_epoch(
@@ -2429,7 +2458,7 @@ fn build_provenance_record(
             version: recipe.version.clone(),
             release,
             source_sha256: recipe.sha256.clone(),
-            recipe_bundle_sha256: None,
+            recipe_bundle_sha256,
         },
         input: inputs,
         output: outputs,

@@ -224,6 +224,37 @@ impl FilesystemPublisher {
         }
         Ok(())
     }
+
+    /// Store a recipe bundle content-addressed under `recipes/<sha>`. Same
+    /// content-addressed, not-a-TUF-target model as `publish_sources`, but the
+    /// bytes are produced in-memory (the deterministic tar), not reflinked from
+    /// a cache. Idempotent: a present blob is a no-op. Trust rides the stage-key
+    /// signed provenance record, which pins this sha as `recipe_bundle_sha256`.
+    pub fn publish_recipe_bundle(
+        &self,
+        stage_repo: &StageRepoName,
+        sha256: &str,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        let _g = self.lock()?;
+        let root = self.root(stage_repo)?;
+        ensure_root_dir(root)?;
+        let dest = repo_layout::recipes_path(root, sha256).map_err(|e| Error::Publish {
+            message: format!("recipes_path({sha256}): {e}"),
+        })?;
+        if dest.exists() {
+            return Ok(());
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::Publish {
+                message: format!("mkdir {}: {e}", parent.display()),
+            })?;
+        }
+        repo_layout::atomic_write(&dest, bytes).map_err(|e| Error::Publish {
+            message: format!("write recipe bundle {}: {e}", dest.display()),
+        })?;
+        Ok(())
+    }
 }
 
 /// Copy `src` to `dst` preferring a reflink (CoW) so a same-filesystem
@@ -579,6 +610,25 @@ mod tests {
         publisher
             .publish_sources(&name, &[(sha.clone(), cache_blob)])
             .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+    }
+
+    #[test]
+    fn publish_recipe_bundle_stores_content_addressed_and_is_idempotent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("stage");
+        let publisher = FilesystemPublisher::new([("stage".to_string(), root.clone())]);
+        let name = StageRepoName::from("stage");
+
+        let bytes = b"deterministic-recipe-bundle-bytes";
+        let sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes));
+
+        publisher.publish_recipe_bundle(&name, &sha, bytes).unwrap();
+        let dest = repo_layout::recipes_path(&root, &sha).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+
+        // Idempotent: a second publish of the same content is a no-op.
+        publisher.publish_recipe_bundle(&name, &sha, bytes).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), bytes);
     }
 
