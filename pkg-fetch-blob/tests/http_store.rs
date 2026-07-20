@@ -329,3 +329,41 @@ fn fetch_to_leaves_destination_untouched_on_mismatch() {
         "scratch files left behind: {leftovers:?}"
     );
 }
+
+#[test]
+fn open_content_fetches_from_each_sibling_store_and_verifies() {
+    use pkg_fetch_blob::ContentStore;
+
+    let body = b"content-addressed-blob".to_vec();
+    let sha = sha256_hex(&body);
+    // Same shard, different prefix per store.
+    let routes: Vec<(String, u16, Vec<u8>)> = ["sources", "recipes", "provenance"]
+        .iter()
+        .map(|p| (format!("/{p}/{}/{}/{}", &sha[..2], &sha[2..4], sha), 200u16, body.clone()))
+        .collect();
+    let server = StubServer::new(routes);
+    let store = HttpStore::new(&server.base_url).unwrap();
+
+    for st in [ContentStore::Sources, ContentStore::Recipes, ContentStore::Provenance] {
+        let mut reader = store.open_content(st, &sha).unwrap_or_else(|e| panic!("{st:?}: {e}"));
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf).expect("read");
+        assert_eq!(buf, body, "{st:?} body");
+    }
+}
+
+#[test]
+fn open_content_verifies_the_body_hashes_to_sha() {
+    use pkg_fetch_blob::ContentStore;
+
+    let expected_sha = sha256_hex(b"the-real-bundle");
+    let route = format!("/recipes/{}/{}/{}", &expected_sha[..2], &expected_sha[2..4], expected_sha);
+    // Server hands back different bytes -> must fail on EOF, same as data/.
+    let server = StubServer::new([(route, 200u16, b"tampered-bundle".to_vec())]);
+    let store = HttpStore::new(&server.base_url).unwrap();
+
+    let mut reader = store.open_content(ContentStore::Recipes, &expected_sha).unwrap();
+    let mut buf = Vec::new();
+    let err = reader.read_to_end(&mut buf).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}

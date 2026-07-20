@@ -199,34 +199,41 @@ impl HttpStore {
         })?;
         Ok(format!("{}/{}", self.base_url, key))
     }
-}
 
-impl PayloadStore for HttpStore {
-    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
-        let url = self.blob_url(sha256).map_err(|e| e.into_io())?;
+    /// Open a content-addressed blob from any sibling store, verifying that the
+    /// body hashes to `sha256` on EOF -- the SAME single trust mode as
+    /// [`open`](HttpStore::open), just a different sibling of `data/`.
+    ///
+    /// The record blob (`provenance/`), the recipe bundle (`recipes/`), and the
+    /// upstream source archives (`sources/`) are all self-verifying by content
+    /// address exactly like a payload; only the URL prefix differs. This is not
+    /// a new trust mode (which the crate forbids) -- the sha is address and
+    /// integrity for all four stores. Callers verify the sha they pass here
+    /// against something the manifest/record signature already anchors.
+    pub fn open_content(
+        &self,
+        store: ContentStore,
+        sha256: &str,
+    ) -> std::io::Result<Box<dyn Read + '_>> {
+        let key = store.target_key(sha256).map_err(|e| e.into_io())?;
+        let url = format!("{}/{}", self.base_url, key);
+        self.open_url(url, sha256)
+    }
+
+    /// Shared fetch + verify: GET `url` with retry, map status errors, and wrap
+    /// the body in a [`VerifyingReader`] that checks it hashes to `sha256`.
+    fn open_url(&self, url: String, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
         let agent = build_agent(self.read_timeout_secs);
         let resp = match get_with_retry(&agent, &url, self.retries, self.retry_backoff) {
             Ok(r) => r,
             Err(ureq::Error::Status(404, _)) => {
-                return Err(Error::NotFound {
-                    sha256: sha256.to_string(),
-                    url,
-                }
-                .into_io());
+                return Err(Error::NotFound { sha256: sha256.to_string(), url }.into_io());
             }
             Err(ureq::Error::Status(code, _)) => {
-                return Err(Error::Http {
-                    url,
-                    message: format!("status {code}"),
-                }
-                .into_io());
+                return Err(Error::Http { url, message: format!("status {code}") }.into_io());
             }
             Err(other) => {
-                return Err(Error::Http {
-                    url,
-                    message: other.to_string(),
-                }
-                .into_io());
+                return Err(Error::Http { url, message: other.to_string() }.into_io());
             }
         };
         Ok(Box::new(VerifyingReader::new(
@@ -235,6 +242,37 @@ impl PayloadStore for HttpStore {
             url,
             self.max_bytes,
         )))
+    }
+}
+
+/// A content-addressed sibling store under a repo root. Each shares the
+/// `<store>/<sha[:2]>/<sha[2:4]>/<sha>` shard and the same "sha is address and
+/// integrity" trust model; only the URL prefix differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentStore {
+    Data,
+    Sources,
+    Recipes,
+    Provenance,
+}
+
+impl ContentStore {
+    fn target_key(self, sha256: &str) -> Result<String, Error> {
+        let bad = || Error::InvalidSha256(sha256.to_string(), "sha256 must be 64 lowercase hex chars");
+        match self {
+            ContentStore::Data => repo_layout::data_target_key(sha256),
+            ContentStore::Sources => repo_layout::sources_target_key(sha256),
+            ContentStore::Recipes => repo_layout::recipes_target_key(sha256),
+            ContentStore::Provenance => repo_layout::provenance_target_key(sha256),
+        }
+        .map_err(|_| bad())
+    }
+}
+
+impl PayloadStore for HttpStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        let url = self.blob_url(sha256).map_err(|e| e.into_io())?;
+        self.open_url(url, sha256)
     }
 }
 

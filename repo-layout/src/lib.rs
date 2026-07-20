@@ -184,6 +184,19 @@ pub fn recipes_target_key(sha256: &str) -> Result<String, LayoutError> {
     Ok(format!("recipes/{}/{}/{}", &sha256[..2], &sha256[2..4], sha256))
 }
 
+/// The URL-path form for a provenance record blob:
+/// `provenance/<sha[:2]>/<sha[2:4]>/<sha>`. The record is content-addressed and
+/// self-verifying (its sha is both address and integrity check), so a remote
+/// client fetches it by the same shard as the local store -- exactly like
+/// [`sources_target_key`] and [`recipes_target_key`]. The record is NOT a TUF
+/// target; trust flows through its own signature.
+pub fn provenance_target_key(sha256: &str) -> Result<String, LayoutError> {
+    if !is_valid_sha256_hex(sha256) {
+        return Err(LayoutError::InvalidSha256(sha256.to_string()));
+    }
+    Ok(format!("provenance/{}/{}/{}", &sha256[..2], &sha256[2..4], sha256))
+}
+
 /// Compute `<root>/pkgs/<name>/<encoded subpkg>/<ver>/<rel>/<arch>/pkg-meta`.
 ///
 /// Independent of any specific `ArtifactRef` shape -- callers
