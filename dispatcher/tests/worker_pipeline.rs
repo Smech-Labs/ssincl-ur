@@ -97,7 +97,7 @@ fn build_fixture() -> Fixture {
             buildroot_repo: None,
             consumes: Vec::new(),
         }],
-        stage_repos: vec![StageRepoConfig {
+        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: "test".into(),
             root: stage_repo_root.clone(),
             url: None,
@@ -261,7 +261,7 @@ fn demo_worker_rejects_missing_signing_key() {
             buildroot_repo: None,
             consumes: Vec::new(),
         }],
-        stage_repos: vec![StageRepoConfig {
+        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: "test".into(),
             root: stage_repo_root.clone(),
             url: None,
@@ -418,7 +418,7 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
             buildroot_repo: None,
             consumes: Vec::new(),
         }],
-        stage_repos: vec![StageRepoConfig {
+        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: "test".into(),
             root: stage_repo_root.clone(),
             url: None,
@@ -502,7 +502,7 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
             buildroot_repo: None,
             consumes: Vec::new(),
         }],
-        stage_repos: vec![StageRepoConfig {
+        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: "test".into(),
             root: stage_repo_root.clone(),
             url: None,
@@ -562,7 +562,7 @@ fn demo_worker_real_pipeline_requires_signing_key() {
             buildroot_repo: None,
             consumes: Vec::new(),
         }],
-        stage_repos: vec![StageRepoConfig {
+        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: "test".into(),
             root: stage_repo_root,
             url: None,
@@ -742,7 +742,7 @@ needed = []
             buildroot_repo: None,
             consumes: Vec::new(),
         }],
-        stage_repos: vec![StageRepoConfig {
+        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: "test".into(),
             root: stage_repo_root.clone(),
             url: None,
@@ -1025,7 +1025,7 @@ needed = []
             buildroot_repo: None,
             consumes: Vec::new(),
         }],
-        stage_repos: vec![StageRepoConfig {
+        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: "test".into(),
             root: stage_repo_root.clone(),
             url: None,

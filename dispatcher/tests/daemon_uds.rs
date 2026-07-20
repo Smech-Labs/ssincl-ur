@@ -30,7 +30,7 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
             buildroot_repo: None,
             consumes: Vec::new(),
         }],
-        stage_repos: vec![StageRepoConfig {
+        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: "test".into(),
             root: PathBuf::from("/nonexistent/stage"),
             url: None,

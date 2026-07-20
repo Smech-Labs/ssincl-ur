@@ -804,6 +804,28 @@ pub struct StageRepoConfig {
     /// single-leg case). See [`crate::worker_pipeline`] `resolve_buildroot`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buildroot_repo: Option<String>,
+    /// Per-watcher opt-out flags. Default `true`: the repo is watched
+    /// (subject to each watcher's own eligibility -- these AND onto it, so
+    /// a seed/floor repo that a watcher already skips stays skipped). Set a
+    /// flag `false` to exclude this repo from that watcher explicitly.
+    /// upstream-watcher gates recipes whose registry's primary realizer is
+    /// this repo; cve/bump-watcher gate this repo directly. See
+    /// docs/design/topology-layout-api.md.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub watch_upstream: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub watch_cve: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub watch_bump: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 fn default_retention_days() -> u32 {
@@ -913,7 +935,7 @@ mod tests {
     }
 
     fn stage(name: &str, root: &str) -> StageRepoConfig {
-        StageRepoConfig {
+        StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: name.into(),
             root: PathBuf::from(root),
             url: None,
@@ -925,6 +947,25 @@ mod tests {
             primary: false,
             buildroot_repo: None,
         }
+    }
+
+    #[test]
+    fn watch_flags_default_true_and_a_false_survives_a_toml_round_trip() {
+        // Absent flags parse as true (watch-by-default).
+        let parsed: StageRepoConfig =
+            toml::from_str("name = \"R\"\nroot = \"/r\"\ntrust_root_path = \"/t\"\n")
+                .expect("parse minimal");
+        assert!(parsed.watch_upstream && parsed.watch_cve && parsed.watch_bump);
+
+        // A false flag is emitted (skip_serializing_if only skips the true
+        // default) and parses back to false.
+        let mut s = stage("R", "/r");
+        s.watch_bump = false;
+        let toml = toml::to_string(&s).expect("serialize");
+        assert!(toml.contains("watch_bump = false"), "{toml}");
+        assert!(!toml.contains("watch_upstream"), "true flags omitted: {toml}");
+        let back: StageRepoConfig = toml::from_str(&toml).expect("reparse");
+        assert!(!back.watch_bump && back.watch_upstream && back.watch_cve);
     }
 
     /// A stage repo realizing `realizes`; `primary` marks it the primary.

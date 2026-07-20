@@ -383,7 +383,7 @@ fn sample_config() -> Config {
             buildroot_repo: None,
             consumes: Vec::new(),
         }],
-        stage_repos: vec![StageRepoConfig {
+        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: "native".into(),
             root: PathBuf::from("/srv/stage/native"),
             url: None,

@@ -1402,7 +1402,7 @@ mod tests {
             buildroot_repo: Some("Buildroot-1.5".into()),
             consumes: vec!["base".into()],
         }];
-        let repos = vec![StageRepoConfig {
+        let repos = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: false,
             name: "Common".into(),
             root: PathBuf::from("/data/repo/Common"),
             url: None,
@@ -1421,6 +1421,9 @@ mod tests {
         assert_eq!(snap.repos[0].realizes.as_deref(), Some("common"));
         assert!(snap.repos[0].primary);
         assert!(snap.repos[0].trust.has_signing_key);
+        assert!(snap.repos[0].watch.upstream);
+        assert!(snap.repos[0].watch.cve);
+        assert!(!snap.repos[0].watch.bump);
 
         // The signing seed must be reported only as a boolean, never emitted.
         let json = serde_json::to_string(&snap).expect("serialize layout");
@@ -1527,7 +1530,16 @@ struct LayoutRepo {
     primary: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     buildroot_repo: Option<String>,
+    watch: LayoutWatch,
     trust: LayoutTrust,
+}
+
+/// Per-watcher opt-out flags surfaced as node properties for the editor.
+#[derive(Debug, Serialize)]
+struct LayoutWatch {
+    upstream: bool,
+    cve: bool,
+    bump: bool,
 }
 
 /// Trust material is read-only metadata here -- never the signing seed,
@@ -1565,6 +1577,11 @@ fn build_layout_snapshot(
                 realizes: s.realizes.clone(),
                 primary: s.primary,
                 buildroot_repo: s.buildroot_repo.clone(),
+                watch: LayoutWatch {
+                    upstream: s.watch_upstream,
+                    cve: s.watch_cve,
+                    bump: s.watch_bump,
+                },
                 trust: LayoutTrust {
                     trust_root_path: s.trust_root_path.display().to_string(),
                     has_signing_key: s.signing_key_seed_hex.is_some(),
@@ -1684,6 +1701,12 @@ struct RepoPatch {
     buildroot_repo: Option<String>,
     #[serde(default)]
     kind: Option<StageRepoKind>,
+    #[serde(default)]
+    watch_upstream: Option<bool>,
+    #[serde(default)]
+    watch_cve: Option<bool>,
+    #[serde(default)]
+    watch_bump: Option<bool>,
 }
 
 /// PATCH /api/v1/layout/repos/{name} -- mutate one stage repo's routing
@@ -1723,6 +1746,15 @@ async fn patch_repo(
         }
         if let Some(k) = patch.kind {
             repo.kind = k;
+        }
+        if let Some(w) = patch.watch_upstream {
+            repo.watch_upstream = w;
+        }
+        if let Some(w) = patch.watch_cve {
+            repo.watch_cve = w;
+        }
+        if let Some(w) = patch.watch_bump {
+            repo.watch_bump = w;
         }
     }
 
@@ -1788,6 +1820,16 @@ struct RepoCreate {
     kind: StageRepoKind,
     #[serde(default)]
     url: Option<String>,
+    #[serde(default = "default_watch")]
+    watch_upstream: bool,
+    #[serde(default = "default_watch")]
+    watch_cve: bool,
+    #[serde(default = "default_watch")]
+    watch_bump: bool,
+}
+
+fn default_watch() -> bool {
+    true
 }
 
 /// POST /api/v1/layout/repos -- create a stage repo. Gated-create (option
@@ -1827,6 +1869,9 @@ async fn create_repo(
         realizes: new.realizes,
         primary: new.primary,
         buildroot_repo: new.buildroot_repo,
+        watch_upstream: new.watch_upstream,
+        watch_cve: new.watch_cve,
+        watch_bump: new.watch_bump,
     });
     apply_topology(&app, candidate, &claims, "layout-create-repo", &format!("repo/{}", new.name)).await
 }

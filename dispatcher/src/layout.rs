@@ -115,7 +115,7 @@ mod tests {
                 buildroot_repo: Some("Buildroot-1.5".into()),
                 consumes: vec![],
             }],
-            stage_repos: vec![StageRepoConfig {
+            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
                 name: "Base".into(),
                 root: PathBuf::from("/data/repo/Base"),
                 url: None,

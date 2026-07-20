@@ -1437,7 +1437,7 @@ mod tests {
     // The bootstrap registry's primary realizing repo, so the preflight
     // resolves against it (`primary_repo_for` finds it).
     fn stage_cfg(name: &str, root: PathBuf) -> StageRepoConfig {
-        StageRepoConfig {
+        StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: name.into(),
             root,
             url: None,

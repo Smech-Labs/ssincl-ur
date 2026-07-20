@@ -179,7 +179,7 @@ fn build_fixture() -> Fixture {
 /// A stage repo realizing `realizes`; `primary` marks it the registry's
 /// primary target (what a dispatch with no named repo resolves to).
 fn api_stage_repo(name: &str, root: std::path::PathBuf, realizes: &str, primary: bool) -> StageRepoConfig {
-    StageRepoConfig {
+    StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
         name: name.into(),
         url: None,
         trust_root_path: root.join("metadata/1.root.json"),
@@ -543,7 +543,7 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig {
+            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
                 name: "Base".into(),
                 root: tmp.path().join("repo/Base"),
                 url: None,
@@ -730,7 +730,7 @@ async fn create_registry_standalone_then_realize_it() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig {
+            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
                 name: "Base".into(),
                 root: tmp.path().join("repo/Base"),
                 url: None,
@@ -833,7 +833,7 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
         buildroot_repo: None,
         consumes: Vec::new(),
     }];
-    let mk = |name: &str, primary: bool, floor: Option<&str>| StageRepoConfig {
+    let mk = |name: &str, primary: bool, floor: Option<&str>| StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
         name: name.into(),
         root: tmp.path().join("repo").join(name),
         url: None,
@@ -956,7 +956,7 @@ async fn create_repo_makes_a_draft_then_set_primary_promotes_it() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig {
+            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
                 name: "Buildroot-2.5".into(),
                 root: tmp.path().join("repo/Buildroot-2.5"),
                 url: None,
@@ -1048,7 +1048,7 @@ async fn patch_registry_edits_consumes_and_rejects_a_cycle() {
         consumes,
     };
     let registries = vec![reg("base", vec![]), reg("common", vec!["base".into()])];
-    let repo = |name: &str, realizes: &str| StageRepoConfig {
+    let repo = |name: &str, realizes: &str| StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
         name: name.into(),
         root: tmp.path().join("repo").join(name),
         url: None,
@@ -1239,7 +1239,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig {
+            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
                 name: "test-stage".into(),
                 root: stage_root,
                 url: None,
@@ -1313,7 +1313,7 @@ async fn converge_status_reports_built_buildable_blocked() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig {
+            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
                 name: "test-stage".into(),
                 root: stage_root,
                 url: None,
@@ -1412,7 +1412,7 @@ async fn converge_realizes_two_repos_independently() {
         bus.clone(),
         usize::MAX,
     ));
-    let stage = |name: &str, root: std::path::PathBuf, primary: bool| StageRepoConfig {
+    let stage = |name: &str, root: std::path::PathBuf, primary: bool| StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
         name: name.into(),
         url: None,
         trust_root_path: root.join("metadata/1.root.json"),

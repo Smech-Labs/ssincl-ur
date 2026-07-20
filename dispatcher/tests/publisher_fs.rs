@@ -250,7 +250,7 @@ fn rejected_layer_does_not_partially_apply() {
 fn from_stage_repo_configs_builds_publisher() {
     use dispatcher::StageRepoConfig;
     let dir = tempfile::tempdir().unwrap();
-    let cfg = vec![StageRepoConfig {
+    let cfg = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
         name: "alpha".into(),
         root: dir.path().join("alpha"),
         url: None,
@@ -671,7 +671,7 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let configs = vec![
-        StageRepoConfig {
+        StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: "with-key".into(),
             root: root.join("with-key"),
             url: None,
@@ -680,7 +680,7 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("11".repeat(32)),
             realizes: None, primary: false,        buildroot_repo: None,        },
-            StageRepoConfig {
+            StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: "without-key".into(),
             root: root.join("without-key"),
             url: None,
@@ -725,7 +725,7 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
 fn with_tuf_signers_from_configs_rejects_invalid_seed() {
     use dispatcher::StageRepoConfig;
     let dir = tempfile::tempdir().unwrap();
-    let configs = vec![StageRepoConfig {
+    let configs = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
         name: "bad".into(),
         root: dir.path().to_path_buf(),
         url: None,

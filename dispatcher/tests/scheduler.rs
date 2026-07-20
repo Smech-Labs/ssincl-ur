@@ -18,7 +18,7 @@ const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 /// A stage repo realizing `realizes`; `primary` marks it the primary,
 /// so a registry dispatch that names no target resolves to it.
 fn test_stage_repo(name: &str, realizes: &str, primary: bool) -> StageRepoConfig {
-    StageRepoConfig {
+    StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
         name: name.into(),
         root: PathBuf::from("/tmp").join(name),
         url: None,

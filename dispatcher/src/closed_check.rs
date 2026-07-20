@@ -444,7 +444,7 @@ mod tests {
     }
 
     fn stage_cfg(name: &str, root: PathBuf) -> StageRepoConfig {
-        StageRepoConfig {
+        StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: name.into(),
             root,
             url: None,

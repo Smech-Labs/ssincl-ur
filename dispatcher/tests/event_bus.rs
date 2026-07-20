@@ -85,7 +85,7 @@ fn build_state_and_scheduler() -> (Arc<SqliteStateStore>, LocalScheduler, tempfi
             buildroot_repo: None,
             consumes: Vec::new(),
         }],
-        vec![StageRepoConfig {
+        vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: "test-stage".into(),
             root: tmp.path().join("stage"),
             url: None,

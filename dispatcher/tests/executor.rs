@@ -122,7 +122,7 @@ fn build_fixture() -> Fixture {
         buildroot_repo: None,
         consumes: Vec::new(),
     }];
-    let stage_repos = vec![StageRepoConfig {
+    let stage_repos = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
         name: "test-stage".into(),
         root: dir.path().join("stage"),
         url: None,

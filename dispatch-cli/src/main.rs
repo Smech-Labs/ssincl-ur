@@ -804,9 +804,24 @@ fn layout_set_repo(args: &[String]) -> Result<(), Error> {
             .map_err(|_| Error::Usage("--primary must be true or false".into()))?;
         patch.insert("primary".into(), b.into());
     }
+    for (flag, key) in [
+        ("--watch-upstream", "watch_upstream"),
+        ("--watch-cve", "watch_cve"),
+        ("--watch-bump", "watch_bump"),
+    ] {
+        if let Some(v) = parse_flag(args, flag) {
+            let b = match v.as_str() {
+                "on" | "true" | "yes" => true,
+                "off" | "false" | "no" => false,
+                _ => return Err(Error::Usage(format!("{flag} must be on or off"))),
+            };
+            patch.insert(key.into(), b.into());
+        }
+    }
     if patch.is_empty() {
         return Err(Error::Usage(
-            "layout set-repo needs at least one of --primary/--floor/--realizes/--kind".into(),
+            "layout set-repo needs at least one of --primary/--floor/--realizes/--kind/--watch-*"
+                .into(),
         ));
     }
     let body = serde_json::to_vec(&serde_json::Value::Object(patch))?;
@@ -1373,6 +1388,25 @@ mod tests {
             layout(&argv(&["bogus"])),
             Err(Error::Usage(_))
         ));
+    }
+
+    #[test]
+    fn layout_set_repo_watch_flag_rejects_a_bad_value() {
+        assert!(matches!(
+            layout(&argv(&["set-repo", "Base", "--watch-bump", "maybe"])),
+            Err(Error::Usage(_))
+        ));
+    }
+
+    #[test]
+    fn layout_set_repo_accepts_watch_flags() {
+        let seen = with_daemon(ok_responder(), || {
+            layout(&argv(&["set-repo", "Base", "--watch-bump", "off", "--watch-cve", "on"])).unwrap();
+        });
+        assert!(
+            seen.iter().any(|r| r.contains("PATCH /api/v1/layout/repos/Base")),
+            "{seen:?}"
+        );
     }
 
     #[test]

@@ -3487,7 +3487,7 @@ mod tests {
     }
 
     fn test_stage_cfg(seed: &str) -> StageRepoConfig {
-        StageRepoConfig {
+        StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: "test".into(),
             root: PathBuf::from("/tmp/stub"),
             url: None,
