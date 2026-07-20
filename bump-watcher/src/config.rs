@@ -93,10 +93,18 @@ struct DispatchStageRepo {
     realizes: Option<String>,
     #[serde(default)]
     primary: bool,
+    /// Mirrors dispatcher `StageRepoConfig::watch_bump` (default true when
+    /// absent). `false` excludes this repo from bump-watch reconciliation.
+    #[serde(default = "default_true")]
+    watch_bump: bool,
 }
 
 fn default_release_mode() -> String {
     "release".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Resolve a path that may be absolute or data-root-relative (dispatcher
@@ -145,6 +153,14 @@ fn discover_layers(
             );
             continue;
         };
+        if !sr.watch_bump {
+            eprintln!(
+                "bump-watcher watch: registry {:?} primary repo {} has watch_bump = false -- skipped",
+                reg.name,
+                sr.root.display()
+            );
+            continue;
+        }
         layers.push(Layer {
             registry_root: anchor(root, &reg.local_path),
             registry_name: reg.name.clone(),
@@ -297,6 +313,32 @@ mod tests {
         let r = resolve(&layout, None, "designer-mcp").unwrap();
         let names: Vec<_> = r.reconciler.layers.iter().map(|l| l.registry_name.clone()).collect();
         assert_eq!(names, vec!["base"]);
+    }
+
+    #[test]
+    fn discovery_skips_registry_whose_primary_repo_disables_watch_bump() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg_dir = root.path().join("config");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("dispatch.toml"),
+            format!(
+                "[[registries]]\nname = \"base\"\ngit_url = \"x\"\n\
+                 local_path = \"{r}/recipes/base\"\ndefault_mode = \"release\"\n\n\
+                 [[registries]]\nname = \"muted\"\ngit_url = \"x\"\n\
+                 local_path = \"{r}/recipes/muted\"\ndefault_mode = \"release\"\n\n\
+                 [[stage_repos]]\nname = \"bs\"\nroot = \"{r}/repo/Base\"\n\
+                 trust_root_path = \"x\"\nrealizes = \"base\"\nprimary = true\n\n\
+                 [[stage_repos]]\nname = \"ms\"\nroot = \"{r}/repo/Muted\"\n\
+                 trust_root_path = \"x\"\nrealizes = \"muted\"\nprimary = true\nwatch_bump = false\n",
+                r = root.path().display()
+            ),
+        )
+        .unwrap();
+        let layout = Layout::new(root.path());
+        let r = resolve(&layout, None, "designer-mcp").unwrap();
+        let names: Vec<_> = r.reconciler.layers.iter().map(|l| l.registry_name.clone()).collect();
+        assert_eq!(names, vec!["base"], "watch_bump=false registry must be skipped");
     }
 
     #[test]
