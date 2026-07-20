@@ -13477,9 +13477,8 @@
   // between repos; `consumes` edges arc on the right between registries.
   // Node badges show primary / kind / trust / watch flags. Read-only;
   // live editing is a follow-up (mutations ride the token bar, Admin).
-  const TOPO_NW = 190; // node width (px)
-  const TOPO_RH = 64; // per-row height (px)
-  const TOPO_NH = 46; // node box height, for edge anchors
+  const TOPO_NW = 190; // node width (px), must match .topo-node width
+  const TOPO_NH = 48; // node box height, for edge anchors
 
   function topoRepoNode(r, x, y) {
     const w = r.watch || { upstream: true, cve: true, bump: true };
@@ -13524,6 +13523,37 @@
     );
   }
 
+  // Longest-path layer per node: layer = 1 + max(layer of its deps), a
+  // source (no deps) = 0. `depsOf(node)` lists the names this node sits
+  // ABOVE (a registry consumes; a repo floors-on). Ground-up: layer 0 is
+  // the foundation and is drawn at the BOTTOM. So a node is always above
+  // everything it depends on, and buildroots land oldest-lowest naturally.
+  function topoLayers(nodes, depsOf) {
+    const byName = {};
+    nodes.forEach((n) => (byName[n.name] = n));
+    const layer = {};
+    function calc(name, seen) {
+      if (layer[name] != null) return layer[name];
+      if (seen.has(name)) return 0; // cycle guard (validation prevents this)
+      seen.add(name);
+      const deps = depsOf(byName[name]).filter((dn) => byName[dn]);
+      const l = deps.length ? 1 + Math.max(...deps.map((dn) => calc(dn, seen))) : 0;
+      seen.delete(name);
+      return (layer[name] = l);
+    }
+    nodes.forEach((n) => calc(n.name, new Set()));
+    return layer;
+  }
+
+  // Within a layer, several nodes share a row: give each a horizontal slot.
+  function topoSlots(nodes, layerMap) {
+    const perLayer = {};
+    const slot = {};
+    nodes.forEach((n) => (perLayer[layerMap[n.name]] = perLayer[layerMap[n.name]] || []).push(n.name));
+    Object.values(perLayer).forEach((names) => names.forEach((nm, i) => (slot[nm] = i)));
+    return { slot, maxSlots: Math.max(1, ...Object.values(perLayer).map((a) => a.length)) };
+  }
+
   async function viewLayoutGraph() {
     let d;
     try {
@@ -13533,18 +13563,30 @@
     }
     const repos = d.repos || [];
     const regs = d.registries || [];
-    const colGap = 300;
-    const padX = 70;
+    const rowH = 88; // vertical pitch per layer
+    const slotGap = 18;
+    const colGap = 130;
+    const padX = 24;
     const padY = 24;
-    const leftX = padX;
-    const rightX = padX + TOPO_NW + colGap;
-    const repoY = {};
-    const regY = {};
-    repos.forEach((r, i) => (repoY[r.name] = padY + i * TOPO_RH));
-    regs.forEach((r, i) => (regY[r.name] = padY + i * TOPO_RH));
-    const height = padY + Math.max(repos.length, regs.length, 1) * TOPO_RH + padY;
-    const width = rightX + TOPO_NW + padX;
-    const cy = (yTop) => yTop + TOPO_NH / 2;
+
+    const regLayer = topoLayers(regs, (r) => r.consumes || []);
+    const repoLayer = topoLayers(repos, (r) => (r.buildroot_repo ? [r.buildroot_repo] : []));
+    const maxLayer = Math.max(0, ...Object.values(regLayer), ...Object.values(repoLayer));
+    const regS = topoSlots(regs, regLayer);
+    const repoS = topoSlots(repos, repoLayer);
+
+    // Registries LEFT, repos RIGHT.
+    const regBandX = padX;
+    const regBandW = regS.maxSlots * TOPO_NW + (regS.maxSlots - 1) * slotGap;
+    const repoBandX = regBandX + regBandW + colGap;
+    const repoBandW = repoS.maxSlots * TOPO_NW + (repoS.maxSlots - 1) * slotGap;
+    const width = repoBandX + repoBandW + padX;
+    const height = padY * 2 + maxLayer * rowH + TOPO_NH;
+
+    // Layer 0 at the bottom; higher layers rise.
+    const yTop = (name, lm) => padY + (maxLayer - lm[name]) * rowH;
+    const regX = (name) => regBandX + regS.slot[name] * (TOPO_NW + slotGap);
+    const repoX = (name) => repoBandX + repoS.slot[name] * (TOPO_NW + slotGap);
 
     const edges = [
       svg(
@@ -13565,46 +13607,46 @@
         ),
       ),
     ];
-    // realizes: repo (right edge) -> registry (left edge)
-    repos.forEach((r) => {
-      if (!r.realizes || regY[r.realizes] == null) return;
-      const y1 = cy(repoY[r.name]);
-      const y2 = cy(regY[r.realizes]);
-      const x1 = leftX + TOPO_NW;
+
+    // Vertical dependency edge: tail at the TOP of the lower (dep) node,
+    // head into the BOTTOM of the higher node.
+    const vedge = (lowX, lowTopY, highX, highBotY, cls) => {
+      const fx = lowX + TOPO_NW / 2;
+      const tx = highX + TOPO_NW / 2;
+      const midY = (lowTopY + highBotY) / 2;
       edges.push(
         svg("path", {
-          d: `M${x1},${y1} C${x1 + 90},${y1} ${rightX - 90},${y2} ${rightX},${y2}`,
-          class: `topo-edge realizes${r.primary ? " primary" : ""}`,
+          d: `M${fx},${lowTopY} C${fx},${midY} ${tx},${midY} ${tx},${highBotY}`,
+          class: `topo-edge ${cls}`,
           "marker-end": "url(#topo-arrow)",
         }),
       );
-    });
-    // consumes: registry -> registry, arced on the right
+    };
+    // consume: consumed registry (lower) -> consuming registry (higher)
     regs.forEach((r) =>
       (r.consumes || []).forEach((c) => {
-        if (regY[c] == null) return;
-        const y1 = cy(regY[r.name]);
-        const y2 = cy(regY[c]);
-        const x = rightX + TOPO_NW;
-        edges.push(
-          svg("path", {
-            d: `M${x},${y1} C${x + 55},${y1} ${x + 55},${y2} ${x},${y2}`,
-            class: "topo-edge consumes",
-            "marker-end": "url(#topo-arrow)",
-          }),
-        );
+        if (regLayer[c] == null) return;
+        vedge(regX(c), yTop(c, regLayer), regX(r.name), yTop(r.name, regLayer) + TOPO_NH, "consumes");
       }),
     );
-    // floor (buildroot_repo): repo -> repo, arced on the left
+    // floor: buildroot_repo (lower) -> the repo flooring on it (higher)
     repos.forEach((r) => {
-      if (!r.buildroot_repo || repoY[r.buildroot_repo] == null) return;
-      const y1 = cy(repoY[r.name]);
-      const y2 = cy(repoY[r.buildroot_repo]);
-      const x = leftX;
+      const f = r.buildroot_repo;
+      if (!f || repoLayer[f] == null) return;
+      vedge(repoX(f), yTop(f, repoLayer), repoX(r.name), yTop(r.name, repoLayer) + TOPO_NH, "floor");
+    });
+    // realizes: registry (left, right edge) -> repo (right, left edge)
+    repos.forEach((r) => {
+      if (!r.realizes || regLayer[r.realizes] == null) return;
+      const rgx = regX(r.realizes) + TOPO_NW;
+      const rgy = yTop(r.realizes, regLayer) + TOPO_NH / 2;
+      const rpx = repoX(r.name);
+      const rpy = yTop(r.name, repoLayer) + TOPO_NH / 2;
+      const dx = Math.max(40, (rpx - rgx) / 2);
       edges.push(
         svg("path", {
-          d: `M${x},${y1} C${x - 45},${y1} ${x - 45},${y2} ${x},${y2}`,
-          class: "topo-edge floor",
+          d: `M${rgx},${rgy} C${rgx + dx},${rgy} ${rpx - dx},${rpy} ${rpx},${rpy}`,
+          class: `topo-edge realizes${r.primary ? " primary" : ""}`,
           "marker-end": "url(#topo-arrow)",
         }),
       );
@@ -13612,8 +13654,8 @@
 
     const svgLayer = svg("svg", { class: "topo-edges", width, height }, ...edges);
     const nodes = [
-      ...regs.map((r) => topoRegNode(r, rightX, regY[r.name])),
-      ...repos.map((r) => topoRepoNode(r, leftX, repoY[r.name])),
+      ...regs.map((r) => topoRegNode(r, regX(r.name), yTop(r.name, regLayer))),
+      ...repos.map((r) => topoRepoNode(r, repoX(r.name), yTop(r.name, repoLayer))),
     ];
     const legend = h(
       "div",
@@ -13621,7 +13663,11 @@
       h("span", { class: "topo-key realizes" }, "realizes"),
       h("span", { class: "topo-key consumes" }, "consumes"),
       h("span", { class: "topo-key floor" }, "floor"),
-      h("span", { class: "topo-legend-count" }, `${repos.length} repos / ${regs.length} registries`),
+      h(
+        "span",
+        { class: "topo-legend-count" },
+        `${regs.length} registries / ${repos.length} repos -- foundation at bottom`,
+      ),
     );
     const canvas = h(
       "div",
