@@ -3336,6 +3336,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "recipe-bundle"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "sha2",
+ "tar",
+ "tempfile",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
