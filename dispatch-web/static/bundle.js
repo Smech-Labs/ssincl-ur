@@ -536,6 +536,92 @@
     ];
   }
 
+  // The block-resolution actions, in one canonical order everywhere a
+  // block is actionable: retry / mutate / abandon, destructive last.
+  // `opts.rule` appends the propose_rule button (the blocks table has
+  // room for it; the closure targets table does not). `opts.after`
+  // replaces the default in-place re-render.
+  function blockResolveButtons(blockId, opts) {
+    const o = opts || {};
+    const after = o.after;
+    const resolve = (body) =>
+      apiPost(`/designer/v1/blocks/${encodeURIComponent(blockId)}/resolve`, body);
+    const btns = [
+      decideBtn("retry", "ok", () => resolve({ instruction: "retry" }), after),
+      decideBtn("mutate", null, async () => {
+        const v = await modalForm({
+          title: "resolve block -- try_mutation",
+          submitLabel: "mutate",
+          fields: [
+            {
+              key: "mutation",
+              label: "TOML mutation body",
+              kind: "textarea",
+              required: true,
+              mono: true,
+            },
+          ],
+        });
+        if (!v) return false;
+        return resolve({ instruction: "try_mutation", mutation: v.mutation });
+      }, after),
+      decideBtn("abandon", "no", async () => {
+        const v = await modalForm({
+          title: "abandon target",
+          submitLabel: "abandon",
+          danger: true,
+          fields: [
+            {
+              key: "reason",
+              label: "reason",
+              required: true,
+              canned: ["completed work", "not needed", "superseded"],
+            },
+          ],
+        });
+        if (!v) return false;
+        return resolve({ instruction: "abandon", reason: v.reason });
+      }, after),
+    ];
+    if (o.rule) {
+      btns.push(decideBtn("rule", null, async () => {
+        const v = await modalForm({
+          title: "resolve block -- propose_rule",
+          submitLabel: "propose",
+          fields: [
+            { key: "slug", label: "slug", required: true, mono: true },
+            { key: "description", label: "description" },
+            {
+              key: "condition",
+              label: "condition (JSON)",
+              kind: "textarea",
+              rows: 4,
+              required: true,
+              mono: true,
+            },
+            {
+              key: "mutation",
+              label: "mutation",
+              kind: "textarea",
+              rows: 4,
+              required: true,
+              mono: true,
+            },
+          ],
+        });
+        if (!v) return false;
+        return resolve({
+          instruction: "propose_rule",
+          rule_slug: v.slug,
+          rule_description: v.description,
+          rule_condition: v.condition,
+          rule_mutation: v.mutation,
+        });
+      }, after));
+    }
+    return btns;
+  }
+
   // True for job states a build can still be cancelled from. Terminal
   // states (succeeded/failed/cancelled/skipped) have nothing to stop.
   function isCancellableState(s) {
@@ -5601,13 +5687,19 @@
             h(
               "td",
               { class: "actions" },
+              // A target is either awaiting approval (pending proposal)
+              // or wedged on an open block -- never both. `blocked_on`
+              // is cleared when the block resolves, so a non-null value
+              // means the block is still actionable from here.
               t.pending_proposal_id
                 ? proposalDecideButtons(
                     t.pending_proposal_id,
                     undefined,
                     PROPOSAL_DECIDE_TITLES,
                   )
-                : null,
+                : t.blocked_on
+                  ? blockResolveButtons(t.blocked_on)
+                  : null,
             ),
             h(
               "td",
@@ -6068,83 +6160,13 @@
             b.target_name || null,
             b.target_id ? `id=${b.target_id}` : null,
           ].filter(Boolean).join(" ");
-          const resolve = (body) =>
-            apiPost(`/designer/v1/blocks/${encodeURIComponent(b.id)}/resolve`, body);
           return h(
             "tr",
             null,
             h(
               "td",
               { class: "actions" },
-              decideBtn("retry", "ok", () => resolve({ instruction: "retry" })),
-              decideBtn("mutate", null, async () => {
-                const v = await modalForm({
-                  title: "resolve block -- try_mutation",
-                  submitLabel: "mutate",
-                  fields: [
-                    {
-                      key: "mutation",
-                      label: "TOML mutation body",
-                      kind: "textarea",
-                      required: true,
-                      mono: true,
-                    },
-                  ],
-                });
-                if (!v) return false;
-                return resolve({ instruction: "try_mutation", mutation: v.mutation });
-              }),
-              decideBtn("abandon", "no", async () => {
-                const v = await modalForm({
-                  title: "abandon target",
-                  submitLabel: "abandon",
-                  danger: true,
-                  fields: [
-                    {
-                      key: "reason",
-                      label: "reason",
-                      required: true,
-                      canned: ["completed work", "not needed", "superseded"],
-                    },
-                  ],
-                });
-                if (!v) return false;
-                return resolve({ instruction: "abandon", reason: v.reason });
-              }),
-              decideBtn("rule", null, async () => {
-                const v = await modalForm({
-                  title: "resolve block -- propose_rule",
-                  submitLabel: "propose",
-                  fields: [
-                    { key: "slug", label: "slug", required: true, mono: true },
-                    { key: "description", label: "description" },
-                    {
-                      key: "condition",
-                      label: "condition (JSON)",
-                      kind: "textarea",
-                      rows: 4,
-                      required: true,
-                      mono: true,
-                    },
-                    {
-                      key: "mutation",
-                      label: "mutation",
-                      kind: "textarea",
-                      rows: 4,
-                      required: true,
-                      mono: true,
-                    },
-                  ],
-                });
-                if (!v) return false;
-                return resolve({
-                  instruction: "propose_rule",
-                  rule_slug: v.slug,
-                  rule_description: v.description,
-                  rule_condition: v.condition,
-                  rule_mutation: v.mutation,
-                });
-              }),
+              ...blockResolveButtons(b.id, { rule: true }),
             ),
             h("td", null, fmtAgo(b.created_at)),
             h("td", { class: "kind" }, b.kind),
