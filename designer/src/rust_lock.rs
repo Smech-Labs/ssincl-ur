@@ -186,6 +186,31 @@ fn pkgconfig_deps_from_metadata(metadata: &Option<serde_json::Value>) -> Vec<Str
     modules.into_iter().map(|m| format!("pkgconfig:{m}")).collect()
 }
 
+/// pkg-config modules for crates that probe with the `pkg-config` crate
+/// directly (`pkg_config::Config::probe(...)` in their build script) instead of
+/// declaring `[package.metadata.system-deps]`. rust_plan reads metadata, not
+/// build.rs, so it cannot derive these -- the module is listed here by crate
+/// name. Empty for every crate not in the table (nearly all of them).
+fn pkgconfig_override(crate_name: &str) -> &'static [&'static str] {
+    match crate_name {
+        "yeslogic-fontconfig-sys" => &["fontconfig"],
+        _ => &[],
+    }
+}
+
+/// The `pkgconfig:<module>` build-deps for a crate: its
+/// `[package.metadata.system-deps]` modules plus any [`pkgconfig_override`] for
+/// a direct `pkg-config` user. Sorted + deduped; empty for a crate that is
+/// neither a system-deps `-sys` crate nor in the override table.
+fn pkgconfig_deps_for(crate_name: &str, metadata: &Option<serde_json::Value>) -> Vec<String> {
+    let mut deps: BTreeSet<String> =
+        pkgconfig_deps_from_metadata(metadata).into_iter().collect();
+    for m in pkgconfig_override(crate_name) {
+        deps.insert(format!("pkgconfig:{m}"));
+    }
+    deps.into_iter().collect()
+}
+
 /// Walk a `system-deps` JSON table collecting pkg-config module names. An entry
 /// is either a version string (`glib_2_0 = "2.64"` -> module = the key,
 /// system-deps' own default) or a table: a table carrying an explicit `name`
@@ -380,7 +405,7 @@ pub fn plan_from_metadata(
             features,
             host_only,
             dep_externs,
-            pkgconfig: pkgconfig_deps_from_metadata(&pkg.metadata),
+            pkgconfig: pkgconfig_deps_for(&pkg.name, &pkg.metadata),
             description: sanitize_meta(pkg.description.as_deref().unwrap_or_default()),
             homepage: sanitize_meta(
                 pkg.homepage.as_deref().or(pkg.repository.as_deref()).unwrap_or_default(),
@@ -912,6 +937,29 @@ mod tests {
         assert_eq!(
             pkgconfig_deps_from_metadata(&md),
             vec!["pkgconfig:glib_2_0".to_string(), "pkgconfig:x11".to_string()]
+        );
+    }
+
+    #[test]
+    fn pkgconfig_override_supplies_direct_pkg_config_users() {
+        // yeslogic-fontconfig-sys probes via the pkg-config crate, ships no
+        // [metadata.system-deps], so metadata alone yields nothing.
+        assert!(pkgconfig_deps_from_metadata(&None).is_empty());
+        assert_eq!(
+            pkgconfig_deps_for("yeslogic-fontconfig-sys", &None),
+            vec!["pkgconfig:fontconfig".to_string()]
+        );
+        // A crate not in the override table and with no metadata gets nothing.
+        assert!(pkgconfig_deps_for("serde", &None).is_empty());
+    }
+
+    #[test]
+    fn pkgconfig_deps_for_merges_metadata_and_override() {
+        // Metadata modules and an override module both land, sorted + deduped.
+        let md = Some(serde_json::json!({ "system-deps": { "freetype2": "2.0" } }));
+        assert_eq!(
+            pkgconfig_deps_for("yeslogic-fontconfig-sys", &md),
+            vec!["pkgconfig:fontconfig".to_string(), "pkgconfig:freetype2".to_string()]
         );
     }
 
