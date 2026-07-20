@@ -13448,15 +13448,178 @@
   // is the existing standalone view, unchanged; the per-view routes
   // (#/repos, #/catalog, ...) still resolve for deep links and detail
   // pages. The tab's own h1 doubles as the active-section heading.
+  // -- Topology node graph (read-only view of GET /api/v1/layout) -----
+  // Bipartite layout: repos in the left column, registries in the right,
+  // both in config order. `realizes` edges cross the middle (the primary
+  // realizer bolded); `floor` (buildroot_repo) edges arc on the left
+  // between repos; `consumes` edges arc on the right between registries.
+  // Node badges show primary / kind / trust / watch flags. Read-only;
+  // live editing is a follow-up (mutations ride the token bar, Admin).
+  const TOPO_NW = 190; // node width (px)
+  const TOPO_RH = 64; // per-row height (px)
+  const TOPO_NH = 46; // node box height, for edge anchors
+
+  function topoRepoNode(r, x, y) {
+    const w = r.watch || { upstream: true, cve: true, bump: true };
+    return h(
+      "div",
+      { class: "topo-node repo", style: `left:${x}px;top:${y}px` },
+      h("div", { class: "topo-name" }, r.name),
+      h(
+        "div",
+        { class: "topo-badges" },
+        r.primary ? h("span", { class: "topo-badge primary" }, "primary") : null,
+        h("span", { class: `topo-badge kind-${r.kind}` }, r.kind),
+        h(
+          "span",
+          {
+            class: `topo-badge ${r.trust.has_signing_key ? "signed" : "unsigned"}`,
+            title: r.trust.has_signing_key ? "has a signing key" : "no signing key (draft)",
+          },
+          r.trust.has_signing_key ? "key" : "no-key",
+        ),
+        h(
+          "span",
+          { class: "topo-watch", title: "watched by upstream / cve / bump (dim = off)" },
+          h("span", { class: w.upstream ? "on" : "off" }, "u"),
+          h("span", { class: w.cve ? "on" : "off" }, "c"),
+          h("span", { class: w.bump ? "on" : "off" }, "b"),
+        ),
+      ),
+    );
+  }
+
+  function topoRegNode(r, x, y) {
+    return h(
+      "div",
+      { class: "topo-node registry", style: `left:${x}px;top:${y}px` },
+      h("div", { class: "topo-name" }, r.name),
+      h(
+        "div",
+        { class: "topo-badges" },
+        h("span", { class: `topo-badge mode-${r.default_mode}` }, r.default_mode),
+      ),
+    );
+  }
+
+  async function viewLayoutGraph() {
+    let d;
+    try {
+      d = await api("/api/v1/layout");
+    } catch (e) {
+      return h("div", { class: "topo-graph-err" }, `failed to load /api/v1/layout: ${e.message}`);
+    }
+    const repos = d.repos || [];
+    const regs = d.registries || [];
+    const colGap = 300;
+    const padX = 70;
+    const padY = 24;
+    const leftX = padX;
+    const rightX = padX + TOPO_NW + colGap;
+    const repoY = {};
+    const regY = {};
+    repos.forEach((r, i) => (repoY[r.name] = padY + i * TOPO_RH));
+    regs.forEach((r, i) => (regY[r.name] = padY + i * TOPO_RH));
+    const height = padY + Math.max(repos.length, regs.length, 1) * TOPO_RH + padY;
+    const width = rightX + TOPO_NW + padX;
+    const cy = (yTop) => yTop + TOPO_NH / 2;
+
+    const edges = [
+      svg(
+        "defs",
+        null,
+        svg(
+          "marker",
+          {
+            id: "topo-arrow",
+            viewBox: "0 0 10 10",
+            refX: 8,
+            refY: 5,
+            markerWidth: 7,
+            markerHeight: 7,
+            orient: "auto-start-reverse",
+          },
+          svg("path", { d: "M0,0 L10,5 L0,10 z", class: "topo-arrowhead" }),
+        ),
+      ),
+    ];
+    // realizes: repo (right edge) -> registry (left edge)
+    repos.forEach((r) => {
+      if (!r.realizes || regY[r.realizes] == null) return;
+      const y1 = cy(repoY[r.name]);
+      const y2 = cy(regY[r.realizes]);
+      const x1 = leftX + TOPO_NW;
+      edges.push(
+        svg("path", {
+          d: `M${x1},${y1} C${x1 + 90},${y1} ${rightX - 90},${y2} ${rightX},${y2}`,
+          class: `topo-edge realizes${r.primary ? " primary" : ""}`,
+          "marker-end": "url(#topo-arrow)",
+        }),
+      );
+    });
+    // consumes: registry -> registry, arced on the right
+    regs.forEach((r) =>
+      (r.consumes || []).forEach((c) => {
+        if (regY[c] == null) return;
+        const y1 = cy(regY[r.name]);
+        const y2 = cy(regY[c]);
+        const x = rightX + TOPO_NW;
+        edges.push(
+          svg("path", {
+            d: `M${x},${y1} C${x + 55},${y1} ${x + 55},${y2} ${x},${y2}`,
+            class: "topo-edge consumes",
+            "marker-end": "url(#topo-arrow)",
+          }),
+        );
+      }),
+    );
+    // floor (buildroot_repo): repo -> repo, arced on the left
+    repos.forEach((r) => {
+      if (!r.buildroot_repo || repoY[r.buildroot_repo] == null) return;
+      const y1 = cy(repoY[r.name]);
+      const y2 = cy(repoY[r.buildroot_repo]);
+      const x = leftX;
+      edges.push(
+        svg("path", {
+          d: `M${x},${y1} C${x - 45},${y1} ${x - 45},${y2} ${x},${y2}`,
+          class: "topo-edge floor",
+          "marker-end": "url(#topo-arrow)",
+        }),
+      );
+    });
+
+    const svgLayer = svg("svg", { class: "topo-edges", width, height }, ...edges);
+    const nodes = [
+      ...regs.map((r) => topoRegNode(r, rightX, regY[r.name])),
+      ...repos.map((r) => topoRepoNode(r, leftX, repoY[r.name])),
+    ];
+    const legend = h(
+      "div",
+      { class: "topo-legend" },
+      h("span", { class: "topo-key realizes" }, "realizes"),
+      h("span", { class: "topo-key consumes" }, "consumes"),
+      h("span", { class: "topo-key floor" }, "floor"),
+      h("span", { class: "topo-legend-count" }, `${repos.length} repos / ${regs.length} registries`),
+    );
+    const canvas = h(
+      "div",
+      { class: "topo-canvas", style: `width:${width}px;height:${height}px` },
+      svgLayer,
+      ...nodes,
+    );
+    return h("div", { class: "topo-graph-wrap" }, legend, h("div", { class: "topo-scroll" }, canvas));
+  }
+
   async function viewTopology(query) {
     const tabs = [
+      ["graph", "graph", viewLayoutGraph],
       ["repos", "repos", viewRepos],
       ["catalog", "catalog", viewCatalog],
       ["stages", "stages", viewStages],
       ["trust", "trust", viewTrust],
       ["federation", "federation", viewFederation],
     ];
-    const want = (query && query.get("tab")) || "repos";
+    const want = (query && query.get("tab")) || "graph";
     const active = tabs.find((t) => t[0] === want) || tabs[0];
     const bar = h(
       "div",
