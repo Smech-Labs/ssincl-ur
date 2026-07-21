@@ -281,7 +281,6 @@ nav a:hover { text-decoration: underline; }
   padding: 6px 8px;
   background: var(--bg-panel);
   border: 1px solid var(--border);
-  border-left-width: 4px;
   border-radius: 6px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
   cursor: grab;
@@ -293,16 +292,17 @@ nav a:hover { text-decoration: underline; }
   z-index: 3;
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.18);
 }
-.topo-node.repo { border-left-color: var(--c-repo); }
-.topo-node.registry { border-left-color: var(--c-registry); }
+/* The name carries the node's class; nothing else needs to. */
 .topo-node .topo-name {
   font-weight: 600;
-  font-size: 13px;
-  color: var(--fg);
+  font-size: 15px;
+  line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.topo-node.repo .topo-name { color: var(--c-repo); }
+.topo-node.registry .topo-name { color: var(--c-registry); }
 .topo-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .topo-badge {
   font-size: 10px;
