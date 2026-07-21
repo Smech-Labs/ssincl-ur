@@ -62,6 +62,9 @@ fn main() -> std::process::ExitCode {
         "times" => libc::SYS_times,
         "restart_syscall" => libc::SYS_restart_syscall,
         "rt_sigsuspend" => libc::SYS_rt_sigsuspend,
+        // allowlisted in Minimal: must survive under Build (coreutils sort
+        // issues it at startup; a gap here SIGSYS-kills every `... | sort`)
+        "sched_getscheduler" => libc::SYS_sched_getscheduler,
         // benign + neither allowlisted nor denylisted: exercises the gap/TRAP tier
         "getcpu" => libc::SYS_getcpu,
         "semget" => libc::SYS_semget,

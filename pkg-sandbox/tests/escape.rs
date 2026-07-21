@@ -235,6 +235,44 @@ fn probe_dangerous_syscall_must_die(name: &str) {
 }
 
 #[cfg(target_arch = "x86_64")]
+fn probe_allowed_syscall_must_survive(name: &str) {
+    if !userns_available() {
+        eprintln!("skipping {name}: unprivileged userns not available");
+        return;
+    }
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = build_spec();
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg(name)).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+
+    assert!(
+        stdout.contains("probe_returned"),
+        "probe({name}) was killed before returning -- syscall is not allowlisted; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert_ne!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "probe({name}) died with SIGSYS -- allowlist gap; stdout={stdout:?} stderr={stderr:?}",
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn sched_getscheduler_under_build_survives() {
+    // Regression: coreutils sort (glibc 2.43 nproc path) calls
+    // sched_getscheduler at startup. A gap here TRAPs sort with SIGSYS, which
+    // silently empties `... | sort` pipelines (git's generate-cmdlist.sh).
+    probe_allowed_syscall_must_survive("sched_getscheduler");
+}
+
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn kexec_load_under_build_is_killed_by_seccomp() {
     probe_dangerous_syscall_must_die("kexec_load");
