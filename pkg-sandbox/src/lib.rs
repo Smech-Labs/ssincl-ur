@@ -14,10 +14,12 @@
 //! `SECCOMP_RET_KILL_PROCESS`. The launcher pipes and captures the child's
 //! stdout/stderr into `Output`; stdin is wired to /dev/null.
 //!
-//! Crate-level safety policy: unsafe is `deny`'d everywhere except inside
-//! `run`, which calls `unshare(2)`, writes `/proc/self/uid_map`, and uses
-//! `Command::pre_exec`. That module locally allows unsafe and isolates it
-//! to a small, audited surface.
+//! Crate-level safety policy: unsafe is `deny`'d everywhere except three
+//! modules that locally allow it and isolate it to a small, audited surface:
+//! `run` (`unshare(2)`, `/proc/self/uid_map`, `Command::pre_exec`),
+//! `landlock_apply` (the `landlock_*` syscalls and `open(O_PATH)` the child
+//! issues post-fork), and `netns_loopback` (raw netlink `socket`/`send`/
+//! `recv` to bring `lo` up).
 
 mod error;
 mod landlock_apply;

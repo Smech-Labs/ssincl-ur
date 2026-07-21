@@ -195,7 +195,10 @@ where
 
     let uid_map_bytes = format_idmap(&spec.uid_map.uid_ranges).into_bytes();
     let gid_map_bytes = format_idmap(&spec.uid_map.gid_ranges).into_bytes();
-    let fs_allow = spec.fs_allow.clone();
+    // Resolve fs rules to raw landlock flags + NUL-terminated paths in the
+    // parent; the child's pre_exec builds the ruleset with syscalls only, so
+    // no allocation crosses the fork (run.rs async-signal-safety invariant).
+    let landlock_plan = landlock_apply::plan(&spec.fs_allow);
     let net_mode = spec.net;
     // Raw hostname bytes (no NUL: sethostname takes an explicit length),
     // pre-allocated before fork so pre_exec stays async-signal-safe.
@@ -306,7 +309,7 @@ where
                         return Err(std::io::Error::last_os_error());
                     }
                 }
-                landlock_apply::apply(&fs_allow)?;
+                landlock_apply::apply(&landlock_plan)?;
                 seccomp_apply::apply(&seccomp_bpf)?;
                 Ok(())
             });
@@ -331,7 +334,7 @@ where
                         return Err(std::io::Error::last_os_error());
                     }
                 }
-                landlock_apply::apply(&fs_allow)?;
+                landlock_apply::apply(&landlock_plan)?;
                 seccomp_apply::apply(&seccomp_bpf)?;
                 Ok(())
             });

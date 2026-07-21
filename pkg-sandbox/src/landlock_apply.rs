@@ -1,9 +1,16 @@
 //! Landlock filesystem isolation.
 //!
-//! Builds a landlock ruleset from `SandboxSpec.fs_allow` and applies it to
-//! the current process inside `pre_exec`, after userns setup and before
-//! exec. Landlock restrictions are inherited across exec and across forks,
-//! so they stick on the launched program and any of its descendants.
+//! Split across the fork boundary. `plan()` runs in the parent (allocation
+//! is fine there) and turns `SandboxSpec.fs_allow` into raw landlock flag
+//! values plus NUL-terminated path bytes; the flag values come from the
+//! `landlock` crate so the security-relevant mapping stays audited in one
+//! place. `apply()` runs in the child inside `pre_exec`, after userns setup
+//! and pivot_root and before exec, and builds the ruleset with landlock
+//! syscalls only -- no heap allocation, no locks, honoring run.rs's
+//! async-signal-safety invariant. The path fds are opened in the child so
+//! they resolve against the post-pivot mount namespace, not the host root.
+//! Landlock restrictions are inherited across exec and across forks, so they
+//! stick on the launched program and any of its descendants.
 //!
 //! Mapping `FsAccess { read, write, execute }` to landlock flags:
 //!
@@ -12,48 +19,142 @@
 //!   MAKE_REG + MAKE_DIR + MAKE_SYM + TRUNCATE on V3)
 //! - `execute` -> `AccessFs::Execute`
 //!
-//! ABI is currently fixed at V3 (kernel 6.2+). Older kernels return
-//! `RulesetStatus::NotEnforced`, which we surface as a typed error rather
-//! than silently letting the launcher run unsandboxed.
+//! ABI is currently fixed at V3 (kernel 6.2+). Older kernels fail
+//! `landlock_create_ruleset` with ENOSYS, which we surface as a typed error
+//! rather than silently letting the launcher run unsandboxed.
 
 #![allow(unsafe_code)]
 
-use landlock::{
-    ABI, Access, AccessFs, BitFlags, PathBeneath, PathFd, Ruleset, RulesetAttr,
-    RulesetCreatedAttr, RulesetStatus,
-};
+use std::os::unix::ffi::OsStrExt;
+
+use landlock::{ABI, Access, AccessFs, BitFlags};
 
 use crate::{FsAccess, FsRule};
 
 const ABI_TARGET: ABI = ABI::V3;
+const LANDLOCK_RULE_PATH_BENEATH: libc::c_int = 1;
 
-pub fn apply(rules: &[FsRule]) -> std::io::Result<()> {
-    let access_all = AccessFs::from_all(ABI_TARGET);
+#[repr(C)]
+struct RulesetAttr {
+    handled_access_fs: u64,
+    handled_access_net: u64,
+}
 
-    let mut created = Ruleset::default()
-        .handle_access(access_all)
-        .map_err(io)?
-        .create()
-        .map_err(io)?;
+#[repr(C, packed)]
+struct PathBeneathAttr {
+    allowed_access: u64,
+    parent_fd: i32,
+}
 
+/// One resolved fs rule: a NUL-terminated path (opened in the child) and the
+/// landlock access bitmask that path is granted.
+pub struct PlannedRule {
+    path: Vec<u8>,
+    access: u64,
+}
+
+/// Everything the child needs to build the ruleset without allocating.
+pub struct LandlockPlan {
+    handled: u64,
+    /// Access rights valid on a non-directory. Directory-only rights on a
+    /// regular file make `landlock_add_rule` return EINVAL, so the child
+    /// masks a file rule's access down to this before adding it -- matching
+    /// the landlock crate's ACCESS_FILE reduction.
+    file_mask: u64,
+    rules: Vec<PlannedRule>,
+}
+
+/// Parent-side: compute flag values and NUL-terminate paths. Rules whose
+/// access maps to no landlock flag are dropped here so the child never opens
+/// a fd it would not add.
+pub fn plan(rules: &[FsRule]) -> LandlockPlan {
+    let handled = AccessFs::from_all(ABI_TARGET).bits();
+    let file_mask = AccessFs::from_file(ABI_TARGET).bits();
+    let mut planned = Vec::new();
     for rule in rules {
         let access = build_access(rule.access);
         if access.is_empty() {
             continue;
         }
-        let path_fd = PathFd::new(&rule.path).map_err(io)?;
-        created = created
-            .add_rule(PathBeneath::new(path_fd, access))
-            .map_err(io)?;
+        let mut path = rule.path.as_os_str().as_bytes().to_vec();
+        path.push(0);
+        planned.push(PlannedRule { path, access: access.bits() });
+    }
+    LandlockPlan { handled, file_mask, rules: planned }
+}
+
+/// Child-side: build and enforce the ruleset with syscalls only. Runs even
+/// when `plan.rules` is empty -- an empty ruleset is the default-deny that
+/// makes exec of a non-allowed binary fail.
+pub fn apply(plan: &LandlockPlan) -> std::io::Result<()> {
+    let attr = RulesetAttr { handled_access_fs: plan.handled, handled_access_net: 0 };
+    let ruleset_fd = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            &attr as *const RulesetAttr,
+            std::mem::size_of::<RulesetAttr>(),
+            0,
+        )
+    };
+    if ruleset_fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let ruleset_fd = ruleset_fd as libc::c_int;
+
+    for rule in &plan.rules {
+        let parent_fd =
+            unsafe { libc::open(rule.path.as_ptr() as *const libc::c_char, libc::O_PATH | libc::O_CLOEXEC) };
+        if parent_fd < 0 {
+            let e = std::io::Error::last_os_error();
+            unsafe { libc::close(ruleset_fd) };
+            return Err(e);
+        }
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(parent_fd, &mut st) } != 0 {
+            let e = std::io::Error::last_os_error();
+            unsafe { libc::close(parent_fd) };
+            unsafe { libc::close(ruleset_fd) };
+            return Err(e);
+        }
+        let mut access = rule.access;
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+            access &= plan.file_mask;
+        }
+        if access == 0 {
+            unsafe { libc::close(parent_fd) };
+            continue;
+        }
+        let pb = PathBeneathAttr { allowed_access: access, parent_fd };
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_add_rule,
+                ruleset_fd,
+                LANDLOCK_RULE_PATH_BENEATH,
+                &pb as *const PathBeneathAttr,
+                0,
+            )
+        };
+        let add_err = (rc != 0).then(std::io::Error::last_os_error);
+        unsafe { libc::close(parent_fd) };
+        if let Some(e) = add_err {
+            unsafe { libc::close(ruleset_fd) };
+            return Err(e);
+        }
     }
 
-    let status = created.restrict_self().map_err(io)?;
-    match status.ruleset {
-        RulesetStatus::FullyEnforced | RulesetStatus::PartiallyEnforced => Ok(()),
-        RulesetStatus::NotEnforced => Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "landlock not enforced (kernel does not support landlock ABI v1+)",
-        )),
+    // restrict_self requires NO_NEW_PRIVS; the landlock crate set it for us
+    // before, the raw path must set it explicitly.
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+        let e = std::io::Error::last_os_error();
+        unsafe { libc::close(ruleset_fd) };
+        return Err(e);
+    }
+    let rc = unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset_fd, 0) };
+    let restrict_err = (rc != 0).then(std::io::Error::last_os_error);
+    unsafe { libc::close(ruleset_fd) };
+    match restrict_err {
+        Some(e) => Err(e),
+        None => Ok(()),
     }
 }
 
@@ -69,8 +170,4 @@ fn build_access(access: FsAccess) -> BitFlags<AccessFs> {
         flags |= BitFlags::from(AccessFs::Execute);
     }
     flags
-}
-
-fn io<E: std::fmt::Display>(e: E) -> std::io::Error {
-    std::io::Error::other(e.to_string())
 }
