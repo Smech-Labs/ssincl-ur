@@ -732,6 +732,162 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
     );
 }
 
+/// The batch endpoint exists for edits with no legal intermediate. Moving a
+/// registry's primary from one repo to a NEW repo needs three ops; every
+/// prefix of them is invalid (a second primary, then two primaries, then a
+/// primary-less registry), so applying them one at a time is impossible no
+/// matter the order. As one batch only the final state is validated.
+#[tokio::test]
+async fn batch_applies_edits_with_no_legal_intermediate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let registries = vec![RegistryConfig {
+        name: "base".into(),
+        git_url: "file:///r/base".into(),
+        local_path: tmp.path().join("r/base"),
+        default_mode: BuildMode::Release,
+        buildroot_repo: None,
+        consumes: Vec::new(),
+    }];
+    let repo = |name: &str, primary: bool, realizes: Option<&str>| StageRepoConfig {
+        watch_upstream: true,
+        watch_cve: true,
+        watch_bump: true,
+        name: name.into(),
+        root: tmp.path().join("repo").join(name),
+        url: None,
+        trust_root_path: tmp.path().join("t").join(format!("{name}.root.json")),
+        retention_days: 30,
+        kind: dispatcher::StageRepoKind::Native,
+        signing_key_seed_hex: None,
+        realizes: realizes.map(Into::into),
+        primary,
+        buildroot_repo: None,
+    };
+    let scheduler = Arc::new(LocalScheduler::new(
+        registries.clone(),
+        Vec::new(),
+        store.clone() as Arc<dyn StateStore>,
+    ));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        topology: Arc::new(RwLock::new(Topology {
+            registries,
+            // Base realizes base as primary; NewBase exists but is detached.
+            stage_repos: vec![repo("Base", true, Some("base")), repo("NewBase", false, None)],
+        })),
+        layout: Arc::new(LayoutControl::new(None)),
+        converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
+        search_index: None,
+        state_dir,
+    };
+
+    let post = |uri: &'static str, body: String| {
+        let (name, value) = auth_header(Role::Admin);
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(name, value)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+
+    // Each op alone is rejected, in either order: attaching NewBase as
+    // primary makes two primaries; demoting Base first leaves none.
+    let (status, _) = send(
+        routes(app_state.clone()),
+        post(
+            "/api/v1/layout/batch",
+            r#"{"ops":[{"op":"patch-repo","name":"NewBase","patch":{"realizes":"base","primary":true}}]}"#
+                .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "two primaries must be rejected");
+
+    let (status, _) = send(
+        routes(app_state.clone()),
+        post(
+            "/api/v1/layout/batch",
+            r#"{"ops":[{"op":"patch-repo","name":"Base","patch":{"primary":false}}]}"#.to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "zero primaries must be rejected");
+
+    // Together, as one transition: legal.
+    let (status, body) = send(
+        routes(app_state.clone()),
+        post(
+            "/api/v1/layout/batch",
+            r#"{"ops":[
+                {"op":"patch-repo","name":"NewBase","patch":{"realizes":"base"}},
+                {"op":"patch-repo","name":"Base","patch":{"realizes":null,"primary":false}},
+                {"op":"set-primary","registry":"base","repo":"NewBase"}
+            ]}"#
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    {
+        let t = app_state.topology.read().unwrap();
+        let base = t.stage_repos.iter().find(|s| s.name == "Base").unwrap();
+        let newbase = t.stage_repos.iter().find(|s| s.name == "NewBase").unwrap();
+        assert_eq!(base.realizes, None);
+        assert!(!base.primary);
+        assert_eq!(newbase.realizes.as_deref(), Some("base"));
+        assert!(newbase.primary);
+    }
+
+    // All-or-nothing: a batch whose LAST op fails leaves nothing behind, even
+    // though the earlier ops mutated the candidate.
+    let (status, _) = send(
+        routes(app_state.clone()),
+        post(
+            "/api/v1/layout/batch",
+            r#"{"ops":[
+                {"op":"patch-repo","name":"NewBase","patch":{"kind":"seed"}},
+                {"op":"patch-repo","name":"Nonexistent","patch":{"primary":true}}
+            ]}"#
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        app_state
+            .topology
+            .read()
+            .unwrap()
+            .stage_repos
+            .iter()
+            .find(|s| s.name == "NewBase")
+            .unwrap()
+            .kind,
+        dispatcher::StageRepoKind::Native,
+        "a failed batch must not half-apply"
+    );
+}
+
 #[tokio::test]
 async fn patch_repo_persists_to_the_worker_facing_config_file() {
     use dispatcher::{LayoutControl, LayoutWriter, Topology, load_config};

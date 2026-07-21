@@ -114,6 +114,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/runs/{id}", get(get_run))
         .route("/api/v1/layout", get(get_layout))
         .route("/api/v1/layout/audit", get(layout_audit))
+        .route("/api/v1/layout/batch", post(layout_batch))
         .route("/api/v1/layout/registries", post(create_registry))
         .route(
             "/api/v1/layout/registries/{name}",
@@ -1701,27 +1702,35 @@ async fn patch_registry(
     let _guard = app.layout.lock.lock().await;
 
     let mut candidate = app.topology().clone();
-    {
-        let reg = candidate
-            .registries
-            .iter_mut()
-            .find(|r| r.name == name)
-            .ok_or_else(|| {
-                ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("registry {name}"))
-            })?;
-        if let Some(c) = patch.consumes {
-            reg.consumes = c;
-        }
-        if let Some(m) = patch.default_mode {
-            reg.default_mode = m;
-        }
-        if let Some(b) = patch.buildroot_repo {
-            reg.buildroot_repo = b;
-        }
-    }
+    mutate_registry(&mut candidate, &name, patch)?;
 
     apply_topology(&app, candidate, &claims, "layout-patch-registry", &format!("registry/{name}"))
         .await
+}
+
+/// Apply one registry patch to a candidate topology. See `mutate_repo`.
+fn mutate_registry(
+    candidate: &mut crate::config::Topology,
+    name: &str,
+    patch: RegistryPatch,
+) -> Result<(), ApiErr> {
+    let reg = candidate
+        .registries
+        .iter_mut()
+        .find(|r| r.name == name)
+        .ok_or_else(|| {
+            ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("registry {name}"))
+        })?;
+    if let Some(c) = patch.consumes {
+        reg.consumes = c;
+    }
+    if let Some(m) = patch.default_mode {
+        reg.default_mode = m;
+    }
+    if let Some(b) = patch.buildroot_repo {
+        reg.buildroot_repo = b;
+    }
+    Ok(())
 }
 
 /// Sparse patch of one stage repo's routing. A present field is applied;
@@ -1766,38 +1775,48 @@ async fn patch_repo(
     let _guard = app.layout.lock.lock().await;
 
     let mut candidate = app.topology().clone();
-    {
-        let repo = candidate
-            .stage_repos
-            .iter_mut()
-            .find(|s| s.name == name)
-            .ok_or_else(|| {
-                ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("stage repo {name}"))
-            })?;
-        if let Some(r) = patch.realizes {
-            repo.realizes = r;
-        }
-        if let Some(p) = patch.primary {
-            repo.primary = p;
-        }
-        if let Some(b) = patch.buildroot_repo {
-            repo.buildroot_repo = b;
-        }
-        if let Some(k) = patch.kind {
-            repo.kind = k;
-        }
-        if let Some(w) = patch.watch_upstream {
-            repo.watch_upstream = w;
-        }
-        if let Some(w) = patch.watch_cve {
-            repo.watch_cve = w;
-        }
-        if let Some(w) = patch.watch_bump {
-            repo.watch_bump = w;
-        }
-    }
+    mutate_repo(&mut candidate, &name, patch)?;
 
     apply_topology(&app, candidate, &claims, "layout-patch-repo", &format!("repo/{name}")).await
+}
+
+/// Apply one repo patch to a candidate topology. Split out from the handler
+/// so the batch endpoint can fold several mutations into a single candidate
+/// and validate once at the end.
+fn mutate_repo(
+    candidate: &mut crate::config::Topology,
+    name: &str,
+    patch: RepoPatch,
+) -> Result<(), ApiErr> {
+    let repo = candidate
+        .stage_repos
+        .iter_mut()
+        .find(|s| s.name == name)
+        .ok_or_else(|| {
+            ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("stage repo {name}"))
+        })?;
+    if let Some(r) = patch.realizes {
+        repo.realizes = r;
+    }
+    if let Some(p) = patch.primary {
+        repo.primary = p;
+    }
+    if let Some(b) = patch.buildroot_repo {
+        repo.buildroot_repo = b;
+    }
+    if let Some(k) = patch.kind {
+        repo.kind = k;
+    }
+    if let Some(w) = patch.watch_upstream {
+        repo.watch_upstream = w;
+    }
+    if let Some(w) = patch.watch_cve {
+        repo.watch_cve = w;
+    }
+    if let Some(w) = patch.watch_bump {
+        repo.watch_bump = w;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1822,24 +1841,105 @@ async fn set_primary(
 
     let _guard = app.layout.lock.lock().await;
     let mut candidate = app.topology().clone();
+    mutate_set_primary(&mut candidate, &name, &req.repo)?;
+    apply_topology(&app, candidate, &claims, "layout-set-primary", &format!("registry/{name}")).await
+}
 
+/// Make `repo` the sole primary realizer of `registry` in a candidate
+/// topology. See `mutate_repo`.
+fn mutate_set_primary(
+    candidate: &mut crate::config::Topology,
+    registry: &str,
+    repo: &str,
+) -> Result<(), ApiErr> {
     if !candidate
         .stage_repos
         .iter()
-        .any(|s| s.name == req.repo && s.realizes.as_deref() == Some(name.as_str()))
+        .any(|s| s.name == repo && s.realizes.as_deref() == Some(registry))
     {
         return Err(ApiErr::new(
             StatusCode::NOT_FOUND,
             ERR_NOT_FOUND,
-            format!("stage repo {} does not realize registry {name}", req.repo),
+            format!("stage repo {repo} does not realize registry {registry}"),
         ));
     }
     for s in &mut candidate.stage_repos {
-        if s.realizes.as_deref() == Some(name.as_str()) {
-            s.primary = s.name == req.repo;
+        if s.realizes.as_deref() == Some(registry) {
+            s.primary = s.name == repo;
         }
     }
-    apply_topology(&app, candidate, &claims, "layout-set-primary", &format!("registry/{name}")).await
+    Ok(())
+}
+
+/// One staged edit in a batch.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+enum LayoutOp {
+    PatchRepo { name: String, patch: RepoPatch },
+    PatchRegistry { name: String, patch: RegistryPatch },
+    SetPrimary { registry: String, repo: String },
+}
+
+impl LayoutOp {
+    /// (registry, repo) this op touches, for the per-op scope check.
+    fn scope(&self) -> (Option<&str>, Option<&str>) {
+        match self {
+            LayoutOp::PatchRepo { name, .. } => (None, Some(name.as_str())),
+            LayoutOp::PatchRegistry { name, .. } => (Some(name.as_str()), None),
+            LayoutOp::SetPrimary { registry, .. } => (Some(registry.as_str()), None),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct LayoutBatch {
+    ops: Vec<LayoutOp>,
+}
+
+/// POST /api/v1/layout/batch -- apply several edits as ONE transition.
+///
+/// The point is atomicity, not convenience. Every single-op endpoint
+/// validates the whole topology, so a sequence of individually-valid edits
+/// can still be impossible to express one at a time: repointing a primary
+/// passes through both-primary and zero-primary, and each is rejected on its
+/// own. Folding the ops into one candidate and validating once at the end
+/// means only the FINAL state has to be legal -- intermediates never exist.
+///
+/// It also means a staged edit set cannot half-land: either every op applies
+/// or none does, leaving one audit entry rather than a partial trail.
+/// role = Admin, scoped per op.
+async fn layout_batch(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<LayoutBatch>,
+) -> Result<Json<LayoutSnapshot>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Admin)?;
+    if req.ops.is_empty() {
+        return Err(ApiErr::new(
+            StatusCode::BAD_REQUEST,
+            ERR_BAD_REQUEST,
+            "batch has no ops".to_string(),
+        ));
+    }
+    for op in &req.ops {
+        let (registry, repo) = op.scope();
+        require_scope(&app, &claims, registry, repo)?;
+    }
+
+    let _guard = app.layout.lock.lock().await;
+    let mut candidate = app.topology().clone();
+    for op in req.ops {
+        match op {
+            LayoutOp::PatchRepo { name, patch } => mutate_repo(&mut candidate, &name, patch)?,
+            LayoutOp::PatchRegistry { name, patch } => {
+                mutate_registry(&mut candidate, &name, patch)?
+            }
+            LayoutOp::SetPrimary { registry, repo } => {
+                mutate_set_primary(&mut candidate, &registry, &repo)?
+            }
+        }
+    }
+    apply_topology(&app, candidate, &claims, "layout-batch", "topology").await
 }
 
 /// Create a stage repo. Trust material is not accepted: the node is born a
