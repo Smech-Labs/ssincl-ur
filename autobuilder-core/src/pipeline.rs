@@ -358,7 +358,7 @@ pub fn run_with_progress(
         &identity.version,
         &identity.release.to_string(),
     );
-    let plans = collect_build_plans(
+    let mut plans = collect_build_plans(
         &selected,
         tree,
         &config.work_root,
@@ -366,6 +366,7 @@ pub fn run_with_progress(
         source_date_epoch,
         rust_toolchain_version(&config.closure_manifests),
     );
+    append_post_install_phases(&mut plans, &tree.overrides.build.post_install);
 
     if allow_multiple {
         check_owned_files_overlap(&selected, &target_root)?;
@@ -2478,6 +2479,27 @@ fn rust_toolchain_version(closure_manifests: &[Manifest]) -> String {
         .unwrap_or_default()
 }
 
+/// Append recipe `[build] post_install` snippets to the winning probe's
+/// plan as extra `Phase::Install` steps. Each runs `sh -c <snippet>` at the
+/// source root with `DESTDIR` set, letting a recipe orchestrate a second
+/// tool to populate the package without any probe learning about it. Under
+/// best-probe-wins there is exactly one plan; when several probes run
+/// (`allow_multiple`), the snippets attach to the last plan so they execute
+/// once, after the final probe's install.
+fn append_post_install_phases(plans: &mut [ProbePlan], snippets: &[String]) {
+    if snippets.is_empty() {
+        return;
+    }
+    let Some(pp) = plans.last_mut() else {
+        return;
+    };
+    for snippet in snippets {
+        pp.plan.phases.push(Phase::Install(
+            pkg_build::Command::new("/bin/sh").arg("-c").arg(snippet),
+        ));
+    }
+}
+
 fn collect_build_plans(
     applying: &[&dyn Probe],
     tree: &UpstreamTree,
@@ -4204,6 +4226,54 @@ mod mutant_coverage_tests {
     fn render_phase_cmd_joins_program_and_args() {
         let phase = Phase::Build(Command::new("/usr/bin/make").arg("-j4").arg("V=1"));
         assert_eq!(render_phase_cmd(&phase), "/usr/bin/make -j4 V=1");
+    }
+
+    fn probe_plan_with_build() -> ProbePlan {
+        ProbePlan {
+            probe: "rustcrate".to_string(),
+            plan: pkg_build::BuildPlan {
+                source_tree: PathBuf::from("/build"),
+                phases: vec![Phase::Build(Command::new("/usr/bin/rustc"))],
+                env: Vec::new(),
+                net: pkg_build::NetMode::None,
+                sysroot: None,
+                work_dir: Some(PathBuf::from("/build")),
+            },
+            check_command: None,
+        }
+    }
+
+    #[test]
+    fn append_post_install_adds_sh_install_phases_to_last_plan() {
+        let mut plans = vec![probe_plan_with_build()];
+        append_post_install_phases(
+            &mut plans,
+            &["meson setup _b".to_string(), "install -Dm644 a b".to_string()],
+        );
+        let phases = &plans[0].plan.phases;
+        assert_eq!(phases.len(), 3, "build phase + two appended installs");
+        for (phase, snippet) in phases[1..].iter().zip(["meson setup _b", "install -Dm644 a b"]) {
+            let Phase::Install(c) = phase else {
+                panic!("expected Install phase, got {}", phase.name());
+            };
+            assert_eq!(c.program, PathBuf::from("/bin/sh"));
+            assert_eq!(c.args, vec!["-c".to_string(), snippet.to_string()]);
+        }
+    }
+
+    #[test]
+    fn append_post_install_empty_is_noop() {
+        let mut plans = vec![probe_plan_with_build()];
+        append_post_install_phases(&mut plans, &[]);
+        assert_eq!(plans[0].plan.phases.len(), 1);
+    }
+
+    #[test]
+    fn append_post_install_targets_last_plan_only() {
+        let mut plans = vec![probe_plan_with_build(), probe_plan_with_build()];
+        append_post_install_phases(&mut plans, &["gen".to_string()]);
+        assert_eq!(plans[0].plan.phases.len(), 1, "first plan untouched");
+        assert_eq!(plans[1].plan.phases.len(), 2, "snippet appended to last plan");
     }
 
     #[test]

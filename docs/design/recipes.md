@@ -521,6 +521,22 @@ autotools = ["--disable-multilib", "--enable-languages=c,c++"]
 #   misdetect a feature -- the libgcrypt-without-mlock class); pin
 #   "softgap"/"errno" on a noisy test suite that would otherwise flood the
 #   host with coredumps. See pkg-sandbox's SeccompDenyAction.
+# post_install (array of shell snippets, default empty): extra install
+#   phases appended AFTER the winning probe's own build+install. Each
+#   entry runs `sh -c <snippet>` in the sandbox at the source root
+#   (`/build`), with the network off and `DESTDIR` set to the staging
+#   tree -- so a snippet can drop files into the package that the probe
+#   does not itself produce. The orchestrator runs the strings verbatim
+#   and learns nothing about their content: the escape hatch for
+#   orchestrating a SECOND tool alongside the probe without teaching a
+#   probe about it. Canonical use: run `meson setup` config-only to emit
+#   C headers and a pkg-config `.pc` next to a rustcrate-built cdylib,
+#   e.g. `install -Dm644 _b/.../foo.pc "$DESTDIR/usr/lib/pkgconfig/foo.pc"`.
+#   Reproducibility still applies -- a snippet that bakes host paths or
+#   timestamps into delivered files fails the repro gate like any other
+#   build step. Blank entries are rejected at parse time. Under
+#   best-probe-wins there is one plan; with `[probes] allow_multiple` the
+#   snippets attach to the last probe's plan so they run once.
 serial = true
 timeout_secs = 172800
 hardening = false

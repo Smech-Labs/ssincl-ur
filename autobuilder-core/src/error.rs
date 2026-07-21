@@ -146,6 +146,9 @@ pub enum Error {
     #[error("recipe.toml: [build].makefile must be a non-empty filename")]
     BuildMakefileEmpty,
 
+    #[error("recipe.toml: [build].post_install entries must be non-empty shell snippets")]
+    BuildPostInstallEmpty,
+
     #[error("recipe.toml: [check].command must be a non-empty program path")]
     CheckCommandEmpty,
 

@@ -282,6 +282,17 @@ pub struct BuildSection {
     /// license (e.g. spdx's `src/text/licenses/`), exclude it so discovery
     /// neither mis-aggregates it nor installs it under pkg-licenses.
     pub license_scan_exclude: Vec<String>,
+    /// Recipe-supplied shell snippets appended as extra install phases
+    /// after the winning probe's own build+install. Each runs `sh -c
+    /// <snippet>` in the sandbox at the source root (`/build`), with net
+    /// off and `DESTDIR` set to the probe's staging tree -- so a snippet
+    /// can populate the package with files the probe does not itself
+    /// produce. The orchestrator runs the strings verbatim and learns
+    /// nothing about their content: the escape hatch for orchestrating a
+    /// second tool (e.g. running `meson setup` config-only to emit C
+    /// headers and a `.pc` alongside a rustcrate-built cdylib) without
+    /// teaching a probe about it. See docs/design/recipes.md.
+    pub post_install: Vec<String>,
 }
 
 impl Default for BuildSection {
@@ -294,6 +305,7 @@ impl Default for BuildSection {
             subdir: None,
             seccomp: None,
             license_scan_exclude: Vec::new(),
+            post_install: Vec::new(),
         }
     }
 }
@@ -642,6 +654,9 @@ struct RawBuild {
     /// Glob list of source-tree-relative paths excluded from license discovery.
     #[serde(default)]
     license_scan_exclude: Vec<String>,
+    /// Shell snippets appended as extra install phases after the winning probe.
+    #[serde(default)]
+    post_install: Vec<String>,
 }
 
 impl Default for RawBuild {
@@ -654,6 +669,7 @@ impl Default for RawBuild {
             subdir: None,
             seccomp: None,
             license_scan_exclude: Vec::new(),
+            post_install: Vec::new(),
         }
     }
 }
@@ -818,6 +834,9 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             return Err(Error::BuildMakefileEmpty);
         }
     }
+    if raw.build.post_install.iter().any(|s| s.trim().is_empty()) {
+        return Err(Error::BuildPostInstallEmpty);
+    }
     if let Some(sd) = &raw.build.subdir {
         let p = std::path::Path::new(sd);
         let bad = sd.is_empty()
@@ -979,6 +998,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             subdir: raw.build.subdir,
             seccomp: raw.build.seccomp,
             license_scan_exclude: raw.build.license_scan_exclude,
+            post_install: raw.build.post_install,
         },
         check: CheckSection {
             enabled: raw.check.enabled,
@@ -2438,6 +2458,63 @@ makefile = ""
             ),
         );
         assert!(matches!(parse_recipe(&root), Err(Error::BuildMakefileEmpty)));
+    }
+
+    #[test]
+    fn build_post_install_parses() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[build]
+post_install = ["meson setup _b", "install -Dm644 a b"]
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(
+            r.build.post_install,
+            vec!["meson setup _b".to_string(), "install -Dm644 a b".to_string()]
+        );
+    }
+
+    #[test]
+    fn build_post_install_empty_snippet_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[build]
+post_install = ["ok", "   "]
+"#
+            ),
+        );
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::BuildPostInstallEmpty)
+        ));
     }
 
     fn recipe_with_build_subdir(subdir: &str) -> (tempfile::TempDir, std::path::PathBuf) {

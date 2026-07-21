@@ -39,6 +39,10 @@ pub struct BuildOverrides {
     /// `None` defers to the dispatch.toml fleet default. See
     /// `pkg_build::SeccompDenyAction`.
     pub seccomp: Option<pkg_build::SeccompDenyAction>,
+    /// `[build] post_install` -- shell snippets appended as extra install
+    /// phases after the winning probe. Each runs `sh -c <snippet>` at the
+    /// source root with `DESTDIR` set. Empty for most recipes.
+    pub post_install: Vec<String>,
 }
 
 impl Default for BuildOverrides {
@@ -50,6 +54,7 @@ impl Default for BuildOverrides {
             makefile: None,
             subdir: None,
             seccomp: None,
+            post_install: Vec::new(),
         }
     }
 }
@@ -182,6 +187,7 @@ impl OverridesToml {
                 makefile: recipe.build.makefile.clone(),
                 subdir: recipe.build.subdir.clone(),
                 seccomp: recipe.build.seccomp,
+                post_install: recipe.build.post_install.clone(),
             },
             check: CheckOverrides {
                 enabled: recipe.check.enabled,
