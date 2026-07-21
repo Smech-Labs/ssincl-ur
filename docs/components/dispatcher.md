@@ -297,7 +297,7 @@ pub struct HostsConfig {
 // `consumes` (registry-graph consume edges) layers the named registries'
 // published repos into this registry's build overlay chain above the floor,
 // and relaxes the convergence planner for deps they provide. Empty = root.
-pub struct RegistryConfig { pub name: String, pub git_url: String, pub local_path: PathBuf, pub default_stage_repo: String, pub default_mode: BuildMode, pub buildroot_repo: Option<String>, pub consumes: Vec<String> }
+pub struct RegistryConfig { pub name: String, pub git_url: String, pub local_path: PathBuf, pub default_stage_repo: String, pub default_mode: BuildMode, pub consumes: Vec<String> }
 pub struct StageRepoConfig { pub name: String, pub root: PathBuf, pub trust_root_path: PathBuf, pub retention_days: u32 }
 pub struct GcConfig { pub enabled: bool, pub work_retention_days: u32, pub max_kept_failures: usize, pub log_retention_days: u32, pub sweep_interval_secs: u64 }
 

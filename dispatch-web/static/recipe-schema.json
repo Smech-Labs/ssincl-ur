@@ -321,6 +321,25 @@
       ],
       "type": "object"
     },
+    "RawPermission": {
+      "additionalProperties": false,
+      "description": "A `[[permissions]]` array element: force `path` to octal `mode`.",
+      "properties": {
+        "mode": {
+          "description": "Octal mode string, `0..=7777` (e.g. `\"4111\"`, `\"4755\"`). An optional `0o` prefix is accepted; leading zeros are fine.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Absolute staged path whose mode to override (e.g. `/usr/bin/sudo`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "path"
+      ],
+      "type": "object"
+    },
     "RawProbes": {
       "additionalProperties": false,
       "properties": {
@@ -580,6 +599,13 @@
       "description": "`[[patch]]`: the ordered patch series applied during the build.",
       "items": {
         "$ref": "#/definitions/RawPatch"
+      },
+      "type": "array"
+    },
+    "permissions": {
+      "description": "`[[permissions]]`: explicit mode overrides on staged files.",
+      "items": {
+        "$ref": "#/definitions/RawPermission"
       },
       "type": "array"
     },

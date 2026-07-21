@@ -14069,7 +14069,7 @@
           insSelect(
             staged("p", r.name, "buildroot_repo", r.buildroot_repo ?? null),
             [
-              ["", "(none -- foundation repo)"],
+              ["", "(none -- detach)"],
               ...repos.filter((o) => o.name !== r.name).map((o) => [o.name, o.name]),
             ],
             canEdit,

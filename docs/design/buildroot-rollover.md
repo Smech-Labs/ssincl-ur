@@ -39,8 +39,10 @@ which phases are pushbutton now and which are manual:
   a **single two-leg bootstrap round**: `stage1` (floored on the seed) vs
   `stage2` (floored on `stage1`), fixed-point `stage1 == stage2`, over the
   hardcoded names `bootstrap` / `bootstrap-stage1` / `bootstrap-stage2`.
-  `RegistryConfig.buildroot_repo` is documented as "the round-driver's stage1
-  buildroot pointer," and `RoundOutcome` has exactly the two-leg variants.
+  The stage1 buildroot pointer used to live on `RegistryConfig.buildroot_repo`;
+  since the floor collapsed to the repo (2026-07-21, see
+  [`topology-store.md`](topology-store.md)) it is the realizing repo's own
+  `buildroot_repo`. `RoundOutcome` has exactly the two-leg variants.
 - `dispatcher/src/fixed_point.rs::compare` already does the right *content*
   comparison (payload SHA-256 + per-file map, ignoring signature/provenance) for
   one pair of rounds. The triple-double is just two `compare` calls
@@ -164,9 +166,14 @@ dispatch-cli round --registry buildroot ...   # G1: wave-aware, checks .3==.4==.
 
 Goal: point the distro at `Buildroot-2.5` and rebuild it against the new floor.
 
-- [ ] Repoint the floor pointers in the dispatcher config **[gated on G4]**:
-  - `base` and `common` `RegistryConfig.buildroot_repo = "Buildroot-2.5"`.
-  - top-level `Config.default_buildroot_repo = "Buildroot-2.5"`.
+- [ ] Repoint the floor pointers **[gated on G4]**. A floor lives on the repo,
+  so this is one edit per realizing repo, not per registry -- and it is now a
+  GUI action: stage the changes in dispatch-web's topology editor and Apply
+  them as one atomic batch (`POST /api/v1/layout/batch`), no config edit and
+  no restart.
+  - `Base` and `Common` `buildroot_repo = "Buildroot-2.5"`.
+  - top-level `Config.default_buildroot_repo = "Buildroot-2.5"` (still a config
+    edit; it is the scratch/designer floor).
   - add any new `[floor].base` names in `<config>/buildroot.toml` now that the
     packages providing them exist in the new generation (a `[floor].base` name
     does nothing until it exists in the buildroot repo).

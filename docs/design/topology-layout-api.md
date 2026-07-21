@@ -48,7 +48,7 @@ graph).
 | GET | `/api/v1/layout` | Viewer | full topology snapshot (registries + repos + edges + current revision) -- what the node editor loads |
 | GET | `/api/v1/layout/audit` | Viewer | layout mutation history (actor, op, before/after) |
 | POST | `/api/v1/layout/registries` | Admin | create a registry |
-| PATCH | `/api/v1/layout/registries/{name}` | Admin | modify `consumes` / `default_mode` / `buildroot_repo` |
+| PATCH | `/api/v1/layout/registries/{name}` | Admin | modify `consumes` / `default_mode` (a registry has no floor) |
 | DELETE | `/api/v1/layout/registries/{name}` | Admin | remove a registry (rejected if any repo realizes it) |
 | POST | `/api/v1/layout/repos` | Admin | create a stage repo |
 | PATCH | `/api/v1/layout/repos/{name}` | Admin | modify `realizes` / `primary` / floor / watch flags / `kind` |
