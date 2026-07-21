@@ -13618,15 +13618,16 @@
     const repos = d.repos || [];
     const regs = d.registries || [];
     const rowH = 111; // vertical pitch (one node per row): TOPO_NH + 57 of gap
-    const colGap = 240; // middle gap that carries the realizes edges
+    const colGap = 150; // middle gap that carries the realizes edges
+    // (5 fan lanes at 16px spread need ~80 of it; the rest is breathing room)
     // Side room for edges that detour around a node. Asymmetric on purpose:
     // the repo column is dense so floor edges detour often and need real
     // room on the right, while the registry column is sparse (registries are
     // levelled with their realizers) so consume edges rarely detour at all --
     // a full-width left gutter would just be dead space.
-    const gutterL = 44;
+    const gutterL = 28;
     const gutterR = TOPO_NW / 2 + 40;
-    const padX = 24;
+    const padX = 16;
     const padY = 24;
 
     const regByName = {};
