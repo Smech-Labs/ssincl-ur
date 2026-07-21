@@ -896,6 +896,159 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
 }
 
 #[tokio::test]
+async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let registries = vec![RegistryConfig {
+        name: "base".into(),
+        git_url: "file:///r/base".into(),
+        local_path: tmp.path().join("r/base"),
+        default_mode: BuildMode::Release,
+        consumes: Vec::new(),
+    }];
+    let base = StageRepoConfig {
+        watch_upstream: true,
+        watch_cve: true,
+        watch_bump: true,
+        name: "Base".into(),
+        root: tmp.path().join("repo/Base"),
+        url: None,
+        trust_root_path: tmp.path().join("t/Base.root.json"),
+        retention_days: 30,
+        kind: dispatcher::StageRepoKind::Native,
+        signing_key_seed_hex: None,
+        realizes: Some("base".into()),
+        primary: true,
+        buildroot_repo: Some("Buildroot-1.5".into()),
+    };
+
+    // A Running job targeting Base, via its run.
+    store
+        .create_run(&Run {
+            id: RunId::from("01RUNBASE"),
+            trigger: Trigger::Scheduled,
+            mode: BuildMode::Release,
+            registry: RegistryName::from("base"),
+            registry_sha: "0".repeat(64),
+            stage_repo: StageRepoName::from("Base"),
+            started_at: "2026-07-21T00:00:00Z".into(),
+            finished_at: None,
+            summary: RunSummary {
+                layers_total: 1,
+                layers_done: 0,
+                recipes_total: 1,
+                recipes_ok: 0,
+                recipes_fail: 0,
+                recipes_skip: 0,
+            },
+            recipe_path: None,
+        })
+        .unwrap();
+    store
+        .create_job(&Job {
+            id: JobId::from("01JOBATTR"),
+            run_id: RunId::from("01RUNBASE"),
+            recipe: RecipeName::from("attr"),
+            layer: 0,
+            state: JobState::Running,
+            started_at: Some("2026-07-21T00:00:01Z".into()),
+            finished_at: None,
+            duration_s: None,
+            artifacts: Vec::new(),
+            log_path: None,
+            failure_kind: None,
+            version: "2.6.0".into(),
+            release: 1,
+            check: None,
+        })
+        .unwrap();
+
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler: Arc::new(LocalScheduler::new(
+            registries.clone(),
+            Vec::new(),
+            store.clone() as Arc<dyn StateStore>,
+        )),
+        verifier,
+        executor,
+        events: bus,
+        topology: Arc::new(RwLock::new(Topology {
+            registries,
+            stage_repos: vec![base],
+        })),
+        layout: Arc::new(LayoutControl::new(None)),
+        converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
+        search_index: None,
+        trust_key_dir: None,
+        state_dir,
+    };
+
+    let patch = |uri: &str, body: &'static str| {
+        let (name, value) = auth_header(Role::Admin);
+        Request::builder()
+            .method("PATCH")
+            .uri(uri.to_string())
+            .header(name, value)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+
+    // A floor change to Base is refused while Base is building.
+    let (status, body) = send(
+        routes(app_state.clone()),
+        patch("/api/v1/layout/repos/Base", r#"{"buildroot_repo":"Buildroot-2.1"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "body: {}", String::from_utf8_lossy(&body));
+    assert!(
+        String::from_utf8_lossy(&body).contains("attr"),
+        "409 names the in-flight recipe: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    // A watch-only edit is never gated -- it changes no resolution.
+    let (status, _) = send(
+        routes(app_state.clone()),
+        patch("/api/v1/layout/repos/Base", r#"{"watch_bump":false}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "watch flag edits are not resolution-affecting");
+
+    // override=true forces the floor change through anyway.
+    let (status, _) = send(
+        routes(app_state.clone()),
+        patch("/api/v1/layout/repos/Base?override=true", r#"{"buildroot_repo":"Buildroot-2.1"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "override must bypass the gate");
+    assert_eq!(
+        app_state
+            .topology
+            .read()
+            .unwrap()
+            .stage_repos[0]
+            .buildroot_repo
+            .as_deref(),
+        Some("Buildroot-2.1")
+    );
+}
+
+#[tokio::test]
 async fn patch_repo_persists_to_the_worker_facing_config_file() {
     use dispatcher::{LayoutControl, LayoutWriter, Topology, load_config};
 

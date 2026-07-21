@@ -358,6 +358,48 @@ hot key on disk rather than an HSM or a remote signer. It makes the gated step
 reachable, which is what unblocks provisioning a new buildroot leg. The
 `SigningService` swap and the catalog-signed model remain the destination.
 
+### Phase 5d: the converge gate -- DONE 2026-07-21
+
+The topology store's whole selling point is live, GUI-editable routing. That
+freedom has one sharp edge: repointing a `primary`, a floor, or a consume edge
+*while a repo is converging* means in-flight builds resolved against the old
+graph and fresh ones against the new, so one repo ends up holding mixed-lineage
+output. The per-build topology snapshot makes that auditable after the fact, but
+auditable-mixed is still wrong -- and it is exactly the kind of edit an operator
+reaches for mid-wave, when it is most likely to bite.
+
+So a resolution-affecting mutation is refused (`409`) while a repo in its blast
+radius has a `Running` or `Pending` job. The gate lives in `apply_topology`, the
+shared tail every mutation already funnels through, so it is one check applied
+uniformly -- and it keys on a `before -> after` topology diff rather than on the
+op shape, so it covers single patches, batches, creates, and deletes without
+per-handler logic.
+
+**Blast radius** of a change (`converge_gate::affected_repos`):
+
+- Repos whose own `realizes` / `primary` / `buildroot_repo` / `kind` changed, or
+  that were removed. (Watch flags are excluded -- they steer watchers, not what a
+  build resolves against. A *newly added* repo is excluded -- nothing builds into
+  it yet.)
+- Repos that floor on any of those -- their sysroot assembly reads it. One hop:
+  a floor is a built artifact, so it does not compound like the consume graph.
+- For a changed `consumes` / `default_mode` or a repointed primary: the affected
+  registry's realizers, plus the realizers of every registry that transitively
+  consumes it (a consumer resolves the registry's primary as an overlay, so a
+  primary flip reaches the whole consuming subtree).
+
+Empty blast radius (watch-only edits, pure creates, `reload-trust`) is never
+gated. Every mutating route takes `?override=true` to force through anyway --
+bring-up needs the escape hatch, and the operator who types it owns the mixed
+lineage. The `409` names the in-flight recipes per repo so the caller knows what
+to wait for; the node editor can surface "N builds in flight" on Apply instead
+of failing after the click.
+
+Scope not taken: the gate keys on *any* in-flight job in the radius, not on a
+finer "would this specific job actually resolve differently" test. That is the
+conservative direction -- it can over-refuse during a busy wave, which the
+override covers, rather than under-refuse and admit mixed lineage.
+
 ### Phase 5 also: collapse the inherited floor -- DONE 2026-07-21
 
 `buildroot_repo` currently resolves through three levels -- the target stage

@@ -1647,10 +1647,40 @@ async fn apply_topology(
     claims: &TokenClaims,
     action: &str,
     target: &str,
+    allow_converging: bool,
 ) -> Result<Json<LayoutSnapshot>, ApiErr> {
     candidate
         .validate()
         .map_err(|e| ApiErr::new(StatusCode::CONFLICT, ERR_CONFLICT, e.to_string()))?;
+
+    // Converge gate: a mutation that changes what a build resolves against is
+    // refused while a repo in its blast radius is converging, so in-flight and
+    // fresh builds cannot land mixed-lineage output in one repo. `override`
+    // (allow_converging) is the bring-up escape hatch. See crate::converge_gate.
+    if !allow_converging {
+        let affected = {
+            let before_topo = app.topology();
+            crate::converge_gate::affected_repos(&before_topo, &candidate)
+        };
+        if !affected.is_empty() {
+            let store = app.store.clone();
+            let blockers = tokio::task::spawn_blocking(move || {
+                crate::converge_gate::in_flight_blockers(store.as_ref(), &affected)
+            })
+            .await
+            .map_err(|e| {
+                ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, format!("gate join: {e}"))
+            })?
+            .map_err(ApiErr::from)?;
+            if !blockers.is_empty() {
+                return Err(ApiErr::new(
+                    StatusCode::CONFLICT,
+                    ERR_CONFLICT,
+                    crate::converge_gate::blocked_message(&blockers),
+                ));
+            }
+        }
+    }
 
     // Sanitized before/after snapshots for the layout-audit (the projection
     // never carries the signing seed).
@@ -1715,6 +1745,15 @@ where
     Deserialize::deserialize(de).map(Some)
 }
 
+/// Query flag on every layout mutation: `?override=true` bypasses the
+/// converge gate (crate::converge_gate), forcing a change through even while
+/// an affected repo is building. Absent = gated (the safe default).
+#[derive(Debug, Default, Deserialize)]
+struct GateQuery {
+    #[serde(default, rename = "override")]
+    force: bool,
+}
+
 /// Sparse patch of one registry. A present field is applied; an absent
 /// field is left unchanged. `consumes` replaces the whole edge list (this
 /// is how the node editor redraws a registry's consume arrows).
@@ -1734,6 +1773,7 @@ async fn patch_registry(
     State(app): State<AppState>,
     headers: HeaderMap,
     Path(name): Path<String>,
+    Query(gate): Query<GateQuery>,
     Json(patch): Json<RegistryPatch>,
 ) -> Result<Json<LayoutSnapshot>, ApiErr> {
     let claims = require_role(&app, &headers, Role::Admin)?;
@@ -1744,7 +1784,7 @@ async fn patch_registry(
     let mut candidate = app.topology().clone();
     mutate_registry(&mut candidate, &name, patch)?;
 
-    apply_topology(&app, candidate, &claims, "layout-patch-registry", &format!("registry/{name}"))
+    apply_topology(&app, candidate, &claims, "layout-patch-registry", &format!("registry/{name}"), gate.force)
         .await
 }
 
@@ -1802,6 +1842,7 @@ async fn patch_repo(
     State(app): State<AppState>,
     headers: HeaderMap,
     Path(name): Path<String>,
+    Query(gate): Query<GateQuery>,
     Json(patch): Json<RepoPatch>,
 ) -> Result<Json<LayoutSnapshot>, ApiErr> {
     let claims = require_role(&app, &headers, Role::Admin)?;
@@ -1814,7 +1855,7 @@ async fn patch_repo(
     let mut candidate = app.topology().clone();
     mutate_repo(&mut candidate, &name, patch)?;
 
-    apply_topology(&app, candidate, &claims, "layout-patch-repo", &format!("repo/{name}")).await
+    apply_topology(&app, candidate, &claims, "layout-patch-repo", &format!("repo/{name}"), gate.force).await
 }
 
 /// Apply one repo patch to a candidate topology. Split out from the handler
@@ -1871,6 +1912,7 @@ async fn set_primary(
     State(app): State<AppState>,
     headers: HeaderMap,
     Path(name): Path<String>,
+    Query(gate): Query<GateQuery>,
     Json(req): Json<SetPrimary>,
 ) -> Result<Json<LayoutSnapshot>, ApiErr> {
     let claims = require_role(&app, &headers, Role::Admin)?;
@@ -1879,7 +1921,7 @@ async fn set_primary(
     let _guard = app.layout.lock.lock().await;
     let mut candidate = app.topology().clone();
     mutate_set_primary(&mut candidate, &name, &req.repo)?;
-    apply_topology(&app, candidate, &claims, "layout-set-primary", &format!("registry/{name}")).await
+    apply_topology(&app, candidate, &claims, "layout-set-primary", &format!("registry/{name}"), gate.force).await
 }
 
 /// Make `repo` the sole primary realizer of `registry` in a candidate
@@ -1948,6 +1990,7 @@ struct LayoutBatch {
 async fn layout_batch(
     State(app): State<AppState>,
     headers: HeaderMap,
+    Query(gate): Query<GateQuery>,
     Json(req): Json<LayoutBatch>,
 ) -> Result<Json<LayoutSnapshot>, ApiErr> {
     let claims = require_role(&app, &headers, Role::Admin)?;
@@ -1976,7 +2019,7 @@ async fn layout_batch(
             }
         }
     }
-    apply_topology(&app, candidate, &claims, "layout-batch", "topology").await
+    apply_topology(&app, candidate, &claims, "layout-batch", "topology", gate.force).await
 }
 
 /// POST /api/v1/layout/reload-trust -- re-read the gated signing-key
@@ -2005,7 +2048,9 @@ async fn reload_trust(
     let mut candidate = app.topology().clone();
     crate::config::overlay_trust_keys(&mut candidate.stage_repos, Some(&dir))
         .map_err(|e| ApiErr::new(StatusCode::CONFLICT, ERR_CONFLICT, e.to_string()))?;
-    apply_topology(&app, candidate, &claims, "reload-trust", "topology").await
+    // Trust reload changes signing material, not routing -- it can never
+    // create mixed-lineage output, so it is not converge-gated.
+    apply_topology(&app, candidate, &claims, "reload-trust", "topology", true).await
 }
 
 /// Create a stage repo. Trust material is not accepted: the node is born a
@@ -2045,6 +2090,7 @@ fn default_watch() -> bool {
 async fn create_repo(
     State(app): State<AppState>,
     headers: HeaderMap,
+    Query(gate): Query<GateQuery>,
     Json(new): Json<RepoCreate>,
 ) -> Result<Json<LayoutSnapshot>, ApiErr> {
     let claims = require_role(&app, &headers, Role::Admin)?;
@@ -2078,7 +2124,7 @@ async fn create_repo(
         watch_cve: new.watch_cve,
         watch_bump: new.watch_bump,
     });
-    apply_topology(&app, candidate, &claims, "layout-create-repo", &format!("repo/{}", new.name)).await
+    apply_topology(&app, candidate, &claims, "layout-create-repo", &format!("repo/{}", new.name), gate.force).await
 }
 
 fn create_default_mode() -> BuildMode {
@@ -2128,12 +2174,15 @@ async fn create_registry(
         default_mode: new.default_mode,
         consumes: new.consumes,
     });
+    // A fresh registry has no realizers or consumers yet, so it can affect no
+    // in-flight build -- the gate would find nothing, so skip it outright.
     apply_topology(
         &app,
         candidate,
         &claims,
         "layout-create-registry",
         &format!("registry/{}", new.name),
+        true,
     )
     .await
 }
@@ -2147,6 +2196,7 @@ async fn delete_repo(
     State(app): State<AppState>,
     headers: HeaderMap,
     Path(name): Path<String>,
+    Query(gate): Query<GateQuery>,
 ) -> Result<Json<LayoutSnapshot>, ApiErr> {
     let claims = require_role(&app, &headers, Role::Admin)?;
     require_scope(&app, &claims, None, Some(name.as_str()))?;
@@ -2172,7 +2222,7 @@ async fn delete_repo(
     }
 
     candidate.stage_repos.retain(|s| s.name != name);
-    apply_topology(&app, candidate, &claims, "layout-delete-repo", &format!("repo/{name}")).await
+    apply_topology(&app, candidate, &claims, "layout-delete-repo", &format!("repo/{name}"), gate.force).await
 }
 
 /// DELETE /api/v1/layout/registries/{name} -- remove a registry. Refused
@@ -2220,7 +2270,9 @@ async fn delete_registry(
     }
 
     candidate.registries.retain(|r| r.name != name);
-    apply_topology(&app, candidate, &claims, "layout-delete-registry", &format!("registry/{name}")).await
+    // Deleting a registry already requires zero realizers and zero consumers
+    // (guards above), so nothing builds through it -- the gate is a no-op here.
+    apply_topology(&app, candidate, &claims, "layout-delete-registry", &format!("registry/{name}"), true).await
 }
 
 /// GET /api/v1/layout/audit -- the layout-mutation history from the

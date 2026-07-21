@@ -55,10 +55,29 @@ graph).
 | DELETE | `/api/v1/layout/repos/{name}` | Admin | remove a stage repo (rejected if it is a live floor or the sole primary) |
 | POST | `/api/v1/layout/reload-trust` | Admin | re-read the gated signing-key directory and apply it live |
 
+Every mutating route accepts `?override=true` to bypass the converge gate (below).
+
 Every mutation is atomic and returns the resulting full snapshot (same body as
 GET `/api/v1/layout`) plus the new revision, so a client never has to re-fetch
 to see the applied state. All mutations serialize behind a single layout-write
 lock so two concurrent PATCHes cannot race the validate-then-swap.
+
+## Converge gate
+
+A mutation that changes what a build resolves against is refused (`409`) while a
+repo in its blast radius is converging -- otherwise in-flight builds resolve the
+old topology and fresh ones the new, landing mixed-lineage output in one repo.
+The blast radius of a change is: the repos whose own `realizes`/`primary`/floor/
+`kind` changed or were removed; every repo that floors on one of those (its
+sysroot assembly reads it); and -- for a changed `consumes`/`default_mode` or a
+repointed primary -- the affected registry's realizers plus the realizers of
+every registry that transitively consumes it. A repo is "converging" when it has
+a `Running` or `Pending` job. The `409` names the in-flight recipes per repo.
+
+Watch-flag edits, pure node creation (nothing builds into a new node yet), and
+`reload-trust` (trust material, not routing) change no resolution and are never
+gated. Every mutating route accepts `?override=true` to force the change through
+anyway -- the bring-up escape hatch. See `topology-store.md`, "Converge gate".
 
 ## Request/response shapes
 

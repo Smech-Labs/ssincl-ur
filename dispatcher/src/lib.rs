@@ -34,6 +34,7 @@ mod buildroot_config;
 mod clock;
 mod closed_check;
 mod config;
+mod converge_gate;
 mod convergence;
 mod daemon;
 mod error;
