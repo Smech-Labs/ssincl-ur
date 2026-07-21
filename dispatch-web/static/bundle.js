@@ -14211,6 +14211,18 @@
       return [...byNode.values(), ...primaries];
     };
 
+    // An edit reads as add / remove / change depending on whether it is
+    // filling an empty field, emptying a set one, or swapping one value for
+    // another -- so the colour says what KIND of edit it is at a glance.
+    const changeKind = (e) => {
+      if (e.field === "__primary") return "add";
+      const had = e.from !== null && e.from !== undefined && e.from !== "";
+      const has = e.to !== null && e.to !== undefined && e.to !== "";
+      if (!had && has) return "add";
+      if (had && !has) return "remove";
+      return "change";
+    };
+
     const renderPending = () => {
       pending.textContent = "";
       const entries = Object.entries(topoPending);
@@ -14218,30 +14230,50 @@
       pending.appendChild(
         h("div", { class: "topo-pending-head" }, `pending changes (${entries.length})`),
       );
+      // Group by node: the node is named once, its edits listed under it.
+      const groups = new Map();
       entries.forEach(([id, e]) => {
+        const k = `${e.kind}:${e.name}`;
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push([id, e]);
+      });
+      groups.forEach((rows, k) => {
+        const [kind, name] = [k.slice(0, 1), k.slice(2)];
         pending.appendChild(
           h(
             "div",
-            { class: "topo-pending-line" },
+            { class: "topo-pending-node" },
             h(
-              "span",
-              { class: "topo-pending-text" },
-              h("b", null, `${e.kind === "r" ? "registry" : "repo"} ${e.name}`),
-              e.field === "__primary"
-                ? `: primary realizer of ${e.to}`
-                : `: ${e.label} ${disp(e.from)} -> ${disp(e.to)}`,
+              "div",
+              { class: "topo-pending-name" },
+              `${kind === "r" ? "registry" : "repo"} `,
+              h("b", null, name),
+              ":",
             ),
-            h(
-              "button",
-              {
-                class: "topo-pending-drop",
-                title: "discard this change",
-                onclick: () => {
-                  delete topoPending[id];
-                  showInspector();
-                },
-              },
-              "x",
+            ...rows.map(([id, e]) =>
+              h(
+                "div",
+                { class: `topo-pending-line ${changeKind(e)}` },
+                h(
+                  "span",
+                  { class: "topo-pending-text" },
+                  e.field === "__primary"
+                    ? `primary realizer of ${e.to}`
+                    : `${e.label} ${disp(e.from)} -> ${disp(e.to)}`,
+                ),
+                h(
+                  "button",
+                  {
+                    class: "topo-pending-drop",
+                    title: "discard this change",
+                    onclick: () => {
+                      delete topoPending[id];
+                      showInspector();
+                    },
+                  },
+                  "x",
+                ),
+              ),
             ),
           ),
         );
@@ -14257,7 +14289,7 @@
               onclick: () =>
                 write(async () => {
                   await apiPost("/api/v1/layout/batch", { ops: buildOps() });
-                  Object.keys(topoPending).forEach((k) => delete topoPending[k]);
+                  Object.keys(topoPending).forEach((k2) => delete topoPending[k2]);
                 }),
             },
             "apply",
@@ -14267,7 +14299,7 @@
             {
               class: "topo-ins-btn",
               onclick: () => {
-                Object.keys(topoPending).forEach((k) => delete topoPending[k]);
+                Object.keys(topoPending).forEach((k2) => delete topoPending[k2]);
                 showInspector();
               },
             },
