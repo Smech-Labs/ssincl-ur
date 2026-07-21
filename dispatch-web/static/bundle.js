@@ -13564,15 +13564,35 @@
     const regLayer = topoLayers(regs, (r) => r.consumes || []);
     const repoLayer = topoLayers(repos, (r) => (r.buildroot_repo ? [r.buildroot_repo] : []));
 
-    // ONE node per row: sort each column foundation-first (layer asc, then
-    // config order) and give each its own row. No horizontal stacking.
-    const order = (nodes, lm) =>
+    // Sink the bootstrap world so the release layer floats on top of it:
+    // bootstrap registries below release ones, and the repos serving the
+    // bootstrap chain below the repos that realize a release registry. The
+    // floors a bootstrap repo stands on (Seed, the blessed native base --
+    // they realize nothing) stay down with it: they are what the chain is
+    // built on, so floating them would point their floor arrows downward.
+    // Layer still orders within a group, so nothing ever sits below
+    // something it depends on.
+    const regByName = {};
+    regs.forEach((r) => (regByName[r.name] = r));
+    const isBootstrapReg = (r) => r && r.default_mode === "bootstrap";
+    const regGroup = (r) => (isBootstrapReg(r) ? 0 : 1);
+    const repoGroup = (r) =>
+      r.realizes && !isBootstrapReg(regByName[r.realizes]) && regByName[r.realizes] ? 1 : 0;
+
+    // ONE node per row: sort each column foundation-first (group, then layer
+    // asc, then config order) and give each its own row. No horizontal stacking.
+    const order = (nodes, lm, groupOf) =>
       nodes
         .map((n, i) => [n, i])
-        .sort((a, b) => lm[a[0].name] - lm[b[0].name] || a[1] - b[1])
+        .sort(
+          (a, b) =>
+            groupOf(a[0]) - groupOf(b[0]) ||
+            lm[a[0].name] - lm[b[0].name] ||
+            a[1] - b[1],
+        )
         .map((x) => x[0]);
-    const regsOrd = order(regs, regLayer);
-    const reposOrd = order(repos, repoLayer);
+    const regsOrd = order(regs, regLayer, regGroup);
+    const reposOrd = order(repos, repoLayer, repoGroup);
     const row = {};
     regsOrd.forEach((n, i) => (row["r:" + n.name] = i));
     reposOrd.forEach((n, i) => (row["p:" + n.name] = i));
