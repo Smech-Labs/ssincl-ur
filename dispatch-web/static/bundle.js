@@ -14017,7 +14017,7 @@
           "realizes",
           insSelect(
             r.realizes,
-            regs.map((g) => [g.name, g.name]),
+            [["", "(none -- detach)"], ...regs.map((g) => [g.name, g.name])],
             canEdit,
             (v) => patchRepo(r.name, { realizes: v }),
           ),
@@ -14050,11 +14050,11 @@
           insSelect(
             r.buildroot_repo,
             [
-              [null, r.buildroot_repo ? "(keep)" : "(inherited from registry)"],
+              ["", "(none -- inherit from registry)"],
               ...repos.filter((o) => o.name !== r.name).map((o) => [o.name, o.name]),
             ],
             canEdit,
-            (v) => v && patchRepo(r.name, { buildroot_repo: v }),
+            (v) => patchRepo(r.name, { buildroot_repo: v }),
           ),
         ),
       ];
@@ -14098,11 +14098,11 @@
           insSelect(
             g.buildroot_repo,
             [
-              [null, g.buildroot_repo ? "(keep)" : "(none)"],
+              ["", "(none)"],
               ...repos.map((o) => [o.name, o.name]),
             ],
             canEdit,
-            (v) => v && patchReg(g.name, { buildroot_repo: v }),
+            (v) => patchReg(g.name, { buildroot_repo: v }),
           ),
         ),
       ];
@@ -14164,8 +14164,117 @@
         );
       }
       (isReg ? regRows(node) : repoRows(node)).forEach((r) => inspector.appendChild(r));
+      // Delete is refused server-side while anything still points at the
+      // node, so no client-side guard is needed -- the 409 reason is the
+      // useful message.
+      inspector.appendChild(
+        h(
+          "div",
+          { class: "topo-ins-actions" },
+          h(
+            "button",
+            {
+              class: "topo-ins-btn danger",
+              disabled: !canEdit || null,
+              onclick: async () => {
+                const ok = await modalConfirm({
+                  title: `delete ${isReg ? "registry" : "repo"} ${name}?`,
+                  message:
+                    "Removed from the live topology. Refused while anything still realizes, consumes or floors on it.",
+                  confirmLabel: "delete",
+                  danger: true,
+                });
+                if (!ok) return;
+                await write(async () => {
+                  await apiDelete(
+                    `/api/v1/layout/${isReg ? "registries" : "repos"}/${encodeURIComponent(name)}`,
+                  );
+                  topoSelected = null;
+                });
+              },
+            },
+            "delete",
+          ),
+        ),
+      );
       inspector.appendChild(status);
     };
+
+    // Create. Both kinds are born drafts: a repo gets no signing key (it
+    // cannot publish until one is added through the gated file edit), and a
+    // registry may have no realizer yet and is simply inert until one
+    // appears. Routing can be filled in afterwards from the inspector, so
+    // the forms ask only for identity.
+    const createBtn = (label, title, onclick) =>
+      h("button", { class: "topo-redraw", title, disabled: !canEdit || null, onclick }, label);
+
+    const newRepo = createBtn(
+      "+ repo",
+      canEdit ? "create a draft stage repo" : "set a token in the header to create",
+      async () => {
+        const v = await modalForm({
+          title: "new stage repo",
+          submitLabel: "create",
+          fields: [
+            { key: "name", label: "name", placeholder: "Buildroot-2.6", required: true },
+            { key: "root", label: "root", placeholder: "/data/repo/Buildroot-2.6", required: true, mono: true },
+            {
+              key: "trust_root_path",
+              label: "trust root",
+              placeholder: "/data/catalog/trust/Buildroot-2.6.root.json",
+              required: true,
+              mono: true,
+            },
+          ],
+        });
+        if (v === null) return;
+        await write(async () => {
+          await apiPost("/api/v1/layout/repos", {
+            name: v.name.trim(),
+            root: v.root.trim(),
+            trust_root_path: v.trust_root_path.trim(),
+          });
+          topoSelected = "p:" + v.name.trim();
+        });
+      },
+    );
+
+    const newReg = createBtn(
+      "+ registry",
+      canEdit ? "create a draft registry" : "set a token in the header to create",
+      async () => {
+        const v = await modalForm({
+          title: "new registry",
+          submitLabel: "create",
+          fields: [
+            { key: "name", label: "name", placeholder: "extras", required: true },
+            {
+              key: "git_url",
+              label: "git url",
+              placeholder: "file:///data/recipes/extras",
+              required: true,
+              mono: true,
+            },
+            {
+              key: "local_path",
+              label: "local path",
+              placeholder: "/data/recipes/extras",
+              required: true,
+              mono: true,
+            },
+          ],
+        });
+        if (v === null) return;
+        await write(async () => {
+          await apiPost("/api/v1/layout/registries", {
+            name: v.name.trim(),
+            git_url: v.git_url.trim(),
+            local_path: v.local_path.trim(),
+          });
+          topoSelected = "r:" + v.name.trim();
+        });
+      },
+    );
 
     const redraw = h(
       "button",
@@ -14190,6 +14299,8 @@
         { class: "topo-legend-count" },
         `${regs.length} registries / ${repos.length} repos -- foundation at bottom`,
       ),
+      newReg,
+      newRepo,
       redraw,
     );
     paint();
