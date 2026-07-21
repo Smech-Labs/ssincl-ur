@@ -336,14 +336,29 @@
   // modalForm({title, submitLabel, danger, fields}) resolves to a
   // {key: value} object on submit, or null on cancel. Field spec:
   // {key, label, kind: "text"|"textarea", required, placeholder,
-  // value, mono, rows, canned}. `canned` entries render as chips that
+  // value, mono, rows, canned, derive}. `canned` entries render as chips that
   // fill the input -- pick one verbatim or edit it before submitting.
+  // `derive(values)` makes a field read-only and recomputed from the other
+  // fields on every keystroke: for a value that is pure convention, showing
+  // it live beats asking for it and beats hiding it.
   // Enter submits from a text input; required fields block submit
   // until non-blank.
   function modalForm(opts) {
     return new Promise((resolve) => {
       const shell = dialogShell(opts.title, () => resolve(null));
       const inputs = [];
+      // Refresh every derived field from the current values of the rest.
+      // Each result feeds forward, so a field may derive from another derived
+      // field as long as it is declared after it.
+      const recompute = () => {
+        const values = {};
+        inputs.forEach(({ field, input }) => (values[field.key] = input.value));
+        inputs.forEach(({ field, input }) => {
+          if (!field.derive) return;
+          input.value = field.derive(values);
+          values[field.key] = input.value;
+        });
+      };
       const submit = () => {
         const values = {};
         for (const { field, input } of inputs) {
@@ -405,10 +420,17 @@
             ),
           );
         }
+        if (field.derive) {
+          input.readOnly = true;
+          input.classList.add("derived");
+        } else {
+          input.addEventListener("input", () => recompute());
+        }
         wrap.appendChild(input);
         inputs.push({ field, input });
         shell.body.appendChild(wrap);
       }
+      recompute();
       shell.body.appendChild(
         h(
           "div",
@@ -14376,22 +14398,53 @@
         label,
       );
 
+    // Root and trust-root are pure convention: every repo lives at
+    // <dir>/<name> with its anchor at <dir>/<name>.root.json, and every
+    // registry at <dir>/<name> served over file://. Learn those directories
+    // from the existing nodes rather than hard-coding a deployment's paths,
+    // and only derive when EVERY node agrees -- a mixed tree means there is
+    // no convention to apply, so fall back to asking.
+    const dirOf = (p) => p.slice(0, p.lastIndexOf("/"));
+    const learnDir = (items, pathOf, suffix) => {
+      if (!items.length) return null;
+      const dirs = new Set(items.map((n) => dirOf(pathOf(n))));
+      if (dirs.size !== 1) return null;
+      const dir = [...dirs][0];
+      const holds = items.every((n) => pathOf(n) === `${dir}/${n.name}${suffix || ""}`);
+      return holds ? dir : null;
+    };
+    const repoDir = learnDir(repos, (r) => r.root, "");
+    const trustDir = learnDir(repos, (r) => r.trust.trust_root_path, ".root.json");
+    const recipeDir = learnDir(regs, (g) => g.local_path, "");
+    const gitHolds = regs.every((g) => g.git_url === `file://${g.local_path}`);
+
     const newRepo = createBtn(
       "+ repo",
       canEdit ? "create a draft stage repo" : "set a token in the header to create",
       async () => {
+        const derived = repoDir && trustDir;
         const v = await modalForm({
           title: "new stage repo",
           submitLabel: "create",
           fields: [
             { key: "name", label: "name", placeholder: "Buildroot-2.6", required: true },
-            { key: "root", label: "root", placeholder: "/data/repo/Buildroot-2.6", required: true, mono: true },
+            {
+              key: "root",
+              label: "root",
+              placeholder: `${repoDir || "/data/repo"}/Buildroot-2.6`,
+              required: true,
+              mono: true,
+              derive: derived ? (vals) => (vals.name ? `${repoDir}/${vals.name}` : "") : null,
+            },
             {
               key: "trust_root_path",
               label: "trust root",
-              placeholder: "/data/catalog/trust/Buildroot-2.6.root.json",
+              placeholder: `${trustDir || "/data/catalog/trust"}/Buildroot-2.6.root.json`,
               required: true,
               mono: true,
+              derive: derived
+                ? (vals) => (vals.name ? `${trustDir}/${vals.name}.root.json` : "")
+                : null,
             },
           ],
         });
@@ -14411,24 +14464,29 @@
       "+ registry",
       canEdit ? "create a draft registry" : "set a token in the header to create",
       async () => {
+        const derived = recipeDir && gitHolds;
         const v = await modalForm({
           title: "new registry",
           submitLabel: "create",
           fields: [
             { key: "name", label: "name", placeholder: "extras", required: true },
             {
-              key: "git_url",
-              label: "git url",
-              placeholder: "file:///data/recipes/extras",
-              required: true,
-              mono: true,
-            },
-            {
               key: "local_path",
               label: "local path",
-              placeholder: "/data/recipes/extras",
+              placeholder: `${recipeDir || "/data/recipes"}/extras`,
               required: true,
               mono: true,
+              derive: recipeDir ? (vals) => (vals.name ? `${recipeDir}/${vals.name}` : "") : null,
+            },
+            {
+              key: "git_url",
+              label: "git url",
+              placeholder: `file://${recipeDir || "/data/recipes"}/extras`,
+              required: true,
+              mono: true,
+              derive: derived
+                ? (vals) => (vals.local_path ? `file://${vals.local_path}` : "")
+                : null,
             },
           ],
         });

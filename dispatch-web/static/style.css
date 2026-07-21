@@ -385,6 +385,14 @@ nav a:hover { text-decoration: underline; }
 /* Must follow the per-type rules: same specificity, so source order decides
    whether the selection ring or the type border owns border-color. */
 .topo-node.selected { border-color: var(--link); box-shadow: 0 0 0 2px var(--link); }
+/* A derived form field is shown, not asked for: readable, clearly not an
+   input you are meant to fill. */
+.modal-field input.derived,
+.modal-field textarea.derived {
+  background: var(--bg);
+  color: var(--fg-mute);
+  cursor: default;
+}
 
 /* Staged edits: the right column stacks the inspector over the pending list. */
 .topo-side { flex: 0 0 300px; display: flex; flex-direction: column; gap: 10px; }
