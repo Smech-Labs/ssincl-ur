@@ -13619,7 +13619,13 @@
     const regs = d.registries || [];
     const rowH = 111; // vertical pitch (one node per row): TOPO_NH + 57 of gap
     const colGap = 240; // middle gap that carries the realizes edges
-    const gutter = TOPO_NW / 2 + 40; // side room for edges that skip a row
+    // Side room for edges that detour around a node. Asymmetric on purpose:
+    // the repo column is dense so floor edges detour often and need real
+    // room on the right, while the registry column is sparse (registries are
+    // levelled with their realizers) so consume edges rarely detour at all --
+    // a full-width left gutter would just be dead space.
+    const gutterL = 44;
+    const gutterR = TOPO_NW / 2 + 40;
     const padX = 24;
     const padY = 24;
 
@@ -13699,9 +13705,9 @@
 
     // Registries LEFT, repos RIGHT. Both share the bottom baseline (row 0 =
     // foundation = lowest on the panel).
-    const regX = padX + gutter;
+    const regX = padX + gutterL;
     const repoX = regX + TOPO_NW + colGap;
-    const width = repoX + TOPO_NW + gutter + padX;
+    const width = repoX + TOPO_NW + gutterR + padX;
     const height = padY * 2 + (nRows - 1) * rowH + TOPO_NH;
     const yReg = (name) => padY + (nRows - 1 - row["r:" + name]) * rowH;
     const yRepo = (name) => padY + (nRows - 1 - row["p:" + name]) * rowH;
@@ -13801,7 +13807,7 @@
       (r.consumes || []).forEach((c) => {
         if (!autoPos["r:" + c]) return;
         addEdge("consumes", `${r.name} consumes ${c}`, () =>
-          vPath("r:" + c, "r:" + r.name, PORT_CONSUME, pos("r:" + r.name).x - gutter / 2),
+          vPath("r:" + c, "r:" + r.name, PORT_CONSUME, pos("r:" + r.name).x - gutterL / 2),
         );
       }),
     );
@@ -13818,7 +13824,7 @@
           "p:" + f,
           "p:" + r.name,
           PORT_FLOOR,
-          pos("p:" + r.name).x + TOPO_NW + gutter / 2,
+          pos("p:" + r.name).x + TOPO_NW + gutterR / 2,
         ),
       );
     });
