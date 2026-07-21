@@ -1133,8 +1133,30 @@ fn compute_pass_plan(
         // one -- a local build published there would corrupt the mirror and be
         // pruned by the next base-sync. (`Config::validate` also rejects a
         // remote repo carrying a signing key; this is the runtime backstop.)
-        let repos: Vec<&crate::config::StageRepoConfig> =
-            all_realizers.iter().copied().filter(|s| s.url.is_none()).collect();
+        //
+        // A repo with no signing key is unpublishable for the same reason,
+        // one step earlier: the worker refuses the job outright. Dispatching
+        // into one turns a config gap into one failed build per recipe, and
+        // every one of those failures enters the retry backoff -- so the
+        // repo looks busy and broken instead of simply unconfigured. A repo
+        // created through the layout API is born keyless by design, which
+        // makes this reachable from the GUI in one click.
+        let repos: Vec<&crate::config::StageRepoConfig> = all_realizers
+            .iter()
+            .copied()
+            .filter(|s| s.url.is_none())
+            .filter(|s| {
+                if s.signing_key_seed_hex.is_some() {
+                    return true;
+                }
+                eprintln!(
+                    "converge: stage repo {} has no signing key -- cannot publish, \
+                     not converging into it",
+                    s.name
+                );
+                false
+            })
+            .collect();
         if repos.is_empty() {
             // Silent when realized only by remote mirrors: a consume-only
             // federated base has nothing to converge locally. Warn only when

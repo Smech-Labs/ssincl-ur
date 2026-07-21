@@ -9964,6 +9964,7 @@
   // amber = work still to do; green = fully built.
   function convergenceHealth(reg) {
     if (reg.unrealized) return { cls: "idle", label: "paused" };
+    if (reg.unsigned_repo) return { cls: "idle", label: "no signing key" };
     const suppressed = (reg.suppressed || []).length;
     const buildable = (reg.buildable || []).length;
     const blocked = (reg.blocked || []).length;
@@ -10000,7 +10001,7 @@
   // buildable, or blocked. An errored registry is never idle -- it still
   // needs attention, so it stays visible.
   function isIdleRegistry(reg) {
-    if (reg.unrealized) return true;
+    if (reg.unrealized || reg.unsigned_repo) return true;
     if (reg.error) return false;
     return (reg.suppressed || []).length === 0 &&
       (reg.buildable || []).length === 0 &&
@@ -10049,6 +10050,27 @@
     // A registry nothing realizes is PAUSED, not broken: legal before its
     // first repo exists and while it is detached mid-rollover. Only a real
     // load failure is red.
+    if (reg.unsigned_repo) {
+      wrap.appendChild(
+        h(
+          "h2",
+          null,
+          h("span", { class: "id-registry" }, reg.registry),
+          ...(reg.repo ? [" / ", h("span", { class: "id-repo" }, reg.repo)] : []),
+          h("span", { class: "health health-idle" }, "no signing key"),
+        ),
+      );
+      wrap.appendChild(
+        h(
+          "div",
+          { class: "converge-paused" },
+          `${reg.repo} has no signing key, so it cannot publish and nothing is `,
+          "dispatched into it. A repo created in the topology editor is born a ",
+          "draft: add a signing key to converge into it.",
+        ),
+      );
+      return wrap;
+    }
     if (reg.unrealized) {
       wrap.appendChild(
         h(

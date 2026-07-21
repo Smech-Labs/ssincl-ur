@@ -185,7 +185,7 @@ fn api_stage_repo(name: &str, root: std::path::PathBuf, realizes: &str, primary:
         root,
         retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,
-        signing_key_seed_hex: None,
+        signing_key_seed_hex: Some("ab".repeat(32)),
         realizes: Some(realizes.into()),
         primary,
         buildroot_repo: Some("Buildroot-1.5".into()),
@@ -548,7 +548,7 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
                 trust_root_path: tmp.path().join("t/Base.root.json"),
                 retention_days: 30,
                 kind: dispatcher::StageRepoKind::Native,
-                signing_key_seed_hex: None,
+                signing_key_seed_hex: Some("ab".repeat(32)),
                 realizes: Some("base".into()),
                 primary: true,
                 buildroot_repo: Some("Buildroot-1.5".into()),
@@ -653,7 +653,7 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
                 trust_root_path: tmp.path().join("t/Base.root.json"),
                 retention_days: 30,
                 kind: dispatcher::StageRepoKind::Native,
-                signing_key_seed_hex: None,
+                signing_key_seed_hex: Some("ab".repeat(32)),
                 realizes: Some("base".into()),
                 primary: true,
                 buildroot_repo: Some("Buildroot-1.5".into()),
@@ -1345,7 +1345,7 @@ async fn patch_registry_edits_consumes_and_rejects_a_cycle() {
         trust_root_path: tmp.path().join("t").join(format!("{name}.root.json")),
         retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,
-        signing_key_seed_hex: None,
+        signing_key_seed_hex: Some("ab".repeat(32)),
         realizes: Some(realizes.into()),
         primary: true,
         buildroot_repo: Some("Buildroot-1.5".into()),
@@ -1535,7 +1535,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
                 trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
                 retention_days: 30,
                 kind: dispatcher::StageRepoKind::Native,
-                signing_key_seed_hex: None,
+                signing_key_seed_hex: Some("ab".repeat(32)),
                 realizes: Some("test".into()),
                 primary: true,
                 buildroot_repo: Some("Buildroot-1.5".into()),
@@ -1560,6 +1560,101 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
     assert_eq!(dispatched.len(), 1);
     assert_eq!(dispatched[0]["recipe"], "m4");
     assert_eq!(dispatched[0]["registry"], "test");
+}
+
+/// A realizer with no signing key cannot publish, so the driver never
+/// dispatches into it. Report that as its own state rather than a partition
+/// of work that will never run -- otherwise a repo created through the
+/// layout API (born keyless by design) shows dozens of buildable recipes,
+/// fails one build each, and buries them all in retry backoff.
+#[tokio::test]
+async fn converge_status_flags_a_keyless_repo_instead_of_planning_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry_path = tmp.path().join("registry");
+    fs::create_dir_all(&registry_path).unwrap();
+    write_registry(&registry_path);
+    let stage_root = tmp.path().join("stage");
+    fs::create_dir_all(&stage_root).unwrap();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let registries = vec![RegistryConfig {
+        name: "test".into(),
+        git_url: "https://example.invalid/test".into(),
+        local_path: registry_path,
+        default_mode: BuildMode::Release,
+        consumes: Vec::new(),
+    }];
+    let scheduler = Arc::new(LocalScheduler::new(
+        registries.clone(),
+        Vec::new(),
+        store.clone() as Arc<dyn StateStore>,
+    ));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        topology: Arc::new(RwLock::new(Topology {
+            registries,
+            stage_repos: vec![StageRepoConfig {
+                watch_upstream: true,
+                watch_cve: true,
+                watch_bump: true,
+                name: "Stage".into(),
+                root: stage_root,
+                url: None,
+                trust_root_path: tmp.path().join("t/Stage.root.json"),
+                retention_days: 30,
+                kind: dispatcher::StageRepoKind::Native,
+                // Born a draft: created through the layout API, no key.
+                signing_key_seed_hex: None,
+                realizes: Some("test".into()),
+                primary: true,
+                buildroot_repo: Some("Buildroot-1.5".into()),
+            }],
+        })),
+        layout: Arc::new(LayoutControl::new(None)),
+        converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
+        search_index: None,
+        state_dir,
+    };
+
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/v1/converge/status")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(routes(app_state), req).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let reg = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["registry"] == "test")
+        .expect("test registry in status");
+    assert_eq!(reg["unsigned_repo"], serde_json::json!(true), "{reg}");
+    assert_eq!(reg["repo"], "Stage", "names the repo that cannot publish: {reg}");
+    // The whole point: no work is planned against a repo that cannot accept it.
+    assert!(reg["buildable"].as_array().unwrap().is_empty(), "{reg}");
+    assert!(reg["blocked"].as_array().unwrap().is_empty(), "{reg}");
+    // It is NOT the unrealized state -- a repo is attached, it just has no key.
+    assert!(reg.get("unrealized").is_none(), "{reg}");
 }
 
 /// A registry nothing realizes reports as UNREALIZED, not as a load
@@ -1689,7 +1784,7 @@ async fn converge_status_reports_built_buildable_blocked() {
                 trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
                 retention_days: 30,
                 kind: dispatcher::StageRepoKind::Native,
-                signing_key_seed_hex: None,
+                signing_key_seed_hex: Some("ab".repeat(32)),
                 realizes: Some("test".into()),
                 primary: true,
                 buildroot_repo: Some("Buildroot-1.5".into()),
@@ -1787,7 +1882,7 @@ async fn converge_realizes_two_repos_independently() {
         root,
         retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,
-        signing_key_seed_hex: None,
+        signing_key_seed_hex: Some("ab".repeat(32)),
         realizes: Some("test".to_string()),
         primary,
         buildroot_repo: Some("Buildroot-1.5".into()),

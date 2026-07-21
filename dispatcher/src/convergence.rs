@@ -425,6 +425,13 @@ pub struct ConvergenceStatus {
     /// the wording of a message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unrealized: bool,
+    /// True when the realizing repo has no signing key, so it cannot
+    /// publish and nothing is dispatched into it. Also a configuration
+    /// state rather than a failure: a repo created through the layout API
+    /// is born keyless by design. Distinct from `unrealized` -- here a repo
+    /// exists and is attached, it just cannot accept output yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsigned_repo: bool,
     pub built: Vec<String>,
     pub buildable: Vec<String>,
     pub blocked: Vec<BlockedRecipe>,
@@ -519,6 +526,7 @@ pub fn convergence_status(
         repo: repo_name.to_string(),
         error: None,
         unrealized: false,
+        unsigned_repo: false,
         built: names(&plan.built),
         buildable: names(&plan.buildable),
         blocked,

@@ -813,6 +813,23 @@ async fn converge_status(
                         ..Default::default()
                     }];
                 }
+                // A keyless realizer cannot publish, and the driver skips it,
+                // so report that rather than a partition of work that will
+                // never be dispatched.
+                if let Some(keyless) =
+                    repos.iter().find(|s| s.signing_key_seed_hex.is_none() && s.url.is_none())
+                {
+                    return vec![crate::convergence::ConvergenceStatus {
+                        registry: reg.name.clone(),
+                        repo: keyless.name.clone(),
+                        unsigned_repo: true,
+                        error: Some(format!(
+                            "stage repo '{}' has no signing key, so it cannot publish",
+                            keyless.name
+                        )),
+                        ..Default::default()
+                    }];
+                }
                 // Load the registry once; every realizing repo shares it,
                 // partitioning against its own outputs.
                 let loaded = autobuilder_deps::load(&reg.local_path);
