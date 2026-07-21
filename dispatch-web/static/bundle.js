@@ -14300,7 +14300,7 @@
       h(
         "span",
         { class: "topo-legend-count" },
-        `${regs.length} registries / ${repos.length} repos -- foundation at bottom`,
+        `${regs.length} registries / ${repos.length} repos`,
       ),
     );
     paint();
