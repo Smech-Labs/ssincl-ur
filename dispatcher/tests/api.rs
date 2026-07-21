@@ -607,6 +607,131 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
     );
 }
 
+/// A nullable field has three distinct patch behaviours: absent leaves it
+/// alone, `null` clears it, a value sets it. Plain `Option<String>` collapses
+/// the first two and makes the field un-clearable.
+#[tokio::test]
+async fn patch_repo_distinguishes_absent_null_and_value() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let registries = vec![RegistryConfig {
+        name: "base".into(),
+        git_url: "file:///r/base".into(),
+        local_path: tmp.path().join("r/base"),
+        default_mode: BuildMode::Release,
+        buildroot_repo: Some("Buildroot-1.5".into()),
+        consumes: Vec::new(),
+    }];
+    let scheduler = Arc::new(LocalScheduler::new(
+        registries.clone(),
+        Vec::new(),
+        store.clone() as Arc<dyn StateStore>,
+    ));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        topology: Arc::new(RwLock::new(Topology {
+            registries,
+            stage_repos: vec![StageRepoConfig {
+                watch_upstream: true,
+                watch_cve: true,
+                watch_bump: true,
+                name: "Base".into(),
+                root: tmp.path().join("repo/Base"),
+                url: None,
+                trust_root_path: tmp.path().join("t/Base.root.json"),
+                retention_days: 30,
+                kind: dispatcher::StageRepoKind::Native,
+                signing_key_seed_hex: None,
+                realizes: Some("base".into()),
+                primary: true,
+                buildroot_repo: Some("Buildroot-1.5".into()),
+            }],
+        })),
+        layout: Arc::new(LayoutControl::new(None)),
+        converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
+        search_index: None,
+        state_dir,
+    };
+
+    let patch = |body: &'static str| {
+        let (name, value) = auth_header(Role::Admin);
+        Request::builder()
+            .method("PATCH")
+            .uri("/api/v1/layout/repos/Base")
+            .header(name, value)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let floor = || {
+        app_state.topology.read().unwrap().stage_repos[0]
+            .buildroot_repo
+            .clone()
+    };
+
+    // Absent: untouched. (The body patches an unrelated field, so this is a
+    // real absence rather than an empty request.)
+    let (status, _) = send(routes(app_state.clone()), patch(r#"{"watch_cve":false}"#)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(floor().as_deref(), Some("Buildroot-1.5"), "absent must not clear");
+
+    // Explicit null: cleared.
+    let (status, body) = send(routes(app_state.clone()), patch(r#"{"buildroot_repo":null}"#)).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    assert_eq!(floor(), None, "null must clear");
+
+    // Value: set.
+    let (status, _) = send(
+        routes(app_state.clone()),
+        patch(r#"{"buildroot_repo":"Buildroot-2.1"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(floor().as_deref(), Some("Buildroot-2.1"));
+
+    // Detaching the SOLE realizer is allowed, and demotes the registry to an
+    // inert draft rather than failing the "exactly one primary" rule -- that
+    // rule only applies to a registry someone realizes. Pinned because it is
+    // a one-call way to quietly stop a live registry converging.
+    let (status, _) = send(routes(app_state.clone()), patch(r#"{"realizes":null}"#)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        app_state.topology.read().unwrap().stage_repos[0].realizes,
+        None
+    );
+
+    // But the rule still bites whenever a realizer DOES exist: re-attaching
+    // without primary leaves the registry realized-but-primary-less -> 409.
+    let (status, _) = send(
+        routes(app_state.clone()),
+        patch(r#"{"realizes":"base","primary":false}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        app_state.topology.read().unwrap().stage_repos[0].realizes,
+        None,
+        "rejected patch must not mutate"
+    );
+}
+
 #[tokio::test]
 async fn patch_repo_persists_to_the_worker_facing_config_file() {
     use dispatcher::{LayoutControl, LayoutWriter, Topology, load_config};

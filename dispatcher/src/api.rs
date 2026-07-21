@@ -1659,6 +1659,18 @@ async fn apply_topology(
     Ok(Json(after))
 }
 
+/// Distinguish "field absent" from "field present and null" in a sparse
+/// patch. Plain `Option<T>` collapses the two, which makes a nullable field
+/// un-clearable: there is no body that means "unset this". The outer Option
+/// is absence, the inner is the value.
+fn double_option<'de, D, T>(de: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Deserialize::deserialize(de).map(Some)
+}
+
 /// Sparse patch of one registry. A present field is applied; an absent
 /// field is left unchanged. `consumes` replaces the whole edge list (this
 /// is how the node editor redraws a registry's consume arrows).
@@ -1668,8 +1680,9 @@ struct RegistryPatch {
     consumes: Option<Vec<String>>,
     #[serde(default)]
     default_mode: Option<BuildMode>,
-    #[serde(default)]
-    buildroot_repo: Option<String>,
+    /// Nullable: `null` clears the floor, absent leaves it alone.
+    #[serde(default, deserialize_with = "double_option")]
+    buildroot_repo: Option<Option<String>>,
 }
 
 /// PATCH /api/v1/layout/registries/{name} -- mutate one registry's
@@ -1703,7 +1716,7 @@ async fn patch_registry(
             reg.default_mode = m;
         }
         if let Some(b) = patch.buildroot_repo {
-            reg.buildroot_repo = Some(b);
+            reg.buildroot_repo = b;
         }
     }
 
@@ -1717,12 +1730,14 @@ async fn patch_registry(
 /// -- the routing side is live, the trust side is gated.
 #[derive(Debug, Deserialize)]
 struct RepoPatch {
-    #[serde(default)]
-    realizes: Option<String>,
+    /// Nullable: `null` detaches the repo from its registry.
+    #[serde(default, deserialize_with = "double_option")]
+    realizes: Option<Option<String>>,
     #[serde(default)]
     primary: Option<bool>,
-    #[serde(default)]
-    buildroot_repo: Option<String>,
+    /// Nullable: `null` clears the floor.
+    #[serde(default, deserialize_with = "double_option")]
+    buildroot_repo: Option<Option<String>>,
     #[serde(default)]
     kind: Option<StageRepoKind>,
     #[serde(default)]
@@ -1760,13 +1775,13 @@ async fn patch_repo(
                 ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("stage repo {name}"))
             })?;
         if let Some(r) = patch.realizes {
-            repo.realizes = Some(r);
+            repo.realizes = r;
         }
         if let Some(p) = patch.primary {
             repo.primary = p;
         }
         if let Some(b) = patch.buildroot_repo {
-            repo.buildroot_repo = Some(b);
+            repo.buildroot_repo = b;
         }
         if let Some(k) = patch.kind {
             repo.kind = k;
