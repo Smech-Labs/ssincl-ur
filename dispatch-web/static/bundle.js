@@ -13747,19 +13747,23 @@
     });
     // realizes: registry right port -> repo left port. A levelled pair runs
     // straight across; the rest turn twice in the middle gap, each on its own
-    // vertical lane so a fan of them never overlaps.
-    let lane = 0;
-    repos.forEach((r) => {
-      if (!r.realizes || row["r:" + r.realizes] == null) return;
+    // vertical lane so a fan of them never overlaps. Lanes run outermost to
+    // the highest repo, so the legs nest instead of crossing.
+    const realizesEdges = repos.filter((r) => r.realizes && row["r:" + r.realizes] != null);
+    const fan = realizesEdges
+      .filter((r) => Math.abs(yReg(r.realizes) - yRepo(r.name)) >= 0.5)
+      .map((r) => r.name)
+      .reverse();
+    realizesEdges.forEach((r) => {
       const x0 = regX + TOPO_NW + TOPO_GAP;
       const x1 = repoX - TOPO_GAP;
       const y0 = yReg(r.realizes) + TOPO_NH / 2;
       const y1 = yRepo(r.name) + TOPO_NH / 2;
-      const level = Math.abs(y0 - y1) < 0.5;
-      const mid = x0 + (x1 - x0) / 2 + (level ? 0 : ((lane++ % 5) - 2) * 16);
+      const lane = fan.indexOf(r.name);
+      const mid = x0 + (x1 - x0) / 2 + (lane < 0 ? 0 : ((lane % 5) - 2) * 16);
       edges.push(
         svg("path", {
-          d: level
+          d: lane < 0
             ? `M${x0},${y0} L${x1},${y1}`
             : `M${x0},${y0} L${mid},${y0} L${mid},${y1} L${x1},${y1}`,
           class: `topo-edge realizes${r.primary ? " primary" : ""}`,
