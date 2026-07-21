@@ -291,6 +291,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "futex" => libc::SYS_futex,
         "sched_yield" => libc::SYS_sched_yield,
         "sched_getaffinity" => libc::SYS_sched_getaffinity,
+        "sched_getscheduler" => libc::SYS_sched_getscheduler,
         "uname" => libc::SYS_uname,
         "sysinfo" => libc::SYS_sysinfo,
         "tgkill" => libc::SYS_tgkill,
@@ -564,9 +565,12 @@ const MINIMAL: &[&str] = &[
     "utimensat",
     "tgkill", "kill",
 
-    // time / scheduling
+    // time / scheduling. sched_getscheduler is a read-only scheduler query
+    // that coreutils sort (glibc 2.43 nproc path) issues at startup; without
+    // it the gap layer TRAPs sort with SIGSYS, which silently empties any
+    // `... | sort` pipeline (e.g. git's generate-cmdlist.sh categories).
     "clock_gettime", "clock_nanosleep", "nanosleep", "gettimeofday",
-    "sched_yield", "sched_getaffinity", "futex",
+    "sched_yield", "sched_getaffinity", "sched_getscheduler", "futex",
 
     // misc startup
     "getrandom", "uname", "sysinfo",

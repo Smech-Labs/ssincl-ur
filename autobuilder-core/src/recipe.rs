@@ -146,24 +146,42 @@ pub struct Abi {
     pub reason: Option<String>,
 }
 
-/// `[rust].crate_type` -- force the rustcrate probe's lib-vs-bin routing for
-/// a package whose Cargo.toml declares BOTH a `[lib]` and a `[[bin]]` (e.g.
-/// zopfli: a CLI that wraps its own library). The probe's own auto-detection
-/// (`produces_binary`) always picks bin in that shape, which is right for an
-/// end-user tool recipe but wrong for the rustlib-only sibling recipe that
-/// exists purely so other crates can link the library half. Absent (`None`)
-/// keeps auto-detection.
+/// `[rust].crate_type` -- force the rustcrate probe's output shape. `lib`/`bin`
+/// pick the rustlib-vs-executable routing for a package that declares both (e.g.
+/// zopfli: a CLI wrapping its own library); the auto-detection (`produces_binary`)
+/// otherwise picks bin, right for an end-user tool but wrong for the rustlib-only
+/// sibling recipe. `cdylib` builds a C-ABI shared object (`/usr/lib/lib<crate>.so`)
+/// instead of an rlib -- for a crate whose `#[no_mangle]` exports are the actual
+/// deployable library (librsvg-c -> librsvg-2.so), linking the rustlib deps and
+/// the native `-sys` libraries. Absent (`None`) keeps auto-detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RustCrateType {
     Lib,
     Bin,
+    Cdylib,
+}
+
+/// `[rust.cdylib]` -- versioned shared-object naming for a `crate_type = "cdylib"`
+/// build. Absent leaves the bare `lib<crate>.so`; present emits
+/// `lib<name>.so.<crate-version>` with `DT_SONAME = lib<name>.so.<soversion>` and
+/// the `lib<name>.so.<soversion>` + `lib<name>.so` symlink chain -- the same
+/// scheme cargo-c/meson produce (librsvg -> `librsvg-2.so.2` -> `librsvg-2.so`).
+/// `name` is the library stem after the `lib` prefix (`rsvg-2` -> `librsvg-2.so`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CdylibNaming {
+    pub name: String,
+    pub soversion: String,
 }
 
 /// `[rust]`: Rust crate build controls. Only Rust recipes set this.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rust {
     pub crate_overrides: Vec<CrateOverride>,
+    /// `[rust.cdylib]` -- see [`CdylibNaming`]. `Some` implies a cdylib build
+    /// with a versioned soname; `None` leaves the bare `lib<crate>.so`.
+    pub cdylib: Option<CdylibNaming>,
     /// `[rust].features` -- crate features to enable on top of (or instead of,
     /// when `default_features = false`) the crate's default set.
     pub features: Vec<String>,
@@ -188,6 +206,7 @@ impl Default for Rust {
     fn default() -> Self {
         Rust {
             crate_overrides: Vec::new(),
+            cdylib: None,
             features: Vec::new(),
             default_features: true,
             crate_type: None,
@@ -263,6 +282,17 @@ pub struct BuildSection {
     /// license (e.g. spdx's `src/text/licenses/`), exclude it so discovery
     /// neither mis-aggregates it nor installs it under pkg-licenses.
     pub license_scan_exclude: Vec<String>,
+    /// Recipe-supplied shell snippets appended as extra install phases
+    /// after the winning probe's own build+install. Each runs `sh -c
+    /// <snippet>` in the sandbox at the source root (`/build`), with net
+    /// off and `DESTDIR` set to the probe's staging tree -- so a snippet
+    /// can populate the package with files the probe does not itself
+    /// produce. The orchestrator runs the strings verbatim and learns
+    /// nothing about their content: the escape hatch for orchestrating a
+    /// second tool (e.g. running `meson setup` config-only to emit C
+    /// headers and a `.pc` alongside a rustcrate-built cdylib) without
+    /// teaching a probe about it. See docs/design/recipes.md.
+    pub post_install: Vec<String>,
 }
 
 impl Default for BuildSection {
@@ -275,6 +305,7 @@ impl Default for BuildSection {
             subdir: None,
             seccomp: None,
             license_scan_exclude: Vec::new(),
+            post_install: Vec::new(),
         }
     }
 }
@@ -532,6 +563,9 @@ struct RawRust {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     crate_type: Option<RustCrateType>,
+    /// `[rust.cdylib]` -- versioned shared-object naming (see [`CdylibNaming`]).
+    #[serde(default)]
+    cdylib: Option<CdylibNaming>,
     /// Per-dependency `--extern` import-name overrides: `<dep package ident> ->
     /// <import ident>`, for deps whose crate (lib) name differs from the
     /// package name (see [`Rust::dep_externs`]).
@@ -546,6 +580,7 @@ impl Default for RawRust {
             features: Vec::new(),
             default_features: true,
             crate_type: None,
+            cdylib: None,
             dep_externs: std::collections::BTreeMap::new(),
         }
     }
@@ -619,6 +654,9 @@ struct RawBuild {
     /// Glob list of source-tree-relative paths excluded from license discovery.
     #[serde(default)]
     license_scan_exclude: Vec<String>,
+    /// Shell snippets appended as extra install phases after the winning probe.
+    #[serde(default)]
+    post_install: Vec<String>,
 }
 
 impl Default for RawBuild {
@@ -631,6 +669,7 @@ impl Default for RawBuild {
             subdir: None,
             seccomp: None,
             license_scan_exclude: Vec::new(),
+            post_install: Vec::new(),
         }
     }
 }
@@ -795,6 +834,21 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             return Err(Error::BuildMakefileEmpty);
         }
     }
+    if raw.build.post_install.iter().any(|s| s.trim().is_empty()) {
+        return Err(Error::BuildPostInstallEmpty);
+    }
+    if let Some(cd) = &raw.rust.cdylib {
+        // Naming without the crate type would otherwise be silently dropped by
+        // the probe, yielding a bare rlib and no diagnostic.
+        if raw.rust.crate_type != Some(RustCrateType::Cdylib) {
+            return Err(Error::RustCdylibWithoutCrateType);
+        }
+        for (field, v) in [("name", &cd.name), ("soversion", &cd.soversion)] {
+            if v.trim().is_empty() {
+                return Err(Error::RustCdylibFieldEmpty { field });
+            }
+        }
+    }
     if let Some(sd) = &raw.build.subdir {
         let p = std::path::Path::new(sd);
         let bad = sd.is_empty()
@@ -934,6 +988,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             features: raw.rust.features,
             default_features: raw.rust.default_features,
             crate_type: raw.rust.crate_type,
+            cdylib: raw.rust.cdylib,
             dep_externs: raw.rust.dep_externs,
         },
         deps: ExtraDeps {
@@ -955,6 +1010,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             subdir: raw.build.subdir,
             seccomp: raw.build.seccomp,
             license_scan_exclude: raw.build.license_scan_exclude,
+            post_install: raw.build.post_install,
         },
         check: CheckSection {
             enabled: raw.check.enabled,
@@ -2414,6 +2470,137 @@ makefile = ""
             ),
         );
         assert!(matches!(parse_recipe(&root), Err(Error::BuildMakefileEmpty)));
+    }
+
+    #[test]
+    fn build_post_install_parses() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[build]
+post_install = ["meson setup _b", "install -Dm644 a b"]
+"#
+            ),
+        );
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(
+            r.build.post_install,
+            vec!["meson setup _b".to_string(), "install -Dm644 a b".to_string()]
+        );
+    }
+
+    #[test]
+    fn build_post_install_empty_snippet_errors() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[build]
+post_install = ["ok", "   "]
+"#
+            ),
+        );
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::BuildPostInstallEmpty)
+        ));
+    }
+
+    fn recipe_with_rust_cdylib(rust_body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let (td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[rust]
+{rust_body}
+"#
+            ),
+        );
+        (td, root)
+    }
+
+    #[test]
+    fn rust_cdylib_naming_parses_with_crate_type() {
+        let (_td, root) = recipe_with_rust_cdylib(
+            "crate_type = \"cdylib\"\n\n[rust.cdylib]\nname = \"librsvg-2\"\nsoversion = \"2\"",
+        );
+        let r = parse_recipe(&root).unwrap();
+        let cd = r.rust.cdylib.expect("cdylib naming parsed");
+        assert_eq!(cd.name, "librsvg-2");
+        assert_eq!(cd.soversion, "2");
+    }
+
+    #[test]
+    fn rust_cdylib_without_crate_type_errors() {
+        // Naming alone would be silently dropped by the probe -- reject it.
+        let (_td, root) =
+            recipe_with_rust_cdylib("[rust.cdylib]\nname = \"librsvg-2\"\nsoversion = \"2\"");
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::RustCdylibWithoutCrateType)
+        ));
+    }
+
+    #[test]
+    fn rust_cdylib_wrong_crate_type_errors() {
+        let (_td, root) = recipe_with_rust_cdylib(
+            "crate_type = \"lib\"\n\n[rust.cdylib]\nname = \"librsvg-2\"\nsoversion = \"2\"",
+        );
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::RustCdylibWithoutCrateType)
+        ));
+    }
+
+    #[test]
+    fn rust_cdylib_empty_fields_error() {
+        // An empty name would yield a file literally called `.so.2`.
+        for (body, field) in [
+            ("name = \"\"\nsoversion = \"2\"", "name"),
+            ("name = \"librsvg-2\"\nsoversion = \"  \"", "soversion"),
+        ] {
+            let (_td, root) = recipe_with_rust_cdylib(&format!(
+                "crate_type = \"cdylib\"\n\n[rust.cdylib]\n{body}"
+            ));
+            match parse_recipe(&root) {
+                Err(Error::RustCdylibFieldEmpty { field: f }) => assert_eq!(f, field),
+                other => panic!("expected RustCdylibFieldEmpty {{ {field} }}, got {other:?}"),
+            }
+        }
     }
 
     fn recipe_with_build_subdir(subdir: &str) -> (tempfile::TempDir, std::path::PathBuf) {

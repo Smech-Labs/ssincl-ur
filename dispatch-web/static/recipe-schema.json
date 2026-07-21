@@ -2,6 +2,23 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": false,
   "definitions": {
+    "CdylibNaming": {
+      "additionalProperties": false,
+      "description": "`[rust.cdylib]` -- versioned shared-object naming for a `crate_type = \"cdylib\"` build. Absent leaves the bare `lib<crate>.so`; present emits `lib<name>.so.<crate-version>` with `DT_SONAME = lib<name>.so.<soversion>` and the `lib<name>.so.<soversion>` + `lib<name>.so` symlink chain -- the same scheme cargo-c/meson produce (librsvg -> `librsvg-2.so.2` -> `librsvg-2.so`). `name` is the library stem after the `lib` prefix (`rsvg-2` -> `librsvg-2.so`).",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "soversion": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "soversion"
+      ],
+      "type": "object"
+    },
     "RawAbi": {
       "additionalProperties": false,
       "properties": {
@@ -44,6 +61,14 @@
             "string",
             "null"
           ]
+        },
+        "post_install": {
+          "default": [],
+          "description": "Shell snippets appended as extra install phases after the winning probe.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "seccomp": {
           "default": null,
@@ -423,6 +448,17 @@
     "RawRust": {
       "additionalProperties": false,
       "properties": {
+        "cdylib": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CdylibNaming"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`[rust.cdylib]` -- versioned shared-object naming (see [`CdylibNaming`])."
+        },
         "crate_overrides": {
           "description": "Pin/exclude specific crate versions away from what the resolved Cargo.lock would otherwise pick (see docs/design/rust-packaging.md).",
           "items": {
