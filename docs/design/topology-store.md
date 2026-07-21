@@ -187,6 +187,21 @@ So the GUI gets you ~90% (draw the shape, provision storage, converge) with the
 gate sitting exactly on the security-critical 10% -- and that gate is a step you
 want to be heavy.
 
+**Eager root provisioning (2026-07-21).** "Provisions the repo dir" is load-
+bearing, not cosmetic. A native stage repo's on-disk root used to appear only
+when its first package published (`ensure_root_dir` fired lazily on first
+write). That opened a bootstrap race: convergence fires the whole zero-dep
+frontier in parallel, and `pkg_sysroot`'s assembly reads the target repo with a
+strict `repo.is_dir()` check, so every build that reached assembly before the
+first publish created the root failed `NotADirectory`. It bit provisioning
+`Buildroot-3.2`: the first `attr`/`autoconf`/`automake` wave failed until
+`filesystem` (zero deps) published and created the dir, after which retries
+passed. Fixed by provisioning every native root eagerly -- at daemon startup
+and on every layout mutation (`publisher_fs::provision_stage_roots`, idempotent
+and best-effort so an unwritable/not-yet-mounted root warns rather than bricking
+startup). A stage repo declared in the topology exists on disk from the moment
+it is declared; assembly stays strict.
+
 ## Watch flags as node properties
 
 Today "should the watchers monitor this node?" is implicit and inconsistent:

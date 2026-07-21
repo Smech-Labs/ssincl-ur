@@ -486,6 +486,34 @@ fn map_outcome(o: RepoPublishOutcome) -> PublishOutcome {
     }
 }
 
+/// Eagerly create the on-disk root of every *native* stage repo, so a
+/// build's sysroot assembly never races the first publish to create it.
+/// A native stage repo declared in the topology exists on disk from the
+/// moment it is declared; remote mirrors (which carry a `url`) are
+/// read-only and get no local root. Idempotent.
+///
+/// Without this, a fresh stage repo's root appears only when the first
+/// package publishes, and the parallel first wave of zero-dep builds
+/// races: any build reaching `pkg_sysroot`'s `repo.is_dir()` check before
+/// that publish fails `NotADirectory`. See docs/design/topology-store.md.
+///
+/// Best-effort: a root that cannot be created (an unwritable parent, a
+/// repo on a not-yet-mounted filesystem) is warned about, not fatal --
+/// bricking daemon startup over one repo dir is worse than the per-build
+/// assembly check still erroring on it. The normal path creates the dir
+/// and the race is gone.
+pub fn provision_stage_roots(configs: &[StageRepoConfig]) {
+    for cfg in configs.iter().filter(|c| c.url.is_none()) {
+        if let Err(e) = ensure_root_dir(&cfg.root) {
+            eprintln!(
+                "provision: stage repo {} root {}: {e} -- not provisioned",
+                cfg.name,
+                cfg.root.display()
+            );
+        }
+    }
+}
+
 /// `repo_server::Repo::open` rejects a missing root; the
 /// dispatcher's old behaviour was to lazily create roots on
 /// first write. Mirror that here.
@@ -506,6 +534,46 @@ mod tests {
     fn debug_names_the_publisher() {
         let p = FilesystemPublisher::new(std::iter::empty::<(String, PathBuf)>());
         assert!(format!("{p:?}").contains("FilesystemPublisher"));
+    }
+
+    fn stage_cfg(name: &str, root: PathBuf, url: Option<String>) -> StageRepoConfig {
+        StageRepoConfig {
+            name: name.into(),
+            root,
+            url,
+            trust_root_path: PathBuf::from("/t.root.json"),
+            retention_days: 30,
+            kind: crate::config::StageRepoKind::Native,
+            signing_key_seed_hex: None,
+            realizes: None,
+            primary: false,
+            buildroot_repo: None,
+            watch_upstream: true,
+            watch_cve: true,
+            watch_bump: true,
+        }
+    }
+
+    #[test]
+    fn provision_creates_native_roots_but_not_mirror_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let native = tmp.path().join("Native");
+        let mirror = tmp.path().join("Mirror");
+        let cfgs = vec![
+            stage_cfg("Native", native.clone(), None),
+            stage_cfg("Mirror", mirror.clone(), Some("https://x.invalid/repo".into())),
+        ];
+
+        // A brand-new native repo: root absent before, present after -- this is
+        // what closes the first-publish race in sysroot assembly.
+        assert!(!native.exists());
+        provision_stage_roots(&cfgs);
+        assert!(native.is_dir(), "native root must be created");
+        // A remote mirror is read-only; no local root is fabricated for it.
+        assert!(!mirror.exists(), "mirror root must not be created");
+
+        // Idempotent: a second pass over an existing root is a no-op.
+        provision_stage_roots(&cfgs);
     }
 
     #[test]

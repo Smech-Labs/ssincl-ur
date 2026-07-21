@@ -1685,6 +1685,11 @@ async fn apply_topology(
         if let Some(writer) = &layout.writer {
             writer.persist(&to_persist)?;
         }
+        // A repo created or repointed live exists on disk immediately, so a
+        // build never races the first publish to create its root. Idempotent
+        // and best-effort; runs on every mutation to keep disk and topology
+        // in step.
+        crate::publisher_fs::provision_stage_roots(&to_persist.stage_repos);
         Ok(())
     })
     .await

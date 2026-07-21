@@ -105,6 +105,11 @@ impl Daemon {
             config.trust_key_dir.as_deref(),
         )?;
 
+        // A native stage repo declared in the topology exists on disk from
+        // startup -- not lazily on its first publish -- so a build's sysroot
+        // assembly never races the first publish to create the root dir.
+        crate::publisher_fs::provision_stage_roots(&config.stage_repos);
+
         let verifier: Arc<dyn TokenVerifier> =
             Arc::new(PasetoTokenVerifier::from_hex_key(&config.auth_verify_key_hex)?);
         let bus = Arc::new(EventBus::default());
