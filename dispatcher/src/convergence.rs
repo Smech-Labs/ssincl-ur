@@ -417,6 +417,14 @@ pub struct ConvergenceStatus {
     /// Set when the registry failed to load; the lists are then empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// True when nothing realizes this registry, so there is no repo to
+    /// converge against. A DRAFT, not a failure: a registry is legally
+    /// unrealized before its first repo exists and while it is detached
+    /// mid-rollover. Carried as its own flag rather than left for the
+    /// reader to pattern-match `error`, so presentation never hinges on
+    /// the wording of a message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unrealized: bool,
     pub built: Vec<String>,
     pub buildable: Vec<String>,
     pub blocked: Vec<BlockedRecipe>,
@@ -510,6 +518,7 @@ pub fn convergence_status(
         registry: registry_name.to_string(),
         repo: repo_name.to_string(),
         error: None,
+        unrealized: false,
         built: names(&plan.built),
         buildable: names(&plan.buildable),
         blocked,

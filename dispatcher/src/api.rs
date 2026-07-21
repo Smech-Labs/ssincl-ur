@@ -805,6 +805,7 @@ async fn converge_status(
                 if repos.is_empty() {
                     return vec![crate::convergence::ConvergenceStatus {
                         registry: reg.name.clone(),
+                        unrealized: true,
                         error: Some(format!(
                             "no stage repo realizes registry '{}'",
                             reg.name

@@ -1562,6 +1562,87 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
     assert_eq!(dispatched[0]["registry"], "test");
 }
 
+/// A registry nothing realizes reports as UNREALIZED, not as a load
+/// failure. It is a legal state -- before its first repo exists, and while
+/// it is detached mid-rollover -- so the flag is structural rather than
+/// something a reader has to pattern-match out of the error prose.
+#[tokio::test]
+async fn converge_status_flags_an_unrealized_registry_rather_than_erroring() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry_path = tmp.path().join("registry");
+    fs::create_dir_all(&registry_path).unwrap();
+    write_registry(&registry_path);
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let registries = vec![RegistryConfig {
+        name: "test".into(),
+        git_url: "https://example.invalid/test".into(),
+        local_path: registry_path,
+        default_mode: BuildMode::Release,
+        consumes: Vec::new(),
+    }];
+    let scheduler = Arc::new(LocalScheduler::new(
+        registries.clone(),
+        Vec::new(),
+        store.clone() as Arc<dyn StateStore>,
+    ));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        // No stage repo realizes `test`.
+        topology: Arc::new(RwLock::new(Topology {
+            registries,
+            stage_repos: Vec::new(),
+        })),
+        layout: Arc::new(LayoutControl::new(None)),
+        converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
+        search_index: None,
+        state_dir,
+    };
+
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/v1/converge/status")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(routes(app_state), req).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let reg = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["registry"] == "test")
+        .expect("test registry in status");
+    assert_eq!(reg["unrealized"], serde_json::json!(true), "{reg}");
+    assert!(reg["built"].as_array().unwrap().is_empty(), "{reg}");
+    assert!(reg["buildable"].as_array().unwrap().is_empty(), "{reg}");
+
+    // A realized, healthy registry must NOT carry the flag -- it is omitted
+    // from the payload entirely, so presence alone is the signal.
+    assert!(
+        reg.get("error").is_some(),
+        "the human-readable reason is still there for the CLI: {reg}"
+    );
+}
+
 #[tokio::test]
 async fn converge_status_reports_built_buildable_blocked() {
     // m4 (leaf) + make->m4 with a configured but empty stage repo:

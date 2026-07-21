@@ -9963,6 +9963,7 @@
   // failure backoff (the signal a quiet loop would otherwise hide);
   // amber = work still to do; green = fully built.
   function convergenceHealth(reg) {
+    if (reg.unrealized) return { cls: "idle", label: "paused" };
     const suppressed = (reg.suppressed || []).length;
     const buildable = (reg.buildable || []).length;
     const blocked = (reg.blocked || []).length;
@@ -9999,6 +10000,7 @@
   // buildable, or blocked. An errored registry is never idle -- it still
   // needs attention, so it stays visible.
   function isIdleRegistry(reg) {
+    if (reg.unrealized) return true;
     if (reg.error) return false;
     return (reg.suppressed || []).length === 0 &&
       (reg.buildable || []).length === 0 &&
@@ -10044,6 +10046,30 @@
 
   function renderConvergenceRegistry(reg, buildingSet) {
     const wrap = h("div", { class: "converge-registry" });
+    // A registry nothing realizes is PAUSED, not broken: legal before its
+    // first repo exists and while it is detached mid-rollover. Only a real
+    // load failure is red.
+    if (reg.unrealized) {
+      wrap.appendChild(
+        h(
+          "h2",
+          null,
+          h("span", { class: "id-registry" }, reg.registry),
+          h("span", { class: "health health-idle" }, "paused"),
+        ),
+      );
+      wrap.appendChild(
+        h(
+          "div",
+          { class: "converge-paused" },
+          "No repo realizes this registry, so there is nothing to converge. ",
+          "Attach one in the ",
+          h("a", { href: "#/topology/graph" }, "topology editor"),
+          " to resume.",
+        ),
+      );
+      return wrap;
+    }
     if (reg.error) {
       wrap.appendChild(
         h(

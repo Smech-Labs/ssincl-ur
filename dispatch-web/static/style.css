@@ -1896,6 +1896,9 @@ table.designer-curation td.pattern { font-family: var(--mono); }
 .health-green { color: var(--ok); }
 .health-amber { color: var(--warn); }
 .health-red   { color: var(--fail); }
+/* Deliberately inactive, not unhealthy -- a registry nothing realizes. */
+.health-idle  { color: var(--fg-mute); }
+.converge-paused { color: var(--fg-mute); }
 table.converge-suppressed { margin-bottom: 0.8em; }
 table.converge-suppressed td:first-child { font-family: var(--mono); }
 .converge-suppressed .reason-exhausted { color: var(--fail); }
