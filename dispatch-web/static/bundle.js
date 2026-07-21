@@ -13561,8 +13561,26 @@
     const padX = 24;
     const padY = 24;
 
+    const regByName = {};
+    regs.forEach((r) => (regByName[r.name] = r));
+    const isBootstrapReg = (r) => r && r.default_mode === "bootstrap";
+
+    // A repo's EFFECTIVE floor: its own `buildroot_repo` when set, else the
+    // one its realized registry declares. The repo-level value overrides the
+    // registry's; absent, the registry's is what the build actually floors
+    // on -- so Base/Common floor on the registry's Buildroot-2.5 even though
+    // they carry no floor of their own. Drawing only repo-level floors would
+    // silently drop those edges (and leave those repos at layer 0).
+    const floorOf = (r) =>
+      r.buildroot_repo ||
+      (r.realizes && regByName[r.realizes] && regByName[r.realizes].buildroot_repo) ||
+      null;
+
     const regLayer = topoLayers(regs, (r) => r.consumes || []);
-    const repoLayer = topoLayers(repos, (r) => (r.buildroot_repo ? [r.buildroot_repo] : []));
+    const repoLayer = topoLayers(repos, (r) => {
+      const f = floorOf(r);
+      return f ? [f] : [];
+    });
 
     // Sink the bootstrap world so the release layer floats on top of it:
     // repos serving the bootstrap chain sort below the repos that realize a
@@ -13571,9 +13589,6 @@
     // are what the chain is built on, so floating them would point their
     // floor arrows downward. Layer orders within a group, so nothing ever
     // sits below something it depends on.
-    const regByName = {};
-    regs.forEach((r) => (regByName[r.name] = r));
-    const isBootstrapReg = (r) => r && r.default_mode === "bootstrap";
     const repoGroup = (r) =>
       r.realizes && regByName[r.realizes] && !isBootstrapReg(regByName[r.realizes]) ? 1 : 0;
 
@@ -13652,14 +13667,18 @@
     // Vertical dependency edge: tail at the TOP of the lower (dep) node,
     // head into the BOTTOM of the higher node. Adjacent rows -> straight in
     // the gap; skipping a row -> bow into the side gutter to clear nodes.
-    const vedge = (colX, lowTopY, highBotY, span, bowDir, cls) => {
+    const vedge = (colX, lowTopY, highBotY, span, bowDir, cls, tip) => {
       const cx = colX + TOPO_NW / 2;
       const bow = span <= 1 ? 0 : bowDir * (TOPO_NW / 2 + 30);
       const dd = bow
         ? `M${cx},${lowTopY} C${cx + bow},${lowTopY} ${cx + bow},${highBotY} ${cx},${highBotY}`
         : `M${cx},${lowTopY} L${cx},${highBotY}`;
       edges.push(
-        svg("path", { d: dd, class: `topo-edge ${cls}`, "marker-end": "url(#topo-arrow)" }),
+        svg(
+          "path",
+          { d: dd, class: `topo-edge ${cls}`, "marker-end": "url(#topo-arrow)" },
+          tip ? svg("title", null, tip) : null,
+        ),
       );
     };
     // consume: consumed registry (lower) -> consuming registry (higher); bow left
@@ -13670,12 +13689,17 @@
         vedge(regX, yReg(c), yReg(r.name) + TOPO_NH, span, -1, "consumes");
       }),
     );
-    // floor: buildroot_repo (lower) -> the repo flooring on it (higher); bow right
+    // floor: effective floor (lower) -> the repo flooring on it (higher); bow
+    // right. Uses floorOf so a floor inherited from the realized registry is
+    // drawn too, not just an explicit repo-level one.
     repos.forEach((r) => {
-      const f = r.buildroot_repo;
+      const f = floorOf(r);
       if (!f || repoLayer[f] == null) return;
       const span = Math.abs(row["p:" + r.name] - row["p:" + f]);
-      vedge(repoX, yRepo(f), yRepo(r.name) + TOPO_NH, span, 1, "floor");
+      const tip = r.buildroot_repo
+        ? `${r.name} floors on ${f}`
+        : `${r.name} floors on ${f} (inherited from registry ${r.realizes})`;
+      vedge(repoX, yRepo(f), yRepo(r.name) + TOPO_NH, span, 1, "floor", tip);
     });
     // realizes: registry (right edge) -> repo (left edge), across the middle
     repos.forEach((r) => {
