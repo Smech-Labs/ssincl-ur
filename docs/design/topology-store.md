@@ -318,10 +318,16 @@ floor", which this topology never produces:
 - `base` and `common` do use theirs -- but each has exactly one realizer, so
   it is indistinguishable from setting the floor on the repo.
 
-Collapse to repo-only: stamp `buildroot_repo` explicitly on Base and Common
-(the whole data migration), drop the field from `RegistryConfig`, the
+Collapse to repo-only: drop the field from `RegistryConfig`, the
 `topology_registries` column, and `RegistryPatch`, and delete the middle
 branch of `resolve_buildroot`.
+
+**The data migration is already done** (2026-07-21, revs 39-41 of the layout
+audit): every registry floor was cleared and every realizing repo now names
+its own, so no registry carries a floor and no repo inherits one. The middle
+branch of `resolve_buildroot` is dead against live data, which makes what
+remains a pure code removal with nothing to migrate and no behaviour change
+to verify -- the resolved floor is already identical with or without it.
 
 The payoff is that a floor becomes readable where it is written. The
 three-level fallback has already produced one real bug: the node graph drew
