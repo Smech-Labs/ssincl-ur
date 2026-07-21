@@ -256,7 +256,11 @@ nav a:hover { text-decoration: underline; }
 .topo-arrowhead.floor { fill: var(--fg-mute); }
 .topo-node {
   position: absolute;
+  /* Fixed box: the graph computes edge anchors from these exact numbers
+     (TOPO_NW / TOPO_NH in bundle.js). Keep them in sync. */
   width: 190px;
+  height: 54px;
+  overflow: hidden;
   box-sizing: border-box;
   padding: 6px 8px;
   background: var(--bg-panel);

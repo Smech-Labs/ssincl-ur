@@ -13477,8 +13477,13 @@
   // between repos; `consumes` edges arc on the right between registries.
   // Node badges show primary / kind / trust / watch flags. Read-only;
   // live editing is a follow-up (mutations ride the token bar, Admin).
-  const TOPO_NW = 190; // node width (px), must match .topo-node width
-  const TOPO_NH = 48; // node box height, for edge anchors
+  // These MUST match .topo-node's box in style.css (which sets an explicit
+  // width/height with box-sizing:border-box, so borders+padding are inside
+  // the box). Edge anchors are computed from them; if they drift, arrowheads
+  // land inside the node instead of at its edge.
+  const TOPO_NW = 190; // node width (px)
+  const TOPO_NH = 54; // node height (px)
+  const TOPO_GAP = 5; // standoff between a node edge and an edge endpoint
 
   function topoRepoNode(r, x, y) {
     const w = r.watch || { upstream: true, cve: true, bump: true };
@@ -13670,8 +13675,13 @@
     // Vertical dependency edge: tail at the TOP of the lower (dep) node,
     // head into the BOTTOM of the higher node. Adjacent rows -> straight in
     // the gap; skipping a row -> bow into the side gutter to clear nodes.
-    const vedge = (colX, lowTopY, highBotY, span, bowDir, cls, tip) => {
+    // Callers pass the true node edges; the standoff is applied here so the
+    // tail leaves just above the lower box and the head stops just below the
+    // higher one, instead of burying itself in the border.
+    const vedge = (colX, lowEdgeY, highEdgeY, span, bowDir, cls, tip) => {
       const cx = colX + TOPO_NW / 2;
+      const lowTopY = lowEdgeY - TOPO_GAP;
+      const highBotY = highEdgeY + TOPO_GAP;
       const bow = span <= 1 ? 0 : bowDir * (TOPO_NW / 2 + 30);
       const dd = bow
         ? `M${cx},${lowTopY} C${cx + bow},${lowTopY} ${cx + bow},${highBotY} ${cx},${highBotY}`
@@ -13707,13 +13717,14 @@
     // realizes: registry (right edge) -> repo (left edge), across the middle
     repos.forEach((r) => {
       if (!r.realizes || row["r:" + r.realizes] == null) return;
-      const rgx = regX + TOPO_NW;
+      const rgx = regX + TOPO_NW + TOPO_GAP; // just right of the registry box
+      const rpx = repoX - TOPO_GAP; // just left of the repo box
       const rgy = yReg(r.realizes) + TOPO_NH / 2;
       const rpy = yRepo(r.name) + TOPO_NH / 2;
-      const dx = (repoX - rgx) / 2;
+      const dx = (rpx - rgx) / 2;
       edges.push(
         svg("path", {
-          d: `M${rgx},${rgy} C${rgx + dx},${rgy} ${repoX - dx},${rpy} ${repoX},${rpy}`,
+          d: `M${rgx},${rgy} C${rgx + dx},${rgy} ${rpx - dx},${rpy} ${rpx},${rpy}`,
           class: `topo-edge realizes${r.primary ? " primary" : ""}`,
           "marker-end": "url(#topo-arrow-realizes)",
         }),
