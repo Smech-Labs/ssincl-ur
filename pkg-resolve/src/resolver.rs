@@ -234,6 +234,25 @@ impl<'a> Session<'a> {
             .insert(sel.digest, m);
     }
 
+    // Guarded insert for the top-level goal handlers. satisfy_pkg_id already
+    // rejects a transitive require that would add a second version of a
+    // single-installable id; the explicit-goal handlers bypassed that check,
+    // so two goals naming one non-multi-installable id at different versions
+    // silently produced a closure with two install/upgrade entries for a
+    // package that can only have one final state. Reject loudly instead.
+    fn choose_goal(&mut self, sel: Selected, m: &'a Manifest) -> Result<(), ResolutionError> {
+        if !m.multi_installable.enabled
+            && self
+                .chosen_for_id(&sel.id)
+                .iter()
+                .any(|c| !c.multi_installable.enabled && c.payload.sha256 != sel.digest)
+        {
+            return Err(ResolutionError::MultiVersionDisallowed(sel.id.to_string()));
+        }
+        self.chosen_insert(sel, m);
+        Ok(())
+    }
+
     fn is_removed(&self, m: &Manifest) -> bool {
         self.explicit_remove.contains(&Selected::from_manifest(m))
     }
@@ -273,7 +292,7 @@ impl<'a> Session<'a> {
             if spec.constraint.matches(&m.package.version) {
                 let sel = Selected::from_manifest(m);
                 if !self.chosen_contains(&sel) {
-                    self.chosen_insert(sel, m);
+                    self.choose_goal(sel, m)?;
                     self.enqueue_requires(m);
                 }
                 return Ok(());
@@ -291,7 +310,7 @@ impl<'a> Session<'a> {
             });
         }
         let sel = Selected::from_manifest(candidate);
-        self.chosen_insert(sel, candidate);
+        self.choose_goal(sel, candidate)?;
         self.enqueue_requires(candidate);
         Ok(())
     }
@@ -375,7 +394,7 @@ impl<'a> Session<'a> {
             });
         };
         let sel = Selected::from_manifest(best);
-        self.chosen_insert(sel, best);
+        self.choose_goal(sel, best)?;
         self.enqueue_requires(best);
         Ok(())
     }
@@ -395,7 +414,7 @@ impl<'a> Session<'a> {
         let Some(m) = self.repo.and_then(|r| r.by_digest(&sel.id, &sel.digest)) else {
             return Err(ResolutionError::NotFound(sel.id.clone()));
         };
-        self.chosen_insert(Selected::from_manifest(m), m);
+        self.choose_goal(Selected::from_manifest(m), m)?;
         self.enqueue_requires(m);
         Ok(())
     }

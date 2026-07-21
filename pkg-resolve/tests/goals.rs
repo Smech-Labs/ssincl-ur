@@ -187,3 +187,70 @@ fn install_into_state_emits_install_only_for_new_packages() {
     assert_eq!(closure.install, vec![sel("app", "bin", "1.0")]);
     assert!(closure.upgrade.is_empty());
 }
+
+#[test]
+fn two_install_goals_on_one_id_at_different_versions_rejected() {
+    // Regression: two explicit Install goals naming one single-installable
+    // id at different resolvable versions used to resolve Ok with two
+    // install entries for a package that can only have one final state. The
+    // per-require guard in satisfy_pkg_id never ran for top-level goals.
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("foo", "bin", "1.0"));
+    repo.insert(simple("foo", "bin", "2.0"));
+    let resolver = Resolver::from_repo(&repo);
+    let err = resolver
+        .resolve(&[
+            Goal::Install(PackageSpec::exact(PackageId::new("foo", "bin"), "1.0")),
+            Goal::Install(PackageSpec::exact(PackageId::new("foo", "bin"), "2.0")),
+        ])
+        .unwrap_err();
+    assert!(matches!(err, ResolutionError::MultiVersionDisallowed(ref id) if id == "foo/bin"), "{err}");
+}
+
+#[test]
+fn two_install_goals_on_one_id_at_same_version_idempotent() {
+    // The guard keys on digest, so naming the same version twice must stay
+    // Ok with a single install entry, not spuriously reject.
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("foo", "bin", "1.0"));
+    let resolver = Resolver::from_repo(&repo);
+    let closure = resolver
+        .resolve(&[
+            Goal::Install(PackageSpec::exact(PackageId::new("foo", "bin"), "1.0")),
+            Goal::Install(PackageSpec::exact(PackageId::new("foo", "bin"), "1.0")),
+        ])
+        .unwrap();
+    assert_eq!(closure.install, vec![sel("foo", "bin", "1.0")]);
+}
+
+#[test]
+fn install_then_converge_conflicting_version_rejected() {
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("foo", "bin", "1.0"));
+    repo.insert(simple("foo", "bin", "2.0"));
+    let resolver = Resolver::from_repo(&repo);
+    let err = resolver
+        .resolve(&[
+            Goal::Install(PackageSpec::exact(PackageId::new("foo", "bin"), "1.0")),
+            Goal::Converge(sel("foo", "bin", "2.0")),
+        ])
+        .unwrap_err();
+    assert!(matches!(err, ResolutionError::MultiVersionDisallowed(_)), "{err}");
+}
+
+#[test]
+fn two_install_goals_on_multi_installable_id_coexist() {
+    // Multi-installable packages are exempt: two versions may be chosen at
+    // once, matching the transitive-require path's own carve-out.
+    let mut repo = RepoIndex::new();
+    repo.insert(manifest("foo", "bin", "1.0", &[], &[], &[], true));
+    repo.insert(manifest("foo", "bin", "2.0", &[], &[], &[], true));
+    let resolver = Resolver::from_repo(&repo);
+    let closure = resolver
+        .resolve(&[
+            Goal::Install(PackageSpec::exact(PackageId::new("foo", "bin"), "1.0")),
+            Goal::Install(PackageSpec::exact(PackageId::new("foo", "bin"), "2.0")),
+        ])
+        .unwrap();
+    assert_eq!(closure.install.len(), 2);
+}
