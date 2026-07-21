@@ -222,6 +222,13 @@ nav a:hover { text-decoration: underline; }
 /* -- Topology node graph (#/topology?tab=graph) -------------------- */
 .topo-graph-wrap { display: flex; flex-direction: column; gap: 10px; }
 .topo-toolbar { display: flex; gap: 8px; margin-bottom: 10px; }
+.topo-toolbar .topo-count {
+  margin-left: auto;
+  align-self: center;
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--fg-mute);
+}
 .topo-legend {
   display: flex;
   align-items: center;
@@ -238,7 +245,6 @@ nav a:hover { text-decoration: underline; }
 }
 .topo-key.consumes::before { border-top-color: var(--c-registry); }
 .topo-key.floor::before { border-top-color: var(--fg-mute); }
-.topo-legend-count { margin-left: auto; font-family: var(--mono); }
 .topo-redraw {
   font: inherit;
   padding: 2px 10px;

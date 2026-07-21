@@ -14290,18 +14290,22 @@
     );
     // Actions above the graph, legend below it: the toolbar is something you
     // reach for, the legend is something you glance at.
-    const toolbar = h("div", { class: "topo-toolbar" }, newReg, newRepo, redraw);
+    // The count sits at the right end of the toolbar, so it lands over the
+    // inspector column rather than under the graph.
+    const toolbar = h(
+      "div",
+      { class: "topo-toolbar" },
+      newReg,
+      newRepo,
+      redraw,
+      h("span", { class: "topo-count" }, `${regs.length} registries / ${repos.length} repos`),
+    );
     const legend = h(
       "div",
       { class: "topo-legend" },
       h("span", { class: "topo-key realizes" }, "realizes"),
       h("span", { class: "topo-key consumes" }, "consumes"),
       h("span", { class: "topo-key floor" }, "floor"),
-      h(
-        "span",
-        { class: "topo-legend-count" },
-        `${regs.length} registries / ${repos.length} repos`,
-      ),
     );
     paint();
     showInspector();
