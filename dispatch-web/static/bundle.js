@@ -13990,6 +13990,31 @@
         status.textContent = e.message;
       }
     };
+
+    // -- Staging ---------------------------------------------------------
+    // Field edits do not write; they accumulate as pending changes that the
+    // Apply button sends as ONE batch. That is not just convenience: some
+    // edit sets have no legal intermediate (repointing a primary passes
+    // through two-primaries or none, each rejected on its own), so applying
+    // them one at a time is impossible regardless of order.
+    const stageId = (kind, name, field) => `${kind}:${name}|${field}`;
+    const stage = (kind, name, label, field, from, to) => {
+      const id = stageId(kind, name, field);
+      // Editing back to the server's value is not a change -- drop it, so
+      // the pending list never shows a no-op.
+      if (from === to) delete topoPending[id];
+      else topoPending[id] = { kind, name, label, field, from, to };
+      showInspector();
+    };
+    // The value a control should show: the staged one if this field is
+    // pending, otherwise what the server last reported.
+    const staged = (kind, name, field, actual) => {
+      const e = topoPending[stageId(kind, name, field)];
+      return e ? e.to : actual;
+    };
+    const stageRepo = (r, label, field, to) =>
+      stage("p", r.name, label, field, r[field] === undefined ? null : r[field], to);
+
     const patchRepo = (name, body) =>
       write(() => apiPatch(`/api/v1/layout/repos/${encodeURIComponent(name)}`, body));
     const patchReg = (name, body) =>
@@ -14004,28 +14029,30 @@
         insRow(
           "kind",
           insSelect(
-            r.kind,
+            staged("p", r.name, "kind", r.kind),
             [
               ["seed", "seed"],
               ["native", "native"],
             ],
             canEdit,
-            (v) => patchRepo(r.name, { kind: v }),
+            (v) => stageRepo(r, "kind", "kind", v),
           ),
         ),
         insRow(
           "realizes",
           insSelect(
-            r.realizes,
+            staged("p", r.name, "realizes", r.realizes ?? null),
             [["", "(none -- detach)"], ...regs.map((g) => [g.name, g.name])],
             canEdit,
-            (v) => patchRepo(r.name, { realizes: v }),
+            (v) => stage("p", r.name, "realizes", "realizes", r.realizes ?? null, v),
           ),
         ),
         insRow(
           "primary",
           r.primary
             ? h("span", { class: "topo-ins-ro" }, "sole primary realizer")
+            : topoPending[stageId("p", r.name, "__primary")]
+            ? h("span", { class: "topo-ins-ro pending" }, "staged as primary")
             : h(
                 "button",
                 {
@@ -14035,12 +14062,7 @@
                     ? `make ${r.name} the sole primary realizer of ${r.realizes}`
                     : "a repo must realize a registry before it can be its primary",
                   onclick: () =>
-                    write(() =>
-                      apiPost(
-                        `/api/v1/layout/registries/${encodeURIComponent(r.realizes)}/primary`,
-                        { repo: r.name },
-                      ),
-                    ),
+                    stage("p", r.name, "primary", "__primary", null, r.realizes),
                 },
                 "make primary",
               ),
@@ -14048,13 +14070,14 @@
         insRow(
           "floor",
           insSelect(
-            r.buildroot_repo,
+            staged("p", r.name, "buildroot_repo", r.buildroot_repo ?? null),
             [
               ["", "(none -- inherit from registry)"],
               ...repos.filter((o) => o.name !== r.name).map((o) => [o.name, o.name]),
             ],
             canEdit,
-            (v) => patchRepo(r.name, { buildroot_repo: v }),
+            (v) =>
+              stage("p", r.name, "floor", "buildroot_repo", r.buildroot_repo ?? null, v),
           ),
         ),
       ];
@@ -14067,7 +14090,9 @@
         rows.push(
           insRow(
             `watch ${label}`,
-            insCheck(val, canEdit, (on) => patchRepo(r.name, { [field]: on })),
+            insCheck(staged("p", r.name, field, val), canEdit, (on) =>
+              stage("p", r.name, `watch ${label}`, field, val, on),
+            ),
           ),
         ),
       );
@@ -14079,30 +14104,34 @@
     const regRows = (g) => {
       const others = regs.filter((o) => o.name !== g.name);
       const consumes = new Set(g.consumes || []);
+      const pendingRaw = staged("r", g.name, "consumes", null);
+      const pendingConsumes =
+        pendingRaw == null ? consumes : new Set(pendingRaw ? pendingRaw.split(",") : []);
       const rows = [
         insRow("name", ro(g.name)),
         insRow(
           "mode",
           insSelect(
-            g.default_mode,
+            staged("r", g.name, "default_mode", g.default_mode),
             [
               ["bootstrap", "bootstrap"],
               ["release", "release"],
             ],
             canEdit,
-            (v) => patchReg(g.name, { default_mode: v }),
+            (v) => stage("r", g.name, "mode", "default_mode", g.default_mode, v),
           ),
         ),
         insRow(
           "floor",
           insSelect(
-            g.buildroot_repo,
+            staged("r", g.name, "buildroot_repo", g.buildroot_repo ?? null),
             [
               ["", "(none)"],
               ...repos.map((o) => [o.name, o.name]),
             ],
             canEdit,
-            (v) => patchReg(g.name, { buildroot_repo: v }),
+            (v) =>
+              stage("r", g.name, "floor", "buildroot_repo", g.buildroot_repo ?? null, v),
           ),
         ),
       ];
@@ -14119,11 +14148,22 @@
                   h(
                     "label",
                     { class: "topo-ins-item" },
-                    insCheck(consumes.has(o.name), canEdit, (on) => {
-                      const next = new Set(consumes);
+                    insCheck(pendingConsumes.has(o.name), canEdit, (on) => {
+                      const next = new Set(pendingConsumes);
                       if (on) next.add(o.name);
                       else next.delete(o.name);
-                      patchReg(g.name, { consumes: [...next] });
+                      // consumes is replaced wholesale, so the staged value is
+                      // the full list; compare sorted so re-checking what was
+                      // already there cancels the pending entry.
+                      const key = (x) => [...x].sort().join(",");
+                      stage(
+                        "r",
+                        g.name,
+                        "consumes",
+                        "consumes",
+                        key(next) === key(consumes) ? key(next) : key(consumes),
+                        key(next),
+                      );
                     }),
                     o.name,
                   ),
@@ -14135,8 +14175,107 @@
       return rows;
     };
 
+    // -- Pending changes -------------------------------------------------
+    // Every staged edit, rendered as "what it was -> what it becomes", with
+    // one Apply that sends the lot as a single atomic batch.
+    const pending = h("div", { class: "topo-pending" });
+    const disp = (v) => (v === null || v === undefined || v === "" ? "none" : String(v));
+
+    // Fold the staged entries into batch ops: one patch per node carrying
+    // all of that node's changed fields, then any set-primary ops last (a
+    // repo must already realize the registry before it can be its primary).
+    const buildOps = () => {
+      const byNode = new Map();
+      const primaries = [];
+      Object.values(topoPending).forEach((e) => {
+        if (e.field === "__primary") {
+          primaries.push({ op: "set-primary", registry: e.to, repo: e.name });
+          return;
+        }
+        const k = `${e.kind}:${e.name}`;
+        if (!byNode.has(k)) {
+          byNode.set(k, {
+            op: e.kind === "r" ? "patch-registry" : "patch-repo",
+            name: e.name,
+            patch: {},
+          });
+        }
+        byNode.get(k).patch[e.field] =
+          e.field === "consumes" ? (e.to ? e.to.split(",") : []) : e.to;
+      });
+      return [...byNode.values(), ...primaries];
+    };
+
+    const renderPending = () => {
+      pending.textContent = "";
+      const entries = Object.entries(topoPending);
+      if (!entries.length) return;
+      pending.appendChild(
+        h("div", { class: "topo-pending-head" }, `pending changes (${entries.length})`),
+      );
+      entries.forEach(([id, e]) => {
+        pending.appendChild(
+          h(
+            "div",
+            { class: "topo-pending-line" },
+            h(
+              "span",
+              { class: "topo-pending-text" },
+              h("b", null, `${e.kind === "r" ? "registry" : "repo"} ${e.name}`),
+              e.field === "__primary"
+                ? `: primary realizer of ${e.to}`
+                : `: ${e.label} ${disp(e.from)} -> ${disp(e.to)}`,
+            ),
+            h(
+              "button",
+              {
+                class: "topo-pending-drop",
+                title: "discard this change",
+                onclick: () => {
+                  delete topoPending[id];
+                  showInspector();
+                },
+              },
+              "x",
+            ),
+          ),
+        );
+      });
+      pending.appendChild(
+        h(
+          "div",
+          { class: "topo-pending-foot" },
+          h(
+            "button",
+            {
+              class: "topo-ins-btn primary",
+              onclick: () =>
+                write(async () => {
+                  await apiPost("/api/v1/layout/batch", { ops: buildOps() });
+                  Object.keys(topoPending).forEach((k) => delete topoPending[k]);
+                }),
+            },
+            "apply",
+          ),
+          h(
+            "button",
+            {
+              class: "topo-ins-btn",
+              onclick: () => {
+                Object.keys(topoPending).forEach((k) => delete topoPending[k]);
+                showInspector();
+              },
+            },
+            "discard all",
+          ),
+        ),
+      );
+      pending.appendChild(status);
+    };
+
     const inspector = h("aside", { class: "topo-inspector" });
     const showInspector = () => {
+      renderPending();
       inspector.textContent = "";
       nodeEls.forEach((n) => n.el.classList.toggle("selected", n.key === topoSelected));
       if (!topoSelected) {
@@ -14175,7 +14314,8 @@
             "button",
             {
               class: "topo-ins-btn danger",
-              disabled: !canEdit || null,
+              disabled: !canEdit || hasPending() || null,
+              title: hasPending() ? "apply or discard the pending changes first" : null,
               onclick: async () => {
                 const ok = await modalConfirm({
                   title: `delete ${isReg ? "registry" : "repo"} ${name}?`,
@@ -14197,7 +14337,6 @@
           ),
         ),
       );
-      inspector.appendChild(status);
     };
 
     // Create. Both kinds are born drafts: a repo gets no signing key (it
@@ -14205,8 +14344,21 @@
     // registry may have no realizer yet and is simply inert until one
     // appears. Routing can be filled in afterwards from the inspector, so
     // the forms ask only for identity.
+    // Create and delete apply immediately -- they are not part of the batch
+    // (it carries field edits only). Disable them while edits are staged so
+    // the two models cannot interleave into a confusing half-applied state.
+    const hasPending = () => Object.keys(topoPending).length > 0;
     const createBtn = (label, title, onclick) =>
-      h("button", { class: "topo-redraw", title, disabled: !canEdit || null, onclick }, label);
+      h(
+        "button",
+        {
+          class: "topo-redraw",
+          title: hasPending() ? "apply or discard the pending changes first" : title,
+          disabled: !canEdit || hasPending() || null,
+          onclick,
+        },
+        label,
+      );
 
     const newRepo = createBtn(
       "+ repo",
@@ -14313,7 +14465,12 @@
       "div",
       { class: "topo-graph-wrap" },
       toolbar,
-      h("div", { class: "topo-body" }, h("div", { class: "topo-scroll" }, canvas), inspector),
+      h(
+        "div",
+        { class: "topo-body" },
+        h("div", { class: "topo-scroll" }, canvas),
+        h("div", { class: "topo-side" }, inspector, pending),
+      ),
       legend,
     );
   }

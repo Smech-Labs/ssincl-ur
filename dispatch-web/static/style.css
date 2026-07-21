@@ -265,7 +265,6 @@ nav a:hover { text-decoration: underline; }
   min-width: 0;
 }
 .topo-inspector {
-  flex: 0 0 300px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg-panel);
@@ -386,6 +385,35 @@ nav a:hover { text-decoration: underline; }
 /* Must follow the per-type rules: same specificity, so source order decides
    whether the selection ring or the type border owns border-color. */
 .topo-node.selected { border-color: var(--link); box-shadow: 0 0 0 2px var(--link); }
+
+/* Staged edits: the right column stacks the inspector over the pending list. */
+.topo-side { flex: 0 0 300px; display: flex; flex-direction: column; gap: 10px; }
+.topo-inspector { flex: none; }
+.topo-pending:empty { display: none; }
+.topo-pending {
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  padding: 10px 12px;
+  font-size: 12px;
+}
+.topo-pending-head { font-weight: 600; color: var(--warn); margin-bottom: 6px; }
+.topo-pending-line { display: flex; align-items: baseline; gap: 6px; padding: 2px 0; }
+.topo-pending-text { flex: 1; min-width: 0; word-break: break-word; }
+.topo-pending-drop {
+  font: inherit;
+  line-height: 1;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--fg-mute);
+  cursor: pointer;
+}
+.topo-pending-drop:hover { color: var(--fail); border-color: var(--fail); }
+.topo-pending-foot { display: flex; gap: 6px; margin-top: 8px; }
+.topo-ins-btn.primary { background: var(--link); color: #fff; border-color: var(--link); }
+.topo-ins-ro.pending { color: var(--warn); }
 .topo-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .topo-badge {
   font-size: 10px;
