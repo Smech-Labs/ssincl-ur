@@ -13565,38 +13565,60 @@
     const repoLayer = topoLayers(repos, (r) => (r.buildroot_repo ? [r.buildroot_repo] : []));
 
     // Sink the bootstrap world so the release layer floats on top of it:
-    // bootstrap registries below release ones, and the repos serving the
-    // bootstrap chain below the repos that realize a release registry. The
-    // floors a bootstrap repo stands on (Seed, the blessed native base --
-    // they realize nothing) stay down with it: they are what the chain is
-    // built on, so floating them would point their floor arrows downward.
-    // Layer still orders within a group, so nothing ever sits below
-    // something it depends on.
+    // repos serving the bootstrap chain sort below the repos that realize a
+    // release registry. The floors a bootstrap repo stands on (Seed, the
+    // blessed native base -- they realize nothing) stay down with it: they
+    // are what the chain is built on, so floating them would point their
+    // floor arrows downward. Layer orders within a group, so nothing ever
+    // sits below something it depends on.
     const regByName = {};
     regs.forEach((r) => (regByName[r.name] = r));
     const isBootstrapReg = (r) => r && r.default_mode === "bootstrap";
-    const regGroup = (r) => (isBootstrapReg(r) ? 0 : 1);
     const repoGroup = (r) =>
-      r.realizes && !isBootstrapReg(regByName[r.realizes]) && regByName[r.realizes] ? 1 : 0;
+      r.realizes && regByName[r.realizes] && !isBootstrapReg(regByName[r.realizes]) ? 1 : 0;
 
-    // ONE node per row: sort each column foundation-first (group, then layer
-    // asc, then config order) and give each its own row. No horizontal stacking.
-    const order = (nodes, lm, groupOf) =>
-      nodes
-        .map((n, i) => [n, i])
-        .sort(
-          (a, b) =>
-            groupOf(a[0]) - groupOf(b[0]) ||
-            lm[a[0].name] - lm[b[0].name] ||
-            a[1] - b[1],
-        )
-        .map((x) => x[0]);
-    const regsOrd = order(regs, regLayer, regGroup);
-    const reposOrd = order(repos, repoLayer, repoGroup);
+    // ONE repo per row, foundation-first (group, then layer, then config
+    // order). No horizontal stacking.
+    const reposOrd = repos
+      .map((n, i) => [n, i])
+      .sort(
+        (a, b) =>
+          repoGroup(a[0]) - repoGroup(b[0]) ||
+          repoLayer[a[0].name] - repoLayer[b[0].name] ||
+          a[1] - b[1],
+      )
+      .map((x) => x[0]);
     const row = {};
-    regsOrd.forEach((n, i) => (row["r:" + n.name] = i));
     reposOrd.forEach((n, i) => (row["p:" + n.name] = i));
-    const nRows = Math.max(regsOrd.length, reposOrd.length, 1);
+
+    // A registry is levelled with its LOWEST realizing repo, so that realizes
+    // edge runs straight across and its remaining realizers fan upward from
+    // there. Rows come from the repo column, so a registry never needs its own
+    // ordering -- and a bootstrap registry lands next to the bottom of its
+    // chain while base/common rise to sit beside Base/Common. A registry
+    // nothing realizes (a draft) drops to the lowest free row.
+    const lowestRealizer = {};
+    repos.forEach((r) => {
+      if (!r.realizes) return;
+      const rr = row["p:" + r.name];
+      if (lowestRealizer[r.realizes] == null || rr < lowestRealizer[r.realizes]) {
+        lowestRealizer[r.realizes] = rr;
+      }
+    });
+    const takenRegRows = new Set();
+    regs.forEach((r) => {
+      if (lowestRealizer[r.name] == null) return;
+      row["r:" + r.name] = lowestRealizer[r.name];
+      takenRegRows.add(lowestRealizer[r.name]);
+    });
+    let freeRow = 0;
+    regs.forEach((r) => {
+      if (row["r:" + r.name] != null) return;
+      while (takenRegRows.has(freeRow)) freeRow++;
+      row["r:" + r.name] = freeRow;
+      takenRegRows.add(freeRow);
+    });
+    const nRows = Math.max(reposOrd.length, ...regs.map((r) => row["r:" + r.name] + 1), 1);
 
     // Registries LEFT, repos RIGHT. Both share the bottom baseline (row 0 =
     // foundation = lowest on the panel).
