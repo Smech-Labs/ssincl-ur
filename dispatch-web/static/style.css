@@ -247,12 +247,65 @@ nav a:hover { text-decoration: underline; }
   cursor: pointer;
 }
 .topo-redraw:hover { border-color: var(--link); color: var(--link); }
+.topo-body { display: flex; gap: 12px; align-items: flex-start; }
 .topo-scroll {
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg);
+  flex: 1;
+  min-width: 0;
 }
+.topo-inspector {
+  flex: 0 0 300px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  padding: 10px 12px;
+  font-size: 12px;
+}
+.topo-ins-empty { color: var(--fg-mute); }
+.topo-ins-head { display: flex; align-items: baseline; gap: 6px; margin-bottom: 8px; }
+.topo-ins-title { font-weight: 600; font-size: 14px; }
+.topo-ins-kind {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 8px;
+  border: 1px solid currentColor;
+}
+.topo-ins-kind.repo { color: var(--c-repo); }
+.topo-ins-kind.registry { color: var(--c-registry); }
+.topo-ins-note {
+  color: var(--fg-mute);
+  border-left: 2px solid var(--border);
+  padding-left: 6px;
+  margin-bottom: 8px;
+}
+.topo-ins-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  min-height: 24px;
+}
+.topo-ins-row > label { flex: 0 0 96px; color: var(--fg-mute); }
+.topo-ins-ro { font-family: var(--mono); word-break: break-all; }
+.topo-ins-input { flex: 1; min-width: 0; font: inherit; }
+.topo-ins-btn {
+  font: inherit;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  cursor: pointer;
+}
+.topo-ins-btn:disabled { color: var(--fg-mute); cursor: not-allowed; }
+.topo-ins-list { display: flex; flex-direction: column; gap: 2px; }
+.topo-ins-item { display: flex; align-items: center; gap: 5px; }
+.topo-ins-status { margin-top: 8px; min-height: 16px; }
+.topo-ins-status.busy { color: var(--fg-mute); }
+.topo-ins-status.err { color: var(--fail); word-break: break-word; }
+.topo-node.selected { border-color: var(--link); box-shadow: 0 0 0 2px var(--link); }
 .topo-canvas { position: relative; }
 .topo-edges { position: absolute; left: 0; top: 0; pointer-events: none; }
 /* All three relations draw the same: thin and solid. Colour alone tells

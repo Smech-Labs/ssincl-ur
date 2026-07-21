@@ -145,6 +145,28 @@
     return json;
   }
 
+  // PATCH with the operator's bearer. The topology layout endpoints are
+  // Admin-gated and sparse: an absent field is left alone, so every caller
+  // sends only what it is changing. Same envelope handling as apiPost.
+  async function apiPatch(path, body) {
+    const headers = { "Content-Type": "application/json", Accept: "application/json" };
+    const tok = getDesignerToken();
+    if (tok) headers.Authorization = `Bearer ${tok}`;
+    const r = await fetch(path, { method: "PATCH", headers, body: JSON.stringify(body || {}) });
+    const text = await r.text().catch(() => "");
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch (_e) {
+      /* non-JSON body */
+    }
+    if (!r.ok) {
+      const msg = json && json.error ? json.error : text || `${r.status} ${r.statusText}`;
+      throw new Error(`${r.status}: ${msg}`);
+    }
+    return json;
+  }
+
   // GET a /designer/v1 read endpoint with the operator's bearer. The
   // review-diff endpoints are Viewer-gated, so unlike the tokenless
   // /local/* reads these carry the pasted approval token; a missing
@@ -13555,6 +13577,36 @@
   // "redraw" empties it to fall back to the computed layout.
   const topoMoved = {};
 
+  // Key of the node whose inspector is open, or null. Module-scope so a
+  // re-render after a write reopens the same panel.
+  let topoSelected = null;
+
+  // One labelled row in the inspector. `control` is the live input.
+  function insRow(label, control) {
+    return h("div", { class: "topo-ins-row" }, h("label", null, label), control);
+  }
+
+  // A <select> that PATCHes on change. Options are [value, text] pairs; a
+  // null value round-trips as an absent field (which the sparse patch reads
+  // as "leave alone"), so callers that need a real clear pass a sentinel.
+  function insSelect(value, options, enabled, onpick) {
+    const sel = h("select", { class: "topo-ins-input", disabled: !enabled || null });
+    options.forEach(([v, t]) => {
+      const o = h("option", { value: v == null ? "" : v }, t);
+      if ((v == null ? "" : v) === (value == null ? "" : value)) o.selected = true;
+      sel.appendChild(o);
+    });
+    sel.addEventListener("change", () => onpick(sel.value === "" ? null : sel.value));
+    return sel;
+  }
+
+  function insCheck(value, enabled, ontoggle) {
+    const cb = h("input", { type: "checkbox", disabled: !enabled || null });
+    cb.checked = !!value;
+    cb.addEventListener("change", () => ontoggle(cb.checked));
+    return cb;
+  }
+
   // Within a layer, several nodes share a row: give each a horizontal slot.
   async function viewLayoutGraph() {
     let d;
@@ -13878,10 +13930,19 @@
         const r0 = canvas.getBoundingClientRect();
         const ox = ev.clientX - r0.left - start.x;
         const oy = ev.clientY - r0.top - start.y;
-        n.el.classList.add("dragging");
+        let moved = false;
         n.el.setPointerCapture(ev.pointerId);
         const move = (e) => {
           const rect = canvas.getBoundingClientRect();
+          // A few px of slop, so a click that jitters still selects rather
+          // than counting as a drag.
+          if (!moved && Math.abs(e.clientX - ev.clientX) + Math.abs(e.clientY - ev.clientY) < 4) {
+            return;
+          }
+          if (!moved) {
+            moved = true;
+            n.el.classList.add("dragging");
+          }
           topoMoved[n.key] = {
             x: Math.max(0, e.clientX - rect.left - ox),
             y: Math.max(0, e.clientY - rect.top - oy),
@@ -13889,6 +13950,10 @@
           paint();
         };
         const up = () => {
+          if (!moved) {
+            topoSelected = topoSelected === n.key ? null : n.key;
+            showInspector();
+          }
           n.el.classList.remove("dragging");
           n.el.removeEventListener("pointermove", move);
           n.el.removeEventListener("pointerup", up);
@@ -13899,6 +13964,201 @@
         n.el.addEventListener("pointercancel", up);
       });
     });
+
+    // -- Inspector -------------------------------------------------------
+    // Click a node to open its properties. Routing fields write straight
+    // through to the Admin-gated layout API and the view re-renders from the
+    // server's answer, so what you see is always the applied topology rather
+    // than an optimistic guess. Identity and trust are read-only here.
+    const canEdit = !!getDesignerToken();
+    const status = h("div", { class: "topo-ins-status" });
+    const write = async (fn) => {
+      status.className = "topo-ins-status busy";
+      status.textContent = "saving...";
+      try {
+        await fn();
+        route({ keepScroll: true });
+      } catch (e) {
+        status.className = "topo-ins-status err";
+        status.textContent = e.message;
+      }
+    };
+    const patchRepo = (name, body) =>
+      write(() => apiPatch(`/api/v1/layout/repos/${encodeURIComponent(name)}`, body));
+    const patchReg = (name, body) =>
+      write(() => apiPatch(`/api/v1/layout/registries/${encodeURIComponent(name)}`, body));
+
+    const ro = (v) => h("span", { class: "topo-ins-ro" }, v == null ? "--" : String(v));
+
+    const repoRows = (r) => {
+      const rows = [
+        insRow("name", ro(r.name)),
+        insRow("root", ro(r.root)),
+        insRow(
+          "kind",
+          insSelect(
+            r.kind,
+            [
+              ["seed", "seed"],
+              ["native", "native"],
+            ],
+            canEdit,
+            (v) => patchRepo(r.name, { kind: v }),
+          ),
+        ),
+        insRow(
+          "realizes",
+          insSelect(
+            r.realizes,
+            regs.map((g) => [g.name, g.name]),
+            canEdit,
+            (v) => patchRepo(r.name, { realizes: v }),
+          ),
+        ),
+        insRow(
+          "primary",
+          r.primary
+            ? h("span", { class: "topo-ins-ro" }, "sole primary realizer")
+            : h(
+                "button",
+                {
+                  class: "topo-ins-btn",
+                  disabled: !canEdit || !r.realizes || null,
+                  title: r.realizes
+                    ? `make ${r.name} the sole primary realizer of ${r.realizes}`
+                    : "a repo must realize a registry before it can be its primary",
+                  onclick: () =>
+                    write(() =>
+                      apiPost(
+                        `/api/v1/layout/registries/${encodeURIComponent(r.realizes)}/primary`,
+                        { repo: r.name },
+                      ),
+                    ),
+                },
+                "make primary",
+              ),
+        ),
+        insRow(
+          "floor",
+          insSelect(
+            r.buildroot_repo,
+            [
+              [null, r.buildroot_repo ? "(keep)" : "(inherited from registry)"],
+              ...repos.filter((o) => o.name !== r.name).map((o) => [o.name, o.name]),
+            ],
+            canEdit,
+            (v) => v && patchRepo(r.name, { buildroot_repo: v }),
+          ),
+        ),
+      ];
+      const w = r.watch || { upstream: true, cve: true, bump: true };
+      [
+        ["upstream", "watch_upstream", w.upstream],
+        ["cve", "watch_cve", w.cve],
+        ["bump", "watch_bump", w.bump],
+      ].forEach(([label, field, val]) =>
+        rows.push(
+          insRow(
+            `watch ${label}`,
+            insCheck(val, canEdit, (on) => patchRepo(r.name, { [field]: on })),
+          ),
+        ),
+      );
+      rows.push(insRow("trust root", ro(r.trust.trust_root_path)));
+      rows.push(insRow("signing key", ro(r.trust.has_signing_key ? "configured" : "none")));
+      return rows;
+    };
+
+    const regRows = (g) => {
+      const others = regs.filter((o) => o.name !== g.name);
+      const consumes = new Set(g.consumes || []);
+      const rows = [
+        insRow("name", ro(g.name)),
+        insRow(
+          "mode",
+          insSelect(
+            g.default_mode,
+            [
+              ["bootstrap", "bootstrap"],
+              ["release", "release"],
+            ],
+            canEdit,
+            (v) => patchReg(g.name, { default_mode: v }),
+          ),
+        ),
+        insRow(
+          "floor",
+          insSelect(
+            g.buildroot_repo,
+            [
+              [null, g.buildroot_repo ? "(keep)" : "(none)"],
+              ...repos.map((o) => [o.name, o.name]),
+            ],
+            canEdit,
+            (v) => v && patchReg(g.name, { buildroot_repo: v }),
+          ),
+        ),
+      ];
+      // consumes is replaced wholesale by the patch, so each toggle sends the
+      // full recomputed list.
+      rows.push(
+        insRow(
+          "consumes",
+          h(
+            "div",
+            { class: "topo-ins-list" },
+            others.length
+              ? others.map((o) =>
+                  h(
+                    "label",
+                    { class: "topo-ins-item" },
+                    insCheck(consumes.has(o.name), canEdit, (on) => {
+                      const next = new Set(consumes);
+                      if (on) next.add(o.name);
+                      else next.delete(o.name);
+                      patchReg(g.name, { consumes: [...next] });
+                    }),
+                    o.name,
+                  ),
+                )
+              : ro("no other registry"),
+          ),
+        ),
+      );
+      return rows;
+    };
+
+    const inspector = h("aside", { class: "topo-inspector" });
+    const showInspector = () => {
+      inspector.textContent = "";
+      nodeEls.forEach((n) => n.el.classList.toggle("selected", n.key === topoSelected));
+      if (!topoSelected) {
+        inspector.appendChild(h("div", { class: "topo-ins-empty" }, "click a node to inspect it"));
+        return;
+      }
+      const isReg = topoSelected.startsWith("r:");
+      const name = topoSelected.slice(2);
+      const node = (isReg ? regs : repos).find((n) => n.name === name);
+      if (!node) {
+        topoSelected = null;
+        return showInspector();
+      }
+      inspector.appendChild(
+        h(
+          "div",
+          { class: "topo-ins-head" },
+          h("span", { class: `topo-ins-kind ${isReg ? "registry" : "repo"}` }, isReg ? "registry" : "repo"),
+          h("span", { class: "topo-ins-title" }, name),
+        ),
+      );
+      if (!canEdit) {
+        inspector.appendChild(
+          h("div", { class: "topo-ins-note" }, "read-only: set a token in the header to edit"),
+        );
+      }
+      (isReg ? regRows(node) : repoRows(node)).forEach((r) => inspector.appendChild(r));
+      inspector.appendChild(status);
+    };
 
     const redraw = h(
       "button",
@@ -13926,7 +14186,13 @@
       redraw,
     );
     paint();
-    return h("div", { class: "topo-graph-wrap" }, legend, h("div", { class: "topo-scroll" }, canvas));
+    showInspector();
+    return h(
+      "div",
+      { class: "topo-graph-wrap" },
+      legend,
+      h("div", { class: "topo-body" }, h("div", { class: "topo-scroll" }, canvas), inspector),
+    );
   }
 
   async function viewTopology(query) {
