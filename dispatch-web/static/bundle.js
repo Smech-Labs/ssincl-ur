@@ -13560,7 +13560,7 @@
     }
     const repos = d.repos || [];
     const regs = d.registries || [];
-    const rowH = 168; // roomy vertical pitch (one node per row)
+    const rowH = 111; // vertical pitch (one node per row): TOPO_NH + 57 of gap
     const colGap = 240; // middle gap that carries the realizes edges
     const gutter = TOPO_NW / 2 + 40; // side room for edges that skip a row
     const padX = 24;
