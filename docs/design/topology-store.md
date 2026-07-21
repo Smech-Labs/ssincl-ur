@@ -298,6 +298,44 @@ Each step is independently valuable; the order minimizes drift risk.
    the existing `dispatch-web/editor/` sub-project.
 5. **Trust convergence.** Move signing/anchors onto `catalog.md`'s signed model
    and the draft/blessed lifecycle; retire inline `signing_key_seed_hex`.
+   Also collapses the inherited floor -- see below.
+
+### Phase 5 also: collapse the inherited floor
+
+`buildroot_repo` currently resolves through three levels -- the target stage
+repo, then its realized registry, then the global `default_buildroot_repo`.
+There is one consumer, `resolve_buildroot()`, called from one place, and
+nothing ever floors *on* a registry: a build always resolves against the
+target repo. So the registry-level value is not an independent concept, only
+a default for that registry's realizers.
+
+It does not earn that. Inheritance pays off for "many realizers sharing one
+floor", which this topology never produces:
+
+- `buildroot` has five realizers (Buildroot-2.1 .. 2.5) and every one
+  overrides the registry value, because flooring each leg on the previous one
+  *is* the bootstrap chain. Its registry-level floor is dead.
+- `base` and `common` do use theirs -- but each has exactly one realizer, so
+  it is indistinguishable from setting the floor on the repo.
+
+Collapse to repo-only: stamp `buildroot_repo` explicitly on Base and Common
+(the whole data migration), drop the field from `RegistryConfig`, the
+`topology_registries` column, and `RegistryPatch`, and delete the middle
+branch of `resolve_buildroot`.
+
+The payoff is that a floor becomes readable where it is written. The
+three-level fallback has already produced one real bug: the node graph drew
+no floor edges for Base/Common until it re-derived the inherited value, and
+anything else that displays or reasons about a floor needs that same
+re-derivation.
+
+The cost, stated plainly: moving the release layer to a new buildroot becomes
+one edit per realizer instead of one per registry. At current cardinality that
+is 2 versus 2.
+
+Once repos carry their own floor, `default_buildroot_repo`'s only live use is
+the scratch/designer floor (registry builds short-circuit past it). It should
+be renamed to say so rather than surviving as a third fallback tier.
 
 ## sqlite, not pgsql (deferred, with a trigger)
 
