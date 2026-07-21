@@ -13644,24 +13644,27 @@
     const yReg = (name) => padY + (nRows - 1 - row["r:" + name]) * rowH;
     const yRepo = (name) => padY + (nRows - 1 - row["p:" + name]) * rowH;
 
-    const edges = [
+    // One marker per edge kind so each arrowhead can be filled to match its
+    // line. markerUnits=userSpaceOnUse keeps every head the same size --
+    // the default (strokeWidth) scales the head with the line, which makes
+    // the bolded primary edge's head bigger than the rest.
+    const arrowMarker = (kind) =>
       svg(
-        "defs",
-        null,
-        svg(
-          "marker",
-          {
-            id: "topo-arrow",
-            viewBox: "0 0 10 10",
-            refX: 8,
-            refY: 5,
-            markerWidth: 7,
-            markerHeight: 7,
-            orient: "auto-start-reverse",
-          },
-          svg("path", { d: "M0,0 L10,5 L0,10 z", class: "topo-arrowhead" }),
-        ),
-      ),
+        "marker",
+        {
+          id: `topo-arrow-${kind}`,
+          viewBox: "0 0 10 10",
+          refX: 9,
+          refY: 5,
+          markerWidth: 9,
+          markerHeight: 9,
+          markerUnits: "userSpaceOnUse",
+          orient: "auto-start-reverse",
+        },
+        svg("path", { d: "M0,0 L10,5 L0,10 z", class: `topo-arrowhead ${kind}` }),
+      );
+    const edges = [
+      svg("defs", null, arrowMarker("realizes"), arrowMarker("consumes"), arrowMarker("floor")),
     ];
 
     // Vertical dependency edge: tail at the TOP of the lower (dep) node,
@@ -13676,7 +13679,7 @@
       edges.push(
         svg(
           "path",
-          { d: dd, class: `topo-edge ${cls}`, "marker-end": "url(#topo-arrow)" },
+          { d: dd, class: `topo-edge ${cls}`, "marker-end": `url(#topo-arrow-${cls})` },
           tip ? svg("title", null, tip) : null,
         ),
       );
@@ -13712,7 +13715,7 @@
         svg("path", {
           d: `M${rgx},${rgy} C${rgx + dx},${rgy} ${repoX - dx},${rpy} ${repoX},${rpy}`,
           class: `topo-edge realizes${r.primary ? " primary" : ""}`,
-          "marker-end": "url(#topo-arrow)",
+          "marker-end": "url(#topo-arrow-realizes)",
         }),
       );
     });
