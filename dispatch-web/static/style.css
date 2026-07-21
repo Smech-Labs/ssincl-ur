@@ -234,8 +234,8 @@ nav a:hover { text-decoration: underline; }
   width: 22px;
   border-top: 2px solid var(--link);
 }
-.topo-key.consumes::before { border-top-style: dashed; border-top-color: var(--c-registry); }
-.topo-key.floor::before { border-top-style: dotted; border-top-color: var(--fg-mute); }
+.topo-key.consumes::before { border-top-color: var(--c-registry); }
+.topo-key.floor::before { border-top-color: var(--fg-mute); }
 .topo-legend-count { margin-left: auto; font-family: var(--mono); }
 .topo-redraw {
   font: inherit;
@@ -255,11 +255,13 @@ nav a:hover { text-decoration: underline; }
 }
 .topo-canvas { position: relative; }
 .topo-edges { position: absolute; left: 0; top: 0; pointer-events: none; }
-.topo-edge { fill: none; stroke-width: 1.5; }
+/* All three relations draw the same: thin and solid. Colour alone tells
+   them apart. */
+.topo-edge { fill: none; stroke-width: 1; }
 .topo-edge.realizes { stroke: var(--link); }
-.topo-edge.realizes.primary { stroke-width: 2.75; }
-.topo-edge.consumes { stroke: var(--c-registry); stroke-dasharray: 5 3; }
-.topo-edge.floor { stroke: var(--fg-mute); stroke-dasharray: 1 3; }
+.topo-edge.realizes.primary { stroke-width: 2; }
+.topo-edge.consumes { stroke: var(--c-registry); }
+.topo-edge.floor { stroke: var(--fg-mute); }
 /* Each arrowhead is filled to match its line. */
 .topo-arrowhead.realizes { fill: var(--link); }
 .topo-arrowhead.consumes { fill: var(--c-registry); }
