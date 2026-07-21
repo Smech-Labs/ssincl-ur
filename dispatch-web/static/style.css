@@ -352,16 +352,16 @@ nav a:hover { text-decoration: underline; }
   z-index: 3;
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.18);
 }
-/* Registry vs repo has to be legible at a glance without reading the name,
-   so they differ in fill, border and corner shape -- not in hue alone. A
-   registry is a soft-cornered tinted card, a repo a square hard-edged one. */
+/* Registry vs repo has to be legible at a glance without reading the name.
+   Same square shape; the fill does the work -- a registry sits on a
+   noticeably deeper green wash than a repo. */
 .topo-node.registry {
-  background: rgba(47, 166, 79, 0.09);
+  background: rgba(47, 166, 79, 0.16);
   border-color: var(--c-registry);
-  border-radius: 16px;
+  border-radius: 3px;
 }
 .topo-node.repo {
-  background: var(--bg-panel);
+  background: rgba(47, 166, 79, 0.05);
   border-color: var(--c-repo);
   border-radius: 3px;
 }
