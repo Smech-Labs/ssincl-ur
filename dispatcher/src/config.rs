@@ -650,6 +650,22 @@ pub fn validate_topology(
                     ),
                 });
             }
+            // A repo that realizes a registry is a build TARGET, and every
+            // build needs a floor to stand on. Without this, a missing floor
+            // silently falls through to the global `default_buildroot_repo`
+            // -- builds succeed against a floor nobody named, which is the
+            // hardest kind of wrong to notice. Floorlessness is meaningful
+            // only for a foundation repo (Seed, a blessed native base): it
+            // realizes nothing, so nothing is ever built into it.
+            if s.buildroot_repo.is_none() {
+                return Err(Error::ConfigInvalid {
+                    message: format!(
+                        "stage repo '{}' realizes registry '{}' but has no `buildroot_repo`: \
+                         only a repo that realizes nothing may be floorless",
+                        s.name, reg
+                    ),
+                });
+            }
         }
         if let Some(url) = s.url.as_deref() {
             if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -969,10 +985,13 @@ mod tests {
     }
 
     /// A stage repo realizing `realizes`; `primary` marks it the primary.
+    /// Carries a floor because validation requires one of any repo that
+    /// realizes a registry -- only a foundation repo may be floorless.
     fn stage_realizing(name: &str, root: &str, realizes: &str, primary: bool) -> StageRepoConfig {
         let mut s = stage(name, root);
         s.realizes = Some(realizes.into());
         s.primary = primary;
+        s.buildroot_repo = Some("Buildroot-1.5".into());
         s
     }
 
@@ -1101,6 +1120,29 @@ mod tests {
             c.validate().is_err(),
             "remote mirror carrying a signing key must be rejected"
         );
+    }
+
+    /// A repo that realizes a registry is a build target, so it must name a
+    /// floor. Floorlessness means "foundation": nothing is built into it.
+    /// Without this rule a missing floor silently falls through to the global
+    /// `default_buildroot_repo` and builds succeed against a floor nobody
+    /// named.
+    #[test]
+    fn validate_requires_a_floor_of_any_repo_that_realizes() {
+        let mut c = layered_config();
+        // Base realizes `base`; drop its floor -> rejected.
+        c.stage_repos[0].buildroot_repo = None;
+        let err = c.validate().expect_err("realizing repo must have a floor");
+        assert!(
+            err.to_string().contains("no `buildroot_repo`"),
+            "unexpected error: {err}"
+        );
+
+        // Detach it and the same floorless repo is fine: it realizes nothing,
+        // so nothing is ever built into it.
+        c.stage_repos[0].realizes = None;
+        c.stage_repos[0].primary = false;
+        assert!(c.validate().is_ok(), "{:?}", c.validate());
     }
 
     #[test]

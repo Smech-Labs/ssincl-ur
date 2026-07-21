@@ -125,7 +125,9 @@ mod tests {
                 signing_key_seed_hex: None,
                 realizes: Some("base".into()),
                 primary: true,
-                buildroot_repo: None,
+                // Validation requires a floor of any repo that realizes a
+                // registry; only a foundation repo may be floorless.
+                buildroot_repo: Some("Buildroot-1.5".into()),
             }],
         }
     }

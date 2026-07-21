@@ -189,7 +189,7 @@ fn api_stage_repo(name: &str, root: std::path::PathBuf, realizes: &str, primary:
         signing_key_seed_hex: None,
         realizes: Some(realizes.into()),
         primary,
-        buildroot_repo: None,
+        buildroot_repo: Some("Buildroot-1.5".into()),
     }
 }
 
@@ -553,7 +553,7 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
                 signing_key_seed_hex: None,
                 realizes: Some("base".into()),
                 primary: true,
-                buildroot_repo: None,
+                buildroot_repo: Some("Buildroot-1.5".into()),
             }],
         })),
         layout: Arc::new(LayoutControl::new(None)),
@@ -692,11 +692,6 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(floor().as_deref(), Some("Buildroot-1.5"), "absent must not clear");
 
-    // Explicit null: cleared.
-    let (status, body) = send(routes(app_state.clone()), patch(r#"{"buildroot_repo":null}"#)).await;
-    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
-    assert_eq!(floor(), None, "null must clear");
-
     // Value: set.
     let (status, _) = send(
         routes(app_state.clone()),
@@ -705,6 +700,12 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(floor().as_deref(), Some("Buildroot-2.1"));
+
+    // Explicit null on a repo that REALIZES a registry is refused: a build
+    // target must stand on a named floor.
+    let (status, _) = send(routes(app_state.clone()), patch(r#"{"buildroot_repo":null}"#)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "a realizing repo may not go floorless");
+    assert_eq!(floor().as_deref(), Some("Buildroot-2.1"), "rejected clear must not mutate");
 
     // Detaching the SOLE realizer is allowed, and demotes the registry to an
     // inert draft rather than failing the "exactly one primary" rule -- that
@@ -716,6 +717,12 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
         app_state.topology.read().unwrap().stage_repos[0].realizes,
         None
     );
+
+    // Now that it realizes nothing, it MAY go floorless -- that is what
+    // floorlessness means: a foundation repo nothing is built into.
+    let (status, body) = send(routes(app_state.clone()), patch(r#"{"buildroot_repo":null}"#)).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    assert_eq!(floor(), None, "null must clear once detached");
 
     // But the rule still bites whenever a realizer DOES exist: re-attaching
     // without primary leaves the registry realized-but-primary-less -> 409.
@@ -764,7 +771,7 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
         signing_key_seed_hex: None,
         realizes: realizes.map(Into::into),
         primary,
-        buildroot_repo: None,
+        buildroot_repo: Some("Buildroot-1.5".into()),
     };
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
@@ -914,6 +921,7 @@ trust_root_path = "{trust}"
 kind = "native"
 realizes = "base"
 primary = true
+buildroot_repo = "Buildroot-1.5"
 "#,
         sock = tmp.path().join("api.sock").display(),
         state = state_dir.display(),
@@ -1021,7 +1029,7 @@ async fn create_registry_standalone_then_realize_it() {
                 signing_key_seed_hex: Some("ab".repeat(32)),
                 realizes: Some("base".into()),
                 primary: true,
-                buildroot_repo: None,
+                buildroot_repo: Some("Buildroot-1.5".into()),
             }],
         })),
         layout: Arc::new(LayoutControl::new(None)),
@@ -1086,7 +1094,7 @@ async fn create_registry_standalone_then_realize_it() {
         admin_post(
             "/api/v1/layout/repos",
             format!(
-                r#"{{"name":"Extras","root":"{}","trust_root_path":"{}","realizes":"extras","primary":true}}"#,
+                r#"{{"name":"Extras","root":"{}","trust_root_path":"{}","realizes":"extras","primary":true,"buildroot_repo":"Buildroot-1.5"}}"#,
                 tmp.path().join("repo/Extras").display(),
                 tmp.path().join("t/Extras.root.json").display(),
             ),
@@ -1149,7 +1157,10 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
         topology: Arc::new(RwLock::new(Topology {
             registries,
             // 2.6 floors on 2.5, so 2.5 is a live floor.
-            stage_repos: vec![mk("Buildroot-2.5", true, None), mk("Buildroot-2.6", false, Some("Buildroot-2.5"))],
+            stage_repos: vec![
+                mk("Buildroot-2.5", true, Some("Buildroot-2.4")),
+                mk("Buildroot-2.6", false, Some("Buildroot-2.5")),
+            ],
         })),
         layout: Arc::new(LayoutControl::new(None)),
         converge: Default::default(),
@@ -1253,7 +1264,7 @@ async fn create_repo_makes_a_draft_then_set_primary_promotes_it() {
                 signing_key_seed_hex: Some("ab".repeat(32)),
                 realizes: Some("buildroot".into()),
                 primary: true,
-                buildroot_repo: None,
+                buildroot_repo: Some("Buildroot-1.5".into()),
             }],
         })),
         layout: Arc::new(LayoutControl::new(None)),
@@ -1289,7 +1300,7 @@ async fn create_repo_makes_a_draft_then_set_primary_promotes_it() {
 
     // Create Buildroot-2.6 as a non-primary draft realizer.
     let create = format!(
-        r#"{{"name":"Buildroot-2.6","root":"{root}","trust_root_path":"{trust}","realizes":"buildroot"}}"#,
+        r#"{{"name":"Buildroot-2.6","root":"{root}","trust_root_path":"{trust}","realizes":"buildroot","buildroot_repo":"Buildroot-1.5"}}"#,
         root = tmp.path().join("repo/Buildroot-2.6").display(),
         trust = tmp.path().join("t/Buildroot-2.6.root.json").display(),
     );
@@ -1345,7 +1356,7 @@ async fn patch_registry_edits_consumes_and_rejects_a_cycle() {
         signing_key_seed_hex: None,
         realizes: Some(realizes.into()),
         primary: true,
-        buildroot_repo: None,
+        buildroot_repo: Some("Buildroot-1.5".into()),
     };
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
@@ -1536,7 +1547,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
                 signing_key_seed_hex: None,
                 realizes: Some("test".into()),
                 primary: true,
-                buildroot_repo: None,
+                buildroot_repo: Some("Buildroot-1.5".into()),
             }],
         })),
             layout: Arc::new(LayoutControl::new(None)),
@@ -1610,7 +1621,7 @@ async fn converge_status_reports_built_buildable_blocked() {
                 signing_key_seed_hex: None,
                 realizes: Some("test".into()),
                 primary: true,
-                buildroot_repo: None,
+                buildroot_repo: Some("Buildroot-1.5".into()),
             }],
         })),
             layout: Arc::new(LayoutControl::new(None)),
@@ -1709,7 +1720,7 @@ async fn converge_realizes_two_repos_independently() {
         signing_key_seed_hex: None,
         realizes: Some("test".to_string()),
         primary,
-        buildroot_repo: None,
+        buildroot_repo: Some("Buildroot-1.5".into()),
     };
     let app_state = AppState {
         store: store.clone() as Arc<dyn StateStore>,
