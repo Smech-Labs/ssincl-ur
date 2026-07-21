@@ -110,6 +110,52 @@ fn failing_plan(source_tree: &Path, env: &BuildEnv, message: String) -> BuildPla
     }
 }
 
+/// Rewrite every `<flag> <from>` occurrence in a rustc arg vector to
+/// `<flag> <to>`, accepting both the separate-token (`--emit x`) and equals
+/// (`--emit=x`) spellings. Returns how many were rewritten.
+fn rewrite_flag_value(args: &mut [String], flag: &str, from: &str, to: &str) -> usize {
+    let eq_prefix = format!("{flag}=");
+    let mut n = 0;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == flag {
+            if args.get(i + 1).is_some_and(|v| v == from) {
+                args[i + 1] = to.to_string();
+                n += 1;
+            }
+            i += 2;
+            continue;
+        }
+        if args[i].strip_prefix(&eq_prefix) == Some(from) {
+            args[i] = format!("{flag}={to}");
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+}
+
+/// Retarget an rlib rustc arg vector to a C shared object: `--crate-type lib`
+/// -> `cdylib`, and `--emit metadata,link` -> `link` (a cdylib ships no rmeta).
+/// Errs unless each rewrite matched exactly once. Failing closed matters: the
+/// caller names the output `<name>.so.<version>` regardless, so a rewrite that
+/// quietly matched nothing (a proc-macro crate, or an upstream arg-shape
+/// change) would emit an rlib under a `.so` name and ship it as a library.
+fn retarget_to_cdylib(args: &mut [String]) -> Result<(), String> {
+    for (flag, from, to) in [
+        ("--crate-type", "lib", "cdylib"),
+        ("--emit", "metadata,link", "link"),
+    ] {
+        let n = rewrite_flag_value(args, flag, from, to);
+        if n != 1 {
+            return Err(format!(
+                "cdylib retarget: expected exactly one `{flag} {from}` in the rustc args, found {n}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Single-quote a shell word (wrap in `'...'`, escaping embedded quotes) so a
 /// `sh -c` script passes rustc args -- including `--cfg feature="std"` -- verbatim.
 fn shq(s: &str) -> String {
@@ -575,22 +621,11 @@ impl Probe for RustcrateProbe {
         // `--emit link` (a cdylib ships no rmeta), keeping the `--extern` rustlib
         // deps and the native `-sys` link flags for the final link.
         if is_cdylib {
-            let mut i = 0;
-            while i < plan.args.len() {
-                if plan.args[i] == "--crate-type" {
-                    if let Some(v) = plan.args.get_mut(i + 1) {
-                        if v == "lib" {
-                            *v = "cdylib".into();
-                        }
-                    }
-                } else if plan.args[i] == "--emit" {
-                    if let Some(v) = plan.args.get_mut(i + 1) {
-                        if v == "metadata,link" {
-                            *v = "link".into();
-                        }
-                    }
-                }
-                i += 1;
+            // Fail closed: the `-o <name>.so.<version>` below applies regardless,
+            // so a rewrite that silently matched nothing would emit an *rlib*
+            // under a `.so` name and ship it as a shared library.
+            if let Err(e) = retarget_to_cdylib(&mut plan.args) {
+                return failing_plan(source_tree, env, e);
             }
             // `[rust.cdylib]` -> a versioned, sonamed shared object. Set
             // DT_SONAME at link time; the file name + symlink chain are laid
@@ -851,6 +886,61 @@ mod tests {
         let joined = build.args.join(" ");
         assert!(joined.contains("--emit"), "lib path emits rlib/rmeta: {joined}");
         assert!(!joined.contains("--crate-type bin"), "override must skip the bin route: {joined}");
+    }
+
+    #[test]
+    fn retarget_to_cdylib_rewrites_both_flags() {
+        let mut args: Vec<String> = ["--crate-type", "lib", "--emit", "metadata,link", "-C", "x"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(retarget_to_cdylib(&mut args).is_ok());
+        assert_eq!(args.join(" "), "--crate-type cdylib --emit link -C x");
+    }
+
+    #[test]
+    fn retarget_to_cdylib_accepts_equals_form() {
+        let mut args: Vec<String> = ["--crate-type=lib", "--emit=metadata,link"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(retarget_to_cdylib(&mut args).is_ok());
+        assert_eq!(args.join(" "), "--crate-type=cdylib --emit=link");
+    }
+
+    #[test]
+    fn retarget_to_cdylib_fails_closed_when_nothing_matches() {
+        // A proc-macro crate: --crate-type is `proc-macro`, so the rewrite
+        // matches nothing. Must error, not silently emit an rlib named .so.
+        let mut args: Vec<String> = ["--crate-type", "proc-macro", "--emit", "metadata,link"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let err = retarget_to_cdylib(&mut args).unwrap_err();
+        assert!(err.contains("--crate-type lib"), "{err}");
+        assert!(err.contains("found 0"), "{err}");
+    }
+
+    #[test]
+    fn cdylib_retarget_failure_surfaces_as_failing_plan() {
+        // End-to-end: a proc-macro crate forced to cdylib yields a plan that
+        // fails loudly at build time rather than shipping a mislabelled rlib.
+        let td = lib_crate("[lib]\nproc-macro = true\n");
+        let staging = TempDir::new().unwrap();
+        let mut env = BuildEnv { staging: staging.path().to_path_buf(), ..Default::default() };
+        env.rust_crate_type = Some(RustCrateType::Cdylib);
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+        let joined = plan
+            .phases
+            .iter()
+            .filter_map(|p| match p {
+                Phase::Build(c) => Some(c.args.join(" ")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(joined.contains("cdylib retarget"), "{joined}");
+        assert!(joined.contains("exit 1"), "{joined}");
     }
 
     #[test]
