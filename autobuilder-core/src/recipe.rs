@@ -837,6 +837,18 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
     if raw.build.post_install.iter().any(|s| s.trim().is_empty()) {
         return Err(Error::BuildPostInstallEmpty);
     }
+    if let Some(cd) = &raw.rust.cdylib {
+        // Naming without the crate type would otherwise be silently dropped by
+        // the probe, yielding a bare rlib and no diagnostic.
+        if raw.rust.crate_type != Some(RustCrateType::Cdylib) {
+            return Err(Error::RustCdylibWithoutCrateType);
+        }
+        for (field, v) in [("name", &cd.name), ("soversion", &cd.soversion)] {
+            if v.trim().is_empty() {
+                return Err(Error::RustCdylibFieldEmpty { field });
+            }
+        }
+    }
     if let Some(sd) = &raw.build.subdir {
         let p = std::path::Path::new(sd);
         let bad = sd.is_empty()
@@ -2515,6 +2527,80 @@ post_install = ["ok", "   "]
             parse_recipe(&root),
             Err(Error::BuildPostInstallEmpty)
         ));
+    }
+
+    fn recipe_with_rust_cdylib(rust_body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let (td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[rust]
+{rust_body}
+"#
+            ),
+        );
+        (td, root)
+    }
+
+    #[test]
+    fn rust_cdylib_naming_parses_with_crate_type() {
+        let (_td, root) = recipe_with_rust_cdylib(
+            "crate_type = \"cdylib\"\n\n[rust.cdylib]\nname = \"librsvg-2\"\nsoversion = \"2\"",
+        );
+        let r = parse_recipe(&root).unwrap();
+        let cd = r.rust.cdylib.expect("cdylib naming parsed");
+        assert_eq!(cd.name, "librsvg-2");
+        assert_eq!(cd.soversion, "2");
+    }
+
+    #[test]
+    fn rust_cdylib_without_crate_type_errors() {
+        // Naming alone would be silently dropped by the probe -- reject it.
+        let (_td, root) =
+            recipe_with_rust_cdylib("[rust.cdylib]\nname = \"librsvg-2\"\nsoversion = \"2\"");
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::RustCdylibWithoutCrateType)
+        ));
+    }
+
+    #[test]
+    fn rust_cdylib_wrong_crate_type_errors() {
+        let (_td, root) = recipe_with_rust_cdylib(
+            "crate_type = \"lib\"\n\n[rust.cdylib]\nname = \"librsvg-2\"\nsoversion = \"2\"",
+        );
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::RustCdylibWithoutCrateType)
+        ));
+    }
+
+    #[test]
+    fn rust_cdylib_empty_fields_error() {
+        // An empty name would yield a file literally called `.so.2`.
+        for (body, field) in [
+            ("name = \"\"\nsoversion = \"2\"", "name"),
+            ("name = \"librsvg-2\"\nsoversion = \"  \"", "soversion"),
+        ] {
+            let (_td, root) = recipe_with_rust_cdylib(&format!(
+                "crate_type = \"cdylib\"\n\n[rust.cdylib]\n{body}"
+            ));
+            match parse_recipe(&root) {
+                Err(Error::RustCdylibFieldEmpty { field: f }) => assert_eq!(f, field),
+                other => panic!("expected RustCdylibFieldEmpty {{ {field} }}, got {other:?}"),
+            }
+        }
     }
 
     fn recipe_with_build_subdir(subdir: &str) -> (tempfile::TempDir, std::path::PathBuf) {

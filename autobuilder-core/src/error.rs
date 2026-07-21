@@ -149,6 +149,12 @@ pub enum Error {
     #[error("recipe.toml: [build].post_install entries must be non-empty shell snippets")]
     BuildPostInstallEmpty,
 
+    #[error("recipe.toml: [rust.cdylib] requires [rust].crate_type = \"cdylib\"")]
+    RustCdylibWithoutCrateType,
+
+    #[error("recipe.toml: [rust.cdylib].{field} must be non-empty")]
+    RustCdylibFieldEmpty { field: &'static str },
+
     #[error("recipe.toml: [check].command must be a non-empty program path")]
     CheckCommandEmpty,
 
