@@ -13550,6 +13550,11 @@
     return layer;
   }
 
+  // Hand-placed node positions, key ("r:name" / "p:name") -> {x, y}. Survives
+  // a re-render of the view so a poll refresh does not throw away a drag;
+  // "redraw" empties it to fall back to the computed layout.
+  const topoMoved = {};
+
   // Within a layer, several nodes share a row: give each a horizontal slot.
   async function viewLayoutGraph() {
     let d;
@@ -13672,6 +13677,16 @@
       svg("defs", null, arrowMarker("realizes"), arrowMarker("consumes"), arrowMarker("floor")),
     ];
 
+    // -- Positions -------------------------------------------------------
+    // The computed layout is only a STARTING position. Every coordinate below
+    // is derived from pos(key) at paint time, so a dragged node drags its
+    // edges and ports with it without any of this being recomputed.
+    const autoPos = {};
+    regs.forEach((r) => (autoPos["r:" + r.name] = { x: regX, y: yReg(r.name) }));
+    repos.forEach((r) => (autoPos["p:" + r.name] = { x: repoX, y: yRepo(r.name) }));
+    const allKeys = Object.keys(autoPos);
+    const pos = (key) => topoMoved[key] || autoPos[key];
+
     // -- Ports -----------------------------------------------------------
     // A port is a fixed attachment point on a node's box. Floor attaches 75%
     // across, consume 25%, each on the top edge going out and the bottom
@@ -13679,51 +13694,62 @@
     // consume ports; floor is repo-to-repo, so only repos carry floor ports.
     const PORT_FLOOR = 0.75;
     const PORT_CONSUME = 0.25;
-    const portAt = (x, frac) => x + TOPO_NW * frac;
 
-    // Does another node in the same column sit between these two rows? If so
-    // a straight vertical run would cross it and the edge must detour. The
-    // registry column is sparse (registries are levelled with their
-    // realizers), so this is a real check, not just a row-distance test.
-    const repoRows = new Set(reposOrd.map((n) => row["p:" + n.name]));
-    const regRows = new Set(regs.map((r) => row["r:" + r.name]));
-    const blockedBetween = (rows, a, b) => {
-      for (let i = Math.min(a, b) + 1; i < Math.max(a, b); i++) if (rows.has(i)) return true;
-      return false;
+    // Would a vertical run at these x's cross some other node's box? Checked
+    // geometrically rather than by row index, so it stays right once nodes
+    // have been dragged off their rows.
+    const crosses = (xs, yTop, yBot, skip) =>
+      allKeys.some((k) => {
+        if (skip.includes(k)) return false;
+        const p = pos(k);
+        if (p.y + TOPO_NH <= yTop || p.y >= yBot) return false;
+        return xs.some((x) => x > p.x - 2 && x < p.x + TOPO_NW + 2);
+      });
+
+    // Orthogonal edge from the TOP of the lower node to the BOTTOM of the
+    // higher one, both at the same fraction across their boxes. Straight when
+    // the ports line up and the run is clear; a single dog-leg at the midline
+    // when a drag has knocked them out of column; out through the side gutter
+    // when a box is in the way.
+    const vPath = (loKey, hiKey, frac, gutterX) => {
+      const a = pos(loKey);
+      const b = pos(hiKey);
+      const x = a.x + TOPO_NW * frac;
+      const xh = b.x + TOPO_NW * frac;
+      const y0 = a.y - TOPO_GAP;
+      const y1 = b.y + TOPO_NH + TOPO_GAP;
+      const jog = 14;
+      if (crosses([x, xh], Math.min(y0, y1), Math.max(y0, y1), [loKey, hiKey])) {
+        return (
+          `M${x},${y0} L${x},${y0 - jog} L${gutterX},${y0 - jog} ` +
+          `L${gutterX},${y1 + jog} L${xh},${y1 + jog} L${xh},${y1}`
+        );
+      }
+      if (Math.abs(x - xh) < 0.5) return `M${x},${y0} L${xh},${y1}`;
+      const ym = (y0 + y1) / 2;
+      return `M${x},${y0} L${x},${ym} L${xh},${ym} L${xh},${y1}`;
     };
 
-    // Orthogonal vertical edge between two ports sharing a column: a straight
-    // run when clear, else a right-angle detour out through the side gutter.
-    const vOrtho = (x, lowEdgeY, highEdgeY, blocked, gutterX, cls, tip) => {
-      const y0 = lowEdgeY - TOPO_GAP;
-      const y1 = highEdgeY + TOPO_GAP;
-      const jog = 16;
-      const dd = blocked
-        ? `M${x},${y0} L${x},${y0 - jog} L${gutterX},${y0 - jog} ` +
-          `L${gutterX},${y1 + jog} L${x},${y1 + jog} L${x},${y1}`
-        : `M${x},${y0} L${x},${y1}`;
-      edges.push(
-        svg(
-          "path",
-          { d: dd, class: `topo-edge ${cls}`, "marker-end": `url(#topo-arrow-${cls})` },
-          tip ? svg("title", null, tip) : null,
-        ),
+    // Each entry pairs a live element with the function that (re)computes its
+    // geometry. Redrawing is walking these, not rebuilding the DOM.
+    const edgePaths = [];
+    const addEdge = (cls, tip, d) => {
+      const el = svg(
+        "path",
+        { d: d(), class: `topo-edge ${cls}`, "marker-end": `url(#topo-arrow-${cls})` },
+        tip ? svg("title", null, tip) : null,
       );
+      edgePaths.push({ el, d });
+      edges.push(el);
     };
 
     // consume: consumed registry (top port) -> consuming registry (bottom
     // port), both 25% across; detour through the left gutter.
     regs.forEach((r) =>
       (r.consumes || []).forEach((c) => {
-        if (row["r:" + c] == null) return;
-        vOrtho(
-          portAt(regX, PORT_CONSUME),
-          yReg(c),
-          yReg(r.name) + TOPO_NH,
-          blockedBetween(regRows, row["r:" + r.name], row["r:" + c]),
-          regX - gutter / 2,
-          "consumes",
-          `${r.name} consumes ${c}`,
+        if (!autoPos["r:" + c]) return;
+        addEdge("consumes", `${r.name} consumes ${c}`, () =>
+          vPath("r:" + c, "r:" + r.name, PORT_CONSUME, pos("r:" + r.name).x - gutter / 2),
         );
       }),
     );
@@ -13731,73 +13757,161 @@
     // port), both 75% across; detour through the right gutter.
     repos.forEach((r) => {
       const f = floorOf(r);
-      if (!f || row["p:" + f] == null) return;
+      if (!f || !autoPos["p:" + f]) return;
       const tip = r.buildroot_repo
         ? `${r.name} floors on ${f}`
         : `${r.name} floors on ${f} (inherited from registry ${r.realizes})`;
-      vOrtho(
-        portAt(repoX, PORT_FLOOR),
-        yRepo(f),
-        yRepo(r.name) + TOPO_NH,
-        blockedBetween(repoRows, row["p:" + r.name], row["p:" + f]),
-        repoX + TOPO_NW + gutter / 2,
-        "floor",
-        tip,
+      addEdge("floor", tip, () =>
+        vPath(
+          "p:" + f,
+          "p:" + r.name,
+          PORT_FLOOR,
+          pos("p:" + r.name).x + TOPO_NW + gutter / 2,
+        ),
       );
     });
     // realizes: registry right port -> repo left port. A levelled pair runs
-    // straight across; the rest turn twice in the middle gap, each on its own
-    // vertical lane so a fan of them never overlaps. Lanes run outermost to
-    // the highest repo, so the legs nest instead of crossing.
-    const realizesEdges = repos.filter((r) => r.realizes && row["r:" + r.realizes] != null);
+    // straight across; the rest turn twice in the gap between the columns,
+    // each on its own vertical lane so a fan of them never overlaps. Lanes
+    // run outermost to the highest repo, so the legs nest instead of crossing.
+    const realizesEdges = repos.filter((r) => r.realizes && autoPos["r:" + r.realizes]);
     const fan = realizesEdges
       .filter((r) => Math.abs(yReg(r.realizes) - yRepo(r.name)) >= 0.5)
       .map((r) => r.name)
       .reverse();
     realizesEdges.forEach((r) => {
-      const x0 = regX + TOPO_NW + TOPO_GAP;
-      const x1 = repoX - TOPO_GAP;
-      const y0 = yReg(r.realizes) + TOPO_NH / 2;
-      const y1 = yRepo(r.name) + TOPO_NH / 2;
       const lane = fan.indexOf(r.name);
-      const mid = x0 + (x1 - x0) / 2 + (lane < 0 ? 0 : ((lane % 5) - 2) * 16);
-      edges.push(
-        svg("path", {
-          d: lane < 0
-            ? `M${x0},${y0} L${x1},${y1}`
-            : `M${x0},${y0} L${mid},${y0} L${mid},${y1} L${x1},${y1}`,
-          class: `topo-edge realizes${r.primary ? " primary" : ""}`,
-          "marker-end": "url(#topo-arrow-realizes)",
-        }),
-      );
+      addEdge(`realizes${r.primary ? " primary" : ""}`, `${r.name} realizes ${r.realizes}`, () => {
+        const a = pos("r:" + r.realizes);
+        const b = pos("p:" + r.name);
+        const x0 = a.x + TOPO_NW + TOPO_GAP;
+        const y0 = a.y + TOPO_NH / 2;
+        const x1 = b.x - TOPO_GAP;
+        const y1 = b.y + TOPO_NH / 2;
+        if (Math.abs(y0 - y1) < 0.5) return `M${x0},${y0} L${x1},${y1}`;
+        const mid = x0 + (x1 - x0) / 2 + (lane < 0 ? 0 : ((lane % 5) - 2) * 16);
+        return `M${x0},${y0} L${mid},${y0} L${mid},${y1} L${x1},${y1}`;
+      });
     });
 
     // Every node shows its ports whether or not an edge is attached, so it
     // is visible where a connection can be made (and which kinds are legal
     // for that node). Drawn above the boxes so the whole dot shows.
     const ports = [];
-    const port = (cx, cy, kind, tip) =>
-      ports.push(
-        svg("circle", { cx, cy, r: 4, class: `topo-port ${kind}` }, svg("title", null, tip)),
+    const portCircles = [];
+    const port = (key, fx, fy, kind, tip) => {
+      const p = pos(key);
+      const el = svg(
+        "circle",
+        { cx: p.x + fx, cy: p.y + fy, r: 4, class: `topo-port ${kind}` },
+        svg("title", null, tip),
       );
+      portCircles.push({ el, key, fx, fy });
+      ports.push(el);
+    };
     regs.forEach((r) => {
-      const y = yReg(r.name);
-      port(portAt(regX, PORT_CONSUME), y, "consumes", `${r.name}: consumed by`);
-      port(portAt(regX, PORT_CONSUME), y + TOPO_NH, "consumes", `${r.name}: consumes`);
-      port(regX + TOPO_NW, y + TOPO_NH / 2, "realizes", `${r.name}: realized by`);
+      const k = "r:" + r.name;
+      port(k, TOPO_NW * PORT_CONSUME, 0, "consumes", `${r.name}: consumed by`);
+      port(k, TOPO_NW * PORT_CONSUME, TOPO_NH, "consumes", `${r.name}: consumes`);
+      port(k, TOPO_NW, TOPO_NH / 2, "realizes", `${r.name}: realized by`);
     });
     repos.forEach((r) => {
-      const y = yRepo(r.name);
-      port(portAt(repoX, PORT_FLOOR), y, "floor", `${r.name}: floored on by`);
-      port(portAt(repoX, PORT_FLOOR), y + TOPO_NH, "floor", `${r.name}: floors on`);
-      port(repoX, y + TOPO_NH / 2, "realizes", `${r.name}: realizes`);
+      const k = "p:" + r.name;
+      port(k, TOPO_NW * PORT_FLOOR, 0, "floor", `${r.name}: floored on by`);
+      port(k, TOPO_NW * PORT_FLOOR, TOPO_NH, "floor", `${r.name}: floors on`);
+      port(k, 0, TOPO_NH / 2, "realizes", `${r.name}: realizes`);
     });
 
     const svgLayer = svg("svg", { class: "topo-edges", width, height }, ...edges);
-    const nodes = [
-      ...regs.map((r) => topoRegNode(r, regX, yReg(r.name))),
-      ...repos.map((r) => topoRepoNode(r, repoX, yRepo(r.name))),
+    const portLayer = svg("svg", { class: "topo-ports", width, height }, ...ports);
+    const nodeEls = [
+      ...regs.map((r) => ({ key: "r:" + r.name, el: topoRegNode(r, regX, yReg(r.name)) })),
+      ...repos.map((r) => ({ key: "p:" + r.name, el: topoRepoNode(r, repoX, yRepo(r.name)) })),
     ];
+    const canvas = h(
+      "div",
+      { class: "topo-canvas", style: `width:${width}px;height:${height}px` },
+      svgLayer,
+      ...nodeEls.map((n) => n.el),
+      portLayer,
+    );
+
+    // Push current positions into the DOM. The canvas grows to keep a node
+    // dragged past the original bounds reachable, but never shrinks below the
+    // computed size.
+    const paint = () => {
+      let w = width;
+      let ht = height;
+      allKeys.forEach((k) => {
+        const p = pos(k);
+        w = Math.max(w, p.x + TOPO_NW + padX);
+        ht = Math.max(ht, p.y + TOPO_NH + padY);
+      });
+      nodeEls.forEach((n) => {
+        const p = pos(n.key);
+        n.el.style.left = `${p.x}px`;
+        n.el.style.top = `${p.y}px`;
+      });
+      edgePaths.forEach((e) => e.el.setAttribute("d", e.d()));
+      portCircles.forEach((c) => {
+        const p = pos(c.key);
+        c.el.setAttribute("cx", p.x + c.fx);
+        c.el.setAttribute("cy", p.y + c.fy);
+      });
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${ht}px`;
+      [svgLayer, portLayer].forEach((s) => {
+        s.setAttribute("width", w);
+        s.setAttribute("height", ht);
+      });
+    };
+
+    // Drag a node by its box. Pointer capture keeps the drag alive when the
+    // cursor outruns the box, which it easily does on a fast throw.
+    nodeEls.forEach((n) => {
+      n.el.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        // Grab offset is measured against the CANVAS, not the viewport, so
+        // the node does not jump if the scroll container moves mid-drag.
+        const start = pos(n.key);
+        const r0 = canvas.getBoundingClientRect();
+        const ox = ev.clientX - r0.left - start.x;
+        const oy = ev.clientY - r0.top - start.y;
+        n.el.classList.add("dragging");
+        n.el.setPointerCapture(ev.pointerId);
+        const move = (e) => {
+          const rect = canvas.getBoundingClientRect();
+          topoMoved[n.key] = {
+            x: Math.max(0, e.clientX - rect.left - ox),
+            y: Math.max(0, e.clientY - rect.top - oy),
+          };
+          paint();
+        };
+        const up = () => {
+          n.el.classList.remove("dragging");
+          n.el.removeEventListener("pointermove", move);
+          n.el.removeEventListener("pointerup", up);
+          n.el.removeEventListener("pointercancel", up);
+        };
+        n.el.addEventListener("pointermove", move);
+        n.el.addEventListener("pointerup", up);
+        n.el.addEventListener("pointercancel", up);
+      });
+    });
+
+    const redraw = h(
+      "button",
+      {
+        class: "topo-redraw",
+        title: "discard hand-placed positions and restore the computed layout",
+        onclick: () => {
+          allKeys.forEach((k) => delete topoMoved[k]);
+          paint();
+        },
+      },
+      "redraw",
+    );
     const legend = h(
       "div",
       { class: "topo-legend" },
@@ -13809,14 +13923,9 @@
         { class: "topo-legend-count" },
         `${regs.length} registries / ${repos.length} repos -- foundation at bottom`,
       ),
+      redraw,
     );
-    const canvas = h(
-      "div",
-      { class: "topo-canvas", style: `width:${width}px;height:${height}px` },
-      svgLayer,
-      ...nodes,
-      svg("svg", { class: "topo-ports", width, height }, ...ports),
-    );
+    paint();
     return h("div", { class: "topo-graph-wrap" }, legend, h("div", { class: "topo-scroll" }, canvas));
   }
 
