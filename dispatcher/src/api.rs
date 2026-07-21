@@ -1400,7 +1400,6 @@ mod tests {
             git_url: "file:///data/recipes/common".into(),
             local_path: PathBuf::from("/data/recipes/common"),
             default_mode: BuildMode::Release,
-            buildroot_repo: Some("Buildroot-1.5".into()),
             consumes: vec!["base".into()],
         }];
         let repos = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: false,
@@ -1514,8 +1513,6 @@ struct LayoutRegistry {
     git_url: String,
     local_path: String,
     default_mode: BuildMode,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    buildroot_repo: Option<String>,
     consumes: Vec<String>,
 }
 
@@ -1564,7 +1561,6 @@ fn build_layout_snapshot(
                 git_url: r.git_url.clone(),
                 local_path: r.local_path.display().to_string(),
                 default_mode: r.default_mode,
-                buildroot_repo: r.buildroot_repo.clone(),
                 consumes: r.consumes.clone(),
             })
             .collect(),
@@ -1681,9 +1677,6 @@ struct RegistryPatch {
     consumes: Option<Vec<String>>,
     #[serde(default)]
     default_mode: Option<BuildMode>,
-    /// Nullable: `null` clears the floor, absent leaves it alone.
-    #[serde(default, deserialize_with = "double_option")]
-    buildroot_repo: Option<Option<String>>,
 }
 
 /// PATCH /api/v1/layout/registries/{name} -- mutate one registry's
@@ -1726,9 +1719,6 @@ fn mutate_registry(
     }
     if let Some(m) = patch.default_mode {
         reg.default_mode = m;
-    }
-    if let Some(b) = patch.buildroot_repo {
-        reg.buildroot_repo = b;
     }
     Ok(())
 }
@@ -2030,8 +2020,6 @@ struct RegistryCreate {
     #[serde(default = "create_default_mode")]
     default_mode: BuildMode,
     #[serde(default)]
-    buildroot_repo: Option<String>,
-    #[serde(default)]
     consumes: Vec<String>,
 }
 
@@ -2062,7 +2050,6 @@ async fn create_registry(
         git_url: new.git_url,
         local_path: new.local_path,
         default_mode: new.default_mode,
-        buildroot_repo: new.buildroot_repo,
         consumes: new.consumes,
     });
     apply_topology(
@@ -2095,17 +2082,10 @@ async fn delete_repo(
     }
 
     let floored_by: Vec<String> = candidate
-        .registries
+        .stage_repos
         .iter()
-        .filter(|r| r.buildroot_repo.as_deref() == Some(name.as_str()))
-        .map(|r| format!("registry {}", r.name))
-        .chain(
-            candidate
-                .stage_repos
-                .iter()
-                .filter(|s| s.buildroot_repo.as_deref() == Some(name.as_str()))
-                .map(|s| format!("repo {}", s.name)),
-        )
+        .filter(|s| s.buildroot_repo.as_deref() == Some(name.as_str()))
+        .map(|s| format!("repo {}", s.name))
         .collect();
     if !floored_by.is_empty() {
         return Err(ApiErr::new(

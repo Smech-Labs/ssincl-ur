@@ -13639,16 +13639,10 @@
     regs.forEach((r) => (regByName[r.name] = r));
     const isBootstrapReg = (r) => r && r.default_mode === "bootstrap";
 
-    // A repo's EFFECTIVE floor: its own `buildroot_repo` when set, else the
-    // one its realized registry declares. The repo-level value overrides the
-    // registry's; absent, the registry's is what the build actually floors
-    // on -- so Base/Common floor on the registry's Buildroot-2.5 even though
-    // they carry no floor of their own. Drawing only repo-level floors would
-    // silently drop those edges (and leave those repos at layer 0).
-    const floorOf = (r) =>
-      r.buildroot_repo ||
-      (r.realizes && regByName[r.realizes] && regByName[r.realizes].buildroot_repo) ||
-      null;
+    // A repo's floor, which is now simply its own: a registry has no floor
+    // to inherit, and validation requires one of any repo that realizes a
+    // registry. Nothing to re-derive.
+    const floorOf = (r) => r.buildroot_repo || null;
 
     const regLayer = topoLayers(regs, (r) => r.consumes || []);
     const repoLayer = topoLayers(repos, (r) => {
@@ -13822,9 +13816,7 @@
     repos.forEach((r) => {
       const f = floorOf(r);
       if (!f || !autoPos["p:" + f]) return;
-      const tip = r.buildroot_repo
-        ? `${r.name} floors on ${f}`
-        : `${r.name} floors on ${f} (inherited from registry ${r.realizes})`;
+      const tip = `${r.name} floors on ${f}`;
       addEdge("floor", tip, () =>
         vPath(
           "p:" + f,
@@ -14077,7 +14069,7 @@
           insSelect(
             staged("p", r.name, "buildroot_repo", r.buildroot_repo ?? null),
             [
-              ["", "(none -- inherit from registry)"],
+              ["", "(none -- foundation repo)"],
               ...repos.filter((o) => o.name !== r.name).map((o) => [o.name, o.name]),
             ],
             canEdit,
@@ -14124,19 +14116,6 @@
             ],
             canEdit,
             (v) => stage("r", g.name, "mode", "default_mode", g.default_mode, v),
-          ),
-        ),
-        insRow(
-          "floor",
-          insSelect(
-            staged("r", g.name, "buildroot_repo", g.buildroot_repo ?? null),
-            [
-              ["", "(none)"],
-              ...repos.map((o) => [o.name, o.name]),
-            ],
-            canEdit,
-            (v) =>
-              stage("r", g.name, "floor", "buildroot_repo", g.buildroot_repo ?? null, v),
           ),
         ),
       ];

@@ -380,7 +380,6 @@ fn sample_config() -> Config {
             git_url: "https://example/native".into(),
             local_path: PathBuf::from("/var/lib/autobuilder/registries/native"),
             default_mode: BuildMode::Release,
-            buildroot_repo: None,
             consumes: Vec::new(),
         }],
         stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 

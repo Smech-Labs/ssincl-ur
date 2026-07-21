@@ -300,7 +300,7 @@ Each step is independently valuable; the order minimizes drift risk.
    and the draft/blessed lifecycle; retire inline `signing_key_seed_hex`.
    Also collapses the inherited floor -- see below.
 
-### Phase 5 also: collapse the inherited floor
+### Phase 5 also: collapse the inherited floor -- DONE 2026-07-21
 
 `buildroot_repo` currently resolves through three levels -- the target stage
 repo, then its realized registry, then the global `default_buildroot_repo`.
@@ -322,12 +322,18 @@ Collapse to repo-only: drop the field from `RegistryConfig`, the
 `topology_registries` column, and `RegistryPatch`, and delete the middle
 branch of `resolve_buildroot`.
 
-**The data migration is already done** (2026-07-21, revs 39-41 of the layout
-audit): every registry floor was cleared and every realizing repo now names
-its own, so no registry carries a floor and no repo inherits one. The middle
-branch of `resolve_buildroot` is dead against live data, which makes what
-remains a pure code removal with nothing to migrate and no behaviour change
-to verify -- the resolved floor is already identical with or without it.
+**Done 2026-07-21.** The data moved first (revs 39-41 of the layout audit):
+every registry floor cleared, every realizing repo naming its own. Then a
+validation rule made inheritance unreachable rather than merely unused -- *a
+repo may be floorless only if it realizes no registry* -- so floorlessness
+now means "foundation" instead of "falls through to the global default".
+With that in place the code removal could not change any resolved floor.
+
+Removed: `RegistryConfig::buildroot_repo`, the `topology_registries` column
+(migration v13), `RegistryPatch`/`RegistryCreate`'s floor, the
+`LayoutRegistry` snapshot field, `dispatch-cli`'s `--floor` on
+add-registry/set-registry, the middle branch of `resolve_buildroot`, and the
+node graph's inherited-floor re-derivation.
 
 The payoff is that a floor becomes readable where it is written. The
 three-level fallback has already produced one real bug: the node graph drew

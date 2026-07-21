@@ -361,12 +361,12 @@ nav a:hover { text-decoration: underline; }
    Same square shape; the fill does the work -- a registry sits on a
    noticeably deeper green wash than a repo. */
 .topo-node.registry {
-  background: rgba(47, 166, 79, 0.16);
+  background: rgba(47, 166, 79, 0.05);
   border-color: var(--c-registry);
   border-radius: 3px;
 }
 .topo-node.repo {
-  background: rgba(47, 166, 79, 0.05);
+  background: rgba(47, 166, 79, 0.16);
   border-color: var(--c-repo);
   border-radius: 3px;
 }

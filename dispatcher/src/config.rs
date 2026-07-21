@@ -716,14 +716,6 @@ pub struct RegistryConfig {
     /// [`Config::validate`].
     #[serde(default = "default_mode")]
     pub default_mode: BuildMode,
-    /// For a bootstrap registry (`default_mode = "bootstrap"`): the name
-    /// of the stage repo that seeds stage1 (typically `bootstrap-stage0`).
-    /// This is the round-driver's stage1 buildroot pointer. It is NOT the
-    /// closed-set check's input -- that check resolves against the
-    /// registry's own `default_stage_repo` (native outputs), per the
-    /// faithful stage2 model. `None` for release registries.
-    #[serde(default)]
-    pub buildroot_repo: Option<String>,
     /// Registries this one reads build inputs from, in consuming-first
     /// precedence (see `registry-graph`). Their published stage repos
     /// are layered into the build's overlay chain above the buildroot
@@ -945,7 +937,6 @@ mod tests {
             git_url: "https://example.invalid/r".into(),
             local_path: PathBuf::from("/tmp").join(name),
             default_mode: default_mode(),
-            buildroot_repo: None,
             consumes: consumes.iter().map(|s| s.to_string()).collect(),
         }
     }
@@ -1291,7 +1282,6 @@ mod tests {
         )
         .expect("parse registry");
         assert_eq!(reg.default_mode, BuildMode::Release);
-        assert_eq!(reg.buildroot_repo, None);
 
         let boot: RegistryConfig = toml::from_str(
             r#"
@@ -1300,12 +1290,10 @@ mod tests {
             local_path = "/x/bootstrap"
             default_stage_repo = "bootstrap-stage1"
             default_mode = "bootstrap"
-            buildroot_repo = "bootstrap-stage0"
         "#,
         )
         .expect("parse bootstrap registry");
         assert_eq!(boot.default_mode, BuildMode::Bootstrap);
-        assert_eq!(boot.buildroot_repo.as_deref(), Some("bootstrap-stage0"));
 
         let stage: StageRepoConfig = toml::from_str(
             r#"

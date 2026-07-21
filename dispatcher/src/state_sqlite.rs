@@ -215,6 +215,11 @@ const MIGRATIONS: &[&str] = &[
         before_json TEXT,
         after_json  TEXT
     );",
+    // v13: drop the registry-level floor. It was only ever a default for a
+    // registry's realizers, and validation now requires every realizing repo
+    // to name its own floor, so nothing can inherit. See
+    // docs/design/topology-store.md, "collapse the inherited floor".
+    "ALTER TABLE topology_registries DROP COLUMN buildroot_repo;",
 ];
 
 impl SqliteStateStore {
@@ -1142,19 +1147,18 @@ impl StateStore for SqliteStateStore {
         use crate::config::{RegistryConfig, StageRepoConfig, Topology};
         let conn = self.lock_conn()?;
         let mut rstmt = conn.prepare(
-            "SELECT name, git_url, local_path, default_mode, buildroot_repo, consumes \
+            "SELECT name, git_url, local_path, default_mode, consumes \
              FROM topology_registries ORDER BY ord",
         )?;
         let registries: Vec<RegistryConfig> = rstmt
             .query_map([], |row| {
-                let consumes_json: String = row.get(5)?;
+                let consumes_json: String = row.get(4)?;
                 Ok(RegistryConfig {
                     name: row.get(0)?,
                     git_url: row.get(1)?,
                     local_path: std::path::PathBuf::from(row.get::<_, String>(2)?),
                     default_mode: parse_build_mode(&row.get::<_, String>(3)?)
                         .unwrap_or(BuildMode::Release),
-                    buildroot_repo: row.get(4)?,
                     consumes: serde_json::from_str(&consumes_json).unwrap_or_default(),
                 })
             })?
@@ -1197,14 +1201,13 @@ impl StateStore for SqliteStateStore {
         for (i, r) in topology.registries.iter().enumerate() {
             tx.execute(
                 "INSERT INTO topology_registries \
-                 (name, git_url, local_path, default_mode, buildroot_repo, consumes, ord) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                 (name, git_url, local_path, default_mode, consumes, ord) \
+                 VALUES (?1,?2,?3,?4,?5,?6)",
                 params![
                     r.name,
                     r.git_url,
                     r.local_path.to_string_lossy(),
                     build_mode_str(r.default_mode),
-                    r.buildroot_repo,
                     serde_json::to_string(&r.consumes).unwrap_or_else(|_| "[]".into()),
                     i as i64,
                 ],
@@ -1319,7 +1322,6 @@ mod tests {
                 git_url: "file:///c".into(),
                 local_path: "/r/c".into(),
                 default_mode: BuildMode::Release,
-                buildroot_repo: Some("Buildroot-1.5".into()),
                 consumes: vec!["base".into()],
             }],
             stage_repos: vec![StageRepoConfig {

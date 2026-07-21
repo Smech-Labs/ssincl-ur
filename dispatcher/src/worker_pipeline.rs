@@ -179,20 +179,13 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     // collide because each lives under its own job-id namespace.
     let scratch = run.recipe_path.is_some();
 
-    // The buildroot repo for this build's sysroot floor. Registry
-    // builds take the registry's `buildroot_repo` (a bootstrap round's
-    // stage1 leg names `stage0`, its stage2 leg names `bootstrap-stage1`);
-    // unset means the historical default. Scratch/closure designer
-    // attempts always floor on the seed.
-    let registry_cfg_for_buildroot = if scratch {
-        None
-    } else {
-        cfg.registries.iter().find(|r| r.name == run.registry.as_str())
-    };
+    // The buildroot repo for this build's sysroot floor: the target stage
+    // repo's own `buildroot_repo` (a bootstrap round's stage1 leg names
+    // `stage0`, its stage2 leg names `bootstrap-stage1`). Scratch/closure
+    // designer attempts always floor on the seed.
     let buildroot_repo_name = resolve_buildroot(
         scratch,
         stage_cfg.buildroot_repo.as_deref(),
-        registry_cfg_for_buildroot,
         &cfg.default_buildroot_repo,
     );
 
@@ -1154,16 +1147,20 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Resolve the buildroot stage repo name for a build. Scratch/closure
 /// designer attempts floor on `default_buildroot` (the config's
-/// `default_buildroot_repo`). A registry build prefers the *target
-/// repo's* `buildroot_repo` (so the legs of one registry can floor
-/// differently -- `Buildroot-2.1` on `Buildroot-1.5`, `Buildroot-2.2` on
-/// `Buildroot-2.1`), falling back to the registry's `buildroot_repo`,
-/// then `default_buildroot`. A bootstrap round's later legs are exactly
-/// targets whose `buildroot_repo` names the prior round.
+/// `default_buildroot_repo`). A registry build floors on the *target
+/// repo's* `buildroot_repo` -- which is why the legs of one registry can
+/// floor differently: `Buildroot-2.1` on `Buildroot-1.5`, `Buildroot-2.2`
+/// on `Buildroot-2.1`. A bootstrap round's later legs are exactly targets
+/// whose `buildroot_repo` names the prior round.
+///
+/// The floor lives on the repo alone; there is no registry-level default to
+/// inherit. Validation requires a floor of any repo that realizes a
+/// registry, so a registry build always finds one and the fallback here is
+/// unreachable in practice -- it is kept only so a target that realizes
+/// nothing cannot panic.
 fn resolve_buildroot(
     scratch: bool,
     target_repo_buildroot: Option<&str>,
-    registry_cfg: Option<&RegistryConfig>,
     default_buildroot: &str,
 ) -> String {
     if scratch {
@@ -1171,7 +1168,6 @@ fn resolve_buildroot(
     }
     target_repo_buildroot
         .map(str::to_string)
-        .or_else(|| registry_cfg.and_then(|r| r.buildroot_repo.clone()))
         .unwrap_or_else(|| default_buildroot.to_string())
 }
 
@@ -3397,35 +3393,35 @@ mod tests {
 
     #[test]
     fn scratch_build_always_floors_on_the_default() {
-        // Even handed a registry with an explicit buildroot, a scratch
-        // attempt floors on the configured default.
-        let reg = test_registry("buildroot_repo = \"bootstrap-stage1\"");
-        assert_eq!(resolve_buildroot(true, None, Some(&reg), DEF_BUILDROOT), DEF_BUILDROOT);
-        assert_eq!(resolve_buildroot(true, None, None, DEF_BUILDROOT), DEF_BUILDROOT);
-    }
-
-    #[test]
-    fn registry_buildroot_repo_is_honored() {
-        let reg = test_registry("buildroot_repo = \"bootstrap-stage1\"");
-        assert_eq!(resolve_buildroot(false, None, Some(&reg), DEF_BUILDROOT), "bootstrap-stage1");
-    }
-
-    #[test]
-    fn registry_without_buildroot_repo_defaults() {
-        let reg = test_registry("");
-        assert_eq!(resolve_buildroot(false, None, Some(&reg), DEF_BUILDROOT), DEF_BUILDROOT);
-    }
-
-    #[test]
-    fn target_repo_buildroot_overrides_the_registry() {
-        // The realizing leg's own floor wins over the registry default,
-        // so Buildroot-2.1 (floor 1.5) and Buildroot-2.2 (floor 2.1) can
-        // realize one registry yet floor differently.
-        let reg = test_registry("buildroot_repo = \"Buildroot-2.1\"");
+        // A scratch attempt floors on the configured default even when the
+        // target repo names its own buildroot.
+        assert_eq!(resolve_buildroot(true, None, DEF_BUILDROOT), DEF_BUILDROOT);
         assert_eq!(
-            resolve_buildroot(false, Some("Buildroot-1.5"), Some(&reg), DEF_BUILDROOT),
+            resolve_buildroot(true, Some("Buildroot-1.5"), DEF_BUILDROOT),
+            DEF_BUILDROOT
+        );
+    }
+
+    #[test]
+    fn registry_build_floors_on_the_target_repos_own_buildroot() {
+        // The floor lives on the repo alone -- which is what lets
+        // Buildroot-2.1 (floor 1.5) and Buildroot-2.2 (floor 2.1) realize
+        // the one `buildroot` registry yet floor differently.
+        assert_eq!(
+            resolve_buildroot(false, Some("Buildroot-1.5"), DEF_BUILDROOT),
             "Buildroot-1.5"
         );
+        assert_eq!(
+            resolve_buildroot(false, Some("Buildroot-2.1"), DEF_BUILDROOT),
+            "Buildroot-2.1"
+        );
+    }
+
+    #[test]
+    fn a_floorless_target_falls_back_to_the_default() {
+        // Defensive only: validation requires a floor of any repo that
+        // realizes a registry, so a registry build never reaches this.
+        assert_eq!(resolve_buildroot(false, None, DEF_BUILDROOT), DEF_BUILDROOT);
     }
 
     fn write_registry(root: &Path, name: &str, recipes: &[(&str, &str, &str, u32)]) {
@@ -3508,11 +3504,6 @@ mod tests {
         let registries = vec![reg_cfg_at("base", base_dir.path(), &[])];
         // A root registry consumes nothing -> no foreign pins.
         assert!(consumed_registry_pins(&registries, "base").is_empty());
-    }
-
-    #[test]
-    fn unknown_registry_defaults() {
-        assert_eq!(resolve_buildroot(false, None, None, DEF_BUILDROOT), DEF_BUILDROOT);
     }
 
     fn test_stage_cfg(seed: &str) -> StageRepoConfig {

@@ -1448,7 +1448,6 @@ mod tests {
             git_url: "https://example.invalid/b".into(),
             local_path: PathBuf::from("/tmp/b"),
             default_mode: mode,
-            buildroot_repo: buildroot.map(|s| s.into()),
             consumes: Vec::new(),
         }
     }

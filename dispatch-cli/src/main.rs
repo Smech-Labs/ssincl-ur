@@ -677,13 +677,14 @@ fn layout_add_repo(args: &[String]) -> Result<(), Error> {
 }
 
 /// `layout add-registry NAME --git-url URL --local-path PATH [--consumes a,b]
-/// [--mode release|bootstrap] [--floor REPO]` -- create a registry (Admin).
-/// Standalone is fine: it is a draft until a repo realizes it.
+/// [--mode release|bootstrap]` -- create a registry (Admin). Standalone is
+/// fine: it is a draft until a repo realizes it. A registry has no floor --
+/// the floor lives on the realizing repo.
 fn layout_add_registry(args: &[String]) -> Result<(), Error> {
     let name = args.get(3).filter(|n| !n.starts_with("--")).ok_or_else(|| {
         Error::Usage(
             "layout add-registry NAME --git-url URL --local-path PATH [--consumes a,b] \
-             [--mode release|bootstrap] [--floor REPO]"
+             [--mode release|bootstrap]"
                 .into(),
         )
     })?;
@@ -705,9 +706,6 @@ fn layout_add_registry(args: &[String]) -> Result<(), Error> {
     }
     if let Some(v) = parse_flag(args, "--mode") {
         body.insert("default_mode".into(), v.into());
-    }
-    if let Some(v) = parse_flag(args, "--floor") {
-        body.insert("buildroot_repo".into(), v.into());
     }
     let payload = serde_json::to_vec(&serde_json::Value::Object(body))?;
     let (status, resp) = call("POST", "/api/v1/layout/registries", Some(&payload), true)?;
@@ -740,13 +738,14 @@ fn layout_set_primary(args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
-/// `layout set-registry NAME [--consumes a,b] [--mode release|bootstrap]
-/// [--floor REPO]` -- PATCH one registry's consume edges / mode / floor
-/// (Admin token). `--consumes` replaces the whole list; pass "" to clear.
+/// `layout set-registry NAME [--consumes a,b] [--mode release|bootstrap]` --
+/// PATCH one registry's consume edges / mode (Admin token). `--consumes`
+/// replaces the whole list; pass "" to clear. A registry has no floor; set it
+/// on the realizing repo with `layout set-repo --floor`.
 fn layout_set_registry(args: &[String]) -> Result<(), Error> {
     let name = args.get(3).filter(|n| !n.starts_with("--")).ok_or_else(|| {
         Error::Usage(
-            "layout set-registry NAME [--consumes a,b] [--mode release|bootstrap] [--floor REPO]"
+            "layout set-registry NAME [--consumes a,b] [--mode release|bootstrap]"
                 .into(),
         )
     })?;
@@ -762,12 +761,9 @@ fn layout_set_registry(args: &[String]) -> Result<(), Error> {
     if let Some(v) = parse_flag(args, "--mode") {
         patch.insert("default_mode".into(), v.into());
     }
-    if let Some(v) = parse_flag(args, "--floor") {
-        patch.insert("buildroot_repo".into(), v.into());
-    }
     if patch.is_empty() {
         return Err(Error::Usage(
-            "layout set-registry needs at least one of --consumes/--mode/--floor".into(),
+            "layout set-registry needs at least one of --consumes/--mode".into(),
         ));
     }
     let body = serde_json::to_vec(&serde_json::Value::Object(patch))?;

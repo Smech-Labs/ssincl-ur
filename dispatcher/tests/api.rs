@@ -135,7 +135,6 @@ fn build_fixture() -> Fixture {
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
         default_mode: BuildMode::Release,
-        buildroot_repo: None,
         consumes: Vec::new(),
     }];
     let stage_repos = vec![api_stage_repo("test-stage", tmp.path().join("stage"), "test", true)];
@@ -518,7 +517,6 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
         git_url: "file:///r/base".into(),
         local_path: tmp.path().join("r/base"),
         default_mode: BuildMode::Release,
-        buildroot_repo: Some("Buildroot-1.5".into()),
         consumes: Vec::new(),
     }];
     let scheduler = Arc::new(LocalScheduler::new(
@@ -621,7 +619,6 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
         git_url: "file:///r/base".into(),
         local_path: tmp.path().join("r/base"),
         default_mode: BuildMode::Release,
-        buildroot_repo: Some("Buildroot-1.5".into()),
         consumes: Vec::new(),
     }];
     let scheduler = Arc::new(LocalScheduler::new(
@@ -755,7 +752,6 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
         git_url: "file:///r/base".into(),
         local_path: tmp.path().join("r/base"),
         default_mode: BuildMode::Release,
-        buildroot_repo: None,
         consumes: Vec::new(),
     }];
     let repo = |name: &str, primary: bool, realizes: Option<&str>| StageRepoConfig {
@@ -994,7 +990,6 @@ async fn create_registry_standalone_then_realize_it() {
         git_url: "file:///r/base".into(),
         local_path: tmp.path().join("r/base"),
         default_mode: BuildMode::Release,
-        buildroot_repo: None,
         consumes: Vec::new(),
     }];
     let scheduler = Arc::new(LocalScheduler::new(
@@ -1119,7 +1114,6 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
         git_url: "file:///r/buildroot".into(),
         local_path: tmp.path().join("r/buildroot"),
         default_mode: BuildMode::Bootstrap,
-        buildroot_repo: None,
         consumes: Vec::new(),
     }];
     let mk = |name: &str, primary: bool, floor: Option<&str>| StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
@@ -1229,7 +1223,6 @@ async fn create_repo_makes_a_draft_then_set_primary_promotes_it() {
         git_url: "file:///r/buildroot".into(),
         local_path: tmp.path().join("r/buildroot"),
         default_mode: BuildMode::Bootstrap,
-        buildroot_repo: None,
         consumes: Vec::new(),
     }];
     let scheduler = Arc::new(LocalScheduler::new(
@@ -1342,7 +1335,6 @@ async fn patch_registry_edits_consumes_and_rejects_a_cycle() {
         git_url: format!("file:///r/{name}"),
         local_path: tmp.path().join("r").join(name),
         default_mode: BuildMode::Release,
-        buildroot_repo: None,
         consumes,
     };
     let registries = vec![reg("base", vec![]), reg("common", vec!["base".into()])];
@@ -1515,7 +1507,6 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
         default_mode: BuildMode::Release,
-        buildroot_repo: None,
         consumes: Vec::new(),
     }];
     let scheduler =
@@ -1589,7 +1580,6 @@ async fn converge_status_reports_built_buildable_blocked() {
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
         default_mode: BuildMode::Release,
-        buildroot_repo: None,
         consumes: Vec::new(),
     }];
     let scheduler =
@@ -1696,7 +1686,6 @@ async fn converge_realizes_two_repos_independently() {
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
         default_mode: BuildMode::Release,
-        buildroot_repo: None,
         consumes: Vec::new(),
     }];
     let scheduler =
@@ -2100,7 +2089,6 @@ unpack_to = "."
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
         default_mode: BuildMode::Release,
-        buildroot_repo: None,
         consumes: Vec::new(),
     }];
     let stage_repos = vec![api_stage_repo("test-stage", tmp.path().join("stage"), "test", true)];
