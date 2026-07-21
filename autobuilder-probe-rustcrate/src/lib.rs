@@ -29,8 +29,8 @@ use autobuilder_crate::{
     parse_manifest_in_workspace, plan_bin_crate_with_externs, plan_single_crate_with_externs,
     rustlib_lib_dir, scan_staged_deps, target_triple,
 };
-use std::collections::BTreeMap;
 use pkg_build::{BuildPlan, Command, NetMode, Phase};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RustcrateProbe;
@@ -40,7 +40,8 @@ pub fn probe() -> RustcrateProbe {
 }
 
 fn has_package_block(text: &str) -> bool {
-    text.lines().any(|l| l.trim_start().starts_with("[package]"))
+    text.lines()
+        .any(|l| l.trim_start().starts_with("[package]"))
 }
 
 fn has_lib_target(source_tree: &Path, text: &str) -> bool {
@@ -165,7 +166,10 @@ fn shq(s: &str) -> String {
 /// The build-script path relative to the crate root, or `None` if the crate has
 /// none: an explicit `[package].build`, else the default `build.rs` when it
 /// exists on disk (checked against the host source tree at plan time).
-fn build_script_rel(manifest: &autobuilder_crate::CargoManifest, host_src: &Path) -> Option<String> {
+fn build_script_rel(
+    manifest: &autobuilder_crate::CargoManifest,
+    host_src: &Path,
+) -> Option<String> {
     if let Some(p) = &manifest.build_script {
         return Some(p.clone());
     }
@@ -183,7 +187,10 @@ fn build_script_rel(manifest: &autobuilder_crate::CargoManifest, host_src: &Path
 /// changes how the same bytes compile and is inherited from outside the dir.
 fn source_identity(host_src: &Path, manifest: &CargoManifest) -> Option<String> {
     let tree = intree_content_digest(host_src).ok()?;
-    Some(format!("{tree}+edition={}", manifest.edition.as_deref().unwrap_or("")))
+    Some(format!(
+        "{tree}+edition={}",
+        manifest.edition.as_deref().unwrap_or("")
+    ))
 }
 
 /// The cargo environment a build script reads. v0 targets x86_64-linux-gnu
@@ -223,7 +230,10 @@ fn cargo_build_env(
         // datadir tree). PKG_CONFIG_SYSROOT_DIR stays unset: the `.pc`
         // prefixes are already correct and would otherwise be double-applied.
         // A fixed literal -> no host leakage, reproducible. See SYS-SYSTEMDEPS.
-        ("PKG_CONFIG_PATH", "/usr/lib/pkgconfig:/usr/share/pkgconfig".into()),
+        (
+            "PKG_CONFIG_PATH",
+            "/usr/lib/pkgconfig:/usr/share/pkgconfig".into(),
+        ),
         ("PKG_CONFIG_ALLOW_SYSTEM_LIBS", "1".into()),
         ("PKG_CONFIG_ALLOW_SYSTEM_CFLAGS", "1".into()),
         // Forbid system-deps' vendored-C fallback: we always link the distro
@@ -237,9 +247,16 @@ fn cargo_build_env(
     // Split on the first '-' to separate the numeric core from the
     // prerelease identifier before the MAJOR.MINOR.PATCH dot-split, or a
     // prerelease version (e.g. "1.0.0-beta.1") would corrupt PATCH too.
-    let (core, pre) = manifest.version.split_once('-').unwrap_or((manifest.version.as_str(), ""));
+    let (core, pre) = manifest
+        .version
+        .split_once('-')
+        .unwrap_or((manifest.version.as_str(), ""));
     let mut parts = core.split('.');
-    for key in ["CARGO_PKG_VERSION_MAJOR", "CARGO_PKG_VERSION_MINOR", "CARGO_PKG_VERSION_PATCH"] {
+    for key in [
+        "CARGO_PKG_VERSION_MAJOR",
+        "CARGO_PKG_VERSION_MINOR",
+        "CARGO_PKG_VERSION_PATCH",
+    ] {
         v.push((key, parts.next().unwrap_or("0").to_string()));
     }
     v.push(("CARGO_PKG_VERSION_PRE", pre.to_string()));
@@ -248,7 +265,8 @@ fn cargo_build_env(
     // self-derived name+version string) -- absent entirely otherwise, not
     // an empty string, so a crate that doesn't declare `links` but still
     // unwraps this var would be a bug in that crate, not here.
-    let mut out: Vec<(String, String)> = v.into_iter().map(|(k, val)| (k.to_string(), val)).collect();
+    let mut out: Vec<(String, String)> =
+        v.into_iter().map(|(k, val)| (k.to_string(), val)).collect();
     if let Some(links) = &manifest.links {
         out.push(("CARGO_MANIFEST_LINKS".to_string(), links.clone()));
     }
@@ -285,7 +303,13 @@ fn features_from_args(base_args: &[String]) -> Vec<String> {
 fn cargo_feature_var(name: &str) -> String {
     let norm: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
         .collect();
     format!("CARGO_FEATURE_{norm}")
 }
@@ -319,7 +343,10 @@ fn buildrs_prologue(
     // RW to /build/<subdir> and /build/staging, so a hardcoded
     // /build/rustcrate-buildrs is denied. The source tree is not packaged
     // (only staging is), so this leaves no turds in the artifact.
-    s.push_str(&format!("BS={}\n", shq(&format!("{manifest_dir}/rustcrate-buildrs"))));
+    s.push_str(&format!(
+        "BS={}\n",
+        shq(&format!("{manifest_dir}/rustcrate-buildrs"))
+    ));
     s.push_str("mkdir -p \"$BS/out\"\n");
     // 1. Compile the build script. It links its own [build-dependencies]
     //    (build_script_args = -L + --extern per staged build-dep), otherwise
@@ -403,9 +430,21 @@ fn buildrs_script(
     crate_root: &str,
     manifest_dir: &str,
 ) -> String {
-    let mut s = buildrs_prologue(base_args, build_script_args, manifest, arch, triple, bs_path, manifest_dir);
+    let mut s = buildrs_prologue(
+        base_args,
+        build_script_args,
+        manifest,
+        arch,
+        triple,
+        bs_path,
+        manifest_dir,
+    );
     // Compile the crate with the base args + the captured cfgs/link flags.
-    let base = base_args.iter().map(|a| shq(a)).collect::<Vec<_>>().join(" ");
+    let base = base_args
+        .iter()
+        .map(|a| shq(a))
+        .collect::<Vec<_>>()
+        .join(" ");
     s.push_str(&format!(
         "/usr/bin/rustc {} @\"$BS/cfg.args\" {} {} {}\n",
         base,
@@ -458,7 +497,9 @@ impl RustcrateProbe {
         };
         let bindir = env.staging.join("usr/bin");
         let binpath = bindir.join(&plan.bin_name).display().to_string();
-        let mkdir = Command::new("/usr/bin/mkdir").arg("-p").arg(bindir.display().to_string());
+        let mkdir = Command::new("/usr/bin/mkdir")
+            .arg("-p")
+            .arg(bindir.display().to_string());
         // Bin crate root: an explicit `[[bin]].path`, else src/main.rs (cargo's
         // default), else src/bin/<name>.rs for a lib+bin package (boot-manager).
         // Detected on the host tree, baked as the in-sandbox path.
@@ -493,7 +534,11 @@ impl RustcrateProbe {
                 Phase::Build(Command::new("/bin/sh").arg("-c").arg(script))
             }
             None => Phase::Build(
-                Command::new("/usr/bin/rustc").args(plan.args).arg("-o").arg(binpath).arg(crate_root),
+                Command::new("/usr/bin/rustc")
+                    .args(plan.args)
+                    .arg("-o")
+                    .arg(binpath)
+                    .arg(crate_root),
             ),
         };
         // CARGO_PKG_*/CARGO_CFG_*/etc. ride in the plan-level env for the same
@@ -540,7 +585,10 @@ impl Probe for RustcrateProbe {
             }
             Ok(_) => vec![PathPattern::new("/usr/lib/rustlib/**")],
             Err(_) => {
-                vec![PathPattern::new("/usr/lib/rustlib/**"), PathPattern::new("/usr/bin/**")]
+                vec![
+                    PathPattern::new("/usr/lib/rustlib/**"),
+                    PathPattern::new("/usr/bin/**"),
+                ]
             }
         }
     }
@@ -594,7 +642,15 @@ impl Probe for RustcrateProbe {
             None => produces_binary(host_src, &text),
         };
         if is_bin {
-            return self.bin_build_plan(source_tree, env, &manifest, &available, &triple, &opts, host_src);
+            return self.bin_build_plan(
+                source_tree,
+                env,
+                &manifest,
+                &available,
+                &triple,
+                &opts,
+                host_src,
+            );
         }
         // A `cdylib` recipe builds the crate's `#[no_mangle]` C ABI into a shared
         // object under /usr/lib (librsvg-c -> librsvg-2.so), rather than an rlib
@@ -632,7 +688,10 @@ impl Probe for RustcrateProbe {
             // below.
             if let Some(cd) = &env.rust_cdylib {
                 plan.args.push("-C".into());
-                plan.args.push(format!("link-arg=-Wl,-soname,{}.so.{}", cd.name, cd.soversion));
+                plan.args.push(format!(
+                    "link-arg=-Wl,-soname,{}.so.{}",
+                    cd.name, cd.soversion
+                ));
             }
         }
 
@@ -656,7 +715,11 @@ impl Probe for RustcrateProbe {
         // (not --out-dir auto-naming), so the file carries the version; a
         // post-build phase then lays the `<name>.so.<soversion>` + `<name>.so`
         // symlink chain. Unnamed builds keep --out-dir (rlib, or bare cdylib).
-        let cdylib_naming = if is_cdylib { env.rust_cdylib.clone() } else { None };
+        let cdylib_naming = if is_cdylib {
+            env.rust_cdylib.clone()
+        } else {
+            None
+        };
         let versioned_so = cdylib_naming
             .as_ref()
             .map(|cd| format!("{}.so.{}", cd.name, manifest.version));
@@ -666,13 +729,18 @@ impl Probe for RustcrateProbe {
         };
         // Crate root: `[lib].path` when the manifest sets one, else cargo's
         // default src/lib.rs.
-        let crate_root = source_tree.join(manifest.crate_root_rel()).display().to_string();
+        let crate_root = source_tree
+            .join(manifest.crate_root_rel())
+            .display()
+            .to_string();
         // The in-sandbox crate dir: build.rs cwd + CARGO_MANIFEST_DIR + the
         // build-script scratch root. Under `[build] subdir` this is
         // /build/<subdir>, not the /build mount root.
         let manifest_dir = source_tree.display().to_string();
 
-        let mkdir = Command::new("/usr/bin/mkdir").arg("-p").arg(out_dir.clone());
+        let mkdir = Command::new("/usr/bin/mkdir")
+            .arg("-p")
+            .arg(out_dir.clone());
 
         // A crate with a build script (`[package].build` or a build.rs at the
         // root) needs its script compiled + run before the crate compile, with
@@ -681,7 +749,18 @@ impl Probe for RustcrateProbe {
         let build_phase = match build_script_rel(&manifest, host_src) {
             Some(bs_rel) => {
                 let bs_path = source_tree.join(&bs_rel).display().to_string();
-                let script = buildrs_script(&plan.args, &plan.build_script_args, &manifest, &env.arch, &triple, &bs_path, &out_flag, &out_value, &crate_root, &manifest_dir);
+                let script = buildrs_script(
+                    &plan.args,
+                    &plan.build_script_args,
+                    &manifest,
+                    &env.arch,
+                    &triple,
+                    &bs_path,
+                    &out_flag,
+                    &out_value,
+                    &crate_root,
+                    &manifest_dir,
+                );
                 Phase::Build(Command::new("/bin/sh").arg("-c").arg(script))
             }
             None => Phase::Build(
@@ -712,7 +791,12 @@ impl Probe for RustcrateProbe {
         // which a later `export` can't retroactively supply) and a direct
         // (no-build.rs) crate compile whose own lib.rs uses env!("CARGO_PKG_*").
         let mut plan_env = canonical_env(env);
-        plan_env.extend(cargo_build_env(&manifest, &env.arch, &triple, &manifest_dir));
+        plan_env.extend(cargo_build_env(
+            &manifest,
+            &env.arch,
+            &triple,
+            &manifest_dir,
+        ));
 
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
@@ -763,8 +847,14 @@ impl Probe for RustcrateProbe {
         )
         .ok()?;
 
-        let testbin = source_tree.join("rustcrate-check-testbin").display().to_string();
-        let crate_root = source_tree.join(manifest.crate_root_rel()).display().to_string();
+        let testbin = source_tree
+            .join("rustcrate-check-testbin")
+            .display()
+            .to_string();
+        let crate_root = source_tree
+            .join(manifest.crate_root_rel())
+            .display()
+            .to_string();
         // rustc --test <args> [@cfg.args] -o <bin> <root>; then run <bin>
         // (libstd.so lives in the rustlib dir, so point the loader there).
         let compile_str = std::iter::once("/usr/bin/rustc".to_string())
@@ -797,7 +887,11 @@ impl Probe for RustcrateProbe {
                     shq(&crate_root)
                 )
             }
-            None => format!("{compile_str} -o {} {} && {run}", shq(&testbin), shq(&crate_root)),
+            None => format!(
+                "{compile_str} -o {} {} && {run}",
+                shq(&testbin),
+                shq(&crate_root)
+            ),
         };
         Some(Command::new("/bin/sh").arg("-c").arg(script))
     }
@@ -849,7 +943,10 @@ mod tests {
         // rustcrate now applies to a bin (the cargo probe still wins by
         // precedence; a recipe opts into Model R by preferring rustcrate).
         let td = TempDir::new().unwrap();
-        write(&td.path().join("Cargo.toml"), "[package]\nname=\"t\"\nversion=\"1\"\n");
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname=\"t\"\nversion=\"1\"\n",
+        );
         write(&td.path().join("src/main.rs"), "fn main() {}\n");
         assert!(RustcrateProbe.applies(td.path()));
     }
@@ -870,9 +967,15 @@ mod tests {
         // path despite the [[bin]] target sitting right there in the same
         // Cargo.toml.
         let td = lib_crate("");
-        write(&td.path().join("src/main.rs"), "fn main() { zopfli_placeholder(); }\n");
+        write(
+            &td.path().join("src/main.rs"),
+            "fn main() { zopfli_placeholder(); }\n",
+        );
         let staging = TempDir::new().unwrap();
-        let mut env = BuildEnv { staging: staging.path().to_path_buf(), ..Default::default() };
+        let mut env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
         env.rust_crate_type = Some(RustCrateType::Lib);
         let plan = RustcrateProbe.build_plan(td.path(), &env);
         let build = plan
@@ -884,8 +987,14 @@ mod tests {
             })
             .expect("a build phase");
         let joined = build.args.join(" ");
-        assert!(joined.contains("--emit"), "lib path emits rlib/rmeta: {joined}");
-        assert!(!joined.contains("--crate-type bin"), "override must skip the bin route: {joined}");
+        assert!(
+            joined.contains("--emit"),
+            "lib path emits rlib/rmeta: {joined}"
+        );
+        assert!(
+            !joined.contains("--crate-type bin"),
+            "override must skip the bin route: {joined}"
+        );
     }
 
     #[test]
@@ -927,7 +1036,10 @@ mod tests {
         // fails loudly at build time rather than shipping a mislabelled rlib.
         let td = lib_crate("[lib]\nproc-macro = true\n");
         let staging = TempDir::new().unwrap();
-        let mut env = BuildEnv { staging: staging.path().to_path_buf(), ..Default::default() };
+        let mut env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
         env.rust_crate_type = Some(RustCrateType::Cdylib);
         let plan = RustcrateProbe.build_plan(td.path(), &env);
         let joined = plan
@@ -948,7 +1060,10 @@ mod tests {
         // demo 1.0.0 -> librsvg-2.so.1.0.0, soname librsvg-2.so.2, dev librsvg-2.so.
         let td = lib_crate("");
         let staging = TempDir::new().unwrap();
-        let mut env = BuildEnv { staging: staging.path().to_path_buf(), ..Default::default() };
+        let mut env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
         env.rust_crate_type = Some(RustCrateType::Cdylib);
         env.rust_cdylib = Some(autobuilder_core::CdylibNaming {
             name: "librsvg-2".to_string(),
@@ -966,7 +1081,10 @@ mod tests {
         // First build phase is the rustc compile: cdylib, soname, versioned -o.
         let compile = builds[0].args.join(" ");
         assert!(compile.contains("--crate-type cdylib"), "{compile}");
-        assert!(compile.contains("--emit link"), "cdylib ships no rmeta: {compile}");
+        assert!(
+            compile.contains("--emit link"),
+            "cdylib ships no rmeta: {compile}"
+        );
         assert!(
             compile.contains("link-arg=-Wl,-soname,librsvg-2.so.2"),
             "DT_SONAME set at link time: {compile}"
@@ -975,11 +1093,20 @@ mod tests {
             compile.contains("-o") && compile.contains("usr/lib/librsvg-2.so.1.0.0"),
             "versioned output via -o: {compile}"
         );
-        assert!(!compile.contains("--out-dir"), "named cdylib uses -o, not --out-dir: {compile}");
+        assert!(
+            !compile.contains("--out-dir"),
+            "named cdylib uses -o, not --out-dir: {compile}"
+        );
         // Second build phase lays the soname + dev symlink chain.
         let links = builds[1].args.join(" ");
-        assert!(links.contains("ln -sf 'librsvg-2.so.1.0.0' 'librsvg-2.so.2'"), "{links}");
-        assert!(links.contains("ln -sf 'librsvg-2.so.2' 'librsvg-2.so'"), "{links}");
+        assert!(
+            links.contains("ln -sf 'librsvg-2.so.1.0.0' 'librsvg-2.so.2'"),
+            "{links}"
+        );
+        assert!(
+            links.contains("ln -sf 'librsvg-2.so.2' 'librsvg-2.so'"),
+            "{links}"
+        );
     }
 
     #[test]
@@ -991,7 +1118,10 @@ mod tests {
         let td = lib_crate("");
         write(&td.path().join("src/main.rs"), "fn main() {}\n");
         let staging = TempDir::new().unwrap();
-        let mut env = BuildEnv { staging: staging.path().to_path_buf(), ..Default::default() };
+        let mut env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
         env.rust_crate_type = Some(RustCrateType::Bin);
         let plan = RustcrateProbe.build_plan(td.path(), &env);
         let build = plan
@@ -1003,7 +1133,10 @@ mod tests {
             })
             .expect("a build phase");
         let joined = build.args.join(" ");
-        assert!(joined.contains("--crate-type bin"), "override must force the bin route: {joined}");
+        assert!(
+            joined.contains("--crate-type bin"),
+            "override must force the bin route: {joined}"
+        );
     }
 
     #[test]
@@ -1011,7 +1144,10 @@ mod tests {
         let td = TempDir::new().unwrap();
         // src/bin/<name>.rs with no src/main.rs -> the named file.
         write(&td.path().join("src/bin/boot-tool.rs"), "fn main() {}\n");
-        assert_eq!(bin_crate_root_rel(td.path(), "boot-tool"), "src/bin/boot-tool.rs");
+        assert_eq!(
+            bin_crate_root_rel(td.path(), "boot-tool"),
+            "src/bin/boot-tool.rs"
+        );
         // src/main.rs, when present, always wins.
         write(&td.path().join("src/main.rs"), "fn main() {}\n");
         assert_eq!(bin_crate_root_rel(td.path(), "boot-tool"), "src/main.rs");
@@ -1028,7 +1164,10 @@ mod tests {
         write(&td.path().join("src/lib.rs"), "pub fn f() {}\n");
         write(&td.path().join("src/bin/boot-manager.rs"), "fn main() {}\n");
         let staging = TempDir::new().unwrap();
-        let env = BuildEnv { staging: staging.path().to_path_buf(), ..Default::default() };
+        let env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
         let plan = RustcrateProbe.build_plan(td.path(), &env);
         let build = plan
             .phases
@@ -1038,8 +1177,19 @@ mod tests {
                 _ => None,
             })
             .expect("a build phase");
-        assert!(build.args.iter().any(|a| a.ends_with("src/bin/boot-manager.rs")), "{:?}", build.args);
-        assert!(!build.args.iter().any(|a| a.ends_with("src/main.rs")), "{:?}", build.args);
+        assert!(
+            build
+                .args
+                .iter()
+                .any(|a| a.ends_with("src/bin/boot-manager.rs")),
+            "{:?}",
+            build.args
+        );
+        assert!(
+            !build.args.iter().any(|a| a.ends_with("src/main.rs")),
+            "{:?}",
+            build.args
+        );
     }
 
     #[test]
@@ -1065,7 +1215,9 @@ mod tests {
                 ..Default::default()
             };
             let plan = RustcrateProbe.build_plan(crate_td.path(), &env);
-            let Phase::Build(c) = plan.phases.last().unwrap() else { panic!("no build phase") };
+            let Phase::Build(c) = plan.phases.last().unwrap() else {
+                panic!("no build phase")
+            };
             metadata_of(&c.args)
         };
 
@@ -1085,7 +1237,9 @@ mod tests {
             ..Default::default()
         };
         let plan = RustcrateProbe.build_plan(src, &env);
-        let Phase::Build(c) = plan.phases.last().unwrap() else { panic!("no build phase") };
+        let Phase::Build(c) = plan.phases.last().unwrap() else {
+            panic!("no build phase")
+        };
         metadata_of(&c.args)
     }
 
@@ -1116,15 +1270,30 @@ mod tests {
 
         // An identity, not a nonce: identical inputs must reproduce it, or
         // every build would be a spurious ABI break.
-        assert_eq!(base, tok(&lib_crate("")), "identical source must reproduce the token");
+        assert_eq!(
+            base,
+            tok(&lib_crate("")),
+            "identical source must reproduce the token"
+        );
 
         let edited = lib_crate("");
-        write(&edited.path().join("src/lib.rs"), "pub fn f() {}\npub fn g() {}\n");
-        assert_ne!(base, tok(&edited), "an edited source file must flip the token");
+        write(
+            &edited.path().join("src/lib.rs"),
+            "pub fn f() {}\npub fn g() {}\n",
+        );
+        assert_ne!(
+            base,
+            tok(&edited),
+            "an edited source file must flip the token"
+        );
 
         let added = lib_crate("");
         write(&added.path().join("src/extra.rs"), "pub mod extra;\n");
-        assert_ne!(base, tok(&added), "an added source file must flip the token");
+        assert_ne!(
+            base,
+            tok(&added),
+            "an added source file must flip the token"
+        );
     }
 
     #[test]
@@ -1163,7 +1332,9 @@ mod tests {
     fn build_plan_emits_mkdir_then_rustc_with_extern() {
         // Stage one dependency crate in the sysroot.
         let sysroot = TempDir::new().unwrap();
-        let rustlib = sysroot.path().join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib");
+        let rustlib = sysroot
+            .path()
+            .join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib");
         fs::create_dir_all(&rustlib).unwrap();
         fs::write(rustlib.join("libserde-cafebabecafebabe.rlib"), b"").unwrap();
 
@@ -1177,7 +1348,11 @@ mod tests {
         match &plan.phases[0] {
             Phase::Configure(c) => {
                 assert!(c.program.ends_with("mkdir"));
-                assert!(c.args.iter().any(|a| a.contains("rustlib/x86_64-unknown-linux-gnu/lib")));
+                assert!(
+                    c.args
+                        .iter()
+                        .any(|a| a.contains("rustlib/x86_64-unknown-linux-gnu/lib"))
+                );
             }
             other => panic!("expected Configure(mkdir), got {other:?}"),
         }
@@ -1201,7 +1376,11 @@ mod tests {
         assert_eq!(plan.net, NetMode::None);
         assert_eq!(plan.sysroot, Some(sysroot.path().to_path_buf()));
         // SOURCE_DATE_EPOCH is a required plan.env reproducibility invariant.
-        assert!(plan.env.iter().any(|(k, _)| k == "SOURCE_DATE_EPOCH"), "{:?}", plan.env);
+        assert!(
+            plan.env.iter().any(|(k, _)| k == "SOURCE_DATE_EPOCH"),
+            "{:?}",
+            plan.env
+        );
     }
 
     #[test]
@@ -1233,7 +1412,9 @@ mod tests {
         // (num-traits' build.rs -> autocfg). The staged build-dep must appear
         // on the build-script compile line, not the crate compile.
         let sysroot = TempDir::new().unwrap();
-        let rustlib = sysroot.path().join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib");
+        let rustlib = sysroot
+            .path()
+            .join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib");
         fs::create_dir_all(&rustlib).unwrap();
         fs::write(rustlib.join("libautocfg-0badcafe0badcafe.rlib"), b"").unwrap();
 
@@ -1255,8 +1436,14 @@ mod tests {
             Phase::Build(c) => Some(c),
             _ => None,
         });
-        let script = build.and_then(|c| c.args.last()).cloned().unwrap_or_default();
-        assert!(script.contains("build_script_build"), "not a build.rs plan: {script}");
+        let script = build
+            .and_then(|c| c.args.last())
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            script.contains("build_script_build"),
+            "not a build.rs plan: {script}"
+        );
         assert!(
             script.contains("autocfg=/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libautocfg-0badcafe0badcafe.rlib"),
             "build script must link the build-dep: {script}"
@@ -1301,11 +1488,23 @@ mod tests {
             .find(|l| l.contains("build_script_build"))
             .unwrap_or_else(|| panic!("not a build.rs plan: {script}"));
         // The build-script compile carries the feature cfgs (shq single-quoted).
-        assert!(bs_line.contains(r#"--cfg 'feature="bundled"'"#), "build.rs compile missing feature cfg: {bs_line}");
-        assert!(bs_line.contains(r#"--cfg 'feature="pkg-config"'"#), "build.rs compile missing feature cfg: {bs_line}");
+        assert!(
+            bs_line.contains(r#"--cfg 'feature="bundled"'"#),
+            "build.rs compile missing feature cfg: {bs_line}"
+        );
+        assert!(
+            bs_line.contains(r#"--cfg 'feature="pkg-config"'"#),
+            "build.rs compile missing feature cfg: {bs_line}"
+        );
         // The run env exports CARGO_FEATURE_* (normalized: '-' -> '_', upper).
-        assert!(script.contains("export CARGO_FEATURE_BUNDLED=1"), "missing CARGO_FEATURE env: {script}");
-        assert!(script.contains("export CARGO_FEATURE_PKG_CONFIG=1"), "missing normalized CARGO_FEATURE env: {script}");
+        assert!(
+            script.contains("export CARGO_FEATURE_BUNDLED=1"),
+            "missing CARGO_FEATURE env: {script}"
+        );
+        assert!(
+            script.contains("export CARGO_FEATURE_PKG_CONFIG=1"),
+            "missing normalized CARGO_FEATURE env: {script}"
+        );
     }
 
     #[test]
@@ -1341,7 +1540,10 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_default();
-        assert!(script.contains("build_script_build"), "not a build.rs plan: {script}");
+        assert!(
+            script.contains("build_script_build"),
+            "not a build.rs plan: {script}"
+        );
         // rustc-link-search -> -L, appended to the cfg argfile fed to the compile.
         assert!(
             script.contains("rustc-link-search=") && script.contains("print \"-L\""),
@@ -1353,7 +1555,10 @@ mod tests {
             "link-lib must become -l: {script}"
         );
         // Both stream into the same @argfile the crate compile already consumes.
-        assert!(script.contains(">> \"$BS/cfg.args\""), "link flags must feed cfg.args: {script}");
+        assert!(
+            script.contains(">> \"$BS/cfg.args\""),
+            "link flags must feed cfg.args: {script}"
+        );
     }
 
     #[test]
@@ -1383,19 +1588,33 @@ mod tests {
         };
         let plan = RustcrateProbe.build_plan(td.path(), &env);
         assert!(
-            plan.env.iter().any(|(k, v)| k == "CARGO_PKG_NAME" && v == "demo"),
+            plan.env
+                .iter()
+                .any(|(k, v)| k == "CARGO_PKG_NAME" && v == "demo"),
             "plan.env must carry CARGO_PKG_NAME from the start: {:?}",
             plan.env
         );
-        assert!(plan.env.iter().any(|(k, v)| k == "CARGO_PKG_VERSION_PATCH" && v == "3"));
+        assert!(
+            plan.env
+                .iter()
+                .any(|(k, v)| k == "CARGO_PKG_VERSION_PATCH" && v == "3")
+        );
 
         // No build.rs: still needs the same env for a direct rustc Command
         // (there's no shell script to `export` into for this path at all).
         let td2 = TempDir::new().unwrap();
-        write(&td2.path().join("Cargo.toml"), "[package]\nname = \"plain\"\nversion = \"9.0.0\"\n");
+        write(
+            &td2.path().join("Cargo.toml"),
+            "[package]\nname = \"plain\"\nversion = \"9.0.0\"\n",
+        );
         write(&td2.path().join("src/lib.rs"), "pub fn f() {}\n");
         let plan2 = RustcrateProbe.build_plan(td2.path(), &env);
-        assert!(plan2.env.iter().any(|(k, v)| k == "CARGO_PKG_NAME" && v == "plain"));
+        assert!(
+            plan2
+                .env
+                .iter()
+                .any(|(k, v)| k == "CARGO_PKG_NAME" && v == "plain")
+        );
     }
 
     #[test]
@@ -1423,7 +1642,9 @@ mod tests {
         write(&td.path().join("build.rs"), "fn main() {}\n");
         let plan = RustcrateProbe.build_plan(td.path(), &env);
         assert!(
-            plan.env.iter().any(|(k, v)| k == "CARGO_PKG_VERSION_PRE" && v.is_empty()),
+            plan.env
+                .iter()
+                .any(|(k, v)| k == "CARGO_PKG_VERSION_PRE" && v.is_empty()),
             "a normal release version must still set PRE, as empty string: {:?}",
             plan.env
         );
@@ -1445,8 +1666,18 @@ mod tests {
         );
         write(&td2.path().join("src/lib.rs"), "pub fn f() {}\n");
         let plan2 = RustcrateProbe.build_plan(td2.path(), &env);
-        assert!(plan2.env.iter().any(|(k, v)| k == "CARGO_PKG_VERSION_PATCH" && v == "0"));
-        assert!(plan2.env.iter().any(|(k, v)| k == "CARGO_PKG_VERSION_PRE" && v == "beta.1"));
+        assert!(
+            plan2
+                .env
+                .iter()
+                .any(|(k, v)| k == "CARGO_PKG_VERSION_PATCH" && v == "0")
+        );
+        assert!(
+            plan2
+                .env
+                .iter()
+                .any(|(k, v)| k == "CARGO_PKG_VERSION_PRE" && v == "beta.1")
+        );
         // No `links` declared: CARGO_MANIFEST_LINKS must be absent entirely,
         // not an empty string (cargo doesn't set it at all in that case).
         assert!(!plan2.env.iter().any(|(k, _)| k == "CARGO_MANIFEST_LINKS"));
@@ -1462,7 +1693,10 @@ mod tests {
             "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[lib]\npath = \"lib/entry.rs\"\n",
         );
         write(&td.path().join("lib/entry.rs"), "pub fn f() {}\n");
-        assert!(RustcrateProbe.applies(td.path()), "[lib] block marks a lib crate");
+        assert!(
+            RustcrateProbe.applies(td.path()),
+            "[lib] block marks a lib crate"
+        );
 
         let staging = TempDir::new().unwrap();
         let env = BuildEnv {
@@ -1490,17 +1724,25 @@ mod tests {
         // rustcrate now applies to bins as well (the cargo probe wins by
         // precedence unless a recipe prefers rustcrate).
         let td = TempDir::new().unwrap();
-        write(&td.path().join("Cargo.toml"), "[package]\nname=\"tool\"\nversion=\"1\"\n");
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname=\"tool\"\nversion=\"1\"\n",
+        );
         write(&td.path().join("src/main.rs"), "fn main() {}\n");
         assert!(RustcrateProbe.applies(td.path()));
-        assert_eq!(RustcrateProbe.owned_files(td.path()), vec![PathPattern::new("/usr/bin/**")]);
+        assert_eq!(
+            RustcrateProbe.owned_files(td.path()),
+            vec![PathPattern::new("/usr/bin/**")]
+        );
     }
 
     #[test]
     fn bin_build_plan_compiles_to_usr_bin_linking_deps() {
         // Stage a dependency crate, build a bin that links it.
         let sysroot = TempDir::new().unwrap();
-        let rustlib = sysroot.path().join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib");
+        let rustlib = sysroot
+            .path()
+            .join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib");
         fs::create_dir_all(&rustlib).unwrap();
         fs::write(rustlib.join("libcfg_if-deadbeefdeadbeef.rlib"), b"").unwrap();
 
@@ -1526,11 +1768,20 @@ mod tests {
                 assert!(c.program.ends_with("rustc"));
                 let joined = c.args.join(" ");
                 assert!(joined.contains("--crate-type bin"), "{joined}");
-                assert!(c.args.iter().any(|a| a.ends_with("usr/bin/my-tool")), "{joined}");
+                assert!(
+                    c.args.iter().any(|a| a.ends_with("usr/bin/my-tool")),
+                    "{joined}"
+                );
                 assert!(c.args.iter().any(|a| a.ends_with("src/main.rs")));
                 // Output goes to /usr/bin, not the rustlib staging dir.
-                assert!(!c.args.iter().any(|a| a == "--out-dir"), "a bin uses -o, not --out-dir: {joined}");
-                assert!(!joined.contains("--emit"), "a bin emits no rlib/rmeta: {joined}");
+                assert!(
+                    !c.args.iter().any(|a| a == "--out-dir"),
+                    "a bin uses -o, not --out-dir: {joined}"
+                );
+                assert!(
+                    !joined.contains("--emit"),
+                    "a bin emits no rlib/rmeta: {joined}"
+                );
             }
             other => panic!("expected Build(rustc), got {other:?}"),
         }
@@ -1546,7 +1797,12 @@ mod tests {
         // compile; otherwise the harness fails to link and the tests silently
         // do not run (check failed_to_run, 0 passed).
         let sysroot = TempDir::new().unwrap();
-        fs::create_dir_all(sysroot.path().join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib")).unwrap();
+        fs::create_dir_all(
+            sysroot
+                .path()
+                .join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib"),
+        )
+        .unwrap();
         let td = TempDir::new().unwrap();
         write(
             &td.path().join("Cargo.toml"),
@@ -1556,10 +1812,15 @@ mod tests {
         write(&td.path().join("build.rs"), "fn main() {}\n");
         let staging = TempDir::new().unwrap();
         let env = env_with_sysroot(sysroot.path(), staging.path());
-        let cmd = RustcrateProbe.check_command(td.path(), &env).expect("a lib crate gets a check");
+        let cmd = RustcrateProbe
+            .check_command(td.path(), &env)
+            .expect("a lib crate gets a check");
         let script = cmd.args.last().cloned().unwrap_or_default();
         // build.rs is compiled + run before the harness...
-        assert!(script.contains("--crate-name build_script_build"), "check must run build.rs: {script}");
+        assert!(
+            script.contains("--crate-name build_script_build"),
+            "check must run build.rs: {script}"
+        );
         // ...and the --test compile consumes the captured cfg/link argfile.
         assert!(
             script.contains("--test") && script.contains("@\"$BS/cfg.args\""),
@@ -1608,10 +1869,19 @@ mod tests {
         let script = build.args.last().cloned().unwrap_or_default();
 
         // Not a failing plan, and genuinely the build.rs orchestration.
-        assert!(!script.contains("not yet supported"), "still refused: {script}");
-        assert!(script.contains("build_script_build"), "no build.rs prologue: {script}");
+        assert!(
+            !script.contains("not yet supported"),
+            "still refused: {script}"
+        );
+        assert!(
+            script.contains("build_script_build"),
+            "no build.rs prologue: {script}"
+        );
         // The captured directives feed the crate compile...
-        assert!(script.contains("@\"$BS/cfg.args\""), "cfg.args not applied: {script}");
+        assert!(
+            script.contains("@\"$BS/cfg.args\""),
+            "cfg.args not applied: {script}"
+        );
         // ...which emits a binary, not a rustlib dir.
         // shq single-quotes the path, so match the quoted form the script emits.
         let binpath = staging.path().join("usr/bin/demo").display().to_string();
@@ -1619,12 +1889,17 @@ mod tests {
             script.contains(&format!("-o '{binpath}'")),
             "wrong output spec: {script}"
         );
-        assert!(!script.contains("--out-dir"), "bin must not use --out-dir: {script}");
+        assert!(
+            !script.contains("--out-dir"),
+            "bin must not use --out-dir: {script}"
+        );
 
         // CARGO_PKG_* must be plan-level: the build script's own compile reads
         // env!() at compile time, before any export inside the orchestration.
         assert!(
-            plan.env.iter().any(|(k, v)| k == "CARGO_PKG_NAME" && v == "demo"),
+            plan.env
+                .iter()
+                .any(|(k, v)| k == "CARGO_PKG_NAME" && v == "demo"),
             "CARGO_PKG_NAME missing from plan env: {:?}",
             plan.env
         );
@@ -1654,27 +1929,41 @@ mod tests {
                 _ => None,
             })
             .expect("a build phase");
-        assert_eq!(build.program, Path::new("/usr/bin/rustc"), "should be a direct rustc call");
+        assert_eq!(
+            build.program,
+            Path::new("/usr/bin/rustc"),
+            "should be a direct rustc call"
+        );
         assert!(build.args.iter().any(|a| a == "-o"));
     }
 
     #[test]
     fn owned_files_claims_usr_bin_for_a_bin() {
         let td = TempDir::new().unwrap();
-        write(&td.path().join("Cargo.toml"), "[package]\nname=\"t\"\nversion=\"1\"\n");
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname=\"t\"\nversion=\"1\"\n",
+        );
         write(&td.path().join("src/main.rs"), "fn main() {}\n");
-        assert_eq!(RustcrateProbe.owned_files(td.path()), vec![PathPattern::new("/usr/bin/**")]);
+        assert_eq!(
+            RustcrateProbe.owned_files(td.path()),
+            vec![PathPattern::new("/usr/bin/**")]
+        );
     }
 
     #[test]
     fn build_env_sets_pkgconfig_discovery() {
         // A `-sys` crate's build.rs (system-deps / pkg_config) must find the
         // staged `.pc` files: PKG_CONFIG_PATH + the system-libs allow flags.
-        let m = autobuilder_crate::parse_manifest("[package]\nname=\"glib-sys\"\nversion=\"0.22.0\"\n")
-            .unwrap();
+        let m =
+            autobuilder_crate::parse_manifest("[package]\nname=\"glib-sys\"\nversion=\"0.22.0\"\n")
+                .unwrap();
         let env = cargo_build_env(&m, "x86_64", "x86_64-unknown-linux-gnu", "/build");
         let get = |k: &str| env.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("PKG_CONFIG_PATH"), Some("/usr/lib/pkgconfig:/usr/share/pkgconfig"));
+        assert_eq!(
+            get("PKG_CONFIG_PATH"),
+            Some("/usr/lib/pkgconfig:/usr/share/pkgconfig")
+        );
         assert_eq!(get("PKG_CONFIG_ALLOW_SYSTEM_LIBS"), Some("1"));
         assert_eq!(get("PKG_CONFIG_ALLOW_SYSTEM_CFLAGS"), Some("1"));
         assert_eq!(get("SYSTEM_DEPS_BUILD_INTERNAL"), Some("never"));
