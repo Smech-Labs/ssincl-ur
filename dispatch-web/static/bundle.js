@@ -13581,6 +13581,11 @@
   // re-render after a write reopens the same panel.
   let topoSelected = null;
 
+  // Staged-but-unapplied field edits, "<kind>:<name>|<field>" -> entry.
+  // Module-scope for the same reason: a re-render must not silently discard
+  // edits the operator has queued but not yet applied.
+  const topoPending = {};
+
   // One labelled row in the inspector. `control` is the live input.
   function insRow(label, control) {
     return h("div", { class: "topo-ins-row" }, h("label", null, label), control);
