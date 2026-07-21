@@ -164,6 +164,7 @@ fn build_fixture() -> Fixture {
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir: state_dir.clone(),
     };
     let router = routes(app_state);
@@ -559,6 +560,7 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir,
     };
 
@@ -664,6 +666,7 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir,
     };
 
@@ -799,6 +802,7 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir,
     };
 
@@ -956,6 +960,7 @@ buildroot_repo = "Buildroot-1.5"
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir,
     };
 
@@ -976,6 +981,150 @@ buildroot_repo = "Buildroot-1.5"
     assert_eq!(
         reloaded.stage_repos[0].buildroot_repo.as_deref(),
         Some("Buildroot-2.1")
+    );
+}
+
+#[tokio::test]
+async fn reload_trust_installs_and_revokes_a_key_without_ever_persisting_it() {
+    use dispatcher::{LayoutControl, LayoutWriter, Topology, load_config};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    let key_dir = tmp.path().join("keys");
+    fs::create_dir_all(&state_dir).unwrap();
+    fs::create_dir_all(&key_dir).unwrap();
+    let cfg_path = tmp.path().join("dispatch.toml");
+    let toml = format!(
+        r#"socket_path = "{sock}"
+state_dir = "{state}"
+auth_verify_key_hex = "{key}"
+trust_key_dir = "{keys}"
+
+[[registries]]
+name = "base"
+git_url = "file:///r/base"
+local_path = "{base}"
+default_mode = "release"
+
+[[stage_repos]]
+name = "Base"
+root = "{repo}"
+trust_root_path = "{trust}"
+kind = "native"
+realizes = "base"
+primary = true
+buildroot_repo = "Buildroot-1.5"
+"#,
+        sock = tmp.path().join("api.sock").display(),
+        state = state_dir.display(),
+        key = "00".repeat(32),
+        keys = key_dir.display(),
+        base = tmp.path().join("r/base").display(),
+        repo = tmp.path().join("repo/Base").display(),
+        trust = tmp.path().join("t/Base.root.json").display(),
+    );
+    fs::write(&cfg_path, &toml).unwrap();
+    let base = load_config(&cfg_path).expect("load base config");
+    assert_eq!(base.stage_repos[0].signing_key_seed_hex, None, "no key file yet");
+
+    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
+    let scheduler = Arc::new(LocalScheduler::new(
+        base.registries.clone(),
+        Vec::new(),
+        store.clone() as Arc<dyn StateStore>,
+    ));
+    let (_, pk) = keypair();
+    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
+    let bus = Arc::new(dispatcher::EventBus::default());
+    let executor = Arc::new(LayerExecutor::new(
+        store.clone() as Arc<dyn StateStore>,
+        Arc::new(NoopWorkerHarness),
+        bus.clone(),
+        usize::MAX,
+    ));
+    let app_state = AppState {
+        store: store.clone() as Arc<dyn StateStore>,
+        scheduler,
+        verifier,
+        executor,
+        events: bus,
+        topology: Arc::new(RwLock::new(Topology::from_config(&base))),
+        layout: Arc::new(LayoutControl::new(Some(LayoutWriter::new(
+            cfg_path.clone(),
+            base,
+        )))),
+        converge: Default::default(),
+        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
+        attestation_key_seed_hex: None,
+        search_index: None,
+        trust_key_dir: Some(key_dir.clone()),
+        state_dir,
+    };
+
+    let reload = || {
+        let (name, value) = auth_header(Role::Admin);
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/layout/reload-trust")
+            .header(name, value)
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    // Install: the gated act is a file drop, not an API call.
+    let seed = "ab".repeat(32);
+    let key_path = key_dir.join("Base.seed");
+    fs::write(&key_path, format!("{seed}\n")).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let (status, body) = send(routes(app_state.clone()), reload()).await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let snap: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(snap["repos"][0]["trust"]["has_signing_key"], true);
+    assert_eq!(
+        snap["repos"][0]["trust"]["signing_key_path"],
+        key_path.display().to_string()
+    );
+    assert!(
+        !String::from_utf8_lossy(&body).contains(&seed),
+        "the seed must never leave the daemon"
+    );
+
+    // Live memory has the key -- the publisher needs it to roll TUF.
+    assert_eq!(
+        app_state.topology.read().unwrap().stage_repos[0]
+            .signing_key_seed_hex
+            .as_deref(),
+        Some(seed.as_str())
+    );
+
+    // Neither the store nor the regenerated worker file keeps a second copy:
+    // the gated directory stays the one place the key lives. The worker
+    // re-resolves it from `trust_key_dir` when it re-reads the file.
+    let persisted = store.load_topology().unwrap().expect("topology persisted");
+    assert_eq!(persisted.stage_repos[0].signing_key_seed_hex, None);
+    assert!(!fs::read_to_string(&cfg_path).unwrap().contains(&seed));
+    let reloaded = load_config(&cfg_path).expect("reload rewritten config");
+    assert_eq!(
+        reloaded.stage_repos[0].signing_key_seed_hex.as_deref(),
+        Some(seed.as_str()),
+        "a worker re-reading the file resolves the key from the gated dir"
+    );
+
+    // Revoke: `rm` plus a reload, and no stale copy resurrects it.
+    fs::remove_file(&key_path).unwrap();
+    let (status, _) = send(routes(app_state.clone()), reload()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        app_state.topology.read().unwrap().stage_repos[0].signing_key_seed_hex,
+        None
+    );
+    assert_eq!(
+        load_config(&cfg_path).unwrap().stage_repos[0].signing_key_seed_hex,
+        None
     );
 }
 
@@ -1032,6 +1181,7 @@ async fn create_registry_standalone_then_realize_it() {
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir,
     };
 
@@ -1161,6 +1311,7 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir,
     };
 
@@ -1265,6 +1416,7 @@ async fn create_repo_makes_a_draft_then_set_primary_promotes_it() {
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir,
     };
 
@@ -1379,6 +1531,7 @@ async fn patch_registry_edits_consumes_and_rejects_a_cycle() {
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir,
     };
 
@@ -1546,6 +1699,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir,
     };
     let router = routes(app_state);
@@ -1629,6 +1783,7 @@ async fn converge_status_flags_a_keyless_repo_instead_of_planning_work() {
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir,
     };
 
@@ -1707,6 +1862,7 @@ async fn converge_status_flags_an_unrealized_registry_rather_than_erroring() {
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir,
     };
 
@@ -1795,6 +1951,7 @@ async fn converge_status_reports_built_buildable_blocked() {
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir,
     };
     let router = routes(app_state);
@@ -1905,6 +2062,7 @@ async fn converge_realizes_two_repos_independently() {
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir,
     };
     let router = routes(app_state);
@@ -2294,6 +2452,7 @@ unpack_to = "."
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
+        trust_key_dir: None,
         state_dir,
     };
     let router = routes(app_state);

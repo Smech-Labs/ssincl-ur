@@ -85,6 +85,11 @@ pub struct AppState {
     /// repo-search index writer. `None` when the index could not be opened
     /// (logged at startup); a derived cache, so its absence is non-fatal.
     pub search_index: Option<Arc<crate::search_index::SearchIndex>>,
+    /// Gated directory holding per-repo signing seeds, when the deployment
+    /// uses one. The layout API never writes here -- it only re-reads it on
+    /// `POST /api/v1/layout/reload-trust`, and strips seeds back out before
+    /// anything it persists. See [`crate::config::Config::trust_key_dir`].
+    pub trust_key_dir: Option<std::path::PathBuf>,
 }
 
 impl AppState {
@@ -115,6 +120,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/layout", get(get_layout))
         .route("/api/v1/layout/audit", get(layout_audit))
         .route("/api/v1/layout/batch", post(layout_batch))
+        .route("/api/v1/layout/reload-trust", post(reload_trust))
         .route("/api/v1/layout/registries", post(create_registry))
         .route(
             "/api/v1/layout/registries/{name}",
@@ -1433,7 +1439,7 @@ mod tests {
             buildroot_repo: None,
         }];
 
-        let snap = build_layout_snapshot(&registries, &repos);
+        let snap = build_layout_snapshot(&registries, &repos, Some(std::path::Path::new("/t/keys")));
         assert_eq!(snap.registries.len(), 1);
         assert_eq!(snap.registries[0].consumes, vec!["base".to_string()]);
         assert_eq!(snap.repos[0].realizes.as_deref(), Some("common"));
@@ -1447,6 +1453,10 @@ mod tests {
         let json = serde_json::to_string(&snap).expect("serialize layout");
         assert!(!json.contains(&seed), "signing seed leaked into layout: {json}");
         assert!(json.contains("\"has_signing_key\":true"), "{json}");
+        assert_eq!(
+            snap.repos[0].trust.signing_key_path.as_deref(),
+            Some("/t/keys/Common.seed")
+        );
     }
 
     #[test]
@@ -1565,11 +1575,18 @@ struct LayoutWatch {
 struct LayoutTrust {
     trust_root_path: String,
     has_signing_key: bool,
+    /// Where this repo's signing seed must be installed for it to publish,
+    /// when the deployment gates keys through a `trust_key_dir`. Telling the
+    /// operator the exact path is the whole UI for a gated step the API
+    /// deliberately cannot perform.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signing_key_path: Option<String>,
 }
 
 fn build_layout_snapshot(
     registries: &[RegistryConfig],
     stage_repos: &[StageRepoConfig],
+    trust_key_dir: Option<&std::path::Path>,
 ) -> LayoutSnapshot {
     LayoutSnapshot {
         registries: registries
@@ -1600,6 +1617,9 @@ fn build_layout_snapshot(
                 trust: LayoutTrust {
                     trust_root_path: s.trust_root_path.display().to_string(),
                     has_signing_key: s.signing_key_seed_hex.is_some(),
+                    signing_key_path: trust_key_dir
+                        .filter(|_| s.url.is_none())
+                        .map(|d| crate::config::signing_key_path(d, &s.name).display().to_string()),
                 },
             })
             .collect(),
@@ -1613,7 +1633,7 @@ async fn get_layout(
 ) -> Result<Json<LayoutSnapshot>, ApiErr> {
     let _ = require_role(&app, &headers, Role::Viewer)?;
     let topo = app.topology();
-    Ok(Json(build_layout_snapshot(&topo.registries, &topo.stage_repos)))
+    Ok(Json(build_layout_snapshot(&topo.registries, &topo.stage_repos, app.trust_key_dir.as_deref())))
 }
 
 /// Validate a candidate topology, persist it to the worker-facing config
@@ -1636,9 +1656,9 @@ async fn apply_topology(
     // never carries the signing seed).
     let before = {
         let t = app.topology();
-        build_layout_snapshot(&t.registries, &t.stage_repos)
+        build_layout_snapshot(&t.registries, &t.stage_repos, app.trust_key_dir.as_deref())
     };
-    let after = build_layout_snapshot(&candidate.registries, &candidate.stage_repos);
+    let after = build_layout_snapshot(&candidate.registries, &candidate.stage_repos, app.trust_key_dir.as_deref());
     let audit = crate::state::LayoutAuditEntry {
         rev: 0,
         at: now_rfc3339(),
@@ -1654,7 +1674,11 @@ async fn apply_topology(
     // daemon keeps the old topology. Off-reactor on a blocking thread.
     let store = app.store.clone();
     let layout = app.layout.clone();
-    let to_persist = candidate.clone();
+    // Memory keeps the resolved keys (the publisher needs them); neither the
+    // store nor the generated file gets a second copy, so the gated directory
+    // stays the only place a key lives and revoking one is one `rm`.
+    let mut to_persist = candidate.clone();
+    crate::config::strip_trust_keys(&mut to_persist.stage_repos, app.trust_key_dir.as_deref());
     tokio::task::spawn_blocking(move || -> Result<(), crate::Error> {
         store.save_topology(&to_persist)?;
         store.append_layout_audit(&audit)?;
@@ -1948,6 +1972,35 @@ async fn layout_batch(
         }
     }
     apply_topology(&app, candidate, &claims, "layout-batch", "topology").await
+}
+
+/// POST /api/v1/layout/reload-trust -- re-read the gated signing-key
+/// directory and apply it to the live topology. role = Admin.
+///
+/// This is the deliberate reload the routing/trust split calls for: the API
+/// cannot mint or edit key material, so installing a key is `install -m 600`
+/// into `trust_key_dir` and revoking one is `rm`, and this endpoint is how
+/// either takes effect without restarting the daemon. It regenerates the
+/// worker-facing config file, so in-flight workers spawned after it see the
+/// change too. Without a `trust_key_dir` there is nothing to reload.
+async fn reload_trust(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<LayoutSnapshot>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Admin)?;
+    let Some(dir) = app.trust_key_dir.clone() else {
+        return Err(ApiErr::new(
+            StatusCode::CONFLICT,
+            ERR_CONFLICT,
+            "no `trust_key_dir` is configured; signing keys come from the config file".to_string(),
+        ));
+    };
+
+    let _guard = app.layout.lock.lock().await;
+    let mut candidate = app.topology().clone();
+    crate::config::overlay_trust_keys(&mut candidate.stage_repos, Some(&dir))
+        .map_err(|e| ApiErr::new(StatusCode::CONFLICT, ERR_CONFLICT, e.to_string()))?;
+    apply_topology(&app, candidate, &claims, "reload-trust", "topology").await
 }
 
 /// Create a stage repo. Trust material is not accepted: the node is born a

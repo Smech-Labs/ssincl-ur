@@ -22,7 +22,7 @@ What's shipped (in-tree, end-to-end-tested):
 - **HTTP+SSE API** -- `axum` 0.8 over `tokio::net::UnixListener` at `config.socket_path`. Every endpoint from `design/autobuilder-pipeline.md` wired and tested (`GET/POST /jobs`, `GET /jobs/{id}`, `DELETE /jobs/{id}`, `GET /jobs/{id}/events` (replay + live tail via broadcast), `GET /jobs/{id}/log` (replay; `?live=true` opt-in for file-poll live tail), `GET /registries`, `GET /registries/{name}/recipes` (Viewer; lists each recipe directory under the registry's local_path), `GET /registries/{name}/recipes/{recipe}` (Viewer; verbatim recipe.toml plus a `patches` list derived from its `[[patch]]` array and a `files` list for every other file under the recipe directory), `POST /registries/{name}/refresh`, `GET /audit` (Viewer-readable in v0; see note below)).
 - **Audit log** -- `audit_append` called on every successful privileged action (dispatch / cancel / registry-refresh) with stable per-token fingerprint.
 - **Worker pipeline (demo)** -- subprocess reads config + state, synthesises a deterministic payload + minimal pkg-meta TOML, hands to publisher. Real builds replace `synthesize_artifact`.
-- **Config** -- TOML round-trip; `worker_mode = noop | subprocess`; optional `signing_key_seed_hex` per stage repo.
+- **Config** -- TOML round-trip; `worker_mode = noop | subprocess`; optional `signing_key_seed_hex` per stage repo, or an authoritative `trust_key_dir` holding `<repo>.seed` (see `docs/design/topology-store.md`, "Phase 5a").
 
 What's deferred to MVP:
 

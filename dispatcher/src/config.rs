@@ -156,6 +156,97 @@ pub struct Config {
     /// the section may be omitted entirely. See [`FederationConfig`].
     #[serde(default)]
     pub federation: FederationConfig,
+    /// Gated directory holding one `<repo-name>.seed` file per publishing
+    /// stage repo -- the hex Ed25519 seed that repo signs with.
+    ///
+    /// When set, this directory is **authoritative**: every native repo's
+    /// [`StageRepoConfig::signing_key_seed_hex`] is resolved from it, and
+    /// whatever the topology store or config file carried is discarded.
+    /// That is what keeps trust material off the layout API's write path --
+    /// installing or revoking a key is a filesystem act under whatever
+    /// review the deployment imposes, never an API call. See
+    /// `docs/design/topology-store.md`, "Trust material -- gated".
+    ///
+    /// Unset = legacy behaviour: keys come inline from the config file or
+    /// the topology store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_key_dir: Option<PathBuf>,
+}
+
+/// Where `repo`'s signing seed lives under a gated trust key directory.
+pub fn signing_key_path(trust_key_dir: &Path, repo: &str) -> PathBuf {
+    trust_key_dir.join(format!("{repo}.seed"))
+}
+
+/// Resolve every native repo's signing seed from `dir`, replacing whatever
+/// the caller parsed. A repo with no seed file becomes keyless -- deleting
+/// the file is how a key is revoked. Remote mirrors are never touched:
+/// they are read-only and must not carry a key at all.
+pub fn overlay_trust_keys(
+    repos: &mut [StageRepoConfig],
+    dir: Option<&Path>,
+) -> Result<(), Error> {
+    let Some(dir) = dir else { return Ok(()) };
+    for s in repos.iter_mut().filter(|s| s.url.is_none()) {
+        s.signing_key_seed_hex = read_trust_key(dir, &s.name)?;
+    }
+    Ok(())
+}
+
+/// The inverse of [`overlay_trust_keys`]: drop every seed a gated directory
+/// would supply, so neither the topology store nor the generated
+/// worker-facing config file ends up holding a second copy of the key.
+/// Without this a revoked key would live on in the store.
+pub fn strip_trust_keys(repos: &mut [StageRepoConfig], dir: Option<&Path>) {
+    if dir.is_none() {
+        return;
+    }
+    for s in repos.iter_mut().filter(|s| s.url.is_none()) {
+        s.signing_key_seed_hex = None;
+    }
+}
+
+fn read_trust_key(dir: &Path, repo: &str) -> Result<Option<String>, Error> {
+    let path = signing_key_path(dir, repo);
+    let meta = match std::fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(Error::ConfigInvalid {
+                message: format!("signing key {}: {e}", path.display()),
+            });
+        }
+    };
+    // Key material readable by anyone but the owner is a deployment bug, and
+    // silently signing with it would hide that. Fail loud instead.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o077;
+        if mode != 0 {
+            return Err(Error::ConfigInvalid {
+                message: format!(
+                    "signing key {} is group/world accessible (mode {:04o}); chmod 600 it",
+                    path.display(),
+                    meta.permissions().mode() & 0o7777
+                ),
+            });
+        }
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| Error::ConfigInvalid {
+        message: format!("signing key {}: {e}", path.display()),
+    })?;
+    let seed = text.trim().to_ascii_lowercase();
+    if seed.len() != 64 || !seed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::ConfigInvalid {
+            message: format!(
+                "signing key {} must be 64 hex characters (a 32-byte Ed25519 seed), got {} characters",
+                path.display(),
+                seed.len()
+            ),
+        });
+    }
+    Ok(Some(seed))
 }
 
 /// Autonomous registry -> stage-repo convergence policy. See
@@ -858,10 +949,13 @@ pub fn load_config(path: &Path) -> Result<Config, Error> {
     let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
         message: format!("config {} is not valid UTF-8", path.display()),
     })?;
-    let cfg: Config = toml::from_str(text).map_err(|source| Error::ConfigParse {
+    let mut cfg: Config = toml::from_str(text).map_err(|source| Error::ConfigParse {
         path: path.display().to_string(),
         source,
     })?;
+    // Both the daemon and every subprocess worker come through here, so the
+    // gated trust directory wins over the file for all of them.
+    overlay_trust_keys(&mut cfg.stage_repos, cfg.trust_key_dir.as_deref())?;
     cfg.validate()?;
     Ok(cfg)
 }
@@ -889,6 +983,7 @@ mod tests {
             interrupt_retry_cap: default_interrupt_retry_cap(),
             converge: ConvergeConfig::default(),
             federation: FederationConfig::default(),
+            trust_key_dir: None,
         }
     }
 
@@ -954,6 +1049,90 @@ mod tests {
             primary: false,
             buildroot_repo: None,
         }
+    }
+
+    fn write_key(dir: &Path, repo: &str, body: &str) -> PathBuf {
+        let p = signing_key_path(dir, repo);
+        std::fs::write(&p, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        p
+    }
+
+    #[test]
+    fn a_gated_key_dir_overrides_whatever_the_caller_parsed() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = "ab".repeat(32);
+        write_key(dir.path(), "Base", &format!("{seed}\n"));
+
+        let mut repos = vec![stage("Base", "/r/Base"), stage("Common", "/r/Common")];
+        // A stale inline key must not survive: the directory is authoritative,
+        // so a repo with no key file there is keyless, full stop.
+        repos[1].signing_key_seed_hex = Some("cd".repeat(32));
+
+        overlay_trust_keys(&mut repos, Some(dir.path())).expect("overlay");
+
+        assert_eq!(repos[0].signing_key_seed_hex.as_deref(), Some(seed.as_str()));
+        assert_eq!(repos[1].signing_key_seed_hex, None);
+    }
+
+    #[test]
+    fn no_key_dir_leaves_inline_keys_alone() {
+        let mut repos = vec![stage("Base", "/r/Base")];
+        repos[0].signing_key_seed_hex = Some("ab".repeat(32));
+        overlay_trust_keys(&mut repos, None).expect("overlay");
+        assert!(repos[0].signing_key_seed_hex.is_some());
+    }
+
+    #[test]
+    fn a_remote_mirror_is_never_given_a_key() {
+        let dir = tempfile::tempdir().unwrap();
+        write_key(dir.path(), "Mirror", &"ab".repeat(32));
+
+        let mut repos = vec![stage("Mirror", "/r/Mirror")];
+        repos[0].url = Some("https://example.invalid/repo".into());
+        overlay_trust_keys(&mut repos, Some(dir.path())).expect("overlay");
+
+        // A mirror carrying a key is a validation error elsewhere; the overlay
+        // must not be the thing that creates that state.
+        assert_eq!(repos[0].signing_key_seed_hex, None);
+    }
+
+    #[test]
+    fn a_malformed_key_file_fails_loud_rather_than_publishing_unsigned() {
+        let dir = tempfile::tempdir().unwrap();
+        write_key(dir.path(), "Base", "not-hex\n");
+        let mut repos = vec![stage("Base", "/r/Base")];
+        let err = overlay_trust_keys(&mut repos, Some(dir.path())).unwrap_err();
+        assert!(err.to_string().contains("64 hex characters"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_world_readable_key_file_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = write_key(dir.path(), "Base", &"ab".repeat(32));
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let mut repos = vec![stage("Base", "/r/Base")];
+        let err = overlay_trust_keys(&mut repos, Some(dir.path())).unwrap_err();
+        assert!(err.to_string().contains("group/world accessible"), "{err}");
+    }
+
+    #[test]
+    fn strip_clears_only_when_a_key_dir_is_configured() {
+        let mut repos = vec![stage("Base", "/r/Base")];
+        repos[0].signing_key_seed_hex = Some("ab".repeat(32));
+
+        strip_trust_keys(&mut repos, None);
+        assert!(repos[0].signing_key_seed_hex.is_some());
+
+        strip_trust_keys(&mut repos, Some(Path::new("/t/keys")));
+        assert_eq!(repos[0].signing_key_seed_hex, None);
     }
 
     #[test]

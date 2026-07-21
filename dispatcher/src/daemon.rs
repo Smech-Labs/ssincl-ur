@@ -89,9 +89,21 @@ impl Daemon {
                 config.stage_repos = topo.stage_repos;
             }
             None => {
-                store.save_topology(&crate::config::Topology::from_config(&config))?;
+                let mut seed = crate::config::Topology::from_config(&config);
+                crate::config::strip_trust_keys(
+                    &mut seed.stage_repos,
+                    config.trust_key_dir.as_deref(),
+                );
+                store.save_topology(&seed)?;
             }
         }
+        // The store holds shape only. Signing keys come from the gated
+        // directory on every start, so dropping a key file in (or removing
+        // one) takes effect on the next reload -- see `reload_trust`.
+        crate::config::overlay_trust_keys(
+            &mut config.stage_repos,
+            config.trust_key_dir.as_deref(),
+        )?;
 
         let verifier: Arc<dyn TokenVerifier> =
             Arc::new(PasetoTokenVerifier::from_hex_key(&config.auth_verify_key_hex)?);
@@ -172,6 +184,7 @@ impl Daemon {
             )),
             attestation_key_seed_hex: config.attestation_key_seed_hex.clone(),
             search_index,
+            trust_key_dir: config.trust_key_dir.clone(),
         };
 
         Ok(Daemon { config, app_state })

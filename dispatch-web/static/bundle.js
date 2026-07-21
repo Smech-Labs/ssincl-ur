@@ -14182,6 +14182,11 @@
       );
       rows.push(insRow("trust root", ro(r.trust.trust_root_path)));
       rows.push(insRow("signing key", ro(r.trust.has_signing_key ? "configured" : "none")));
+      // The key is a gated filesystem act, not an edit. Naming the exact path
+      // is the whole affordance the editor can offer for it.
+      if (r.trust.signing_key_path && !r.trust.has_signing_key) {
+        rows.push(insRow("install key at", ro(r.trust.signing_key_path)));
+      }
       return rows;
     };
 

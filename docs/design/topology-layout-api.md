@@ -53,6 +53,7 @@ graph).
 | POST | `/api/v1/layout/repos` | Admin | create a stage repo |
 | PATCH | `/api/v1/layout/repos/{name}` | Admin | modify `realizes` / `primary` / floor / watch flags / `kind` |
 | DELETE | `/api/v1/layout/repos/{name}` | Admin | remove a stage repo (rejected if it is a live floor or the sole primary) |
+| POST | `/api/v1/layout/reload-trust` | Admin | re-read the gated signing-key directory and apply it live |
 
 Every mutation is atomic and returns the resulting full snapshot (same body as
 GET `/api/v1/layout`) plus the new revision, so a client never has to re-fetch
@@ -77,15 +78,24 @@ lock so two concurrent PATCHes cannot race the validate-then-swap.
       "buildroot_repo": "Buildroot-2.1",
       "watch": { "upstream": false, "cve": false, "bump": false },
       "trust": { "trust_root_path": "/data/catalog/trust/Buildroot-2.2.root.json",
-                 "has_signing_key": true } }
+                 "has_signing_key": true,
+                 "signing_key_path": "/data/catalog/keys/Buildroot-2.2.seed" } }
   ]
 }
 ```
 
 The repo object exposes trust fields as read-only metadata (`has_signing_key` is
-a boolean, never the seed) -- phase 2 still stores trust inline in the config,
-but the API already refuses to accept trust material on the mutation path, so the
-phase-5 split is forward-compatible from day one.
+a boolean, never the seed) -- the API refuses to accept trust material on the
+mutation path at all. `signing_key_path` appears when the deployment sets
+`trust_key_dir`: it is where the operator must install the seed for that repo to
+publish. Naming the path is the only affordance the editor offers for a step it
+deliberately cannot perform.
+
+`POST /api/v1/layout/reload-trust` takes no body. It re-reads `trust_key_dir`,
+applies the result to the live topology, and regenerates the worker-facing
+config file -- the deliberate reload that makes installing (file drop) or
+revoking (`rm`) a key take effect without a restart. `409` when no
+`trust_key_dir` is configured. See `topology-store.md`, "Phase 5a".
 
 `PATCH /api/v1/layout/repos/{name}` request -- sparse, only present fields
 change:

@@ -300,6 +300,49 @@ Each step is independently valuable; the order minimizes drift risk.
    and the draft/blessed lifecycle; retire inline `signing_key_seed_hex`.
    Also collapses the inherited floor -- see below.
 
+### Phase 5a: the gated key directory -- DONE 2026-07-21
+
+The routing/trust split above says trust material lands "through a reviewed
+commit and a deliberate reload". That path was dead in practice, and provisioning
+`Buildroot-3.1` is what exposed it: once the topology store became authoritative,
+`Daemon::from_config` overwrote `config.stage_repos` wholesale from the DB, so a
+signing key hand-edited into `dispatch.toml` was discarded on the next start --
+and `dispatch.toml` is itself machine-generated now, so the edit would not have
+survived the next `apply_topology` either. The only way to key a new repo was a
+direct sqlite write plus a no-op PATCH to force the worker file to regenerate.
+Hand-editing a generated file was never a gate; it was a gap.
+
+The fix keeps the asymmetry and drops the file-edit ceremony. `Config` gains an
+optional `trust_key_dir`. When set, it is **authoritative** for every native
+repo: `<trust_key_dir>/<repo>.seed` holds a 64-hex Ed25519 seed, and whatever
+the store or the config file carried is discarded.
+
+- **Install** a key: `install -m 600` the seed file, then
+  `POST /api/v1/layout/reload-trust` (Admin). No restart.
+- **Revoke** a key: `rm` the file and reload. Nothing resurrects it, because
+  nothing else keeps a copy.
+
+That last property is the reason the directory is authoritative rather than an
+overlay with precedence. Every mutation strips seeds back out before writing
+the store *and* the worker-facing file, so the seed exists in exactly two
+places: the gated directory, and the daemon's memory (the publisher needs it to
+roll TUF). A worker re-reading the regenerated `dispatch.toml` resolves the key
+from the directory itself -- `load_config` overlays, so daemon and worker agree
+by construction rather than by keeping the file in sync.
+
+Refused loudly rather than silently: a seed that is not 64 hex characters, and
+one whose file is group- or world-accessible. Signing with a leaked key while
+reporting success is worse than not starting.
+
+`trust_key_dir` unset preserves the old inline behaviour, so tests and dev
+deployments are unaffected.
+
+What this is *not*: the phase-5 endpoint. It does not implement the
+draft/blessed lifecycle, it does not sign the catalog, and the seed is still a
+hot key on disk rather than an HSM or a remote signer. It makes the gated step
+reachable, which is what unblocks provisioning a new buildroot leg. The
+`SigningService` swap and the catalog-signed model remain the destination.
+
 ### Phase 5 also: collapse the inherited floor -- DONE 2026-07-21
 
 `buildroot_repo` currently resolves through three levels -- the target stage
