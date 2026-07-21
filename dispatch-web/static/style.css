@@ -221,10 +221,12 @@ nav a:hover { text-decoration: underline; }
 
 /* -- Topology node graph (#/topology?tab=graph) -------------------- */
 .topo-graph-wrap { display: flex; flex-direction: column; gap: 10px; }
+.topo-toolbar { display: flex; gap: 8px; margin-bottom: 10px; }
 .topo-legend {
   display: flex;
   align-items: center;
   gap: 16px;
+  margin-top: 10px;
   font-size: 13px;
   color: var(--fg-mute);
 }
@@ -305,7 +307,6 @@ nav a:hover { text-decoration: underline; }
 .topo-ins-status { margin-top: 8px; min-height: 16px; }
 .topo-ins-status.busy { color: var(--fg-mute); }
 .topo-ins-status.err { color: var(--fail); word-break: break-word; }
-.topo-node.selected { border-color: var(--link); box-shadow: 0 0 0 2px var(--link); }
 .topo-ins-actions { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
 .topo-ins-btn.danger { color: var(--fail); border-color: var(--fail); }
 .topo-ins-btn.danger:disabled { color: var(--fg-mute); border-color: var(--border); }
@@ -351,6 +352,20 @@ nav a:hover { text-decoration: underline; }
   z-index: 3;
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.18);
 }
+/* Registry vs repo has to be legible at a glance without reading the name,
+   so they differ in fill, border and corner shape -- not in hue alone. A
+   registry is a soft-cornered tinted card, a repo a square hard-edged one. */
+.topo-node.registry {
+  background: rgba(47, 166, 79, 0.09);
+  border-color: var(--c-registry);
+  border-radius: 16px;
+}
+.topo-node.repo {
+  background: var(--bg-panel);
+  border-color: var(--c-repo);
+  border-radius: 3px;
+}
+
 /* The name carries the node's class; nothing else needs to. */
 .topo-node .topo-name {
   font-weight: 600;
@@ -362,6 +377,9 @@ nav a:hover { text-decoration: underline; }
 }
 .topo-node.repo .topo-name { color: var(--c-repo); }
 .topo-node.registry .topo-name { color: var(--c-registry); }
+/* Must follow the per-type rules: same specificity, so source order decides
+   whether the selection ring or the type border owns border-color. */
+.topo-node.selected { border-color: var(--link); box-shadow: 0 0 0 2px var(--link); }
 .topo-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .topo-badge {
   font-size: 10px;

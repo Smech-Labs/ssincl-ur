@@ -14288,6 +14288,9 @@
       },
       "redraw",
     );
+    // Actions above the graph, legend below it: the toolbar is something you
+    // reach for, the legend is something you glance at.
+    const toolbar = h("div", { class: "topo-toolbar" }, newReg, newRepo, redraw);
     const legend = h(
       "div",
       { class: "topo-legend" },
@@ -14299,17 +14302,15 @@
         { class: "topo-legend-count" },
         `${regs.length} registries / ${repos.length} repos -- foundation at bottom`,
       ),
-      newReg,
-      newRepo,
-      redraw,
     );
     paint();
     showInspector();
     return h(
       "div",
       { class: "topo-graph-wrap" },
-      legend,
+      toolbar,
       h("div", { class: "topo-body" }, h("div", { class: "topo-scroll" }, canvas), inspector),
+      legend,
     );
   }
 
