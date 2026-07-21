@@ -254,6 +254,12 @@ nav a:hover { text-decoration: underline; }
 .topo-arrowhead.realizes { fill: var(--link); }
 .topo-arrowhead.consumes { fill: var(--c-registry); }
 .topo-arrowhead.floor { fill: var(--fg-mute); }
+/* Attachment points, above the boxes so the whole dot shows. */
+.topo-ports { position: absolute; left: 0; top: 0; pointer-events: none; }
+.topo-port { fill: var(--bg); stroke-width: 1.5; pointer-events: auto; }
+.topo-port.realizes { stroke: var(--link); }
+.topo-port.consumes { stroke: var(--c-registry); }
+.topo-port.floor { stroke: var(--fg-mute); }
 .topo-node {
   position: absolute;
   /* Fixed box: the graph computes edge anchors from these exact numbers

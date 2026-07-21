@@ -13672,20 +13672,36 @@
       svg("defs", null, arrowMarker("realizes"), arrowMarker("consumes"), arrowMarker("floor")),
     ];
 
-    // Vertical dependency edge: tail at the TOP of the lower (dep) node,
-    // head into the BOTTOM of the higher node. Adjacent rows -> straight in
-    // the gap; skipping a row -> bow into the side gutter to clear nodes.
-    // Callers pass the true node edges; the standoff is applied here so the
-    // tail leaves just above the lower box and the head stops just below the
-    // higher one, instead of burying itself in the border.
-    const vedge = (colX, lowEdgeY, highEdgeY, span, bowDir, cls, tip) => {
-      const cx = colX + TOPO_NW / 2;
-      const lowTopY = lowEdgeY - TOPO_GAP;
-      const highBotY = highEdgeY + TOPO_GAP;
-      const bow = span <= 1 ? 0 : bowDir * (TOPO_NW / 2 + 30);
-      const dd = bow
-        ? `M${cx},${lowTopY} C${cx + bow},${lowTopY} ${cx + bow},${highBotY} ${cx},${highBotY}`
-        : `M${cx},${lowTopY} L${cx},${highBotY}`;
+    // -- Ports -----------------------------------------------------------
+    // A port is a fixed attachment point on a node's box. Floor attaches 75%
+    // across, consume 25%, each on the top edge going out and the bottom
+    // edge coming in. Only a registry consumes, so only registries carry
+    // consume ports; floor is repo-to-repo, so only repos carry floor ports.
+    const PORT_FLOOR = 0.75;
+    const PORT_CONSUME = 0.25;
+    const portAt = (x, frac) => x + TOPO_NW * frac;
+
+    // Does another node in the same column sit between these two rows? If so
+    // a straight vertical run would cross it and the edge must detour. The
+    // registry column is sparse (registries are levelled with their
+    // realizers), so this is a real check, not just a row-distance test.
+    const repoRows = new Set(reposOrd.map((n) => row["p:" + n.name]));
+    const regRows = new Set(regs.map((r) => row["r:" + r.name]));
+    const blockedBetween = (rows, a, b) => {
+      for (let i = Math.min(a, b) + 1; i < Math.max(a, b); i++) if (rows.has(i)) return true;
+      return false;
+    };
+
+    // Orthogonal vertical edge between two ports sharing a column: a straight
+    // run when clear, else a right-angle detour out through the side gutter.
+    const vOrtho = (x, lowEdgeY, highEdgeY, blocked, gutterX, cls, tip) => {
+      const y0 = lowEdgeY - TOPO_GAP;
+      const y1 = highEdgeY + TOPO_GAP;
+      const jog = 16;
+      const dd = blocked
+        ? `M${x},${y0} L${x},${y0 - jog} L${gutterX},${y0 - jog} ` +
+          `L${gutterX},${y1 + jog} L${x},${y1 + jog} L${x},${y1}`
+        : `M${x},${y0} L${x},${y1}`;
       edges.push(
         svg(
           "path",
@@ -13694,41 +13710,83 @@
         ),
       );
     };
-    // consume: consumed registry (lower) -> consuming registry (higher); bow left
+
+    // consume: consumed registry (top port) -> consuming registry (bottom
+    // port), both 25% across; detour through the left gutter.
     regs.forEach((r) =>
       (r.consumes || []).forEach((c) => {
-        if (regLayer[c] == null) return;
-        const span = Math.abs(row["r:" + r.name] - row["r:" + c]);
-        vedge(regX, yReg(c), yReg(r.name) + TOPO_NH, span, -1, "consumes");
+        if (row["r:" + c] == null) return;
+        vOrtho(
+          portAt(regX, PORT_CONSUME),
+          yReg(c),
+          yReg(r.name) + TOPO_NH,
+          blockedBetween(regRows, row["r:" + r.name], row["r:" + c]),
+          regX - gutter / 2,
+          "consumes",
+          `${r.name} consumes ${c}`,
+        );
       }),
     );
-    // floor: effective floor (lower) -> the repo flooring on it (higher); bow
-    // right. Uses floorOf so a floor inherited from the realized registry is
-    // drawn too, not just an explicit repo-level one.
+    // floor: effective floor (top port) -> the repo flooring on it (bottom
+    // port), both 75% across; detour through the right gutter.
     repos.forEach((r) => {
       const f = floorOf(r);
-      if (!f || repoLayer[f] == null) return;
-      const span = Math.abs(row["p:" + r.name] - row["p:" + f]);
+      if (!f || row["p:" + f] == null) return;
       const tip = r.buildroot_repo
         ? `${r.name} floors on ${f}`
         : `${r.name} floors on ${f} (inherited from registry ${r.realizes})`;
-      vedge(repoX, yRepo(f), yRepo(r.name) + TOPO_NH, span, 1, "floor", tip);
+      vOrtho(
+        portAt(repoX, PORT_FLOOR),
+        yRepo(f),
+        yRepo(r.name) + TOPO_NH,
+        blockedBetween(repoRows, row["p:" + r.name], row["p:" + f]),
+        repoX + TOPO_NW + gutter / 2,
+        "floor",
+        tip,
+      );
     });
-    // realizes: registry (right edge) -> repo (left edge), across the middle
+    // realizes: registry right port -> repo left port. A levelled pair runs
+    // straight across; the rest turn twice in the middle gap, each on its own
+    // vertical lane so a fan of them never overlaps.
+    let lane = 0;
     repos.forEach((r) => {
       if (!r.realizes || row["r:" + r.realizes] == null) return;
-      const rgx = regX + TOPO_NW + TOPO_GAP; // just right of the registry box
-      const rpx = repoX - TOPO_GAP; // just left of the repo box
-      const rgy = yReg(r.realizes) + TOPO_NH / 2;
-      const rpy = yRepo(r.name) + TOPO_NH / 2;
-      const dx = (rpx - rgx) / 2;
+      const x0 = regX + TOPO_NW + TOPO_GAP;
+      const x1 = repoX - TOPO_GAP;
+      const y0 = yReg(r.realizes) + TOPO_NH / 2;
+      const y1 = yRepo(r.name) + TOPO_NH / 2;
+      const level = Math.abs(y0 - y1) < 0.5;
+      const mid = x0 + (x1 - x0) / 2 + (level ? 0 : ((lane++ % 5) - 2) * 16);
       edges.push(
         svg("path", {
-          d: `M${rgx},${rgy} C${rgx + dx},${rgy} ${rpx - dx},${rpy} ${rpx},${rpy}`,
+          d: level
+            ? `M${x0},${y0} L${x1},${y1}`
+            : `M${x0},${y0} L${mid},${y0} L${mid},${y1} L${x1},${y1}`,
           class: `topo-edge realizes${r.primary ? " primary" : ""}`,
           "marker-end": "url(#topo-arrow-realizes)",
         }),
       );
+    });
+
+    // Every node shows its ports whether or not an edge is attached, so it
+    // is visible where a connection can be made (and which kinds are legal
+    // for that node). Drawn above the boxes so the whole dot shows.
+    const ports = [];
+    const port = (cx, cy, kind, tip) =>
+      ports.push(
+        svg("circle", { cx, cy, r: 4, class: `topo-port ${kind}` }, svg("title", null, tip)),
+      );
+    regs.forEach((r) => {
+      const y = yReg(r.name);
+      port(portAt(regX, PORT_CONSUME), y, "consumes", `${r.name}: consumed by`);
+      port(portAt(regX, PORT_CONSUME), y + TOPO_NH, "consumes", `${r.name}: consumes`);
+      port(regX + TOPO_NW, y + TOPO_NH / 2, "realizes", `${r.name}: realized by`);
+    });
+    repos.forEach((r) => {
+      const y = yRepo(r.name);
+      port(portAt(repoX, PORT_FLOOR), y, "floor", `${r.name}: floored on by`);
+      port(portAt(repoX, PORT_FLOOR), y + TOPO_NH, "floor", `${r.name}: floors on`);
+      port(repoX, y + TOPO_NH / 2, "realizes", `${r.name}: realizes`);
     });
 
     const svgLayer = svg("svg", { class: "topo-edges", width, height }, ...edges);
@@ -13753,6 +13811,7 @@
       { class: "topo-canvas", style: `width:${width}px;height:${height}px` },
       svgLayer,
       ...nodes,
+      svg("svg", { class: "topo-ports", width, height }, ...ports),
     );
     return h("div", { class: "topo-graph-wrap" }, legend, h("div", { class: "topo-scroll" }, canvas));
   }
