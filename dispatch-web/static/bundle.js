@@ -14049,6 +14049,17 @@
       // the pending list never shows a no-op.
       if (from === to) delete topoPending[id];
       else topoPending[id] = { kind, name, label, field, from, to };
+      // A staged set-primary names the registry it promotes into. If the
+      // repo's `realizes` then moves, follow it; if it is detached, the
+      // promotion has nowhere to land, so drop it rather than let the batch
+      // fail on a target the operator can no longer see.
+      if (kind === "p" && field === "realizes") {
+        const pid = stageId("p", name, "__primary");
+        if (topoPending[pid]) {
+          if (to) topoPending[pid].to = to;
+          else delete topoPending[pid];
+        }
+      }
       showInspector();
     };
     // The value a control should show: the staged one if this field is
@@ -14068,6 +14079,8 @@
     const ro = (v) => h("span", { class: "topo-ins-ro" }, v == null ? "--" : String(v));
 
     const repoRows = (r) => {
+      // What this repo will realize once the pending edits apply.
+      const realizesNow = staged("p", r.name, "realizes", r.realizes ?? null);
       const rows = [
         insRow("name", ro(r.name)),
         insRow("root", ro(r.root)),
@@ -14102,12 +14115,16 @@
                 "button",
                 {
                   class: "topo-ins-btn",
-                  disabled: !canEdit || !r.realizes || null,
-                  title: r.realizes
-                    ? `make ${r.name} the sole primary realizer of ${r.realizes}`
-                    : "a repo must realize a registry before it can be its primary",
+                  // Gate on the STAGED registry, not the applied one: the
+                  // batch applies patches before set-primary, so attaching a
+                  // repo and promoting it in one Apply is exactly the case
+                  // that has no legal one-op-at-a-time path.
+                  disabled: !canEdit || !realizesNow || null,
+                  title: realizesNow
+                    ? `make ${r.name} the sole primary realizer of ${realizesNow}`
+                    : "pick a registry under `realizes` first",
                   onclick: () =>
-                    stage("p", r.name, "primary", "__primary", null, r.realizes),
+                    stage("p", r.name, "primary", "__primary", null, realizesNow),
                 },
                 "make primary",
               ),
