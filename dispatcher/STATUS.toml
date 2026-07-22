@@ -2,8 +2,20 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-07-20"
+last_updated = "2026-07-22"
 notes = """
+2026-07-22: closed-set pre-flight logging deduplicated. The pre-flight
+runs once per registry per converge pass and a pass wakes on every build
+completion, so mid-round the identical warning (typically an escape whose
+own recipe is merely still queued or building -- observed during
+buildroot-3.3 as seven recipes -> soname:libgcc_s.so.1/<unresolved> while
+libgcc itself was building) was reprinted on every pass. daemon.rs now
+memoizes the last verdict per registry (PREFLIGHT_SEEN) and logs only
+transitions: a changed escape set, and the pass where the warning clears
+("... : closed"). Steady-state closed since startup stays silent. The
+check itself still runs every pass -- the 2026-06-29 PERF FINDING below is
+unaffected; this is log volume only. Deploy = restart (maintainer-gated).
+
 2026-07-20: writer embeds the recipe bundle (provenance schema 5). After
 publishing sources, the worker bundles the recipe tree
 (recipe_bundle::create over UpstreamTree.root), stores it content-addressed

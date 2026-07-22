@@ -1068,8 +1068,9 @@ struct PassPlan {
 /// when a bootstrap registry's build closure is not satisfiable from its
 /// own native outputs (some capability no recipe provides), or `None`
 /// when the check passes, is skipped, or doesn't apply. Non-fatal: the
-/// caller logs the string and proceeds; the round-driver runs the same
-/// gate (`check_round_closed`) hard.
+/// caller logs the string (deduplicated by
+/// [`preflight_verdict_is_news`]) and proceeds; the round-driver runs the
+/// same gate (`check_round_closed`) hard.
 ///
 /// Resolves against the registry's primary realizing repo -- its native
 /// output set -- which is the faithful stage2 buildroot, NOT the seed.
@@ -1091,6 +1092,39 @@ fn bootstrap_closed_preflight(
         // Output repo absent / unpopulated: nothing to check yet.
         Err(crate::Error::ClosedCheck { .. }) => None,
         Err(e) => Some(format!("{e}")),
+    }
+}
+
+/// Last pre-flight verdict logged, per registry. The pre-flight runs once
+/// per registry per convergence pass and a pass runs on every build
+/// completion, so mid-round the identical escape set -- a capability whose
+/// own recipe is merely still queued or building -- would otherwise be
+/// logged hundreds of times over.
+static PREFLIGHT_SEEN: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+> = std::sync::OnceLock::new();
+
+/// Whether this verdict is news for `registry`, recording it as the new
+/// baseline either way. Only transitions log: a changed escape set (the
+/// round made or lost ground) and the pass where a warning clears. An
+/// absent entry reads as closed, so a registry that has been closed since
+/// startup stays silent.
+fn preflight_verdict_is_news(registry: &str, verdict: Option<&str>) -> bool {
+    let mut seen = PREFLIGHT_SEEN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    preflight_verdict_is_news_in(&mut seen, registry, verdict)
+}
+
+fn preflight_verdict_is_news_in(
+    seen: &mut std::collections::BTreeMap<String, String>,
+    registry: &str,
+    verdict: Option<&str>,
+) -> bool {
+    match verdict {
+        Some(w) => seen.insert(registry.to_string(), w.to_string()).as_deref() != Some(w),
+        None => seen.remove(registry).is_some(),
     }
 }
 
@@ -1200,8 +1234,14 @@ fn compute_pass_plan(
             }
         };
         let load_ms = load_started.elapsed().as_millis();
-        if let Some(warning) = bootstrap_closed_preflight(reg, &registry, stage_repos) {
-            eprintln!("converge: [closed-set pre-flight] registry {}: {warning}", reg.name);
+        let verdict = bootstrap_closed_preflight(reg, &registry, stage_repos);
+        if preflight_verdict_is_news(&reg.name, verdict.as_deref()) {
+            match verdict.as_deref() {
+                Some(warning) => {
+                    eprintln!("converge: [closed-set pre-flight] registry {}: {warning}", reg.name)
+                }
+                None => eprintln!("converge: [closed-set pre-flight] registry {}: closed", reg.name),
+            }
         }
         let consumed_roots =
             crate::config::consumed_repo_roots_for(registries, stage_repos, &reg.name);
@@ -1662,6 +1702,31 @@ mod tests {
             bootstrap_closed_preflight(&reg_cfg(BuildMode::Release, None), &registry, &repos)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn preflight_logs_only_transitions() {
+        let mut seen = std::collections::BTreeMap::new();
+        // Closed since startup: nothing to say.
+        assert!(!preflight_verdict_is_news_in(&mut seen, "bootstrap", None));
+        // First escape, then the same escape set pass after pass.
+        assert!(preflight_verdict_is_news_in(&mut seen, "bootstrap", Some("2 escape(s): a; b")));
+        assert!(!preflight_verdict_is_news_in(&mut seen, "bootstrap", Some("2 escape(s): a; b")));
+        assert!(!preflight_verdict_is_news_in(&mut seen, "bootstrap", Some("2 escape(s): a; b")));
+        // The round made ground: a different set is news again.
+        assert!(preflight_verdict_is_news_in(&mut seen, "bootstrap", Some("1 escape(s): a")));
+        // Cleared: logged once, then silent.
+        assert!(preflight_verdict_is_news_in(&mut seen, "bootstrap", None));
+        assert!(!preflight_verdict_is_news_in(&mut seen, "bootstrap", None));
+    }
+
+    #[test]
+    fn preflight_dedup_is_per_registry() {
+        // One registry's steady-state warning must not mask another's.
+        let mut seen = std::collections::BTreeMap::new();
+        assert!(preflight_verdict_is_news_in(&mut seen, "bootstrap", Some("escape")));
+        assert!(preflight_verdict_is_news_in(&mut seen, "common", Some("escape")));
+        assert!(!preflight_verdict_is_news_in(&mut seen, "bootstrap", Some("escape")));
     }
 
     #[test]
