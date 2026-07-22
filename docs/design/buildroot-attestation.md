@@ -484,12 +484,12 @@ see [`bootstrap-rebuild.md`](bootstrap-rebuild.md)):
 1. **Name-agnostic floor (landed).** The wholesale-vs-curated floor keys
    on a stage repo's `kind` (`seed` | `native`), not the magic string
    `"stage0"`; the scratch/default buildroot is config-driven
-   (`default_buildroot_repo`). So the live rename is just config + dirs.
+   (`scratch_buildroot_repo`). So the live rename is just config + dirs.
 2. **Bless `Buildroot-1.5` as the published native base.** Materialize its
    catalog trust root (its repo already carries a signed
    `metadata/1.root.json`; the catalog anchor is still a stub).
 3. **Point `base` at it.** `base.buildroot_repo = "Buildroot-1.5"`, and
-   `default_buildroot_repo = "Buildroot-1.5"` so scratch/designer builds
+   `scratch_buildroot_repo = "Buildroot-1.5"` so scratch/designer builds
    floor there too. `resolve_buildroot` already honors any registry
    `buildroot_repo`; the bootstrap rounds prove the code path.
 4. **`Seed` is not deleted -- demoted to cold-start.** It stays the

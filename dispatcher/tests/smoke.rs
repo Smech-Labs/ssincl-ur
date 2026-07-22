@@ -391,7 +391,7 @@ fn sample_config() -> Config {
         kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: None,
         realizes: None, primary: false,        buildroot_repo: None,        }],
-        default_buildroot_repo: "stage0".into(),
+        scratch_buildroot_repo: "stage0".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,
         license_reference_dir: None,

@@ -85,12 +85,16 @@ pub struct Config {
     /// it converges; exactly one realizer per registry is `primary`.
     #[serde(default)]
     pub stage_repos: Vec<StageRepoConfig>,
-    /// Buildroot stage repo for builds that don't name one: scratch /
-    /// closure designer attempts, and registries without an explicit
-    /// `buildroot_repo`. Defaults to `stage0` (the seed) for back-compat;
-    /// after the seed transition this is set to the native base.
-    #[serde(default = "default_buildroot_repo")]
-    pub default_buildroot_repo: String,
+    /// Buildroot stage repo for a scratch / closure-designer build, which
+    /// names no target repo of its own. Registry builds no longer fall
+    /// through here -- each resolves its own repo's floor (see
+    /// `worker_pipeline::resolve_buildroot`, which dropped the registry
+    /// tier when the inherited floor collapsed) -- so this is now purely the
+    /// scratch floor, named accordingly. Defaults to `stage0` (the seed) for
+    /// back-compat; after the seed transition this is the native base.
+    /// Accepts the legacy key `default_buildroot_repo` on load.
+    #[serde(default = "default_scratch_buildroot_repo", alias = "default_buildroot_repo")]
+    pub scratch_buildroot_repo: String,
     /// Hex-encoded 32-byte Ed25519 seed for the bootstrap fixed-point
     /// attestation key (`SigningKeyRole::Attestation`). Distinct from
     /// any per-stage hot key. Consumed only by `POST /api/v1/round` to
@@ -743,7 +747,7 @@ pub fn validate_topology(
             }
             // A repo that realizes a registry is a build TARGET, and every
             // build needs a floor to stand on. Without this, a missing floor
-            // silently falls through to the global `default_buildroot_repo`
+            // silently falls through to the global `scratch_buildroot_repo`
             // -- builds succeed against a floor nobody named, which is the
             // hardest kind of wrong to notice. Floorlessness is meaningful
             // only for a foundation repo (Seed, a blessed native base): it
@@ -931,7 +935,7 @@ fn default_retention_days() -> u32 {
     30
 }
 
-fn default_buildroot_repo() -> String {
+fn default_scratch_buildroot_repo() -> String {
     "stage0".to_string()
 }
 
@@ -974,7 +978,7 @@ mod tests {
             worker_run_pipeline: false,
             registries: vec![],
             stage_repos: vec![],
-            default_buildroot_repo: "stage0".into(),
+            scratch_buildroot_repo: "stage0".into(),
             attestation_key_seed_hex: None,
             scratch_repo_root: scratch,
             license_reference_dir: None,
@@ -1295,7 +1299,7 @@ mod tests {
     /// A repo that realizes a registry is a build target, so it must name a
     /// floor. Floorlessness means "foundation": nothing is built into it.
     /// Without this rule a missing floor silently falls through to the global
-    /// `default_buildroot_repo` and builds succeed against a floor nobody
+    /// `scratch_buildroot_repo` and builds succeed against a floor nobody
     /// named.
     #[test]
     fn validate_requires_a_floor_of_any_repo_that_realizes() {
@@ -1447,6 +1451,33 @@ mod tests {
             seccomp_deny_action = "loud"
         "#;
         assert!(toml::from_str::<Config>(bad).is_err());
+    }
+
+    #[test]
+    fn scratch_buildroot_repo_accepts_the_legacy_key_and_serializes_the_new_one() {
+        // A live config file still carries `default_buildroot_repo`; it must
+        // load into the renamed field.
+        let legacy = r#"
+            socket_path = "/x/api.sock"
+            state_dir = "/x/state"
+            auth_verify_key_hex = "00"
+            default_buildroot_repo = "Buildroot-1.5"
+        "#;
+        let c: Config = toml::from_str(legacy).expect("legacy key parses");
+        assert_eq!(c.scratch_buildroot_repo, "Buildroot-1.5");
+
+        // The new key parses too, and is what a regenerated file emits.
+        let new = r#"
+            socket_path = "/x/api.sock"
+            state_dir = "/x/state"
+            auth_verify_key_hex = "00"
+            scratch_buildroot_repo = "Buildroot-2.5"
+        "#;
+        let c2: Config = toml::from_str(new).expect("new key parses");
+        assert_eq!(c2.scratch_buildroot_repo, "Buildroot-2.5");
+        let emitted = toml::to_string(&c2).expect("serialize");
+        assert!(emitted.contains("scratch_buildroot_repo"), "{emitted}");
+        assert!(!emitted.contains("default_buildroot_repo"), "{emitted}");
     }
 
     #[test]

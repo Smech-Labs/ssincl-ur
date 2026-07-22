@@ -52,7 +52,7 @@ pub struct FederationBaseView {
     /// floor their builds on it and the stage repo each produces. Empty
     /// when nothing in `dispatch.toml` consumes it (synced but idle).
     pub consumers: Vec<Consumer>,
-    /// True when this base is the daemon's `default_buildroot_repo` -- the
+    /// True when this base is the daemon's `scratch_buildroot_repo` -- the
     /// floor for scratch / designer builds that name no buildroot.
     pub default_buildroot: bool,
 }
@@ -73,8 +73,8 @@ pub struct Consumer {
 /// consume/floor relations. Unknown fields are ignored.
 #[derive(Debug, Default, Deserialize)]
 struct DispatchTomlLite {
-    #[serde(default)]
-    default_buildroot_repo: String,
+    #[serde(default, alias = "default_buildroot_repo")]
+    scratch_buildroot_repo: String,
     #[serde(default)]
     registries: Vec<RegistryLite>,
     #[serde(default)]
@@ -153,7 +153,7 @@ pub fn load_view(
 fn derive_consumers(base_name: &str, cfg: &DispatchTomlLite) -> Vec<Consumer> {
     let mut out = Vec::new();
     // Floor relations: a registry that EXPLICITLY floors on this base. The
-    // implicit "everything defaults to default_buildroot_repo" case is shown
+    // implicit "everything defaults to scratch_buildroot_repo" case is shown
     // by the `default_buildroot` flag instead, so consumable-only stub
     // registries (no buildroot_repo, no builds) don't add noise here.
     for reg in &cfg.registries {
@@ -227,7 +227,7 @@ fn load_base(dir: &Path, cfg: &DispatchTomlLite) -> FederationBaseView {
     let synced = meta.is_some();
     let m = meta.unwrap_or_default();
     let consumers = derive_consumers(&name, cfg);
-    let default_buildroot = cfg.default_buildroot_repo == name;
+    let default_buildroot = cfg.scratch_buildroot_repo == name;
     FederationBaseView {
         name,
         url: m.url,

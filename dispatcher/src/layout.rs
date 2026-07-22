@@ -93,7 +93,7 @@ mod tests {
             worker_run_pipeline: false,
             registries: vec![],
             stage_repos: vec![],
-            default_buildroot_repo: "Buildroot-1.5".into(),
+            scratch_buildroot_repo: "Buildroot-1.5".into(),
             attestation_key_seed_hex: None,
             scratch_repo_root: None,
             license_reference_dir: None,

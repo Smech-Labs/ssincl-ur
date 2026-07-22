@@ -403,7 +403,7 @@ override covers, rather than under-refuse and admit mixed lineage.
 ### Phase 5 also: collapse the inherited floor -- DONE 2026-07-21
 
 `buildroot_repo` currently resolves through three levels -- the target stage
-repo, then its realized registry, then the global `default_buildroot_repo`.
+repo, then its realized registry, then the global `scratch_buildroot_repo`.
 There is one consumer, `resolve_buildroot()`, called from one place, and
 nothing ever floors *on* a registry: a build always resolves against the
 target repo. So the registry-level value is not an independent concept, only
@@ -445,9 +445,12 @@ The cost, stated plainly: moving the release layer to a new buildroot becomes
 one edit per realizer instead of one per registry. At current cardinality that
 is 2 versus 2.
 
-Once repos carry their own floor, `default_buildroot_repo`'s only live use is
-the scratch/designer floor (registry builds short-circuit past it). It should
-be renamed to say so rather than surviving as a third fallback tier.
+Once repos carry their own floor, this field's only live use is the
+scratch/designer floor (registry builds short-circuit past it), so it was
+renamed `scratch_buildroot_repo -> scratch_buildroot_repo` (2026-07-22) to say
+so rather than reading like a surviving third fallback tier. A serde alias
+keeps the legacy key parsing, and a regenerated config emits the new one, so no
+config file needs a hand-edit.
 
 ## sqlite, not pgsql (deferred, with a trigger)
 

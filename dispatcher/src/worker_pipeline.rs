@@ -186,7 +186,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     let buildroot_repo_name = resolve_buildroot(
         scratch,
         stage_cfg.buildroot_repo.as_deref(),
-        &cfg.default_buildroot_repo,
+        &cfg.scratch_buildroot_repo,
     );
 
     // Overlay repos of the registries this build's registry consumes
@@ -1147,7 +1147,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Resolve the buildroot stage repo name for a build. Scratch/closure
 /// designer attempts floor on `default_buildroot` (the config's
-/// `default_buildroot_repo`). A registry build floors on the *target
+/// `scratch_buildroot_repo`). A registry build floors on the *target
 /// repo's* `buildroot_repo` -- which is why the legs of one registry can
 /// floor differently: `Buildroot-2.1` on `Buildroot-1.5`, `Buildroot-2.2`
 /// on `Buildroot-2.1`. A bootstrap round's later legs are exactly targets
@@ -3387,7 +3387,7 @@ mod tests {
         toml::from_str(&toml).unwrap()
     }
 
-    // The configured default buildroot (config `default_buildroot_repo`)
+    // The configured default buildroot (config `scratch_buildroot_repo`)
     // a scratch / unconfigured build falls back to.
     const DEF_BUILDROOT: &str = "the-default";
 
