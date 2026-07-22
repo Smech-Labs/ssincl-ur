@@ -13578,6 +13578,11 @@
   const TOPO_GAP = 5; // standoff between a node edge and an edge endpoint
 
   function topoRepoNode(r, x, y) {
+    // A url-bearing repo is a federated mirror: floors-only, so it shows a
+    // `federated` badge instead of primary, and no watch flags -- even against
+    // un-coerced data, so the graph reads floors-only before the daemon
+    // normalizes the stored shape.
+    const fed = !!r.url;
     const w = r.watch || { upstream: true, cve: true, bump: true };
     return h(
       "div",
@@ -13586,7 +13591,11 @@
       h(
         "div",
         { class: "topo-badges" },
-        r.primary ? h("span", { class: "topo-badge primary" }, "primary") : null,
+        fed
+          ? h("span", { class: "topo-badge federated", title: `federated: synced from ${r.url}` }, "federated")
+          : r.primary
+          ? h("span", { class: "topo-badge primary" }, "primary")
+          : null,
         h("span", { class: `topo-badge kind-${r.kind}` }, r.kind),
         h(
           "span",
@@ -13596,13 +13605,15 @@
           },
           r.trust.has_signing_key ? "key" : "no-key",
         ),
-        h(
-          "span",
-          { class: "topo-watch", title: "watched by upstream / cve / bump (dim = off)" },
-          h("span", { class: w.upstream ? "on" : "off" }, "u"),
-          h("span", { class: w.cve ? "on" : "off" }, "c"),
-          h("span", { class: w.bump ? "on" : "off" }, "b"),
-        ),
+        fed
+          ? null
+          : h(
+              "span",
+              { class: "topo-watch", title: "watched by upstream / cve / bump (dim = off)" },
+              h("span", { class: w.upstream ? "on" : "off" }, "u"),
+              h("span", { class: w.cve ? "on" : "off" }, "c"),
+              h("span", { class: w.bump ? "on" : "off" }, "b"),
+            ),
       ),
     );
   }
@@ -14101,11 +14112,17 @@
     const ro = (v) => h("span", { class: "topo-ins-ro" }, v == null ? "--" : String(v));
 
     const repoRows = (r) => {
+      // A url-bearing repo is a federated mirror: floors-only. It realizes no
+      // registry, is no registry's primary, and is never watched -- so those
+      // controls are hidden and the layout API would refuse them anyway. Its
+      // one editable relationship is the floor it stands on.
+      const fed = !!r.url;
       // What this repo will realize once the pending edits apply.
       const realizesNow = staged("p", r.name, "realizes", r.realizes ?? null);
       const rows = [
         insRow("name", ro(r.name)),
         insRow("root", ro(r.root)),
+        ...(fed ? [insRow("url", ro(r.url))] : []),
         insRow(
           "kind",
           insSelect(
@@ -14118,39 +14135,43 @@
             (v) => stageRepo(r, "kind", "kind", v),
           ),
         ),
-        insRow(
-          "realizes",
-          insSelect(
-            staged("p", r.name, "realizes", r.realizes ?? null),
-            [["", "(none -- detach)"], ...regs.map((g) => [g.name, g.name])],
-            canEdit,
-            (v) => stage("p", r.name, "realizes", "realizes", r.realizes ?? null, v),
-          ),
-        ),
-        insRow(
-          "primary",
-          r.primary
-            ? h("span", { class: "topo-ins-ro" }, "sole primary realizer")
-            : topoPending[stageId("p", r.name, "__primary")]
-            ? h("span", { class: "topo-ins-ro pending" }, "staged as primary")
-            : h(
-                "button",
-                {
-                  class: "topo-ins-btn",
-                  // Gate on the STAGED registry, not the applied one: the
-                  // batch applies patches before set-primary, so attaching a
-                  // repo and promoting it in one Apply is exactly the case
-                  // that has no legal one-op-at-a-time path.
-                  disabled: !canEdit || !realizesNow || null,
-                  title: realizesNow
-                    ? `make ${r.name} the sole primary realizer of ${realizesNow}`
-                    : "pick a registry under `realizes` first",
-                  onclick: () =>
-                    stage("p", r.name, "primary", "__primary", null, realizesNow),
-                },
-                "make primary",
+        ...(fed
+          ? []
+          : [
+              insRow(
+                "realizes",
+                insSelect(
+                  staged("p", r.name, "realizes", r.realizes ?? null),
+                  [["", "(none -- detach)"], ...regs.map((g) => [g.name, g.name])],
+                  canEdit,
+                  (v) => stage("p", r.name, "realizes", "realizes", r.realizes ?? null, v),
+                ),
               ),
-        ),
+              insRow(
+                "primary",
+                r.primary
+                  ? h("span", { class: "topo-ins-ro" }, "sole primary realizer")
+                  : topoPending[stageId("p", r.name, "__primary")]
+                  ? h("span", { class: "topo-ins-ro pending" }, "staged as primary")
+                  : h(
+                      "button",
+                      {
+                        class: "topo-ins-btn",
+                        // Gate on the STAGED registry, not the applied one: the
+                        // batch applies patches before set-primary, so attaching a
+                        // repo and promoting it in one Apply is exactly the case
+                        // that has no legal one-op-at-a-time path.
+                        disabled: !canEdit || !realizesNow || null,
+                        title: realizesNow
+                          ? `make ${r.name} the sole primary realizer of ${realizesNow}`
+                          : "pick a registry under `realizes` first",
+                        onclick: () =>
+                          stage("p", r.name, "primary", "__primary", null, realizesNow),
+                      },
+                      "make primary",
+                    ),
+              ),
+            ]),
         insRow(
           "floor",
           insSelect(
@@ -14165,21 +14186,23 @@
           ),
         ),
       ];
-      const w = r.watch || { upstream: true, cve: true, bump: true };
-      [
-        ["upstream", "watch_upstream", w.upstream],
-        ["cve", "watch_cve", w.cve],
-        ["bump", "watch_bump", w.bump],
-      ].forEach(([label, field, val]) =>
-        rows.push(
-          insRow(
-            `watch ${label}`,
-            insCheck(staged("p", r.name, field, val), canEdit, (on) =>
-              stage("p", r.name, `watch ${label}`, field, val, on),
+      if (!fed) {
+        const w = r.watch || { upstream: true, cve: true, bump: true };
+        [
+          ["upstream", "watch_upstream", w.upstream],
+          ["cve", "watch_cve", w.cve],
+          ["bump", "watch_bump", w.bump],
+        ].forEach(([label, field, val]) =>
+          rows.push(
+            insRow(
+              `watch ${label}`,
+              insCheck(staged("p", r.name, field, val), canEdit, (on) =>
+                stage("p", r.name, `watch ${label}`, field, val, on),
+              ),
             ),
           ),
-        ),
-      );
+        );
+      }
       rows.push(insRow("trust root", ro(r.trust.trust_root_path)));
       rows.push(insRow("signing key", ro(r.trust.has_signing_key ? "configured" : "none")));
       // The key is a gated filesystem act, not an edit. Naming the exact path
@@ -14516,14 +14539,22 @@
                 ? (vals) => (vals.name ? `${trustDir}/${vals.name}.root.json` : "")
                 : null,
             },
+            {
+              key: "url",
+              label: "url (federated)",
+              placeholder: "http://peer:8082/Buildroot-2.6/ -- blank = local repo",
+              mono: true,
+            },
           ],
         });
         if (v === null) return;
+        const fedUrl = v.url && v.url.trim();
         await write(async () => {
           await apiPost("/api/v1/layout/repos", {
             name: v.name.trim(),
             root: v.root.trim(),
             trust_root_path: v.trust_root_path.trim(),
+            ...(fedUrl ? { url: fedUrl } : {}),
           });
           topoSelected = "p:" + v.name.trim();
         });

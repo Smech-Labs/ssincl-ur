@@ -451,6 +451,11 @@ nav a:hover { text-decoration: underline; }
   color: #fff;
   border-color: var(--c-registry);
 }
+.topo-badge.federated {
+  background: var(--link);
+  color: #fff;
+  border-color: var(--link);
+}
 .topo-badge.kind-seed { color: var(--warn); }
 .topo-badge.signed { color: var(--ok); }
 .topo-badge.unsigned { color: var(--fail); }
