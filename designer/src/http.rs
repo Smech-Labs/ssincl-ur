@@ -72,14 +72,22 @@ pub struct ApiState {
     /// in the diff's destination block. Cosmetic; `None` omits it.
     pub stage_repo: Option<String>,
     pub data_dirs: Option<DataDirs>,
-    /// The dispatcher's topology snapshot (`GET /api/v1/layout`), fetched by
-    /// the daemon that constructs this state and handed to the soname-abi
-    /// promotion gate. On a floors-only node the designer's own consume graph
-    /// is empty, so the gate resolves its overlay stack from this snapshot's
-    /// floor chain (`stage-dev -> Common -> Base -> ...`). `None` preserves the
-    /// pre-floor-chain behaviour. See `docs/design/topology-store.md`.
-    pub topology: Option<crate::decision::TopologyView>,
+    /// Live fetcher for the dispatcher's topology (`GET /api/v1/layout`),
+    /// called afresh each time a decide-class request builds a [`DecisionCtx`]
+    /// so the soname-abi promotion gate sees the *current* floor chain without
+    /// a designer-api restart. On a floors-only node the designer's own consume
+    /// graph is empty, so the gate resolves its overlay stack from the
+    /// snapshot's floor chain (`stage-dev -> Common -> Base -> ...`). `None`
+    /// (or a fetch that returns `None`) preserves the pre-floor-chain
+    /// behaviour. See `docs/design/topology-store.md`.
+    pub topology_fetch: Option<TopologyFetch>,
 }
+
+/// A live topology fetcher: resolves the dispatcher's current layout snapshot,
+/// or `None` when it is unreachable/unauthorized (the gate then falls back to
+/// the consume graph). Shared across the worker pool, so `Send + Sync`.
+pub type TopologyFetch =
+    Arc<dyn Fn() -> Option<crate::decision::TopologyView> + Send + Sync>;
 
 impl ApiState {
     /// Acquire the single-writer journal, recovering from a poisoned
@@ -99,7 +107,7 @@ impl ApiState {
             data_dirs: self.data_dirs.as_ref(),
             registry_set: self.registry_set.clone(),
             scratch_stage_repo_root: self.scratch_stage_repo_root.clone(),
-            topology: self.topology.clone(),
+            topology: self.topology_fetch.as_ref().and_then(|f| f()),
         }
     }
 }
@@ -1954,7 +1962,7 @@ mod tests {
             scratch_root: None,
             stage_repo: None,
             data_dirs: None,
-            topology: None,
+            topology_fetch: None,
         }
     }
 
@@ -2218,7 +2226,7 @@ mod tests {
             scratch_root: None,
             stage_repo: None,
             data_dirs: Some(dirs),
-            topology: None,
+            topology_fetch: None,
         }
     }
 
@@ -2795,7 +2803,7 @@ mod tests {
             scratch_root: None,
             stage_repo: None,
             data_dirs: Some(dirs),
-            topology: None,
+            topology_fetch: None,
         }
     }
 

@@ -146,34 +146,48 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         let _ = std::fs::create_dir_all(parent);
     }
 
-    // The dispatcher's topology snapshot, for the soname-abi promotion gate's
-    // floor-chain resolution on a floors-only node. Best-effort: a fetch
-    // failure logs and falls back to the consume-graph behaviour rather than
-    // refusing to start. Fetched at startup; a live floor-chain edit needs a
-    // designer-api restart to be reflected (deliberate topology edits are
-    // infrequent -- a live refresh is a future improvement).
-    let topology = config.as_ref().and_then(|c| {
-        match designer::dispatcher::DispatcherClient::from_token_source(
-            &c.dispatcher_socket,
-            &c.dispatcher_token,
-        )
-        .and_then(|client| client.layout())
-        {
-            Ok(view) => {
-                eprintln!(
-                    "designer-api: topology fetched: {} repo(s) for the soname-abi floor chain",
-                    view.repos.len()
-                );
-                Some(view)
-            }
+    // Live topology fetcher for the soname-abi gate's floor-chain resolution
+    // on a floors-only node. Called afresh on each decide, so a floor-chain
+    // edit on the dispatcher is picked up without restarting designer-api. The
+    // bearer token is resolved once (it does not rotate mid-run); the client is
+    // rebuilt and the snapshot re-fetched per call. A one-shot probe at startup
+    // logs whether the topology is reachable; the fetcher is installed either
+    // way (it retries per decide and falls back to the consume graph until it
+    // succeeds). No fetcher only when the token can't be resolved at all.
+    let topology_fetch: Option<designer::http::TopologyFetch> = config.as_ref().and_then(|c| {
+        let token = match designer::dispatcher::resolve_token(&c.dispatcher_token) {
+            Ok(t) => t,
             Err(e) => {
                 eprintln!(
-                    "designer-api: topology fetch failed ({e}); soname-abi gate \
+                    "designer-api: dispatcher token unavailable ({e}); soname-abi gate \
                      falls back to the consume-graph overlay stack"
                 );
-                None
+                return None;
             }
+        };
+        let socket = c.dispatcher_socket.clone();
+        match designer::dispatcher::DispatcherClient::new(&socket, &token).layout() {
+            Ok(view) => eprintln!(
+                "designer-api: topology reachable: {} repo(s) for the soname-abi floor chain",
+                view.repos.len()
+            ),
+            Err(e) => eprintln!(
+                "designer-api: topology probe failed ({e}); the gate retries per decide and \
+                 falls back to the consume graph until it succeeds"
+            ),
         }
+        Some(Arc::new(move || {
+            match designer::dispatcher::DispatcherClient::new(&socket, &token).layout() {
+                Ok(view) => Some(view),
+                Err(e) => {
+                    eprintln!(
+                        "designer-api: topology fetch failed ({e}); soname-abi gate falls back \
+                         to the consume-graph overlay stack for this decision"
+                    );
+                    None
+                }
+            }
+        }) as designer::http::TopologyFetch)
     });
 
     let state = Arc::new(ApiState {
@@ -188,7 +202,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         scratch_root,
         stage_repo,
         data_dirs: Some(dirs.clone()),
-        topology,
+        topology_fetch,
     });
 
     eprintln!(
