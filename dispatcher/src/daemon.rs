@@ -105,6 +105,10 @@ impl Daemon {
             config.trust_key_dir.as_deref(),
         )?;
 
+        // Remote federated mirrors are floors-only; coerce their watch flags
+        // off so a store-loaded topology matches load_config's file path.
+        crate::config::normalize_federated_repos(&mut config.stage_repos);
+
         // A native stage repo declared in the topology exists on disk from
         // startup -- not lazily on its first publish -- so a build's sysroot
         // assembly never races the first publish to create the root dir.

@@ -694,8 +694,11 @@ impl Topology {
 /// The topology invariants, shared by load-time [`Config::validate`] and
 /// the layout API's write-time check: the consume graph is well-formed
 /// (no duplicate/self/dangling edge, acyclic), every registry has exactly
-/// one primary realizer, every `realizes` resolves, and no remote mirror
-/// (`url`) also carries a signing key.
+/// one primary realizer, every `realizes` resolves, and a remote federated
+/// mirror (`url`) is floors-only -- it carries no signing key, no `realizes`,
+/// and is never a `primary` realizer (it is read-only, so it can be neither a
+/// publish target nor a registry's realization; its only edge is the floor it
+/// stands on and the repos that floor on it).
 pub fn validate_topology(
     registries: &[RegistryConfig],
     stage_repos: &[StageRepoConfig],
@@ -772,10 +775,11 @@ pub fn validate_topology(
                 });
             }
             // A url-backed repo is a REMOTE federated mirror: read-only, its
-            // TUF metadata rolled by the upstream peer, consumed as a build
-            // overlay. A local signing key exists only to publish INTO a
-            // repo, so `url` + `signing_key_seed_hex` is a contradiction --
-            // it configures a read-only mirror as a publish target.
+            // TUF metadata rolled by the upstream peer, synced locally and
+            // used only as a floor. It is floors-only -- a local signing key,
+            // a `realizes` binding, or `primary` all imply it is a publish
+            // target or a registry's realization, which a read-only mirror
+            // can never be.
             if s.signing_key_seed_hex.is_some() {
                 return Err(Error::ConfigInvalid {
                     message: format!(
@@ -787,6 +791,11 @@ pub fn validate_topology(
                     ),
                 });
             }
+            // realizes / primary / watch on a url repo are not rejected here:
+            // they are COERCED off by `normalize_federated_repos` at every
+            // load and apply, so a live store carrying the pre-floors-only
+            // shape self-heals instead of failing to boot. The layout API
+            // refuses new attempts to set them (`federated_floors_only`).
         }
     }
     Ok(())
@@ -960,8 +969,31 @@ pub fn load_config(path: &Path) -> Result<Config, Error> {
     // Both the daemon and every subprocess worker come through here, so the
     // gated trust directory wins over the file for all of them.
     overlay_trust_keys(&mut cfg.stage_repos, cfg.trust_key_dir.as_deref())?;
+    normalize_federated_repos(&mut cfg.stage_repos);
     cfg.validate()?;
     Ok(cfg)
+}
+
+/// Coerce every remote federated mirror (a repo carrying a `url`) to its
+/// floors-only shape: read-only, synced from an upstream peer, a floor for
+/// others and nothing more. It realizes no registry, is no registry's
+/// primary, and is never watched. This is coercion, not rejection, on
+/// purpose: a live store may already carry `realizes`/`primary`/watch on a
+/// federated node (the pre-floors-only shape), and the daemon must boot and
+/// self-heal against it rather than fail `validate()` at startup. The layout
+/// API refuses *new* attempts to set these on a url-bearing repo
+/// (`federated_floors_only`), so the editor gets a clear error; existing
+/// state is cleaned here. Watch flags default `true`, so omitting them reads
+/// as watched -- forcing them off makes the model match regardless of what
+/// the config file or store carried.
+pub fn normalize_federated_repos(stage_repos: &mut [StageRepoConfig]) {
+    for s in stage_repos.iter_mut().filter(|s| s.url.is_some()) {
+        s.realizes = None;
+        s.primary = false;
+        s.watch_upstream = false;
+        s.watch_cve = false;
+        s.watch_bump = false;
+    }
 }
 
 #[cfg(test)]
@@ -1276,12 +1308,20 @@ mod tests {
         assert!(c.validate().is_ok(), "{:?}", c.validate());
     }
 
+    /// Turn `layered_config`'s Base into a floors-only remote mirror: url set,
+    /// realizes/primary cleared (so `base` becomes an inert draft registry).
+    fn make_base_a_mirror(c: &mut Config) {
+        c.stage_repos[0].url = Some("http://peer.example/Base/".into());
+        c.stage_repos[0].realizes = None;
+        c.stage_repos[0].primary = false;
+    }
+
     #[test]
     fn validate_rejects_remote_mirror_carrying_a_signing_key() {
         let mut c = layered_config();
         // Base becomes a remote federated mirror (url set, no signing key):
         // a legitimate consumed base -- validates.
-        c.stage_repos[0].url = Some("http://peer.example/Base/".into());
+        make_base_a_mirror(&mut c);
         assert!(
             c.validate().is_ok(),
             "remote mirror without a signing key is a valid consumed base: {:?}",
@@ -1294,6 +1334,35 @@ mod tests {
             c.validate().is_err(),
             "remote mirror carrying a signing key must be rejected"
         );
+    }
+
+    #[test]
+    fn normalize_coerces_a_federated_mirror_to_floors_only() {
+        // layered_config's Base realizes `base` as primary. Give it a url (the
+        // pre-floors-only shape a live store may carry) and normalize: realizes,
+        // primary, and watch flags all come off, and the result validates.
+        let mut c = layered_config();
+        c.stage_repos[0].url = Some("http://peer.example/Base/".into());
+        normalize_federated_repos(&mut c.stage_repos);
+        assert_eq!(c.stage_repos[0].realizes, None);
+        assert!(!c.stage_repos[0].primary);
+        assert!(
+            !c.stage_repos[0].watch_upstream
+                && !c.stage_repos[0].watch_cve
+                && !c.stage_repos[0].watch_bump
+        );
+        assert!(c.validate().is_ok(), "{:?}", c.validate());
+    }
+
+    #[test]
+    fn normalize_leaves_local_repos_untouched() {
+        // A local (no-url) realizer keeps its realizes/primary/watch.
+        let mut repos = vec![stage("Base", "/r/Base"), stage_realizing("Local", "/r/Local", "dev", true)];
+        repos[0].url = Some("http://peer.example/Base/".into());
+        normalize_federated_repos(&mut repos);
+        assert!(!repos[0].watch_upstream && repos[0].realizes.is_none() && !repos[0].primary);
+        assert_eq!(repos[1].realizes.as_deref(), Some("dev"));
+        assert!(repos[1].primary && repos[1].watch_upstream);
     }
 
     /// A repo that realizes a registry is a build target, so it must name a

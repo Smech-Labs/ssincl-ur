@@ -1643,12 +1643,15 @@ async fn get_layout(
 /// topology and a worker never reads a half-applied file.
 async fn apply_topology(
     app: &AppState,
-    candidate: crate::config::Topology,
+    mut candidate: crate::config::Topology,
     claims: &TokenClaims,
     action: &str,
     target: &str,
     allow_converging: bool,
 ) -> Result<Json<LayoutSnapshot>, ApiErr> {
+    // A remote federated mirror is floors-only: coerce its watch flags off
+    // before validate/persist so every write path agrees with load_config.
+    crate::config::normalize_federated_repos(&mut candidate.stage_repos);
     candidate
         .validate()
         .map_err(|e| ApiErr::new(StatusCode::CONFLICT, ERR_CONFLICT, e.to_string()))?;
@@ -1894,6 +1897,9 @@ fn mutate_repo(
     if let Some(w) = patch.watch_bump {
         repo.watch_bump = w;
     }
+    if repo.url.is_some() {
+        federated_floors_only(repo.realizes.as_deref(), repo.primary)?;
+    }
     Ok(())
 }
 
@@ -2082,6 +2088,28 @@ fn default_watch() -> bool {
     true
 }
 
+/// A remote federated mirror (url-bearing repo) is floors-only. Reject an
+/// attempt to give it a `realizes` binding or `primary` flag with a clear
+/// 400 -- the same invariant `validate_topology` enforces, surfaced early so
+/// the node editor gets a routing error, not a whole-graph conflict.
+fn federated_floors_only(realizes: Option<&str>, primary: bool) -> Result<(), ApiErr> {
+    if realizes.is_some() {
+        return Err(ApiErr::new(
+            StatusCode::BAD_REQUEST,
+            ERR_BAD_REQUEST,
+            "a remote federated mirror (has `url`) is floors-only and cannot `realizes` a registry",
+        ));
+    }
+    if primary {
+        return Err(ApiErr::new(
+            StatusCode::BAD_REQUEST,
+            ERR_BAD_REQUEST,
+            "a remote federated mirror (has `url`) is floors-only and cannot be a `primary` realizer",
+        ));
+    }
+    Ok(())
+}
+
 /// POST /api/v1/layout/repos -- create a stage repo. Gated-create (option
 /// a): the node is created live with routing only and NO signing key -- a
 /// draft that appears in the graph and can be a build target, but cannot
@@ -2104,6 +2132,9 @@ async fn create_repo(
             ERR_CONFLICT,
             format!("stage repo {} already exists", new.name),
         ));
+    }
+    if new.url.is_some() {
+        federated_floors_only(new.realizes.as_deref(), new.primary)?;
     }
     candidate.stage_repos.push(StageRepoConfig {
         name: new.name.clone(),
