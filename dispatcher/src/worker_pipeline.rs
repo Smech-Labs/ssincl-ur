@@ -200,8 +200,20 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     } else {
         Some(run.registry.as_str())
     };
-    let consumed_repos: Vec<PathBuf> =
-        build_registry.map(|r| cfg.consumed_repo_roots(r)).unwrap_or_default();
+    // Overlay closure: the registries this build consumes, resolved via the
+    // consume graph. On a floors-only consumer node the bases are federated
+    // floor repos (no registries, no consumes), so that graph is empty --
+    // fall back to walking the target repo's floor chain, which is the same
+    // closure by a different edge. Canonical builds only: scratch/closure
+    // runs resolve against the closure store + stage-dev, not the chain.
+    let consumed_repos: Vec<PathBuf> = {
+        let via_consume = build_registry.map(|r| cfg.consumed_repo_roots(r)).unwrap_or_default();
+        if via_consume.is_empty() && !scratch {
+            crate::config::floor_chain_roots(&cfg.stage_repos, run.stage_repo.as_str())
+        } else {
+            via_consume
+        }
+    };
 
     // A per-closure store (designer building one closure member against
     // earlier members not yet in stage-dev). When set, the build both

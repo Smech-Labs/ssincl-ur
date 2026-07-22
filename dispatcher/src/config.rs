@@ -616,6 +616,37 @@ pub fn consumed_repo_roots_for(
         .collect()
 }
 
+/// The transitive floor chain of `target_repo`: the repo it floors on
+/// (`buildroot_repo`), then that repo's floor, down to a floorless
+/// foundation -- returned nearest-floor-first as repo roots. This is the
+/// available-package closure a build resolves its deps against on a
+/// floors-only node, where the lower layers are federated floor repos rather
+/// than a registry `consumes` graph: the graph and the chain are parallel
+/// (`common` floors on `base` and consumes it), so walking floors yields the
+/// same closure without needing registries on the consumer.
+///
+/// `target_repo`'s own root is excluded (the build has its own stage/store).
+/// Cycle-guarded: a self/loop floor stops the walk rather than spinning.
+pub fn floor_chain_roots(stage_repos: &[StageRepoConfig], target_repo: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut cur = stage_repos
+        .iter()
+        .find(|s| s.name == target_repo)
+        .and_then(|s| s.buildroot_repo.clone());
+    while let Some(name) = cur {
+        if !seen.insert(name.clone()) {
+            break;
+        }
+        let Some(repo) = stage_repos.iter().find(|s| s.name == name) else {
+            break;
+        };
+        out.push(repo.root.clone());
+        cur = repo.buildroot_repo.clone();
+    }
+    out
+}
+
 /// Every stage repo that realizes `registry` (its `realizes` field), from
 /// bare config slices (so both [`Config`] and the API's `AppState`, which
 /// holds the slices but not a whole `Config`, share one implementation).
@@ -1352,6 +1383,41 @@ mod tests {
                 && !c.stage_repos[0].watch_bump
         );
         assert!(c.validate().is_ok(), "{:?}", c.validate());
+    }
+
+    #[test]
+    fn floor_chain_walks_buildroot_edges_nearest_first() {
+        let mut repos = vec![
+            stage("stage-dev", "/r/stage-dev"),
+            stage("Common", "/r/Common"),
+            stage("Base", "/r/Base"),
+            stage("Buildroot-2.5", "/r/Buildroot-2.5"),
+        ];
+        repos[0].buildroot_repo = Some("Common".into());
+        repos[1].buildroot_repo = Some("Base".into());
+        repos[2].buildroot_repo = Some("Buildroot-2.5".into());
+        // Buildroot-2.5 is floorless (the foundation).
+        let roots = floor_chain_roots(&repos, "stage-dev");
+        assert_eq!(
+            roots,
+            vec![
+                PathBuf::from("/r/Common"),
+                PathBuf::from("/r/Base"),
+                PathBuf::from("/r/Buildroot-2.5"),
+            ]
+        );
+        // A floorless target has an empty closure.
+        assert!(floor_chain_roots(&repos, "Buildroot-2.5").is_empty());
+    }
+
+    #[test]
+    fn floor_chain_is_cycle_guarded() {
+        let mut repos = vec![stage("A", "/r/A"), stage("B", "/r/B")];
+        repos[0].buildroot_repo = Some("B".into());
+        repos[1].buildroot_repo = Some("A".into());
+        // A -> B -> A: the guard stops after visiting each once.
+        let roots = floor_chain_roots(&repos, "A");
+        assert_eq!(roots, vec![PathBuf::from("/r/B"), PathBuf::from("/r/A")]);
     }
 
     #[test]
