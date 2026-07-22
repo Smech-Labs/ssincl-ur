@@ -159,7 +159,13 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         )
         .and_then(|client| client.layout())
         {
-            Ok(view) => Some(view),
+            Ok(view) => {
+                eprintln!(
+                    "designer-api: topology fetched: {} repo(s) for the soname-abi floor chain",
+                    view.repos.len()
+                );
+                Some(view)
+            }
             Err(e) => {
                 eprintln!(
                     "designer-api: topology fetch failed ({e}); soname-abi gate \

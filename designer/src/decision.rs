@@ -227,20 +227,35 @@ pub(crate) fn closure_stage_roots(
         if stack.len() > 1 {
             return stack;
         }
-        // Exactly the target's own stage repo, no consumed overlay: on a
-        // floors-only node the base layers are reachable only through the
-        // floor chain, so append it from the authoritative topology snapshot.
-        // Only fires when a topology is provided (the floors-only node); with
-        // none, the single-root stack is returned unchanged.
-        if stack.len() == 1 {
-            if let (Some(view), Some(target)) = (topology, set.stage_repo_for(closure_registry)) {
-                let floor = floor_chain_roots(view, target);
-                if !floor.is_empty() {
-                    let mut roots = stack;
-                    roots.extend(floor);
-                    return roots;
-                }
+        // At most the target's own stage repo, no consumed overlay: on a
+        // floors-only node the base layers are reachable only through the floor
+        // chain, so append it from the authoritative topology snapshot. Only
+        // fires when a topology is provided (the floors-only node); with none,
+        // the stack is returned unchanged. The target repo name comes from the
+        // registry's declared stage_repo, or -- when a registry declares none
+        // and relies on the global scratch repo (stack is then empty) -- from
+        // the scratch root's own directory name.
+        let target = set
+            .stage_repo_for(closure_registry)
+            .map(str::to_string)
+            .or_else(|| {
+                scratch_stage_repo_root
+                    .and_then(Path::file_name)
+                    .map(|s| s.to_string_lossy().into_owned())
+            });
+        if let (Some(view), Some(target)) = (topology, target) {
+            let floor = floor_chain_roots(view, &target);
+            if !floor.is_empty() {
+                let mut roots: Vec<PathBuf> = if stack.is_empty() {
+                    scratch_stage_repo_root.map(Path::to_path_buf).into_iter().collect()
+                } else {
+                    stack
+                };
+                roots.extend(floor);
+                return roots;
             }
+        }
+        if !stack.is_empty() {
             return stack;
         }
     }
