@@ -26,6 +26,7 @@
      different axis (who held the token), so they are not vars here. */
   --c-repo:     #0f5a2a;   /* dark green */
   --c-registry: #2fa64f;   /* green, lighter than repo */
+  --c-remote:   #0a8fa5;   /* cyan -- federated (synced remote) repo */
   --c-package:  var(--link); /* blue */
   --c-subpkg:   #3d7bff;   /* blue, slightly lighter than the main package */
   --c-recipe:   #6aa3f5;   /* light blue */
@@ -370,6 +371,12 @@ nav a:hover { text-decoration: underline; }
   border-color: var(--c-repo);
   border-radius: 3px;
 }
+/* A federated (synced remote) repo reads as cyan at a glance -- more classes
+   than .topo-node.repo, so this wins on specificity. */
+.topo-node.repo.federated {
+  background: rgba(10, 143, 165, 0.16);
+  border-color: var(--c-remote);
+}
 
 /* The name carries the node's class; nothing else needs to. */
 .topo-node .topo-name {
@@ -381,6 +388,7 @@ nav a:hover { text-decoration: underline; }
   text-overflow: ellipsis;
 }
 .topo-node.repo .topo-name { color: var(--c-repo); }
+.topo-node.repo.federated .topo-name { color: var(--c-remote); }
 .topo-node.registry .topo-name { color: var(--c-registry); }
 /* Must follow the per-type rules: same specificity, so source order decides
    whether the selection ring or the type border owns border-color. */
@@ -452,9 +460,9 @@ nav a:hover { text-decoration: underline; }
   border-color: var(--c-registry);
 }
 .topo-badge.federated {
-  background: var(--link);
+  background: var(--c-remote);
   color: #fff;
-  border-color: var(--link);
+  border-color: var(--c-remote);
 }
 .topo-badge.kind-seed { color: var(--warn); }
 .topo-badge.signed { color: var(--ok); }

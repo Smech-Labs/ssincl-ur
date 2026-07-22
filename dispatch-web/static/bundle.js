@@ -13583,7 +13583,7 @@
     const w = r.watch || { upstream: true, cve: true, bump: true };
     return h(
       "div",
-      { class: "topo-node repo", style: `left:${x}px;top:${y}px` },
+      { class: `topo-node repo${fed ? " federated" : ""}`, style: `left:${x}px;top:${y}px` },
       h("div", { class: "topo-name" }, r.name),
       h(
         "div",
