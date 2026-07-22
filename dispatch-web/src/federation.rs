@@ -81,6 +81,27 @@ struct StageRepoLite {
     name: String,
     #[serde(default)]
     buildroot_repo: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+/// The names of every federated (url-bearing) stage repo declared in
+/// `dispatch.toml`, sorted. Best-effort: an unreadable or unparseable config
+/// yields an empty list. Shared by every view that colors a repo name by
+/// whether it is a synced remote base rather than a local one.
+pub fn federated_repo_names(dispatch_config: Option<&Path>) -> Vec<String> {
+    let cfg = dispatch_config
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| toml::from_str::<DispatchTomlLite>(&t).ok())
+        .unwrap_or_default();
+    let mut names: Vec<String> = cfg
+        .stage_repos
+        .into_iter()
+        .filter(|s| s.url.is_some())
+        .map(|s| s.name)
+        .collect();
+    names.sort();
+    names
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -303,5 +324,29 @@ mod tests {
         assert_eq!(c.iter().map(|x| x.floored_by.as_str()).collect::<Vec<_>>(), ["Common"]);
         // A base nothing floors on has no consumers.
         assert!(derive_consumers("stage-dev", &cfg).is_empty());
+    }
+
+    #[test]
+    fn federated_repo_names_lists_url_bearing_repos_sorted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("dispatch.toml");
+        std::fs::write(
+            &cfg,
+            r#"
+            [[stage_repos]]
+            name = "Common"
+            url = "http://peer:8082/Common/"
+            [[stage_repos]]
+            name = "Base"
+            url = "http://peer:8082/Base/"
+            [[stage_repos]]
+            name = "stage-dev"
+            "#,
+        )
+        .unwrap();
+        // Only the url-bearing repos, sorted; the local stage-dev is excluded.
+        assert_eq!(federated_repo_names(Some(&cfg)), vec!["Base", "Common"]);
+        // No config -> empty, not a panic.
+        assert!(federated_repo_names(None).is_empty());
     }
 }

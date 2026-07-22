@@ -1045,6 +1045,7 @@ pre.log {
 .id-package       { color: var(--c-package); }
 .id-subpkg        { color: var(--c-subpkg); }
 .id-repo          { color: var(--c-repo); }
+.id-repo.remote   { color: var(--c-remote); }
 .id-registry      { color: var(--c-registry); }
 .id-closure       { color: var(--c-closure); }
 a.id-subpkg.active { font-weight: bold; }

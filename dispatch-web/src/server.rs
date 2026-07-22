@@ -448,6 +448,7 @@ fn router(
         .with_state(local_stages);
     let local_fed = Router::new()
         .route("/local/federation", get(serve_local_federation))
+        .route("/local/federated-repos", get(serve_local_federated_repos))
         .with_state(local_federation);
     let local_tst = Router::new()
         .route("/local/trust", get(serve_local_trust))
@@ -1365,6 +1366,17 @@ async fn serve_local_federation(State(lf): State<LocalFederation>) -> Response {
         lf.dispatch_config.as_deref().map(|p| p.as_path()),
     );
     json_ok(&view)
+}
+
+/// GET /local/federated-repos -- the names of every federated (url-bearing)
+/// stage repo, so the SPA can color a repo name as a synced remote base
+/// (cyan) rather than a local repo (green) wherever it appears. One shared
+/// source of truth read from `dispatch.toml`; empty when none are consumed.
+async fn serve_local_federated_repos(State(lf): State<LocalFederation>) -> Response {
+    let names = crate::federation::federated_repo_names(
+        lf.dispatch_config.as_deref().map(|p| p.as_path()),
+    );
+    json_ok(&serde_json::json!({ "names": names }))
 }
 
 #[derive(Debug, Deserialize)]

@@ -190,6 +190,30 @@
     return json;
   }
 
+  // The set of federated (synced remote) repo names, from
+  // /local/federated-repos. Loaded once and cached: a view that renders repo
+  // names awaits `ensureFederated()` before painting, then `isFederated(name)`
+  // decides whether the name gets the cyan `remote` id-repo colour. A repo
+  // that is not federated (or an instance consuming none) stays local-green.
+  let _fedRepos = null;
+  async function ensureFederated() {
+    if (_fedRepos) return _fedRepos;
+    try {
+      const d = await apiGet("/local/federated-repos");
+      _fedRepos = new Set((d && d.names) || []);
+    } catch (_e) {
+      _fedRepos = new Set();
+    }
+    return _fedRepos;
+  }
+  function isFederated(name) {
+    return !!_fedRepos && _fedRepos.has(name);
+  }
+  // The id-repo class for a repo name, cyan `remote` when federated.
+  function repoIdClass(name) {
+    return isFederated(name) ? "id-repo remote" : "id-repo";
+  }
+
   // DELETE a dispatcher endpoint, carrying the operator's pasted token
   // as the bearer. Unlike the tokenless /local/* reads, the proxy only
   // injects its read-only viewer token when the browser sends none --
@@ -4734,7 +4758,7 @@
                         null,
                         h("span", { class: "id-recipe" }, c.role),
                         " -> ",
-                        h("span", { class: "id-repo" }, c.floored_by),
+                        h("span", { class: repoIdClass(c.floored_by) }, c.floored_by),
                       ),
                     )
                   : h(
@@ -4853,7 +4877,10 @@
                   s.buildroot_repo
                     ? h(
                         "a",
-                        { class: "id-repo", href: `#/repos/${encodeURIComponent(s.buildroot_repo)}` },
+                        {
+                          class: repoIdClass(s.buildroot_repo),
+                          href: `#/repos/${encodeURIComponent(s.buildroot_repo)}`,
+                        },
                         s.buildroot_label,
                       )
                     : s.buildroot_label,
@@ -9635,7 +9662,7 @@
                   ? h("span", { class: "fg-mute" }, r.name)
                   : h(
                       "a",
-                      { class: "id-repo", href: repoHref(r.name) },
+                      { class: repoIdClass(r.name), href: repoHref(r.name) },
                       r.name,
                     ),
               ),
@@ -9677,7 +9704,7 @@
         null,
         h("a", { href: "#/repos" }, "repos"),
         " / ",
-        name,
+        h("span", { class: repoIdClass(name) }, name),
       ),
     );
     const slot = h("div");
@@ -12438,6 +12465,10 @@
       main.appendChild(renderLoading());
     }
 
+    // Populate the federated-repo set once (cached) before any view paints, so
+    // every id-repo name can be coloured cyan-if-remote synchronously.
+    await ensureFederated();
+
     const raw = window.location.hash.replace(/^#\/?/, "");
     const [pathStr, queryStr] = raw.split("?", 2);
     const parts = pathStr.split("/").filter(Boolean);
@@ -12808,12 +12839,12 @@
           ? h(
               "a",
               {
-                class: "search-repo-tag id-repo",
+                class: `search-repo-tag ${repoIdClass(hit.repo)}`,
                 href: `#/repos/${encodeURIComponent(hit.repo)}`,
               },
               hit.repo,
             )
-          : h("span", { class: "search-repo-tag id-repo" }, hit.repo)
+          : h("span", { class: `search-repo-tag ${repoIdClass(hit.repo)}` }, hit.repo)
         : null;
       return g.kind === "package"
         ? h("li", { class: "search-hit" }, h("span", { class: "search-text" }, pkgEl), repoEl)
