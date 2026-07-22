@@ -6,7 +6,6 @@
 //!
 //! ```toml
 //! # <data-root>/config/bump-watcher.toml
-//! closure_prefix  = "abi-rebuilds"   # per-layer closure = "<prefix>-<registry>"
 //! interval_secs   = 900
 //! floor           = "Buildroot-1.5"  # optional repo name under <root>/repo/
 //! designer_mcp    = "/abs/path/designer-mcp"  # optional; default: sibling of this exe
@@ -17,8 +16,10 @@
 //! `dispatch.toml`: every release-mode registry becomes a layer whose
 //! canonical recipe root is the registry's `local_path`, whose provider
 //! repo is the registry's primary realizing stage repo root, and whose
-//! closure is `<closure_prefix>-<registry>`. Bootstrap registries (Fedora-seed
-//! floors) are skipped -- their winners are not ours to ABI-reconcile.
+//! closure is the registry's topology `closure` (default `<name>-bumps`) --
+//! the same per-target route the upstream/cve watchers use. Bootstrap
+//! registries (Fedora-seed floors) are skipped -- their winners are not ours
+//! to ABI-reconcile.
 //!
 //! An explicit `[[layer]]` list overrides discovery entirely, for an
 //! operator who wants to pin or restrict the watched set:
@@ -48,7 +49,6 @@ pub struct Resolved {
 
 #[derive(Debug, Default, Deserialize)]
 struct FileConfig {
-    closure_prefix: Option<String>,
     interval_secs: Option<u64>,
     floor: Option<String>,
     designer_mcp: Option<String>,
@@ -81,6 +81,10 @@ struct DispatchRegistry {
     local_path: PathBuf,
     #[serde(default = "default_release_mode")]
     default_mode: String,
+    /// Mirrors dispatcher `RegistryConfig::closure`: the closure this
+    /// registry's bumps route into. Absent -> the default `<name>-bumps`.
+    #[serde(default)]
+    closure: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -119,7 +123,6 @@ fn anchor(root: &Path, p: &Path) -> PathBuf {
 /// stage repo is skipped with a note rather than erroring the whole sweep.
 fn discover_layers(
     layout: &Layout,
-    prefix: &str,
     explicit_dispatch: Option<&Path>,
 ) -> Result<Vec<Layer>, String> {
     let path = explicit_dispatch
@@ -165,7 +168,9 @@ fn discover_layers(
             registry_root: anchor(root, &reg.local_path),
             registry_name: reg.name.clone(),
             repo: anchor(root, &sr.root),
-            closure: format!("{prefix}-{}", reg.name),
+            // Per-target closure from the topology, defaulting to <name>-bumps
+            // -- the same route upstream/cve bumps for this registry take.
+            closure: reg.closure.clone().unwrap_or_else(|| format!("{}-bumps", reg.name)),
         });
     }
     if layers.is_empty() {
@@ -196,16 +201,17 @@ pub fn resolve(
         Err(e) => return Err(format!("read {}: {e}", path.display())),
     };
 
-    let prefix = file.closure_prefix.as_deref().unwrap_or("abi-rebuilds");
     let layers = if file.layer.is_empty() {
-        discover_layers(layout, prefix, file.dispatch_config.as_deref().map(Path::new))?
+        discover_layers(layout, file.dispatch_config.as_deref().map(Path::new))?
     } else {
         file.layer
             .into_iter()
             .map(|l| Layer {
                 registry_root: layout.recipes().join(&l.registry),
                 repo: layout.repo().join(&l.repo),
-                closure: l.closure.unwrap_or_else(|| format!("{prefix}-{}", l.registry)),
+                // Default to the per-target <name>-bumps, matching discovery
+                // and the other watchers; an explicit `closure` still wins.
+                closure: l.closure.unwrap_or_else(|| format!("{}-bumps", l.registry)),
                 registry_name: l.registry,
             })
             .collect()
@@ -273,7 +279,7 @@ mod tests {
         assert_eq!(names, vec!["base", "common"]);
         assert_eq!(r.reconciler.layers[0].registry_root, root.path().join("recipes/base"));
         assert_eq!(r.reconciler.layers[0].repo, root.path().join("repo/Base"));
-        assert_eq!(r.reconciler.layers[0].closure, "abi-rebuilds-base");
+        assert_eq!(r.reconciler.layers[0].closure, "base-bumps");
         assert_eq!(r.reconciler.layers[1].repo, root.path().join("repo/Common"));
         assert_eq!(r.db_path, root.path().join("state/bump-watcher/state.db"));
         assert_eq!(r.designer_command, vec!["designer-mcp", "serve", &root.path().display().to_string()]);
@@ -383,7 +389,7 @@ mod tests {
         assert_eq!(r.interval, Duration::from_secs(120));
         assert_eq!(r.reconciler.floor, Some(root.path().join("repo/Buildroot-1.5")));
         assert_eq!(r.designer_command[0], "/opt/designer-mcp");
-        assert_eq!(r.reconciler.layers[0].closure, "abi-base"); // prefix applied
+        assert_eq!(r.reconciler.layers[0].closure, "base-bumps"); // default <name>-bumps
         assert_eq!(r.reconciler.layers[1].closure, "custom"); // explicit override
     }
 }
