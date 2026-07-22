@@ -4734,10 +4734,7 @@
                         null,
                         h("span", { class: "id-recipe" }, c.role),
                         " -> ",
-                        h("span", { class: "id-registry" }, c.registry),
-                        ...(c.output_stage
-                          ? [" -> ", h("span", { class: "id-repo" }, c.output_stage)]
-                          : []),
+                        h("span", { class: "id-repo" }, c.floored_by),
                       ),
                     )
                   : h(

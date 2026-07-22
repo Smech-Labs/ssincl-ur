@@ -60,44 +60,27 @@ pub struct FederationBaseView {
 /// One "floors on this base" relation, for the topology display.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Consumer {
-    /// The recipe registry whose builds floor on this base.
-    pub registry: String,
-    /// The stage repo those builds publish into (the registry's primary
-    /// realizing repo), or empty if none is declared.
-    pub output_stage: String,
-    /// Relation kind (currently always "floor").
+    /// The stage repo that floors on this base (its `buildroot_repo` names it).
+    pub floored_by: String,
+    /// Relation kind (always "floor" -- a federated base is floors-only).
     pub role: String,
 }
 
-/// Lightweight `dispatch.toml` shape -- only the fields needed to derive
-/// consume/floor relations. Unknown fields are ignored.
+/// Lightweight `dispatch.toml` shape -- only the fields needed to derive the
+/// floor relations. Unknown fields (registries, etc.) are ignored.
 #[derive(Debug, Default, Deserialize)]
 struct DispatchTomlLite {
     #[serde(default, alias = "default_buildroot_repo")]
     scratch_buildroot_repo: String,
     #[serde(default)]
-    registries: Vec<RegistryLite>,
-    #[serde(default)]
     stage_repos: Vec<StageRepoLite>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RegistryLite {
-    name: String,
-    #[serde(default)]
-    buildroot_repo: Option<String>,
-    /// Registries whose published repos this one layers as overlays.
-    #[serde(default)]
-    consumes: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct StageRepoLite {
     name: String,
     #[serde(default)]
-    realizes: Option<String>,
-    #[serde(default)]
-    primary: bool,
+    buildroot_repo: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -146,74 +129,22 @@ pub fn load_view(
     }
 }
 
-/// How `base_name` ties into the build topology:
-///  - `floor`: a registry whose effective buildroot repo IS this base.
-///  - `overlay`: a registry that (transitively) `consumes` the registry this
-///    base realizes, so this base's packages layer above that build's floor.
+/// The repos that floor on `base_name` -- the floors-only relation. A
+/// federated base is consumed purely as a floor: a stage repo whose
+/// `buildroot_repo` names this base floors on it. (The old overlay relation
+/// keyed off the base realizing a registry, and the floor relation off a
+/// registry-level `buildroot_repo`; a floors-only federated base realizes
+/// nothing and registries carry no floor, so both are gone -- floor edges are
+/// repo->repo now.)
 fn derive_consumers(base_name: &str, cfg: &DispatchTomlLite) -> Vec<Consumer> {
-    let mut out = Vec::new();
-    // Floor relations: a registry that EXPLICITLY floors on this base. The
-    // implicit "everything defaults to scratch_buildroot_repo" case is shown
-    // by the `default_buildroot` flag instead, so consumable-only stub
-    // registries (no buildroot_repo, no builds) don't add noise here.
-    for reg in &cfg.registries {
-        if reg.buildroot_repo.as_deref() == Some(base_name) {
-            out.push(Consumer {
-                registry: reg.name.clone(),
-                output_stage: primary_stage_of(&reg.name, cfg),
-                role: "floor".to_string(),
-            });
-        }
-    }
-    // Overlay relations: base_name's stage repo realizes a registry; any
-    // registry that transitively consumes that registry overlays this base.
-    if let Some(realized) = cfg
-        .stage_repos
-        .iter()
-        .find(|s| s.name == base_name)
-        .and_then(|s| s.realizes.clone())
-    {
-        for reg in &cfg.registries {
-            if reg.name != realized && registry_reaches(&reg.name, &realized, &cfg.registries) {
-                out.push(Consumer {
-                    registry: reg.name.clone(),
-                    output_stage: primary_stage_of(&reg.name, cfg),
-                    role: "overlay".to_string(),
-                });
-            }
-        }
-    }
-    out
-}
-
-/// The primary realizing stage repo of `registry` (its build output), or "".
-fn primary_stage_of(registry: &str, cfg: &DispatchTomlLite) -> String {
     cfg.stage_repos
         .iter()
-        .find(|s| s.primary && s.realizes.as_deref() == Some(registry))
-        .map(|s| s.name.clone())
-        .unwrap_or_default()
-}
-
-/// Does `from` reach `target` by following `consumes` edges (DFS)?
-fn registry_reaches(from: &str, target: &str, registries: &[RegistryLite]) -> bool {
-    let mut stack = vec![from.to_string()];
-    let mut seen = std::collections::BTreeSet::new();
-    while let Some(cur) = stack.pop() {
-        if !seen.insert(cur.clone()) {
-            continue;
-        }
-        let Some(reg) = registries.iter().find(|r| r.name == cur) else {
-            continue;
-        };
-        for c in &reg.consumes {
-            if c == target {
-                return true;
-            }
-            stack.push(c.clone());
-        }
-    }
-    false
+        .filter(|s| s.buildroot_repo.as_deref() == Some(base_name))
+        .map(|s| Consumer {
+            floored_by: s.name.clone(),
+            role: "floor".to_string(),
+        })
+        .collect()
 }
 
 fn load_base(dir: &Path, cfg: &DispatchTomlLite) -> FederationBaseView {
@@ -344,5 +275,33 @@ mod tests {
         let view = load_view(None, None, None);
         assert!(view.bases.is_empty());
         assert_eq!(view.cache.blobs, 0);
+    }
+
+    #[test]
+    fn derive_consumers_lists_repos_that_floor_on_the_base() {
+        let cfg: DispatchTomlLite = toml::from_str(
+            r#"
+            [[stage_repos]]
+            name = "Base"
+            buildroot_repo = "Buildroot-2.5"
+            [[stage_repos]]
+            name = "Common"
+            buildroot_repo = "Base"
+            [[stage_repos]]
+            name = "stage-dev"
+            buildroot_repo = "Common"
+            "#,
+        )
+        .unwrap();
+        // Base floors on Buildroot-2.5; nothing else does.
+        let c = derive_consumers("Buildroot-2.5", &cfg);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].floored_by, "Base");
+        assert_eq!(c[0].role, "floor");
+        // Common floors on Base.
+        let c = derive_consumers("Base", &cfg);
+        assert_eq!(c.iter().map(|x| x.floored_by.as_str()).collect::<Vec<_>>(), ["Common"]);
+        // A base nothing floors on has no consumers.
+        assert!(derive_consumers("stage-dev", &cfg).is_empty());
     }
 }
