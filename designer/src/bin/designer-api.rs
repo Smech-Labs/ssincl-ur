@@ -146,6 +146,30 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         let _ = std::fs::create_dir_all(parent);
     }
 
+    // The dispatcher's topology snapshot, for the soname-abi promotion gate's
+    // floor-chain resolution on a floors-only node. Best-effort: a fetch
+    // failure logs and falls back to the consume-graph behaviour rather than
+    // refusing to start. Fetched at startup; a live floor-chain edit needs a
+    // designer-api restart to be reflected (deliberate topology edits are
+    // infrequent -- a live refresh is a future improvement).
+    let topology = config.as_ref().and_then(|c| {
+        match designer::dispatcher::DispatcherClient::from_token_source(
+            &c.dispatcher_socket,
+            &c.dispatcher_token,
+        )
+        .and_then(|client| client.layout())
+        {
+            Ok(view) => Some(view),
+            Err(e) => {
+                eprintln!(
+                    "designer-api: topology fetch failed ({e}); soname-abi gate \
+                     falls back to the consume-graph overlay stack"
+                );
+                None
+            }
+        }
+    });
+
     let state = Arc::new(ApiState {
         journal: Mutex::new(journal),
         verifier,
@@ -158,6 +182,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         scratch_root,
         stage_repo,
         data_dirs: Some(dirs.clone()),
+        topology,
     });
 
     eprintln!(

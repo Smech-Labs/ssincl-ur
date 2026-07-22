@@ -140,6 +140,20 @@ impl DispatcherClient {
         Ok(jobs)
     }
 
+    /// Fetch the dispatcher's authoritative topology (`GET /api/v1/layout`)
+    /// as the designer's floor-chain source. Deserializes only the repo nodes
+    /// the soname-abi promotion gate needs (name / root / buildroot_repo);
+    /// registries and other layout fields are ignored. On a floors-only node
+    /// this is how the gate learns the floor chain the designer's own consume
+    /// graph no longer carries.
+    pub fn layout(&self) -> Result<crate::decision::TopologyView, Error> {
+        let (status, bytes) = self.get("/api/v1/layout")?;
+        if !(200..300).contains(&status) {
+            return Err(self.api_error(status, &bytes));
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
     /// Inspect one job by id.
     pub fn get_job(&self, job_id: &JobId) -> Result<Job, Error> {
         let url = format!("/api/v1/jobs/{}", url_encode(job_id.as_str()));

@@ -1000,7 +1000,7 @@ fn approve_proposal(
             Err(e) => return format!("approve failed: {e}"),
         };
     let stage_roots =
-        crate::decision::abi_gate_stage_roots(registry_set, &registry_name, stage_root);
+        crate::decision::abi_gate_stage_roots(registry_set, &registry_name, stage_root, None);
     let gate = crate::promote::AbiGate {
         data_dirs: dirs,
         stage_roots: &stage_roots,

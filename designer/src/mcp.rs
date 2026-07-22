@@ -178,6 +178,7 @@ impl<'a> Context<'a> {
             // MCP rejects Approve (promotion is human-only over HTTP), so the
             // soname-abi gate never runs here; no stage repo needed.
             scratch_stage_repo_root: None,
+            topology: None,
         }
     }
 }
@@ -1974,6 +1975,7 @@ fn tool_target_abandon(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
                 &ctx.registry_set,
                 closure.registry.as_deref(),
                 ctx.scratch_stage_repo_root.as_deref(),
+                None,
             );
             let _ = crate::reap::reconcile_store(dirs, ctx.journal, &closure.name, &roots);
         }

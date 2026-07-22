@@ -924,7 +924,7 @@ impl Runner {
         // base forever.
         let scratch = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
         let stage_roots =
-            crate::decision::closure_stage_roots(&set, closure.registry.as_deref(), scratch);
+            crate::decision::closure_stage_roots(&set, closure.registry.as_deref(), scratch, None);
         for t in self.journal.all_targets_in_closure(&closure.id)? {
             if t.state == TargetState::Abandoned {
                 continue;
@@ -989,7 +989,7 @@ impl Runner {
             .and_then(|c| c.registry);
         let set = self.config.registry_set();
         let stage_roots =
-            crate::decision::closure_stage_roots(&set, closure_registry.as_deref(), scratch);
+            crate::decision::closure_stage_roots(&set, closure_registry.as_deref(), scratch, None);
         let mut dep_names = crate::closure::read_build_deps_needed(recipe_path);
         dep_names.extend(crate::closure::read_build_deps_host_only(recipe_path));
 
@@ -1666,7 +1666,7 @@ impl Runner {
         let scratch = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
         let set = self.config.registry_set();
         let roots =
-            crate::decision::closure_stage_roots(&set, closure.registry.as_deref(), scratch);
+            crate::decision::closure_stage_roots(&set, closure.registry.as_deref(), scratch, None);
         let out =
             crate::reap::reconcile_store(&self.dirs, &self.journal, &closure.name, &roots)?;
         if out.builds_reaped > 0 || out.blobs_reaped > 0 {
@@ -7710,6 +7710,7 @@ ar cru libbz2.a blocksort.o huffman.o
             data_dirs: None,
             registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
+            topology: None,
         };
         crate::decision::resolve_block(
             &ctx,

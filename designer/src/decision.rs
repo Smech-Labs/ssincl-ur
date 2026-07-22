@@ -47,6 +47,59 @@ pub struct DecisionCtx<'a> {
     /// Canonical `dev` stage repo root (`Config::scratch_stage_repo_root`),
     /// for the soname-abi promotion gate to read what dev provides.
     pub scratch_stage_repo_root: Option<PathBuf>,
+    /// The dispatcher's authoritative topology (`GET /api/v1/layout`),
+    /// fetched by the adapter edge and handed in so the overlay-stack
+    /// resolution stays pure. On a floors-only node the designer's own
+    /// consume graph is empty, so the soname-abi (and promoted-member
+    /// deference) gates resolve their overlay stack from this snapshot's
+    /// floor chain instead. `None` preserves the pre-floor-chain behaviour
+    /// (consume-graph stack, then the single scratch root).
+    pub topology: Option<TopologyView>,
+}
+
+/// A lightweight, deserialized slice of the dispatcher's `/api/v1/layout`
+/// snapshot: the repo nodes' name, on-disk root, and floor edge. The decide
+/// edges fetch this once and hand it to [`DecisionCtx`]; the gate walks it as
+/// pure computation, so overlay resolution reads the authoritative topology
+/// (floor chain included) rather than the designer's own consume-graph model,
+/// which is empty on a floors-only node. Extra layout fields are ignored.
+/// See `docs/design/topology-store.md`.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct TopologyView {
+    #[serde(default)]
+    pub repos: Vec<TopologyRepo>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct TopologyRepo {
+    pub name: String,
+    pub root: PathBuf,
+    #[serde(default)]
+    pub buildroot_repo: Option<String>,
+}
+
+/// The transitive floor chain of `target_repo` as on-disk roots, nearest
+/// first, read from the dispatcher topology `view`: the repo it floors on,
+/// then that repo's floor, down to a floorless foundation. This is the same
+/// walk as the dispatcher's `config::floor_chain_roots`, over the
+/// authoritative snapshot. `target_repo`'s own root is excluded (the caller
+/// supplies it). Cycle-guarded: a self/loop floor stops rather than spins.
+pub(crate) fn floor_chain_roots(view: &TopologyView, target_repo: &str) -> Vec<PathBuf> {
+    let by_name = |n: &str| view.repos.iter().find(|r| r.name == n);
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut cur = by_name(target_repo).and_then(|r| r.buildroot_repo.clone());
+    while let Some(name) = cur {
+        if !seen.insert(name.clone()) {
+            break;
+        }
+        let Some(repo) = by_name(&name) else {
+            break;
+        };
+        out.push(repo.root.clone());
+        cur = repo.buildroot_repo.clone();
+    }
+    out
 }
 
 impl DecisionCtx<'_> {
@@ -144,8 +197,9 @@ pub(crate) fn abi_gate_stage_roots(
     set: &RegistrySet,
     registry_name: &str,
     scratch_stage_repo_root: Option<&Path>,
+    topology: Option<&TopologyView>,
 ) -> Vec<PathBuf> {
-    closure_stage_roots(set, Some(registry_name), scratch_stage_repo_root)
+    closure_stage_roots(set, Some(registry_name), scratch_stage_repo_root, topology)
 }
 
 /// Stage-repo overlay roots for a closure in `closure_registry` (`None` = the
@@ -163,10 +217,30 @@ pub(crate) fn closure_stage_roots(
     set: &RegistrySet,
     closure_registry: Option<&str>,
     scratch_stage_repo_root: Option<&Path>,
+    topology: Option<&TopologyView>,
 ) -> Vec<PathBuf> {
     if let Some(repo_dir) = scratch_stage_repo_root.and_then(Path::parent) {
         let stack = set.stage_repo_stack_roots(closure_registry, repo_dir);
-        if !stack.is_empty() {
+        // More than one entry means the consume graph produced real overlays
+        // (the target plus consumed registries' stage repos) -- authoritative,
+        // used verbatim. This is the publisher path; it is never touched.
+        if stack.len() > 1 {
+            return stack;
+        }
+        // Exactly the target's own stage repo, no consumed overlay: on a
+        // floors-only node the base layers are reachable only through the
+        // floor chain, so append it from the authoritative topology snapshot.
+        // Only fires when a topology is provided (the floors-only node); with
+        // none, the single-root stack is returned unchanged.
+        if stack.len() == 1 {
+            if let (Some(view), Some(target)) = (topology, set.stage_repo_for(closure_registry)) {
+                let floor = floor_chain_roots(view, target);
+                if !floor.is_empty() {
+                    let mut roots = stack;
+                    roots.extend(floor);
+                    return roots;
+                }
+            }
             return stack;
         }
     }
@@ -204,6 +278,7 @@ pub fn decide_proposal(
                 &ctx.registry_set,
                 &registry_name,
                 ctx.scratch_stage_repo_root.as_deref(),
+                ctx.topology.as_ref(),
             );
             let gate = crate::promote::AbiGate {
                 data_dirs: ctx.data_dirs,
@@ -653,11 +728,11 @@ mod tests {
         let set = RegistrySet::single("base", "/data/recipes/base");
         let global = Path::new("/data/repo/Base");
         assert_eq!(
-            abi_gate_stage_roots(&set, "base", Some(global)),
+            abi_gate_stage_roots(&set, "base", Some(global), None),
             vec![PathBuf::from("/data/repo/Base")]
         );
         // No root configured at all -> empty (gate no-ops).
-        assert!(abi_gate_stage_roots(&set, "base", None).is_empty());
+        assert!(abi_gate_stage_roots(&set, "base", None, None).is_empty());
     }
 
     #[test]
@@ -683,9 +758,85 @@ mod tests {
         ];
         let set = cfg.registry_set();
         assert_eq!(
-            abi_gate_stage_roots(&set, "common", Some(Path::new("/data/repo/Base"))),
+            abi_gate_stage_roots(&set, "common", Some(Path::new("/data/repo/Base")), None),
             vec![PathBuf::from("/data/repo/Common"), PathBuf::from("/data/repo/Base")]
         );
+    }
+
+    #[test]
+    fn abi_gate_falls_back_to_the_floor_chain_when_the_consume_graph_is_empty() {
+        // A floors-only node: `dev` realizes/consumes nothing in the designer
+        // config, so the consume-graph stack is empty. The gate must instead
+        // walk the dispatcher topology's floor chain from `dev`'s stage repo
+        // (stage-dev -> Common -> Base -> Buildroot-2.5) -- the exact iw/libnl
+        // shape, where libnl lives in Base, unreachable via the consume graph.
+        let mut cfg = crate::config::Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.canonical_registry_name = None;
+        cfg.registries = vec![crate::config::RegistryRoot {
+            name: "dev".into(),
+            root: "/data/recipes/dev".into(),
+            stage_repo: Some("stage-dev".into()),
+            ..Default::default()
+        }];
+        let set = cfg.registry_set();
+        let topo = TopologyView {
+            repos: vec![
+                TopologyRepo {
+                    name: "stage-dev".into(),
+                    root: "/data/repo/stage-dev".into(),
+                    buildroot_repo: Some("Common".into()),
+                },
+                TopologyRepo {
+                    name: "Common".into(),
+                    root: "/data/repo/Common".into(),
+                    buildroot_repo: Some("Base".into()),
+                },
+                TopologyRepo {
+                    name: "Base".into(),
+                    root: "/data/repo/Base".into(),
+                    buildroot_repo: Some("Buildroot-2.5".into()),
+                },
+                TopologyRepo {
+                    name: "Buildroot-2.5".into(),
+                    root: "/data/repo/Buildroot-2.5".into(),
+                    buildroot_repo: None,
+                },
+            ],
+        };
+        let dev_root = Path::new("/data/repo/stage-dev");
+        // Without topology: only stage-dev (the bug).
+        assert_eq!(
+            abi_gate_stage_roots(&set, "dev", Some(dev_root), None),
+            vec![PathBuf::from("/data/repo/stage-dev")]
+        );
+        // With topology: the target plus its whole floor chain.
+        assert_eq!(
+            abi_gate_stage_roots(&set, "dev", Some(dev_root), Some(&topo)),
+            vec![
+                PathBuf::from("/data/repo/stage-dev"),
+                PathBuf::from("/data/repo/Common"),
+                PathBuf::from("/data/repo/Base"),
+                PathBuf::from("/data/repo/Buildroot-2.5"),
+            ]
+        );
+    }
+
+    #[test]
+    fn floor_chain_roots_walks_and_cycle_guards() {
+        let topo = TopologyView {
+            repos: vec![
+                TopologyRepo { name: "A".into(), root: "/r/A".into(), buildroot_repo: Some("B".into()) },
+                TopologyRepo { name: "B".into(), root: "/r/B".into(), buildroot_repo: Some("A".into()) },
+            ],
+        };
+        // A -> B -> A: each visited once, then the guard stops.
+        assert_eq!(
+            floor_chain_roots(&topo, "A"),
+            vec![PathBuf::from("/r/B"), PathBuf::from("/r/A")]
+        );
+        // Unknown target -> empty.
+        assert!(floor_chain_roots(&topo, "Z").is_empty());
     }
 
     #[test]
@@ -713,18 +864,18 @@ mod tests {
         let set = cfg.registry_set();
         let global = Some(Path::new("/data/repo/Base"));
         assert_eq!(
-            closure_stage_roots(&set, None, global),
+            closure_stage_roots(&set, None, global, None),
             vec![PathBuf::from("/data/repo/Base")],
             "None -> default registry (base) stage repo"
         );
         assert_eq!(
-            closure_stage_roots(&set, Some("common"), global),
+            closure_stage_roots(&set, Some("common"), global, None),
             vec![PathBuf::from("/data/repo/Common"), PathBuf::from("/data/repo/Base")]
         );
         // Legacy single-registry: no overlay declared -> the single global root.
         let plain = crate::config::Config::default_for_init().registry_set();
         assert_eq!(
-            closure_stage_roots(&plain, Some("common"), global),
+            closure_stage_roots(&plain, Some("common"), global, None),
             vec![PathBuf::from("/data/repo/Base")]
         );
     }
@@ -736,6 +887,7 @@ mod tests {
             data_dirs: None,
             registry_set: RegistrySet::default(),
             scratch_stage_repo_root: None,
+            topology: None,
         }
     }
 
