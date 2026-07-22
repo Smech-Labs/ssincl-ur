@@ -858,6 +858,24 @@ pub struct RegistryConfig {
     /// registry it sits on top of. Empty for a root registry.
     #[serde(default)]
     pub consumes: registry_graph::Consumes,
+    /// The designer closure that watcher-filed candidates for THIS registry
+    /// route into -- upstream bumps, CVE bumps, ABI rebuilds. A bump for a
+    /// recipe in this registry lands here, never in a consumed registry's
+    /// closure (a `common` recipe's bump must target `common`, not `base`).
+    /// A watcher resolves it via the watched repo's `realizes` edge:
+    /// repo -> registry -> this closure. Absent means the default
+    /// `<name>-bumps`, so a fresh registry routes out of the box; set it
+    /// explicitly to match an existing closure name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure: Option<String>,
+}
+
+impl RegistryConfig {
+    /// The closure watcher-filed candidates for this registry route into:
+    /// the explicit [`closure`](Self::closure) or the default `<name>-bumps`.
+    pub fn closure(&self) -> String {
+        self.closure.clone().unwrap_or_else(|| format!("{}-bumps", self.name))
+    }
 }
 
 fn default_mode() -> BuildMode {
@@ -1100,6 +1118,7 @@ mod tests {
             local_path: PathBuf::from("/tmp").join(name),
             default_mode: default_mode(),
             consumes: consumes.iter().map(|s| s.to_string()).collect(),
+            closure: None,
         }
     }
 
@@ -1383,6 +1402,14 @@ mod tests {
                 && !c.stage_repos[0].watch_bump
         );
         assert!(c.validate().is_ok(), "{:?}", c.validate());
+    }
+
+    #[test]
+    fn registry_closure_defaults_to_name_bumps_and_honors_explicit() {
+        let mut r = reg("dev", &[]);
+        assert_eq!(r.closure(), "dev-bumps", "default is <name>-bumps");
+        r.closure = Some("dev-custom".into());
+        assert_eq!(r.closure(), "dev-custom", "explicit wins");
     }
 
     #[test]

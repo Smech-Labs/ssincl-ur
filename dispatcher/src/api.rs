@@ -1425,6 +1425,7 @@ mod tests {
             local_path: PathBuf::from("/data/recipes/common"),
             default_mode: BuildMode::Release,
             consumes: vec!["base".into()],
+            closure: None,
         }];
         let repos = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: false,
             name: "Common".into(),
@@ -1542,6 +1543,10 @@ struct LayoutRegistry {
     local_path: String,
     default_mode: BuildMode,
     consumes: Vec<String>,
+    /// Resolved closure watcher-filed candidates for this registry route into
+    /// (explicit or the default `<name>-bumps`), so the node editor and the
+    /// watchers see the effective value.
+    closure: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -1597,6 +1602,7 @@ fn build_layout_snapshot(
                 local_path: r.local_path.display().to_string(),
                 default_mode: r.default_mode,
                 consumes: r.consumes.clone(),
+                closure: r.closure(),
             })
             .collect(),
         repos: stage_repos
@@ -1766,6 +1772,10 @@ struct RegistryPatch {
     consumes: Option<Vec<String>>,
     #[serde(default)]
     default_mode: Option<BuildMode>,
+    /// Nullable: `null` clears the explicit closure back to the default
+    /// `<name>-bumps`.
+    #[serde(default, deserialize_with = "double_option")]
+    closure: Option<Option<String>>,
 }
 
 /// PATCH /api/v1/layout/registries/{name} -- mutate one registry's
@@ -1809,6 +1819,9 @@ fn mutate_registry(
     }
     if let Some(m) = patch.default_mode {
         reg.default_mode = m;
+    }
+    if let Some(c) = patch.closure {
+        reg.closure = c;
     }
     Ok(())
 }
@@ -2174,6 +2187,9 @@ struct RegistryCreate {
     default_mode: BuildMode,
     #[serde(default)]
     consumes: Vec<String>,
+    /// Explicit bump closure; omit for the default `<name>-bumps`.
+    #[serde(default)]
+    closure: Option<String>,
 }
 
 /// POST /api/v1/layout/registries -- create a registry. Standalone create
@@ -2204,6 +2220,7 @@ async fn create_registry(
         local_path: new.local_path,
         default_mode: new.default_mode,
         consumes: new.consumes,
+        closure: new.closure,
     });
     // A fresh registry has no realizers or consumers yet, so it can affect no
     // in-flight build -- the gate would find nothing, so skip it outright.

@@ -1533,6 +1533,7 @@ mod tests {
             local_path: PathBuf::from("/tmp/b"),
             default_mode: mode,
             consumes: Vec::new(),
+            closure: None,
         }
     }
 

@@ -256,6 +256,7 @@ mod tests {
             local_path: PathBuf::from(format!("/r/{name}")),
             default_mode: BuildMode::Release,
             consumes: consumes.iter().map(|s| s.to_string()).collect(),
+            closure: None,
         }
     }
 

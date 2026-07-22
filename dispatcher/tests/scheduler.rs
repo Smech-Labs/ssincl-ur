@@ -130,6 +130,7 @@ fn build_fixture() -> Fixture {
         local_path: registry_path.clone(),
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     // "test-stage" is the registry's primary realizing repo, so a
     // dispatch that names no target resolves to it.
@@ -512,6 +513,7 @@ fn dispatch_then_running(
         local_path: fx._dir.path().join("registry"),
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     let scheduler = LocalScheduler::new(registries, vec![test_stage_repo("test-stage", "test", true)], fx.state.clone() as Arc<dyn StateStore>)
         .with_harness(harness);
@@ -571,6 +573,7 @@ fn dispatch_with_missing_registry_path_errors_via_deps() {
         local_path: PathBuf::from("/nonexistent/ghost-registry"),
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     let scheduler = LocalScheduler::new(registries, vec![test_stage_repo("test-stage", "test", true)], state as Arc<dyn StateStore>);
     let req = DispatchRequest {

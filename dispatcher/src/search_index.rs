@@ -110,6 +110,7 @@ mod tests {
             local_path,
             default_mode: autobuilder_api::BuildMode::Release,
             consumes: Vec::new(),
+            closure: None,
         }
     }
 

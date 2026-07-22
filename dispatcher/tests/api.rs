@@ -136,6 +136,7 @@ fn build_fixture() -> Fixture {
         local_path: registry_path,
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     let stage_repos = vec![api_stage_repo("test-stage", tmp.path().join("stage"), "test", true)];
     let scheduler = Arc::new(LocalScheduler::new(
@@ -519,6 +520,7 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
         local_path: tmp.path().join("r/base"),
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
@@ -622,6 +624,7 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
         local_path: tmp.path().join("r/base"),
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
@@ -756,6 +759,7 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
         local_path: tmp.path().join("r/base"),
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     let repo = |name: &str, primary: bool, realizes: Option<&str>| StageRepoConfig {
         watch_upstream: true,
@@ -907,6 +911,7 @@ async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
         local_path: tmp.path().join("r/base"),
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     let base = StageRepoConfig {
         watch_upstream: true,
@@ -1293,6 +1298,7 @@ async fn create_registry_standalone_then_realize_it() {
         local_path: tmp.path().join("r/base"),
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
@@ -1418,6 +1424,7 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
         local_path: tmp.path().join("r/buildroot"),
         default_mode: BuildMode::Bootstrap,
         consumes: Vec::new(),
+        closure: None,
     }];
     let mk = |name: &str, primary: bool, floor: Option<&str>| StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
         name: name.into(),
@@ -1528,6 +1535,7 @@ async fn create_repo_makes_a_draft_then_set_primary_promotes_it() {
         local_path: tmp.path().join("r/buildroot"),
         default_mode: BuildMode::Bootstrap,
         consumes: Vec::new(),
+        closure: None,
     }];
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
@@ -1641,6 +1649,7 @@ async fn patch_registry_edits_consumes_and_rejects_a_cycle() {
         local_path: tmp.path().join("r").join(name),
         default_mode: BuildMode::Release,
         consumes,
+        closure: None,
     };
     let registries = vec![reg("base", vec![]), reg("common", vec!["base".into()])];
     let repo = |name: &str, realizes: &str| StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
@@ -1814,6 +1823,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         local_path: registry_path,
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     let scheduler =
         Arc::new(LocalScheduler::new(registries.clone(), Vec::new(), store.clone() as Arc<dyn StateStore>));
@@ -1891,6 +1901,7 @@ async fn converge_status_flags_a_keyless_repo_instead_of_planning_work() {
         local_path: registry_path,
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
@@ -1984,6 +1995,7 @@ async fn converge_status_flags_an_unrealized_registry_rather_than_erroring() {
         local_path: registry_path,
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
@@ -2066,6 +2078,7 @@ async fn converge_status_reports_built_buildable_blocked() {
         local_path: registry_path,
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     let scheduler =
         Arc::new(LocalScheduler::new(registries.clone(), Vec::new(), store.clone() as Arc<dyn StateStore>));
@@ -2173,6 +2186,7 @@ async fn converge_realizes_two_repos_independently() {
         local_path: registry_path,
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     let scheduler =
         Arc::new(LocalScheduler::new(registries.clone(), Vec::new(), store.clone() as Arc<dyn StateStore>));
@@ -2577,6 +2591,7 @@ unpack_to = "."
         local_path: registry_path,
         default_mode: BuildMode::Release,
         consumes: Vec::new(),
+        closure: None,
     }];
     let stage_repos = vec![api_stage_repo("test-stage", tmp.path().join("stage"), "test", true)];
     let scheduler = Arc::new(LocalScheduler::new(

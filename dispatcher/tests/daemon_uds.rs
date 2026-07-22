@@ -28,6 +28,7 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
             local_path: PathBuf::from("/nonexistent"),
             default_mode: BuildMode::Release,
             consumes: Vec::new(),
+            closure: None,
         }],
         stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
             name: "test".into(),

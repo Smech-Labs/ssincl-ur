@@ -114,6 +114,7 @@ mod tests {
                 local_path: PathBuf::from("/r/base"),
                 default_mode: BuildMode::Release,
                 consumes: vec![],
+                closure: None,
             }],
             stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
                 name: "Base".into(),

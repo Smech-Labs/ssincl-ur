@@ -220,6 +220,10 @@ const MIGRATIONS: &[&str] = &[
     // to name its own floor, so nothing can inherit. See
     // docs/design/topology-store.md, "collapse the inherited floor".
     "ALTER TABLE topology_registries DROP COLUMN buildroot_repo;",
+    // v14: per-registry closure -- the designer closure watcher-filed
+    // candidates (upstream/cve/abi bumps) for this registry route into. NULL
+    // means the default `<name>-bumps`. See docs/design/topology-store.md.
+    "ALTER TABLE topology_registries ADD COLUMN closure TEXT;",
 ];
 
 impl SqliteStateStore {
@@ -1147,7 +1151,7 @@ impl StateStore for SqliteStateStore {
         use crate::config::{RegistryConfig, StageRepoConfig, Topology};
         let conn = self.lock_conn()?;
         let mut rstmt = conn.prepare(
-            "SELECT name, git_url, local_path, default_mode, consumes \
+            "SELECT name, git_url, local_path, default_mode, consumes, closure \
              FROM topology_registries ORDER BY ord",
         )?;
         let registries: Vec<RegistryConfig> = rstmt
@@ -1160,6 +1164,7 @@ impl StateStore for SqliteStateStore {
                     default_mode: parse_build_mode(&row.get::<_, String>(3)?)
                         .unwrap_or(BuildMode::Release),
                     consumes: serde_json::from_str(&consumes_json).unwrap_or_default(),
+                    closure: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1201,14 +1206,15 @@ impl StateStore for SqliteStateStore {
         for (i, r) in topology.registries.iter().enumerate() {
             tx.execute(
                 "INSERT INTO topology_registries \
-                 (name, git_url, local_path, default_mode, consumes, ord) \
-                 VALUES (?1,?2,?3,?4,?5,?6)",
+                 (name, git_url, local_path, default_mode, consumes, closure, ord) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7)",
                 params![
                     r.name,
                     r.git_url,
                     r.local_path.to_string_lossy(),
                     build_mode_str(r.default_mode),
                     serde_json::to_string(&r.consumes).unwrap_or_else(|_| "[]".into()),
+                    r.closure,
                     i as i64,
                 ],
             )?;
@@ -1323,6 +1329,7 @@ mod tests {
                 local_path: "/r/c".into(),
                 default_mode: BuildMode::Release,
                 consumes: vec!["base".into()],
+                closure: None,
             }],
             stage_repos: vec![StageRepoConfig {
                 name: "Common".into(),
