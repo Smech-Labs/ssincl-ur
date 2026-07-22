@@ -198,25 +198,48 @@ impl WatchOpts {
                 other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
             }
         }
+        // Topology-driven targeting: with a --dispatch-config and no explicit
+        // --recipe-root, derive the watched registries from the topology -- a
+        // repo's `watch_upstream` flag selects the registry it realizes, whose
+        // `local_path` is the recipe-root and whose `closure` routes its bumps.
+        // Explicit --recipe-root keeps the old behaviour (exclude disabled).
+        if let Some(dispatch) = &dispatch_config {
+            if recipe_roots.is_empty() {
+                for wr in upstream_watcher::reconcile::watched_registries(dispatch) {
+                    eprintln!(
+                        "upstream-watcher: watching registry {} at {} -> closure {}",
+                        wr.name,
+                        wr.recipe_root.display(),
+                        wr.closure
+                    );
+                    if closure.is_none() {
+                        closure = Some(wr.closure.clone());
+                    }
+                    registry_closures.entry(wr.name).or_insert(wr.closure);
+                    recipe_roots.push(wr.recipe_root);
+                }
+            } else {
+                for dropped in
+                    upstream_watcher::reconcile::watch_disabled_roots(dispatch, &recipe_roots)
+                {
+                    eprintln!(
+                        "upstream-watcher: recipe-root {} excluded (registry watch_upstream = false)",
+                        dropped.display()
+                    );
+                    recipe_roots.retain(|r| r != &dropped);
+                }
+            }
+        }
         if recipe_roots.is_empty() {
             return Err(Failure::Usage(
-                "watch requires at least one --recipe-root DIR (a repo dir with registry.toml)"
+                "watch requires --recipe-root DIR, or --dispatch-config with a \
+                 watch_upstream-enabled registry"
                     .into(),
             ));
         }
-        if let Some(dispatch) = &dispatch_config {
-            for dropped in
-                upstream_watcher::reconcile::watch_disabled_roots(dispatch, &recipe_roots)
-            {
-                eprintln!(
-                    "upstream-watcher: recipe-root {} excluded (registry watch_upstream = false)",
-                    dropped.display()
-                );
-                recipe_roots.retain(|r| r != &dropped);
-            }
-        }
-        let closure =
-            closure.ok_or_else(|| Failure::Usage("watch requires --closure NAME".into()))?;
+        let closure = closure.ok_or_else(|| {
+            Failure::Usage("watch requires --closure NAME (or --dispatch-config)".into())
+        })?;
         let designer_mcp = designer_mcp
             .filter(|d| !d.is_empty())
             .ok_or_else(|| Failure::Usage("watch requires --designer-mcp 'CMD'".into()))?;

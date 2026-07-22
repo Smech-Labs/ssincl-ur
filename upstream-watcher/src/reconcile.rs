@@ -62,6 +62,79 @@ struct RegistryRecipe {
     path: String,
 }
 
+/// Lite view of the dispatcher topology (`dispatch.toml`) -- only the fields
+/// the watcher needs to derive its targets. Unknown fields ignored.
+#[derive(serde::Deserialize, Default)]
+struct TopoLite {
+    #[serde(default)]
+    registries: Vec<RegLite>,
+    #[serde(default)]
+    stage_repos: Vec<SrLite>,
+}
+#[derive(serde::Deserialize)]
+struct RegLite {
+    name: String,
+    local_path: PathBuf,
+    #[serde(default)]
+    closure: Option<String>,
+}
+#[derive(serde::Deserialize)]
+struct SrLite {
+    #[serde(default)]
+    realizes: Option<String>,
+    #[serde(default)]
+    primary: bool,
+    #[serde(default = "yes_bool")]
+    watch_upstream: bool,
+}
+fn yes_bool() -> bool {
+    true
+}
+fn canon(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+fn load_topo(dispatch_path: &Path) -> Option<TopoLite> {
+    toml::from_str(&std::fs::read_to_string(dispatch_path).ok()?).ok()
+}
+
+/// One registry the watcher should target, derived from the topology.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchedRegistry {
+    pub name: String,
+    /// The registry's `local_path` -- its recipe-root (a repo with registry.toml).
+    pub recipe_root: PathBuf,
+    /// The closure this registry's bumps route into: explicit `closure`, else
+    /// the default `<name>-bumps`.
+    pub closure: String,
+}
+
+/// The registries to watch, derived from the dispatcher topology: those whose
+/// PRIMARY realizing stage repo has `watch_upstream = true`. Each carries its
+/// recipe-root and bump closure. Empty when the config is unreadable or no
+/// realizer opts in -- the caller then falls back to explicit
+/// `--recipe-root`/`--closure` args. This is what makes targeting
+/// topology-driven: enable a repo's `watch_upstream`, and the registry it
+/// realizes is watched and its bumps routed to that registry's closure.
+pub fn watched_registries(dispatch_path: &Path) -> Vec<WatchedRegistry> {
+    let Some(d) = load_topo(dispatch_path) else {
+        return Vec::new();
+    };
+    d.registries
+        .iter()
+        .filter_map(|r| {
+            let primary = d
+                .stage_repos
+                .iter()
+                .find(|s| s.primary && s.realizes.as_deref() == Some(r.name.as_str()))?;
+            primary.watch_upstream.then(|| WatchedRegistry {
+                name: r.name.clone(),
+                recipe_root: r.local_path.clone(),
+                closure: r.closure.clone().unwrap_or_else(|| format!("{}-bumps", r.name)),
+            })
+        })
+        .collect()
+}
+
 /// The recipe-roots to drop because their registry's primary realizing
 /// stage repo sets `watch_upstream = false` in the dispatcher topology at
 /// `dispatch_path`. A root is matched to a registry by canonicalized
@@ -71,37 +144,7 @@ struct RegistryRecipe {
 /// by the normal prune (absent from the membership union); re-including the
 /// root rediscovers them.
 pub fn watch_disabled_roots(dispatch_path: &Path, roots: &[PathBuf]) -> Vec<PathBuf> {
-    #[derive(serde::Deserialize)]
-    struct D {
-        #[serde(default)]
-        registries: Vec<Reg>,
-        #[serde(default)]
-        stage_repos: Vec<Sr>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Reg {
-        name: String,
-        local_path: PathBuf,
-    }
-    #[derive(serde::Deserialize)]
-    struct Sr {
-        #[serde(default)]
-        realizes: Option<String>,
-        #[serde(default)]
-        primary: bool,
-        #[serde(default = "yes")]
-        watch_upstream: bool,
-    }
-    fn yes() -> bool {
-        true
-    }
-    fn canon(p: &Path) -> PathBuf {
-        std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
-    }
-    let Ok(text) = std::fs::read_to_string(dispatch_path) else {
-        return Vec::new();
-    };
-    let Ok(d) = toml::from_str::<D>(&text) else {
+    let Some(d) = load_topo(dispatch_path) else {
         return Vec::new();
     };
     let disabled: Vec<PathBuf> = d
@@ -758,6 +801,47 @@ mod tests {
             "now",
         );
         assert_eq!(watch_entry(&row, &d).unwrap().closure, "upstream-bumps-common");
+    }
+
+    #[test]
+    fn watched_registries_derives_targets_from_topology() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("dispatch.toml");
+        // dev's realizer (stage-dev) opts in; base's realizer is muted; common
+        // has no realizer (a floors-only federated base). Only dev is watched;
+        // its closure defaults to dev-bumps, base carries an explicit one.
+        std::fs::write(
+            &cfg,
+            r#"
+            [[registries]]
+            name = "dev"
+            local_path = "/data/recipes/dev"
+            [[registries]]
+            name = "base"
+            local_path = "/data/recipes/base"
+            closure = "base-custom"
+            [[registries]]
+            name = "common"
+            local_path = "/data/recipes/common"
+            [[stage_repos]]
+            name = "stage-dev"
+            realizes = "dev"
+            primary = true
+            [[stage_repos]]
+            name = "Base"
+            realizes = "base"
+            primary = true
+            watch_upstream = false
+            "#,
+        )
+        .unwrap();
+        let watched = watched_registries(&cfg);
+        assert_eq!(watched.len(), 1, "only dev's realizer opts in");
+        assert_eq!(watched[0].name, "dev");
+        assert_eq!(watched[0].recipe_root, PathBuf::from("/data/recipes/dev"));
+        assert_eq!(watched[0].closure, "dev-bumps", "default <name>-bumps");
+        // Unreadable config -> empty (fall back to explicit args).
+        assert!(watched_registries(&tmp.path().join("nope.toml")).is_empty());
     }
 
     #[test]
