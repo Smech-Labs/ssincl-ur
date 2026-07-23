@@ -5148,7 +5148,7 @@
           { key: "name", label: "name", placeholder: "dev-bumps", required: true },
           {
             key: "registry",
-            label: "registry",
+            label: "target registry",
             placeholder: "optional; blank = default",
           },
         ],
