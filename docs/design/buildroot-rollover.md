@@ -14,6 +14,15 @@ command, the [Mechanization gaps](#mechanization-gaps) section names the gap
 Throughout: registries are lowercase (`buildroot`, `base`, `common`), repos are
 capitalized (`Buildroot-N.M`, `Base`, `Common`).
 
+**The blessed round is the converged tip, not `.5`.** A wave runs rounds until
+the triple-double holds and blesses the round it holds at -- `Buildroot-N.R`,
+where `R >= 3` is an outcome of how far the change perturbed the toolchain, not
+a number to fill up to ([`bootstrap-rebuild.md`](bootstrap-rebuild.md), "Where
+the wave stops"). Generations 1 and 2 converged at `.5`; generation 3 converged
+at `.4`. Because `R` varies, which repo is a generation's blessed tip is not
+derivable from its name: bless records it in `<config>/blessed-bases.list`, and
+GC treats every name in that file as undeletable.
+
 ## The hazard this procedure exists to avoid
 
 Convergence is **existence-only**: a recipe is "built" iff its current N-V-R
@@ -33,8 +42,9 @@ update the registry.** The rest of the runbook is downstream of that one rule.
 Be honest about the gap between the model and the live code, because it decides
 which phases are pushbutton now and which are manual:
 
-- The design models a **five-round wave** `Buildroot-N.1..N.5` with the
-  triple-double `.3 == .4 == .5`.
+- The design models a **wave of `R` rounds** `Buildroot-N.1..N.R` ending at the
+  triple-double `N.(R-2) == N.(R-1) == N.R`; five rounds is what a scheduled
+  wave provisions, not what the proof requires.
 - The live round driver (`dispatcher/src/round.rs`, `dispatch-cli round`) models
   a **single two-leg bootstrap round**: `stage1` (floored on the seed) vs
   `stage2` (floored on `stage1`), fixed-point `stage1 == stage2`, over the
@@ -45,8 +55,9 @@ which phases are pushbutton now and which are manual:
   `buildroot_repo`. `RoundOutcome` has exactly the two-leg variants.
 - `dispatcher/src/fixed_point.rs::compare` already does the right *content*
   comparison (payload SHA-256 + per-file map, ignoring signature/provenance) for
-  one pair of rounds. The triple-double is just two `compare` calls
-  (`.3 vs .4`, `.4 vs .5`) -- small once the wave has >2 rounds to compare.
+  one pair of rounds. The triple-double is just two `compare` calls over the
+  last two boundaries (`R-2 vs R-1`, `R-1 vs R`) -- small once the wave has >2
+  rounds to compare, and two `dispatch-cli round` invocations in the meantime.
 
 Net: the wave/triple-double is design-doc-only in code. `G1`/`G2` carry the
 implementation. Until they land, a rollover is driven with per-round config and
@@ -54,8 +65,9 @@ manual content diffs, which this runbook also spells out.
 
 ## Preconditions (Phase 0)
 
-- [ ] The current generation's wave is converged and blessed;
-      `base`/`common` `buildroot_repo = "Buildroot-1.5"` (the blessed repo).
+- [ ] The current generation's wave is converged and blessed; `Base`'s
+      `buildroot_repo` is that generation's blessed tip (`Buildroot-1.5` for
+      gen 1), and the tip is listed in `<config>/blessed-bases.list`.
 - [ ] No `buildroot`/`base`/`common` builds are in flight. A dispatcher restart
       mid-build kills the worker; never restart during a live toolchain build.
 - [ ] Read-only snapshot of the world taken:
@@ -110,20 +122,23 @@ Goal: land the new recipes/versions that define generation 2.
 
 ## Phase 3 -- Provision the generation-2 wave
 
-Goal: create the round legs `Buildroot-2.1..2.5`, wired into the floor chain.
+Goal: create the round legs, wired into the floor chain. Provision three to
+start (the minimum a triple-double can hold at) and add rounds one at a time
+from Phase 4; there is no point pre-provisioning up to `.5` when `.3` may
+already converge, and no ceiling if it does not.
 
-- [ ] Add the wave's stage repos and convergence legs to the dispatcher config
-      **[gated on G2]**:
-  - `Buildroot-2.1` floors on `Buildroot-1.5` (the prior generation's blessed
-    `.5`), `kind = native`, curated `[floor].base`.
+- [ ] Add the wave's stage repos to the dispatcher topology **[gated on G2]**:
+  - `Buildroot-2.1` floors on the prior generation's blessed tip
+    (`Buildroot-1.5`), `kind = native`, curated `[floor].base`.
   - each `Buildroot-2.M` floors on `Buildroot-2.(M-1)` via its `buildroot_repo`.
+  - the newest round is the `buildroot` registry's `primary` realizer.
   - All legs read the same `buildroot` registry at the same git sha; only the
     floor differs round to round.
-- [ ] Restart the dispatcher.
 
-Until `G2`, this is N hand-authored `[[registries]]`/`[[stage_repos]]` pairs.
-The live two-leg surface (`bootstrap-stage1`/`bootstrap-stage2`) covers only the
-first two rounds; a full five-round wave needs `G1`/`G2`.
+Until `G2`, this is N repo entries, one per round -- now a live layout call per
+round (`dispatch-cli layout add-repo` + `layout set-primary`, no restart)
+rather than a hand-edited TOML. The live two-leg `round` surface still only
+compares one pair at a time.
 
 ## Phase 4 -- Fill the wave (may iterate)
 
@@ -136,51 +151,71 @@ Goal: converge each round in order.
 dispatch-cli converge --registry <the buildroot leg for Buildroot-2.M>
 ```
 
-- [ ] A toolchain-heavy generation may not converge by `.5`; run `.6`/`.7`
-      (extra legs) until the triple-double holds. This is the "few cycles" a
-      rollover is expected to take; each cycle is identical, which is the point.
+- [ ] Check the triple-double after every round from `.3` on (Phase 5). Stop at
+      the first round where it holds; provision another round and keep going
+      where it does not. This is the "few cycles" a rollover is expected to
+      take; each cycle is identical, which is the point.
 
-## Phase 5 -- Triple-double 3 == 4 == 5, then bless
+## Phase 5 -- Triple-double, then bless
 
 Goal: prove the output no longer depends on which buildroot produced it, and
-emit the signed attestation into `Buildroot-2.5`.
+emit the signed attestation into the converged tip.
 
 - [ ] Run the round driver to gate (stage completeness + closed-set), verify the
       fixed point, and attest **[gated on G1]**:
 
 ```
-dispatch-cli round --registry buildroot ...   # G1: wave-aware, checks .3==.4==.5
+dispatch-cli round --registry buildroot ...   # G1: wave-aware, finds the tip
 ```
 
-- [ ] **Fallback until G1** -- prove it by hand. The two-leg `round` verb checks
-      one pair; the triple-double is two pairs. Read the `.3`, `.4`, `.5` stage
-      repos and confirm, per `(name, subpkg, version, release, arch)`, that
-      `payload.sha256` and the per-file map match across `.3 vs .4` and
-      `.4 vs .5` -- exactly what `fixed_point.rs::compare` computes. Any
-      divergence at `.5` means run another round; there is no soft-fail
-      threshold.
-- [ ] On a pass, `Buildroot-2.5` is the blessed native base -- kept under its
-      own name, no rename, no promotion.
+- [ ] **Fallback until G1** -- two invocations of the two-leg verb, one per
+      boundary. Each gates its stage1 on completeness + closed-set, compares
+      content, and attests on a pass:
+
+```
+dispatch-cli round --registry buildroot --stage1 Buildroot-2.3 --stage2 Buildroot-2.4
+dispatch-cli round --registry buildroot --stage1 Buildroot-2.4 --stage2 Buildroot-2.5
+```
+
+      Both must report `fixed-point PASSED` over the same target count. Any
+      divergence means run another round; there is no soft-fail threshold.
+      `round` mints a fresh `round_id` per call, so re-running adds an
+      attestation file rather than replacing one.
+- [ ] On a pass, that round is the blessed native base -- kept under its own
+      name, no rename, no promotion. Append it to
+      `<config>/blessed-bases.list`.
+- [ ] `<config>/bless-swap-retire.py <generation>` does Phases 5-7 in one
+      guarded pass (dry-run by default): it discovers the wave's rounds, finds
+      the converged tip itself, re-verifies the triple-double, attests each
+      boundary that has no passing attestation yet, then swaps and retires.
 
 ## Phase 6 -- Swap Base and Common onto the new floor
 
-Goal: point the distro at `Buildroot-2.5` and rebuild it against the new floor.
+Goal: point the distro at the new blessed tip and rebuild it against the new
+floor.
 
 - [ ] Repoint the floor pointers **[gated on G4]**. A floor lives on the repo,
   so this is one edit per realizing repo, not per registry -- and it is now a
   GUI action: stage the changes in dispatch-web's topology editor and Apply
   them as one atomic batch (`POST /api/v1/layout/batch`), no config edit and
   no restart.
-  - `Base` and `Common` `buildroot_repo = "Buildroot-2.5"`.
-  - top-level `Config.scratch_buildroot_repo = "Buildroot-2.5"` (still a config
-    edit; it is the scratch/designer floor).
+  - every repo outside the new wave whose `buildroot_repo` still names the
+    *previous* blessed tip -> the new one. Find them, don't assume the set: a
+    repo floored on another repo (`Common` on `Base`) inherits the swap and
+    must not be repointed, and the wave's own rounds floor on each other and
+    must never be touched.
+  - top-level `Config.scratch_buildroot_repo` -> the new tip. This one is not
+    topology, so it is still a config-file edit + restart, and it must come
+    **after** the layout calls: the daemon regenerates the config file from its
+    startup non-topology fields on every layout mutation, so a file edit made
+    first is silently overwritten by the next one.
   - add any new `[floor].base` names in `<config>/buildroot.toml` now that the
     packages providing them exist in the new generation (a `[floor].base` name
     does nothing until it exists in the buildroot repo).
 - [ ] Per-package release bump across `base`/`common` -- one deliberate patch
       (the [`reconcile-releases.patch`](../../reconcile-releases.patch) shape) so
       existence-only convergence sees fresh N-V-Rs and rebuilds the distro
-      against `Buildroot-2.5` (the same bulk release-bump shape as a
+      against the new tip (the same bulk release-bump shape as a
       `reconcile-releases.patch`). Route the recipe edits through designer;
       generate the patch by diffing, never by hand-counting hunks. **[gated on
       G4]** for the mechanical "repoint + emit bump patch" helper.
@@ -188,11 +223,14 @@ Goal: point the distro at `Buildroot-2.5` and rebuild it against the new floor.
 
 ## Phase 7 -- Retire generation 1 and GC
 
-- [ ] Once no live `Base`/`Common` provenance references `Buildroot-1.5`, GC the
-      gen-1 stage repos (`dispatcher/src/gc.rs`). The `buildroot-gen1` export
+- [ ] Once no live `Base`/`Common` provenance references them, GC generation
+      1's *non-blessed* rounds (`dispatcher/src/gc.rs`). Never the blessed tip
+      and never anything in `<config>/blessed-bases.list`: every generation's
+      tip is a permanent floor, since it is what the next generation's round 1
+      floored on and what live provenance roots in. The `buildroot-gen1` export
       from Phase 1 remains the recoverable record.
-- [ ] Update `<data-root>/config/bump-watcher.toml` `floor = "Buildroot-2.5"`
-      so the ABI-drift reconciler measures soname drift against the new floor.
+- [ ] Update `<data-root>/config/bump-watcher.toml` `floor` to the new blessed
+      tip so the ABI-drift reconciler measures soname drift against it.
 
 ## Pushbutton summary
 
@@ -211,22 +249,25 @@ dispatch-cli registries                      # verify: no gen-1 leg
 
 # 2. update buildroot registry (designer, human-gated; bump release)
 # 3. provision gen-2 wave legs (2.1 floors on Buildroot-1.5; 2.M on 2.(M-1))  [G2]
-<restart dispatcher>
+dispatch-cli layout add-repo ... ; dispatch-cli layout set-primary buildroot Buildroot-2.M
 
 # 4. fill the wave
-dispatch-cli converge --registry <buildroot leg>   # repeat per round; .6/.7 if needed
+dispatch-cli converge --registry buildroot         # repeat per round; add rounds until step 5 holds
 
-# 5. triple-double + bless
-dispatch-cli round --registry buildroot ...        # [G1] wave-aware; else manual .3/.4/.5 diff
+# 5. triple-double + bless (R = the round it converges at, >= 3)
+dispatch-cli round --registry buildroot --stage1 Buildroot-2.<R-2> --stage2 Buildroot-2.<R-1>
+dispatch-cli round --registry buildroot --stage1 Buildroot-2.<R-1> --stage2 Buildroot-2.<R>
+<append Buildroot-2.<R> to blessed-bases.list>
 
-# 6. swap
-<base/common buildroot_repo -> Buildroot-2.5; scratch_buildroot_repo -> Buildroot-2.5>  [G4]
-<per-package release bump across base/common; one patch>                                [G4]
+# 6. swap (layout calls first, then the file edit, then restart)
+dispatch-cli layout set-repo Base --floor Buildroot-2.<R>                                [G4]
+<scratch_buildroot_repo -> Buildroot-2.<R> in the config file>                           [G4]
+<per-package release bump across base/common; one patch>                                 [G4]
 <restart dispatcher>
 
 # 7. retire gen-1
 <gc Buildroot-1.* once unreferenced>
-<bump-watcher.toml floor = "Buildroot-2.5">
+<bump-watcher.toml floor = "Buildroot-2.<R>">
 ```
 
 ## Mechanization gaps
@@ -241,25 +282,26 @@ inventory captured after running the gen-2 wave.
 - **G1 -- wave-aware round driver + triple-double.** `dispatcher/src/round.rs`
   and `dispatch-cli round` model a single two-leg round
   (`bootstrap-stage1`/`bootstrap-stage2`, `RoundOutcome` two-leg). Bring them to
-  the `Buildroot-N.M` wave: N rounds, the triple-double `.3 == .4 == .5` via two
-  `fixed_point.rs::compare` calls, attestation into `.5`. The comparator is
-  already content-correct; the work is the round-count model in the `RoundEnv`
-  seam, the config that names a wave, and the CLI surface. Blocks Phase 5's
-  pushbutton form.
+  the `Buildroot-N.M` wave: discover the wave's rounds, evaluate the
+  triple-double at the tip via two `fixed_point.rs::compare` calls, attest into
+  the converged tip. The comparator is already content-correct; the work is the
+  round-count model in the `RoundEnv` seam (which must derive `R` rather than
+  assume it), the config that names a wave, and the CLI surface. Blocks Phase
+  5's pushbutton form.
 
-- **G2 -- wave-scaffold command.** Provision a generation's `N.1..N.5` legs (N
-  stage repos + convergence legs with the floor chain wired: `N.1` on
-  `Buildroot-(N-1).5`, each `N.M` on `N.(M-1)`) from one parameter, instead of
-  N hand-edited `[[registries]]`/`[[stage_repos]]` pairs. Anchors Phase 3.
+- **G2 -- wave-scaffold command.** Provision a generation's rounds (stage repos
+  with the floor chain wired: `N.1` on the prior blessed tip, each `N.M` on
+  `N.(M-1)`, newest primary) from one parameter, and add one more round on
+  demand when the triple-double has not yet held. Anchors Phase 3.
 
 - **G3 -- decouple/retire-legs command.** Make Phase 1's config surgery one
-  guarded command: retire generation-(N) legs, assert the blessed
-  `Buildroot-N.5` stage repo survives and stays a floor for `base`/`common`,
-  refuse if any gen-N build is in flight.
+  guarded command: retire generation-(N) legs, assert the blessed tip survives
+  and stays a floor for `base`/`common`, refuse if any gen-N build is in
+  flight.
 
-- **G4 -- rebless/swap helper.** Perform Phase 6 mechanically: repoint
-  `base`/`common` `buildroot_repo` and `scratch_buildroot_repo` to
-  `Buildroot-(N+1).5`, and emit the per-package `release`-bump patch across
+- **G4 -- rebless/swap helper.** Perform Phase 6 mechanically: repoint the
+  repos floored on the outgoing tip, and `scratch_buildroot_repo`, to the new
+  blessed tip, and emit the per-package `release`-bump patch across
   `base`/`common` (generated by diffing, `reconcile-releases.patch` precedent),
   ready for human review + designer promotion.
 

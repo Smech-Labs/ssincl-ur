@@ -478,7 +478,7 @@ a build stands on must itself be published and signed. The bootstrap chain
 already produced exactly such a floor: the attested, byte-identical native
 base (`Buildroot-1.5`, the converged round of generation 1).
 
-The transition (the `seed -> buildroot -> Buildroot-N.5 -> base` rename;
+The transition (the `seed -> buildroot -> Buildroot-N.R -> base` rename;
 see [`bootstrap-rebuild.md`](bootstrap-rebuild.md)):
 
 1. **Name-agnostic floor (landed).** The wholesale-vs-curated floor keys
@@ -498,7 +498,7 @@ see [`bootstrap-rebuild.md`](bootstrap-rebuild.md)):
    leaves the day-to-day floor, not the trust story.
 
 After the transition, every `Base` build's buildroot attestation roots in
-the published, signed `Buildroot-N.5`, and the "we secretly depend on
+the published, signed `Buildroot-N.R`, and the "we secretly depend on
 Fedora for routine builds" property is gone.
 
 ## The consumer: `pkg build`

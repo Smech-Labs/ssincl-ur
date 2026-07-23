@@ -66,18 +66,20 @@ capitalized; an imported-not-built repo has no registry.
 | --------------- | ----------------------------------- | ---------------------------------- | ------ | ------------------------------------------------------ |
 | `Seed`          | `bootstrap-assets` (no compile)     | --                                 | seed   | cold-start: converted Fedora RPMs; one external trust root; never published live |
 | `Buildroot-N.M` | `buildroot` registry (`pkg-build`)  | prior round (or `Seed` for `1.1`)  | native | round M of generation N of the self-hosting buildroot  |
-| `Buildroot-N.5` | (the converged round of the wave)   | --                                 | native | the blessed native base; what `base` builds against    |
-| `Base`          | `base` registry (`pkg-build`)       | `Buildroot-N.5`                    | native | the whole distro (the base OS); routine builds         |
+| `Buildroot-N.R` | (the converged tip of the wave)     | --                                 | native | the blessed native base; what `base` builds against    |
+| `Base`          | `base` registry (`pkg-build`)       | `Buildroot-N.R`                    | native | the whole distro (the base OS); routine builds         |
 
 **Generations and rounds.** A *generation* `N` of the native base is
-forged by a *wave* of rounds `Buildroot-N.1 .. Buildroot-N.5`: round `M`
-floors on round `M-1` (round `1` floors on the prior generation's
-`Buildroot-(N-1).5`, or on `Seed` for the very first generation). The wave
-runs until the *triple-double* fixed point `Buildroot-N.3 == Buildroot-N.4
-== Buildroot-N.5` (byte-identical), normally at round `.5`; a heavy
-toolchain change not yet converged by `.5` runs `.6`/`.7` until `N-2 ==
-N-1 == N`. The converged round is the blessed native base -- kept under
-its own name, no rename, no promotion -- and `base` points its
+forged by a *wave* of rounds `Buildroot-N.1 .. Buildroot-N.R`: round `M`
+floors on round `M-1` (round `1` floors on the prior generation's blessed
+tip, or on `Seed` for the very first generation). The wave runs until the
+*triple-double* fixed point `Buildroot-N.(R-2) == Buildroot-N.(R-1) ==
+Buildroot-N.R` (byte-identical). `R` is whatever round first satisfies
+that -- `3` at the earliest, `5` in the budgeted case, `6`/`7` when a
+heavy toolchain change has not settled by then. **The round number is an
+outcome, not a target: nothing is blessed because it is `.5`, only
+because it is the converged tip.** That tip is the blessed native base --
+kept under its own name, no rename, no promotion -- and `base` points its
 `buildroot_repo` at it.
 
 **`kind`: seed vs native.** A repo's `kind` is its floor discipline as a
@@ -104,7 +106,7 @@ Mechanics:
   the buildroot differs round to round.
 
 - **`base`** is the full-distro registry built on the blessed
-  `Buildroot-N.5`. It need not be closed; it carries packages with no
+  `Buildroot-N.R`. It need not be closed; it carries packages with no
   business in the build floor. The `buildroot` subset is *hard-split*
   from `base` (see [Anti-patterns](#anti-patterns-to-avoid)).
 
@@ -116,19 +118,19 @@ generation's key cannot sign another generation's or release artifacts.
 
 For each (name, subpkg, ver, rel, arch) tuple in the buildroot subset,
 compare consecutive rounds of a generation's wave -- the *triple-double*
-`Buildroot-N.3 == Buildroot-N.4 == Buildroot-N.5`:
+`Buildroot-N.(R-2) == Buildroot-N.(R-1) == Buildroot-N.R`:
 
 ```
-r4 = stage_repo("Buildroot-N.4").get(target)
-r5 = stage_repo("Buildroot-N.5").get(target)
+rp = stage_repo("Buildroot-N.(R-1)").get(target)
+rt = stage_repo("Buildroot-N.R").get(target)
 
 # A pair is equal iff:
-r4.payload.sha256 == r5.payload.sha256
+rp.payload.sha256 == rt.payload.sha256
 &&
-r4.files == r5.files
+rp.files == rt.files
 ```
 
-Two consecutive equalities (`.3 == .4` and `.4 == .5`) confirm
+Two consecutive equalities (`R-2 == R-1` and `R-1 == R`) confirm
 convergence: the round's output no longer depends on which buildroot
 produced it. The check operates on *content hashes*, not raw manifest
 bytes. The `[signature]` block, the `[provenance]` block, and any other
@@ -138,9 +140,10 @@ must match is the package bytes the consumer would install -- payload
 SHA-256 and the per-file SHA-256 map.
 
 A wave **converges** when every target in the buildroot subset matches
-across the triple-double. It **fails** if any target still diverges at
-`.5` (run `.6`/`.7`). There is no soft-fail threshold and no allow-list
-of "acceptable drift". Either the round is a fixed point or it is not.
+across the triple-double. Until then the tip is not yet the tip: run
+another round and re-check. There is no soft-fail threshold and no
+allow-list of "acceptable drift". Either the round is a fixed point or it
+is not.
 
 ## Why content hashes, not manifest bytes
 
@@ -158,25 +161,30 @@ gate inside a single round already uses the same approach -- it does not
 re-sign and re-compare manifest bytes between the two runs of the gate,
 it compares payload bytes and per-file hashes.
 
-## Rounds beyond .5
+## Where the wave stops
 
-The triple-double `Buildroot-N.3 == .4 == .5` is the convergence proof:
-two consecutive equalities mean the output no longer depends on which
-buildroot produced it, so by induction every later round equals it too.
-Running `.6` in the happy path is diagnostic noise, not a stronger proof;
-the wave stops at the first converged round (normally `.5`).
+The triple-double is the convergence proof: two consecutive equalities
+mean the output no longer depends on which buildroot produced it, so by
+induction every later round equals it too. The wave therefore stops at
+the **first** round `R` whose triple-double holds, and that round is
+blessed. Running another round past it is diagnostic noise, not a
+stronger proof.
 
-When the wave has *not* converged by `.5` (e.g. `.5 != .4`), the
-divergence is either reproducibility or seed leakage, and extra rounds
-diagnose it:
+`R >= 3` always, because the proof needs three rounds to compare. Beyond
+that the tip is whatever the toolchain change costs:
 
-- **`.4 == .5 == .6` (but `.3 != .4`)** indicates the perturbation died
-  off after another round -- the wave is converging; bless `.6`.
-- **still diverging at `.6`** indicates ongoing non-determinism or
-  persistent seed leakage. Block on the diagnostic flow below.
+- **`R = 3`** -- a clean generation: the perturbation (a recipe bump with
+  no toolchain reach) died in round 1 and rounds 2/3 already agree.
+- **`R = 4`/`R = 5`** -- the budgeted case, and what a scheduled wave
+  provisions ahead of time.
+- **`R = 6`/`R = 7`** -- a heavy toolchain change (gcc, glibc, rustc)
+  still shedding seed influence. Provision the extra rounds and re-check
+  after each.
 
-Extra rounds run only when `.5` has not converged. A healthy scheduled
-wave runs `Buildroot-N.1 .. .5` and stops at the triple-double.
+Converging early is a normal, good outcome and never a reason to run
+filler rounds to reach some round number. Still diverging after several
+extra rounds is the abnormal one: that indicates ongoing non-determinism
+or persistent seed leakage, and blocks on the diagnostic flow below.
 
 ## The buildroot subset
 
@@ -220,30 +228,30 @@ re-building the subset round over round until convergence:
   +----------------------+
   | repo: Seed           |  kind=seed (wholesale floor)
   +----------+-----------+
-             | floor for generation 1 round 1 ONLY; a re-bless
-             v   wave floors round 1 on Buildroot-(N-1).5 instead
+             | floor for generation 1 round 1 ONLY; a re-bless wave
+             v   floors round 1 on the prior blessed tip instead
   +----------------------+   registry=buildroot (pinned sha)
   | pkg-build -> N.1     |   mode=bootstrap, kind=native
   +----------+-----------+
              | each round's OUTPUTS are the next round's floor
              v   (same sha, same recipes, same flags)
-   N.2  ->  N.3  ->  N.4  ->  N.5
+   N.2  ->  N.3  ->  ...  ->  N.R
              |
              v
-  +-------------------------------------------+
-  | TRIPLE-DOUBLE CHECK                        |
-  | for each (name,subpkg,ver,rel,arch):       |
-  |   N.3 == N.4 == N.5  (payload_sha + files) |
-  | converged at .5 (else run .6/.7)           |
-  +----------+--------------------+------------+
-             | CONVERGED          | DIVERGED at .5
+  +---------------------------------------------+
+  | TRIPLE-DOUBLE CHECK (after every round >= 3) |
+  | for each (name,subpkg,ver,rel,arch):         |
+  |   N.(R-2) == N.(R-1) == N.R                  |
+  |            (payload_sha + files)             |
+  +----------+--------------------+--------------+
+             | CONVERGED          | NOT YET
              v                    v
   +--------------------+   +--------------------------+
   | attestation        |   | divergence report;       |
   | (own key);         |   | keep rounds for          |
-  | base repoints      |   | forensics; run .6/.7;    |
-  | buildroot_repo ->  |   | no bless                 |
-  | Buildroot-N.5      |   +--------------------------+
+  | base repoints      |   | forensics; run round     |
+  | buildroot_repo ->  |   | R+1; no bless            |
+  | Buildroot-N.R      |   +--------------------------+
   +---------+----------+
             |
             | gates promotion -> release
@@ -265,17 +273,17 @@ wave, forging generation `N`:
      [conditional] if bootstrap-assets output is missing or stale,
      re-run its conversion recipe(s) and publish to `Seed`.
      [usual case] reuse the existing `Seed` unchanged. A re-bless wave
-     (N > 1) skips this -- round 1 floors on Buildroot-(N-1).5.
+     (N > 1) skips this -- round 1 floors on the prior blessed tip.
 
 3. Run round 1:
      dispatch_run(
        registry  = buildroot,
-       buildroot = Seed (gen 1) | Buildroot-(N-1).5 (re-bless),
+       buildroot = Seed (gen 1) | Buildroot-(N-1).R' (re-bless),
        output    = Buildroot-N.1,
        mode      = "bootstrap",
      )
 
-4. Run rounds 2..5 (each floors on its predecessor):
+4. Run round M = 2, 3, ... (each floors on its predecessor):
      dispatch_run(
        registry  = buildroot,
        buildroot = Buildroot-N.(M-1),
@@ -283,16 +291,17 @@ wave, forging generation `N`:
        mode      = "bootstrap",
      )
 
-5. Triple-double check:
-     compare Buildroot-N.3 == Buildroot-N.4 == Buildroot-N.5
+5. Triple-double check, after every round M >= 3:
+     compare Buildroot-N.(M-2) == Buildroot-N.(M-1) == Buildroot-N.M
      over targets in the buildroot subset.
 
-6. On convergence:
+6. On convergence, R = M:
      emit the attestation (see below); `base` repoints its
-     buildroot_repo at the blessed Buildroot-N.5.
+     buildroot_repo at the blessed Buildroot-N.R. Stop -- no filler
+     rounds to reach a particular round number.
 
-7. On divergence at .5:
-     run .6/.7 (and check the new triple-double); leave the rounds
+7. Otherwise:
+     run round M+1 (and check the new triple-double); leave the rounds
      intact for forensics; emit a divergence report; do not bless.
 ```
 
@@ -306,7 +315,7 @@ Bootstrap mode (`mode = "bootstrap"`) means failures within a round do
 not halt the layer (per
 [`autobuilder-pipeline.md#failure-semantics`](autobuilder-pipeline.md#failure-semantics)).
 The triple-double check itself is post-dispatch and binary: any
-divergence across `.3`/`.4`/`.5` means the wave has not converged.
+divergence across the last three rounds means the wave has not converged.
 
 ## Stage repos involved
 
@@ -315,12 +324,15 @@ divergence across `.3`/`.4`/`.5` means the wave has not converged.
 | Repo               | Source             | Retention                          | Purpose                              |
 | ------------------ | ------------------ | ---------------------------------- | ------------------------------------ |
 | `Seed`             | `bootstrap-assets` | indefinite (small)                 | cold-start buildroot (gen 1 round 1) |
-| `Buildroot-N.1..4` | `buildroot` rounds | until the next wave, then GC       | wave rounds; divergence forensics    |
-| `Buildroot-N.5`    | the converged round | long (a `Base` package's provenance roots here) | the blessed native base |
+| `Buildroot-N.M` (`M < R`) | `buildroot` rounds | until the next wave, then GC | wave rounds; divergence forensics    |
+| `Buildroot-N.R`    | the converged tip  | long (a `Base` package's provenance roots here) | the blessed native base |
 
 Each `Buildroot-N.M` is its own repo, not one overwritten round over
-round, so the triple-double can compare them; the blessed `Buildroot-N.5`
-is retained as long as any live `Base` package's provenance references it.
+round, so the triple-double can compare them; the blessed `Buildroot-N.R`
+is retained as long as any live `Base` package's provenance references
+it. Which repo is the blessed tip is a per-generation fact, not derivable
+from the round number -- record it (`<config>/blessed-bases.list`) so GC
+can never take a blessed floor.
 
 ## Bootstrap attestation
 
@@ -357,7 +369,7 @@ files_root    = "<merkle of files map>"
 
 Signed by a dedicated attestation key (separate from any stage hot
 key), with the signature covering the canonical-bytes form. Stored at
-`Buildroot-N.5:attestations/<round-id>.toml`.
+`Buildroot-N.R:attestations/<round-id>.toml`.
 
 Attestations are queryable through the orchestrator API and listed in
 the run record. They are the "this distro was self-hosting on date X
@@ -423,7 +435,7 @@ themselves.
 The fixed-point check's pass/fail status is a first-class metric in
 the orchestrator's API and a prominent banner in the web UI. A failing
 fixed point is the highest-severity operational state the system has;
-release-mode dispatches against the native base (`Buildroot-N.5`) should
+release-mode dispatches against the native base (`Buildroot-N.R`) should
 be soft-gated on the last-known-good attestation being recent
 (configurable; default = the last attestation must be no older than 2
 weeks).
@@ -437,7 +449,7 @@ What changes once the first generation (`Buildroot-1.5`) is blessed and
 
 - `Seed` is demoted to *genesis*: it is the floor for `Buildroot-1.1`
   only, never for steady-state builds. `base` and every re-bless wave
-  (`Buildroot-2.x`, ...) floor on a native `Buildroot-N.5`, never on
+  (`Buildroot-2.x`, ...) floor on a native `Buildroot-N.R`, never on
   `Seed`. So a routine build's provenance DAG roots in signed native
   bytes; only the deepest genesis descends to `Seed`.
 - `Seed` is a frozen artefact pinned to a specific Fedora release. It is
@@ -495,7 +507,7 @@ pipeline's POV -- the same in every round.
   only counts distro rounds.
 - **Running rounds past convergence routinely.** A round beyond the
   triple-double is a diagnostic; running it in the happy path wastes
-  hours and proves nothing `Buildroot-N.3 == .4 == .5` doesn't already.
+  hours and proves nothing the triple-double doesn't already.
 - **Letting `Seed` rot.** The Fedora pin must be reviewed at least
   yearly; an EOL upstream release is a trust-root liability. Pin bumps
   are routine, not exceptional.
