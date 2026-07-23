@@ -377,9 +377,22 @@
       const recompute = () => {
         const values = {};
         inputs.forEach(({ field, input }) => (values[field.key] = input.value));
-        inputs.forEach(({ field, input }) => {
+        inputs.forEach((entry) => {
+          const { field, input } = entry;
           if (!field.derive) return;
-          input.value = field.derive(values);
+          const next = field.derive(values);
+          // `null` means no convention covers the shape the other fields
+          // describe -- hand the field back to the user rather than locking
+          // them out behind a read-only box we cannot fill. A derive may
+          // switch between the two as the form is filled in; losing ownership
+          // also CLEARS the box, since a value derived under the old shape is
+          // stale and would otherwise read as the user's own answer.
+          const owned = next !== null;
+          if (owned) input.value = next;
+          else if (entry.owned) input.value = "";
+          entry.owned = owned;
+          input.readOnly = owned;
+          input.classList.toggle("derived", owned);
           values[field.key] = input.value;
         });
       };
@@ -444,14 +457,12 @@
             ),
           );
         }
-        if (field.derive) {
-          input.readOnly = true;
-          input.classList.add("derived");
-        } else {
-          input.addEventListener("input", () => recompute());
-        }
+        // Derived fields listen too: a derive that returns null hands the box
+        // back to the user, and what they type there still has to feed the
+        // fields derived from it. `recompute` owns readOnly/.derived.
+        input.addEventListener("input", () => recompute());
         wrap.appendChild(input);
-        inputs.push({ field, input });
+        inputs.push({ field, input, owned: false });
         shell.body.appendChild(wrap);
       }
       recompute();
@@ -14640,40 +14651,80 @@
     // Root and trust-root are pure convention: every repo lives at
     // <dir>/<name> with its anchor at <dir>/<name>.root.json, and every
     // registry at <dir>/<name> served over file://. Learn those directories
-    // from the existing nodes rather than hard-coding a deployment's paths,
-    // and only derive when EVERY node agrees -- a mixed tree means there is
-    // no convention to apply, so fall back to asking.
+    // from the existing nodes rather than hard-coding a deployment's paths.
+    //
+    // Root is TWO conventions, not one. A federated base -- a repo carrying a
+    // `url` -- is a mirror view base-sync maintains under
+    // <state_dir>/upstream/<name>; a repo this node builds into lives under
+    // the local repo dir. Any tree that consumes a federated base has both
+    // dirs BY DESIGN, so learning one dir across all repos always failed
+    // there and fell back to a hard-coded local-looking default -- the one
+    // answer a federated base can never take (base-sync would mirror a peer
+    // into the tree this node publishes, and /local/federation, which scans
+    // state/upstream/, would never see it). Learn a dir per class instead and
+    // pick by whether `url` is filled.
     const dirOf = (p) => p.slice(0, p.lastIndexOf("/"));
-    const learnDir = (items, pathOf, suffix) => {
+    // The directory every item agrees on, or null when they disagree.
+    const commonDir = (items, pathOf) => {
       if (!items.length) return null;
       const dirs = new Set(items.map((n) => dirOf(pathOf(n))));
-      if (dirs.size !== 1) return null;
-      const dir = [...dirs][0];
-      const holds = items.every((n) => pathOf(n) === `${dir}/${n.name}${suffix || ""}`);
-      return holds ? dir : null;
+      return dirs.size === 1 ? [...dirs][0] : null;
     };
-    const repoDir = learnDir(repos, (r) => r.root, "");
-    const trustDir = learnDir(repos, (r) => r.trust.trust_root_path, ".root.json");
-    const recipeDir = learnDir(regs, (g) => g.local_path, "");
+    // The naming half of the convention: every item sits at
+    // <dir>/<name><suffix>. Kept separate from the directory so a tree that
+    // agrees on where things live but not on how they are spelled (anchor
+    // files lowercased against a capitalised repo name) still gets a correct
+    // placeholder; only the read-only auto-fill is withheld.
+    const namesHold = (items, pathOf, dir, suffix) =>
+      dir !== null && items.every((n) => pathOf(n) === `${dir}/${n.name}${suffix || ""}`);
+    const fedRepos = repos.filter((r) => !!r.url);
+    const localRepos = repos.filter((r) => !r.url);
+    const fedRootDir = commonDir(fedRepos, (r) => r.root);
+    const localRootDir = commonDir(localRepos, (r) => r.root);
+    const rootDirHolds = {
+      fed: namesHold(fedRepos, (r) => r.root, fedRootDir, ""),
+      local: namesHold(localRepos, (r) => r.root, localRootDir, ""),
+    };
+    const trustDir = commonDir(repos, (r) => r.trust.trust_root_path);
+    const trustHolds = namesHold(repos, (r) => r.trust.trust_root_path, trustDir, ".root.json");
+    const recipeDir = commonDir(regs, (g) => g.local_path);
+    const recipeHolds = namesHold(regs, (g) => g.local_path, recipeDir, "");
     const gitHolds = regs.every((g) => g.git_url === `file://${g.local_path}`);
 
     const newRepo = createBtn(
       "+ repo",
       canEdit ? "create a draft stage repo" : "set a token in the header to create",
       async () => {
-        const derived = repoDir && trustDir;
+        // `url` is asked FIRST: it decides which class the repo is, and the
+        // root convention differs per class. Filling it re-derives root live.
         const v = await modalForm({
           title: "new stage repo",
           submitLabel: "create",
           fields: [
             { key: "name", label: "name", placeholder: "Buildroot-2.6", required: true },
             {
+              key: "url",
+              label: "url (federated)",
+              placeholder: "http://peer:8082/Buildroot-2.6/ -- blank = local repo",
+              mono: true,
+            },
+            {
               key: "root",
               label: "root",
-              placeholder: `${repoDir || "/data/repo"}/Buildroot-2.6`,
+              hint: h(
+                "div",
+                { class: "field-hint" },
+                "a federated base is mirrored under the upstream-view dir; a repo this node builds into lives in the local repo dir",
+              ),
+              placeholder: `${fedRootDir || localRootDir || "/data/repo"}/Buildroot-2.6`,
               required: true,
               mono: true,
-              derive: derived ? (vals) => (vals.name ? `${repoDir}/${vals.name}` : "") : null,
+              derive: (vals) => {
+                const fed = !!(vals.url && vals.url.trim());
+                if (!rootDirHolds[fed ? "fed" : "local"]) return null;
+                const dir = fed ? fedRootDir : localRootDir;
+                return vals.name ? `${dir}/${vals.name}` : "";
+              },
             },
             {
               key: "trust_root_path",
@@ -14681,15 +14732,9 @@
               placeholder: `${trustDir || "/data/catalog/trust"}/Buildroot-2.6.root.json`,
               required: true,
               mono: true,
-              derive: derived
+              derive: trustHolds
                 ? (vals) => (vals.name ? `${trustDir}/${vals.name}.root.json` : "")
                 : null,
-            },
-            {
-              key: "url",
-              label: "url (federated)",
-              placeholder: "http://peer:8082/Buildroot-2.6/ -- blank = local repo",
-              mono: true,
             },
           ],
         });
@@ -14711,7 +14756,7 @@
       "+ registry",
       canEdit ? "create a draft registry" : "set a token in the header to create",
       async () => {
-        const derived = recipeDir && gitHolds;
+        const derived = recipeHolds && gitHolds;
         const v = await modalForm({
           title: "new registry",
           submitLabel: "create",
@@ -14723,7 +14768,7 @@
               placeholder: `${recipeDir || "/data/recipes"}/extras`,
               required: true,
               mono: true,
-              derive: recipeDir ? (vals) => (vals.name ? `${recipeDir}/${vals.name}` : "") : null,
+              derive: recipeHolds ? (vals) => (vals.name ? `${recipeDir}/${vals.name}` : "") : null,
             },
             {
               key: "git_url",

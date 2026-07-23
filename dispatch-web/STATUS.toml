@@ -3,8 +3,46 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-07-03"
+last_updated = "2026-07-23"
 notes = """
+2026-07-23: topology "+ repo" form no longer suggests a root a federated
+base cannot take. Root and trust-root were derived from a convention learned
+across ALL repos (learnDir: one shared parent dir + <dir>/<name> naming), but
+root is two conventions -- a federated base (one carrying a `url`) is a mirror
+view base-sync maintains under <state_dir>/upstream/<name>, while a repo this
+node builds into lives under the local repo dir. Any tree consuming a
+federated base has both dirs by design, so the single-dir learn always
+returned null there and the form fell back to a hard-coded
+`/data/repo/<name>` placeholder -- the one answer that cannot work for the
+federated case the same form offers a `url` field for. A base created that way
+fails floor assembly with "not a directory", and once synced would mirror a
+peer into the tree this node publishes, invisible to /local/federation (which
+scans state/upstream/). Observed live: Buildroot-3.4 created at
+/data/repo/Buildroot-3.4, wedging convergence on the dev registry.
+
+Now: learnDir splits into commonDir (the shared parent) + namesHold (the
+<dir>/<name><suffix> half), root learns a dir per class (fed vs local) and
+derives by whether `url` is filled, and `url` is asked BEFORE the paths it
+decides so filling it re-derives root live. Splitting the two halves also
+means a tree that agrees on the directory but not the spelling (anchor files
+lowercased against capitalised repo names -- this deployment) still gets a
+correct placeholder; only the read-only auto-fill is withheld.
+
+modalForm gained the mechanism: `derive` may return null for "no convention
+covers this shape", which hands the box back to the user editable instead of
+locking them out behind a read-only field it cannot fill, and CLEARS a value
+it derived under the old shape so a stale path never reads as the user's own
+answer. Derived fields now listen for input too (they can become editable) and
+recompute owns readOnly/.derived. Existing derives never return null, so the
+registry form is unchanged in behaviour.
+
+Verified by driving the real modalForm through a stub DOM under gjs: on the
+topology as it stood before the mistake, pasting the federated url auto-fills
+/data/state/upstream/Buildroot-3.4 read-only; on today's (contradictory) tree
+it hands the box back and clears the stale local path rather than asserting
+one. Assets are hand-rolled and committed, so no build step -- deploy is
+restart dispatch-web (maintainer-gated).
+
 2026-07-03: reference library (#/reference). New in-app viewer for the
 recipe-author design docs. src/reference.rs embeds docs/design/{recipes,
 dependency-kinds,probe-config,buildroot,naming,closure-resolution,trust}.md

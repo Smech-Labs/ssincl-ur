@@ -407,6 +407,15 @@ nav a:hover { text-decoration: underline; }
   cursor: default;
 }
 
+/* Explains a field whose right answer depends on the other fields, so the
+   convention is legible even when the form cannot derive it. */
+.modal-field .field-hint {
+  color: var(--fg-mute);
+  font-size: 11px;
+  line-height: 1.4;
+  margin: 0 0 3px;
+}
+
 /* Staged edits: the right column stacks the inspector over the pending list. */
 .topo-side { flex: 0 0 300px; display: flex; flex-direction: column; gap: 10px; }
 .topo-inspector { flex: none; }
