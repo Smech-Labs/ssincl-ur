@@ -217,12 +217,21 @@ pub(crate) fn reconcile_repo(
 /// and this reconcile agree -- keep the two in sync. Filesystem I/O (loads the
 /// registry), so callers should sweep on an interval, not a tight loop.
 pub(crate) fn desired_registry_pins(cfg: &Config, registry: &str) -> Result<PinMap, Error> {
-    let mut pins = crate::worker_pipeline::consumed_registry_pins(&cfg.registries, registry);
     let rc = cfg
         .registries
         .iter()
         .find(|r| r.name == registry)
         .ok_or_else(|| Error::RegistryUnknown(registry.to_string()))?;
+    // The registry's primary realizer is the target repo whose floor chain
+    // supplies the consumed pins (empty when it has no realizer).
+    let target_repo = crate::config::primary_repo_for(&cfg.stage_repos, registry)
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| registry.to_string());
+    let mut pins = crate::worker_pipeline::consumed_registry_pins(
+        &cfg.registries,
+        &cfg.stage_repos,
+        &target_repo,
+    );
     let reg = autobuilder_deps::load(&rc.local_path)?;
     for (name, r) in &reg.recipes {
         pins.insert(name.as_str().to_string(), (r.version.clone(), r.release as u32));

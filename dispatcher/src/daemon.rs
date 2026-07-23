@@ -1243,9 +1243,10 @@ fn compute_pass_plan(
                 None => eprintln!("converge: [closed-set pre-flight] registry {}: closed", reg.name),
             }
         }
-        let consumed_roots =
-            crate::config::consumed_repo_roots_for(registries, stage_repos, &reg.name);
         for stage in repos {
+            // The overlay closure is per repo: this realizer's own transitive
+            // floor chain, matching what the worker resolves against.
+            let consumed_roots = crate::config::floor_chain_roots(stage_repos, &stage.name);
             // Guard scoped to THIS (registry, repo): the run ids whose
             // `registry` is `reg` and that target this stage repo (a repo
             // may host more than one registry, and _scratch runs can share
@@ -1532,7 +1533,6 @@ mod tests {
             git_url: "https://example.invalid/b".into(),
             local_path: PathBuf::from("/tmp/b"),
             default_mode: mode,
-            consumes: Vec::new(),
             closure: None,
         }
     }

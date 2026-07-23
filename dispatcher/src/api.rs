@@ -837,14 +837,16 @@ async fn converge_status(
                     }];
                 }
                 // Load the registry once; every realizing repo shares it,
-                // partitioning against its own outputs.
+                // partitioning against its own outputs. The overlay closure,
+                // though, is per repo -- each realizer's own transitive floor
+                // chain, matching what the worker resolves against.
                 let loaded = autobuilder_deps::load(&reg.local_path);
-                let consumed_roots =
-                    crate::config::consumed_repo_roots_for(&registries, &stage_repos, &reg.name);
                 repos
                     .iter()
                     .map(|stage| match &loaded {
                         Ok(registry) => {
+                            let consumed_roots =
+                                crate::config::floor_chain_roots(&stage_repos, &stage.name);
                             let guards = crate::daemon::registry_backoff_guards(
                                 &*store,
                                 &reg.name,
@@ -1424,7 +1426,6 @@ mod tests {
             git_url: "file:///data/recipes/common".into(),
             local_path: PathBuf::from("/data/recipes/common"),
             default_mode: BuildMode::Release,
-            consumes: vec!["base".into()],
             closure: None,
         }];
         let repos = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: false,
@@ -1442,7 +1443,6 @@ mod tests {
 
         let snap = build_layout_snapshot(&registries, &repos, Some(std::path::Path::new("/t/keys")));
         assert_eq!(snap.registries.len(), 1);
-        assert_eq!(snap.registries[0].consumes, vec!["base".to_string()]);
         assert_eq!(snap.repos[0].realizes.as_deref(), Some("common"));
         assert!(snap.repos[0].primary);
         assert!(snap.repos[0].trust.has_signing_key);
@@ -1542,7 +1542,6 @@ struct LayoutRegistry {
     git_url: String,
     local_path: String,
     default_mode: BuildMode,
-    consumes: Vec<String>,
     /// Resolved closure watcher-filed candidates for this registry route into
     /// (explicit or the default `<name>-bumps`), so the node editor and the
     /// watchers see the effective value.
@@ -1601,7 +1600,6 @@ fn build_layout_snapshot(
                 git_url: r.git_url.clone(),
                 local_path: r.local_path.display().to_string(),
                 default_mode: r.default_mode,
-                consumes: r.consumes.clone(),
                 closure: r.closure(),
             })
             .collect(),
@@ -1764,12 +1762,9 @@ struct GateQuery {
 }
 
 /// Sparse patch of one registry. A present field is applied; an absent
-/// field is left unchanged. `consumes` replaces the whole edge list (this
-/// is how the node editor redraws a registry's consume arrows).
+/// field is left unchanged.
 #[derive(Debug, Deserialize)]
 struct RegistryPatch {
-    #[serde(default)]
-    consumes: Option<Vec<String>>,
     #[serde(default)]
     default_mode: Option<BuildMode>,
     /// Nullable: `null` clears the explicit closure back to the default
@@ -1814,9 +1809,6 @@ fn mutate_registry(
         .ok_or_else(|| {
             ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("registry {name}"))
         })?;
-    if let Some(c) = patch.consumes {
-        reg.consumes = c;
-    }
     if let Some(m) = patch.default_mode {
         reg.default_mode = m;
     }
@@ -2185,8 +2177,6 @@ struct RegistryCreate {
     local_path: std::path::PathBuf,
     #[serde(default = "create_default_mode")]
     default_mode: BuildMode,
-    #[serde(default)]
-    consumes: Vec<String>,
     /// Explicit bump closure; omit for the default `<name>-bumps`.
     #[serde(default)]
     closure: Option<String>,
@@ -2219,7 +2209,6 @@ async fn create_registry(
         git_url: new.git_url,
         local_path: new.local_path,
         default_mode: new.default_mode,
-        consumes: new.consumes,
         closure: new.closure,
     });
     // A fresh registry has no realizers or consumers yet, so it can affect no
@@ -2303,20 +2292,6 @@ async fn delete_registry(
             format!("registry {name} is still realized by: {}", realizers.join(", ")),
         ));
     }
-    let consumers: Vec<&str> = candidate
-        .registries
-        .iter()
-        .filter(|r| r.consumes.iter().any(|c| c == &name))
-        .map(|r| r.name.as_str())
-        .collect();
-    if !consumers.is_empty() {
-        return Err(ApiErr::new(
-            StatusCode::CONFLICT,
-            ERR_CONFLICT,
-            format!("registry {name} is still consumed by: {}", consumers.join(", ")),
-        ));
-    }
-
     candidate.registries.retain(|r| r.name != name);
     // Deleting a registry already requires zero realizers and zero consumers
     // (guards above), so nothing builds through it -- the gate is a no-op here.

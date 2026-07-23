@@ -135,7 +135,6 @@ fn build_fixture() -> Fixture {
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let stage_repos = vec![api_stage_repo("test-stage", tmp.path().join("stage"), "test", true)];
@@ -519,7 +518,6 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
         git_url: "file:///r/base".into(),
         local_path: tmp.path().join("r/base"),
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let scheduler = Arc::new(LocalScheduler::new(
@@ -623,7 +621,6 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
         git_url: "file:///r/base".into(),
         local_path: tmp.path().join("r/base"),
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let scheduler = Arc::new(LocalScheduler::new(
@@ -758,7 +755,6 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
         git_url: "file:///r/base".into(),
         local_path: tmp.path().join("r/base"),
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let repo = |name: &str, primary: bool, realizes: Option<&str>| StageRepoConfig {
@@ -910,7 +906,6 @@ async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
         git_url: "file:///r/base".into(),
         local_path: tmp.path().join("r/base"),
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let base = StageRepoConfig {
@@ -1297,7 +1292,6 @@ async fn create_registry_standalone_then_realize_it() {
         git_url: "file:///r/base".into(),
         local_path: tmp.path().join("r/base"),
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let scheduler = Arc::new(LocalScheduler::new(
@@ -1355,23 +1349,12 @@ async fn create_registry_standalone_then_realize_it() {
             .unwrap()
     };
 
-    // A registry consuming an unknown registry is rejected.
-    let (status, _) = send(
-        routes(app_state.clone()),
-        admin_post(
-            "/api/v1/layout/registries",
-            r#"{"name":"bad","git_url":"file:///r/bad","local_path":"/r/bad","consumes":["ghost"]}"#.into(),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-
     // Create "extras" standalone -- a draft with no realizer yet.
     let (status, _) = send(
         routes(app_state.clone()),
         admin_post(
             "/api/v1/layout/registries",
-            r#"{"name":"extras","git_url":"file:///r/extras","local_path":"/r/extras","consumes":["base"]}"#.into(),
+            r#"{"name":"extras","git_url":"file:///r/extras","local_path":"/r/extras"}"#.into(),
         ),
     )
     .await;
@@ -1423,7 +1406,6 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
         git_url: "file:///r/buildroot".into(),
         local_path: tmp.path().join("r/buildroot"),
         default_mode: BuildMode::Bootstrap,
-        consumes: Vec::new(),
         closure: None,
     }];
     let mk = |name: &str, primary: bool, floor: Option<&str>| StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
@@ -1534,7 +1516,6 @@ async fn create_repo_makes_a_draft_then_set_primary_promotes_it() {
         git_url: "file:///r/buildroot".into(),
         local_path: tmp.path().join("r/buildroot"),
         default_mode: BuildMode::Bootstrap,
-        consumes: Vec::new(),
         closure: None,
     }];
     let scheduler = Arc::new(LocalScheduler::new(
@@ -1637,106 +1618,6 @@ async fn create_repo_makes_a_draft_then_set_primary_promotes_it() {
     assert_eq!(repo_by_name(&snap, "Buildroot-2.5")["primary"], false);
 }
 
-#[tokio::test]
-async fn patch_registry_edits_consumes_and_rejects_a_cycle() {
-    let tmp = tempfile::tempdir().unwrap();
-    let state_dir = tmp.path().join("state");
-    fs::create_dir_all(&state_dir).unwrap();
-    let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let reg = |name: &str, consumes: Vec<String>| RegistryConfig {
-        name: name.into(),
-        git_url: format!("file:///r/{name}"),
-        local_path: tmp.path().join("r").join(name),
-        default_mode: BuildMode::Release,
-        consumes,
-        closure: None,
-    };
-    let registries = vec![reg("base", vec![]), reg("common", vec!["base".into()])];
-    let repo = |name: &str, realizes: &str| StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
-        name: name.into(),
-        root: tmp.path().join("repo").join(name),
-        url: None,
-        trust_root_path: tmp.path().join("t").join(format!("{name}.root.json")),
-        retention_days: 30,
-        kind: dispatcher::StageRepoKind::Native,
-        signing_key_seed_hex: Some("ab".repeat(32)),
-        realizes: Some(realizes.into()),
-        primary: true,
-        buildroot_repo: Some("Buildroot-1.5".into()),
-    };
-    let scheduler = Arc::new(LocalScheduler::new(
-        registries.clone(),
-        Vec::new(),
-        store.clone() as Arc<dyn StateStore>,
-    ));
-    let (_, pk) = keypair();
-    let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
-    let bus = Arc::new(dispatcher::EventBus::default());
-    let executor = Arc::new(LayerExecutor::new(
-        store.clone() as Arc<dyn StateStore>,
-        Arc::new(NoopWorkerHarness),
-        bus.clone(),
-        usize::MAX,
-    ));
-    let app_state = AppState {
-        store: store.clone() as Arc<dyn StateStore>,
-        scheduler,
-        verifier,
-        executor,
-        events: bus,
-        topology: Arc::new(RwLock::new(Topology {
-            registries,
-            stage_repos: vec![repo("Base", "base"), repo("Common", "common")],
-        })),
-        layout: Arc::new(LayoutControl::new(None)),
-        converge: Default::default(),
-        source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
-        attestation_key_seed_hex: None,
-        search_index: None,
-        trust_key_dir: None,
-        state_dir,
-    };
-
-    let patch = |reg: &str, body: &'static str| {
-        let (name, value) = auth_header(Role::Admin);
-        Request::builder()
-            .method("PATCH")
-            .uri(format!("/api/v1/layout/registries/{reg}"))
-            .header(name, value)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body))
-            .unwrap()
-    };
-
-    // base consuming common while common consumes base is a cycle -> 409,
-    // and the live topology is unchanged.
-    let (status, _) = send(routes(app_state.clone()), patch("base", r#"{"consumes":["common"]}"#)).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert!(
-        app_state.topology.read().unwrap().registries[0].consumes.is_empty(),
-        "rejected cycle must not mutate"
-    );
-
-    // Clearing common's consume edges is valid -> 200 and visible via GET.
-    let (status, _) = send(routes(app_state.clone()), patch("common", r#"{"consumes":[]}"#)).await;
-    assert_eq!(status, StatusCode::OK);
-    let (name, value) = auth_header(Role::Viewer);
-    let get = Request::builder()
-        .method("GET")
-        .uri("/api/v1/layout")
-        .header(name, value)
-        .body(Body::empty())
-        .unwrap();
-    let (_, body) = send(routes(app_state), get).await;
-    let snap: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let common = snap["registries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["name"] == "common")
-        .unwrap();
-    assert_eq!(common["consumes"].as_array().unwrap().len(), 0);
-}
 
 fn converge_request(registry: Option<&str>) -> Request<Body> {
     let (name, value) = auth_header(Role::Operator);
@@ -1822,7 +1703,6 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let scheduler =
@@ -1900,7 +1780,6 @@ async fn converge_status_flags_a_keyless_repo_instead_of_planning_work() {
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let scheduler = Arc::new(LocalScheduler::new(
@@ -1994,7 +1873,6 @@ async fn converge_status_flags_an_unrealized_registry_rather_than_erroring() {
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let scheduler = Arc::new(LocalScheduler::new(
@@ -2077,7 +1955,6 @@ async fn converge_status_reports_built_buildable_blocked() {
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let scheduler =
@@ -2185,7 +2062,6 @@ async fn converge_realizes_two_repos_independently() {
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let scheduler =
@@ -2590,7 +2466,6 @@ unpack_to = "."
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let stage_repos = vec![api_stage_repo("test-stage", tmp.path().join("stage"), "test", true)];

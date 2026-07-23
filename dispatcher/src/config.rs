@@ -541,79 +541,6 @@ impl Config {
         validate_topology(&self.registries, &self.stage_repos)
     }
 
-    /// The consume DAG over the configured registries. A malformed graph
-    /// degrades to empty (no overlay layering) rather than erroring a
-    /// build; operator config is validated out of band.
-    pub fn consume_graph(&self) -> registry_graph::ConsumeGraph {
-        registry_graph::ConsumeGraph::build(
-            self.registries
-                .iter()
-                .map(|r| registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())),
-        )
-        .unwrap_or_default()
-    }
-
-    /// Ordered published-repo roots a build in `registry` reads as
-    /// overlays from the registries it consumes -- the resolve stack
-    /// minus the build's own registry (already the closure store /
-    /// stage-dev), highest precedence first.
-    pub fn consumed_repo_roots(&self, registry: &str) -> Vec<PathBuf> {
-        consumed_repo_roots_for(&self.registries, &self.stage_repos, registry)
-    }
-
-    /// The same stack as [`Config::consumed_repo_roots`], but as repo *names*
-    /// for publishing into the repo's own metadata. Clients only ever see repo
-    /// names -- the registry names and the registry-to-repo mapping are
-    /// server-private -- so the published edge has to be lowered here.
-    pub fn consumed_repo_names(&self, registry: &str) -> Vec<String> {
-        consumed_repo_names_for(&self.registries, &self.stage_repos, registry)
-    }
-}
-
-/// Repo-name form of [`consumed_repo_roots_for`].
-pub fn consumed_repo_names_for(
-    registries: &[RegistryConfig],
-    stage_repos: &[StageRepoConfig],
-    registry: &str,
-) -> Vec<String> {
-    let graph = registry_graph::ConsumeGraph::build(
-        registries
-            .iter()
-            .map(|r| registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())),
-    )
-    .unwrap_or_default();
-    graph
-        .resolve_stack(registry)
-        .unwrap_or_default()
-        .into_iter()
-        .skip(1)
-        .filter_map(|n| primary_repo_for(stage_repos, &n).map(|s| s.name.clone()))
-        .collect()
-}
-
-/// Ordered published-repo roots the registries `registry` consumes,
-/// highest precedence first, resolved from bare config slices (so both
-/// [`Config`] and the API layer's `AppState`, which holds the slices
-/// but not a whole `Config`, share one implementation). The build's own
-/// registry is dropped -- callers already have its stage-dev / store.
-pub fn consumed_repo_roots_for(
-    registries: &[RegistryConfig],
-    stage_repos: &[StageRepoConfig],
-    registry: &str,
-) -> Vec<PathBuf> {
-    let graph = registry_graph::ConsumeGraph::build(
-        registries
-            .iter()
-            .map(|r| registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())),
-    )
-    .unwrap_or_default();
-    graph
-        .resolve_stack(registry)
-        .unwrap_or_default()
-        .into_iter()
-        .skip(1)
-        .filter_map(|n| primary_repo_for(stage_repos, &n).map(|s| s.root.clone()))
-        .collect()
 }
 
 /// The transitive floor chain of `target_repo`: the repo it floors on
@@ -759,18 +686,43 @@ pub fn validate_topology(
     registries: &[RegistryConfig],
     stage_repos: &[StageRepoConfig],
 ) -> Result<(), Error> {
-    // registry-graph::build is the single validation gate; surface its
-    // GraphError. Without this, a malformed graph silently degrades to
-    // empty in `consume_graph()` (its `.unwrap_or_default()`), dropping all
-    // overlay layering at build time instead of failing here.
-    registry_graph::ConsumeGraph::build(
-        registries
-            .iter()
-            .map(|r| registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())),
-    )
-    .map_err(|e| Error::ConfigInvalid {
-        message: format!("registry consume graph invalid: {e}"),
-    })?;
+    // Floor edges (`buildroot_repo`) form the dependency substrate: a build's
+    // overlay closure is the transitive floor chain, so the edges must be
+    // acyclic. `floor_chain_roots` stops on a cycle rather than looping, so a
+    // bad edge degrades to a truncated floor rather than a hang -- but a cycle
+    // is still invalid, so reject it here. A floor onto a repo not in this
+    // slice is tolerated (the walk simply ends): the chain truncates, it does
+    // not hang or crash.
+    for s in stage_repos {
+        let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        seen.insert(s.name.as_str());
+        let mut cur = s.buildroot_repo.as_deref();
+        while let Some(name) = cur {
+            if !seen.insert(name) {
+                return Err(Error::ConfigInvalid {
+                    message: format!(
+                        "stage repo '{}' has a cyclic floor chain (revisits '{name}')",
+                        s.name
+                    ),
+                });
+            }
+            cur = stage_repos
+                .iter()
+                .find(|o| o.name == name)
+                .and_then(|o| o.buildroot_repo.as_deref());
+        }
+    }
+
+    // Registry names are unique. (The consume-graph gate used to catch this;
+    // with the graph gone, check it directly.)
+    let mut seen_reg: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for r in registries {
+        if !seen_reg.insert(r.name.as_str()) {
+            return Err(Error::ConfigInvalid {
+                message: format!("duplicate registry name '{}'", r.name),
+            });
+        }
+    }
 
     for reg in registries {
         let realizers = repos_realizing_for(stage_repos, &reg.name);
@@ -876,13 +828,6 @@ pub struct RegistryConfig {
     /// [`Config::validate`].
     #[serde(default = "default_mode")]
     pub default_mode: BuildMode,
-    /// Registries this one reads build inputs from, in consuming-first
-    /// precedence (see `registry-graph`). Their published stage repos
-    /// are layered into the build's overlay chain above the buildroot
-    /// floor, so a recipe here can resolve build_deps provided by a
-    /// registry it sits on top of. Empty for a root registry.
-    #[serde(default)]
-    pub consumes: registry_graph::Consumes,
     /// The designer closure that watcher-filed candidates for THIS registry
     /// route into -- upstream bumps, CVE bumps, ABI rebuilds. A bump for a
     /// recipe in this registry lands here, never in a consumed registry's
@@ -1136,13 +1081,12 @@ mod tests {
         assert_eq!(parsed.scratch_repo_root, None);
     }
 
-    fn reg(name: &str, consumes: &[&str]) -> RegistryConfig {
+    fn reg(name: &str, _consumes: &[&str]) -> RegistryConfig {
         RegistryConfig {
             name: name.into(),
             git_url: "https://example.invalid/r".into(),
             local_path: PathBuf::from("/tmp").join(name),
             default_mode: default_mode(),
-            consumes: consumes.iter().map(|s| s.to_string()).collect(),
             closure: None,
         }
     }
@@ -1300,18 +1244,6 @@ mod tests {
         assert_eq!(c.registry_for_stage_repo("Common"), Some("common"));
         assert_eq!(c.registry_for_stage_repo("Base"), Some("base"));
         assert_eq!(c.registry_for_stage_repo("Nope"), None);
-    }
-
-    #[test]
-    fn consumed_repo_roots_are_the_stack_minus_self() {
-        let c = layered_config();
-        // common consumes base: its own repo is omitted (that is the
-        // closure store / stage-dev), only the consumed repo remains.
-        assert_eq!(c.consumed_repo_roots("common"), vec![PathBuf::from("/data/repo/Base")]);
-        // base is a root registry: nothing consumed.
-        assert!(c.consumed_repo_roots("base").is_empty());
-        // an unknown registry contributes no overlays.
-        assert!(c.consumed_repo_roots("ghost").is_empty());
     }
 
     #[test]
@@ -1528,37 +1460,18 @@ mod tests {
     }
 
     #[test]
-    fn consume_graph_reflects_declared_edges() {
-        let g = layered_config().consume_graph();
-        assert_eq!(g.resolve_stack("common").unwrap(), vec!["common", "base"]);
+    fn validate_rejects_a_cyclic_floor_chain() {
+        let mut c = layered_config();
+        // Base floors on Buildroot-1.5 (see stage_realizing); make Buildroot-1.5
+        // floor back on Base -> a cycle. Add the leg so the edge lands.
+        c.stage_repos
+            .push(stage_realizing("Buildroot-1.5", "/data/repo/Buildroot-1.5", "buildroot", true));
+        c.registries.push(reg("buildroot", &[]));
+        c.stage_repos.last_mut().unwrap().buildroot_repo = Some("Base".into());
+        let err = c.validate().expect_err("a cyclic floor chain must be rejected");
+        assert!(format!("{err:?}").contains("cyclic floor chain"), "{err:?}");
     }
 
-    #[test]
-    fn validate_rejects_consume_cycle() {
-        let mut c = layered_config();
-        // common already consumes base; make base consume common too -> a
-        // cycle. Primaries stay well-formed, so the cycle is the only fault.
-        c.registries[0].consumes = vec!["common".into()];
-        let err = c.validate().expect_err("a consume cycle must be rejected");
-        assert!(
-            format!("{err:?}").contains("consume graph invalid"),
-            "cycle must fail on the graph check: {err:?}"
-        );
-    }
-
-    #[test]
-    fn validate_rejects_self_consume() {
-        let mut c = layered_config();
-        c.registries[0].consumes = vec!["base".into()];
-        assert!(c.validate().is_err(), "a self-consume edge must be rejected");
-    }
-
-    #[test]
-    fn validate_rejects_dangling_consume() {
-        let mut c = layered_config();
-        c.registries[1].consumes = vec!["ghost".into()];
-        assert!(c.validate().is_err(), "a dangling consume edge must be rejected");
-    }
 
     #[test]
     fn validate_rejects_duplicate_registry() {

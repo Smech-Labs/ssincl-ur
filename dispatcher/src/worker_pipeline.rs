@@ -132,7 +132,11 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             // the build's own registry pointers below win on any shared name.
             // The runtime-requires closure needs these to find providers for a
             // host_only tool's downstack runtime libs (erofs-utils -> liblz4).
-            canonical_pins.extend(consumed_registry_pins(&cfg.registries, run.registry.as_str()));
+            canonical_pins.extend(consumed_registry_pins(
+                &cfg.registries,
+                &cfg.stage_repos,
+                run.stage_repo.as_str(),
+            ));
             let mut registry = autobuilder_deps::load(&registry_cfg.local_path)?;
             for (name, r) in &registry.recipes {
                 canonical_pins.insert(name.as_str().to_string(), (r.version.clone(), r.release as u32));
@@ -2781,21 +2785,24 @@ fn hard_pin_unbacked(
 /// and the build's own registry (loaded by the caller) is the hard input.
 pub(crate) fn consumed_registry_pins(
     registries: &[RegistryConfig],
-    registry: &str,
+    stage_repos: &[StageRepoConfig],
+    target_repo: &str,
 ) -> BTreeMap<String, (String, u32)> {
     let mut pins: BTreeMap<String, (String, u32)> = BTreeMap::new();
-    let graph = registry_graph::ConsumeGraph::build(
-        registries
+    // Walk the target repo's floor chain base-most first, so a nearer layer's
+    // pointer overwrites on a shared name. Each floor-chain repo that realizes
+    // a registry contributes that registry's recipe pins; a federated base
+    // repo realizes none -- its providers reach the closure via the overlay
+    // pkg-meta, not recipe pins -- and is skipped.
+    for repo_name in crate::config::floor_chain_names(stage_repos, target_repo).iter().rev() {
+        let Some(realizes) = stage_repos
             .iter()
-            .map(|r| registry_graph::RegistryNode::new(r.name.clone(), r.consumes.clone())),
-    )
-    .unwrap_or_default();
-    let stack = graph.resolve_stack(registry).unwrap_or_default();
-    // `resolve_stack` is consuming-first (own registry at index 0); skip it,
-    // then insert base-most first so a nearer consumer overwrites on a
-    // shared name.
-    for reg_name in stack.iter().skip(1).rev() {
-        let Some(rc) = registries.iter().find(|r| &r.name == reg_name) else {
+            .find(|s| &s.name == repo_name)
+            .and_then(|s| s.realizes.as_deref())
+        else {
+            continue;
+        };
+        let Some(rc) = registries.iter().find(|r| r.name == realizes) else {
             continue;
         };
         let Ok(reg) = autobuilder_deps::load(&rc.local_path) else {
@@ -3517,10 +3524,28 @@ mod tests {
         toml::from_str(&toml).unwrap()
     }
 
+    fn stage_at(name: &str, realizes: &str, floor: Option<&str>) -> StageRepoConfig {
+        StageRepoConfig {
+            name: name.into(),
+            root: PathBuf::from(format!("/r/{name}")),
+            url: None,
+            trust_root_path: PathBuf::from("/t"),
+            retention_days: 30,
+            kind: crate::StageRepoKind::Native,
+            signing_key_seed_hex: None,
+            realizes: Some(realizes.into()),
+            primary: true,
+            buildroot_repo: floor.map(Into::into),
+            watch_upstream: true,
+            watch_cve: true,
+            watch_bump: true,
+        }
+    }
+
     #[test]
-    fn consumed_registry_pins_span_the_consume_graph() {
-        // The erofs/liblz4 incident: `common` consumes `base`. A canonical
-        // `common` build's pin map must carry `base`'s recipes, or the
+    fn consumed_registry_pins_span_the_floor_chain() {
+        // The erofs/liblz4 incident: a `common` build floors on `Base` (which
+        // realizes `base`). Its pin map must carry base's recipes, or the
         // runtime-requires closure (candidates drawn strictly from pin keys)
         // has no provider for a host_only tool's downstack runtime libs.
         let base_dir = tempfile::tempdir().unwrap();
@@ -3539,26 +3564,32 @@ mod tests {
             &[("recipes/linux-kernel-stable", "linux-kernel-stable", "7.0.11", 14)],
         );
         let registries = vec![
-            reg_cfg_at("common", common_dir.path(), &["base"]),
+            reg_cfg_at("common", common_dir.path(), &[]),
             reg_cfg_at("base", base_dir.path(), &[]),
         ];
+        // Common floors on Base; Base realizes base and is floorless.
+        let stage_repos = vec![
+            stage_at("Common", "common", Some("Base")),
+            stage_at("Base", "base", None),
+        ];
 
-        let pins = consumed_registry_pins(&registries, "common");
+        let pins = consumed_registry_pins(&registries, &stage_repos, "Common");
 
         assert_eq!(pins.get("lz4"), Some(&("1.10.0".to_string(), 8)));
         assert_eq!(pins.get("erofs-utils"), Some(&("1.9.2".to_string(), 3)));
         // The build's own registry is excluded -- the caller pins it at
-        // higher precedence.
+        // higher precedence, and Common is not in its own floor chain.
         assert!(!pins.contains_key("linux-kernel-stable"));
     }
 
     #[test]
-    fn consumed_registry_pins_empty_without_consume_edges() {
+    fn consumed_registry_pins_empty_without_a_floor_chain() {
         let base_dir = tempfile::tempdir().unwrap();
         write_registry(base_dir.path(), "base", &[("recipes/lz4", "lz4", "1.10.0", 8)]);
         let registries = vec![reg_cfg_at("base", base_dir.path(), &[])];
-        // A root registry consumes nothing -> no foreign pins.
-        assert!(consumed_registry_pins(&registries, "base").is_empty());
+        // A floorless repo has no floor chain -> no foreign pins.
+        let stage_repos = vec![stage_at("Base", "base", None)];
+        assert!(consumed_registry_pins(&registries, &stage_repos, "Base").is_empty());
     }
 
     fn test_stage_cfg(seed: &str) -> StageRepoConfig {

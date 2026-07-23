@@ -53,7 +53,6 @@ recipe-bundle = { path = "../recipe-bundle" }
 # Shared consume-graph resolver: a build's cross-recipe deps resolve
 # against its registry plus the registries it consumes. The overlay
 # chain in worker_pipeline layers the consumed repos above the floor.
-registry-graph = { path = "../registry-graph" }
 repo-search = { path = "../repo-search" }
 repo-server = { path = "../repo-server" }
 autobuilder-probes = { path = "../autobuilder-probes" }
