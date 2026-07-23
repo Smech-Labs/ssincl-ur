@@ -406,6 +406,60 @@ fn encode_target_key_for_url(key: &str) -> String {
     out
 }
 
+/// Fetch a repo's `metadata/1.root.json` verbatim, for an operator who is
+/// deciding whether to pin it as a trust anchor.
+///
+/// **This is not authentication and cannot be.** The bytes arrive from the
+/// very server they would authenticate, so on their own they establish
+/// nothing -- a MITM (these base URLs are routinely plain `http://`) hands
+/// back its own root and every later check verifies happily against it.
+/// `docs/design/trust.md` is explicit that the client "fetches root.json
+/// (already trusted)" and that "no step trusts a server's claim about
+/// anything"; `docs/design/federation.md` puts the handoff in a human's
+/// hands, "who fetches the upstream root through a trusted channel and
+/// hashes it".
+///
+/// So a caller MUST compare the sha256 of these bytes against a fingerprint
+/// obtained through a channel independent of this fetch, and pin only on a
+/// match. What this exists for is to remove the tedium and the transcription
+/// errors from that comparison -- not to skip it. Callers that pin whatever
+/// comes back have reimplemented trust-on-first-use with no user in the loop.
+///
+/// Returns the raw bytes; parsing and self-verification are
+/// [`pkg_tuf::verify_root`]'s job (note that self-verification proves
+/// internal consistency, never identity). Capped at
+/// [`DEFAULT_METADATA_MAX_BYTES`].
+pub fn fetch_trust_root(base_url: &str) -> Result<Vec<u8>, Error> {
+    validate_base_url(base_url)?;
+    let base = base_url.trim_end_matches('/');
+    let url = format!("{base}/metadata/1.root.json");
+    let mut reader = http_get_streaming(
+        &url,
+        DEFAULT_READ_TIMEOUT_SECS,
+        DEFAULT_RETRIES,
+        DEFAULT_RETRY_BACKOFF,
+    )?;
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut tmp).map_err(|source| Error::Io {
+            url: url.clone(),
+            source,
+        })?;
+        if n == 0 {
+            break;
+        }
+        if buf.len() as u64 + n as u64 > DEFAULT_METADATA_MAX_BYTES {
+            return Err(Error::BodyTooLarge {
+                url,
+                limit: DEFAULT_METADATA_MAX_BYTES,
+            });
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    Ok(buf)
+}
+
 /// Issue a streaming HTTP GET against `url`. 404 maps to
 /// [`Error::NotFound`] with sha = "" (no sha-addressable identity
 /// for a metadata fetch); other non-200 maps to [`Error::Http`].

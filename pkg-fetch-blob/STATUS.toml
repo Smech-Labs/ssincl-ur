@@ -2,8 +2,23 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
-last_updated = "2026-07-20"
+last_updated = "2026-07-23"
 notes = """
+2026-07-23: fetch_trust_root(base_url) -- GET a repo's metadata/1.root.json
+verbatim, size-capped, for an operator deciding whether to pin it as a trust
+anchor. Deliberately returns raw bytes and verifies nothing: the blob arrives
+from the very server it would authenticate, over base urls that are routinely
+plain http, so on its own it establishes nothing. docs/design/trust.md has the
+client fetching root.json "(already trusted)"; docs/design/federation.md puts
+the handoff in a human's hands, "who fetches the upstream root through a
+trusted channel and hashes it". The doc comment says so at length because the
+tempting misuse -- pin whatever comes back -- is silent trust-on-first-use with
+no user in the loop. Callers must compare the sha256 against a fingerprint from
+an independent channel; parsing/self-verification is pkg_tuf::verify_root's
+job. Added for the dispatcher trust-root pin endpoint, which does exactly that.
+Not a knob on HttpStore (no new verification mode); a standalone fn beside the
+existing private metadata fetch.
+
 2026-07-20: open_content(ContentStore, sha) -- fetch a content-addressed blob
 from any sibling store (data/sources/recipes/provenance), not just data/. Same
 single trust mode (body hashes to sha on EOF), refactored onto a shared

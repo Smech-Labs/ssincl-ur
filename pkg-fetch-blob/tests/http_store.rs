@@ -367,3 +367,43 @@ fn open_content_verifies_the_body_hashes_to_sha() {
     let err = reader.read_to_end(&mut buf).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 }
+
+#[test]
+fn fetch_trust_root_returns_the_bytes_verbatim() {
+    // Verbatim matters: the caller pins these exact bytes after matching
+    // their sha256 against an out-of-band fingerprint, so any rewriting
+    // here would break the comparison the whole handoff rests on.
+    let body = br#"{"signed":{"_type":"root"},"signatures":[]}"#.to_vec();
+    let server = StubServer::new([("/metadata/1.root.json".to_string(), 200u16, body.clone())]);
+
+    let got = pkg_fetch_blob::fetch_trust_root(&server.base_url).expect("fetch");
+    assert_eq!(got, body);
+}
+
+#[test]
+fn fetch_trust_root_tolerates_a_trailing_slash_on_the_base() {
+    // Repo urls in dispatch.toml are written with a trailing slash
+    // ("http://pc-dad.lan:8082/Buildroot-3.4/"), so a naive join would ask
+    // for //metadata/1.root.json.
+    let body = b"{}".to_vec();
+    let server = StubServer::new([("/metadata/1.root.json".to_string(), 200u16, body.clone())]);
+
+    let got = pkg_fetch_blob::fetch_trust_root(&format!("{}/", server.base_url)).expect("fetch");
+    assert_eq!(got, body);
+}
+
+#[test]
+fn fetch_trust_root_absent_anchor_is_not_found() {
+    let server = StubServer::new([]);
+    let err = pkg_fetch_blob::fetch_trust_root(&server.base_url).unwrap_err();
+    assert!(
+        matches!(err, pkg_fetch_blob::Error::NotFound { .. }),
+        "404 must surface as NotFound, got {err:?}"
+    );
+}
+
+#[test]
+fn fetch_trust_root_rejects_a_non_http_base() {
+    let err = pkg_fetch_blob::fetch_trust_root("file:///etc/passwd").unwrap_err();
+    assert!(matches!(err, pkg_fetch_blob::Error::InvalidBaseUrl(..)), "got {err:?}");
+}
