@@ -43,8 +43,9 @@ Applied to every field in `dispatch.toml` today:
 
 | Field | Store | Why |
 | --- | --- | --- |
-| `consumes` (registry -> registry) | topology | routing edge; the core of the node editor |
+| `consumes` (registry -> registry) | topology | REMOVED 2026-07-23 -- superseded by the floor chain (see "Drop the registry consume graph") |
 | `realizes` (repo -> registry) | topology | routing edge |
+| `buildroot_repo` (repo -> repo) | topology | the floor chain -- the overlay/dependency substrate |
 | `primary` | topology | routing choice; carries the exactly-one invariant (validated on write) |
 | `buildroot_repo` / floor | topology | routing edge (node -> floor node) |
 | `default_mode` (release/bootstrap) | topology | operational; drives watch discovery + build mode |
@@ -451,6 +452,38 @@ renamed `scratch_buildroot_repo -> scratch_buildroot_repo` (2026-07-22) to say
 so rather than reading like a surviving third fallback tier. A serde alias
 keeps the legacy key parsing, and a regenerated config emits the new one, so no
 config file needs a hand-edit.
+
+### Drop the registry consume graph -- DONE 2026-07-23
+
+The `consumes` edge (registry -> registry) was the original overlay substrate:
+a build resolved its dependency layers by walking the registry consume graph.
+The floors-only work made the **repo floor chain** (`buildroot_repo` edges,
+walked transitively) authoritative for that same job -- first as an
+empty-graph fallback, then everywhere. With the floor chain resolving the
+overlay, the floor pass, the converge gate's blast radius, the pinsets, and
+the runtime-requires pin map, the registry `consumes` graph had no remaining
+reader, so it was removed.
+
+The two are equal where the consume graph reached and the floor chain is a
+strict superset where it stopped short -- registry-level `common -> base`
+alone versus repo-level `common -> base -> Buildroot-N`. Because the overlay
+is precedence-ordered nearest-first, the added deeper layers sit at lowest
+precedence: every dependency that resolved before resolves identically, and
+the chain only broadens availability of packages living solely in a deeper
+floor layer. So the removal preserved every existing resolution.
+
+Removed: `RegistryConfig::consumes`, the `topology_registries.consumes` column
+(migration v15), the layout API's `consumes` on create/patch/snapshot, the
+node editor's consume edges/ports/checkboxes, `consume_graph` /
+`consumed_repo_roots` / `consumed_repo_names`, and the dispatcher's dependency
+on the `registry-graph` crate. The consume-graph validation (acyclic / no
+self-consume / no dangling / no duplicate) became a floor-chain **cycle** check
+(a dangling floor tolerates to a truncated chain) plus a direct
+duplicate-registry check. `registry-graph` itself stays -- the **designer**
+still resolves its own config's consume graph; pointing the designer at the
+layout API is a separate migration (the "three-declarer drift" this design
+names). The catalog's recipe-registry federation `consumes` is a different
+concept and is untouched.
 
 ## sqlite, not pgsql (deferred, with a trigger)
 
