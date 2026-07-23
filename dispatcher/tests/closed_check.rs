@@ -186,7 +186,7 @@ fn missing_repo_is_an_error_not_a_silent_pass() {
 }
 
 fn stage_cfg(name: &str, root: PathBuf) -> dispatcher::StageRepoConfig {
-    dispatcher::StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
+    dispatcher::StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
         name: name.into(),
         root,
         url: None,

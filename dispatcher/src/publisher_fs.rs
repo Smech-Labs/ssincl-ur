@@ -545,8 +545,8 @@ mod tests {
             buildroot_repo: None,
             watch_upstream: true,
             watch_cve: true,
-            watch_bump: true,
-        }
+            watch_bump: true, scratch_floor: false,
+            }
     }
 
     #[test]

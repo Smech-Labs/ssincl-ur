@@ -190,7 +190,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     let buildroot_repo_name = resolve_buildroot(
         scratch,
         stage_cfg.buildroot_repo.as_deref(),
-        &cfg.scratch_buildroot_repo,
+        cfg.scratch_floor_repo(),
     );
 
     // Overlay closure: the repos this build's deps resolve against, layered
@@ -3532,8 +3532,8 @@ mod tests {
             buildroot_repo: floor.map(Into::into),
             watch_upstream: true,
             watch_cve: true,
-            watch_bump: true,
-        }
+            watch_bump: true, scratch_floor: false,
+            }
     }
 
     #[test]
@@ -3587,7 +3587,7 @@ mod tests {
     }
 
     fn test_stage_cfg(seed: &str) -> StageRepoConfig {
-        StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
+        StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
             name: "test".into(),
             root: PathBuf::from("/tmp/stub"),
             url: None,

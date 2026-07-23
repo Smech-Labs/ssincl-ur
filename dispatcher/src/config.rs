@@ -502,6 +502,19 @@ impl Config {
             .unwrap_or_else(|| self.state_dir.join("scratch-repo"))
     }
 
+    /// The stage repo scratch / closure-designer builds floor on: the repo
+    /// flagged [`StageRepoConfig::scratch_floor`], else the legacy
+    /// `scratch_buildroot_repo` scalar. [`normalize_scratch_floor`] seeds the
+    /// flag from the scalar at load, so after load the two agree; a graph-editor
+    /// move then repoints the flag alone. See `worker_pipeline::resolve_buildroot`.
+    pub fn scratch_floor_repo(&self) -> &str {
+        self.stage_repos
+            .iter()
+            .find(|s| s.scratch_floor)
+            .map(|s| s.name.as_str())
+            .unwrap_or(&self.scratch_buildroot_repo)
+    }
+
     /// The published-repo root for a registry name: its primary
     /// realizing repo's root. `None` if no repo is the registry's primary.
     pub fn repo_root_for_registry(&self, registry: &str) -> Option<&Path> {
@@ -805,6 +818,23 @@ pub fn validate_topology(
             // refuses new attempts to set them (`federated_floors_only`).
         }
     }
+
+    // At most one repo is the scratch floor -- the single default floor for
+    // scratch/designer builds that name no target repo. Zero is valid (the
+    // resolver falls back to the `scratch_buildroot_repo` scalar); two or more
+    // is ambiguous. `normalize_scratch_floor` seeds exactly one from the scalar
+    // at load, and the set-scratch-floor layout op moves it atomically.
+    let scratch_floors: Vec<&str> =
+        stage_repos.iter().filter(|s| s.scratch_floor).map(|s| s.name.as_str()).collect();
+    if scratch_floors.len() > 1 {
+        return Err(Error::ConfigInvalid {
+            message: format!(
+                "at most one stage repo may be the scratch floor (`scratch_floor = true`), found {}: {}",
+                scratch_floors.len(),
+                scratch_floors.join(", ")
+            ),
+        });
+    }
     Ok(())
 }
 
@@ -947,6 +977,16 @@ pub struct StageRepoConfig {
     pub watch_cve: bool,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub watch_bump: bool,
+    /// The single repo that scratch / closure-designer builds -- which name no
+    /// target repo of their own -- floor on. At most one repo across the
+    /// topology carries this; the graph editor moves it during a buildroot
+    /// generation rollover, live, replacing a hand-edit + restart of the
+    /// top-level `scratch_buildroot_repo` scalar. Legacy configs seed it from
+    /// that scalar via [`normalize_scratch_floor`]. When no repo carries it,
+    /// `resolve_buildroot` falls back to the scalar. See
+    /// docs/design/topology-store.md.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub scratch_floor: bool,
 }
 
 fn default_true() -> bool {
@@ -956,6 +996,11 @@ fn default_true() -> bool {
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_true(b: &bool) -> bool {
     *b
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 fn default_retention_days() -> u32 {
@@ -988,6 +1033,8 @@ pub fn load_config(path: &Path) -> Result<Config, Error> {
     // gated trust directory wins over the file for all of them.
     overlay_trust_keys(&mut cfg.stage_repos, cfg.trust_key_dir.as_deref())?;
     normalize_federated_repos(&mut cfg.stage_repos);
+    let scratch = cfg.scratch_buildroot_repo.clone();
+    normalize_scratch_floor(&mut cfg.stage_repos, &scratch);
     cfg.validate()?;
     Ok(cfg)
 }
@@ -1012,6 +1059,24 @@ pub fn normalize_federated_repos(stage_repos: &mut [StageRepoConfig]) {
         s.watch_cve = false;
         s.watch_bump = false;
     }
+}
+
+/// Seed the per-repo scratch-floor flag from the legacy top-level
+/// `scratch_buildroot_repo` scalar: if no repo carries `scratch_floor` and the
+/// scalar names a repo present here, flag it. Idempotent, and returns `true`
+/// only when it changed something so a caller can persist the one-time seed.
+/// Once any repo carries the flag -- set here or moved via the graph editor --
+/// the scalar is vestigial; `resolve_buildroot` reads the flag first and only
+/// falls back to the scalar when nothing carries it.
+pub fn normalize_scratch_floor(stage_repos: &mut [StageRepoConfig], scalar: &str) -> bool {
+    if stage_repos.iter().any(|s| s.scratch_floor) {
+        return false;
+    }
+    if let Some(s) = stage_repos.iter_mut().find(|s| s.name == scalar) {
+        s.scratch_floor = true;
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -1091,7 +1156,7 @@ mod tests {
     }
 
     fn stage(name: &str, root: &str) -> StageRepoConfig {
-        StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
+        StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false,
             name: name.into(),
             root: PathBuf::from(root),
             url: None,
@@ -1590,6 +1655,45 @@ mod tests {
         let emitted = toml::to_string(&c2).expect("serialize");
         assert!(emitted.contains("scratch_buildroot_repo"), "{emitted}");
         assert!(!emitted.contains("default_buildroot_repo"), "{emitted}");
+    }
+
+    #[test]
+    fn normalize_scratch_floor_seeds_the_named_repo_once() {
+        let mut repos = vec![stage("Buildroot-2.5", "/r/b25"), stage("stage-dev", "/r/dev")];
+        assert!(normalize_scratch_floor(&mut repos, "Buildroot-2.5"));
+        assert!(repos.iter().find(|s| s.name == "Buildroot-2.5").unwrap().scratch_floor);
+        assert!(!repos.iter().find(|s| s.name == "stage-dev").unwrap().scratch_floor);
+        // Idempotent: once a repo carries the flag, re-seeding changes nothing.
+        assert!(!normalize_scratch_floor(&mut repos, "Buildroot-2.5"));
+        // A scalar naming no present repo seeds nothing (resolver keeps the scalar).
+        let mut none = vec![stage("stage-dev", "/r/dev")];
+        assert!(!normalize_scratch_floor(&mut none, "ghost"));
+        assert!(none.iter().all(|s| !s.scratch_floor));
+    }
+
+    #[test]
+    fn scratch_floor_repo_prefers_the_flag_over_the_scalar() {
+        let mut cfg = cfg_with(PathBuf::from("/x/state"), None);
+        cfg.scratch_buildroot_repo = "Buildroot-2.5".into();
+        cfg.stage_repos = vec![stage("Buildroot-2.5", "/r/b25"), stage("Buildroot-3.5", "/r/b35")];
+        // No flag: the scalar is the fallback.
+        assert_eq!(cfg.scratch_floor_repo(), "Buildroot-2.5");
+        // The rollover gesture -- move the flag -- wins over the scalar, live.
+        cfg.stage_repos[1].scratch_floor = true;
+        assert_eq!(cfg.scratch_floor_repo(), "Buildroot-3.5");
+    }
+
+    #[test]
+    fn validate_rejects_two_scratch_floors() {
+        let mut a = stage("A", "/r/a");
+        a.scratch_floor = true;
+        let mut b = stage("B", "/r/b");
+        b.scratch_floor = true;
+        let err = validate_topology(&[], &[a, b]).unwrap_err();
+        assert!(
+            format!("{err}").contains("at most one stage repo may be the scratch floor"),
+            "{err}"
+        );
     }
 
     #[test]

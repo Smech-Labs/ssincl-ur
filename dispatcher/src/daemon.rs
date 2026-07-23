@@ -83,8 +83,16 @@ impl Daemon {
         // no startup file rewrite, so the file keeps its comments until a
         // mutation. See docs/design/topology-store.md.
         match store.load_topology()? {
-            Some(topo) => {
+            Some(mut topo) => {
                 crate::config::validate_topology(&topo.registries, &topo.stage_repos)?;
+                // One-time seed of the scratch-floor flag from the legacy scalar
+                // for a store created before the flag existed, persisted so the
+                // graph editor shows the current scratch floor as a badge. Once
+                // seeded (or moved via the editor) this is a no-op.
+                let scratch = config.scratch_buildroot_repo.clone();
+                if crate::config::normalize_scratch_floor(&mut topo.stage_repos, &scratch) {
+                    store.save_topology(&topo)?;
+                }
                 config.registries = topo.registries;
                 config.stage_repos = topo.stage_repos;
             }
@@ -1540,7 +1548,7 @@ mod tests {
     // The bootstrap registry's primary realizing repo, so the preflight
     // resolves against it (`primary_repo_for` finds it).
     fn stage_cfg(name: &str, root: PathBuf) -> StageRepoConfig {
-        StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
+        StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false,
             name: name.into(),
             root,
             url: None,

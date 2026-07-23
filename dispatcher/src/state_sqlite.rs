@@ -228,6 +228,11 @@ const MIGRATIONS: &[&str] = &[
     // the transitive floor chain (repo `buildroot_repo` edges), so the
     // registry-level `consumes` edge is dead. See docs/design/topology-store.md.
     "ALTER TABLE topology_registries DROP COLUMN consumes;",
+    // v16: the scratch floor as a repo flag. At most one repo carries it -- the
+    // floor for scratch/designer builds that name no target repo -- replacing
+    // the top-level `scratch_buildroot_repo` scalar so a rollover repoints it
+    // live in the graph editor. See docs/design/topology-store.md.
+    "ALTER TABLE topology_repos ADD COLUMN scratch_floor INTEGER NOT NULL DEFAULT 0;",
 ];
 
 impl SqliteStateStore {
@@ -1172,7 +1177,7 @@ impl StateStore for SqliteStateStore {
             .collect::<rusqlite::Result<_>>()?;
         let mut sstmt = conn.prepare(
             "SELECT name, root, url, trust_root_path, retention_days, kind, signing_key_seed_hex, \
-             realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump \
+             realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump, scratch_floor \
              FROM topology_repos ORDER BY ord",
         )?;
         let stage_repos: Vec<StageRepoConfig> = sstmt
@@ -1191,6 +1196,7 @@ impl StateStore for SqliteStateStore {
                     watch_upstream: row.get::<_, i64>(10)? != 0,
                     watch_cve: row.get::<_, i64>(11)? != 0,
                     watch_bump: row.get::<_, i64>(12)? != 0,
+                    scratch_floor: row.get::<_, i64>(13)? != 0,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1224,8 +1230,9 @@ impl StateStore for SqliteStateStore {
             tx.execute(
                 "INSERT INTO topology_repos \
                  (name, root, url, trust_root_path, retention_days, kind, signing_key_seed_hex, \
-                  realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump, ord) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                  realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump, \
+                  scratch_floor, ord) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
                 params![
                     s.name,
                     s.root.to_string_lossy(),
@@ -1240,6 +1247,7 @@ impl StateStore for SqliteStateStore {
                     s.watch_upstream as i64,
                     s.watch_cve as i64,
                     s.watch_bump as i64,
+                    s.scratch_floor as i64,
                     i as i64,
                 ],
             )?;
@@ -1345,6 +1353,7 @@ mod tests {
                 watch_upstream: true,
                 watch_cve: false,
                 watch_bump: true,
+                scratch_floor: false,
             }],
         };
         store.save_topology(&topo).unwrap();

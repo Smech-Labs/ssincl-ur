@@ -382,7 +382,7 @@ fn sample_config() -> Config {
             default_mode: BuildMode::Release,
             closure: None,
         }],
-        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
+        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
             name: "native".into(),
             root: PathBuf::from("/srv/stage/native"),
             url: None,

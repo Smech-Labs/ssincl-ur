@@ -29,7 +29,7 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
             default_mode: BuildMode::Release,
             closure: None,
         }],
-        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
+        stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
             name: "test".into(),
             root: PathBuf::from("/nonexistent/stage"),
             url: None,

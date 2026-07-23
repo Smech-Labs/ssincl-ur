@@ -1428,7 +1428,7 @@ mod tests {
             default_mode: BuildMode::Release,
             closure: None,
         }];
-        let repos = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: false,
+        let repos = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: false, scratch_floor: false,
             name: "Common".into(),
             root: PathBuf::from("/data/repo/Common"),
             url: None,
@@ -2158,6 +2158,7 @@ async fn create_repo(
         watch_upstream: new.watch_upstream,
         watch_cve: new.watch_cve,
         watch_bump: new.watch_bump,
+        scratch_floor: false,
     });
     apply_topology(&app, candidate, &claims, "layout-create-repo", &format!("repo/{}", new.name), gate.force).await
 }

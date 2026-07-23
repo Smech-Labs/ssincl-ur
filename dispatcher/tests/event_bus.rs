@@ -84,7 +84,7 @@ fn build_state_and_scheduler() -> (Arc<SqliteStateStore>, LocalScheduler, tempfi
             default_mode: BuildMode::Release,
             closure: None,
         }],
-        vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
+        vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
             name: "test-stage".into(),
             root: tmp.path().join("stage"),
             url: None,

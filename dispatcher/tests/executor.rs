@@ -121,7 +121,7 @@ fn build_fixture() -> Fixture {
         default_mode: BuildMode::Release,
         closure: None,
     }];
-    let stage_repos = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
+    let stage_repos = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
         name: "test-stage".into(),
         root: dir.path().join("stage"),
         url: None,
