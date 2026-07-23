@@ -13722,6 +13722,17 @@
           : r.primary
           ? h("span", { class: "topo-badge primary" }, "primary")
           : null,
+        r.scratch_floor
+          ? h(
+              "span",
+              {
+                class: "topo-badge scratch",
+                title:
+                  "scratch floor: the default floor for scratch / designer builds that name no target repo",
+              },
+              "scratch",
+            )
+          : null,
         blessed && blessed.set.has(r.name)
           ? h(
               "span",
@@ -14321,6 +14332,26 @@
             (v) =>
               stage("p", r.name, "floor", "buildroot_repo", r.buildroot_repo ?? null, v),
           ),
+        ),
+        insRow(
+          "scratch floor",
+          r.scratch_floor
+            ? h("span", { class: "topo-ins-ro" }, "scratch / designer build floor")
+            : h(
+                "button",
+                {
+                  class: "topo-ins-btn",
+                  disabled: !canEdit || null,
+                  title: canEdit
+                    ? `make ${r.name} the scratch / designer build floor (moves it here, live)`
+                    : "set a token in the header to edit",
+                  // Atomic + immediate (not staged): the endpoint clears the flag
+                  // on every other repo, so there is no illegal in-between state.
+                  onclick: () =>
+                    write(() => apiPost("/api/v1/layout/scratch-floor", { repo: r.name })),
+                },
+                "make scratch floor",
+              ),
         ),
       ];
       if (!fed) {

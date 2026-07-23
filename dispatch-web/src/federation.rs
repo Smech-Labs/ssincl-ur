@@ -52,8 +52,10 @@ pub struct FederationBaseView {
     /// floor their builds on it and the stage repo each produces. Empty
     /// when nothing in `dispatch.toml` consumes it (synced but idle).
     pub consumers: Vec<Consumer>,
-    /// True when this base is the daemon's `scratch_buildroot_repo` -- the
-    /// floor for scratch / designer builds that name no buildroot.
+    /// True when this base is the scratch floor -- the floor for scratch /
+    /// designer builds that name no buildroot. Read from the per-repo
+    /// `scratch_floor` flag, or the legacy `scratch_buildroot_repo` scalar when
+    /// no repo carries the flag.
     pub default_buildroot: bool,
 }
 
@@ -83,6 +85,8 @@ struct StageRepoLite {
     buildroot_repo: Option<String>,
     #[serde(default)]
     url: Option<String>,
+    #[serde(default)]
+    scratch_floor: bool,
 }
 
 /// The names of every federated (url-bearing) stage repo declared in
@@ -179,7 +183,13 @@ fn load_base(dir: &Path, cfg: &DispatchTomlLite) -> FederationBaseView {
     let synced = meta.is_some();
     let m = meta.unwrap_or_default();
     let consumers = derive_consumers(&name, cfg);
-    let default_buildroot = cfg.scratch_buildroot_repo == name;
+    // Prefer the per-repo `scratch_floor` flag; fall back to the legacy scalar
+    // only when no repo carries the flag (a config predating the flag).
+    let default_buildroot = if cfg.stage_repos.iter().any(|s| s.scratch_floor) {
+        cfg.stage_repos.iter().any(|s| s.name == name && s.scratch_floor)
+    } else {
+        cfg.scratch_buildroot_repo == name
+    };
     FederationBaseView {
         name,
         url: m.url,

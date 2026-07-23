@@ -469,6 +469,11 @@ nav a:hover { text-decoration: underline; }
   color: #fff;
   border-color: var(--c-remote);
 }
+.topo-badge.scratch {
+  background: var(--c-floor);
+  color: #fff;
+  border-color: var(--c-floor);
+}
 .topo-badge.blessed { color: var(--ok); border-color: var(--ok); }
 .topo-badge.blessed.blessed-current {
   background: var(--ok);
