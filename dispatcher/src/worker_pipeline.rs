@@ -1289,7 +1289,7 @@ fn effective_strip(
 /// per-closure store (only when populated -- the first closure member
 /// builds against an empty/absent store, and pkg_sysroot errors on a
 /// chain repo with no `pkgs/` dir), then this registry's stage-dev,
-/// then the repos of the registries it consumes (each guarded on
+/// then the repos of its floor chain (each guarded on
 /// `pkgs/` the same way). These sit above the buildroot floor, so a
 /// dep provided by a lower registry resolves as an overlay rather than
 /// being rebuilt in this closure.
@@ -2770,9 +2770,9 @@ fn hard_pin_unbacked(
     Ok(unbacked)
 }
 
-/// Named-pointer pins contributed by the registries `registry` consumes
-/// (its own registry excluded -- the caller pins that at higher
-/// precedence). Consuming-first order: a nearer consumer's pointer wins on
+/// Named-pointer pins contributed by the registries in `target_repo`'s
+/// floor chain (its own registry excluded -- the caller pins that at higher
+/// precedence). Nearest-floor-first order: a nearer layer's pointer wins on
 /// a shared recipe name.
 ///
 /// Without these, a canonical build's pin map spans only its own registry,
@@ -2780,7 +2780,7 @@ fn hard_pin_unbacked(
 /// the pin keys -- has no provider for a `host_only` tool's runtime libs
 /// that live downstack (the kernel's `erofs-utils` needing `liblz4.so.1`
 /// from `base`), and sysroot assembly fails even though the package sits in
-/// the consumed repo. A consumed registry that fails to load is skipped
+/// a floored repo. A floored registry that fails to load is skipped
 /// rather than failing the build: operator config is validated out of band,
 /// and the build's own registry (loaded by the caller) is the hard input.
 pub(crate) fn consumed_registry_pins(
@@ -3509,16 +3509,10 @@ mod tests {
         }
     }
 
-    fn reg_cfg_at(name: &str, path: &Path, consumes: &[&str]) -> RegistryConfig {
-        let consumes_toml = if consumes.is_empty() {
-            String::new()
-        } else {
-            let items: Vec<String> = consumes.iter().map(|c| format!("\"{c}\"")).collect();
-            format!("consumes = [{}]\n", items.join(", "))
-        };
+    fn reg_cfg_at(name: &str, path: &Path) -> RegistryConfig {
         let toml = format!(
             "name = \"{name}\"\ngit_url = \"\"\nlocal_path = \"{}\"\n\
-             default_stage_repo = \"{name}-stage\"\n{consumes_toml}",
+             default_stage_repo = \"{name}-stage\"\n",
             path.display(),
         );
         toml::from_str(&toml).unwrap()
@@ -3564,8 +3558,8 @@ mod tests {
             &[("recipes/linux-kernel-stable", "linux-kernel-stable", "7.0.11", 14)],
         );
         let registries = vec![
-            reg_cfg_at("common", common_dir.path(), &[]),
-            reg_cfg_at("base", base_dir.path(), &[]),
+            reg_cfg_at("common", common_dir.path()),
+            reg_cfg_at("base", base_dir.path()),
         ];
         // Common floors on Base; Base realizes base and is floorless.
         let stage_repos = vec![
@@ -3586,7 +3580,7 @@ mod tests {
     fn consumed_registry_pins_empty_without_a_floor_chain() {
         let base_dir = tempfile::tempdir().unwrap();
         write_registry(base_dir.path(), "base", &[("recipes/lz4", "lz4", "1.10.0", 8)]);
-        let registries = vec![reg_cfg_at("base", base_dir.path(), &[])];
+        let registries = vec![reg_cfg_at("base", base_dir.path())];
         // A floorless repo has no floor chain -> no foreign pins.
         let stage_repos = vec![stage_at("Base", "base", None)];
         assert!(consumed_registry_pins(&registries, &stage_repos, "Base").is_empty());

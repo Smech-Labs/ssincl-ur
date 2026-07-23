@@ -37,10 +37,11 @@ pub struct FilesystemPublisher {
     /// absent, the on-disk layout is just data + pkg-meta + runs
     /// (no TUF metadata).
     tuf_signers: BTreeMap<String, Arc<pkg_tuf::Signer>>,
-    /// Per-stage-repo consume edge, as repo names, highest-precedence consumed
-    /// repo first. Published into the repo's own pins pointer so a client can
-    /// order its chain from the repos themselves rather than being told the
-    /// layering out of band. Empty for a root repo.
+    /// Per-stage-repo transitive floor chain, as repo names, nearest floor
+    /// first, published under the legacy `consumes` wire name. Published into
+    /// the repo's own pins pointer so a client can order its chain from the
+    /// repos themselves rather than being told the layering out of band.
+    /// Empty for a root repo.
     consumes: BTreeMap<String, Vec<String>>,
     /// One global lock serialises every disk-touching method
     /// across all repos. v0 acceptable; revisit when write

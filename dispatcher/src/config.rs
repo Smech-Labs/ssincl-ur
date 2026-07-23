@@ -510,7 +510,7 @@ impl Config {
 
     /// The registry a stage repo realizes, from its `realizes` field.
     /// Scratch/closure runs carry no registry name; this recovers it
-    /// from the publish target so their consume stack can be resolved.
+    /// from the publish target so their floor chain can be resolved.
     pub fn registry_for_stage_repo(&self, stage_repo: &str) -> Option<&str> {
         self.stage_repos
             .iter()
@@ -534,7 +534,7 @@ impl Config {
     /// Cross-field validation run after parse. Every registry must have
     /// exactly one realizing repo marked `primary` (the target for
     /// callers that name no repo). Zero is a footgun (no default target,
-    /// nothing to consume-resolve against); more than one is ambiguous.
+    /// nothing to resolve the floor chain against); more than one is ambiguous.
     /// A repo whose `realizes` names an unknown registry is also flagged
     /// -- it would silently never converge.
     pub fn validate(&self) -> Result<(), Error> {
@@ -547,10 +547,9 @@ impl Config {
 /// (`buildroot_repo`), then that repo's floor, down to a floorless
 /// foundation -- returned nearest-floor-first as repo roots. This is the
 /// available-package closure a build resolves its deps against on a
-/// floors-only node, where the lower layers are federated floor repos rather
-/// than a registry `consumes` graph: the graph and the chain are parallel
-/// (`common` floors on `base` and consumes it), so walking floors yields the
-/// same closure without needing registries on the consumer.
+/// floors-only node, where the lower layers are federated floor repos reached
+/// by walking `buildroot_repo` edges transitively -- no registries are needed
+/// on the consumer.
 ///
 /// `target_repo`'s own root is excluded (the build has its own stage/store).
 /// Cycle-guarded: a self/loop floor stops the walk rather than spinning.
@@ -675,8 +674,8 @@ impl Topology {
 }
 
 /// The topology invariants, shared by load-time [`Config::validate`] and
-/// the layout API's write-time check: the consume graph is well-formed
-/// (no duplicate/self/dangling edge, acyclic), every registry has exactly
+/// the layout API's write-time check: the floor chain is acyclic and
+/// registry names are unique, every registry has exactly
 /// one primary realizer, every `realizes` resolves, and a remote federated
 /// mirror (`url`) is floors-only -- it carries no signing key, no `realizes`,
 /// and is never a `primary` realizer (it is read-only, so it can be neither a
@@ -823,14 +822,14 @@ pub struct RegistryConfig {
     /// realize it is declared repo-side (`StageRepoConfig::realizes`),
     /// and exactly one of those is the primary (`StageRepoConfig::primary`)
     /// -- the target when a caller names none (ad-hoc jobs, closed-check
-    /// default, the consume-stack root). See [`primary_repo_for`] /
+    /// default, the floor-chain root). See [`primary_repo_for`] /
     /// [`repos_realizing_for`] and the load-time validation in
     /// [`Config::validate`].
     #[serde(default = "default_mode")]
     pub default_mode: BuildMode,
     /// The designer closure that watcher-filed candidates for THIS registry
     /// route into -- upstream bumps, CVE bumps, ABI rebuilds. A bump for a
-    /// recipe in this registry lands here, never in a consumed registry's
+    /// recipe in this registry lands here, never in a floored registry's
     /// closure (a `common` recipe's bump must target `common`, not `base`).
     /// A watcher resolves it via the watched repo's `realizes` edge:
     /// repo -> registry -> this closure. Absent means the default
@@ -920,7 +919,7 @@ pub struct StageRepoConfig {
     pub realizes: Option<String>,
     /// Whether this repo is the **primary** realization of the registry
     /// it `realizes`: the target chosen when a caller names no repo (ad-hoc
-    /// jobs, closed-check default, consume-stack resolution). Exactly one
+    /// jobs, closed-check default, floor-chain resolution). Exactly one
     /// realizing repo per registry must set this; the load-time check in
     /// [`Config::validate`] enforces it. A repo that realizes nothing
     /// leaves it `false`.
@@ -1081,7 +1080,7 @@ mod tests {
         assert_eq!(parsed.scratch_repo_root, None);
     }
 
-    fn reg(name: &str, _consumes: &[&str]) -> RegistryConfig {
+    fn reg(name: &str) -> RegistryConfig {
         RegistryConfig {
             name: name.into(),
             git_url: "https://example.invalid/r".into(),
@@ -1222,7 +1221,7 @@ mod tests {
 
     fn layered_config() -> Config {
         let mut c = cfg_with(PathBuf::from("/x/state"), None);
-        c.registries = vec![reg("base", &[]), reg("common", &["base"])];
+        c.registries = vec![reg("base"), reg("common")];
         c.stage_repos = vec![
             stage_realizing("Base", "/data/repo/Base", "base", true),
             stage_realizing("Common", "/data/repo/Common", "common", true),
@@ -1250,7 +1249,7 @@ mod tests {
     fn realizing_set_is_realizes_only_primary_selects_one() {
         let mut c = layered_config();
         // buildroot registry realized by two legs: 2.1 (primary) + 2.2.
-        c.registries.push(reg("buildroot", &[]));
+        c.registries.push(reg("buildroot"));
         c.stage_repos
             .push(stage_realizing("Buildroot-2.1", "/data/repo/Buildroot-2.1", "buildroot", true));
         c.stage_repos
@@ -1275,7 +1274,7 @@ mod tests {
     #[test]
     fn validate_rejects_zero_or_multiple_primaries() {
         let mut c = layered_config();
-        c.registries.push(reg("buildroot", &[]));
+        c.registries.push(reg("buildroot"));
         // No primary among buildroot's realizers -> rejected.
         c.stage_repos
             .push(stage_realizing("Buildroot-2.1", "/r/2.1", "buildroot", false));
@@ -1297,7 +1296,7 @@ mod tests {
     fn validate_allows_a_draft_registry_then_requires_a_primary_once_realized() {
         let mut c = layered_config();
         // A brand-new registry with no realizing repo yet is a valid draft.
-        c.registries.push(reg("extras", &["base"]));
+        c.registries.push(reg("extras"));
         assert!(
             c.validate().is_ok(),
             "draft registry (0 realizers) must be valid: {:?}",
@@ -1363,7 +1362,7 @@ mod tests {
 
     #[test]
     fn registry_closure_defaults_to_name_bumps_and_honors_explicit() {
-        let mut r = reg("dev", &[]);
+        let mut r = reg("dev");
         assert_eq!(r.closure(), "dev-bumps", "default is <name>-bumps");
         r.closure = Some("dev-custom".into());
         assert_eq!(r.closure(), "dev-custom", "explicit wins");
@@ -1466,7 +1465,7 @@ mod tests {
         // floor back on Base -> a cycle. Add the leg so the edge lands.
         c.stage_repos
             .push(stage_realizing("Buildroot-1.5", "/data/repo/Buildroot-1.5", "buildroot", true));
-        c.registries.push(reg("buildroot", &[]));
+        c.registries.push(reg("buildroot"));
         c.stage_repos.last_mut().unwrap().buildroot_repo = Some("Base".into());
         let err = c.validate().expect_err("a cyclic floor chain must be rejected");
         assert!(format!("{err:?}").contains("cyclic floor chain"), "{err:?}");
@@ -1478,7 +1477,7 @@ mod tests {
         let mut c = layered_config();
         // A duplicate name passes the per-registry primary check (each sees
         // the same realizer set) but must be caught by the graph gate.
-        c.registries.push(reg("base", &[]));
+        c.registries.push(reg("base"));
         assert!(c.validate().is_err(), "duplicate registry names must be rejected");
     }
 

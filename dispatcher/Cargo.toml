@@ -50,9 +50,6 @@ pkg-resolve = { path = "../pkg-resolve" }
 pkg-sysroot = { path = "../pkg-sysroot" }
 repo-layout = { path = "../repo-layout" }
 recipe-bundle = { path = "../recipe-bundle" }
-# Shared consume-graph resolver: a build's cross-recipe deps resolve
-# against its registry plus the registries it consumes. The overlay
-# chain in worker_pipeline layers the consumed repos above the floor.
 repo-search = { path = "../repo-search" }
 repo-server = { path = "../repo-server" }
 autobuilder-probes = { path = "../autobuilder-probes" }

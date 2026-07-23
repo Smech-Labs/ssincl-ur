@@ -1774,9 +1774,8 @@ struct RegistryPatch {
 }
 
 /// PATCH /api/v1/layout/registries/{name} -- mutate one registry's
-/// consume edges / mode / floor, validated against the whole topology
-/// (a consume cycle or dangling edge is rejected) and applied live.
-/// role = Admin, scoped to the registry.
+/// default mode and bump closure, validated against the whole topology
+/// and applied live. role = Admin, scoped to the registry.
 async fn patch_registry(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -2185,8 +2184,7 @@ struct RegistryCreate {
 /// POST /api/v1/layout/registries -- create a registry. Standalone create
 /// is allowed: the registry is born a draft with no realizer and does
 /// nothing until a repo realizes it (then set-primary / add-repo make it
-/// live). A consume edge to an unknown registry, or a duplicate name, is
-/// rejected. role = Admin, scoped to the registry.
+/// live). A duplicate name is rejected. role = Admin, scoped to the registry.
 async fn create_registry(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -2211,7 +2209,7 @@ async fn create_registry(
         default_mode: new.default_mode,
         closure: new.closure,
     });
-    // A fresh registry has no realizers or consumers yet, so it can affect no
+    // A fresh registry has no realizers yet, so it can affect no
     // in-flight build -- the gate would find nothing, so skip it outright.
     apply_topology(
         &app,
@@ -2263,8 +2261,7 @@ async fn delete_repo(
 }
 
 /// DELETE /api/v1/layout/registries/{name} -- remove a registry. Refused
-/// while any stage repo still realizes it, or any other registry still
-/// consumes it. role = Admin, scoped to the registry.
+/// while any stage repo still realizes it. role = Admin, scoped to the registry.
 async fn delete_registry(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -2293,8 +2290,8 @@ async fn delete_registry(
         ));
     }
     candidate.registries.retain(|r| r.name != name);
-    // Deleting a registry already requires zero realizers and zero consumers
-    // (guards above), so nothing builds through it -- the gate is a no-op here.
+    // Deleting a registry already requires zero realizers
+    // (guard above), so nothing builds through it -- the gate is a no-op here.
     apply_topology(&app, candidate, &claims, "layout-delete-registry", &format!("registry/{name}"), true).await
 }
 

@@ -178,8 +178,8 @@ const MIGRATIONS: &[&str] = &[
     // Becomes the persistent source of truth for the layout the daemon
     // resolves against; on first run it is seeded from dispatch.toml, and
     // thereafter the layout API mutates these rows (and regenerates the
-    // worker-facing config file). `ord` preserves config order (consume
-    // precedence, first-primary). `layout_audit` records every mutation
+    // worker-facing config file). `ord` preserves config order
+    // (first-primary). `layout_audit` records every mutation
     // with a before/after topology snapshot for the editor's history.
     "CREATE TABLE topology_registries (
         name           TEXT PRIMARY KEY,

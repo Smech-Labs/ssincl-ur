@@ -106,8 +106,8 @@ pub struct ConvergencePlan {
 /// dropped and the seed copy stands in, rather than deadlocking
 /// convergence.
 /// [`plan_with_available`] with no consumed repos -- the root-registry
-/// case. Retained as a test convenience; production always resolves a
-/// registry's consume stack and calls `plan_with_available` directly.
+/// case. Retained as a test convenience; production always resolves
+/// the floor chain and calls `plan_with_available` directly.
 #[cfg(test)]
 pub fn plan<F>(recipes: &[PlanInput<'_>], is_built: F) -> ConvergencePlan
 where
@@ -117,8 +117,8 @@ where
 }
 
 /// Like [`plan`], but a `needed`/`host` dep also counts as satisfied
-/// when `is_available` says so -- used for a registry that `consumes`
-/// another: a dep provided by a lower registry's repo (and so absent
+/// when `is_available` says so -- used for a registry that floors on
+/// another: a dep provided by a lower floor-chain repo (and so absent
 /// from this registry's recipe set and its own stage repo) is not a
 /// blocker. `is_available` is only consulted for deps not built here.
 pub fn plan_with_available<F, G>(
@@ -437,7 +437,7 @@ fn collect_pkg_meta(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// True when `dep` is provided by any of the `consumed` repos (the
-/// registries this one reads build inputs from). Used to relax the
+/// floor-chain repos this one reads build inputs from). Used to relax the
 /// convergence planner's needed/host checks for a layered registry.
 /// A `pkgconfig:<module>` dep names a capability rather than a package,
 /// so it resolves against `pkgconfig` instead of the by-name presence check.
@@ -479,8 +479,8 @@ fn pkgconfig_provides_for(
 /// Adapter the driver calls: build the planner inputs + built-state
 /// set from a loaded `Registry` and the on-disk stage repo, then run
 /// [`plan`]. `arch` is the target architecture (e.g. "x86_64").
-/// `consumed_roots` are the published repos of the registries this one
-/// consumes; deps they provide don't block (empty for a root registry).
+/// `consumed_roots` are the published repos of this registry's floor
+/// chain; deps they provide don't block (empty for a root registry).
 pub fn plan_registry(
     registry: &Registry,
     stage_root: &Path,

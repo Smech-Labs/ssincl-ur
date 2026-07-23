@@ -1,7 +1,7 @@
 //! Gate layout mutations that change what a build resolves against while an
 //! affected stage repo is converging.
 //!
-//! Repointing a `primary`, a floor, or a consume edge mid-convergence lets
+//! Repointing a `primary` or a floor mid-convergence lets
 //! in-flight builds resolve against the old topology while new ones resolve
 //! against the new, landing mixed-lineage output in one repo. The per-build
 //! topology snapshot makes that auditable after the fact, but auditable-mixed
@@ -188,7 +188,7 @@ mod tests {
         }
     }
 
-    fn reg(name: &str, _consumes: &[&str]) -> RegistryConfig {
+    fn reg(name: &str) -> RegistryConfig {
         RegistryConfig {
             name: name.into(),
             git_url: format!("file:///r/{name}"),
@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn watch_only_edit_affects_nothing() {
-        let before = topo(vec![reg("base", &[])], vec![repo("Base", Some("base"), true, None)]);
+        let before = topo(vec![reg("base")], vec![repo("Base", Some("base"), true, None)]);
         let mut after = before.clone();
         after.stage_repos[0].watch_bump = false;
         assert!(affected_repos(&before, &after).is_empty());
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn a_new_repo_is_not_affected() {
-        let before = topo(vec![reg("base", &[])], vec![repo("Base", Some("base"), true, None)]);
+        let before = topo(vec![reg("base")], vec![repo("Base", Some("base"), true, None)]);
         let mut after = before.clone();
         after.stage_repos.push(repo("Scratch", None, false, None));
         assert!(affected_repos(&before, &after).is_empty());
@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn changing_a_repos_floor_affects_that_repo() {
         let before = topo(
-            vec![reg("buildroot", &[])],
+            vec![reg("buildroot")],
             vec![repo("BR-2", Some("buildroot"), true, Some("BR-1"))],
         );
         let mut after = before.clone();
@@ -233,7 +233,7 @@ mod tests {
     fn floor_change_reaches_the_repo_that_floors_on_it() {
         // Retargeting BR-1 (kind flip) must also flag BR-2, which floors on it.
         let before = topo(
-            vec![reg("buildroot", &[])],
+            vec![reg("buildroot")],
             vec![
                 repo("BR-1", Some("buildroot"), true, None),
                 repo("BR-2", None, false, Some("BR-1")),
@@ -252,7 +252,7 @@ mod tests {
         // any repo flooring on one of them (Common floors on Base). Floor edges
         // name a specific repo, so this no longer reaches registry `consumers`.
         let before = topo(
-            vec![reg("base", &[]), reg("common", &[])],
+            vec![reg("base"), reg("common")],
             vec![
                 repo("Base", Some("base"), true, None),
                 repo("BaseNext", Some("base"), false, None),
@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn changing_registry_default_mode_affects_its_realizers() {
-        let before = topo(vec![reg("base", &[])], vec![repo("Base", Some("base"), true, None)]);
+        let before = topo(vec![reg("base")], vec![repo("Base", Some("base"), true, None)]);
         let mut after = before.clone();
         after.registries[0].default_mode = BuildMode::Bootstrap;
         let a = affected_repos(&before, &after);
@@ -281,7 +281,7 @@ mod tests {
         // C floors on B floors on A -- the overlay closure is the whole chain,
         // so retargeting A reaches B and C, not just the one-hop B.
         let before = topo(
-            vec![reg("r", &[])],
+            vec![reg("r")],
             vec![
                 repo("A", Some("r"), true, None),
                 repo("B", None, false, Some("A")),

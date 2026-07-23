@@ -211,8 +211,8 @@ pub(crate) fn reconcile_repo(
     Ok(ReconcileAction::Rerolled)
 }
 
-/// The desired current-version pin map for `registry`: the registries it
-/// consumes overlaid by its own recipe pins. Mirrors the worker's
+/// The desired current-version pin map for `registry`: its floor chain
+/// overlaid by its own recipe pins. Mirrors the worker's
 /// `canonical_pins` (see `worker_pipeline.rs`) so a build's published pointer
 /// and this reconcile agree -- keep the two in sync. Filesystem I/O (loads the
 /// registry), so callers should sweep on an interval, not a tight loop.
