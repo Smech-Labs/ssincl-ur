@@ -65,15 +65,26 @@ pub fn split_version(arg: &str) -> (&str, Option<&str>) {
 /// their own context before choosing an [`Error`] variant.
 pub fn expand_repo(idx: &RepoIndex, arg: &str) -> Result<Vec<PackageId>, String> {
     let (name, subpkg) = split_subpkg(arg);
-    if let Some(s) = subpkg {
-        return Ok(vec![PackageId::new(name, s)]);
-    }
     let present: BTreeSet<&str> = idx
         .ids()
         .filter(|id| id.name == name)
         .map(|id| id.subpkg.as_str())
         .collect();
-    select_runtime(name, &present)
+    if present.is_empty() {
+        return Err(format!("no package named {name} in repo"));
+    }
+    match subpkg {
+        // An explicit subpkg is validated against the repo, not passed
+        // through: a name the index does not carry as `name/subpkg` becomes a
+        // zero-candidate resolver goal, which the resolver reports as the
+        // package conflicting with itself -- unreadable. Name what is on offer.
+        Some(s) if present.contains(s) => Ok(vec![PackageId::new(name, s)]),
+        Some(s) => Err(format!(
+            "{name} has no subpackage {s}; it ships {}",
+            present.iter().map(|p| format!("{name}/{p}")).collect::<Vec<_>>().join(", ")
+        )),
+        None => select_runtime(name, &present),
+    }
 }
 
 /// Every installed id a state-side `arg` names. A bare name means every
@@ -246,19 +257,28 @@ mod tests {
     }
 
     #[test]
-    fn explicit_subpkg_is_taken_verbatim() {
+    fn explicit_subpkg_that_exists_is_taken() {
         let i = idx("zlib", &["lib", "dev"]);
         assert_eq!(subpkgs(&expand_repo(&i, "zlib/dev").unwrap()), ["dev"]);
-        // Even one the index does not carry: the resolver reports that, and it
-        // reports it against the id the caller actually asked for.
-        assert_eq!(subpkgs(&expand_repo(&i, "zlib/nope").unwrap()), ["nope"]);
+    }
+
+    #[test]
+    fn explicit_subpkg_the_repo_lacks_is_refused_by_name() {
+        // Not passed through as a zero-candidate goal (which the resolver
+        // reports as `zlib/nope requires '*' but zlib/nope blocks it`).
+        let i = idx("zlib", &["lib", "dev"]);
+        let e = expand_repo(&i, "zlib/nope").unwrap_err();
+        assert!(e.contains("no subpackage nope"), "{e}");
+        assert!(e.contains("zlib/lib") && e.contains("zlib/dev"), "{e}");
     }
 
     #[test]
     fn unknown_name_names_itself() {
         let i = idx("zlib", &["lib"]);
-        let e = expand_repo(&i, "ghost").unwrap_err();
-        assert!(e.contains("no package named ghost"), "{e}");
+        assert!(expand_repo(&i, "ghost").unwrap_err().contains("no package named ghost"));
+        // Same clean error when a subpkg is spelled out on an unknown name --
+        // the missing name is reported, not a self-conflict on ghost/bin.
+        assert!(expand_repo(&i, "ghost/bin").unwrap_err().contains("no package named ghost"));
     }
 
     #[test]

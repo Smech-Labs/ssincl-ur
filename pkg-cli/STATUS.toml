@@ -4,6 +4,42 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 80
 last_updated = "2026-07-23"
 notes = """
+2026-07-23: readable error for an unknown/invalid install target.
+
+`pkg install abcdefg/bin` (and any explicit `name/subpkg` the repo does not
+carry) produced the resolver's self-conflict gibberish:
+  constraint conflict: abcdefg/bin requires '*' but abcdefg/bin blocks it
+  (no available version matches '*'; have: )
+because common/subpkg.rs::expand_repo passed an explicit subpkg through
+verbatim, so an unknown one reached the resolver as a zero-candidate top-level
+goal (which the resolver models as the package conflicting with itself).
+
+expand_repo now validates the whole target against the index first:
+  - name absent           -> "no package named <name> in repo"
+  - name/<subpkg> absent  -> "<name> has no subpackage <subpkg>; it ships
+                             <name>/a, <name>/b, ..."
+  - bare name             -> runtime subpkgs (unchanged)
+This routes through expand_goals -> Error::InvalidArg, so install, compose and
+bundle all get the clean message. Bare unknown names were already clean; this
+closes the explicit-subpkg hole (and any stale-binary `name/bin` guess).
+
+STILL DISGRACEFUL, out of lane (surfaced to maintainer, NOT fixed here):
+pkg-resolve models a zero-candidate goal as a self-conflict
+(requirer == conflicting, constraint '*'). pkg-cli no longer feeds it such a
+top-level goal, but a real package with a MISSING TRANSITIVE DEPENDENCY still
+triggers the same "dep/bin requires '*' but dep/bin blocks it (... have: )"
+message, which pkg-cli cannot pre-check. The proper fix is a resolver error
+variant (NoCandidate / MissingProvider) for an unsatisfiable goal or dep,
+not a self-Conflict. pkg-resolve/src/error.rs + wherever the zero-candidate
+Conflict is synthesized.
+
+Tests: common/subpkg.rs unit tests updated -- explicit subpkg that exists is
+taken; one the repo lacks is refused by name (lists what it ships); unknown
+name reports the missing name even with a subpkg spelled out. Full pkg-cli
+suite green (77 unit + integration).
+
+---
+
 2026-07-23 (follow-up): `pkg list` repo attribution now reads pin files, not
 the full chain index.
 
