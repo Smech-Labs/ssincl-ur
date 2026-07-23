@@ -344,11 +344,136 @@ pub fn pkg_name_present(root: &Path, name: &str) -> bool {
         .any(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
 }
 
+/// The `pkgconfig:<module>` capabilities published across a set of repo
+/// roots. A dynamic pkg-config `-sys` crate declares its native modules as
+/// `pkgconfig:<module>` build-deps (rust_plan derives them from the crate's
+/// `[package.metadata.system-deps]`), and no package is ever *named* that:
+/// they are satisfied by whichever `-devel` package ships the `.pc`, which
+/// the build resolves in `ResolveMode::SysBuild`. So the planner cannot fall
+/// back to a name lookup for them -- without this index every such recipe
+/// blocks forever on a dep no build could ever produce.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PkgconfigProvides(BTreeSet<String>);
+
+impl PkgconfigProvides {
+    /// Index every `pkgs/**/pkg-meta` under each root. Unreadable or
+    /// unparseable manifests are skipped: a missing provide reads as
+    /// not-available, which blocks rather than dispatches (the safe
+    /// direction, matching [`pkg_name_present`]).
+    pub fn scan(roots: &[PathBuf]) -> Self {
+        let mut out = BTreeSet::new();
+        for root in roots {
+            let mut metas = Vec::new();
+            collect_pkg_meta(&root.join("pkgs"), &mut metas);
+            for meta in metas {
+                let Ok(bytes) = std::fs::read(&meta) else {
+                    continue;
+                };
+                out.extend(pkgconfig_provides_of(&bytes));
+            }
+        }
+        PkgconfigProvides(out)
+    }
+
+    fn contains(&self, module: &str) -> bool {
+        self.0.contains(module)
+    }
+}
+
+/// The `pkgconfig` provides of one canonical manifest, read from the
+/// `[deps.provides.pkgconfig]` table alone.
+///
+/// Only the prefix up to `[[files]]` is deserialized. Canonical order (see
+/// `pkg_format::canonical::canonical_bytes`) puts every `[deps.*]` table
+/// before the file list, and that list is nearly all of a manifest -- tens of
+/// megabytes for a big package -- so a full `pkg_format::parse` of every
+/// manifest in the floor chain costs seconds per convergence pass, and a pass
+/// runs on every build completion. `pkgconfig_provides_read_canonical_bytes`
+/// pins the ordering this relies on.
+fn pkgconfig_provides_of(bytes: &[u8]) -> Vec<String> {
+    #[derive(serde::Deserialize, Default)]
+    struct Doc {
+        #[serde(default)]
+        deps: DepsDoc,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct DepsDoc {
+        #[serde(default)]
+        provides: ProvidesDoc,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct ProvidesDoc {
+        #[serde(default)]
+        pkgconfig: BTreeMap<String, toml::Value>,
+    }
+
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let head = match text.find("\n[[files]]\n") {
+        Some(i) => &text[..i],
+        None => text,
+    };
+    toml::from_str::<Doc>(head)
+        .map(|d| d.deps.provides.pkgconfig.into_keys().collect())
+        .unwrap_or_default()
+}
+
+/// Depth-bounded walk collecting `pkg-meta` files under a `pkgs/` root
+/// (`<name>/<sub...>/<version>/<release>/<arch>/pkg-meta`, where the subpkg
+/// path may itself be several components deep).
+fn collect_pkg_meta(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            collect_pkg_meta(&p, out);
+        } else if p.file_name().and_then(|n| n.to_str()) == Some("pkg-meta") {
+            out.push(p);
+        }
+    }
+}
+
 /// True when `dep` is provided by any of the `consumed` repos (the
 /// registries this one reads build inputs from). Used to relax the
 /// convergence planner's needed/host checks for a layered registry.
-fn available_in_consumed(consumed: &[PathBuf], dep: &RecipeName) -> bool {
+/// A `pkgconfig:<module>` dep names a capability rather than a package,
+/// so it resolves against `pkgconfig` instead of the by-name presence check.
+fn available_in_consumed(
+    consumed: &[PathBuf],
+    pkgconfig: &PkgconfigProvides,
+    dep: &RecipeName,
+) -> bool {
+    if let Some(module) = dep.as_str().strip_prefix("pkgconfig:") {
+        return pkgconfig.contains(module);
+    }
     consumed.iter().any(|root| pkg_name_present(root, dep.as_str()))
+}
+
+/// The pkgconfig capability index the planner needs for `inputs`, over the
+/// build inputs available to them: the consumed/floor repos plus the
+/// registry's own stage repo (a provider it builds itself is on disk there
+/// once built). Empty -- and the scan skipped entirely -- when no recipe
+/// declares a `pkgconfig:` build-dep, which is the overwhelmingly common case.
+fn pkgconfig_provides_for(
+    inputs: &[PlanInput<'_>],
+    stage_root: &Path,
+    consumed_roots: &[PathBuf],
+) -> PkgconfigProvides {
+    let declared = inputs.iter().any(|r| {
+        r.build_deps
+            .iter()
+            .chain(r.host_deps.iter())
+            .any(|d| d.as_str().starts_with("pkgconfig:"))
+    });
+    if !declared {
+        return PkgconfigProvides::default();
+    }
+    let mut roots = consumed_roots.to_vec();
+    roots.push(stage_root.to_path_buf());
+    PkgconfigProvides::scan(&roots)
 }
 
 /// Adapter the driver calls: build the planner inputs + built-state
@@ -377,10 +502,11 @@ pub fn plan_registry(
             host_deps: &r.build_deps_host_only,
         })
         .collect();
+    let pkgconfig = pkgconfig_provides_for(&inputs, stage_root, consumed_roots);
     plan_with_available(
         &inputs,
         |n| built.contains(n),
-        |n| available_in_consumed(consumed_roots, n),
+        |n| available_in_consumed(consumed_roots, &pkgconfig, n),
     )
 }
 
@@ -479,7 +605,8 @@ pub fn convergence_status(
             host_deps: &r.build_deps_host_only,
         })
         .collect();
-    let avail = |n: &RecipeName| available_in_consumed(consumed_roots, n);
+    let pkgconfig = pkgconfig_provides_for(&inputs, stage_root, consumed_roots);
+    let avail = |n: &RecipeName| available_in_consumed(consumed_roots, &pkgconfig, n);
     let plan = plan_with_available(&inputs, |n| built.contains(n), avail);
     let by_name: BTreeMap<&RecipeName, &PlanInput<'_>> =
         inputs.iter().map(|r| (r.name, r)).collect();
@@ -975,8 +1102,126 @@ mod tests {
         assert!(pkg_name_present(root, "filesystem"));
         assert!(!pkg_name_present(root, "zlib")); // absent
         assert!(!pkg_name_present(root, "empty")); // present dir, no subpkg
-        assert!(available_in_consumed(&[root.to_path_buf()], &RecipeName::from("filesystem")));
-        assert!(!available_in_consumed(&[root.to_path_buf()], &RecipeName::from("zlib")));
+        let pc = PkgconfigProvides::default();
+        assert!(available_in_consumed(
+            &[root.to_path_buf()],
+            &pc,
+            &RecipeName::from("filesystem")
+        ));
+        assert!(!available_in_consumed(&[root.to_path_buf()], &pc, &RecipeName::from("zlib")));
+    }
+
+    /// A canonical manifest carrying pkgconfig provides plus a file list
+    /// large enough that the prefix cut matters. Pins the two things
+    /// [`pkgconfig_provides_of`] relies on: that `[deps.*]` precedes
+    /// `[[files]]` in canonical order, and that a quoted key (a module name
+    /// with a dot) round-trips.
+    fn manifest_with_pkgconfig(modules: &[&str]) -> Vec<u8> {
+        use pkg_format::*;
+        let provides = modules
+            .iter()
+            .map(|m| (Capability::pkgconfig(*m), ProvideAttrs::default()))
+            .collect();
+        let m = Manifest {
+            package: PackageHeader {
+                name: "glib".into(),
+                subpkg: "dev".into(),
+                version: "2.84.0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "00".repeat(32),
+                size: 1,
+            },
+            deps: Deps { requires: Default::default(), provides, conflicts: Default::default() },
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Default::default(),
+            meta: Default::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: (0..64)
+                .map(|i| {
+                    FileEntry::Directory(DirectoryEntry {
+                        path: format!("/usr/include/glib/d{i}"),
+                        mode: 0o755,
+                        uid: 0,
+                        gid: 0,
+                    })
+                })
+                .collect(),
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        };
+        pkg_format::canonical_bytes(&m)
+    }
+
+    #[test]
+    fn pkgconfig_provides_read_canonical_bytes() {
+        let bytes = manifest_with_pkgconfig(&["cairo", "cairo-gobject", "glib-2.0"]);
+        assert!(
+            std::str::from_utf8(&bytes).unwrap().contains("\n[[files]]\n"),
+            "fixture must exercise the prefix cut"
+        );
+        let mut got = pkgconfig_provides_of(&bytes);
+        got.sort();
+        assert_eq!(got, vec!["cairo", "cairo-gobject", "glib-2.0"]);
+    }
+
+    #[test]
+    fn pkgconfig_provides_of_tolerates_a_manifest_with_no_provides() {
+        assert!(pkgconfig_provides_of(&manifest_with_pkgconfig(&[])).is_empty());
+        assert!(pkgconfig_provides_of(b"not toml at all \x00").is_empty());
+        assert!(pkgconfig_provides_of(b"").is_empty());
+    }
+
+    #[test]
+    fn pkgconfig_dep_resolves_against_the_capability_index_not_a_package_name() {
+        // `pkgconfig:glib-2.0` is a capability: no package is named that, so
+        // a by-name presence check can never satisfy it and the recipe would
+        // block forever. The index is what unblocks it.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("pkgs/glib/dev/2.84.0/1/x86_64");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pkg-meta"), manifest_with_pkgconfig(&["glib-2.0"])).unwrap();
+
+        let roots = vec![root.to_path_buf()];
+        let pc = PkgconfigProvides::scan(&roots);
+        assert!(available_in_consumed(&roots, &pc, &RecipeName::from("pkgconfig:glib-2.0")));
+        // A module nobody ships still blocks.
+        assert!(!available_in_consumed(&roots, &pc, &RecipeName::from("pkgconfig:gtk4")));
+        // And the package name behind it is not itself the dep: `glib` is
+        // present by name, `pkgconfig:glib` is not a provided module.
+        assert!(available_in_consumed(&roots, &pc, &RecipeName::from("glib")));
+        assert!(!available_in_consumed(&roots, &pc, &RecipeName::from("pkgconfig:glib")));
+    }
+
+    #[test]
+    fn pkgconfig_index_is_skipped_when_no_recipe_declares_one() {
+        // The scan walks every manifest in the floor chain, so it must not
+        // run for the overwhelming majority of registries that declare no
+        // `pkgconfig:` build-dep at all.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("pkgs/glib/dev/2.84.0/1/x86_64");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pkg-meta"), manifest_with_pkgconfig(&["glib-2.0"])).unwrap();
+
+        let g = Graph::new(&[("bc", &["glib"])]);
+        assert_eq!(
+            pkgconfig_provides_for(&g.inputs(), root, &[root.to_path_buf()]),
+            PkgconfigProvides::default()
+        );
+        // Declaring one flips the scan on.
+        let g = Graph::new(&[("rust-glib-sys", &["pkgconfig:glib-2.0"])]);
+        assert!(
+            pkgconfig_provides_for(&g.inputs(), root, &[root.to_path_buf()])
+                .contains("glib-2.0")
+        );
     }
 
     /// Build a `PlanInput` list from (name, build_deps) pairs; no
