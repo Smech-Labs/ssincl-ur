@@ -458,6 +458,10 @@ nav a:hover { text-decoration: underline; }
 .topo-pending-foot { display: flex; gap: 6px; margin-top: 8px; }
 .topo-ins-btn.primary { background: var(--link); color: #fff; border-color: var(--link); }
 .topo-ins-ro.pending { color: var(--warn); }
+/* A gated step that has not been done yet -- the node is configured but
+   inert until an operator acts. Inline colour only; the global boxed `.err`
+   would break the inspector's row rhythm. */
+.topo-ins-ro.unmet { color: var(--fail); }
 .topo-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .topo-badge {
   font-size: 10px;

@@ -14270,6 +14270,67 @@
 
     const ro = (v) => h("span", { class: "topo-ins-ro" }, v == null ? "--" : String(v));
 
+    // Pin a federated base's TUF trust anchor -- deliberately a two-step act.
+    //
+    // Step one fetches the upstream `1.root.json` and shows what came back.
+    // That fetch authenticates NOTHING: the bytes arrive from the very server
+    // they would authenticate, over a base url that is routinely plain http.
+    // `docs/design/federation.md` puts the handoff in a human's hands -- "a
+    // human who fetches the upstream root through a trusted channel and hashes
+    // it" -- so step two asks for that independently-obtained fingerprint and
+    // the API writes only on an exact match. What is automated here is the
+    // fetching and the comparing, never the judgement.
+    const pinAnchor = async (name) => {
+      const url = `/api/v1/layout/repos/${encodeURIComponent(name)}/trust-root`;
+      let preview;
+      status.className = "topo-ins-status busy";
+      status.textContent = "fetching upstream anchor...";
+      try {
+        preview = await apiPost(url, {});
+      } catch (e) {
+        status.className = "topo-ins-status err";
+        status.textContent = e.message;
+        return;
+      }
+      status.className = "topo-ins-status";
+      status.textContent = "";
+      const detail = preview.self_consistent
+        ? `root v${preview.version}, ${preview.key_ids.length} key(s), threshold ${preview.threshold}, expires ${preview.expires}`
+        : `NOT a valid self-signed root: ${preview.parse_error || "unparseable"}`;
+      const v = await modalForm({
+        title: `pin trust anchor for ${name}`,
+        submitLabel: "pin",
+        fields: [
+          {
+            key: "served",
+            label: "upstream served",
+            mono: true,
+            derive: () => preview.sha256,
+          },
+          { key: "detail", label: "contents", mono: true, derive: () => detail },
+          {
+            key: "expect_sha256",
+            label: "your fingerprint",
+            hint: h(
+              "div",
+              { class: "field-hint" },
+              "paste the sha256 you obtained through a channel INDEPENDENT of this fetch -- " +
+                "read it off the peer directly, not from this page. The fetch above proves " +
+                "nothing on its own; this comparison is the whole trust handoff.",
+            ),
+            placeholder: "64 hex chars",
+            required: true,
+            mono: true,
+          },
+        ],
+      });
+      if (v === null) return;
+      await write(async () => {
+        const res = await apiPost(url, { expect_sha256: v.expect_sha256.trim() });
+        if (!res.written) throw new Error("anchor not written");
+      });
+    };
+
     const repoRows = (r) => {
       // A url-bearing repo is a federated mirror: floors-only. It realizes no
       // registry, is no registry's primary, and is never watched -- so those
@@ -14383,6 +14444,38 @@
         );
       }
       rows.push(insRow("trust root", ro(r.trust.trust_root_path)));
+      // A federated base whose operator-pinned anchor is missing is configured
+      // but inert: base-sync reads the anchor before anything else, so the
+      // mirror never populates and any floor standing on it cannot assemble.
+      // Nothing used to say so -- the node looked complete here and failed
+      // hourly in the log.
+      if (fed && r.trust.trust_root_present === false) {
+        rows.push(
+          insRow(
+            "anchor",
+            h(
+              "span",
+              null,
+              h("span", { class: "topo-ins-ro unmet" }, "NOT PINNED -- base cannot sync"),
+              " ",
+              h(
+                "button",
+                {
+                  class: "topo-ins-btn",
+                  disabled: !canEdit || null,
+                  title: canEdit
+                    ? "fetch the upstream anchor and pin it after you verify its fingerprint"
+                    : "set a token in the header to pin",
+                  onclick: () => pinAnchor(r.name),
+                },
+                "pin anchor...",
+              ),
+            ),
+          ),
+        );
+      } else if (fed) {
+        rows.push(insRow("anchor", ro("pinned")));
+      }
       rows.push(insRow("signing key", ro(r.trust.has_signing_key ? "configured" : "none")));
       // The key is a gated filesystem act, not an edit. Naming the exact path
       // is the whole affordance the editor can offer for it.

@@ -57,6 +57,15 @@ pub struct FederationBaseView {
     /// `scratch_floor` flag, or the legacy `scratch_buildroot_repo` scalar when
     /// no repo carries the flag.
     pub default_buildroot: bool,
+    /// The base's configured local mirror dir. Empty for a view on disk that
+    /// `dispatch.toml` no longer declares (a leftover from a removed repo).
+    pub root: String,
+    /// Why this base is not usable yet, when `synced` is false; empty
+    /// otherwise. A configured base with no view at all used to be omitted
+    /// from this list entirely -- the single state most in need of showing,
+    /// since it looks complete in the topology and fails once an hour in the
+    /// log. Now it appears with the reason.
+    pub blocked: String,
 }
 
 /// One "floors on this base" relation, for the topology display.
@@ -87,6 +96,12 @@ struct StageRepoLite {
     url: Option<String>,
     #[serde(default)]
     scratch_floor: bool,
+    /// Local mirror dir. Needed to tell "configured but never synced" from
+    /// "not configured at all" -- see [`load_view`].
+    #[serde(default)]
+    root: String,
+    #[serde(default)]
+    trust_root_path: String,
 }
 
 /// The names of every federated (url-bearing) stage repo declared in
@@ -148,9 +163,54 @@ pub fn load_view(
             bases.push(load_base(&dir, &cfg));
         }
     }
+    // A base can be fully configured and have no view at all -- most obviously
+    // when its operator-pinned trust anchor was never installed, since
+    // base-sync reads that before it creates anything. Enumerating the
+    // upstream-view dir alone renders such a base invisible here while the
+    // topology shows it as an ordinary node, which is exactly backwards: it is
+    // the one base that needs attention. Fold in every configured federated
+    // repo the disk walk did not already produce.
+    for s in cfg.stage_repos.iter().filter(|s| s.url.is_some()) {
+        if bases.iter().any(|b| b.name == s.name) {
+            continue;
+        }
+        bases.push(unsynced_base(s, &cfg));
+    }
+    bases.sort_by(|a, b| a.name.cmp(&b.name));
     FederationView {
         bases,
         cache: load_cache_stats(upstream_cache_root),
+    }
+}
+
+/// Project a federated base that `dispatch.toml` declares but which has no
+/// view on disk, with the most specific reason we can name locally.
+fn unsynced_base(s: &StageRepoLite, cfg: &DispatchTomlLite) -> FederationBaseView {
+    let anchor = Path::new(&s.trust_root_path);
+    let blocked = if s.trust_root_path.is_empty() {
+        "no trust_root_path configured".to_string()
+    } else if !anchor.exists() {
+        // Ordered first on purpose: base-sync reads the anchor before it
+        // touches the filesystem, so a missing anchor is the reason even when
+        // the mirror dir is also absent.
+        format!("trust anchor not installed at {}", s.trust_root_path)
+    } else if !s.root.is_empty() && !Path::new(&s.root).is_dir() {
+        format!("no mirror at {} -- never synced", s.root)
+    } else {
+        "configured, never synced".to_string()
+    };
+    FederationBaseView {
+        name: s.name.clone(),
+        url: s.url.clone().unwrap_or_default(),
+        trust_root_sha256: String::new(),
+        timestamp_version: 0,
+        synced_at: String::new(),
+        packages: 0,
+        synced: false,
+        consumers: derive_consumers(&s.name, cfg),
+        default_buildroot: cfg.scratch_buildroot_repo == s.name,
+        root: s.root.clone(),
+        blocked,
     }
 }
 
@@ -190,6 +250,14 @@ fn load_base(dir: &Path, cfg: &DispatchTomlLite) -> FederationBaseView {
     } else {
         cfg.scratch_buildroot_repo == name
     };
+    let configured = cfg.stage_repos.iter().find(|s| s.name == name);
+    // A view dir with no `.federation-meta` is a sync that never completed
+    // (the marker is written last), not a healthy base.
+    let blocked = if synced {
+        String::new()
+    } else {
+        "mirror dir exists but no completed sync (.federation-meta absent)".to_string()
+    };
     FederationBaseView {
         name,
         url: m.url,
@@ -200,6 +268,8 @@ fn load_base(dir: &Path, cfg: &DispatchTomlLite) -> FederationBaseView {
         synced,
         consumers,
         default_buildroot,
+        root: configured.map(|s| s.root.clone()).unwrap_or_default(),
+        blocked,
     }
 }
 
@@ -299,6 +369,93 @@ mod tests {
         assert!(b.synced);
         assert_eq!(view.cache.blobs, 1);
         assert_eq!(view.cache.bytes, 4);
+    }
+
+    /// The state that wedged convergence on 2026-07-23: a base fully declared
+    /// in dispatch.toml whose operator-pinned anchor was never installed, so
+    /// base-sync never got far enough to create a view. Enumerating the
+    /// upstream dir alone dropped it from this list entirely.
+    #[test]
+    fn configured_base_with_no_view_is_listed_with_its_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        let up = tmp.path().join("upstream");
+        std::fs::create_dir_all(&up).unwrap();
+        let cfg_path = tmp.path().join("dispatch.toml");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                r#"
+                [[stage_repos]]
+                name = "Buildroot-3.4"
+                root = "{}/repo/Buildroot-3.4"
+                url = "http://peer:8082/Buildroot-3.4/"
+                trust_root_path = "{}/trust/buildroot-3.4.root.json"
+                [[stage_repos]]
+                name = "Base"
+                buildroot_repo = "Buildroot-3.4"
+                "#,
+                tmp.path().display(),
+                tmp.path().display(),
+            ),
+        )
+        .unwrap();
+
+        let view = load_view(Some(&up), None, Some(&cfg_path));
+        assert_eq!(view.bases.len(), 1, "{:?}", view.bases);
+        let b = &view.bases[0];
+        assert_eq!(b.name, "Buildroot-3.4");
+        assert!(!b.synced);
+        assert_eq!(b.packages, 0);
+        assert!(b.blocked.contains("trust anchor not installed"), "blocked = {}", b.blocked);
+        // Still shows what floors on it -- that is the blast radius.
+        assert_eq!(b.consumers.iter().map(|c| c.floored_by.as_str()).collect::<Vec<_>>(), ["Base"]);
+    }
+
+    /// With the anchor present the reason has to move on, or it would just be
+    /// a constant string dressed up as a diagnosis.
+    #[test]
+    fn configured_base_with_anchor_but_no_mirror_names_the_missing_mirror() {
+        let tmp = tempfile::tempdir().unwrap();
+        let up = tmp.path().join("upstream");
+        std::fs::create_dir_all(&up).unwrap();
+        let anchor = tmp.path().join("trust/b34.root.json");
+        std::fs::create_dir_all(anchor.parent().unwrap()).unwrap();
+        std::fs::write(&anchor, b"{}").unwrap();
+        let cfg_path = tmp.path().join("dispatch.toml");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                r#"
+                [[stage_repos]]
+                name = "Buildroot-3.4"
+                root = "{}/repo/Buildroot-3.4"
+                url = "http://peer:8082/Buildroot-3.4/"
+                trust_root_path = "{}"
+                "#,
+                tmp.path().display(),
+                anchor.display(),
+            ),
+        )
+        .unwrap();
+
+        let view = load_view(Some(&up), None, Some(&cfg_path));
+        let b = &view.bases[0];
+        assert!(b.blocked.contains("never synced"), "blocked = {}", b.blocked);
+        assert!(b.blocked.contains("repo/Buildroot-3.4"), "blocked = {}", b.blocked);
+    }
+
+    /// A view dir whose sync never completed (the marker is written last) is
+    /// not health either.
+    #[test]
+    fn view_without_a_completed_sync_is_blocked_not_silent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let up = tmp.path().join("upstream");
+        std::fs::create_dir_all(up.join("Half/pkgs")).unwrap();
+
+        let view = load_view(Some(&up), None, None);
+        assert_eq!(view.bases.len(), 1);
+        assert!(!view.bases[0].synced);
+        assert!(view.bases[0].blocked.contains(".federation-meta"), "{}", view.bases[0].blocked);
     }
 
     #[test]

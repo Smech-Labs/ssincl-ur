@@ -5,6 +5,29 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-07-23"
 notes = """
+2026-07-23 (later): federated bases that never synced are no longer invisible,
+and the inspector can drive the anchor pin.
+
+/local/federation enumerated the on-disk views under state/upstream/ only, so
+a base fully declared in dispatch.toml whose mirror was never created simply
+did not appear -- exactly backwards, since the topology showed it as an
+ordinary node and it was the one base needing attention. load_view now folds
+in every configured url-bearing repo the disk walk did not produce, each with
+a `blocked` reason: missing trust anchor (checked first, since base-sync reads
+the anchor before it touches the filesystem), then missing mirror dir, then a
+bare never-synced. A view dir with no .federation-meta (the marker is written
+last) is now also reported blocked rather than just synced=false. Bases carry
+`root` too, so the UI can show where the mirror is meant to land.
+
+Topology inspector: a federated repo whose trust.trust_root_present is false
+shows "NOT PINNED -- base cannot sync" plus a "pin anchor..." action. That
+action previews the upstream anchor (fetch, no write), shows its sha256 and
+what the root contains, and asks for the fingerprint the operator obtained
+through an INDEPENDENT channel; the dispatcher writes only on an exact match.
+The hint text says so plainly -- the fetch proves nothing on its own, the
+comparison is the whole trust handoff (docs/design/federation.md). Judgement
+stays human; only the tedium is automated.
+
 2026-07-23: topology "+ repo" form no longer suggests a root a federated
 base cannot take. Root and trust-root were derived from a convention learned
 across ALL repos (learnDir: one shared parent dir + <dir>/<name> naming), but
