@@ -456,6 +456,30 @@ so rather than reading like a surviving third fallback tier. A serde alias
 keeps the legacy key parsing, and a regenerated config emits the new one, so no
 config file needs a hand-edit.
 
+### Scratch floor as a repo flag -- DONE 2026-07-23
+
+The rename left one asymmetry: `scratch_buildroot_repo` was still a top-level
+`Config` scalar, read only at startup, while every other floor was a live,
+graph-editable topology property. So a buildroot generation rollover repointed
+base/common floors live in the editor but *also* needed a `dispatch.toml` edit
+plus a dispatcher restart for this one value -- and it is genuinely independent,
+not derivable: scratch/designer builds floor on the stable published tip
+(`Buildroot-2.5`) while `Base` is rebuilt on the in-progress next generation
+(`Buildroot-3.4`).
+
+Collapse it into the topology as a repo flag: `StageRepoConfig.scratch_floor`
+(bool), at most one repo across the topology carrying it (validated), stored in
+`topology_repos.scratch_floor` (migration v16). `resolve_buildroot`'s scratch
+branch reads the flagged repo, falling back to the scalar only when nothing
+carries the flag. `normalize_scratch_floor` seeds the flag from the legacy
+scalar at load and, once, when the daemon loads a pre-flag store (persisted so
+the badge shows the current floor) -- so no config needs a hand-edit and the
+scalar becomes a vestigial seed. The move is a single atomic op,
+`POST /api/v1/layout/scratch-floor {repo}` (mirroring set-primary: it clears the
+flag on every other repo), surfaced in the graph editor as a `scratch` badge
+beside `primary` and a "make scratch floor" button. A rollover is now one
+graph-editor click, live, with no restart.
+
 ### Drop the registry consume graph -- DONE 2026-07-23
 
 The `consumes` edge (registry -> registry) was the original overlay substrate:
