@@ -8,14 +8,14 @@ WorkingDirectory=%h/git/urlinux
 Environment=RUST_BACKTRACE=1
 Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
-# Watch-by-default, registry-authoritative: the service reconciles the
-# union of every `[[recipe]]` in each --recipe-root's registry.toml into
+# Watch-by-default, topology-authoritative: the service reconciles the
+# union of every `[[recipe]]` in each watched registry's registry.toml into
 # the watch DB (${state-root}/upstreams.db) and polls them -- so there is
 # no per-upstream config file to curate, and a recipe moving between
-# repos (base -> common) is repointed in place, not re-watched. Each
-# --recipe-root is a REPO dir (contains registry.toml); pass one per repo
-# (base then common). Curation (Anitya remaps, version tracks, disabling
-# an unwatchable recipe) is operator action via `upstream-watcher
+# repos (base -> common) is repointed in place, not re-watched. The watched
+# registries are derived from the topology (--dispatch-config below), not a
+# hardcoded --recipe-root list. Curation (Anitya remaps, version tracks,
+# disabling an unwatchable recipe) is operator action via `upstream-watcher
 # assign/disable` or the dispatch-web Upstreams view; it lives in the DB.
 #
 # FIRST DEPLOY of the DB service: run a one-time
@@ -35,17 +35,16 @@ EnvironmentFile=-%h/.config/urlinux/deploy.env
 # --state-root is omitted: it defaults to <root>/state/upstream-watcher
 # from URLINUX_DATA_ROOT (deploy-env). Pass it only to override.
 #
-# Per-registry closure routing: a recipe promotes into ITS closure's
-# registry, so a common recipe must land in a closure bound to
-# registry=common. --closure is the base/default closure; each
-# --registry-closure REG=CLOSURE routes that registry's bumps to a
-# closure bound to it. Without this, common bumps filed into the
-# registry-less upstream-bumps closure misroute to base.
+# Topology-driven targeting: with --dispatch-config and no explicit
+# --recipe-root, the watched registries come from the dispatcher topology --
+# every registry whose PRIMARY realizing repo has watch_upstream = true. Each
+# yields its recipe-root (the registry's local_path) and its bump closure
+# (the registry's `closure`, default `<name>-bumps`), so a recipe lands in ITS
+# registry's closure, never a consumed one. Enable/disable a node's
+# watch_upstream in the topology (node editor) instead of editing this unit;
+# a floors-only consumer that realizes only `dev` watches exactly `dev`.
 ExecStart=%h/.cargo/bin/cargo run -p upstream-watcher -- watch \
-    --recipe-root ${URLINUX_DATA_ROOT}/recipes/base \
-    --recipe-root ${URLINUX_DATA_ROOT}/recipes/common \
-    --closure upstream-bumps \
-    --registry-closure common=upstream-bumps-common \
+    --dispatch-config ${URLINUX_DATA_ROOT}/config/dispatch.toml \
     --designer-mcp '%h/git/urlinux/target/debug/designer-mcp serve ${URLINUX_DATA_ROOT}' \
     --reconcile-interval 120
 Restart=on-failure
