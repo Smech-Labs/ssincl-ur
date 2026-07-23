@@ -1477,7 +1477,6 @@ dependencies = [
  "pkg-sysroot",
  "pkg-tuf",
  "recipe-bundle",
- "registry-graph",
  "repo-layout",
  "repo-search",
  "repo-server",

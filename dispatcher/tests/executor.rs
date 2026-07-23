@@ -119,7 +119,6 @@ fn build_fixture() -> Fixture {
         git_url: "https://example.invalid/test".into(),
         local_path: registry_path,
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let stage_repos = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 

@@ -129,7 +129,6 @@ fn build_fixture() -> Fixture {
         git_url: "https://example.invalid/test".to_string(),
         local_path: registry_path.clone(),
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     // "test-stage" is the registry's primary realizing repo, so a
@@ -512,7 +511,6 @@ fn dispatch_then_running(
         git_url: "https://example.invalid/test".to_string(),
         local_path: fx._dir.path().join("registry"),
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let scheduler = LocalScheduler::new(registries, vec![test_stage_repo("test-stage", "test", true)], fx.state.clone() as Arc<dyn StateStore>)
@@ -572,7 +570,6 @@ fn dispatch_with_missing_registry_path_errors_via_deps() {
         git_url: "https://example.invalid/ghost".to_string(),
         local_path: PathBuf::from("/nonexistent/ghost-registry"),
         default_mode: BuildMode::Release,
-        consumes: Vec::new(),
         closure: None,
     }];
     let scheduler = LocalScheduler::new(registries, vec![test_stage_repo("test-stage", "test", true)], state as Arc<dyn StateStore>);

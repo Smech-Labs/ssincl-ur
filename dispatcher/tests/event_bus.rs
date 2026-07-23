@@ -82,7 +82,6 @@ fn build_state_and_scheduler() -> (Arc<SqliteStateStore>, LocalScheduler, tempfi
             git_url: "https://example.invalid/test".into(),
             local_path: registry_path,
             default_mode: BuildMode::Release,
-            consumes: Vec::new(),
             closure: None,
         }],
         vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 
