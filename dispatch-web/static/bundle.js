@@ -3105,7 +3105,7 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      // Hide consume-graph-only registries (0 recipes) -- e.g. federated
+      // Hide registries with no recipes (0 recipes) -- e.g. federated
       // remote bases wired as consumable overlays have no recipes to show.
       const regs = (await api("/api/v1/registries")).filter(
         (r) => (r.recipes_total || 0) > 0,
@@ -10019,7 +10019,7 @@
         slot.appendChild(h("p", { class: "empty" }, "no registries configured"));
         return root;
       }
-      // Hide consume-graph-only registries (no recipes in any bucket) from
+      // Hide registries with no recipes (none in any bucket) from
       // the overview -- e.g. federated remote bases wired as consumable
       // overlays converge trivially with nothing to build. An explicit
       // drill-down (?registry=) still shows the named registry.
@@ -13692,8 +13692,7 @@
   // Bipartite layout: repos in the left column, registries in the right,
   // both in config order. `realizes` edges cross the middle (the primary
   // realizer bolded); `floor` (buildroot_repo) edges arc on the left
-  // between repos; `consumes` edges arc on the right between registries.
-  // Node badges show primary / kind / trust / watch flags. Read-only;
+  // between repos. Node badges show primary / kind / trust / watch flags. Read-only;
   // live editing is a follow-up (mutations ride the token bar, Admin).
   // These MUST match .topo-node's box in style.css (which sets an explicit
   // width/height with box-sizing:border-box, so borders+padding are inside
@@ -13775,7 +13774,7 @@
 
   // Longest-path layer per node: layer = 1 + max(layer of its deps), a
   // source (no deps) = 0. `depsOf(node)` lists the names this node sits
-  // ABOVE (a registry consumes; a repo floors-on). Ground-up: layer 0 is
+  // ABOVE (a repo floors-on). Ground-up: layer 0 is
   // the foundation and is drawn at the BOTTOM. So a node is always above
   // everything it depends on, and buildroots land oldest-lowest naturally.
   function topoLayers(nodes, depsOf) {
@@ -13855,7 +13854,7 @@
     // Side room for edges that detour around a node. Asymmetric on purpose:
     // the repo column is dense so floor edges detour often and need real
     // room on the right, while the registry column is sparse (registries are
-    // levelled with their realizers) so consume edges rarely detour at all --
+    // levelled with their realizers) so its edges rarely detour at all --
     // a full-width left gutter would just be dead space.
     const gutterL = 28;
     const gutterR = TOPO_NW / 2 + 40;

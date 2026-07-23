@@ -245,7 +245,6 @@ nav a:hover { text-decoration: underline; }
   width: 22px;
   border-top: 2px solid var(--link);
 }
-.topo-key.consumes::before { border-top-color: var(--c-registry); }
 .topo-key.floor::before { border-top-color: var(--c-floor); }
 /* Not an edge but a node badge, so the key is a swatch, not a line. */
 .topo-key.blessed-key::before {
@@ -333,17 +332,14 @@ nav a:hover { text-decoration: underline; }
 .topo-edge { fill: none; stroke-width: 1; }
 .topo-edge.realizes { stroke: var(--link); }
 .topo-edge.realizes.primary { stroke-width: 2; }
-.topo-edge.consumes { stroke: var(--c-registry); }
 .topo-edge.floor { stroke: var(--c-floor); }
 /* Each arrowhead is filled to match its line. */
 .topo-arrowhead.realizes { fill: var(--link); }
-.topo-arrowhead.consumes { fill: var(--c-registry); }
 .topo-arrowhead.floor { fill: var(--c-floor); }
 /* Attachment points, above the boxes so the whole dot shows. */
 .topo-ports { position: absolute; left: 0; top: 0; pointer-events: none; }
 .topo-port { fill: var(--bg); stroke-width: 1.5; pointer-events: auto; }
 .topo-port.realizes { stroke: var(--link); }
-.topo-port.consumes { stroke: var(--c-registry); }
 .topo-port.floor { stroke: var(--c-floor); }
 .topo-node {
   position: absolute;
