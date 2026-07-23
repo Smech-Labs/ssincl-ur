@@ -203,11 +203,13 @@ pub(crate) fn abi_gate_stage_roots(
 }
 
 /// Stage-repo overlay roots for a closure in `closure_registry` (`None` = the
-/// default registry): the registry's own stage repo first, then the ones it
-/// consumes (`resolve_stack` order), rooted beside the global
-/// `scratch_stage_repo_root`. Falls back to that single root when the registry
-/// declares no `stage_repo` overlay (a legacy single-registry deployment), so
-/// behaviour is unchanged there. Empty when no stage root is configured at all.
+/// default registry). Floor-chain-primary: when the dispatcher `topology` is
+/// reachable, this is the target repo's own stage root followed by its
+/// transitive floor chain -- the same substrate the build resolves against, so
+/// the soname-abi gate checks exactly what the build sees. When the topology is
+/// unavailable (or the target is floorless) it falls back to the designer's own
+/// consume-graph stack (`stage_repo_stack_roots`), then to the single
+/// `scratch_stage_repo_root`. Empty when no stage root is configured at all.
 ///
 /// The promoted-member deference gates (pin-drop, store-eviction, peer hold)
 /// read this: a `common` closure's promoted member lands in the Common stage
@@ -219,42 +221,35 @@ pub(crate) fn closure_stage_roots(
     scratch_stage_repo_root: Option<&Path>,
     topology: Option<&TopologyView>,
 ) -> Vec<PathBuf> {
+    // Floor-chain-primary: when the dispatcher topology is reachable, resolve
+    // the overlay stack from the target repo's transitive floor chain -- the
+    // same dependency substrate the build resolves against, so the gate checks
+    // exactly what the build sees (the dispatcher overlay is floor-chain-always
+    // too). The target's own stage root first, then the chain. The target repo
+    // name comes from the registry's declared stage_repo, or -- when a registry
+    // declares none and relies on the global scratch repo -- the scratch root's
+    // own directory name.
+    let target = set.stage_repo_for(closure_registry).map(str::to_string).or_else(|| {
+        scratch_stage_repo_root
+            .and_then(Path::file_name)
+            .map(|s| s.to_string_lossy().into_owned())
+    });
+    if let (Some(view), Some(target)) = (topology, target.as_deref()) {
+        let floor = floor_chain_roots(view, target);
+        if !floor.is_empty() {
+            let mut roots: Vec<PathBuf> =
+                scratch_stage_repo_root.map(Path::to_path_buf).into_iter().collect();
+            roots.extend(floor);
+            return roots;
+        }
+    }
+    // Offline fallback: the layout API was unreachable (or the target is
+    // floorless), so fall back to the designer's own consume-graph stack, then
+    // to the single scratch root. The consume graph is retired as the primary
+    // path -- kept only so the gate still functions when the topology fetch
+    // fails.
     if let Some(repo_dir) = scratch_stage_repo_root.and_then(Path::parent) {
         let stack = set.stage_repo_stack_roots(closure_registry, repo_dir);
-        // More than one entry means the consume graph produced real overlays
-        // (the target plus consumed registries' stage repos) -- authoritative,
-        // used verbatim. This is the publisher path; it is never touched.
-        if stack.len() > 1 {
-            return stack;
-        }
-        // At most the target's own stage repo, no consumed overlay: on a
-        // floors-only node the base layers are reachable only through the floor
-        // chain, so append it from the authoritative topology snapshot. Only
-        // fires when a topology is provided (the floors-only node); with none,
-        // the stack is returned unchanged. The target repo name comes from the
-        // registry's declared stage_repo, or -- when a registry declares none
-        // and relies on the global scratch repo (stack is then empty) -- from
-        // the scratch root's own directory name.
-        let target = set
-            .stage_repo_for(closure_registry)
-            .map(str::to_string)
-            .or_else(|| {
-                scratch_stage_repo_root
-                    .and_then(Path::file_name)
-                    .map(|s| s.to_string_lossy().into_owned())
-            });
-        if let (Some(view), Some(target)) = (topology, target) {
-            let floor = floor_chain_roots(view, &target);
-            if !floor.is_empty() {
-                let mut roots: Vec<PathBuf> = if stack.is_empty() {
-                    scratch_stage_repo_root.map(Path::to_path_buf).into_iter().collect()
-                } else {
-                    stack
-                };
-                roots.extend(floor);
-                return roots;
-            }
-        }
         if !stack.is_empty() {
             return stack;
         }
@@ -775,6 +770,62 @@ mod tests {
         assert_eq!(
             abi_gate_stage_roots(&set, "common", Some(Path::new("/data/repo/Base")), None),
             vec![PathBuf::from("/data/repo/Common"), PathBuf::from("/data/repo/Base")]
+        );
+    }
+
+    #[test]
+    fn abi_gate_prefers_the_floor_chain_over_the_consume_graph_when_topology_is_available() {
+        // common consumes base (a real consume graph). With the dispatcher
+        // topology reachable the gate resolves the floor chain instead --
+        // Common floors on Base floors on BR -- matching what the build sees.
+        // Without it, it falls back to the consume-graph stack.
+        let mut cfg = crate::config::Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.canonical_registry_name = None;
+        cfg.registries = vec![
+            crate::config::RegistryRoot {
+                name: "base".into(),
+                root: "/data/recipes/base".into(),
+                stage_repo: Some("Base".into()),
+                ..Default::default()
+            },
+            crate::config::RegistryRoot {
+                name: "common".into(),
+                root: "/data/recipes/common".into(),
+                consumes: vec!["base".into()],
+                stage_repo: Some("Common".into()),
+            },
+        ];
+        let set = cfg.registry_set();
+        let topo = TopologyView {
+            repos: vec![
+                TopologyRepo {
+                    name: "Common".into(),
+                    root: "/data/repo/Common".into(),
+                    buildroot_repo: Some("Base".into()),
+                },
+                TopologyRepo {
+                    name: "Base".into(),
+                    root: "/data/repo/Base".into(),
+                    buildroot_repo: Some("BR".into()),
+                },
+                TopologyRepo { name: "BR".into(), root: "/data/repo/BR".into(), buildroot_repo: None },
+            ],
+        };
+        let common_root = Path::new("/data/repo/Common");
+        // Offline: the consume-graph stack.
+        assert_eq!(
+            abi_gate_stage_roots(&set, "common", Some(common_root), None),
+            vec![PathBuf::from("/data/repo/Common"), PathBuf::from("/data/repo/Base")]
+        );
+        // Topology reachable: floor-chain-primary -> Common (own) + Base + BR.
+        assert_eq!(
+            abi_gate_stage_roots(&set, "common", Some(common_root), Some(&topo)),
+            vec![
+                PathBuf::from("/data/repo/Common"),
+                PathBuf::from("/data/repo/Base"),
+                PathBuf::from("/data/repo/BR"),
+            ]
         );
     }
 
