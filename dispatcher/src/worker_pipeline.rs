@@ -189,31 +189,17 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
         &cfg.scratch_buildroot_repo,
     );
 
-    // Overlay repos of the registries this build's registry consumes
-    // (e.g. `common` consuming `base`): their published packages layer
-    // into the sysroot chain above the buildroot floor, so a build_dep
-    // provided by a lower registry resolves without being rebuilt here.
-    // Scratch/closure runs carry no registry name; recover it from the
-    // publish stage repo (the one-to-one publish invariant).
-    let build_registry: Option<&str> = if scratch {
-        cfg.registry_for_stage_repo(run.stage_repo.as_str())
-    } else {
-        Some(run.registry.as_str())
-    };
-    // Overlay closure: the registries this build consumes, resolved via the
-    // consume graph. On a floors-only consumer node the bases are federated
-    // floor repos (no registries, no consumes), so that graph is empty --
-    // fall back to walking the target repo's floor chain, which is the same
-    // closure by a different edge. Canonical builds only: scratch/closure
-    // runs resolve against the closure store + stage-dev, not the chain.
-    let consumed_repos: Vec<PathBuf> = {
-        let via_consume = build_registry.map(|r| cfg.consumed_repo_roots(r)).unwrap_or_default();
-        if via_consume.is_empty() && !scratch {
-            crate::config::floor_chain_roots(&cfg.stage_repos, run.stage_repo.as_str())
-        } else {
-            via_consume
-        }
-    };
+    // Overlay closure: the repos this build's deps resolve against, layered
+    // above the buildroot floor, highest precedence (nearest) first. This is
+    // the target repo's transitive floor chain -- the single, authoritative
+    // dependency substrate. (It replaced the registry `consumes` graph, which
+    // was a coarser registry-level parallel: the floor chain is the same set
+    // where the two agreed and a strict superset where the graph stopped short
+    // -- `common -> base` alone vs the full `common -> base -> Buildroot-N`.
+    // Nearest-first shadowing means the added deeper layers only broaden
+    // availability at lowest precedence; nothing that resolved before shifts.)
+    let consumed_repos: Vec<PathBuf> =
+        crate::config::floor_chain_roots(&cfg.stage_repos, run.stage_repo.as_str());
 
     // A per-closure store (designer building one closure member against
     // earlier members not yet in stage-dev). When set, the build both
