@@ -573,7 +573,13 @@ fn registry_provided_names(
         .flatten()
         .and_then(|c| c.registry);
     let mut names = HashSet::new();
-    for root in registry_set.resolve_stack(registry.as_deref()) {
+    // The closure's own target registry only. The consumed-registry union was
+    // aspirational ("grows to include consumed registries once that graph is
+    // modelled") and the registry consume graph is being retired: a build_dep
+    // provided by a lower floor layer is available on disk but not registered
+    // here, so at worst a redundant ClosureExpand suggestion is emitted (noise,
+    // human-reviewed), never a wrong build.
+    if let Some(root) = registry_set.recipe_root_for(registry.as_deref()) {
         if let Ok(Some(found)) =
             crate::reconcile::read_registered_recipe_names(&root.join("registry.toml"))
         {
@@ -1902,14 +1908,16 @@ recipe_path = "{}"
     }
 
     #[test]
-    fn seed_build_deps_skips_deps_published_in_a_consumed_registry() {
-        // base publishes filesystem+llvm; common consumes base. A common
-        // closure's build_dep on filesystem resolves through the consume
-        // stack and is not seeded as a target.
+    fn seed_build_deps_skips_only_the_targets_own_names() {
+        // The consumed-registry union was retired: only the closure's own
+        // target registry filters. base publishes filesystem+llvm; common (the
+        // target) publishes make. A common closure's build_dep on `make` (its
+        // own) is filtered; `filesystem`/`llvm` (only in consumed base) are now
+        // surfaced; `cmake` (nowhere) is surfaced.
         let base_tmp = tempdir().unwrap();
         let base_root = make_registry_tree(base_tmp.path(), &[("filesystem", &[]), ("llvm", &[])], &[]);
         let common_tmp = tempdir().unwrap();
-        let common_root = make_registry_tree(common_tmp.path(), &[], &[]);
+        let common_root = make_registry_tree(common_tmp.path(), &[("make", &[])], &[]);
 
         let mut cfg = crate::config::Config::default_for_init();
         cfg.canonical_recipes_root = None;
@@ -1940,7 +1948,7 @@ release = 1
 description = "clang"
 
 [build_deps]
-needed = ["filesystem", "llvm", "cmake"]
+needed = ["filesystem", "llvm", "make", "cmake"]
 "#,
         )
         .unwrap();
@@ -1965,10 +1973,13 @@ recipe_path = "{}"
             .unwrap();
         let names: std::collections::HashSet<&str> =
             pending.iter().map(|s| s.name.as_str()).collect();
-        // Provided by the consumed `base` registry -> filtered out.
-        assert!(!names.contains("filesystem"), "filesystem is in base; got {names:?}");
-        assert!(!names.contains("llvm"), "llvm is in base; got {names:?}");
-        // Absent from the whole stack -> still surfaced.
+        // Provided by the target `common` registry itself -> filtered out.
+        assert!(!names.contains("make"), "make is in common (the target); got {names:?}");
+        // Only in the consumed `base` registry -> no longer filtered (the
+        // consume-stack union was retired), so now surfaced.
+        assert!(names.contains("filesystem"), "filesystem should surface now; got {names:?}");
+        assert!(names.contains("llvm"), "llvm should surface now; got {names:?}");
+        // Absent everywhere -> surfaced.
         assert!(names.contains("cmake"), "missing cmake; got {names:?}");
     }
 

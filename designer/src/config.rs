@@ -259,6 +259,16 @@ impl RegistrySet {
             .collect()
     }
 
+    /// The canonical recipe root of the closure's own target registry (the
+    /// default when `None`), without the consumed-registry stack. The
+    /// suggestion-noise filter uses this now that the registry consume graph
+    /// is being retired -- a dep provided only by a floor layer is available on
+    /// disk but not registered here, which at worst emits a redundant,
+    /// human-reviewed suggestion.
+    pub fn recipe_root_for(&self, closure_registry: Option<&str>) -> Option<&Path> {
+        self.name_for(closure_registry).and_then(|n| self.root_by_name(n))
+    }
+
     /// Ordered stage-repo overlay roots the soname-abi promotion gate reads
     /// for a closure in `closure_registry`: the registry's own stage repo
     /// first, then each consumed registry's stage repo (consuming-first),
