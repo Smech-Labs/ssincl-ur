@@ -712,7 +712,6 @@ init: build designer-init
 	name = \"dev\"
 	git_url = \"file://$(RECIPES)\"
 	local_path = \"$(RECIPES)\"
-	default_stage_repo = \"stage-dev\"
 	default_mode = \"release\"
 
 	[[stage_repos]]
@@ -720,6 +719,9 @@ init: build designer-init
 	root = \"$(STAGE_REPO)\"
 	trust_root_path = \"$(TRUST)/stage-dev.root.json\"
 	signing_key_seed_hex = \"$$stage_seed_hex\"
+	realizes = \"dev\"
+	primary = true
+	buildroot_repo = \"stage0\"
 	"
 	    if [ "$$have_stage0" = "1" ]; then
 	        dispatch_body="$$dispatch_body
@@ -727,6 +729,7 @@ init: build designer-init
 	name = \"stage0\"
 	root = \"$(STAGE0_REPO)\"
 	trust_root_path = \"$(TRUST)/stage0.root.json\"
+	kind = \"seed\"
 	"
 	    fi
 	    atomic_write "$$dispatch_body" "$(CONFIG)/dispatch.toml"
