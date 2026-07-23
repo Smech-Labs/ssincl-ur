@@ -5131,8 +5131,41 @@
   // scratch disk inspector (per-attempt sizes + on-disk-only orphans).
   // Split out of the designer page to keep that one focused on
   // proposals / suggestions / rules.
+  // Create a closure from the GUI (paused by default -- it accepts filed
+  // targets but does not auto-build until resumed). The watchers file bumps
+  // into per-registry `<name>-bumps` closures that must already exist, so this
+  // is the "create it first" affordance without dropping to closure_create.
+  function newClosureBtn() {
+    return decideBtn("+ closure", "ok", async () => {
+      if (!getDesignerToken()) {
+        await modalInfo("token required", "set a designer token in the header first");
+        return false;
+      }
+      const v = await modalForm({
+        title: "new closure",
+        submitLabel: "create",
+        fields: [
+          { key: "name", label: "name", placeholder: "dev-bumps", required: true },
+          {
+            key: "registry",
+            label: "registry",
+            placeholder: "optional; blank = default",
+          },
+        ],
+      });
+      if (!v) return false;
+      const name = v.name.trim();
+      const body = {};
+      if (v.registry && v.registry.trim()) body.registry = v.registry.trim();
+      // Created paused by default (server contract); resume it when ready.
+      await apiPost(`/designer/v1/closures/${encodeURIComponent(name)}/create`, body);
+      return true;
+    });
+  }
+
   function renderClosures(designerRes, scratch) {
     const wrap = h("div", { class: "designer-detail" });
+    wrap.appendChild(h("div", { class: "closures-toolbar" }, newClosureBtn()));
     if (!designerRes.ok) {
       const cls = designerRes.status === 404 ? "empty" : "err";
       const msg = designerRes.status === 404

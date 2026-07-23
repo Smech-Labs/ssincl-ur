@@ -2358,3 +2358,5 @@ button.chip mark.booked-term { font-size: inherit; }
   font-family: var(--mono);
   font-size: 0.9em;
 }
+
+.closures-toolbar { margin-bottom: 12px; }

@@ -227,6 +227,11 @@ pub fn handle_request(
                 block_resolve(st, claims, id, &body_json)
             })
         }
+        ("POST", ["closures", name, "create"]) => {
+            guarded(state, auth_header, Role::Curator, |_claims, st| {
+                closure_create(st, name, &body_json)
+            })
+        }
         ("POST", ["closures", name, "pause"]) => {
             guarded(state, auth_header, Role::Curator, |_claims, st| {
                 closure_pause(st, name, &body_json)
@@ -471,6 +476,54 @@ fn require_closure(journal: &Journal, name: &str) -> Option<HttpResponse> {
         Ok(Some(_)) => None,
         Ok(None) => Some(HttpResponse::err(404, format!("closure {name:?} not found"))),
         Err(e) => Some(HttpResponse::err(500, e.to_string())),
+    }
+}
+
+/// Create a closure (paused by default -- it accepts filed targets but does
+/// not auto-build until resumed). Mirrors the `closure_create` MCP tool:
+/// refuses a duplicate name (409) and an unconfigured `registry` (400). This
+/// is the GUI half -- the watchers file into `<name>-bumps` closures that must
+/// exist, so this lets an operator create them from dispatch-web.
+fn closure_create(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
+    let paused = body.get("paused").and_then(Value::as_bool).unwrap_or(true);
+    let note = opt_str(body, "note");
+    let registry = opt_str(body, "registry");
+    let journal = state.journal();
+    match journal.closure_by_name(name) {
+        Ok(Some(_)) => {
+            return HttpResponse::err(409, format!("closure {name:?} already exists"));
+        }
+        Ok(None) => {}
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    }
+    if let Some(ref r) = registry {
+        if !state.registry_set.contains(r) {
+            return HttpResponse::err(
+                400,
+                format!("registry {r:?} is not configured on this server"),
+            );
+        }
+    }
+    let cstate = if paused {
+        crate::model::ClosureState::Paused
+    } else {
+        crate::model::ClosureState::Active
+    };
+    match journal.insert_closure_with_state(
+        &crate::rows::NewClosure { name: name.to_string(), spec_path: String::new() },
+        cstate,
+        note.as_deref(),
+        registry.as_deref(),
+    ) {
+        Ok(_) => match journal.closure_by_name(name) {
+            Ok(Some(c)) => {
+                drop(journal);
+                let woken = wake_after(state);
+                HttpResponse::ok(json!({ "closure": closure_json(&c), "designer_woken": woken }))
+            }
+            _ => HttpResponse::err(500, format!("closure {name:?} vanished after insert")),
+        },
+        Err(e) => HttpResponse::err(500, e.to_string()),
     }
 }
 
@@ -2247,6 +2300,29 @@ mod tests {
         let st = state_with(Some("dev"));
         let r = post(&st, "/designer/v1/closures/stage1/pause", Role::Viewer, "{}");
         assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn curator_creates_a_closure_paused_and_rejects_bad_input() {
+        let st = state_with(Some("dev"));
+        let r = post(&st, "/designer/v1/closures/dev-bumps/create", Role::Curator, "{}");
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["closure"]["name"], "dev-bumps");
+        assert_eq!(r.body["closure"]["state"], "paused", "created paused by default");
+        // Duplicate name -> 409.
+        let dup = post(&st, "/designer/v1/closures/dev-bumps/create", Role::Curator, "{}");
+        assert_eq!(dup.status, 409);
+        // Viewer is refused (Curator-gated).
+        let denied = post(&st, "/designer/v1/closures/x/create", Role::Viewer, "{}");
+        assert_eq!(denied.status, 403);
+        // An unconfigured registry is rejected (empty registry_set here).
+        let badreg = post(
+            &st,
+            "/designer/v1/closures/y/create",
+            Role::Curator,
+            r#"{"registry":"nope"}"#,
+        );
+        assert_eq!(badreg.status, 400);
     }
 
     #[test]
