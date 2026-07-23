@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use autobuilder_api::{JobState, RunId, StageRepoName};
 
 use crate::Error;
-use crate::config::{RegistryConfig, StageRepoConfig, Topology, primary_repo_for};
+use crate::config::{RegistryConfig, StageRepoConfig, Topology};
 use crate::state::{JobFilter, StateStore};
 
 /// One in-flight build standing in the way of a mutation.
@@ -59,105 +59,44 @@ pub fn affected_repos(before: &Topology, after: &Topology) -> BTreeSet<String> {
         }
     }
 
-    // 2. Registries whose consume-stack-relevant fields changed: `consumes`,
-    //    `default_mode`, removal, or a flipped primary. A build in such a
-    //    registry -- or in any registry that resolves *through* it -- reads a
-    //    different overlay stack after the change.
+    // 2. A registry whose `default_mode` changed (or was removed) shifts the
+    //    build mode -- and thus the pin/floor discipline -- of every repo that
+    //    realizes it.
     let after_regs: BTreeMap<&str, &RegistryConfig> =
         after.registries.iter().map(|r| (r.name.as_str(), r)).collect();
-    let mut changed_regs: BTreeSet<String> = BTreeSet::new();
     for b in &before.registries {
-        match after_regs.get(b.name.as_str()) {
-            None => {
-                changed_regs.insert(b.name.clone());
+        let mode_changed = match after_regs.get(b.name.as_str()) {
+            None => true,
+            Some(a) => a.default_mode != b.default_mode,
+        };
+        if mode_changed {
+            for s in before
+                .stage_repos
+                .iter()
+                .filter(|s| s.realizes.as_deref() == Some(b.name.as_str()))
+            {
+                affected.insert(s.name.clone());
             }
-            Some(a) => {
-                if a.consumes != b.consumes || a.default_mode != b.default_mode {
-                    changed_regs.insert(b.name.clone());
-                }
+        }
+    }
+
+    // 3. Reads-it, transitively: the overlay closure is now the whole floor
+    //    chain, so a repo that floors on an affected repo -- directly or
+    //    through intermediate layers -- resolves a different sysroot after the
+    //    change, and even an in-flight build that pre-dates a just-added floor
+    //    edge would leave its repo holding mixed lineage. Walk the reverse
+    //    `buildroot_repo` edges (from both topologies, so a just-added edge
+    //    counts) to a fixpoint.
+    let mut stack: Vec<String> = affected.iter().cloned().collect();
+    while let Some(name) = stack.pop() {
+        for s in before.stage_repos.iter().chain(after.stage_repos.iter()) {
+            if s.buildroot_repo.as_deref() == Some(name.as_str()) && affected.insert(s.name.clone())
+            {
+                stack.push(s.name.clone());
             }
         }
     }
-    // A primary flip shows on the two repos in (1), but the *consumers* of the
-    // registry resolve its primary as an overlay, so treat the registry as
-    // changed and let the consumer expansion below reach them.
-    for reg in registry_names(before, after) {
-        let pb = primary_repo_for(&before.stage_repos, &reg).map(|s| s.name.as_str());
-        let pa = primary_repo_for(&after.stage_repos, &reg).map(|s| s.name.as_str());
-        if pb != pa {
-            changed_regs.insert(reg);
-        }
-    }
-
-    // Expand each changed registry to itself plus every registry that
-    // transitively consumes it, then to those registries' realizer repos.
-    for reg in expand_consumers(before, after, &changed_regs) {
-        for s in before
-            .stage_repos
-            .iter()
-            .filter(|s| s.realizes.as_deref() == Some(reg.as_str()))
-        {
-            affected.insert(s.name.clone());
-        }
-    }
-
-    // 3. Reads-it: a repo that floors on an affected repo reads it during
-    //    sysroot assembly, so its in-flight build is affected too. One hop is
-    //    enough -- a floor is a built artifact, so the chain does not compound
-    //    the way the consume graph does.
-    let seed: Vec<String> = affected.iter().cloned().collect();
-    for name in seed {
-        for s in before
-            .stage_repos
-            .iter()
-            .filter(|s| s.buildroot_repo.as_deref() == Some(name.as_str()))
-        {
-            affected.insert(s.name.clone());
-        }
-    }
-
     affected
-}
-
-fn registry_names(before: &Topology, after: &Topology) -> BTreeSet<String> {
-    before
-        .registries
-        .iter()
-        .chain(after.registries.iter())
-        .map(|r| r.name.clone())
-        .collect()
-}
-
-/// `changed` plus every registry that transitively consumes a changed one.
-/// Consume edges from both topologies are unioned so a just-added edge counts.
-/// Edge `R -> G` means "R consumes G"; a change at G reaches its consumers, so
-/// we walk the reverse edge (G to each R that lists G in `consumes`).
-fn expand_consumers(
-    before: &Topology,
-    after: &Topology,
-    changed: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    let mut consumers_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for r in before.registries.iter().chain(after.registries.iter()) {
-        for g in &r.consumes {
-            let list = consumers_of.entry(g.clone()).or_default();
-            if !list.contains(&r.name) {
-                list.push(r.name.clone());
-            }
-        }
-    }
-    let mut out: BTreeSet<String> = changed.clone();
-    let mut stack: Vec<String> = changed.iter().cloned().collect();
-    while let Some(g) = stack.pop() {
-        if let Some(consumers) = consumers_of.get(&g) {
-            for r in consumers {
-                if out.insert(r.clone()) {
-                    stack.push(r.clone());
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Running or Pending jobs whose target stage repo is in `affected`. Empty
@@ -309,15 +248,16 @@ mod tests {
     }
 
     #[test]
-    fn repointing_a_primary_reaches_transitive_consumers() {
-        // common consumes base; a build in Common resolves base's primary, so
-        // flipping base's primary must flag Common (and Base).
+    fn repointing_a_primary_flags_the_flipped_repos_and_floor_dependents() {
+        // Flipping base's primary flags both repos whose `primary` changed, plus
+        // any repo flooring on one of them (Common floors on Base). Floor edges
+        // name a specific repo, so this no longer reaches registry `consumers`.
         let before = topo(
-            vec![reg("base", &[]), reg("common", &["base"])],
+            vec![reg("base", &[]), reg("common", &[])],
             vec![
                 repo("Base", Some("base"), true, None),
                 repo("BaseNext", Some("base"), false, None),
-                repo("Common", Some("common"), true, None),
+                repo("Common", Some("common"), true, Some("Base")),
             ],
         );
         let mut after = before.clone();
@@ -325,22 +265,37 @@ mod tests {
         after.stage_repos[1].primary = true;
         let a = affected_repos(&before, &after);
         assert!(a.contains("Base") && a.contains("BaseNext"), "{a:?}");
-        assert!(a.contains("Common"), "consumer of base must be reached: {a:?}");
+        assert!(a.contains("Common"), "a repo flooring on a flipped repo is reached: {a:?}");
     }
 
     #[test]
-    fn changing_registry_consumes_affects_its_realizers() {
+    fn changing_registry_default_mode_affects_its_realizers() {
+        let before = topo(vec![reg("base", &[])], vec![repo("Base", Some("base"), true, None)]);
+        let mut after = before.clone();
+        after.registries[0].default_mode = BuildMode::Bootstrap;
+        let a = affected_repos(&before, &after);
+        assert!(a.contains("Base"), "a default_mode change flags the registry's realizers: {a:?}");
+    }
+
+    #[test]
+    fn a_floor_change_reaches_transitively_up_the_chain() {
+        // C floors on B floors on A -- the overlay closure is the whole chain,
+        // so retargeting A reaches B and C, not just the one-hop B.
         let before = topo(
-            vec![reg("base", &[]), reg("common", &[])],
+            vec![reg("r", &[])],
             vec![
-                repo("Base", Some("base"), true, None),
-                repo("Common", Some("common"), true, None),
+                repo("A", Some("r"), true, None),
+                repo("B", None, false, Some("A")),
+                repo("C", None, false, Some("B")),
             ],
         );
         let mut after = before.clone();
-        after.registries[1].consumes = vec!["base".into()];
+        after.stage_repos[0].kind = StageRepoKind::Seed;
         let a = affected_repos(&before, &after);
-        assert!(a.contains("Common"), "{a:?}");
+        assert!(
+            a.contains("A") && a.contains("B") && a.contains("C"),
+            "transitive reverse-floor closure: {a:?}"
+        );
     }
 
     #[test]
