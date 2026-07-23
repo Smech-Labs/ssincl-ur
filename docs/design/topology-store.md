@@ -1,9 +1,9 @@
 # Topology store -- live registry/repo graph, gated trust
 
 The registry/repo topology (which registries exist, which repos realize them,
-what consumes what, what floors on what) is today a hand-edited graph wearing a
+what floors on what) is today a hand-edited graph wearing a
 config-file costume. `dispatch.toml`'s `[[registries]]` and `[[stage_repos]]`
-are nodes; `consumes`, `realizes`, `primary`, and `buildroot_repo` are edges
+are nodes; `realizes`, `primary`, and `buildroot_repo` are edges
 encoded as string fields. Three separate daemons re-declare a subset of it
 (dispatcher via `dispatch.toml`, designer via its own `config.toml
 [[registries]]`, bump-watcher by re-parsing `dispatch.toml`), and the dispatcher
@@ -132,18 +132,19 @@ registries(name PK, default_mode, ...)
 repos(name PK, root, kind, realizes -> registries.name, primary BOOL,
       floor -> repos.name, watch_upstream BOOL, watch_cve BOOL,
       watch_bump BOOL, state)              -- state: draft | blessed | retired
-consume_edges(from_registry, to_registry, PRIMARY KEY(from, to))
 edge_pins(edge, mode, snapshot)            -- follow-live | pinned-at
 layout_audit(rev PK, at, actor, op, before_json, after_json)
 ```
 
-`registry-graph` already owns the consume-graph algorithms (build/validate/
-`resolve_stack`) over in-memory nodes; a DB-backed loader builds the same
-`ConsumeGraph` from rows exactly as the TOML loader builds it from parsed
-config, so the graph logic does not change. It does need to grow first-class
-repo nodes plus `realizes`/`primary`/floor -- the deferred catalog -> registry-
-graph lowering flagged in `registry-graph/CLAUDE.md`. This design is what
-finally motivates finishing it.
+The store backs the repo-to-repo floor chain directly: the `repos.floor`
+column (`buildroot_repo`) is the edge, and the dispatcher walks it transitively,
+nearest-first, to assemble a build's overlay chain. A DB-backed loader builds
+the repo graph (nodes plus `realizes`/`primary`/floor edges) from rows exactly
+as the TOML loader builds it from parsed config, so the graph logic does not
+change. The former `registry-graph` consume-graph substrate (`ConsumeGraph` /
+`resolve_stack`) has since been retired in favor of the floor chain (see "Drop
+the registry consume graph" below), so there is no consume graph to rebuild
+here -- only the first-class repo nodes and their floor edges.
 
 `layout_audit` is not optional bookkeeping: it is what replaces `git log
 dispatch.toml`. Every mutation records actor, timestamp, op, and before/after.
@@ -267,15 +268,15 @@ would violate one:
 
 - Exactly one `primary` realizer per registry.
 - Every `realizes` resolves to a declared registry.
-- The `consumes` graph is acyclic, no self-consume, no dangling edge
-  (`registry-graph::build` is the check).
+- The floor chain is acyclic: a cycle in the `buildroot_repo` edges is
+  rejected, while a dangling floor tolerates to a truncated chain.
 - No remote-mirror-with-inline-signing-key contradiction (joined check).
 - A `blessed` publisher has real trust material; a `draft` node may not be a
   `primary` publisher to a release-mode registry.
 
-`registry-graph`'s existing `GraphError` set (`DuplicateRegistry`,
-`SelfConsume`, `DanglingConsume`, `Cycle`, `UnknownRegistry`) is the core; the
-repo/realizes/primary invariants are added alongside it as it grows repo nodes.
+The floor-chain cycle check plus a direct duplicate-registry check replace the
+retired `registry-graph` `GraphError` set; the repo/realizes/primary invariants
+are added alongside them.
 
 ## Relationship to the existing docs
 
@@ -305,8 +306,10 @@ Each step is independently valuable; the order minimizes drift risk.
    the DB commits. This alone kills the restart pain. Concrete scope --
    routes, shapes, hot-swap, auth -- in
    [`topology-layout-api.md`](topology-layout-api.md).
-3. **Back it with the sqlite topology store; grow `registry-graph` to first-
-   class repo nodes.** Add `layout_audit` and the per-build topology snapshot.
+3. **Back it with the sqlite topology store; the store's repo nodes and
+   `buildroot_repo` floor edges are the graph substrate directly (the retired
+   `registry-graph` consume graph is not involved).** Add `layout_audit` and the
+   per-build topology snapshot.
    Point designer and bump-watcher at the API (fallback parser retained until
    proven). One source of truth from here on.
 4. **dispatch-web node editor.** Renders the DAG (data already available from
@@ -479,10 +482,10 @@ node editor's consume edges/ports/checkboxes, `consume_graph` /
 on the `registry-graph` crate. The consume-graph validation (acyclic / no
 self-consume / no dangling / no duplicate) became a floor-chain **cycle** check
 (a dangling floor tolerates to a truncated chain) plus a direct
-duplicate-registry check. `registry-graph` itself stays -- the **designer**
-still resolves its own config's consume graph; pointing the designer at the
-layout API is a separate migration (the "three-declarer drift" this design
-names). The catalog's recipe-registry federation `consumes` is a different
+duplicate-registry check. The **designer** has since retired its own config's
+consume graph as well, so `registry-graph` is now orphaned and being removed;
+pointing the designer at the layout API is a separate migration (the
+"three-declarer drift" this design names). The catalog's recipe-registry federation `consumes` is a different
 concept and is untouched.
 
 ## sqlite, not pgsql (deferred, with a trigger)

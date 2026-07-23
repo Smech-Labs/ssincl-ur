@@ -20,8 +20,8 @@ ingredient a layout API needs:
   at startup. A separate service could not swap these in-memory; only the
   process that owns them can apply a change live.
 - **It owns the validator** -- `Config::validate()` (`config.rs:445`) and the
-  graph-query functions (`repos_realizing_for`, `primary_repo_for`,
-  `consumed_repo_roots_for`, `consume_graph`).
+  graph-query functions (`repos_realizing_for`, `primary_repo_for`, and the
+  transitive `buildroot_repo` floor-chain walk).
 - **It owns the on-disk representation** workers read -- each build subprocess
   re-reads the config file via `load_config` (`worker_pipeline.rs:94`).
 - **It owns the state DB, auth, audit, router, and CLI client** -- one
@@ -89,7 +89,7 @@ anyway -- the bring-up escape hatch. See `topology-store.md`, "Converge gate".
   "registries": [
     { "name": "common", "git_url": "file:///data/recipes/common",
       "local_path": "/data/recipes/common", "default_mode": "release",
-      "buildroot_repo": "Buildroot-1.5", "consumes": ["base"] }
+      "buildroot_repo": "Buildroot-1.5" }
   ],
   "repos": [
     { "name": "Buildroot-2.2", "root": "/data/repo/Buildroot-2.2",
@@ -129,7 +129,7 @@ change:
 ```json
 { "name": "extras", "git_url": "file:///data/recipes/extras",
   "local_path": "/data/recipes/extras", "default_mode": "release",
-  "buildroot_repo": "Buildroot-1.5", "consumes": ["base", "common"] }
+  "buildroot_repo": "Buildroot-1.5" }
 ```
 
 Errors use the existing `ApiErr` envelope (`api.rs:154`): `{ status, code,
@@ -147,13 +147,12 @@ signing-key rule.
 Two additions, both required because validation moves from trusted-startup to
 attacker-reachable-mutation:
 
-1. **Acyclic consumes must be enforced, not swallowed.** `consume_graph()`
-   currently ends in `.unwrap_or_default()` (`config.rs:510-515`), so a cycle
-   today silently yields an *empty* graph instead of an error. A mutation that
-   introduces a cycle must be rejected with the real
-   `registry_graph::GraphError` (`Cycle`, `SelfConsume`, `DanglingConsume`,
-   `DuplicateRegistry`). Change `validate()` to call `ConsumeGraph::build` and
-   propagate the error rather than defaulting.
+1. **An acyclic floor chain must be enforced, not swallowed.** A cycle in the
+   `buildroot_repo` edges must be rejected on write rather than silently looping
+   or truncating; a duplicate registry is caught by a direct check. These
+   replace the retired consume-graph validation -- there is no
+   `ConsumeGraph::build` to call, only the floor-chain walk's own cycle guard
+   plus the direct duplicate-registry check.
 2. **Referential integrity on delete.** Removing a registry that still has a
    realizer, or a repo that is a live floor (`buildroot_repo` of another repo or
    a registry) or the sole primary of a registry, is a `409`. These are new

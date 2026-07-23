@@ -92,15 +92,13 @@ pub struct ImageRegistryDecl {
 // GAP: `RecipeRegistryDecl.consumes` is specified in design/catalog.md
 // (an ordered registry->repo list with shadow semantics) but not yet
 // parsed or validated by this crate -- only `ImageRegistryDecl.consumes`
-// (a single ref) exists today. The recipe-registry consume graph runs
-// at runtime out of the `registry-graph` crate as registry->registry
-// edges declared per-daemon (designer/dispatcher config), with
-// acyclicity/self/dangling validation owned there. Closing this gap
-// means adding the field here, populating it in the raw->decl build,
-// checking every ref resolves + the graph is acyclic (delegating the
-// acyclicity check to `registry-graph`), and lowering the resolved
-// registry->repo stack into that crate. Until then the catalog does not
-// drive cross-registry resolution.
+// (a single ref) exists today. This is the catalog's own registry->repo
+// federation shadow stack; it is unrelated to build-input layering, which
+// now walks the repo-to-repo floor chain (transitive `buildroot_repo`
+// edges) and no longer runs through the retired `registry-graph` consume
+// graph. Closing this gap means adding the field here, populating it in
+// the raw->decl build, and checking every ref resolves. Until then the
+// catalog does not drive cross-registry resolution.
 
 pub struct TrustRoot {
     pub path:      PathBuf,               // relative to catalog root

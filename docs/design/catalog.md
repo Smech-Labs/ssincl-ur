@@ -170,18 +170,19 @@ One entry per recipe registry the orchestrator walks.
   Resolver mechanics live in [`pkg-resolve.md`](../components/pkg-resolve.md);
   the catalog only declares the stack.
 
-  Runtime source of truth (implementation note): the resolved consume
-  graph -- which registries a registry reads build inputs from, and
-  the ordered, deduplicated, consuming-first stack over that DAG --
-  lives in the `registry-graph` crate (schema, acyclicity/self/dangling
-  validation, `resolve_stack`). Until the catalog runtime lands, each
-  daemon declares the edges in its own config as registry->registry
-  names (designer `[[registries]] consumes`, dispatcher
-  `[[registries]] consumes`) and delegates resolution to that crate.
-  This is registry->registry only: the richer catalog.toml
-  registry->repo form above (stage/release-repo references, snapshot
-  pins, shadow-audit rows) lowers into `registry-graph` when the
-  catalog is wired -- it does not replace it. The build side resolves
+  Runtime mechanism (implementation note): the build-input layering a
+  registry resolves against is no longer a registry->registry consume
+  graph. It is the repo-to-repo floor chain -- this registry's own repo,
+  then the deeper repos reached by transitive `buildroot_repo` edges,
+  nearest-first -- which the dispatcher walks directly. The former
+  per-daemon `registry-graph` runtime (registry->registry edges declared
+  in designer/dispatcher config and resolved via `resolve_stack`) has been
+  retired along with the `consumes` config field; the floor chain is a
+  strict superset of it. This does not touch the richer catalog.toml
+  registry->repo federation form above (stage/release-repo references,
+  snapshot pins, shadow-audit rows), which is a separate, retained
+  concept -- the catalog's own registry->repo shadow stack. The build
+  side resolves
   the ordered repo stack through `pkg-sysroot`'s first-hit chain
   (dispatcher `assemble_overlay_repos`), which now shadows on the
   **name**: the first repo carrying a name owns every subpkg of it, and

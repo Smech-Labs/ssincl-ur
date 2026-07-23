@@ -385,21 +385,20 @@ root = "data/recipes/dev"
 [[registries]]
 name = "staging"
 root = "data/recipes/staging"
-consumes    = ["dev"]     # optional: also resolve build_deps against dev's outputs
 stage_repo  = "Staging"   # optional: publish this registry's scratch/closure builds here
 ```
 
-`consumes` names the registries whose published packages also
-satisfy this registry's build_deps (the shared `registry-graph`
-consume DAG; see [`../design/catalog.md`](../design/catalog.md)):
-a closure in `staging` resolves against `[staging, dev]`, so a dep
-built only in `dev` is not seeded as an unbuildable target.
+A closure's `build_deps` resolve against the floor chain of the
+repo it publishes to: the closure store, this registry's own repo,
+then the deeper repos reached by transitive `buildroot_repo` edges,
+nearest-first (see [`../design/buildroot.md`](../design/buildroot.md)).
+So a dep provided by any repo the target repo floors on is not
+seeded as an unbuildable target.
 `stage_repo` is the dispatcher stage repo scratch/closure builds
 publish to; when set it overrides the global `scratch_stage_repo`
 for that registry's closures, so the dispatcher can recover the
-build's registry from its publish target and layer the consumed
-overlays. Both default off (no consume edges; the global stage
-repo).
+build's registry from its publish target and layer that repo's
+floor-chain overlays. Defaults off (the global stage repo).
 
 `Config::registry_set()` resolves either form into a `RegistrySet`
 (an empty `registries` list synthesizes a one-entry set from
