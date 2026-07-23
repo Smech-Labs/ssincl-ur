@@ -33,7 +33,7 @@ use crate::Error;
 /// changes for reasons not visible in the buildroot's `pkgs/` content
 /// (e.g. a change to which subpackages count as build-relevant). Folded
 /// into the cache key so such a change invalidates every prior template.
-const FORMAT_VERSION: &str = "floor-v4";
+const FORMAT_VERSION: &str = "floor-v5";
 
 /// A materialization-ready floor: a read-only template tree plus the
 /// metadata `assemble_sysroot_if_needed` needs to finish the sysroot.
@@ -75,16 +75,18 @@ struct FloorMeta {
     installed: Vec<FloorPkg>,
 }
 
-/// Build the floor for `buildroot_root`/`install` once and reuse it
-/// thereafter. Concurrent cold builders are serialized by a per-key
-/// advisory lock so a round's first wave extracts the floor once, not
-/// once per job.
+/// Build the floor for `chain`/`install` once and reuse it thereafter.
+/// `chain` is the buildroot repo followed by every repo it transitively
+/// floors on, nearest-first, so an upper layer's rebuild of a name
+/// shadows the lower layer's. Concurrent cold builders are serialized by
+/// a per-key advisory lock so a round's first wave extracts the floor
+/// once, not once per job.
 pub fn ensure_floor(
     cache_root: &Path,
-    buildroot_root: &Path,
+    chain: &[&Path],
     install: &[String],
 ) -> Result<Floor, Error> {
-    let key = content_key(buildroot_root, install)?;
+    let key = content_key(chain, install)?;
     let floor_root = cache_root.join("floor");
     mkdir_p(&floor_root)?;
 
@@ -114,12 +116,11 @@ pub fn ensure_floor(
     let tmp_tree = tmp.join("tree");
     mkdir_p(&tmp_tree)?;
 
-    let chain: [&Path; 1] = [buildroot_root];
-    // The floor is a single coherent prior-stage buildroot; no named-pointer
+    // The floor is one coherent prior-stage buildroot stack; no named-pointer
     // pins apply (cross-recipe deps get pinned in the overlay passes).
     let no_pins = std::collections::BTreeMap::new();
     let (summary, pending_abs) = pkg_sysroot::assemble_deferred_dir_chmod(&pkg_sysroot::AssembleRequest {
-        stage_repos: &chain,
+        stage_repos: chain,
         install,
         sysroot: &tmp_tree,
         pins: &no_pins,
@@ -222,12 +223,16 @@ fn load_floor(tree: PathBuf, meta_path: &Path) -> Result<Floor, Error> {
     })
 }
 
-/// Digest the buildroot's installable content. Any package add, rebuild,
-/// or release bump rewrites a `pkg-meta` (new path or new mtime/size),
-/// so its `(relpath, len, mtime)` triple shifts the key and invalidates
-/// the floor. Walking metadata is cheap next to the extraction it
-/// guards.
-fn content_key(buildroot_root: &Path, install: &[String]) -> Result<String, Error> {
+/// Digest the floor chain's installable content. Any package add,
+/// rebuild, or release bump rewrites a `pkg-meta` (new path or new
+/// mtime/size), so its `(relpath, len, mtime)` triple shifts the key and
+/// invalidates the floor. Walking metadata is cheap next to the
+/// extraction it guards.
+///
+/// Each chain member is folded in at its own position: shadowing is
+/// order-dependent, so two chains over the same repos in a different
+/// order must not share a template.
+fn content_key(chain: &[&Path], install: &[String]) -> Result<String, Error> {
     let mut hasher = Sha256::new();
     hasher.update(FORMAT_VERSION.as_bytes());
     hasher.update([0xff]);
@@ -240,16 +245,19 @@ fn content_key(buildroot_root: &Path, install: &[String]) -> Result<String, Erro
     }
     hasher.update([0xff]);
 
-    let pkgs = buildroot_root.join("pkgs");
-    let mut metas: Vec<(String, u64, i64, i64)> = Vec::new();
-    collect_pkg_metas(&pkgs, &mut metas)?;
-    metas.sort_unstable();
-    for (rel, len, mtime, mtime_ns) in &metas {
-        hasher.update(rel.as_bytes());
-        hasher.update(len.to_le_bytes());
-        hasher.update(mtime.to_le_bytes());
-        hasher.update(mtime_ns.to_le_bytes());
-        hasher.update([0]);
+    for (idx, root) in chain.iter().enumerate() {
+        hasher.update((idx as u32).to_le_bytes());
+        let mut metas: Vec<(String, u64, i64, i64)> = Vec::new();
+        collect_pkg_metas(&root.join("pkgs"), &mut metas)?;
+        metas.sort_unstable();
+        for (rel, len, mtime, mtime_ns) in &metas {
+            hasher.update(rel.as_bytes());
+            hasher.update(len.to_le_bytes());
+            hasher.update(mtime.to_le_bytes());
+            hasher.update(mtime_ns.to_le_bytes());
+            hasher.update([0]);
+        }
+        hasher.update([0xfe]);
     }
 
     Ok(hex::encode(&hasher.finalize()[..8]))
@@ -572,22 +580,22 @@ mod tests {
         seed_pkg_meta(root, "gcc/bin/14/1/x86_64", b"bb");
         let install = vec!["make/bin".to_string(), "gcc/bin".to_string()];
 
-        let k1 = content_key(root, &install).unwrap();
-        let k2 = content_key(root, &install).unwrap();
+        let k1 = content_key(&[root], &install).unwrap();
+        let k2 = content_key(&[root], &install).unwrap();
         assert_eq!(k1, k2, "same content -> same key");
 
         // A different install subset is a different floor.
-        let k_sub = content_key(root, &["make/bin".to_string()]).unwrap();
+        let k_sub = content_key(&[root], &["make/bin".to_string()]).unwrap();
         assert_ne!(k1, k_sub);
 
         // A rebuilt package (changed pkg-meta) invalidates the key.
         seed_pkg_meta(root, "gcc/bin/14/1/x86_64", b"ccc-changed");
-        let k3 = content_key(root, &install).unwrap();
+        let k3 = content_key(&[root], &install).unwrap();
         assert_ne!(k1, k3, "changed pkg-meta -> new key");
 
         // A new package likewise invalidates.
         seed_pkg_meta(root, "sed/bin/4.9/1/x86_64", b"d");
-        let k4 = content_key(root, &install).unwrap();
+        let k4 = content_key(&[root], &install).unwrap();
         assert_ne!(k3, k4, "added package -> new key");
     }
 
@@ -595,8 +603,35 @@ mod tests {
     fn content_key_empty_pkgs_is_handled() {
         let tmp = tempfile::tempdir().unwrap();
         // No pkgs/ dir at all -- key still computable (empty contribution).
-        let k = content_key(tmp.path(), &[]).unwrap();
+        let k = content_key(&[tmp.path()], &[]).unwrap();
         assert_eq!(k.len(), 16);
+    }
+
+    #[test]
+    fn content_key_spans_the_whole_chain_and_is_order_sensitive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upper = tmp.path().join("Common");
+        let lower = tmp.path().join("Base");
+        seed_pkg_meta(&upper, "cairo/lib/1.18/1/x86_64", b"a");
+        seed_pkg_meta(&lower, "glibc/lib/2.42/1/x86_64", b"b");
+        let install = vec!["glibc/lib".to_string()];
+
+        let solo = content_key(&[&upper], &install).unwrap();
+        let chained = content_key(&[&upper, &lower], &install).unwrap();
+        assert_ne!(solo, chained, "a lower chain member contributes to the key");
+
+        // Shadowing is order-dependent, so the reversed chain is a
+        // different floor even over the same repos.
+        let reversed = content_key(&[&lower, &upper], &install).unwrap();
+        assert_ne!(chained, reversed, "chain order shifts the key");
+
+        // A rebuild anywhere in the chain still invalidates.
+        seed_pkg_meta(&lower, "glibc/lib/2.42/2/x86_64", b"c");
+        assert_ne!(
+            chained,
+            content_key(&[&upper, &lower], &install).unwrap(),
+            "lower-member rebuild -> new key"
+        );
     }
 
     #[test]
@@ -653,7 +688,7 @@ mod tests {
         // Pre-seed a cache entry at the computed key, bypassing assembly
         // (which would need real payloads). ensure_floor must hit the
         // fast path and return the seeded metadata verbatim.
-        let key = content_key(&buildroot, &install).unwrap();
+        let key = content_key(&[&buildroot], &install).unwrap();
         let entry = cache.join("floor").join(&key);
         fs::create_dir_all(entry.join("tree/usr/lib")).unwrap();
         fs::write(entry.join("tree/usr/lib/marker"), b"x").unwrap();
@@ -678,7 +713,7 @@ mod tests {
         )
         .unwrap();
 
-        let floor = ensure_floor(&cache, &buildroot, &install).unwrap();
+        let floor = ensure_floor(&cache, &[&buildroot], &install).unwrap();
         assert_eq!(floor.tree, entry.join("tree"));
         assert_eq!(floor.bytes, 4242);
         assert_eq!(floor.pending, vec![(PathBuf::from("usr/include"), 0o555)]);

@@ -1374,11 +1374,29 @@ fn assemble_sysroot_if_needed(
     // so an empty overlay resolution is normal, not a pin miss.
     let enforce_hard_pins = !pins_soft && !wholesale_floor;
 
+    // The floor chain: the buildroot repo, then every repo it
+    // transitively floors on, nearest-first. A bootstrap round's leg
+    // floors on one complete prior leg and the chain is effectively that
+    // one repo; a federated consumer node's buildroot is a partial layer
+    // (`Common` carries none of `[floor].base` -- glibc, gcc, bash all
+    // live further down in `Base`/`Buildroot-N.5`), and resolving pass 1
+    // against the nearest member alone yields an EMPTY floor: every base
+    // entry warn-and-skips and the sysroot has no `/etc/passwd`. Each
+    // package's actual origin repo is named in the assembled-sysroot
+    // listing below, so a fall-through to a lower layer stays visible.
+    let floor_chain_lower = crate::config::floor_chain_roots(stage_repos, &stage0.name);
+    let mut floor_chain: Vec<&Path> = vec![stage0.root.as_path()];
+    for root in &floor_chain_lower {
+        if !floor_chain.contains(&root.as_path()) {
+            floor_chain.push(root.as_path());
+        }
+    }
+
     let started = Instant::now();
     eprintln!(
-        "worker: assembling sysroot from {} ({})",
+        "worker: assembling sysroot from {} (floor chain: {})",
         stage0.name,
-        stage0.root.display()
+        render_chain(&floor_chain)
     );
 
     let sysroot_dir = job_work.join("sysroot");
@@ -1420,6 +1438,13 @@ fn assemble_sysroot_if_needed(
     // Origin-repo display names, by chain-repo root. Drives the
     // `repo:pkg` coordinate in the assembled-sysroot listing.
     let mut repo_labels: Vec<(&Path, &str)> = vec![(stage0.root.as_path(), stage0.name.as_str())];
+    for repo in stage_repos {
+        if floor_chain.contains(&repo.root.as_path())
+            && !repo_labels.iter().any(|(r, _)| *r == repo.root.as_path())
+        {
+            repo_labels.push((repo.root.as_path(), repo.name.as_str()));
+        }
+    }
     if let Some(dev) = stage_dev {
         repo_labels.push((dev.root.as_path(), dev.name.as_str()));
     }
@@ -1448,8 +1473,8 @@ fn assemble_sysroot_if_needed(
     // floors (bootstrap-stage1's wholesale set was 27GB of unstripped
     // llvm + kernel source).
     let effective_base: &[String] = if wholesale_floor { &[] } else { floor_base };
-    let stage0_install = resolve_floor_install(&stage0.root, effective_base)?;
-    let floor = crate::floor_cache::ensure_floor(cache_root, &stage0.root, &stage0_install)?;
+    let stage0_install = resolve_floor_install(&floor_chain, effective_base)?;
+    let floor = crate::floor_cache::ensure_floor(cache_root, &floor_chain, &stage0_install)?;
     crate::floor_cache::clone_tree(&floor.tree, &sysroot_dir)?;
     // A lib-only native floor clones `/usr/lib64` as a symlink into `lib`;
     // reopen it as a real dir so the overlay passes below can extract a
@@ -1488,8 +1513,7 @@ fn assemble_sysroot_if_needed(
     // docs/design/autobuilder.md). Ownership is by package name, so
     // collecting both passes -- including a stage0 package later
     // shadowed by its dev rebuild of the same name -- is harmless.
-    let mut closure_manifests =
-        collect_closure_manifests(&floor.installed, &[stage0.root.as_path()]);
+    let mut closure_manifests = collect_closure_manifests(&floor.installed, &floor_chain);
 
     // Overlay repos for cross-recipe deps, highest priority first: the
     // per-closure store (an earlier closure member not yet promoted to
@@ -2511,34 +2535,51 @@ fn repo_label<'a>(origin: &std::path::Path, labels: &'a [(&std::path::Path, &'a 
         .unwrap_or("?")
 }
 
-/// Enumerate every `name/subpkg` pair under a stage repo's pkgs/
-/// directory. Used to build the "install everything in stage0"
-/// part of the sysroot.
-fn enumerate_stage_repo_pkgs(stage_repo: &Path) -> Result<Vec<String>, Error> {
+/// Enumerate every `name/subpkg` pair under the floor chain's pkgs/
+/// directories. Used to build the "install everything in stage0"
+/// part of the sysroot. A chain member without a `pkgs/` dir
+/// contributes nothing; the nearest member is required to have one.
+fn enumerate_stage_repo_pkgs(chain: &[&Path]) -> Result<Vec<String>, Error> {
     let mut out: Vec<String> = Vec::new();
-    let pkgs_dir = stage_repo.join("pkgs");
-    let entries = std::fs::read_dir(&pkgs_dir).map_err(|e| Error::Publish {
-        message: format!("read {}: {e}", pkgs_dir.display()),
-    })?;
-    for name_entry in entries {
-        let name_entry = name_entry.map_err(|e| Error::Publish {
-            message: format!("read {}: {e}", pkgs_dir.display()),
-        })?;
-        if !name_entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let name = name_entry.file_name().to_string_lossy().into_owned();
-        for sub in subpackages_of(stage_repo, &name, None)? {
-            if is_build_relevant_subpkg(&sub) {
-                out.push(format!("{name}/{sub}"));
+    for (idx, stage_repo) in chain.iter().enumerate() {
+        let pkgs_dir = stage_repo.join("pkgs");
+        let entries = match std::fs::read_dir(&pkgs_dir) {
+            Ok(e) => e,
+            Err(_) if idx > 0 => continue,
+            Err(e) => {
+                return Err(Error::Publish {
+                    message: format!("read {}: {e}", pkgs_dir.display()),
+                })
+            }
+        };
+        for name_entry in entries {
+            let name_entry = name_entry.map_err(|e| Error::Publish {
+                message: format!("read {}: {e}", pkgs_dir.display()),
+            })?;
+            if !name_entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let name = name_entry.file_name().to_string_lossy().into_owned();
+            for sub in subpackages_of(stage_repo, &name, None)? {
+                if is_build_relevant_subpkg(&sub) {
+                    out.push(format!("{name}/{sub}"));
+                }
             }
         }
     }
     out.sort();
+    out.dedup();
     Ok(out)
 }
 
-/// The pass-1 floor install set for a buildroot.
+/// The pass-1 floor install set for a buildroot chain.
+///
+/// `chain` is the buildroot repo followed by every repo it transitively
+/// floors on, nearest-first. A single-repo buildroot (a bootstrap round's
+/// complete prior leg, a Seed) is the one-element case; a layered
+/// buildroot -- a federated consumer node whose `Common` stands on `Base`
+/// stands on `Buildroot-N.5` -- resolves each entry from the nearest
+/// member that carries it, so an upper layer's rebuild shadows the lower.
 ///
 /// With no curated `floor_base` this is the wholesale buildroot -- every
 /// package, build-relevant subpackages (the historical `@buildsys-build`
@@ -2546,13 +2587,12 @@ fn enumerate_stage_repo_pkgs(stage_repo: &Path) -> Result<Vec<String>, Error> {
 /// needed-host semantics: a bare `name` expands to its host subpackages
 /// (bin/data/lib, never dev), an explicit `name/subpkg` is taken verbatim
 /// (the escape hatch for `glibc/dev` and the other compile-time bits the
-/// toolchain genuinely needs in the floor). An explicit spec the
-/// buildroot doesn't carry is warned and skipped, not fatal.
-fn resolve_floor_install(buildroot: &Path, floor_base: &[String]) -> Result<Vec<String>, Error> {
+/// toolchain genuinely needs in the floor). An entry no chain member
+/// carries is warned and skipped, not fatal.
+fn resolve_floor_install(chain: &[&Path], floor_base: &[String]) -> Result<Vec<String>, Error> {
     if floor_base.is_empty() {
-        return enumerate_stage_repo_pkgs(buildroot);
+        return enumerate_stage_repo_pkgs(chain);
     }
-    let repos = [buildroot];
     let no_pins = BTreeMap::new();
     let bare: Vec<String> = floor_base
         .iter()
@@ -2562,29 +2602,46 @@ fn resolve_floor_install(buildroot: &Path, floor_base: &[String]) -> Result<Vec<
     let mut out: Vec<String> = Vec::new();
     for name in &bare {
         let specs =
-            install_specs_filtered(std::slice::from_ref(name), &repos, host_subpkg, &no_pins)?;
+            install_specs_filtered(std::slice::from_ref(name), chain, host_subpkg, &no_pins)?;
         if specs.is_empty() {
             eprintln!(
-                "worker: floor base '{name}' resolves to no build-relevant subpackages in buildroot {}; skipping",
-                buildroot.display()
+                "worker: floor base '{name}' resolves to no build-relevant subpackages in floor chain {}; skipping",
+                render_chain(chain)
             );
         }
         out.extend(specs);
     }
     for spec in floor_base.iter().filter(|e| e.contains('/')) {
         let (name, subpkg) = spec.split_once('/').unwrap();
-        if subpackages_of(buildroot, name, None)?.iter().any(|s| s == subpkg) {
+        let mut found = false;
+        for repo in chain {
+            if subpackages_of(repo, name, None)?.iter().any(|s| s == subpkg) {
+                found = true;
+                break;
+            }
+        }
+        if found {
             out.push(spec.clone());
         } else {
             eprintln!(
-                "worker: floor base '{spec}' absent from buildroot {}; skipping",
-                buildroot.display()
+                "worker: floor base '{spec}' absent from floor chain {}; skipping",
+                render_chain(chain)
             );
         }
     }
     out.sort();
     out.dedup();
     Ok(out)
+}
+
+/// Nearest-first chain rendering for the floor warnings, so an operator
+/// reading a skip line sees every repo that was actually consulted.
+fn render_chain(chain: &[&Path]) -> String {
+    chain
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Whether a subpackage belongs in a *build* sysroot. A compiler or
@@ -4612,7 +4669,7 @@ mod tests {
         std::fs::write(root.join("pkgs").join("README"), "ignore me").unwrap();
 
         assert_eq!(
-            enumerate_stage_repo_pkgs(root).unwrap(),
+            enumerate_stage_repo_pkgs(&[root]).unwrap(),
             vec![
                 "bzip2/bin".to_string(),
                 "m4/bin".to_string(),
@@ -4648,7 +4705,7 @@ mod tests {
         }
         // No curated base -> wholesale floor keeps dev (needed-build).
         assert_eq!(
-            resolve_floor_install(root, &[]).unwrap(),
+            resolve_floor_install(&[root], &[]).unwrap(),
             vec!["gcc/bin", "gcc/dev", "zlib/dev", "zlib/lib"]
         );
     }
@@ -4676,7 +4733,7 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(
-            resolve_floor_install(root, &base).unwrap(),
+            resolve_floor_install(&[root], &base).unwrap(),
             vec![
                 "gcc/bin",
                 "gcc/dev",
@@ -4705,8 +4762,70 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(
-            resolve_floor_install(root, &base).unwrap(),
+            resolve_floor_install(&[root], &base).unwrap(),
             vec!["glibc/lib"]
+        );
+    }
+
+    #[test]
+    fn resolve_floor_install_falls_through_the_floor_chain() {
+        // The federated-consumer shape that broke every build: the
+        // buildroot repo (`Common`) is a partial upper layer carrying none
+        // of the toolchain, which lives in `Base` under it. Resolving
+        // against `Common` alone yields an empty floor; the chain resolves
+        // each entry from the nearest member that carries it.
+        let tmp = tempfile::tempdir().unwrap();
+        let upper = tmp.path().join("Common");
+        let lower = tmp.path().join("Base");
+        seed_meta(&lower, "glibc", "lib");
+        seed_meta(&lower, "glibc", "dev");
+        seed_meta(&lower, "gcc", "bin");
+        seed_meta(&upper, "cairo", "lib");
+        let base: Vec<String> = ["glibc", "glibc/dev", "gcc", "cairo"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+
+        assert!(
+            resolve_floor_install(&[&upper], &base).unwrap() == vec!["cairo/lib"],
+            "the upper layer alone carries only its own packages"
+        );
+        assert_eq!(
+            resolve_floor_install(&[&upper, &lower], &base).unwrap(),
+            vec!["cairo/lib", "gcc/bin", "glibc/dev", "glibc/lib"],
+            "the chain resolves the toolchain from the lower layer"
+        );
+    }
+
+    #[test]
+    fn resolve_floor_install_wholesale_unions_the_chain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upper = tmp.path().join("Common");
+        let lower = tmp.path().join("Base");
+        seed_meta(&upper, "cairo", "lib");
+        seed_meta(&upper, "zlib", "lib");
+        seed_meta(&lower, "zlib", "lib");
+        seed_meta(&lower, "glibc", "lib");
+        seed_meta(&lower, "glibc", "doc");
+
+        // Union across the chain, deduped, build-irrelevant subpkgs dropped.
+        assert_eq!(
+            resolve_floor_install(&[&upper, &lower], &[]).unwrap(),
+            vec!["cairo/lib", "glibc/lib", "zlib/lib"]
+        );
+    }
+
+    #[test]
+    fn resolve_floor_install_lower_member_without_pkgs_dir_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upper = tmp.path().join("Common");
+        let absent = tmp.path().join("NotSyncedYet");
+        seed_meta(&upper, "cairo", "lib");
+        // A federated floor whose mirror has not synced yet has no pkgs/;
+        // it contributes nothing rather than aborting the assembly.
+        assert_eq!(
+            resolve_floor_install(&[&upper, &absent], &[]).unwrap(),
+            vec!["cairo/lib"]
         );
     }
 
