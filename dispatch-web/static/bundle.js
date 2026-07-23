@@ -13786,7 +13786,9 @@
     // registry. Nothing to re-derive.
     const floorOf = (r) => r.buildroot_repo || null;
 
-    const regLayer = topoLayers(regs, (r) => r.consumes || []);
+    // Registries no longer depend on each other (no consume graph); they are
+    // levelled with their realizing repos, so they all start at layer 0 here.
+    const regLayer = topoLayers(regs, () => []);
     const repoLayer = topoLayers(repos, (r) => {
       const f = floorOf(r);
       return f ? [f] : [];
@@ -13874,7 +13876,7 @@
         svg("path", { d: "M0,0 L10,5 L0,10 z", class: `topo-arrowhead ${kind}` }),
       );
     const edges = [
-      svg("defs", null, arrowMarker("realizes"), arrowMarker("consumes"), arrowMarker("floor")),
+      svg("defs", null, arrowMarker("realizes"), arrowMarker("floor")),
     ];
 
     // -- Positions -------------------------------------------------------
@@ -13889,11 +13891,10 @@
 
     // -- Ports -----------------------------------------------------------
     // A port is a fixed attachment point on a node's box. Floor attaches 75%
-    // across, consume 25%, each on the top edge going out and the bottom
-    // edge coming in. Only a registry consumes, so only registries carry
-    // consume ports; floor is repo-to-repo, so only repos carry floor ports.
+    // across, on the top edge going out and the bottom edge coming in; it is
+    // repo-to-repo, so only repos carry floor ports. Registries carry only a
+    // realizes port.
     const PORT_FLOOR = 0.75;
-    const PORT_CONSUME = 0.25;
 
     // Would a vertical run at these x's cross some other node's box? Checked
     // geometrically rather than by row index, so it stays right once nodes
@@ -13943,16 +13944,6 @@
       edges.push(el);
     };
 
-    // consume: consumed registry (top port) -> consuming registry (bottom
-    // port), both 25% across; detour through the left gutter.
-    regs.forEach((r) =>
-      (r.consumes || []).forEach((c) => {
-        if (!autoPos["r:" + c]) return;
-        addEdge("consumes", `${r.name} consumes ${c}`, () =>
-          vPath("r:" + c, "r:" + r.name, PORT_CONSUME, pos("r:" + r.name).x - gutterL / 2),
-        );
-      }),
-    );
     // floor: effective floor (top port) -> the repo flooring on it (bottom
     // port), both 75% across; detour through the right gutter.
     repos.forEach((r) => {
@@ -14009,8 +14000,6 @@
     };
     regs.forEach((r) => {
       const k = "r:" + r.name;
-      port(k, TOPO_NW * PORT_CONSUME, 0, "consumes", `${r.name}: consumed by`);
-      port(k, TOPO_NW * PORT_CONSUME, TOPO_NH, "consumes", `${r.name}: consumes`);
       port(k, TOPO_NW, TOPO_NH / 2, "realizes", `${r.name}: realized by`);
     });
     repos.forEach((r) => {
@@ -14275,11 +14264,6 @@
     };
 
     const regRows = (g) => {
-      const others = regs.filter((o) => o.name !== g.name);
-      const consumes = new Set(g.consumes || []);
-      const pendingRaw = staged("r", g.name, "consumes", null);
-      const pendingConsumes =
-        pendingRaw == null ? consumes : new Set(pendingRaw ? pendingRaw.split(",") : []);
       const rows = [
         insRow("name", ro(g.name)),
         insRow(
@@ -14316,43 +14300,6 @@
             : ro(g.closure),
         ),
       );
-      // consumes is replaced wholesale by the patch, so each toggle sends the
-      // full recomputed list.
-      rows.push(
-        insRow(
-          "consumes",
-          h(
-            "div",
-            { class: "topo-ins-list" },
-            others.length
-              ? others.map((o) =>
-                  h(
-                    "label",
-                    { class: "topo-ins-item" },
-                    insCheck(pendingConsumes.has(o.name), canEdit, (on) => {
-                      const next = new Set(pendingConsumes);
-                      if (on) next.add(o.name);
-                      else next.delete(o.name);
-                      // consumes is replaced wholesale, so the staged value is
-                      // the full list; compare sorted so re-checking what was
-                      // already there cancels the pending entry.
-                      const key = (x) => [...x].sort().join(",");
-                      stage(
-                        "r",
-                        g.name,
-                        "consumes",
-                        "consumes",
-                        key(next) === key(consumes) ? key(next) : key(consumes),
-                        key(next),
-                      );
-                    }),
-                    o.name,
-                  ),
-                )
-              : ro("no other registry"),
-          ),
-        ),
-      );
       return rows;
     };
 
@@ -14381,8 +14328,7 @@
             patch: {},
           });
         }
-        byNode.get(k).patch[e.field] =
-          e.field === "consumes" ? (e.to ? e.to.split(",") : []) : e.to;
+        byNode.get(k).patch[e.field] = e.to;
       });
       return [...byNode.values(), ...primaries];
     };
@@ -14713,7 +14659,6 @@
       "div",
       { class: "topo-legend" },
       h("span", { class: "topo-key realizes" }, "realizes"),
-      h("span", { class: "topo-key consumes" }, "consumes"),
       h("span", { class: "topo-key floor" }, "floor"),
     );
     paint();
