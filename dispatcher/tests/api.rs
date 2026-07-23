@@ -1506,7 +1506,7 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
 }
 
 #[tokio::test]
-async fn create_repo_makes_a_draft_then_set_primary_promotes_it() {
+async fn create_repo_set_primary_then_move_the_scratch_floor() {
     let tmp = tempfile::tempdir().unwrap();
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
@@ -1612,10 +1612,33 @@ async fn create_repo_makes_a_draft_then_set_primary_promotes_it() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (_, body) = send(routes(app_state), get_layout()).await;
+    let (_, body) = send(routes(app_state.clone()), get_layout()).await;
     let snap: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(repo_by_name(&snap, "Buildroot-2.6")["primary"], true);
     assert_eq!(repo_by_name(&snap, "Buildroot-2.5")["primary"], false);
+
+    // Scratch floor: make 2.5 the sole scratch floor, then move it to 2.6 --
+    // the rollover gesture, atomic (clears the flag on every other repo).
+    let set_sf = |repo: &str| {
+        admin_post("/api/v1/layout/scratch-floor", format!(r#"{{"repo":"{repo}"}}"#))
+    };
+    let (status, _) = send(routes(app_state.clone()), set_sf("Buildroot-2.5")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = send(routes(app_state.clone()), get_layout()).await;
+    let snap: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(repo_by_name(&snap, "Buildroot-2.5")["scratch_floor"], true);
+    assert_eq!(repo_by_name(&snap, "Buildroot-2.6")["scratch_floor"], false);
+
+    let (status, _) = send(routes(app_state.clone()), set_sf("Buildroot-2.6")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = send(routes(app_state.clone()), get_layout()).await;
+    let snap: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(repo_by_name(&snap, "Buildroot-2.6")["scratch_floor"], true);
+    assert_eq!(repo_by_name(&snap, "Buildroot-2.5")["scratch_floor"], false);
+
+    // Moving it to a nonexistent repo is a 404.
+    let (status, _) = send(routes(app_state), set_sf("ghost")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 

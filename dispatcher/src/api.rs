@@ -130,6 +130,10 @@ pub fn routes(state: AppState) -> Router {
             "/api/v1/layout/registries/{name}/primary",
             post(set_primary),
         )
+        .route(
+            "/api/v1/layout/scratch-floor",
+            post(set_scratch_floor),
+        )
         .route("/api/v1/layout/repos", post(create_repo))
         .route(
             "/api/v1/layout/repos/{name}",
@@ -1558,6 +1562,9 @@ struct LayoutRepo {
     #[serde(skip_serializing_if = "Option::is_none")]
     realizes: Option<String>,
     primary: bool,
+    /// The single repo scratch/designer builds floor on -- rendered as a badge
+    /// like `primary`, moved via POST /api/v1/layout/scratch-floor.
+    scratch_floor: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     buildroot_repo: Option<String>,
     watch: LayoutWatch,
@@ -1612,6 +1619,7 @@ fn build_layout_snapshot(
                 url: s.url.clone(),
                 realizes: s.realizes.clone(),
                 primary: s.primary,
+                scratch_floor: s.scratch_floor,
                 buildroot_repo: s.buildroot_repo.clone(),
                 watch: LayoutWatch {
                     upstream: s.watch_upstream,
@@ -1956,6 +1964,58 @@ fn mutate_set_primary(
         if s.realizes.as_deref() == Some(registry) {
             s.primary = s.name == repo;
         }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct SetScratchFloor {
+    /// The stage repo to make the sole scratch floor -- the default floor for
+    /// scratch/designer builds that name no target repo.
+    repo: String,
+}
+
+/// POST /api/v1/layout/scratch-floor -- atomically make `repo` the sole scratch
+/// floor, clearing the flag on every other repo. This is the buildroot-rollover
+/// gesture ("point scratch builds at the new generation tip"), applied live,
+/// replacing a hand-edit + restart of the `scratch_buildroot_repo` scalar.
+async fn set_scratch_floor(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(gate): Query<GateQuery>,
+    Json(req): Json<SetScratchFloor>,
+) -> Result<Json<LayoutSnapshot>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Admin)?;
+    require_scope(&app, &claims, None, Some(req.repo.as_str()))?;
+
+    let _guard = app.layout.lock.lock().await;
+    let mut candidate = app.topology().clone();
+    mutate_set_scratch_floor(&mut candidate, &req.repo)?;
+    apply_topology(
+        &app,
+        candidate,
+        &claims,
+        "layout-set-scratch-floor",
+        &format!("repo/{}", req.repo),
+        gate.force,
+    )
+    .await
+}
+
+/// Make `repo` the sole scratch floor in a candidate topology.
+fn mutate_set_scratch_floor(
+    candidate: &mut crate::config::Topology,
+    repo: &str,
+) -> Result<(), ApiErr> {
+    if !candidate.stage_repos.iter().any(|s| s.name == repo) {
+        return Err(ApiErr::new(
+            StatusCode::NOT_FOUND,
+            ERR_NOT_FOUND,
+            format!("stage repo {repo} does not exist"),
+        ));
+    }
+    for s in &mut candidate.stage_repos {
+        s.scratch_floor = s.name == repo;
     }
     Ok(())
 }
