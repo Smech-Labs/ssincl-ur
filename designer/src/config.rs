@@ -575,7 +575,7 @@ impl Config {
 # this to point at the dispatcher's `data/state/api.sock`,
 # which lives OUTSIDE this designer data dir. Adjust to taste:
 #
-#   /home/auke/git/urlinux/data/state/api.sock
+#   /data/state/api.sock
 #   ../dispatcher/data/state/api.sock
 #
 dispatcher_socket = "data/state/api.sock"
@@ -591,7 +591,7 @@ scratch_stage_repo = "stage-dev"
 # files and seeds ClosureExpand suggestions for the deps it
 # finds. Leave commented out to disable manifest-driven
 # suggestion emission. Typical value: same dispatcher tree,
-# e.g. /home/auke/git/urlinux/data/repo/stage-dev
+# e.g. /data/repo/stage-dev
 # scratch_stage_repo_root = "data/repo/stage-dev"
 
 # Root of the canonical recipe registry the TUI / MCP approve
