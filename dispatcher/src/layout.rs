@@ -113,7 +113,6 @@ mod tests {
                 git_url: "file:///r/base".into(),
                 local_path: PathBuf::from("/r/base"),
                 default_mode: BuildMode::Release,
-                consumes: vec![],
                 closure: None,
             }],
             stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, 

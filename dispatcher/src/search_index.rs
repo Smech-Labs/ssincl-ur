@@ -109,7 +109,6 @@ mod tests {
             git_url: "https://example.invalid/r".into(),
             local_path,
             default_mode: autobuilder_api::BuildMode::Release,
-            consumes: Vec::new(),
             closure: None,
         }
     }

@@ -188,13 +188,12 @@ mod tests {
         }
     }
 
-    fn reg(name: &str, consumes: &[&str]) -> RegistryConfig {
+    fn reg(name: &str, _consumes: &[&str]) -> RegistryConfig {
         RegistryConfig {
             name: name.into(),
             git_url: format!("file:///r/{name}"),
             local_path: PathBuf::from(format!("/r/{name}")),
             default_mode: BuildMode::Release,
-            consumes: consumes.iter().map(|s| s.to_string()).collect(),
             closure: None,
         }
     }
