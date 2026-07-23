@@ -4421,8 +4421,9 @@
         return root;
       }
       const cat = await r.json();
+      const blessed = await fetchBlessed();
       clear(slot);
-      slot.appendChild(renderCatalog(cat));
+      slot.appendChild(renderCatalog(cat, blessed));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -4430,7 +4431,7 @@
     return root;
   }
 
-  function renderCatalog(c) {
+  function renderCatalog(c, blessed) {
     const wrap = h("div", { class: "catalog-detail" });
     wrap.appendChild(
       h(
@@ -4485,7 +4486,14 @@
               h(
                 "tr",
                 null,
-                h("td", null, h("span", { class: "id-repo" }, s.name)),
+                h(
+                  "td",
+                  null,
+                  h("span", { class: "id-repo" }, s.name),
+                  blessed && blessed.set.has(s.name)
+                    ? blessedBadge(s.name, blessed.current)
+                    : null,
+                ),
                 h("td", null, s.tuf_root_path),
                 h(
                   "td",
@@ -4783,6 +4791,40 @@
     return wrap;
   }
 
+  // -- Blessed native bases -----------------------------------------
+  //
+  // A wave blesses the round its triple-double holds at, and that round
+  // number varies (gens 1 and 2 converged at .5, gen 3 at .4), so the
+  // blessed set cannot be derived from a name pattern here -- the
+  // dispatcher-side record is the only truth. Never fatal: a tree with
+  // nothing blessed just gets no badges.
+  async function fetchBlessed() {
+    try {
+      const r = await fetch("/local/blessed", { headers: { Accept: "application/json" } });
+      if (!r.ok) return { set: new Set(), current: null };
+      const d = await r.json();
+      return { set: new Set(d.blessed || []), current: d.current || null };
+    } catch (e) {
+      return { set: new Set(), current: null };
+    }
+  }
+
+  // The badge every tab uses, so "blessed" reads identically in the
+  // stage chain, the catalog and the graph.
+  function blessedBadge(name, current) {
+    return h(
+      "span",
+      {
+        class: "blessed-badge" + (name === current ? " blessed-current" : ""),
+        title:
+          name === current
+            ? "blessed native base: the converged tip the distro floors on now"
+            : "blessed native base of an earlier generation -- a permanent floor",
+      },
+      name === current ? "blessed" : "blessed (past)",
+    );
+  }
+
   async function viewStages() {
     const root = h("section");
     root.appendChild(h("h1", null, "Bootstrap stages"));
@@ -4814,8 +4856,9 @@
         return root;
       }
       const data = await r.json();
+      const blessed = await fetchBlessed();
       clear(slot);
-      slot.appendChild(renderStages(data));
+      slot.appendChild(renderStages(data, blessed));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -4823,7 +4866,7 @@
     return root;
   }
 
-  function renderStages(v) {
+  function renderStages(v, blessed) {
     const wrap = h("div", { class: "stage-chain" });
     wrap.appendChild(renderFixedPoint(v.fixed_point));
 
@@ -4870,6 +4913,9 @@
                     { class: "id-repo", href: `#/repos/${encodeURIComponent(s.repo_name)}` },
                     s.repo_name,
                   ),
+                  s.blessed
+                    ? blessedBadge(s.repo_name, blessed && blessed.current)
+                    : null,
                 ),
                 h(
                   "td",
@@ -4941,6 +4987,25 @@
         "span",
         { class: "fixed-point-status" },
         `FIXED POINT: ${fp.status.toUpperCase()}`,
+      ),
+      // The repos come first: the registry says which recipes were built,
+      // but only the repo pair says which bytes were proved equal, and
+      // which repo the proof blessed.
+      h(
+        "span",
+        { class: "fixed-point-repos" },
+        fp.stage1_repo && fp.stage2_repo
+          ? [
+              h("span", { class: "id-repo" }, fp.stage1_repo),
+              h("span", { class: "fp-eq" }, "=="),
+              h("span", { class: "id-repo" }, fp.stage2_repo),
+              h(
+                "span",
+                { class: "fp-blessed", title: "the repo this proof blessed (the witness)" },
+                `-> blessed ${fp.witness_repo}`,
+              ),
+            ]
+          : h("span", { class: "fg-mute" }, `witness ${fp.witness_repo || "--"}`),
       ),
       h(
         "span",
@@ -13634,11 +13699,12 @@
   // width/height with box-sizing:border-box, so borders+padding are inside
   // the box). Edge anchors are computed from them; if they drift, arrowheads
   // land inside the node instead of at its edge.
-  const TOPO_NW = 190; // node width (px)
+  const TOPO_NW = 214; // node width (px) -- fits four badges (a blessed
+  // tip carries primary + blessed + kind + key)
   const TOPO_NH = 54; // node height (px)
   const TOPO_GAP = 5; // standoff between a node edge and an edge endpoint
 
-  function topoRepoNode(r, x, y) {
+  function topoRepoNode(r, x, y, blessed) {
     // A url-bearing repo is a federated mirror: floors-only, so it shows a
     // `federated` badge instead of primary, and no watch flags -- even against
     // un-coerced data, so the graph reads floors-only before the daemon
@@ -13656,6 +13722,21 @@
           ? h("span", { class: "topo-badge federated", title: `federated: synced from ${r.url}` }, "federated")
           : r.primary
           ? h("span", { class: "topo-badge primary" }, "primary")
+          : null,
+        blessed && blessed.set.has(r.name)
+          ? h(
+              "span",
+              {
+                class:
+                  "topo-badge blessed" +
+                  (r.name === blessed.current ? " blessed-current" : ""),
+                title:
+                  r.name === blessed.current
+                    ? "blessed native base: the converged tip the distro floors on now"
+                    : "blessed native base of an earlier generation -- a permanent floor",
+              },
+              "blessed",
+            )
           : null,
         h("span", { class: `topo-badge kind-${r.kind}` }, r.kind),
         h(
@@ -13762,6 +13843,10 @@
     } catch (e) {
       return h("div", { class: "topo-graph-err" }, `failed to load /api/v1/layout: ${e.message}`);
     }
+    // The dispatcher's topology has no notion of blessed -- it is a
+    // record of what a wave proved, not a routing field -- so the badge
+    // comes from the local read and is merged in by name.
+    const blessed = await fetchBlessed();
     const repos = d.repos || [];
     const regs = d.registries || [];
     const rowH = 111; // vertical pitch (one node per row): TOPO_NH + 57 of gap
@@ -14013,7 +14098,10 @@
     const portLayer = svg("svg", { class: "topo-ports", width, height }, ...ports);
     const nodeEls = [
       ...regs.map((r) => ({ key: "r:" + r.name, el: topoRegNode(r, regX, yReg(r.name)) })),
-      ...repos.map((r) => ({ key: "p:" + r.name, el: topoRepoNode(r, repoX, yRepo(r.name)) })),
+      ...repos.map((r) => ({
+        key: "p:" + r.name,
+        el: topoRepoNode(r, repoX, yRepo(r.name), blessed),
+      })),
     ];
     const canvas = h(
       "div",
@@ -14660,6 +14748,16 @@
       { class: "topo-legend" },
       h("span", { class: "topo-key realizes" }, "realizes"),
       h("span", { class: "topo-key floor" }, "floor"),
+      blessed.current
+        ? h(
+            "span",
+            {
+              class: "topo-key blessed-key",
+              title: `blessed native bases: ${[...blessed.set].join(", ")} (current: ${blessed.current})`,
+            },
+            `blessed (now ${blessed.current})`,
+          )
+        : null,
     );
     paint();
     showInspector();
@@ -15286,6 +15384,9 @@
         text = `fixed-point ${fp.recipes_pass}/${fp.recipes_total}`;
         title =
           `self-hosting: buildroot triple-double fixed point over ${fp.recipes_total} targets` +
+          (fp.stage1_repo && fp.stage2_repo
+            ? ` -- ${fp.stage1_repo} == ${fp.stage2_repo}, blessed ${fp.witness_repo}`
+            : "") +
           (fp.round_id ? ` -- round ${fp.round_id}` : "") +
           (fp.finished_at ? ` (${fp.finished_at})` : "");
       } else if (fp.status === "fail") {
@@ -15294,6 +15395,9 @@
         text = `fixed-point ${fp.recipes_pass}/${fp.recipes_total}`;
         title =
           `NOT self-hosting: ${fp.recipes_fail} target(s) diverged` +
+          (fp.stage1_repo && fp.stage2_repo
+            ? ` -- ${fp.stage1_repo} vs ${fp.stage2_repo}`
+            : "") +
           (fp.finished_at ? ` (${fp.finished_at})` : "");
       } else {
         cls = "fp-unknown";

@@ -45,6 +45,7 @@ use crate::scratch::{
 };
 use crate::search::{LocalSearch, SearchError, load_search_view};
 use crate::federation::{LocalFederation, load_view as load_federation_view};
+use crate::blessed::{LocalBlessed, load_view as load_blessed_view};
 use crate::stages::{LocalStages, load_view as load_stages_view};
 use crate::trust::{LocalTrust, load_view as load_trust_view};
 
@@ -72,6 +73,7 @@ pub struct Server {
     local_repos: LocalRepos,
     local_scratch: LocalScratch,
     local_stages: LocalStages,
+    local_blessed: LocalBlessed,
     local_federation: LocalFederation,
     local_trust: LocalTrust,
     local_diskfree: LocalDiskFree,
@@ -101,6 +103,7 @@ impl Server {
             local_repos: LocalRepos::default(),
             local_scratch: LocalScratch::default(),
             local_stages: LocalStages::default(),
+            local_blessed: LocalBlessed::default(),
             local_federation: LocalFederation::default(),
             local_trust: LocalTrust::default(),
             local_diskfree: LocalDiskFree::default(),
@@ -126,6 +129,7 @@ impl Server {
             local_repos: LocalRepos::default(),
             local_scratch: LocalScratch::default(),
             local_stages: LocalStages::default(),
+            local_blessed: LocalBlessed::default(),
             local_federation: LocalFederation::default(),
             local_trust: LocalTrust::default(),
             local_diskfree: LocalDiskFree::default(),
@@ -219,6 +223,13 @@ impl Server {
     /// status. When both are `None`, the endpoint returns 404.
     pub fn with_local_stages(mut self, ls: LocalStages) -> Self {
         self.local_stages = ls;
+        self
+    }
+
+    /// Attach the blessed-bases record read by `GET /local/blessed` (and
+    /// by the stage chain, to know which repo each generation blessed).
+    pub fn with_local_blessed(mut self, lb: LocalBlessed) -> Self {
+        self.local_blessed = lb;
         self
     }
 
@@ -330,6 +341,7 @@ impl Server {
             self.local_repos,
             self.local_scratch,
             self.local_stages,
+            self.local_blessed,
             self.local_federation,
             self.local_trust,
             self.local_diskfree,
@@ -408,6 +420,7 @@ fn router(
     local_repos: LocalRepos,
     local_scratch: LocalScratch,
     local_stages: LocalStages,
+    local_blessed: LocalBlessed,
     local_federation: LocalFederation,
     local_trust: LocalTrust,
     local_diskfree: LocalDiskFree,
@@ -446,6 +459,9 @@ fn router(
     let local_stg = Router::new()
         .route("/local/stages", get(serve_local_stages))
         .with_state(local_stages);
+    let local_bls = Router::new()
+        .route("/local/blessed", get(serve_local_blessed))
+        .with_state(local_blessed);
     let local_fed = Router::new()
         .route("/local/federation", get(serve_local_federation))
         .route("/local/federated-repos", get(serve_local_federated_repos))
@@ -519,6 +535,7 @@ fn router(
         .merge(local_rep)
         .merge(local_scr)
         .merge(local_stg)
+        .merge(local_bls)
         .merge(local_fed)
         .merge(local_tst)
         .merge(local_rnvr)
@@ -1337,6 +1354,12 @@ async fn serve_local_scratch(
     }
 }
 
+async fn serve_local_blessed(State(lb): State<LocalBlessed>) -> Response {
+    // Always 200: a tree with nothing blessed yet is an empty list, not a
+    // missing endpoint -- the SPA badges nothing and says so.
+    json_ok(&load_blessed_view(lb.path.as_deref().map(|p| p.as_path())))
+}
+
 async fn serve_local_stages(State(ls): State<LocalStages>) -> Response {
     // Need at least one root to derive anything. The catalog gives
     // declared stages; the repo root gives built ones plus the
@@ -1348,10 +1371,12 @@ async fn serve_local_stages(State(ls): State<LocalStages>) -> Response {
             "dispatch-web was launched without a data-dir, so it has neither a catalog nor a repo tree to derive the bootstrap stage chain from",
         );
     }
+    let blessed = load_blessed_view(ls.blessed_path.as_deref().map(|p| p.as_path()));
     let view = load_stages_view(
         ls.catalog_root.as_deref().map(|p| p.as_path()),
         ls.owner_key_path.as_deref().map(|p| p.as_path()),
         ls.repo_root.as_deref().map(|p| p.as_path()),
+        &blessed.blessed,
     );
     json_ok(&view)
 }

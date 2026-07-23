@@ -8,6 +8,7 @@
 //! Spec: `docs/components/dispatch-web.md`.
 
 mod assets;
+mod blessed;
 mod catalog;
 mod config;
 mod data_dir;
@@ -29,6 +30,7 @@ mod stages;
 mod trust;
 mod upstreams;
 
+pub use blessed::{BlessedView, LocalBlessed};
 pub use catalog::{CatalogView, LocalCatalog};
 pub use federation::{CacheStatsView, FederationBaseView, FederationView, LocalFederation};
 pub use config::{Config, load_config};

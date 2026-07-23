@@ -21,7 +21,8 @@ use std::process::ExitCode;
 
 use dispatch_web::{
     Config, Error, LocalCatalog, LocalDesigner, LocalDiskFree, LocalFederation, LocalPackages,
-    LocalRepos, LocalScratch, LocalSearch, LocalStages, LocalTests, LocalTrust, LocalUpstreams,
+    LocalBlessed, LocalRepos, LocalScratch, LocalSearch, LocalStages, LocalTests, LocalTrust,
+    LocalUpstreams,
     Server,
     TokenSource,
     load_config, resolve_data_dir,
@@ -325,10 +326,18 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
     // supplies built-state + the fixed-point attestation. Reuses the
     // Arcs already built for catalog / repos -- no extra reads at
     // startup, all the work happens per-request in stages::load_view.
+    // Which repo each generation blessed is a recorded fact (the round
+    // number varies), so both the stage chain and /local/blessed read the
+    // same file. Absent until the first bless -- that reads as "none".
+    let blessed_path_arc = Some(Arc::new(resolved.blessed_bases_path.clone()));
     let local_stages = LocalStages {
         catalog_root: catalog_root_arc,
         owner_key_path: owner_key_arc,
         repo_root: repo_root_arc,
+        blessed_path: blessed_path_arc.clone(),
+    };
+    let local_blessed = LocalBlessed {
+        path: blessed_path_arc,
     };
 
     // Federated upstream views + cache: /local/federation reads them.
@@ -382,6 +391,7 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         .with_local_repos(local_repos)
         .with_local_scratch(local_scratch)
         .with_local_stages(local_stages)
+        .with_local_blessed(local_blessed)
         .with_local_federation(local_federation)
         .with_local_trust(local_trust)
         .with_local_diskfree(LocalDiskFree {

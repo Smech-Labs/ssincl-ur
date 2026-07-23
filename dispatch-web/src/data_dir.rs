@@ -46,6 +46,10 @@ pub struct ResolvedDataDir {
     /// `<data-dir>/designer/journal.sqlite`. The
     /// `--designer-dir` flag overrides this in main.rs.
     pub designer_journal_path: Option<PathBuf>,
+    /// Blessed native bases at `<data-dir>/config/blessed-bases.list`.
+    /// Always set in data-dir mode: the file appears at the first bless,
+    /// and an absent one reads as "nothing blessed yet".
+    pub blessed_bases_path: PathBuf,
     /// designer-api Unix socket under the conventional location
     /// `<data-dir>/state/designer-api.sock`. Always set (the route
     /// is mounted unconditionally); a 502 surfaces if designer-api
@@ -253,6 +257,10 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
     } else {
         None
     };
+    // Unlike the other config reads this one is path-only: the file is
+    // absent until the first generation is blessed, and blessed.rs treats
+    // that as "nothing blessed yet" rather than an error.
+    let blessed_bases_path = layout.config_file("blessed-bases.list");
     let dispatch_config_candidate = layout.config().join("dispatch.toml");
     let dispatch_config_path = if dispatch_config_candidate.is_file() {
         Some(dispatch_config_candidate)
@@ -279,6 +287,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         upstream_root,
         upstream_cache_root,
         dispatch_config_path,
+        blessed_bases_path,
     })
 }
 

@@ -27,6 +27,7 @@
   --c-repo:     #0f5a2a;   /* dark green */
   --c-registry: #2fa64f;   /* green, lighter than repo */
   --c-remote:   #0a8fa5;   /* cyan -- federated (synced remote) repo */
+  --c-floor:    #e07b1a;   /* orange -- floor (buildroot_repo) edges */
   --c-package:  var(--link); /* blue */
   --c-subpkg:   #3d7bff;   /* blue, slightly lighter than the main package */
   --c-recipe:   #6aa3f5;   /* light blue */
@@ -246,6 +247,14 @@ nav a:hover { text-decoration: underline; }
 }
 .topo-key.consumes::before { border-top-color: var(--c-registry); }
 .topo-key.floor::before { border-top-color: var(--fg-mute); }
+/* Not an edge but a node badge, so the key is a swatch, not a line. */
+.topo-key.blessed-key::before {
+  width: 10px;
+  height: 10px;
+  border-top: none;
+  border-radius: 8px;
+  background: var(--ok);
+}
 .topo-redraw {
   font: inherit;
   padding: 2px 10px;
@@ -340,7 +349,7 @@ nav a:hover { text-decoration: underline; }
   position: absolute;
   /* Fixed box: the graph computes edge anchors from these exact numbers
      (TOPO_NW / TOPO_NH in bundle.js). Keep them in sync. */
-  width: 190px;
+  width: 214px;
   height: 54px;
   overflow: hidden;
   box-sizing: border-box;
@@ -463,6 +472,12 @@ nav a:hover { text-decoration: underline; }
   background: var(--c-remote);
   color: #fff;
   border-color: var(--c-remote);
+}
+.topo-badge.blessed { color: var(--ok); border-color: var(--ok); }
+.topo-badge.blessed.blessed-current {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #fff;
 }
 .topo-badge.kind-seed { color: var(--warn); }
 .topo-badge.signed { color: var(--ok); }
@@ -1949,6 +1964,37 @@ table.converge-blocked td:first-child { font-family: var(--mono); }
 .fixed-point-fail .fixed-point-status { color: var(--fail); }
 .fixed-point-unknown { border-left-color: var(--fg-mute); }
 .fixed-point-unknown .fixed-point-status { color: var(--fg-mute); }
+/* The repo pair the attestation proved equal, and the repo it blessed --
+   the part of the banner that says WHICH bytes are a fixed point. */
+.fixed-point-repos {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4em;
+  font-family: var(--mono);
+  font-size: 0.95em;
+}
+.fixed-point-repos .fp-eq { color: var(--fg-mute); font-weight: 700; }
+.fixed-point-repos .fp-blessed { color: var(--ok); font-weight: 600; }
+.fixed-point-fail .fixed-point-repos .fp-eq { color: var(--fail); }
+
+/* Blessed native base -- a generation's converged tip. Same vocabulary in
+   the stage chain, the catalog table and the graph nodes. */
+.blessed-badge {
+  margin-left: 0.5em;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 0.8em;
+  font-family: var(--mono);
+  border: 1px solid var(--border);
+  color: var(--fg-mute);
+  white-space: nowrap;
+}
+.blessed-badge.blessed-current {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #fff;
+}
 
 /* Proposal / attempt review diff (proposal_diff via designer-api) */
 .attempt-diff { margin: 0.4em 0 1em; }
