@@ -1,12 +1,20 @@
-# upstream-watcher watch-config -- example.
+# upstream-watcher watch-config format -- example.
 #
-# Copy to your deployment location (the systemd unit defaults to
-# $URLINUX_DATA_ROOT/config/upstream-watch.toml) and edit. All paths
-# must be absolute: the service runs with an arbitrary cwd and
-# candidate dirs travel to designer-mcp as absolute paths.
+# The running service NO LONGER takes `watch --config FILE`. `watch` is
+# topology-driven: point it at the dispatcher topology and it discovers
+# the watched registries itself --
+#   upstream-watcher watch --dispatch-config /data/config/dispatch.toml \
+#       --designer-mcp 'designer-mcp serve /data/designer'
+# Each release-mode registry's local_path becomes a recipe-root and its
+# topology closure routes that registry's bumps (default <name>-bumps).
+# An explicit set is still possible with one or more `--recipe-root DIR`
+# plus a single `--closure NAME`.
 #
-# Run a single pass to check a config without committing to the loop:
-#   upstream-watcher watch --config this-file.toml --once
+# This file documents the per-upstream watch-config schema the
+# `watchfile` module still parses (backend selection, Anitya name
+# mapping, version tracks, the directory-index fallback). All paths must
+# be absolute: the service runs with an arbitrary cwd and candidate dirs
+# travel to designer-mcp as absolute paths.
 
 # Watcher-owned last-seen state (one <name>.toml per upstream).
 # Never inside a recipe tree. Defaults to
@@ -17,8 +25,9 @@ state_root = "/var/lib/upstream-watcher"
 # <recipe_root>/<name> unless it sets its own `tree`.
 recipe_root = "/data/recipes/dev/recipes"
 
-# Designer closure bump candidates are filed into (per-upstream
-# `closure` overrides this).
+# Default designer closure bump candidates are filed into (per-upstream
+# `closure` overrides this). The topology-driven service ignores this and
+# uses each registry's own closure instead (default <name>-bumps).
 closure = "upstream-bumps"
 
 # designer-mcp server command, whitespace-split. The watcher spawns

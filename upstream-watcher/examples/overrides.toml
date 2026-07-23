@@ -1,14 +1,15 @@
 # upstream-watcher overrides catalog -- example.
 #
-# The curated layer the seeding generator merges on top of its
-# mechanical backend inference (github from the source url; Anitya by
-# recipe name otherwise). This file holds ONLY the judgment calls
-# inference cannot make. It is the hand-maintained, exported piece;
-# the generated watch-config is regenerated freely.
+# The curated layer that overrides the watcher's mechanical backend
+# inference (github from the source url; Anitya by recipe name
+# otherwise). This file holds ONLY the judgment calls inference cannot
+# make -- the Anitya name remaps, index fallbacks, tracks, and
+# exclusions.
 #
-#   upstream-watcher gen-config --recipe-root /data/recipes/dev/recipes \
-#       --closure upstream-bumps --designer-mcp 'designer-mcp serve /data/designer' \
-#       --overrides this-file.toml --out /data/config/upstream-watch.toml
+# NOTE: the standalone `gen-config` subcommand that once emitted a
+# watch-config from this catalog is retired -- `watch` is now
+# topology-driven (see examples/watch.toml). This catalog documents the
+# per-recipe override schema the `generate` module still parses.
 #
 # Each table is keyed by the recipe name. Keys:
 #   anitya  = "PKG"   poll this release-monitoring.org package instead

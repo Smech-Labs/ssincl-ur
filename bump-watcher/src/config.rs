@@ -28,7 +28,7 @@
 //! [[layer]]
 //! registry = "base"     # <root>/recipes/base  (+ redo registry name)
 //! repo     = "Base"     # <root>/repo/Base
-//! # closure = "abi-rebuilds-base"   # optional; default "<prefix>-<registry>"
+//! # closure = "base-bumps"   # optional; default "<registry>-bumps"
 //! ```
 
 use std::path::{Path, PathBuf};

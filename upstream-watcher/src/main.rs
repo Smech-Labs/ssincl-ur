@@ -13,9 +13,13 @@
 //! hand the candidate to the designer via designer-mcp, and advance
 //! last_seen on success.
 //!
-//! `upstream-watcher watch --recipe-root DIR ...` is the long-running
-//! service: it reconciles the registry into the watch DB (watch-by-
-//! default) and runs the submit pipeline for every watched row, each
+//! `upstream-watcher watch --dispatch-config PATH ...` is the
+//! long-running service: it discovers the watched registries from the
+//! dispatcher topology (each release-mode registry's recipe root, its
+//! bump closure defaulting to `<name>-bumps`), reconciles them into the
+//! watch DB (watch-by-default), and runs the submit pipeline for every
+//! watched row -- or, as an explicit override, takes one or more
+//! `--recipe-root DIR` plus a `--closure NAME` directly. Each row runs
 //! on its own poll interval, with failure backoff and per-upstream
 //! error isolation, re-reconciling periodically so newly promoted
 //! recipes come under watch. `--once` runs a single pass and exits.
@@ -35,9 +39,9 @@ use upstream_watcher::{
 
 const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
        upstream-watcher submit (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR --closure NAME --designer-mcp 'CMD [ARGS...]' [--state-root DIR] [--api-base URL]
-       upstream-watcher watch  --recipe-root DIR --closure NAME --designer-mcp 'CMD' [--state-root DIR] [--poll-interval SECS] [--reconcile-interval SECS] [--once]
-       upstream-watcher bump   --recipe-root DIR --recipe NAME --closure NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--track TEMPLATE | --allow-major] [--to-version V] [--state-root DIR]
-       upstream-watcher reconcile --recipe-root DIR [--state-root DIR]
+       upstream-watcher watch  (--dispatch-config PATH | --recipe-root DIR [--recipe-root DIR ...] --closure NAME) --designer-mcp 'CMD' [--state-root DIR] [--poll-interval SECS] [--reconcile-interval SECS] [--once]
+       upstream-watcher bump   (--dispatch-config PATH | --recipe-root DIR --closure NAME) --recipe NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--track TEMPLATE | --allow-major] [--to-version V] [--state-root DIR]
+       upstream-watcher reconcile (--recipe-root DIR [--recipe-root DIR ...] | --dispatch-config PATH) [--state-root DIR]
        upstream-watcher import [--state-root DIR]
        upstream-watcher export-curation [-o FILE] [--state-root DIR]
        upstream-watcher import-curation FILE [--state-root DIR]
@@ -53,9 +57,14 @@ submit it to the designer via designer-mcp (e.g. --designer-mcp
 'designer-mcp serve /data/designer'), and advance last_seen. State
 lives in --state-root (default: $XDG_STATE_HOME/upstream-watcher or
 ~/.local/state/upstream-watcher), keyed by the --tree directory's
-name; never inside the tree. watch is the service: it reconciles the
-registry under --recipe-root into the watch DB (watch-by-default) and
-polls every watched row, forever (each on its own interval, failures
+name; never inside the tree. watch is the service: --dispatch-config
+PATH is the primary driver -- it discovers the watched registries from
+the dispatcher topology (each release-mode registry's local_path is a
+recipe-root; its topology closure routes that registry's bumps,
+defaulting to <name>-bumps). As an explicit override, pass one or more
+--recipe-root DIR with a single --closure NAME instead. Either way it
+reconciles the selected registries into the watch DB (watch-by-default)
+and polls every watched row, forever (each on its own interval, failures
 backed off and isolated, re-reconciling every --reconcile-interval) --
 or exactly once over every watched row with --once. bump performs a one-shot bump of a
 single recipe (backend inferred from its source url); it defaults to
