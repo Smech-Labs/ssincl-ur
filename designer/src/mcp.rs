@@ -4083,13 +4083,11 @@ mod tests {
             crate::config::RegistryRoot {
                 name: "base".into(),
                 root: "/data/recipes/base".into(),
-                consumes: vec![],
                 stage_repo: Some("Base".into()),
             },
             crate::config::RegistryRoot {
                 name: "common".into(),
                 root: "/data/recipes/common".into(),
-                consumes: vec!["base".into()],
                 stage_repo: Some("Common".into()),
             },
         ];

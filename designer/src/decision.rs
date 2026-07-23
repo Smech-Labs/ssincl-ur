@@ -49,11 +49,11 @@ pub struct DecisionCtx<'a> {
     pub scratch_stage_repo_root: Option<PathBuf>,
     /// The dispatcher's authoritative topology (`GET /api/v1/layout`),
     /// fetched by the adapter edge and handed in so the overlay-stack
-    /// resolution stays pure. On a floors-only node the designer's own
-    /// consume graph is empty, so the soname-abi (and promoted-member
-    /// deference) gates resolve their overlay stack from this snapshot's
-    /// floor chain instead. `None` preserves the pre-floor-chain behaviour
-    /// (consume-graph stack, then the single scratch root).
+    /// resolution stays pure. The soname-abi (and promoted-member deference)
+    /// gates resolve their overlay stack from this snapshot's floor chain --
+    /// the same substrate the build sees. `None` (dispatcher unreachable)
+    /// leaves only the target's own scratch root; there is no longer a
+    /// designer-local consume-graph fallback.
     pub topology: Option<TopologyView>,
 }
 
@@ -97,6 +97,28 @@ pub(crate) fn floor_chain_roots(view: &TopologyView, target_repo: &str) -> Vec<P
             break;
         };
         out.push(repo.root.clone());
+        cur = repo.buildroot_repo.clone();
+    }
+    out
+}
+
+/// The same transitive floor walk as [`floor_chain_roots`], but yielding the
+/// repo *names* (nearest first). The closure-pin resolver maps each name back
+/// to the designer registry that publishes to it (by declared `stage_repo`) to
+/// read its canonical recipe N-V-Rs; `target_repo`'s own name is excluded.
+pub(crate) fn floor_chain_names(view: &TopologyView, target_repo: &str) -> Vec<String> {
+    let by_name = |n: &str| view.repos.iter().find(|r| r.name == n);
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut cur = by_name(target_repo).and_then(|r| r.buildroot_repo.clone());
+    while let Some(name) = cur {
+        if !seen.insert(name.clone()) {
+            break;
+        }
+        let Some(repo) = by_name(&name) else {
+            break;
+        };
+        out.push(repo.name.clone());
         cur = repo.buildroot_repo.clone();
     }
     out
@@ -188,11 +210,11 @@ pub struct ProposalOutcome {
 
 /// The stage-repo overlay stack the soname-abi gate reads for a proposal
 /// promoting into `registry_name`: the registry's own stage repo first, then
-/// the ones it consumes (`resolve_stack` order), rooted beside the global
-/// `scratch_stage_repo_root`. Falls back to that single root when the
-/// registry declares no `stage_repo` overlay (a legacy single-registry
-/// deployment), so behaviour is unchanged there. Empty when no stage root is
-/// configured at all -- the gate then no-ops, same as before.
+/// its transitive floor chain from the dispatcher topology, rooted beside the
+/// global `scratch_stage_repo_root`. Falls back to that single root when the
+/// topology is unreachable or the registry declares no `stage_repo` overlay (a
+/// legacy single-registry deployment). Empty when no stage root is configured
+/// at all -- the gate then no-ops, same as before.
 pub(crate) fn abi_gate_stage_roots(
     set: &RegistrySet,
     registry_name: &str,
@@ -756,7 +778,6 @@ mod tests {
             crate::config::RegistryRoot {
                 name: "common".into(),
                 root: "/data/recipes/common".into(),
-                consumes: vec!["base".into()],
                 stage_repo: Some("Common".into()),
             },
         ];
@@ -786,7 +807,6 @@ mod tests {
             crate::config::RegistryRoot {
                 name: "common".into(),
                 root: "/data/recipes/common".into(),
-                consumes: vec!["base".into()],
                 stage_repo: Some("Common".into()),
             },
         ];
@@ -918,7 +938,6 @@ mod tests {
             crate::config::RegistryRoot {
                 name: "common".into(),
                 root: "/data/recipes/common".into(),
-                consumes: vec!["base".into()],
                 stage_repo: Some("Common".into()),
             },
         ];

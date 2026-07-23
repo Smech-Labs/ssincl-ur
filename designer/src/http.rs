@@ -2025,13 +2025,11 @@ mod tests {
             crate::config::RegistryRoot {
                 name: "base".into(),
                 root: "/data/recipes/base".into(),
-                consumes: vec![],
                 stage_repo: Some("Base".into()),
             },
             crate::config::RegistryRoot {
                 name: "common".into(),
                 root: "/data/recipes/common".into(),
-                consumes: vec!["base".into()],
                 stage_repo: Some("Common".into()),
             },
         ];
@@ -2436,7 +2434,6 @@ mod tests {
         cfg.registries = vec![crate::config::RegistryRoot {
             name: "base".into(),
             root: root.to_str().unwrap().into(),
-            consumes: vec![],
             stage_repo: Some("Base".into()),
         }];
         st.registry_set = cfg.registry_set();

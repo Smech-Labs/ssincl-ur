@@ -891,6 +891,28 @@ impl Runner {
     /// advances the package PAST it (an ABI re-cascade, sha2 0.10.9-4 -> -7)
     /// instead of clinging to the frozen release forever.
     fn write_closure_pins(&self, target: &Target, store: &Path) -> Result<(), Error> {
+        // The floor chain is anchored at the closure registry's declared stage
+        // repo. A closure whose registry declares none (a legacy single-registry
+        // deployment) has no chain to fold, so skip the topology fetch entirely
+        // -- both the base-pointer walk and the "caught up" check then resolve to
+        // the target's own root, unchanged. Otherwise fetch the dispatcher
+        // topology (best-effort): its floor chain is the overlay the build sees.
+        // Unreachable dispatcher -> no floor chain, but a build can't be
+        // dispatched then anyway.
+        let closure = self.journal.get_closure(&target.closure_id)?;
+        let has_stage_repo = closure.as_ref().is_some_and(|c| {
+            self.config.registry_set().stage_repo_for(c.registry.as_deref()).is_some()
+        });
+        let topology = if has_stage_repo { self.dispatcher.layout().ok() } else { None };
+        self.write_closure_pins_with_topology(target, store, topology.as_ref())
+    }
+
+    fn write_closure_pins_with_topology(
+        &self,
+        target: &Target,
+        store: &Path,
+        topology: Option<&crate::decision::TopologyView>,
+    ) -> Result<(), Error> {
         let Some(closure) = self.journal.get_closure(&target.closure_id)? else {
             return Ok(());
         };
@@ -898,12 +920,27 @@ impl Runner {
         let mut pins: std::collections::BTreeMap<String, (String, i64)> =
             std::collections::BTreeMap::new();
 
-        // Base registry pointers: one current N-V-R per registered
-        // recipe, across the closure's full resolve stack (own registry
-        // plus the ones it consumes). Iterate lowest precedence first so
-        // a consuming registry's pointer overrides a consumed one on a
-        // name it also ships.
-        for root in set.resolve_stack(closure.registry.as_deref()).iter().rev() {
+        // Base registry pointers: one current N-V-R per registered recipe,
+        // across the closure's target registry plus its transitive floor chain.
+        // Each floor-chain repo maps back to the designer registry that
+        // publishes to it (by declared `stage_repo`); a floor layer with no
+        // local recipe root (a synced federated repo on a consumer) contributes
+        // nothing, so the map stays target-only there. Iterate deepest floor
+        // first so a nearer registry's pointer overrides a deeper one on a name
+        // both ship.
+        let target_repo = set.stage_repo_for(closure.registry.as_deref()).map(str::to_string);
+        let mut recipe_roots: Vec<PathBuf> = Vec::new();
+        if let (Some(view), Some(target)) = (topology, target_repo.as_deref()) {
+            for repo in crate::decision::floor_chain_names(view, target).iter().rev() {
+                if let Some(root) = set.recipe_root_by_stage_repo(repo) {
+                    recipe_roots.push(root.to_path_buf());
+                }
+            }
+        }
+        if let Some(root) = set.recipe_root_for(closure.registry.as_deref()) {
+            recipe_roots.push(root.to_path_buf());
+        }
+        for root in &recipe_roots {
             if let Ok(Some(names)) =
                 crate::reconcile::read_registered_recipe_names(&root.join("registry.toml"))
             {
@@ -918,13 +955,17 @@ impl Runner {
 
         // In-flight members override the base pointer; promoted-in-canonical
         // and abandoned members do not (they defer to base). The "canonical
-        // caught up" check reads the closure registry's stage-repo stack
-        // (Common over Base for a common closure), not the single global root
-        // -- else a promoted common member is never seen as landed and shadows
-        // base forever.
+        // caught up" check reads the closure registry's floor-chain stage-repo
+        // overlay (Common over Base for a common closure), not the single global
+        // root -- else a promoted common member is never seen as landed and
+        // shadows base forever.
         let scratch = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
-        let stage_roots =
-            crate::decision::closure_stage_roots(&set, closure.registry.as_deref(), scratch, None);
+        let stage_roots = crate::decision::closure_stage_roots(
+            &set,
+            closure.registry.as_deref(),
+            scratch,
+            topology,
+        );
         for t in self.journal.all_targets_in_closure(&closure.id)? {
             if t.state == TargetState::Abandoned {
                 continue;
@@ -3977,9 +4018,12 @@ recipe_path = "/abs/libxcrypt"
 
     #[test]
     fn write_closure_pins_includes_consumed_registry_pointers() {
-        // A common closure (default registry) consumes base. Its pins.toml
+        // A common closure (default registry) floors on base. Its pins.toml
         // must carry base-only pointers (filesystem) and, for a name both
-        // registries ship (openssl), the consuming registry's pointer wins.
+        // registries ship (openssl), the nearer (common) registry's pointer
+        // wins. The floor layer is resolved from the dispatcher topology
+        // (Common floors on Base), mapped back to the local base recipe root by
+        // its declared stage_repo.
         let tmp = tempdir().unwrap();
         let write_recipe = |dir: &Path, name: &str, ver: &str, rel: u32| {
             std::fs::create_dir_all(dir).unwrap();
@@ -4028,15 +4072,30 @@ recipe_path = "/abs/libxcrypt"
             crate::config::RegistryRoot {
                 name: "common".into(),
                 root: common_canon.to_string_lossy().into(),
-                consumes: vec!["base".into()],
-                ..Default::default()
+                stage_repo: Some("Common".into()),
             },
             crate::config::RegistryRoot {
                 name: "base".into(),
                 root: base_canon.to_string_lossy().into(),
-                ..Default::default()
+                stage_repo: Some("Base".into()),
             },
         ];
+
+        // Common floors on Base -- the overlay the pin walk folds in.
+        let topology = crate::decision::TopologyView {
+            repos: vec![
+                crate::decision::TopologyRepo {
+                    name: "Common".into(),
+                    root: "/data/repo/Common".into(),
+                    buildroot_repo: Some("Base".into()),
+                },
+                crate::decision::TopologyRepo {
+                    name: "Base".into(),
+                    root: "/data/repo/Base".into(),
+                    buildroot_repo: None,
+                },
+            ],
+        };
 
         let closure = runner.journal.closure_by_name("common-bld").unwrap().unwrap();
         let clang = runner
@@ -4047,7 +4106,7 @@ recipe_path = "/abs/libxcrypt"
 
         let store = runner.dirs.closure_store("common-bld");
         std::fs::create_dir_all(&store).unwrap();
-        runner.write_closure_pins(&clang, &store).unwrap();
+        runner.write_closure_pins_with_topology(&clang, &store, Some(&topology)).unwrap();
 
         let pins = std::fs::read_to_string(store.join("pins.toml")).unwrap();
         assert!(
