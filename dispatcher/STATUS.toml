@@ -4,6 +4,42 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-07-23"
 notes = """
+2026-07-23 (later): federated-base gaps made visible, and a trust-root pin
+flow that keeps the handoff human.
+
+1. POST /api/v1/layout/repos/{name}/trust-root (Admin, repo-scoped). Fetches
+the base's metadata/1.root.json and describes it -- sha256, root version,
+expiry, root-role keyids, threshold, and whether it self-verifies. With no
+`expect_sha256` that is all it does: a read-only preview, nothing written.
+With one, it pins the verbatim bytes at the repo's own trust_root_path ONLY on
+an exact match; a mismatch is a 409 naming both values, and a blob that is not
+a valid self-signed root is refused even when the fingerprint matches (that
+just means the operator was handed the same broken blob). Takes neither url
+nor path from the caller -- both come from the named repo's config -- so it is
+neither an SSRF lever nor an arbitrary-file-write lever. This does NOT weaken
+docs/design/federation.md's trust handoff: the operator still has to know the
+fingerprint by other means. What moves into the API is fetching and comparing,
+not judgement. Response carries the equivalent curl so the gated step stays
+doable without the API.
+
+2. Layout projection gains trust.trust_root_present. A federated base whose
+anchor was never installed is configured but inert -- base_sync reads the
+anchor before anything else -- yet it looked complete in the topology and
+failed once an hour in the log. Same spirit as signing_key_path: name the
+gated step rather than leave it to be remembered.
+
+3. sync_all no longer short-circuits. It used to `?` on the first failing
+base, so one un-anchored repo stopped every base after it in config order from
+syncing at all, mirrors going stale with an hourly log line to say so. Every
+remote is attempted now; failures land in SyncReport.failures. The CLI prints
+each and still exits non-zero (a scripted sync must not report success while a
+base went stale); the daemon poll logs each every tick, since silence would
+read as health.
+
+Live trigger: Buildroot-3.4 added 2026-07-23 with no
+/data/catalog/trust/buildroot-3.4.root.json, wedging dev convergence.
+Deploy = rebuild + restart (maintainer-gated).
+
 2026-07-23: sysroot enumeration now follows the same owner-wins rule as
 assembly (worker_pipeline install_specs_filtered + enumerate_stage_repo_pkgs).
 Both enumerated a dep's subpackages by UNIONING every repo in the resolve

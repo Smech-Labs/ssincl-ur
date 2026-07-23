@@ -118,6 +118,9 @@ struct Fixture {
     router: Router,
     state: Arc<SqliteStateStore>,
     state_dir: std::path::PathBuf,
+    /// The same handle the router holds, so a test can add repos to the live
+    /// topology instead of rebuilding the whole AppState.
+    topology: Arc<RwLock<Topology>>,
 }
 
 fn build_fixture() -> Fixture {
@@ -167,12 +170,14 @@ fn build_fixture() -> Fixture {
         trust_key_dir: None,
         state_dir: state_dir.clone(),
     };
+    let topology = app_state.topology.clone();
     let router = routes(app_state);
     Fixture {
         _tmp: tmp,
         router,
         state: store,
         state_dir,
+        topology,
     }
 }
 
@@ -3741,4 +3746,261 @@ async fn source_diff_file_happy_path_and_missing_path() {
         .unwrap();
     let (status, _) = send(fx.router, req).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ---------------------------------------------------------------------------
+// Trust-root pin: fetch the upstream anchor and show it, but never pin it on
+// the server's say-so. See `docs/design/federation.md` -- the trust handoff is
+// a human's, made against a fingerprint from an independent channel. These
+// tests pin down that the endpoint cannot be talked into skipping it.
+// ---------------------------------------------------------------------------
+
+/// Serve one fixed body at `/metadata/1.root.json`; dies on drop.
+struct StubUpstream {
+    base_url: String,
+    _shutdown: std::sync::mpsc::Sender<()>,
+}
+
+impl StubUpstream {
+    fn new(root_json: Vec<u8>) -> Self {
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
+        let addr = server.server_addr().to_ip().expect("ip");
+        let base_url = format!("http://{}:{}/", addr.ip(), addr.port());
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            loop {
+                if rx.try_recv().is_ok() {
+                    break;
+                }
+                match server.recv_timeout(std::time::Duration::from_millis(50)) {
+                    Ok(Some(req)) => {
+                        let hit = req.url() == "/metadata/1.root.json";
+                        let _ = if hit {
+                            req.respond(tiny_http::Response::from_data(root_json.clone()))
+                        } else {
+                            req.respond(tiny_http::Response::empty(tiny_http::StatusCode(404)))
+                        };
+                    }
+                    Ok(None) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+        Self { base_url, _shutdown: tx }
+    }
+}
+
+/// A genuine self-signed TUF root -- what a healthy upstream serves.
+fn signed_root_bytes() -> Vec<u8> {
+    let signer = pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_bytes([7u8; 32])).expect("signer");
+    let mut root = pkg_tuf::Root::new(1, "2099-01-01T00:00:00Z".to_string());
+    for role in [
+        pkg_tuf::RoleName::Root,
+        pkg_tuf::RoleName::Targets,
+        pkg_tuf::RoleName::Snapshot,
+        pkg_tuf::RoleName::Timestamp,
+    ] {
+        pkg_tuf::enroll(&mut root, role, &signer).expect("enroll");
+    }
+    let envelope = signer.sign_role(root).expect("sign");
+    serde_json::to_vec(&envelope).expect("encode")
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes))
+}
+
+/// Fixture whose single repo is a federated base pointed at `base_url`, with
+/// its anchor configured (but not present) at `<tmp>/trust/Remote.root.json`.
+fn federated_fixture(base_url: &str) -> (Fixture, std::path::PathBuf) {
+    let fx = build_fixture();
+    let anchor = fx.state_dir.join("trust/Remote.root.json");
+    {
+        let mut topo = fx.topology.write().unwrap();
+        topo.stage_repos.push(StageRepoConfig {
+            watch_upstream: false,
+            watch_cve: false,
+            watch_bump: false,
+            name: "Remote".into(),
+            url: Some(base_url.to_string()),
+            trust_root_path: anchor.clone(),
+            root: fx.state_dir.join("upstream/Remote"),
+            retention_days: 30,
+            kind: dispatcher::StageRepoKind::Native,
+            signing_key_seed_hex: None,
+            realizes: None,
+            primary: false,
+            buildroot_repo: None,
+        });
+    }
+    (fx, anchor)
+}
+
+fn pin_request(uri: &str, body: &str) -> Request<Body> {
+    let (name, value) = auth_header(Role::Admin);
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(name, value)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn trust_root_preview_describes_the_anchor_and_writes_nothing() {
+    let bytes = signed_root_bytes();
+    let up = StubUpstream::new(bytes.clone());
+    let (fx, anchor) = federated_fixture(&up.base_url);
+
+    let (status, body) =
+        send(fx.router.clone(), pin_request("/api/v1/layout/repos/Remote/trust-root", "{}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(v["sha256"], sha256_hex(&bytes));
+    assert_eq!(v["written"], false);
+    assert_eq!(v["self_consistent"], true);
+    assert_eq!(v["version"], 1);
+    assert!(!v["key_ids"].as_array().unwrap().is_empty(), "root role keyids: {v}");
+    assert!(v["hint"].as_str().unwrap().contains("metadata/1.root.json"), "{v}");
+    assert!(
+        !anchor.exists(),
+        "a preview must not pin -- nothing may reach {}",
+        anchor.display()
+    );
+}
+
+#[tokio::test]
+async fn trust_root_pins_only_on_a_matching_fingerprint() {
+    let bytes = signed_root_bytes();
+    let up = StubUpstream::new(bytes.clone());
+    let (fx, anchor) = federated_fixture(&up.base_url);
+    let sha = sha256_hex(&bytes);
+
+    let (status, body) = send(
+        fx.router.clone(),
+        pin_request(
+            "/api/v1/layout/repos/Remote/trust-root",
+            &format!(r#"{{"expect_sha256":"{sha}"}}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["written"], true);
+    // Verbatim: the pinned file must hash to exactly what the operator vouched
+    // for, or the whole comparison was theatre.
+    assert_eq!(fs::read(&anchor).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn trust_root_refuses_a_fingerprint_mismatch_and_leaves_no_file() {
+    // The attack this endpoint exists to survive: upstream (or something in
+    // the path) serves a root the operator did not vouch for.
+    let up = StubUpstream::new(signed_root_bytes());
+    let (fx, anchor) = federated_fixture(&up.base_url);
+
+    let (status, body) = send(
+        fx.router.clone(),
+        pin_request(
+            "/api/v1/layout/repos/Remote/trust-root",
+            &format!(r#"{{"expect_sha256":"{}"}}"#, "aa".repeat(32)),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let msg = String::from_utf8_lossy(&body);
+    assert!(msg.contains("mismatch"), "{msg}");
+    assert!(!anchor.exists(), "a mismatch must write nothing");
+}
+
+#[tokio::test]
+async fn trust_root_refuses_a_blob_that_is_not_a_self_signed_root() {
+    // Matching fingerprint, garbage payload: the operator vouched for bytes,
+    // but bytes that cannot verify against themselves are never worth pinning.
+    let junk = b"{\"signed\":{},\"signatures\":[]}".to_vec();
+    let up = StubUpstream::new(junk.clone());
+    let (fx, anchor) = federated_fixture(&up.base_url);
+
+    let (status, body) = send(
+        fx.router.clone(),
+        pin_request(
+            "/api/v1/layout/repos/Remote/trust-root",
+            &format!(r#"{{"expect_sha256":"{}"}}"#, sha256_hex(&junk)),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(String::from_utf8_lossy(&body).contains("self-signed"), "{}", String::from_utf8_lossy(&body));
+    assert!(!anchor.exists());
+}
+
+#[tokio::test]
+async fn trust_root_rejects_a_local_repo_and_an_unknown_one() {
+    let fx = build_fixture();
+    // test-stage is local (no url) -> nothing upstream to anchor.
+    let (status, _) =
+        send(fx.router.clone(), pin_request("/api/v1/layout/repos/test-stage/trust-root", "{}")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, _) =
+        send(fx.router.clone(), pin_request("/api/v1/layout/repos/nope/trust-root", "{}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn trust_root_pin_is_admin_gated() {
+    let up = StubUpstream::new(signed_root_bytes());
+    let (fx, _) = federated_fixture(&up.base_url);
+    for role in [Role::Viewer, Role::Operator] {
+        let (name, value) = auth_header(role);
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/layout/repos/Remote/trust-root")
+            .header(name, value)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        let (status, _) = send(fx.router.clone(), req).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{role:?} must not pin trust material");
+    }
+}
+
+#[tokio::test]
+async fn layout_reports_whether_the_pinned_anchor_exists() {
+    let bytes = signed_root_bytes();
+    let up = StubUpstream::new(bytes.clone());
+    let (fx, _) = federated_fixture(&up.base_url);
+
+    let get = || {
+        let (name, value) = auth_header(Role::Viewer);
+        Request::builder()
+            .uri("/api/v1/layout")
+            .header(name, value)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (_, body) = send(fx.router.clone(), get()).await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let remote = v["repos"].as_array().unwrap().iter().find(|r| r["name"] == "Remote").unwrap();
+    assert_eq!(remote["trust"]["trust_root_present"], false, "anchor absent: {remote}");
+
+    // Pin it, then the same field must flip -- this is the signal the topology
+    // UI needs to show a configured-but-inert base.
+    let sha = sha256_hex(&bytes);
+    let (status, _) = send(
+        fx.router.clone(),
+        pin_request(
+            "/api/v1/layout/repos/Remote/trust-root",
+            &format!(r#"{{"expect_sha256":"{sha}"}}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, body) = send(fx.router.clone(), get()).await;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let remote = v["repos"].as_array().unwrap().iter().find(|r| r["name"] == "Remote").unwrap();
+    assert_eq!(remote["trust"]["trust_root_present"], true, "after pin: {remote}");
 }

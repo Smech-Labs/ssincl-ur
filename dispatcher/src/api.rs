@@ -139,6 +139,7 @@ pub fn routes(state: AppState) -> Router {
             "/api/v1/layout/repos/{name}",
             axum::routing::patch(patch_repo).delete(delete_repo),
         )
+        .route("/api/v1/layout/repos/{name}/trust-root", post(pin_trust_root))
         .route("/api/v1/registries", get(list_registries))
         .route(
             "/api/v1/registries/{name}/recipes",
@@ -1586,6 +1587,14 @@ struct LayoutWatch {
 struct LayoutTrust {
     trust_root_path: String,
     has_signing_key: bool,
+    /// Whether `trust_root_path` exists on disk. A federated base whose
+    /// operator-pinned anchor is missing is configured but inert: `base_sync`
+    /// reads the anchor before anything else, so the mirror can never
+    /// populate and its floor can never assemble. Nothing used to say so --
+    /// the repo simply looked complete in the topology and failed hourly in
+    /// the log. Same spirit as `signing_key_path`: name the gated step the
+    /// API cannot perform for you, rather than leaving it to be remembered.
+    trust_root_present: bool,
     /// Where this repo's signing seed must be installed for it to publish,
     /// when the deployment gates keys through a `trust_key_dir`. Telling the
     /// operator the exact path is the whole UI for a gated step the API
@@ -1629,6 +1638,7 @@ fn build_layout_snapshot(
                 trust: LayoutTrust {
                     trust_root_path: s.trust_root_path.display().to_string(),
                     has_signing_key: s.signing_key_seed_hex.is_some(),
+                    trust_root_present: s.trust_root_path.exists(),
                     signing_key_path: trust_key_dir
                         .filter(|_| s.url.is_none())
                         .map(|d| crate::config::signing_key_path(d, &s.name).display().to_string()),
@@ -2121,6 +2131,191 @@ async fn reload_trust(
     // Trust reload changes signing material, not routing -- it can never
     // create mixed-lineage output, so it is not converge-gated.
     apply_topology(&app, candidate, &claims, "reload-trust", "topology", true).await
+}
+
+/// Body of `POST /api/v1/layout/repos/{name}/trust-root`.
+#[derive(Debug, Deserialize)]
+struct TrustRootPin {
+    /// The sha256 the operator obtained through a channel INDEPENDENT of this
+    /// fetch. Omit to preview: the anchor is fetched and described, nothing is
+    /// written. Present and matching is the only way bytes reach disk.
+    #[serde(default)]
+    expect_sha256: Option<String>,
+}
+
+/// What the upstream anchor turned out to be, plus whether it was pinned.
+#[derive(Debug, Serialize)]
+struct TrustRootView {
+    repo: String,
+    url: String,
+    /// Where a pin would land (the repo's own configured `trust_root_path`).
+    path: String,
+    /// sha256 of the fetched bytes. THE value to compare out of band.
+    sha256: String,
+    size: usize,
+    /// Root metadata, for a human eyeballing what they are about to trust.
+    /// Absent when the blob does not parse as a TUF root.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires: Option<String>,
+    /// Key ids in the `root` role, and how many signatures it demands.
+    key_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    threshold: Option<u32>,
+    /// Whether the blob is a well-formed root signed by its OWN listed keys
+    /// at threshold. Necessary, never sufficient: a forged root is trivially
+    /// self-consistent. Identity comes only from `sha256` matching a
+    /// fingerprint you got elsewhere.
+    self_consistent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parse_error: Option<String>,
+    /// True when the bytes were written to `path`.
+    written: bool,
+    /// The equivalent shell, so the gated step stays doable without this API.
+    hint: String,
+}
+
+/// POST /api/v1/layout/repos/{name}/trust-root -- fetch a federated base's
+/// `metadata/1.root.json` and, only when the caller supplies a matching
+/// `expect_sha256`, pin it at the repo's configured `trust_root_path`.
+/// role = Admin, scoped to the stage repo.
+///
+/// This does NOT authenticate the upstream and cannot: the anchor arrives
+/// from the server it would authenticate, over a base URL that is routinely
+/// plain http. `docs/design/federation.md` puts the handoff in a human's
+/// hands -- "a human who fetches the upstream root through a trusted channel
+/// and hashes it" -- and that stays true here. What moves into the API is the
+/// fetching and the comparison, not the judgement: with no `expect_sha256`
+/// this is a read-only preview, and a mismatch is refused. The operator still
+/// has to know the fingerprint by other means.
+///
+/// Deliberately takes neither a URL nor a path from the caller. Both come
+/// from the named repo's own config, so this is not an SSRF lever and not an
+/// arbitrary-file-write lever; it can only ever touch an anchor an admin
+/// already declared in the topology.
+async fn pin_trust_root(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(body): Json<TrustRootPin>,
+) -> Result<Json<TrustRootView>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Admin)?;
+    require_scope(&app, &claims, None, Some(name.as_str()))?;
+
+    let (url, path) = {
+        let topo = app.topology();
+        let repo = topo
+            .stage_repos
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| {
+                ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, format!("stage repo {name}"))
+            })?;
+        let url = repo.url.clone().ok_or_else(|| {
+            ApiErr::new(
+                StatusCode::CONFLICT,
+                ERR_CONFLICT,
+                format!(
+                    "stage repo {name} is local (no `url`), so it has no upstream anchor to pin"
+                ),
+            )
+        })?;
+        (url, repo.trust_root_path.clone())
+    };
+
+    let fetch_url = url.clone();
+    let bytes = tokio::task::spawn_blocking(move || pkg_fetch_blob::fetch_trust_root(&fetch_url))
+        .await
+        .map_err(|e| {
+            ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, format!("fetch join: {e}"))
+        })?
+        .map_err(|e| {
+            ApiErr::new(
+                StatusCode::BAD_GATEWAY,
+                ERR_CONFLICT,
+                format!("fetch {url}metadata/1.root.json: {e}"),
+            )
+        })?;
+
+    let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes));
+    let parsed = pkg_tuf::verify_root(&bytes, None);
+    let mut view = TrustRootView {
+        repo: name.clone(),
+        url: url.clone(),
+        path: path.display().to_string(),
+        sha256: sha256.clone(),
+        size: bytes.len(),
+        version: None,
+        expires: None,
+        key_ids: Vec::new(),
+        threshold: None,
+        self_consistent: parsed.is_ok(),
+        parse_error: parsed.as_ref().err().map(|e| e.to_string()),
+        written: false,
+        hint: format!(
+            "curl -o {} {}metadata/1.root.json",
+            path.display(),
+            url,
+        ),
+    };
+    if let Ok(root) = &parsed {
+        view.version = Some(root.version);
+        view.expires = Some(root.expires.clone());
+        if let Some(entry) = root.roles.get("root") {
+            view.key_ids = entry.keyids.clone();
+            view.threshold = Some(entry.threshold);
+        }
+    }
+
+    let Some(expect) = body.expect_sha256.as_deref().map(str::trim).filter(|e| !e.is_empty())
+    else {
+        return Ok(Json(view));
+    };
+    // A root that does not verify against itself is never worth pinning, even
+    // if the operator's fingerprint matches it -- that just means they were
+    // handed the same broken blob.
+    if let Err(e) = &parsed {
+        return Err(ApiErr::new(
+            StatusCode::CONFLICT,
+            ERR_CONFLICT,
+            format!("{name}: upstream anchor is not a valid self-signed TUF root ({e}); refusing to pin"),
+        ));
+    }
+    if !expect.eq_ignore_ascii_case(&sha256) {
+        return Err(ApiErr::new(
+            StatusCode::CONFLICT,
+            ERR_CONFLICT,
+            format!(
+                "{name}: anchor fingerprint mismatch -- upstream served {sha256}, you expected {}. \
+                 Nothing written. Either the fingerprint is stale (upstream rotated root) or the \
+                 fetch was tampered with; re-check it through your trusted channel.",
+                expect.to_ascii_lowercase(),
+            ),
+        ));
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            ApiErr::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ERR_INTERNAL,
+                format!("create {}: {e}", parent.display()),
+            )
+        })?;
+    }
+    // Verbatim bytes, atomically: the pinned file must hash to exactly the
+    // sha the operator vouched for, and a half-written anchor must never be
+    // readable by a concurrent sync.
+    repo_layout::atomic_write(&path, &bytes).map_err(|e| {
+        ApiErr::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ERR_INTERNAL,
+            format!("write {}: {e}", path.display()),
+        )
+    })?;
+    view.written = true;
+    audit_action(&app, &claims, "trust-root-pin", &format!("repo/{name}@sha256:{sha256}"));
+    Ok(Json(view))
 }
 
 /// Create a stage repo. Trust material is not accepted: the node is born a

@@ -117,9 +117,20 @@ pub struct RepoSyncReport {
     pub up_to_date: bool,
 }
 
+/// One remote base that could not be synced this pass, kept alongside the
+/// bases that did sync so a single broken upstream never hides the rest.
+pub struct RepoSyncFailure {
+    pub name: String,
+    pub url: String,
+    pub message: String,
+}
+
 /// Outcome of syncing every remote stage repo in the config.
 pub struct SyncReport {
     pub repos: Vec<RepoSyncReport>,
+    /// Bases that failed. Empty on a clean pass. Callers decide the
+    /// severity: the CLI exits non-zero, the daemon poll logs and carries on.
+    pub failures: Vec<RepoSyncFailure>,
 }
 
 /// Fetch every `[[stage_repos]]` entry that declares a `url` into the shared
@@ -127,6 +138,13 @@ pub struct SyncReport {
 /// content-addressed cache under `<state_dir>/upstream-cache`. When `force`
 /// is false, a repo whose upstream `timestamp.json` version has not advanced
 /// since the last successful sync is skipped (the cheap poll no-op).
+///
+/// Every remote is attempted; a failing one lands in `failures` rather than
+/// aborting the pass. It used to short-circuit on the first error, which made
+/// one base's problem everyone's: a newly added repo whose operator-pinned
+/// trust root is not installed yet fails at the very first step (reading the
+/// anchor), and every base after it in config order silently stopped syncing
+/// -- the mirrors just quietly went stale with one line an hour to say so.
 pub fn sync_all(cfg: &Config, force: bool) -> Result<SyncReport, Error> {
     let remotes: Vec<&StageRepoConfig> =
         cfg.stage_repos.iter().filter(|s| s.url.is_some()).collect();
@@ -139,10 +157,18 @@ pub fn sync_all(cfg: &Config, force: bool) -> Result<SyncReport, Error> {
     }
     let cache_root = cache_root_for(&cfg.state_dir);
     let mut repos = Vec::with_capacity(remotes.len());
+    let mut failures = Vec::new();
     for s in remotes {
-        repos.push(sync_one(s, &cache_root, force)?);
+        match sync_one(s, &cache_root, force) {
+            Ok(r) => repos.push(r),
+            Err(e) => failures.push(RepoSyncFailure {
+                name: s.name.clone(),
+                url: s.url.clone().unwrap_or_default(),
+                message: e.to_string(),
+            }),
+        }
     }
-    Ok(SyncReport { repos })
+    Ok(SyncReport { repos, failures })
 }
 
 fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoSyncReport, Error> {
@@ -442,6 +468,80 @@ mod tests {
 
     fn sha(prefix: &str) -> String {
         format!("{prefix}{}", "0".repeat(64 - prefix.len()))
+    }
+
+    /// A Config carrying only what `sync_all` reads: state_dir + stage_repos.
+    fn test_config(state_dir: &std::path::Path, stage_repos: Vec<StageRepoConfig>) -> Config {
+        Config {
+            socket_path: state_dir.join("api.sock"),
+            state_dir: state_dir.to_path_buf(),
+            max_parallel_builds: 1,
+            worker_mode: crate::WorkerMode::Noop,
+            worker_run_pipeline: false,
+            auth_verify_key_hex: "00".repeat(32),
+            registries: Vec::new(),
+            stage_repos,
+            scratch_buildroot_repo: "stage0".into(),
+            attestation_key_seed_hex: None,
+            scratch_repo_root: None,
+            license_reference_dir: None,
+            seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
+            gc: Default::default(),
+            interrupt_retry_cap: 3,
+            converge: Default::default(),
+            federation: Default::default(),
+            trust_key_dir: None,
+        }
+    }
+
+    fn remote(name: &str, state: &std::path::Path) -> StageRepoConfig {
+        StageRepoConfig {
+            name: name.into(),
+            root: state.join(format!("upstream/{name}")),
+            url: Some("http://127.0.0.1:1/never-reached/".into()),
+            // Deliberately absent: sync_one reads the pinned anchor first, so
+            // this fails before any network call. That IS the live failure
+            // mode -- a base declared but never anchored.
+            trust_root_path: state.join(format!("trust/{name}.root.json")),
+            retention_days: 30,
+            kind: crate::config::StageRepoKind::Native,
+            signing_key_seed_hex: None,
+            realizes: None,
+            primary: false,
+            buildroot_repo: None,
+            watch_upstream: false,
+            watch_cve: false,
+            watch_bump: false,
+        }
+    }
+
+    /// Regression: sync_all used to `?` on the first failing base, so one
+    /// un-anchored repo stopped every base after it in config order from
+    /// syncing at all -- mirrors going stale with nothing but an hourly log
+    /// line to say so. Every remote must be attempted and every failure
+    /// reported.
+    #[test]
+    fn sync_all_attempts_every_remote_and_collects_failures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().to_path_buf();
+        let cfg = test_config(&state, vec![remote("Broken", &state), remote("AlsoBroken", &state)]);
+
+        let report = sync_all(&cfg, false).expect("a per-repo failure is not a pass failure");
+        assert!(report.repos.is_empty());
+        let names: Vec<&str> = report.failures.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["Broken", "AlsoBroken"], "both must be attempted");
+        assert!(
+            report.failures[0].message.contains("trust root"),
+            "the message must name the missing anchor: {}",
+            report.failures[0].message
+        );
+    }
+
+    #[test]
+    fn sync_all_without_any_remote_is_still_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = test_config(tmp.path(), Vec::new());
+        assert!(sync_all(&cfg, false).is_err());
     }
 
     #[test]

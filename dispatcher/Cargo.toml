@@ -67,4 +67,7 @@ http-body-util = "0.1"
 tar = { workspace = true }
 zstd = { workspace = true }
 autobuilder-core = { path = "../autobuilder-core" }
+# Test-only: stub an upstream repo's metadata/1.root.json so the trust-root
+# pin endpoint can be exercised end to end. Workspace-pinned already.
+tiny_http = { workspace = true }
 

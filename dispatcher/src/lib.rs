@@ -65,7 +65,7 @@ pub use api::{ApiErr, AppState, routes};
 pub use auth::{AuthorizationDecision, TokenVerifier};
 pub use auth_paseto::PasetoTokenVerifier;
 pub use attestation::{AttestationInput, emit as emit_attestation};
-pub use base_sync::{RepoSyncReport, SyncReport, cache_root_for, sync_all};
+pub use base_sync::{RepoSyncFailure, RepoSyncReport, SyncReport, cache_root_for, sync_all};
 pub use federation_gc::{CacheSweepReport, sweep_cache};
 pub use closed_check::{ClosedReport, check_native_closed, check_round_closed, report_round_closed};
 pub use fixed_point::{Coord, Divergence, FixedPoint, compare, files_root};

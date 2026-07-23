@@ -472,6 +472,12 @@ async fn federation_poll_loop(
             tokio::task::spawn_blocking(move || crate::base_sync::sync_all(&cfg, false)).await;
         match outcome {
             Ok(Ok(report)) => {
+                // Per-base failures do not abort the pass (see sync_all), so
+                // report each one every tick: an un-anchored base stays broken
+                // until an operator acts, and silence would read as health.
+                for f in &report.failures {
+                    eprintln!("federation: {} sync FAILED ({}): {}", f.name, f.url, f.message);
+                }
                 for r in &report.repos {
                     if r.up_to_date {
                         continue;

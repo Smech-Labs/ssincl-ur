@@ -218,7 +218,22 @@ fn base_sync(args: &[String]) -> Result<(), Error> {
             });
         }
     }
+    for f in &report.failures {
+        eprintln!("base-sync {}: FAILED ({}): {}", f.name, f.url, f.message);
+    }
     println!("base-sync: {} repo(s) mirrored and validated", report.repos.len());
+    // Every remote is attempted, so the successes above are real; still exit
+    // non-zero, or a scripted sync reports success while a base went stale.
+    if !report.failures.is_empty() {
+        return Err(Error::BaseSync {
+            message: format!(
+                "{} of {} remote base(s) failed to sync: {}",
+                report.failures.len(),
+                report.failures.len() + report.repos.len(),
+                report.failures.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", "),
+            ),
+        });
+    }
     Ok(())
 }
 
