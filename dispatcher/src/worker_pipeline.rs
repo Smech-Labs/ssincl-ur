@@ -398,7 +398,7 @@ fn make_publish_target(
         return Ok((publisher, target));
     }
     let publisher = FilesystemPublisher::from_stage_repo_configs(&cfg.stage_repos)
-        .with_consume_edges(&cfg.registries, &cfg.stage_repos)
+        .with_floor_chain_edges(&cfg.stage_repos)
         .with_tuf_signers_from_configs(&cfg.stage_repos)?;
     Ok((publisher, canonical_stage_repo.clone()))
 }

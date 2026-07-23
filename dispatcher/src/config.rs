@@ -647,6 +647,31 @@ pub fn floor_chain_roots(stage_repos: &[StageRepoConfig], target_repo: &str) -> 
     out
 }
 
+/// The transitive floor chain of `target_repo` as repo NAMES, nearest-first --
+/// the same walk as [`floor_chain_roots`], for callers that publish the chain
+/// order by name (a repo's pins pointer lists its floor chain so a client can
+/// order its own layering from the repos rather than being told it out of
+/// band). Empty for a floorless foundation repo.
+pub fn floor_chain_names(stage_repos: &[StageRepoConfig], target_repo: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut cur = stage_repos
+        .iter()
+        .find(|s| s.name == target_repo)
+        .and_then(|s| s.buildroot_repo.clone());
+    while let Some(name) = cur {
+        if !seen.insert(name.clone()) {
+            break;
+        }
+        let Some(repo) = stage_repos.iter().find(|s| s.name == name) else {
+            break;
+        };
+        out.push(repo.name.clone());
+        cur = repo.buildroot_repo.clone();
+    }
+    out
+}
+
 /// Every stage repo that realizes `registry` (its `realizes` field), from
 /// bare config slices (so both [`Config`] and the API's `AppState`, which
 /// holds the slices but not a whole `Config`, share one implementation).
@@ -1435,6 +1460,19 @@ mod tests {
         );
         // A floorless target has an empty closure.
         assert!(floor_chain_roots(&repos, "Buildroot-2.5").is_empty());
+    }
+
+    #[test]
+    fn floor_chain_names_mirrors_roots_nearest_first() {
+        let mut repos = vec![
+            stage("stage-dev", "/r/stage-dev"),
+            stage("Common", "/r/Common"),
+            stage("Base", "/r/Base"),
+        ];
+        repos[0].buildroot_repo = Some("Common".into());
+        repos[1].buildroot_repo = Some("Base".into());
+        assert_eq!(floor_chain_names(&repos, "stage-dev"), vec!["Common", "Base"]);
+        assert!(floor_chain_names(&repos, "Base").is_empty(), "a floorless repo has no chain");
     }
 
     #[test]

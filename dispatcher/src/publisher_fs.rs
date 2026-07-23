@@ -67,21 +67,15 @@ impl FilesystemPublisher {
         }
     }
 
-    /// Record each stage repo's consume edge, lowered from the registry
-    /// consume graph to repo names.
-    pub fn with_consume_edges(
-        mut self,
-        registries: &[crate::config::RegistryConfig],
-        stage_repos: &[StageRepoConfig],
-    ) -> Self {
+    /// Record each stage repo's chain order -- its transitive floor chain, as
+    /// repo names nearest-first -- published into the repo's pins pointer so a
+    /// client can order its own layering from the repos. A floorless foundation
+    /// repo contributes nothing.
+    pub fn with_floor_chain_edges(mut self, stage_repos: &[StageRepoConfig]) -> Self {
         for cfg in stage_repos {
-            let Some(registry) = &cfg.realizes else {
-                continue;
-            };
-            let consumed =
-                crate::config::consumed_repo_names_for(registries, stage_repos, registry);
-            if !consumed.is_empty() {
-                self.consumes.insert(cfg.name.clone(), consumed);
+            let chain = crate::config::floor_chain_names(stage_repos, &cfg.name);
+            if !chain.is_empty() {
+                self.consumes.insert(cfg.name.clone(), chain);
             }
         }
         self

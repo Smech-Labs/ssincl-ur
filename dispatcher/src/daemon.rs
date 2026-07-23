@@ -548,7 +548,7 @@ async fn pins_reconcile_loop(config: crate::config::Config, topology: crate::con
     let publisher = match crate::publisher_fs::FilesystemPublisher::from_stage_repo_configs(
         &config.stage_repos,
     )
-    .with_consume_edges(&config.registries, &config.stage_repos)
+    .with_floor_chain_edges(&config.stage_repos)
     .with_tuf_signers_from_configs(&config.stage_repos)
     {
         Ok(p) => Arc::new(p),
