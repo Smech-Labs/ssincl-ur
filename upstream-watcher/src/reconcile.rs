@@ -135,6 +135,26 @@ pub fn watched_registries(dispatch_path: &Path) -> Vec<WatchedRegistry> {
         .collect()
 }
 
+/// The registry that owns `recipe` (its `<local_path>/recipes/<recipe>` dir
+/// exists), with that registry's recipe-root and bump closure. Used by the
+/// one-shot `bump` path (cve-watcher hands a recipe name and the topology; the
+/// bump lands in the recipe's own registry closure, never a fixed one). `None`
+/// when the config is unreadable or no registry carries the recipe.
+pub fn resolve_recipe_registry(dispatch_path: &Path, recipe: &str) -> Option<WatchedRegistry> {
+    let d = load_topo(dispatch_path)?;
+    d.registries.iter().find_map(|r| {
+        r.local_path
+            .join("recipes")
+            .join(recipe)
+            .is_dir()
+            .then(|| WatchedRegistry {
+                name: r.name.clone(),
+                recipe_root: r.local_path.clone(),
+                closure: r.closure.clone().unwrap_or_else(|| format!("{}-bumps", r.name)),
+            })
+    })
+}
+
 /// The recipe-roots to drop because their registry's primary realizing
 /// stage repo sets `watch_upstream = false` in the dispatcher topology at
 /// `dispatch_path`. A root is matched to a registry by canonicalized

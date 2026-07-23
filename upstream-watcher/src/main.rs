@@ -588,6 +588,7 @@ impl BumpOpts {
         let mut track = None;
         let mut allow_major = false;
         let mut to_version = None;
+        let mut dispatch_config: Option<PathBuf> = None;
         let mut it = args.iter();
         while let Some(flag) = it.next() {
             let mut value = |what: &str| {
@@ -606,6 +607,11 @@ impl BumpOpts {
                 "--track" => track = Some(value("--track")?),
                 "--allow-major" => allow_major = true,
                 "--to-version" => to_version = Some(value("--to-version")?),
+                // Topology-driven: resolve --recipe-root and --closure from the
+                // recipe's own registry, so cve-watcher hands only --recipe.
+                "--dispatch-config" => {
+                    dispatch_config = Some(PathBuf::from(value("--dispatch-config")?))
+                }
                 other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
             }
         }
@@ -614,11 +620,29 @@ impl BumpOpts {
                 "--track and --allow-major are mutually exclusive".into(),
             ));
         }
-        let recipe_root =
-            recipe_root.ok_or_else(|| Failure::Usage("bump requires --recipe-root DIR".into()))?;
         let recipe = recipe.ok_or_else(|| Failure::Usage("bump requires --recipe NAME".into()))?;
-        let closure =
-            closure.ok_or_else(|| Failure::Usage("bump requires --closure NAME".into()))?;
+        // With a --dispatch-config, resolve any missing recipe-root/closure
+        // from the registry that owns the recipe (its topology `closure`,
+        // default `<name>-bumps`), so the bump lands in the recipe's own
+        // registry closure rather than a fixed one.
+        if (recipe_root.is_none() || closure.is_none()) && dispatch_config.is_some() {
+            if let Some(wr) = upstream_watcher::reconcile::resolve_recipe_registry(
+                dispatch_config.as_deref().unwrap(),
+                &recipe,
+            ) {
+                recipe_root.get_or_insert(wr.recipe_root);
+                closure.get_or_insert(wr.closure);
+            }
+        }
+        let recipe_root = recipe_root.ok_or_else(|| {
+            Failure::Usage(
+                "bump requires --recipe-root DIR (or --dispatch-config that carries the recipe)"
+                    .into(),
+            )
+        })?;
+        let closure = closure.ok_or_else(|| {
+            Failure::Usage("bump requires --closure NAME (or --dispatch-config)".into())
+        })?;
         let designer_mcp = designer_mcp
             .ok_or_else(|| Failure::Usage("bump requires --designer-mcp 'CMD [ARGS...]'".into()))?;
         let designer_mcp: Vec<String> =
