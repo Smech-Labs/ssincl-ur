@@ -203,13 +203,14 @@ pub(crate) fn abi_gate_stage_roots(
 }
 
 /// Stage-repo overlay roots for a closure in `closure_registry` (`None` = the
-/// default registry). Floor-chain-primary: when the dispatcher `topology` is
+/// default registry). Floor-chain-only: when the dispatcher `topology` is
 /// reachable, this is the target repo's own stage root followed by its
 /// transitive floor chain -- the same substrate the build resolves against, so
 /// the soname-abi gate checks exactly what the build sees. When the topology is
-/// unavailable (or the target is floorless) it falls back to the designer's own
-/// consume-graph stack (`stage_repo_stack_roots`), then to the single
-/// `scratch_stage_repo_root`. Empty when no stage root is configured at all.
+/// unavailable (or the target is floorless) only the target's own
+/// `scratch_stage_repo_root` remains -- the consume-graph offline fallback was
+/// retired with the registry consume graph, so the gate depends on the topology
+/// fetch. Empty when no stage root is configured at all.
 ///
 /// The promoted-member deference gates (pin-drop, store-eviction, peer hold)
 /// read this: a `common` closure's promoted member lands in the Common stage
@@ -234,27 +235,17 @@ pub(crate) fn closure_stage_roots(
             .and_then(Path::file_name)
             .map(|s| s.to_string_lossy().into_owned())
     });
+    // The target repo's own stage root, plus its transitive floor chain from the
+    // dispatcher topology. When the topology is unavailable (the layout API was
+    // unreachable) or the target is floorless, only the target's own stage root
+    // -- the consume-graph offline fallback was retired with the registry
+    // consume graph, so the gate now depends on the topology fetch.
+    let mut roots: Vec<PathBuf> =
+        scratch_stage_repo_root.map(Path::to_path_buf).into_iter().collect();
     if let (Some(view), Some(target)) = (topology, target.as_deref()) {
-        let floor = floor_chain_roots(view, target);
-        if !floor.is_empty() {
-            let mut roots: Vec<PathBuf> =
-                scratch_stage_repo_root.map(Path::to_path_buf).into_iter().collect();
-            roots.extend(floor);
-            return roots;
-        }
+        roots.extend(floor_chain_roots(view, target));
     }
-    // Offline fallback: the layout API was unreachable (or the target is
-    // floorless), so fall back to the designer's own consume-graph stack, then
-    // to the single scratch root. The consume graph is retired as the primary
-    // path -- kept only so the gate still functions when the topology fetch
-    // fails.
-    if let Some(repo_dir) = scratch_stage_repo_root.and_then(Path::parent) {
-        let stack = set.stage_repo_stack_roots(closure_registry, repo_dir);
-        if !stack.is_empty() {
-            return stack;
-        }
-    }
-    scratch_stage_repo_root.map(Path::to_path_buf).into_iter().collect()
+    roots
 }
 
 pub fn decide_proposal(
@@ -746,9 +737,12 @@ mod tests {
     }
 
     #[test]
-    fn abi_gate_stage_roots_layers_overlay_beside_global_root() {
-        // common consumes base; both declare stage repos. The gate reads
-        // [Common, Base] rooted beside the global scratch_stage_repo_root.
+    fn abi_gate_stage_roots_offline_ignores_the_consume_graph() {
+        // common consumes base in the designer config, but the offline
+        // consume-graph fallback was retired: with no dispatcher topology the
+        // gate reads exactly the global scratch_stage_repo_root, not the
+        // consume-graph overlay. The floor chain (topology) is now the only
+        // overlay source.
         let mut cfg = crate::config::Config::default_for_init();
         cfg.canonical_recipes_root = None;
         cfg.canonical_registry_name = None;
@@ -768,17 +762,17 @@ mod tests {
         ];
         let set = cfg.registry_set();
         assert_eq!(
-            abi_gate_stage_roots(&set, "common", Some(Path::new("/data/repo/Base")), None),
-            vec![PathBuf::from("/data/repo/Common"), PathBuf::from("/data/repo/Base")]
+            abi_gate_stage_roots(&set, "common", Some(Path::new("/data/repo/Common")), None),
+            vec![PathBuf::from("/data/repo/Common")]
         );
     }
 
     #[test]
     fn abi_gate_prefers_the_floor_chain_over_the_consume_graph_when_topology_is_available() {
         // common consumes base (a real consume graph). With the dispatcher
-        // topology reachable the gate resolves the floor chain instead --
+        // topology reachable the gate resolves the floor chain --
         // Common floors on Base floors on BR -- matching what the build sees.
-        // Without it, it falls back to the consume-graph stack.
+        // The retired consume-graph fallback no longer contributes offline.
         let mut cfg = crate::config::Config::default_for_init();
         cfg.canonical_recipes_root = None;
         cfg.canonical_registry_name = None;
@@ -813,10 +807,10 @@ mod tests {
             ],
         };
         let common_root = Path::new("/data/repo/Common");
-        // Offline: the consume-graph stack.
+        // Offline: no topology, no consume-graph fallback -> just the own root.
         assert_eq!(
             abi_gate_stage_roots(&set, "common", Some(common_root), None),
-            vec![PathBuf::from("/data/repo/Common"), PathBuf::from("/data/repo/Base")]
+            vec![PathBuf::from("/data/repo/Common")]
         );
         // Topology reachable: floor-chain-primary -> Common (own) + Base + BR.
         assert_eq!(
@@ -908,8 +902,9 @@ mod tests {
     #[test]
     fn closure_stage_roots_resolves_none_to_default_registry() {
         // The promoted-member gates pass the closure's registry as Option: None
-        // must resolve to the default registry (base) and yield its stage repo,
-        // while an explicit consuming registry yields the full overlay stack.
+        // must resolve to the default registry (base) and yield its stage repo.
+        // Offline (no topology) the consume graph no longer contributes an
+        // overlay, so an explicit registry yields just its own global root.
         let mut cfg = crate::config::Config::default_for_init();
         cfg.canonical_recipes_root = None;
         cfg.canonical_registry_name = None;
@@ -936,7 +931,8 @@ mod tests {
         );
         assert_eq!(
             closure_stage_roots(&set, Some("common"), global, None),
-            vec![PathBuf::from("/data/repo/Common"), PathBuf::from("/data/repo/Base")]
+            vec![PathBuf::from("/data/repo/Base")],
+            "offline, no consume-graph overlay -> just the global root"
         );
         // Legacy single-registry: no overlay declared -> the single global root.
         let plain = crate::config::Config::default_for_init().registry_set();

@@ -269,44 +269,6 @@ impl RegistrySet {
         self.name_for(closure_registry).and_then(|n| self.root_by_name(n))
     }
 
-    /// Ordered stage-repo overlay roots the soname-abi promotion gate reads
-    /// for a closure in `closure_registry`: the registry's own stage repo
-    /// first, then each consumed registry's stage repo (consuming-first),
-    /// deduped, each resolved as `repo_dir/<stage_repo_name>`. This mirrors
-    /// `resolve_stack` (which layers canonical *recipe* roots) but yields the
-    /// *stage* roots where built pkg-meta lives, so the gate checks the full
-    /// build-input overlay -- e.g. a `common` target's `libglib` floor is
-    /// satisfied by the Common stage repo, and its base-provided floors by
-    /// Base underneath it. Registries with no declared `stage_repo` are
-    /// skipped. Empty when the registry is unknown, has no default to fall
-    /// back to, or nothing in the stack declares a stage repo (a legacy
-    /// single-registry deployment -- the caller then falls back to the global
-    /// `scratch_stage_repo_root`).
-    pub fn stage_repo_stack_roots(
-        &self,
-        closure_registry: Option<&str>,
-        repo_dir: &Path,
-    ) -> Vec<PathBuf> {
-        let Some(name) = self.name_for(closure_registry) else {
-            return Vec::new();
-        };
-        let order = self
-            .graph
-            .resolve_stack(name)
-            .unwrap_or_else(|_| vec![name.to_string()]);
-        let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        let mut out = Vec::new();
-        for reg in order {
-            if let Some(stage_repo) =
-                self.stage_repos.iter().find(|(n, _)| *n == reg).map(|(_, s)| s.as_str())
-            {
-                if seen.insert(stage_repo.to_string()) {
-                    out.push(repo_dir.join(stage_repo));
-                }
-            }
-        }
-        out
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1028,39 +990,6 @@ mod tests {
         // default (dev) also None; unknown None.
         assert_eq!(set.stage_repo_for(None), None);
         assert_eq!(set.stage_repo_for(Some("ghost")), None);
-    }
-
-    #[test]
-    fn stage_repo_stack_roots_layers_overlay_stage_repos() {
-        // staging consumes dev; each declares a stage repo. The ABI gate's
-        // overlay stack is [Staging, Dev] rooted under repo_dir, consuming
-        // first -- mirroring resolve_stack but over stage repos.
-        let mut cfg = consume_registry_config();
-        cfg.registries[0].stage_repo = Some("Dev".into()); // "dev"
-        cfg.registries[1].stage_repo = Some("Staging".into()); // "staging"
-        let set = cfg.registry_set();
-        let repo_dir = Path::new("/data/repo");
-        assert_eq!(
-            set.stage_repo_stack_roots(Some("staging"), repo_dir),
-            vec![PathBuf::from("/data/repo/Staging"), PathBuf::from("/data/repo/Dev")]
-        );
-        // A root registry resolves to just its own stage repo.
-        assert_eq!(
-            set.stage_repo_stack_roots(Some("dev"), repo_dir),
-            vec![PathBuf::from("/data/repo/Dev")]
-        );
-        // Unknown registry -> empty (caller falls back to the global root).
-        assert!(set.stage_repo_stack_roots(Some("ghost"), repo_dir).is_empty());
-    }
-
-    #[test]
-    fn stage_repo_stack_roots_empty_when_no_stage_repo_declared() {
-        // No registry in the stack declares a stage_repo -> empty, so the
-        // caller falls back to the single global scratch_stage_repo_root.
-        let set = consume_registry_config().registry_set();
-        assert!(set
-            .stage_repo_stack_roots(Some("staging"), Path::new("/data/repo"))
-            .is_empty());
     }
 
     #[test]
