@@ -14262,6 +14262,27 @@
           ),
         ),
       ];
+      // Bump closure watcher-filed candidates for this registry route into.
+      // The field shows the resolved value; blank it to fall back to the
+      // default <name>-bumps (a null patch clears the explicit value).
+      rows.push(
+        insRow(
+          "closure",
+          canEdit
+            ? h("input", {
+                type: "text",
+                class: "topo-ins-input",
+                value: staged("r", g.name, "closure", g.closure) ?? "",
+                placeholder: `${g.name}-bumps`,
+                title: "closure this registry's bumps route into; blank = default <name>-bumps",
+                onchange: (e) => {
+                  const v = e.target.value.trim();
+                  stage("r", g.name, "closure", "closure", g.closure, v === "" ? null : v);
+                },
+              })
+            : ro(g.closure),
+        ),
+      );
       // consumes is replaced wholesale by the patch, so each toggle sends the
       // full recomputed list.
       rows.push(
