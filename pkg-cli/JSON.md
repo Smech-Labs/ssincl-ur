@@ -65,6 +65,35 @@ Any subcommand, on failure, emits to stderr (and exits non-zero):
 A miss exits non-zero with the error envelope. `variant` is non-null only
 for multi-installable packages.
 
+## `pkg list [--all] [--main]`
+
+```
+{
+  "ok": true,
+  "source": "installed" | "repo",
+  "packages": [
+    {
+      "name":    "<pkg>",
+      "subpkg":  "<sub>",
+      "variant": null | "<ver>-<rel>",
+      "version": "<ver>",
+      "release": <u32>,
+      "arch":    "<arch>",
+      "repo":    null | "<repo-name>"
+    },
+    ...
+  ]
+}
+```
+
+`source` is `"installed"` (from pkg-state) by default, `"repo"` with `--all`
+(every package the configured repo chain makes current). `repo` is the chain
+repo that answers for the name, or `null` when no configured repo carries it.
+`packages` is always the flat, per-subpkg list sorted by (name, subpkg,
+version, release); `--main` is a human-presentation flag and does not change
+the JSON shape. `variant` is non-null only for multi-installable packages. An
+empty set is `"packages": []`, exit 0.
+
 ## `pkg info <manifest-path>`
 
 ```

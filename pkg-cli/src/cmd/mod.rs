@@ -6,6 +6,7 @@ mod bundle;
 mod compose;
 mod info;
 mod install;
+mod list;
 mod provenance;
 mod query;
 mod remove;
@@ -99,6 +100,7 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
         Command::Remove(a) => remove::run(&ctx, a),
         Command::Upgrade(a) => upgrade::run(&ctx, a),
         Command::Search(a) => search::run(&ctx, a),
+        Command::List(a) => list::run(&ctx, a),
         Command::Query(a) => query::run(&ctx, a),
         Command::Verify(a) => verify::run(&ctx, a),
         Command::Info(a) => info::run(&ctx, a),

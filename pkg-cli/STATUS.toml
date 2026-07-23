@@ -2,8 +2,69 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 80
-last_updated = "2026-07-20"
+last_updated = "2026-07-23"
 notes = """
+2026-07-23 (follow-up): `pkg list` repo attribution now reads pin files, not
+the full chain index.
+
+`pkg list` (installed) no longer builds the manifest chain just to fill the
+`repo` column. New common::repo_owners(ctx) derives name -> repo from pin
+files alone (blessed pins.json, else provisional_pins.json), in the same chain
+order build_chain produces (explicit flags in order; else repos.d re-ordered
+by each repo's attested consume edge read cheaply from provisional_pins.json,
+then priority; else the single local --repo). A pointerless local repo falls
+back to listing the package-name directories under pkgs/ -- a readdir, no
+manifest parsed. Remote repos fetch only the small pins target over TUF.
+
+Matches winner()'s "first repo that pins the name" semantics without the
+full-tree walk; a carried-but-unpinned name in a pinned repo is attributed to
+the pin set (the current provider), not the archive. A name no repo answers
+for stays `-`. `pkg list --all` still builds the chain index -- that IS the
+listing source.
+
+Tests: +2 in tests/list.rs (pins.json drives the column; an unowned installed
+name renders `-`). Suite green (8 list tests, full pkg-cli suite unchanged).
+
+---
+
+2026-07-23: `pkg list` -- list installed packages, or `--all` for every
+package the configured repo chain makes current.
+
+New subcommand `list` (cmd/list.rs), two flags:
+  - `--all`: source the repo chain's current set (shadowed_index) instead of
+    the installed state.
+  - `--main`: collapse a package's RUNTIME subpkgs (is_runtime: bin, lib,
+    data, boot, mod, ...) into one row `name V-R repo [/bin, /lib, /data]`;
+    every non-runtime subpkg (dev, man, doc, lang, debug, debugsrc, source)
+    stays on its own `name/subpkg` row. Default (no --main) is the flat
+    per-subpkg listing.
+
+There is no "main subpkg" in the data model, so `--main` is a display
+collapse over the existing runtime/non-runtime split (common/subpkg.rs), NOT
+a new package class. Partially-upgraded names are handled: runtime subpkgs are
+collapsed per coexisting (version, release), so two N-V-Rs of one name yield
+two bracketed rows rather than one wrong merge.
+
+The `repo` column is the chain repo that answers for the name
+(RepoChain::winner), or `-` when no configured repo carries it. pkg-state
+stores no origin, so installed-set attribution is derived by building the
+chain and matching the name -- same cost profile as `pkg upgrade` (walks the
+current tree); acceptable for now, a perf follow-up if it bites.
+
+JSON (`--json`) is always the flat per-subpkg array
+{name, subpkg, variant, version, release, arch, repo} plus a top-level
+`source: "installed"|"repo"`; `--main` does not change the JSON shape (it is a
+human-presentation flag). Documented in JSON.md.
+
+Tests: tests/list.rs (6) driving the real `pkg` binary against a canonical
+--repo + populated state -- flat listing, --main collapse with dev/man/debug
+left out of the bracket, --all repo source, --json flat-regardless-of-main
+(7 entries), --all json source tag, empty-state "(no packages)". Trycmd
+list-help.toml added, help.toml updated for the new command row. Full pkg-cli
+suite green (76 unit + integration).
+
+---
+
 2026-07-20: bare package names expand to runtime subpkgs (drop the `/bin`
 guess).
 

@@ -103,6 +103,8 @@ pub enum Command {
     Upgrade(UpgradeArgs),
     #[command(about = "Search the repo by name")]
     Search(SearchArgs),
+    #[command(about = "List installed packages, or every known package with --all")]
+    List(ListArgs),
     #[command(about = "Print details of an installed package")]
     Query(QueryArgs),
     #[command(about = "Verify the on-disk state of an installed package")]
@@ -299,6 +301,25 @@ pub struct SearchArgs {
 pub struct QueryArgs {
     #[arg(required = true)]
     pub name: String,
+}
+
+#[derive(Args, Debug)]
+pub struct ListArgs {
+    #[arg(
+        long,
+        help = "List every package the configured repos make current, not just \
+                the installed set."
+    )]
+    pub all: bool,
+
+    #[arg(
+        long,
+        help = "Collapse each package's runtime subpackages (bin, lib, data, \
+                boot, mod, ...) into one row `name V-R repo [/bin, /lib]`. \
+                Non-runtime subpackages (dev, man, doc, lang, debug, debugsrc, \
+                source) stay on their own `name/subpkg` row."
+    )]
+    pub main: bool,
 }
 
 #[derive(Args, Debug)]

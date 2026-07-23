@@ -341,6 +341,134 @@ fn read_pins(path: &std::path::Path) -> Option<chain::Pins> {
     chain::parse_pins(&std::fs::read(path).ok()?)
 }
 
+/// Where one repo's pins live, without loading its manifests.
+enum RepoSrc {
+    Local(std::path::PathBuf),
+    Remote { url: String, root: std::path::PathBuf },
+}
+
+/// `name -> owning repo`, derived from pin files alone (plus a cheap `pkgs/`
+/// directory listing for a pointerless local repo). No manifest is parsed, so
+/// this is the cheap attribution `pkg list` uses instead of a full chain
+/// build. A name no configured repo answers for is simply absent (the caller
+/// renders it as `-`).
+pub fn repo_owners(ctx: &Ctx) -> Result<std::collections::BTreeMap<String, String>, Error> {
+    let mut owners = std::collections::BTreeMap::new();
+    for (name, src) in ordered_repo_srcs(ctx)? {
+        for pkg in owner_names(&src)? {
+            owners.entry(pkg).or_insert_with(|| name.clone());
+        }
+    }
+    Ok(owners)
+}
+
+/// The chain's repos as pin sources, highest precedence first -- the same
+/// ordering [`build_chain`] produces (explicit flags in order; else repos.d
+/// re-ordered by each repo's own attested consume edge, then priority; else
+/// the single local `--repo`), but reading only the small consume edge, never
+/// a manifest index.
+fn ordered_repo_srcs(ctx: &Ctx) -> Result<Vec<(String, RepoSrc)>, Error> {
+    if !ctx.repo_url.is_empty() {
+        if ctx.repo_url.len() != ctx.tuf_root.len() {
+            return Err(Error::InvalidArg(format!(
+                "{} --repo-url but {} --tuf-root; each --repo-url needs a \
+                 positionally-paired --tuf-root",
+                ctx.repo_url.len(),
+                ctx.tuf_root.len()
+            )));
+        }
+        return Ok(ctx
+            .repo_url
+            .iter()
+            .zip(&ctx.tuf_root)
+            .map(|(url, root)| {
+                (url.clone(), RepoSrc::Remote { url: url.clone(), root: root.clone() })
+            })
+            .collect());
+    }
+
+    if !ctx.configured.is_empty() {
+        let mut cfgs = ctx.configured.clone();
+        for cfg in &mut cfgs {
+            let attested = src_consumes(&src_of_cfg(cfg)?);
+            if !attested.is_empty() {
+                cfg.consumes = attested;
+            }
+        }
+        let ordered = repos::order(cfgs).map_err(|e| Error::InvalidArg(e.to_string()))?;
+        return ordered
+            .iter()
+            .map(|cfg| Ok((cfg.name.clone(), src_of_cfg(cfg)?)))
+            .collect();
+    }
+
+    Ok(vec![("local".to_string(), RepoSrc::Local(ctx.repo_dir.clone()))])
+}
+
+fn src_of_cfg(cfg: &repos::RepoConfig) -> Result<RepoSrc, Error> {
+    match (&cfg.url, &cfg.path) {
+        (Some(url), _) => {
+            let root = cfg.tuf_root.clone().ok_or_else(|| {
+                Error::InvalidArg(format!("repo {} has url but no tuf_root", cfg.name))
+            })?;
+            Ok(RepoSrc::Remote { url: url.clone(), root })
+        }
+        (None, Some(path)) => Ok(RepoSrc::Local(path.clone())),
+        (None, None) => Err(Error::InvalidArg(format!(
+            "repo {} has neither url nor path",
+            cfg.name
+        ))),
+    }
+}
+
+/// The attested consume edge from a repo's pin file, or empty.
+fn src_consumes(src: &RepoSrc) -> Vec<String> {
+    match src {
+        RepoSrc::Local(dir) => std::fs::read(dir.join("metadata").join("provisional_pins.json"))
+            .map(|b| chain::parse_consumes(&b))
+            .unwrap_or_default(),
+        RepoSrc::Remote { url, root } => remote_pins_bytes(url, root)
+            .ok()
+            .flatten()
+            .as_deref()
+            .map(chain::parse_consumes)
+            .unwrap_or_default(),
+    }
+}
+
+/// The names a repo answers for: its pinned names (blessed, else staged), or --
+/// for a pointerless local repo -- the package directories under `pkgs/`.
+fn owner_names(src: &RepoSrc) -> Result<Vec<String>, Error> {
+    match src {
+        RepoSrc::Local(dir) => {
+            let meta = dir.join("metadata");
+            if let Some(pins) = read_pins(&meta.join("pins.json"))
+                .or_else(|| read_pins(&meta.join("provisional_pins.json")))
+            {
+                return Ok(pins.into_keys().collect());
+            }
+            Ok(list_pkg_names(&dir.join("pkgs")))
+        }
+        RepoSrc::Remote { url, root } => Ok(remote_pins_bytes(url, root)?
+            .as_deref()
+            .and_then(chain::parse_pins)
+            .map(|p| p.into_keys().collect())
+            .unwrap_or_default()),
+    }
+}
+
+/// Package-name directories directly under a canonical repo's `pkgs/`. A
+/// missing or unreadable directory is no names, not an error.
+fn list_pkg_names(pkgs: &std::path::Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(pkgs) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect()
+}
+
 fn remote_chain_repo(
     name: String,
     url: &str,

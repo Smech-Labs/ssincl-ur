@@ -11,6 +11,7 @@ Commands:
   remove      Remove one or more installed packages
   upgrade     Upgrade installed packages
   search      Search the repo by name
+  list        List installed packages, or every known package with --all
   query       Print details of an installed package
   verify      Verify the on-disk state of an installed package
   info        Print details of a manifest file
