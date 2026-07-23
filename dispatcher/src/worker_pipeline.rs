@@ -2529,8 +2529,16 @@ fn repo_label<'a>(origin: &std::path::Path, labels: &'a [(&std::path::Path, &'a 
 /// directories. Used to build the "install everything in stage0"
 /// part of the sysroot. A chain member without a `pkgs/` dir
 /// contributes nothing; the nearest member is required to have one.
+///
+/// The chain contributes the NAME set; each name's subpackages then come
+/// from its owning member alone, via [`install_specs_filtered`]. Reading
+/// every member's subpackages for a name it shares with a nearer one would
+/// union sets that assembly resolves from the owner only -- on a layered
+/// buildroot (`Common` -> `Base` -> `Buildroot-N.5`) a lower member's extra
+/// subpkg becomes a spec the owner cannot satisfy.
 fn enumerate_stage_repo_pkgs(chain: &[&Path]) -> Result<Vec<String>, Error> {
-    let mut out: Vec<String> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (idx, stage_repo) in chain.iter().enumerate() {
         let pkgs_dir = stage_repo.join("pkgs");
         let entries = match std::fs::read_dir(&pkgs_dir) {
@@ -2550,13 +2558,13 @@ fn enumerate_stage_repo_pkgs(chain: &[&Path]) -> Result<Vec<String>, Error> {
                 continue;
             }
             let name = name_entry.file_name().to_string_lossy().into_owned();
-            for sub in subpackages_of(stage_repo, &name, None)? {
-                if is_build_relevant_subpkg(&sub) {
-                    out.push(format!("{name}/{sub}"));
-                }
+            if seen.insert(name.clone()) {
+                names.push(name);
             }
         }
     }
+    let no_pins = BTreeMap::new();
+    let mut out = install_specs_filtered(&names, chain, is_build_relevant_subpkg, &no_pins)?;
     out.sort();
     out.dedup();
     Ok(out)
@@ -2673,15 +2681,12 @@ fn is_build_relevant_subpkg(subpkg: &str) -> bool {
 /// (version, release) build are returned; leftover dirs from older
 /// builds are skipped with a warning (see the coherence comment in
 /// the body).
-/// Build the install list for the cross-recipe sysroot pass: every
-/// subpackage of each needed dep, unioned across the overlay repos
-/// (closure store first, then stage-dev) and deduped by `name/subpkg`
-/// spec. The priority chain handed to pkg_sysroot decides which repo
-/// each spec actually resolves from; this only decides *which* pairs
-/// to install, so a dep that lives in only one overlay (e.g. an
-/// earlier closure member not yet in stage-dev) is still pulled.
-/// `subpackages_of` returns empty for a name a repo doesn't carry, so
-/// probing every overlay for every dep is safe.
+/// Build the install list for the cross-recipe sysroot pass: the
+/// subpackages of each needed dep, taken from the first repo in the
+/// priority chain that carries that dep (closure store, then stage-dev,
+/// then the buildroot). A dep that lives in only one repo is still
+/// pulled -- `subpackages_of` returns empty for a name a repo doesn't
+/// carry, so probing down the chain per name is safe.
 /// Subpackages that belong in a "needed-host" install -- a tool the build
 /// EXECUTES (gcc, cmake, gzip), not one it compiles against. Its runnable
 /// bits only: the binary, its arch-independent data, and the runtime
@@ -2694,11 +2699,23 @@ fn host_subpkg(subpkg: &str) -> bool {
     matches!(subpkg, "bin" | "data" | "lib" | "main")
 }
 
-/// Expand each name into its `name/subpkg` install specs across `repos`,
-/// keeping only the subpackages `keep` admits, deduped. `keep` encodes
-/// the dependency kind: [`is_build_relevant_subpkg`] for needed-build
-/// (compile-against, includes `dev`), [`host_subpkg`] for needed-host
-/// (run-only, excludes `dev`).
+/// Expand each name into its `name/subpkg` install specs, keeping only the
+/// subpackages `keep` admits, deduped. `keep` encodes the dependency kind:
+/// [`is_build_relevant_subpkg`] for needed-build (compile-against, includes
+/// `dev`), [`host_subpkg`] for needed-host (run-only, excludes `dev`).
+///
+/// Enumeration is per NAME from its OWNING repo -- the first chain member
+/// carrying that name at its pin -- never unioned across the chain. This is
+/// the same rule `pkg_sysroot::assemble` resolves each spec by (owner chosen
+/// on the name, a subpkg the owner lacks is a hard miss, not a reason to drop
+/// to a lower repo) and the same rule [`build_pinned_candidate_index`] indexes
+/// by. Unioning instead let a lower repo contribute a subpkg the owner does
+/// not publish, which assembly then could not satisfy: Common and stage-dev
+/// both carrying libusb 1.0.30-1 -- the latter built `--disable-static`, so no
+/// `staticdev` -- made every consumer of libusb die in the cross-recipe pass
+/// with `package libusb (subpkg staticdev) not found in stage repo
+/// /data/repo/stage-dev`, but only once stage-dev had rebuilt libusb, so it
+/// hit on intra-stage build order.
 fn install_specs_filtered(
     names: &[String],
     repos: &[&Path],
@@ -2709,7 +2726,11 @@ fn install_specs_filtered(
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for name in names {
         for repo in repos {
-            for subpkg in subpackages_of(repo, name, pins.get(name))? {
+            let subpkgs = subpackages_of(repo, name, pins.get(name))?;
+            if subpkgs.is_empty() {
+                continue;
+            }
+            for subpkg in subpkgs {
                 if !keep(&subpkg) {
                     continue;
                 }
@@ -2718,6 +2739,7 @@ fn install_specs_filtered(
                     out.push(spec);
                 }
             }
+            break; // owner found; lower repos are shadowed for this name
         }
     }
     Ok(out)
@@ -3752,11 +3774,12 @@ mod tests {
     }
 
     #[test]
-    fn build_dep_install_specs_unions_store_and_dev_and_dedups() {
+    fn build_dep_install_specs_takes_each_dep_from_its_owning_repo() {
         // The closure store carries gtk4 (a member not yet in
         // stage-dev); stage-dev carries glib. gtk4/lib lives in both.
-        // The install list must include every needed subpackage from
-        // either overlay, each spec exactly once.
+        // Each dep is enumerated from the first overlay carrying it, so
+        // a dep present in only one overlay is still pulled and a dep in
+        // both contributes each spec exactly once.
         let tmp = tempfile::tempdir().unwrap();
         let store = tmp.path().join("closure-store");
         let dev = tmp.path().join("stage-dev");
@@ -3796,6 +3819,109 @@ mod tests {
         assert!(build_dep_install_specs(&cross_deps, &overlay, &BTreeMap::new())
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn build_dep_install_specs_owner_shadows_lower_repo_extra_subpkg() {
+        // Regression: Common and stage-dev both publish libusb 1.0.30-1,
+        // but the dev recipe builds `--disable-static` so its build has no
+        // `staticdev`. Unioning the two sets asked for libusb/staticdev,
+        // which assembly -- owner chosen on the NAME, stage-dev -- cannot
+        // satisfy, and every libusb consumer (colord) died in the
+        // cross-recipe pass. Enumerate from the owner only.
+        let tmp = tempfile::tempdir().unwrap();
+        let dev = tmp.path().join("stage-dev");
+        let common = tmp.path().join("Common");
+        let seed = |root: &Path, subpkg: &str| {
+            let meta = repo_layout::pkgs_path(root, "libusb", subpkg, "1.0.30", 1, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        };
+        seed(&dev, "dev");
+        seed(&dev, "lib");
+        seed(&common, "dev");
+        seed(&common, "lib");
+        seed(&common, "staticdev");
+
+        let cross_deps = vec!["libusb".to_string()];
+        let chain: Vec<&Path> = vec![dev.as_path(), common.as_path()];
+        let mut pins = BTreeMap::new();
+        pins.insert("libusb".to_string(), ("1.0.30".to_string(), 1));
+        let specs = build_dep_install_specs(&cross_deps, &chain, &pins).unwrap();
+
+        assert_eq!(
+            specs,
+            vec!["libusb/dev".to_string(), "libusb/lib".to_string()],
+            "a subpkg only the shadowed repo publishes must not be enumerated"
+        );
+    }
+
+    #[test]
+    fn build_dep_install_specs_falls_through_when_owner_has_not_rebuilt_dep() {
+        // The flip side of the shadowing rule: a needed dep the current
+        // stage has NOT rebuilt still contributes its dev from the
+        // buildroot, so an optional-feature probe does not flip on
+        // intra-stage build order.
+        let tmp = tempfile::tempdir().unwrap();
+        let dev = tmp.path().join("stage-dev");
+        let buildroot = tmp.path().join("Common");
+        let seed = |root: &Path, name: &str, subpkg: &str| {
+            let meta = repo_layout::pkgs_path(root, name, subpkg, "5.8.1", 3, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        };
+        std::fs::create_dir_all(dev.join("pkgs")).unwrap();
+        seed(&buildroot, "xz", "dev");
+        seed(&buildroot, "xz", "lib");
+        seed(&buildroot, "xz", "staticdev");
+
+        let cross_deps = vec!["xz".to_string()];
+        let chain: Vec<&Path> = vec![dev.as_path(), buildroot.as_path()];
+        let specs = build_dep_install_specs(&cross_deps, &chain, &BTreeMap::new()).unwrap();
+
+        assert_eq!(
+            specs,
+            vec![
+                "xz/dev".to_string(),
+                "xz/lib".to_string(),
+                "xz/staticdev".to_string(),
+            ],
+            "an unrebuilt dep resolves wholly from the buildroot"
+        );
+    }
+
+    #[test]
+    fn enumerate_stage_repo_pkgs_takes_owner_subpkgs_on_layered_chain() {
+        // A layered buildroot (Common -> Base): Common's rebuild of zlib
+        // drops `staticdev`, Base still has one. The wholesale floor set
+        // must follow the nearest member that carries the name, and still
+        // pick up a name only the lower member has.
+        let tmp = tempfile::tempdir().unwrap();
+        let common = tmp.path().join("Common");
+        let base = tmp.path().join("Base");
+        let seed = |root: &Path, name: &str, subpkg: &str, rel: u64| {
+            let meta = repo_layout::pkgs_path(root, name, subpkg, "1.3.1", rel, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        };
+        seed(&common, "zlib", "lib", 2);
+        seed(&common, "zlib", "dev", 2);
+        seed(&base, "zlib", "lib", 1);
+        seed(&base, "zlib", "dev", 1);
+        seed(&base, "zlib", "staticdev", 1);
+        seed(&base, "expat", "lib", 1);
+
+        let chain: Vec<&Path> = vec![common.as_path(), base.as_path()];
+        let specs = enumerate_stage_repo_pkgs(&chain).unwrap();
+
+        assert_eq!(
+            specs,
+            vec![
+                "expat/lib".to_string(),
+                "zlib/dev".to_string(),
+                "zlib/lib".to_string(),
+            ]
+        );
     }
 
     #[test]
@@ -4819,7 +4945,8 @@ mod tests {
         seed_meta(&lower, "glibc", "lib");
         seed_meta(&lower, "glibc", "doc");
 
-        // Union across the chain, deduped, build-irrelevant subpkgs dropped.
+        // Union of the chain's NAMES (each one's subpkgs from its owning
+        // member), deduped, build-irrelevant subpkgs dropped.
         assert_eq!(
             resolve_floor_install(&[&upper, &lower], &[]).unwrap(),
             vec!["cairo/lib", "glibc/lib", "zlib/lib"]

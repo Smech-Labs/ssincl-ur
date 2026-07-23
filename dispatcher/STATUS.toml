@@ -2,8 +2,33 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-07-22"
+last_updated = "2026-07-23"
 notes = """
+2026-07-23: sysroot enumeration now follows the same owner-wins rule as
+assembly (worker_pipeline install_specs_filtered + enumerate_stage_repo_pkgs).
+Both enumerated a dep's subpackages by UNIONING every repo in the resolve
+chain, while pkg_sysroot::assemble picks the owner on the NAME (first chain
+member carrying it at its pin) and treats a subpkg the owner lacks as a hard
+miss, never a fall-through. A lower repo could therefore contribute a spec the
+owner could not satisfy. Live case: Common and stage-dev both publish libusb
+1.0.30-1, but the dev recipe builds --disable-static so its build has no
+staticdev; the union asked for libusb/staticdev and every libusb consumer died
+in the cross-recipe pass with "package libusb (subpkg staticdev) not found in
+stage repo /data/repo/stage-dev". Order-dependent -- gusb built 4s before
+libusb landed in stage-dev and resolved wholly from Common, colord ran after
+and failed 5x into convergence suppression (exhausted). Enumeration now breaks
+at the owning repo, matching build_pinned_candidate_index, which already did
+this. Fall-through is unchanged: a dep the current stage has not rebuilt is
+still enumerated wholly from the buildroot, so an optional-feature probe does
+not flip on intra-stage build order. Also fixes the same latent defect in the
+wholesale floor set over a layered buildroot (Common -> Base -> Buildroot-N.5),
+where it matched resolve_floor_install's documented "nearest member that
+carries it" contract in prose only. Deploy = rebuild + restart
+(maintainer-gated); no state or config migration. NOT fixed here: the same
+enumeration returns nothing for a soft-pinned name whose pinned N-V-R is on no
+repo, so assembly's documented soft fallback to max-over-available never gets a
+spec to resolve -- separate issue, changes buildroot contents, left alone.
+
 2026-07-22: closed-set pre-flight logging deduplicated. The pre-flight
 runs once per registry per converge pass and a pass wakes on every build
 completion, so mid-round the identical warning (typically an escape whose
