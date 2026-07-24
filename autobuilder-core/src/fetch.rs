@@ -137,12 +137,15 @@ pub fn fetch_all(
     Ok(out)
 }
 
-/// Default cap on a single fetched body: 256 MiB. The body is
+/// Default cap on a single fetched body: 1 GiB. The body is
 /// hash-pinned, so this is an availability guard, not an integrity one:
 /// a recipe URL that redirects to an attacker-influenced host or returns
 /// an enormous body must not fill the cache disk before the post-
-/// download hash check runs (see the work-dir disk-full hazard).
-const DEFAULT_FETCH_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// download hash check runs (see the work-dir disk-full hazard). Large
+/// legitimate source drops -- a browser-engine tree carved from a vendor
+/// tarball runs into the hundreds of MiB -- must clear it unaided, so the
+/// floor is 1 GiB; the rarer upstream past that raises the env override.
+const DEFAULT_FETCH_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// The fetch body cap, overridable via `URLINUX_FETCH_MAX_BYTES` for the
 /// rare upstream that ships a larger source drop. 99% of packages never
@@ -172,12 +175,36 @@ fn copy_capped(mut reader: impl Read, mut writer: impl Write, max: u64) -> io::R
     )
 }
 
+/// True when a server-declared `Content-Length` already exceeds the cap.
+/// A missing, blank, or unparseable header is not decisive -- the
+/// streaming `copy_capped` cap stays the backstop -- so those cases return
+/// false and let the download proceed. Split out from the socket read so
+/// the over-cap short-circuit is unit-testable. This is what stops a
+/// permanently-over-cap source (its length is deterministic) from
+/// re-downloading the whole body on every retry: once the server declares
+/// the size, a re-fetch costs only the response headers.
+fn declared_len_exceeds(content_length: Option<&str>, max: u64) -> bool {
+    content_length
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .is_some_and(|len| len > max)
+}
+
 fn download_to(url: &str, dest: &Path) -> Result<(), Error> {
     let max = fetch_max_bytes();
     let resp = ureq::get(url).call().map_err(|e| Error::FetchHttp {
         url: url.to_string(),
         message: e.to_string(),
     })?;
+    // Reject before streaming a single body byte when the server already
+    // declares an over-cap length. The cap failure is deterministic for a
+    // given URL, so retrying never helps; short-circuiting here keeps a
+    // doomed re-fetch from copying max+1 bytes (now up to 1 GiB) each time.
+    if declared_len_exceeds(resp.header("Content-Length"), max) {
+        return Err(Error::FetchTooLarge {
+            url: url.to_string(),
+            limit: max,
+        });
+    }
     let reader = resp.into_reader();
     let mut file = fs::File::create(dest).map_err(|source| Error::Read {
         path: dest.to_path_buf(),
@@ -255,14 +282,28 @@ mod tests {
     #[test]
     fn parse_fetch_max_resolves_overrides_and_falls_back() {
         // Default floor pinned to its literal value so a mutation of the
-        // 256 * 1024 * 1024 product can't move test and code together.
-        assert_eq!(super::parse_fetch_max(None), 268_435_456);
-        assert_eq!(super::parse_fetch_max(Some("not-a-number".into())), 268_435_456);
+        // 1024 * 1024 * 1024 product can't move test and code together.
+        assert_eq!(super::parse_fetch_max(None), 1_073_741_824);
+        assert_eq!(super::parse_fetch_max(Some("not-a-number".into())), 1_073_741_824);
         // Zero is rejected by the `> 0` filter and falls back.
-        assert_eq!(super::parse_fetch_max(Some("0".into())), 268_435_456);
+        assert_eq!(super::parse_fetch_max(Some("0".into())), 1_073_741_824);
         // A valid positive override is taken verbatim.
         assert_eq!(super::parse_fetch_max(Some("5".into())), 5);
         assert_eq!(super::parse_fetch_max(Some("1048576".into())), 1_048_576);
+    }
+
+    #[test]
+    fn declared_len_exceeds_only_on_a_parseable_over_cap_length() {
+        // Over the cap -> reject up front (the doomed-retry short-circuit).
+        assert!(super::declared_len_exceeds(Some("1025"), 1024));
+        assert!(super::declared_len_exceeds(Some(" 2048 "), 1024));
+        // At or under the cap -> proceed to stream.
+        assert!(!super::declared_len_exceeds(Some("1024"), 1024));
+        assert!(!super::declared_len_exceeds(Some("512"), 1024));
+        // Absent / blank / unparseable -> not decisive; copy_capped backstops.
+        assert!(!super::declared_len_exceeds(None, 1024));
+        assert!(!super::declared_len_exceeds(Some(""), 1024));
+        assert!(!super::declared_len_exceeds(Some("not-a-number"), 1024));
     }
 
     #[test]
