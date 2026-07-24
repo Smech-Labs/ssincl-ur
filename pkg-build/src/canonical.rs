@@ -125,14 +125,22 @@ pub fn canonical_build_hostname(name: &str, version: &str, release: &str) -> Str
     format!("{label}{suffix}")
 }
 
-/// Floor for the derived source-date-epoch: 2020-01-01T00:00:00Z.
+/// Floor for the derived source-date-epoch: 2000-01-01T00:00:00Z.
 /// The derivation adds a hashed offset on top, so every package lands
-/// in `[EPOCH_FLOOR, EPOCH_FLOOR + EPOCH_WINDOW)` -- always non-zero.
-const EPOCH_FLOOR: u64 = 1_577_836_800;
-/// Width of the derived-epoch window: ten 365-day years of seconds.
-/// Wide enough that the hash spreads packages out, narrow enough that
-/// values stay in a plausible recent-past range.
-const EPOCH_WINDOW: u64 = 10 * 365 * 86_400;
+/// in `[EPOCH_FLOOR, EPOCH_CEILING)` -- always non-zero.
+const EPOCH_FLOOR: u64 = 946_684_800;
+/// Exclusive upper bound: 2026-01-01T00:00:00Z, so the range ends
+/// 2025-12-31. Both bounds are FIXED and safely in the PAST -- no derived
+/// epoch is ever future-dated. This matters because a build-time epoch can
+/// leak into runtime semantics: meson bakes `SOURCE_DATE_EPOCH` into
+/// systemd's `TIME_EPOCH`, a hard clock floor that clamps the machine's
+/// clock forward on every boot, which then breaks DNSSEC and TLS. A future
+/// value here bricks that. Only ever move this ceiling to another PAST date.
+const EPOCH_CEILING: u64 = 1_767_225_600;
+/// Width of the derived-epoch window (2000-01-01 .. 2025-12-31). Wide enough
+/// that the hash spreads packages out; the ceiling keeps every value in the
+/// past.
+const EPOCH_WINDOW: u64 = EPOCH_CEILING - EPOCH_FLOOR;
 
 /// Derive the canonical `SOURCE_DATE_EPOCH` for a package from its
 /// N-V-R. Like `canonical_build_hostname`, a pure deterministic
