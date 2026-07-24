@@ -1136,6 +1136,38 @@ fn preflight_verdict_is_news_in(
     }
 }
 
+/// Registries already warned about having no realizing stage repo. The converge
+/// loop runs on every build completion, so an unrealized registry (a draft, or
+/// one whose realizer was removed) would otherwise log the misconfig on every
+/// pass.
+static NO_REALIZER_WARNED: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::BTreeSet<String>>,
+> = std::sync::OnceLock::new();
+
+/// True the first time `registry` is seen with no realizer since it last had
+/// one, recording it so repeat passes stay silent. `has_none = false` clears
+/// the record, so a realizer that comes and goes again warns once more.
+fn no_realizer_is_news(registry: &str, has_none: bool) -> bool {
+    let mut seen = NO_REALIZER_WARNED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    no_realizer_is_news_in(&mut seen, registry, has_none)
+}
+
+fn no_realizer_is_news_in(
+    seen: &mut std::collections::BTreeSet<String>,
+    registry: &str,
+    has_none: bool,
+) -> bool {
+    if has_none {
+        seen.insert(registry.to_string())
+    } else {
+        seen.remove(registry);
+        false
+    }
+}
+
 /// `only`) run the planner, derive that registry's job guards (scoped
 /// to its own runs, so other registries and _scratch builds don't
 /// pollute its backoff), accumulate its built/buildable/blocked counts,
@@ -1221,16 +1253,23 @@ fn compute_pass_plan(
                 false
             })
             .collect();
-        if repos.is_empty() {
-            // Silent when realized only by remote mirrors: a consume-only
-            // federated base has nothing to converge locally. Warn only when
-            // no repo realizes the registry at all (a genuine misconfig).
-            if all_realizers.is_empty() {
+        // Warn once when no repo realizes the registry at all (a genuine
+        // misconfig) -- the converge loop runs on every build completion, so
+        // repeating it every pass is noise. A recovered realizer clears the
+        // record, so a later loss warns again.
+        if all_realizers.is_empty() {
+            if no_realizer_is_news(&reg.name, true) {
                 eprintln!(
                     "converge: registry {} has no realizing stage repo (no repo declares realizes = {})",
                     reg.name, reg.name
                 );
             }
+        } else {
+            no_realizer_is_news(&reg.name, false);
+        }
+        if repos.is_empty() {
+            // Silent when realized only by remote mirrors: a consume-only
+            // federated base has nothing to converge locally.
             continue;
         }
         let load_started = std::time::Instant::now();
@@ -1736,6 +1775,20 @@ mod tests {
         assert!(preflight_verdict_is_news_in(&mut seen, "bootstrap", Some("escape")));
         assert!(preflight_verdict_is_news_in(&mut seen, "common", Some("escape")));
         assert!(!preflight_verdict_is_news_in(&mut seen, "bootstrap", Some("escape")));
+    }
+
+    #[test]
+    fn no_realizer_warns_once_then_again_after_recovery() {
+        let mut seen = std::collections::BTreeSet::new();
+        // First sighting warns; repeat passes stay silent.
+        assert!(no_realizer_is_news_in(&mut seen, "buildroot", true));
+        assert!(!no_realizer_is_news_in(&mut seen, "buildroot", true));
+        // A recovered realizer clears the record (never itself a warning)...
+        assert!(!no_realizer_is_news_in(&mut seen, "buildroot", false));
+        // ...so a later loss warns once more. Per-registry, like the preflight dedup.
+        assert!(no_realizer_is_news_in(&mut seen, "buildroot", true));
+        assert!(no_realizer_is_news_in(&mut seen, "base", true));
+        assert!(!no_realizer_is_news_in(&mut seen, "buildroot", true));
     }
 
     #[test]
