@@ -1,4 +1,5 @@
 pub mod chain;
+pub mod config;
 pub mod repo;
 pub mod repos;
 pub mod store;
@@ -670,6 +671,7 @@ mod tests {
             repo_url: Vec::new(),
             tuf_root: Vec::new(),
             configured: Vec::new(),
+            include_subpkgs: Vec::new(),
             json: false,
         }
     }

@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use pkg_format::FileEntry;
 use pkg_resolve::PackageId;
 
 use crate::cli::QueryArgs;
@@ -24,14 +25,30 @@ pub fn run(ctx: &Ctx, args: QueryArgs) -> Result<(), Error> {
     if ctx.json {
         let v = serde_json::json!({
             "ok": true,
-            "hits": hits.iter().map(|(id, m)| serde_json::json!({
-                "name":    id.name,
-                "subpkg":  id.subpkg,
-                "variant": id.variant,
-                "version": m.package.version,
-                "release": m.package.release,
-                "arch":    m.package.arch,
-            })).collect::<Vec<_>>(),
+            "hits": hits.iter().map(|(id, m)| {
+                let mut obj = serde_json::json!({
+                    "name":    id.name,
+                    "subpkg":  id.subpkg,
+                    "variant": id.variant,
+                    "version": m.package.version,
+                    "release": m.package.release,
+                    "arch":    m.package.arch,
+                });
+                let map = obj.as_object_mut().unwrap();
+                if args.provides {
+                    map.insert("provides".into(), caps_json(m.deps.provides.keys()));
+                }
+                if args.requires {
+                    map.insert("requires".into(), caps_json(m.deps.requires.keys()));
+                }
+                if args.conflicts {
+                    map.insert("conflicts".into(), caps_json(m.deps.conflicts.keys()));
+                }
+                if args.files {
+                    map.insert("files".into(), files_json(&m.files));
+                }
+                obj
+            }).collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
         return Ok(());
@@ -46,6 +63,68 @@ pub fn run(ctx: &Ctx, args: QueryArgs) -> Result<(), Error> {
             m.package.arch,
             id.variant.as_ref().map(|v| format!(" (variant {})", v)).unwrap_or_default(),
         );
+        if args.provides {
+            print_caps("provides", m.deps.provides.keys());
+        }
+        if args.requires {
+            print_caps("requires", m.deps.requires.keys());
+        }
+        if args.conflicts {
+            print_caps("conflicts", m.deps.conflicts.keys());
+        }
+        if args.files {
+            for f in &m.files {
+                println!("  {}", file_line(f));
+            }
+        }
     }
     Ok(())
+}
+
+/// One `<type> <mode> <path>` line. `type` is `f`/`l`/`d`; `mode` is 4-digit
+/// octal (symlinks report `0777`, matching their fixed on-disk permission).
+/// A symlink appends `-> <target>`.
+fn file_line(f: &FileEntry) -> String {
+    match f {
+        FileEntry::Regular(r) => format!("f {:04o} {}", r.mode & 0o7777, r.path),
+        FileEntry::Symlink(s) => format!("l 0777 {} -> {}", s.path, s.target),
+        FileEntry::Directory(d) => format!("d {:04o} {}", d.mode & 0o7777, d.path),
+    }
+}
+
+fn print_caps<'a>(rel: &str, caps: impl Iterator<Item = &'a pkg_format::Capability>) {
+    for c in caps {
+        println!("  {rel} {c}");
+    }
+}
+
+fn files_json(files: &[FileEntry]) -> serde_json::Value {
+    serde_json::Value::Array(
+        files
+            .iter()
+            .map(|f| match f {
+                FileEntry::Regular(r) => serde_json::json!({
+                    "type": "file",
+                    "path": r.path,
+                    "mode": format!("{:04o}", r.mode & 0o7777),
+                    "size": r.size,
+                    "sha256": r.sha256,
+                }),
+                FileEntry::Symlink(s) => serde_json::json!({
+                    "type": "symlink",
+                    "path": s.path,
+                    "target": s.target,
+                }),
+                FileEntry::Directory(d) => serde_json::json!({
+                    "type": "dir",
+                    "path": d.path,
+                    "mode": format!("{:04o}", d.mode & 0o7777),
+                }),
+            })
+            .collect(),
+    )
+}
+
+fn caps_json<'a>(caps: impl Iterator<Item = &'a pkg_format::Capability>) -> serde_json::Value {
+    serde_json::Value::Array(caps.map(|c| serde_json::Value::String(c.to_string())).collect())
 }

@@ -21,7 +21,7 @@ fn resolve_closure(
     specs: &[String],
     repos: &[String],
 ) -> Result<pkg_resolve::Closure, Error> {
-    let goals: Vec<Goal> = expand_goals(repo_idx, specs, repos)?;
+    let goals: Vec<Goal> = expand_goals(repo_idx, specs, repos, &[])?;
     let resolver = Resolver::from_repo(repo_idx);
     resolver.resolve(&goals).map_err(|e| Error::Resolve(e.to_string()))
 }

@@ -36,6 +36,8 @@ pub enum Error {
     Install(String),
     #[error("state: {0}")]
     State(String),
+    #[error("verify: {0}")]
+    Verify(String),
     #[error("compose: {0}")]
     Compose(String),
     #[error("bundle: {0}")]
@@ -71,6 +73,9 @@ pub struct Ctx {
     /// --repo-url was given (explicit flags override the config) or when no
     /// repos.d exists.
     pub configured: Vec<crate::common::repos::RepoConfig>,
+    /// `[install] include_subpkgs` from `--config` (`/etc/pkg.toml`): subpkg
+    /// selectors added to every bare-name install expansion.
+    pub include_subpkgs: Vec<String>,
     pub json: bool,
 }
 
@@ -86,6 +91,7 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
     } else {
         Vec::new()
     };
+    let config = crate::common::config::load(&cli.config).map_err(Error::InvalidArg)?;
     let ctx = Ctx {
         state_root: cli.state_root,
         repo_dir: cli.repo,
@@ -93,6 +99,7 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
         repo_url: cli.repo_url,
         tuf_root: cli.tuf_root,
         configured,
+        include_subpkgs: config.install.include_subpkgs,
         json: cli.json,
     };
     match cli.command {

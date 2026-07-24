@@ -51,7 +51,7 @@ fn resolve_manifest(ctx: &Ctx, target: &str) -> Result<Manifest, Error> {
     let cr = current_repo(ctx)?;
     // info renders one manifest, so a bare name has to land on exactly one
     // runtime subpkg. When several qualify, name them rather than pick one.
-    let ids = crate::common::subpkg::expand_repo(&cr.index, target, &crate::common::repo_labels(ctx))
+    let ids = crate::common::subpkg::expand_repo(&cr.index, target, &crate::common::repo_labels(ctx), &[])
         .map_err(|e| {
         // The target doubles as a path, so a typo'd filename lands here too.
         Error::InvalidArg(format!("{e} (and {target:?} is not an existing file)"))

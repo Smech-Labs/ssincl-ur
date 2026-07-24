@@ -89,6 +89,16 @@ pub struct Cli {
     )]
     pub tuf_root: Vec<PathBuf>,
 
+    #[arg(
+        long,
+        global = true,
+        default_value = crate::common::config::DEFAULT_CONFIG_PATH,
+        help = "System client config (TOML). Currently `[install] \
+                include_subpkgs`: extra subpackages pulled in on every install. \
+                A missing file means no config."
+    )]
+    pub config: PathBuf,
+
     #[command(subcommand)]
     pub command: Command,
 }
@@ -295,12 +305,44 @@ pub struct UpgradeArgs {
 pub struct SearchArgs {
     #[arg(required = true)]
     pub query: String,
+
+    #[arg(
+        long,
+        help = "Also match packages whose provides capabilities contain the \
+                query (matched against the `namespace:name` form, e.g. \
+                soname:libc.so.6, pkgconfig:glib-2.0)."
+    )]
+    pub provides: bool,
+
+    #[arg(
+        long,
+        help = "Also match packages whose requires capabilities contain the query."
+    )]
+    pub requires: bool,
+
+    #[arg(
+        long,
+        help = "Also match packages whose conflicts capabilities contain the query."
+    )]
+    pub conflicts: bool,
 }
 
 #[derive(Args, Debug)]
 pub struct QueryArgs {
     #[arg(required = true)]
     pub name: String,
+
+    #[arg(long, help = "List the files the package ships, one per line, with type and mode.")]
+    pub files: bool,
+
+    #[arg(long, help = "List the package's provides capabilities.")]
+    pub provides: bool,
+
+    #[arg(long, help = "List the package's requires capabilities.")]
+    pub requires: bool,
+
+    #[arg(long, help = "List the package's conflicts capabilities.")]
+    pub conflicts: bool,
 }
 
 #[derive(Args, Debug)]
@@ -326,6 +368,21 @@ pub struct ListArgs {
 pub struct VerifyArgs {
     #[arg(required = true)]
     pub name: String,
+
+    #[arg(
+        long,
+        default_value = "/",
+        help = "Filesystem root the package's absolute paths are checked \
+                against. Defaults to `/` (the live system); point it at a \
+                staged tree or mounted image to verify off-line."
+    )]
+    pub root: PathBuf,
+
+    #[arg(
+        long,
+        help = "Report only files that fail verification; omit the OK lines."
+    )]
+    pub quiet: bool,
 }
 
 #[derive(Args, Debug)]

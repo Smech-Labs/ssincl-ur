@@ -20,11 +20,11 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     let repos = repo_labels(ctx);
     let (goals, repo_idx) = if args.specs.iter().any(|s| s.contains('=')) {
         let idx = repo_index_for_history(ctx)?;
-        let goals = expand_goals(&idx, &args.specs, &repos)?;
+        let goals = expand_goals(&idx, &args.specs, &repos, &ctx.include_subpkgs)?;
         (goals, idx)
     } else {
         let cr = current_repo(ctx)?;
-        let goals = expand_goals(&cr.index, &args.specs, &repos)?;
+        let goals = expand_goals(&cr.index, &args.specs, &repos, &ctx.include_subpkgs)?;
         for g in &goals {
             if let Goal::Install(spec) = g {
                 refuse_ambiguous(&cr, &spec.id)?;

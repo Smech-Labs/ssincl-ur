@@ -1177,6 +1177,7 @@ mod tests {
             repo_url: Vec::new(),
             tuf_root: Vec::new(),
             configured: Vec::new(),
+            include_subpkgs: Vec::new(),
             json: false,
         }
     }
