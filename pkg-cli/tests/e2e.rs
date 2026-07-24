@@ -19,6 +19,40 @@ fn search_finds_repo_match() {
 }
 
 #[test]
+fn search_provides_matches_capability_and_annotates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut m = fixture_manifest("libfoo", "1.0.0");
+    m.deps.provides.insert(
+        pkg_format::Capability::soname("libfoo.so.1"),
+        pkg_format::ProvideAttrs::default(),
+    );
+    write_manifest(tmp.path(), &m);
+    let repo = tmp.path().to_str().unwrap();
+
+    // Bare name search does not look at provides, so the soname is a miss.
+    let out = run(&["--repo", repo, "search", "libfoo.so"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("(no matches)"));
+
+    // --provides matches it and names the relation + capability.
+    let out = run(&["--repo", repo, "search", "libfoo.so", "--provides"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("libfoo/bin"), "stdout: {stdout}");
+    assert!(stdout.contains("provides soname:libfoo.so.1"), "stdout: {stdout}");
+}
+
+#[test]
+fn query_files_lists_shipped_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_root = tmp.path().join("state");
+    std::fs::create_dir_all(&state_root).unwrap();
+    install_one(&state_root, &fixture_manifest("libfoo", "1.0.0"));
+    let out = run(&["query", "--state-root", state_root.to_str().unwrap(), "--files", "libfoo"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("f 0644 /usr/share/libfoo/marker"), "stdout: {stdout}");
+}
+
+#[test]
 fn search_no_matches_json() {
     let tmp = tempfile::tempdir().unwrap();
     write_manifest(tmp.path(), &fixture_manifest("libbar", "0.1"));
@@ -165,10 +199,94 @@ fn install_dry_run_emits_plan() {
     assert!(stdout.contains("+ libfoo/bin 1.0.0"));
 }
 
+/// sha256 of the empty byte string -- the fixture file is written empty so the
+/// manifest can carry a real digest without hashing in the test.
+const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+fn install_one(state_root: &std::path::Path, m: &pkg_format::Manifest) {
+    let mut state = pkg_state::open(state_root).unwrap();
+    let mut tx = state.begin_transaction().unwrap();
+    tx.add(m.clone()).unwrap();
+    tx.commit().unwrap();
+}
+
 #[test]
-fn verify_subcommand_reports_not_implemented() {
-    let out = run(&["verify", "anything"]);
+fn verify_passes_clean_then_flags_tampered() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let state_root = tmp.path().join("state");
+    let root = tmp.path().join("root");
+    std::fs::create_dir_all(&state_root).unwrap();
+
+    let disk = root.join("usr/share/vpkg/marker");
+    std::fs::create_dir_all(disk.parent().unwrap()).unwrap();
+    std::fs::write(&disk, b"").unwrap();
+    std::fs::set_permissions(&disk, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let mut m = fixture_manifest("vpkg", "1.0.0");
+    m.files = vec![pkg_format::FileEntry::Regular(pkg_format::RegularFile {
+        path: "/usr/share/vpkg/marker".into(),
+        mode: 0o644,
+        sha256: EMPTY_SHA256.into(),
+        size: 0,
+        uid: 0,
+        gid: 0,
+        build_id: None,
+    })];
+    install_one(&state_root, &m);
+
+    let sr = state_root.to_str().unwrap();
+    let rt = root.to_str().unwrap();
+    let out = run(&["verify", "--state-root", sr, "--root", rt, "vpkg"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok    f /usr/share/vpkg/marker"));
+
+    // Grow the file: size no longer matches the manifest -> nonzero exit.
+    std::fs::write(&disk, b"tampered").unwrap();
+    let out = run(&["verify", "--state-root", sr, "--root", rt, "vpkg"]);
     assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("not implemented"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("FAIL  size /usr/share/vpkg/marker"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("1 of 1 files failed"));
+}
+
+#[test]
+fn verify_missing_file_is_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_root = tmp.path().join("state");
+    std::fs::create_dir_all(&state_root).unwrap();
+    let mut m = fixture_manifest("gone", "1.0.0");
+    m.files = vec![pkg_format::FileEntry::Regular(pkg_format::RegularFile {
+        path: "/usr/share/gone/marker".into(),
+        mode: 0o644,
+        sha256: EMPTY_SHA256.into(),
+        size: 0,
+        uid: 0,
+        gid: 0,
+        build_id: None,
+    })];
+    install_one(&state_root, &m);
+    // --root points at an empty tree, so the file is absent.
+    let empty_root = tmp.path().join("empty");
+    std::fs::create_dir_all(&empty_root).unwrap();
+    let out = run(&[
+        "verify",
+        "--state-root",
+        state_root.to_str().unwrap(),
+        "--root",
+        empty_root.to_str().unwrap(),
+        "gone",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("FAIL  missing /usr/share/gone/marker"));
+}
+
+#[test]
+fn verify_reports_not_installed_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_root = tmp.path().join("state");
+    std::fs::create_dir_all(&state_root).unwrap();
+    let _ = pkg_state::open(&state_root).unwrap();
+    let out = run(&["verify", "--state-root", state_root.to_str().unwrap(), "ghost"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is not installed"));
 }

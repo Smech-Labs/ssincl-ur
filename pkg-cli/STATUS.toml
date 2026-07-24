@@ -2,8 +2,57 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 80
-last_updated = "2026-07-23"
+last_updated = "2026-07-24"
 notes = """
+2026-07-24: four client-facing additions -- dep-domain search, query
+introspection (--files), real verify, and /etc/pkg.toml include_subpkgs.
+
+search --provides/--requires/--conflicts: on top of the default name+subpkg
+match, each flag additionally matches the query (case-insensitive substring)
+against that relation's capabilities in namespace:name form (soname:libc.so.6,
+pkgconfig:glib-2.0). Output annotates the matched relation+capability; JSON
+gains a per-hit `matched: [{rel, capability}]`. Live: `search libc.so
+--requires` lists every consumer, `search libssl --provides` on Base finds
+openssl/lib (soname:libssl.so.3) + openssl/dev (pkgconfig:libssl).
+
+query --files/--provides/--requires/--conflicts: --files lists each shipped
+path as `<type> <mode> <path>` (f/l/d, 4-digit octal; symlinks append
+`-> target`); the dep flags list the capability sets. JSON gains
+files[]/provides[]/requires[]/conflicts[] per hit, present only when the flag
+is set. --files is the near-term testing hook.
+
+verify: was a NotImplemented stub claiming no library exposed on-disk
+reverification -- stale, pkg_state.list() already yields the installed manifest
+whose files carry sha256/size/mode/target. Now walks each file of every
+installed subpkg under --root (default /), reporting missing/type/size/mode/
+sha256/target/io per file and exiting non-zero on any failure (summary
+"N of M files failed" via Error::Verify). --quiet drops ok lines. JSON:
+{ok, checked, failed, packages:[{package, problems[]}]}.
+
+/etc/pkg.toml [install] include_subpkgs: subpkg selectors always added to a
+bare name's runtime expansion. A bare class ("man") matches the class and all
+its variants; "lang/zh_CN" matches only that variant. New common::config
+(selects()), --config global (default /etc/pkg.toml, missing = empty, TOML
+deny_unknown_fields so typos fail loud). Threaded as `include: &[String]`
+through expand_goals/expand_repo/select_runtime; install passes
+ctx.include_subpkgs, compose/bundle/info pass none (least surprise for
+artifact builds). Groups will read the same list when they land.
+
+completion: `pkg completion <bash|zsh|fish|elvish|powershell>` emits a script
+to stdout via clap_complete (new external dep; needs a rust-clap_complete
+recipe + external regen at rollout). e.g.
+`pkg completion bash > /usr/share/bash-completion/completions/pkg`.
+
+Tests: config unit tests (selects class/variant, missing-file, parse,
+deny-unknown); subpkg include-expansion units (bare class, exact variant,
+otherwise-dev-only satisfied); e2e verify (clean/tampered-size/missing/
+not-installed), search --provides annotation, query --files; json_error verify
+repurposed to the live "is not installed" JSON envelope. All help snapshots
+regenerated (global --config now shows in every subcommand; completion-help
+added). Full pkg-cli suite green (87 unit + integration).
+
+---
+
 2026-07-24: a repo's attested consume edge to an unconfigured repo no longer
 hard-fails the chain.
 

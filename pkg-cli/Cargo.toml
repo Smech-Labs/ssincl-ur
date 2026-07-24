@@ -33,6 +33,7 @@ compose-slice = { path = "../compose-slice" }
 compose-oci = { path = "../compose-oci" }
 compose-disk = { path = "../compose-disk" }
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }

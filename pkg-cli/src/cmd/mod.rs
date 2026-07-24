@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use crate::cli::{Cli, Command, ComposeBackend, BundleAction, ProvenanceCmd};
 
 mod bundle;
+mod completion;
 mod compose;
 mod info;
 mod install;
@@ -128,6 +129,7 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
             ProvenanceCmd::Rebuild(r) => provenance::rebuild(&ctx, r),
             ProvenanceCmd::DownloadSources(d) => provenance::download_sources(&ctx, d),
         },
+        Command::Completion(a) => completion::run(&ctx, a),
     }
 }
 

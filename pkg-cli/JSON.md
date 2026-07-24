@@ -28,22 +28,36 @@ Any subcommand, on failure, emits to stderr (and exits non-zero):
 { "ok": false, "error": "<human-readable message>" }
 ```
 
-## `pkg search <query>`
+## `pkg search <query> [--provides] [--requires] [--conflicts]`
 
 ```
 {
   "ok": true,
   "query": "<query string>",
   "hits": [
-    { "name": "<pkg>", "subpkg": "<sub>", "version": "<ver>" },
+    {
+      "name": "<pkg>",
+      "subpkg": "<sub>",
+      "version": "<ver>",
+      "matched": [
+        { "rel": "provides" | "requires" | "conflicts",
+          "capability": "<namespace>:<name>" },
+        ...
+      ]
+    },
     ...
   ]
 }
 ```
 
-`hits` is sorted and deduplicated. Empty array on no matches.
+`hits` is sorted and deduplicated. Empty array on no matches. Name/subpkg
+matches are always considered; each `--provides` / `--requires` / `--conflicts`
+flag additionally matches the query (case-insensitive substring) against that
+relation's capabilities in their `namespace:name` form (e.g. `soname:libc.so.6`,
+`pkgconfig:glib-2.0`). `matched` lists the capabilities that hit and is empty
+for a name-only match.
 
-## `pkg query <name>`
+## `pkg query <name> [--files] [--provides] [--requires] [--conflicts]`
 
 ```
 {
@@ -55,7 +69,17 @@ Any subcommand, on failure, emits to stderr (and exits non-zero):
       "variant": null | "<ver>-<rel>",
       "version": "<ver>",
       "release": <u32>,
-      "arch":    "<arch>"
+      "arch":    "<arch>",
+      "provides":  ["<namespace>:<name>", ...],
+      "requires":  ["<namespace>:<name>", ...],
+      "conflicts": ["<namespace>:<name>", ...],
+      "files": [
+        { "type": "file", "path": "<abs>", "mode": "0755",
+          "size": <u64>, "sha256": "<hex>" },
+        { "type": "symlink", "path": "<abs>", "target": "<target>" },
+        { "type": "dir", "path": "<abs>", "mode": "0755" },
+        ...
+      ]
     },
     ...
   ]
@@ -63,7 +87,8 @@ Any subcommand, on failure, emits to stderr (and exits non-zero):
 ```
 
 A miss exits non-zero with the error envelope. `variant` is non-null only
-for multi-installable packages.
+for multi-installable packages. `provides`/`requires`/`conflicts`/`files` keys
+are present only when their flag is passed; `mode` is 4-digit octal.
 
 ## `pkg list [--all] [--main]`
 
@@ -206,13 +231,24 @@ The manifest at `<path>` is rewritten in canonical form with the new
 
 A failed verification exits non-zero with the error envelope.
 
-## `pkg verify <name>`
-
-Currently exits non-zero with:
+## `pkg verify <name> [--root <dir>] [--quiet]`
 
 ```
-{ "ok": false, "error": "not implemented: ..." }
+{
+  "ok": true | false,
+  "checked": <count>,
+  "failed": <count>,
+  "packages": [
+    { "package": "<name>/<sub>", "problems": ["FAIL  <code> <path>", ...] },
+    ...
+  ]
+}
 ```
 
-Will gain a structured payload once a library exposes on-disk content
-reverification.
+Each installed subpkg of `<name>` is walked and its files checked against the
+on-disk copies under `--root` (default `/`). `problems` lists only the failing
+files; a `<code>` is one of `missing`, `type`, `size`, `mode`, `sha256`,
+`target`, `io`. `ok` is true iff `failed == 0`; when any file fails the process
+also exits non-zero (the top-level error envelope is written to stderr, this
+report to stdout). `--quiet` affects only human output. A name that is not
+installed exits non-zero with the error envelope.

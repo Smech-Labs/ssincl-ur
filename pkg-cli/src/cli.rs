@@ -135,6 +135,18 @@ pub enum Command {
 
     #[command(about = "Buildroot-attestation provenance")]
     Provenance(ProvenanceArgs),
+
+    #[command(
+        about = "Print a shell completion script to stdout (e.g. pkg completion \
+                 bash > /usr/share/bash-completion/completions/pkg)"
+    )]
+    Completion(CompletionArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct CompletionArgs {
+    #[arg(value_enum, help = "Shell to emit a completion script for")]
+    pub shell: clap_complete::Shell,
 }
 
 #[derive(Args, Debug)]
