@@ -13868,7 +13868,7 @@
     // levelled with their realizers) so its edges rarely detour at all --
     // a full-width left gutter would just be dead space.
     const gutterL = 28;
-    const gutterR = TOPO_NW / 2 + 40;
+    const gutterR = TOPO_NW / 2;
     const padX = 16;
     const padY = 24;
 
@@ -14350,7 +14350,7 @@
                   onclick: () =>
                     write(() => apiPost("/api/v1/layout/scratch-floor", { repo: r.name })),
                 },
-                "make scratch floor",
+                "make scratch",
               ),
         ),
       ];
