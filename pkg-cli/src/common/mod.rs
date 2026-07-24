@@ -39,6 +39,19 @@ pub fn payload_store_for(ctx: &Ctx) -> Result<Box<dyn PayloadStore>, Error> {
     Ok(Box::new(store::MultiHttpStore { stores }))
 }
 
+/// Human labels for the repos a lookup searches, for error messages -- the
+/// explicit `--repo-url`s, else the configured repo names, else the single
+/// local `--repo` path. Cheap: no I/O, no chain build.
+pub fn repo_labels(ctx: &Ctx) -> Vec<String> {
+    if !ctx.repo_url.is_empty() {
+        return ctx.repo_url.clone();
+    }
+    if !ctx.configured.is_empty() {
+        return ctx.configured.iter().map(|r| r.name.clone()).collect();
+    }
+    vec![ctx.repo_dir.display().to_string()]
+}
+
 /// Blob-fetch URLs in chain order: explicit flags first, else whatever the
 /// configured repos declare.
 fn blob_urls(ctx: &Ctx) -> Vec<String> {

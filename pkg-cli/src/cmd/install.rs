@@ -4,7 +4,7 @@ use pkg_resolve::Goal;
 use crate::cli::InstallArgs;
 use crate::cmd::{Ctx, Error};
 use crate::common::{
-    current_repo, payload_store_for, refuse_ambiguous, repo_index_for_history,
+    current_repo, payload_store_for, refuse_ambiguous, repo_index_for_history, repo_labels,
     subpkg::expand_goals,
 };
 
@@ -17,13 +17,14 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     // Goals are expanded against whichever index that picks, because a bare
     // name means every runtime subpkg the repo carries and only the index
     // knows which those are.
+    let repos = repo_labels(ctx);
     let (goals, repo_idx) = if args.specs.iter().any(|s| s.contains('=')) {
         let idx = repo_index_for_history(ctx)?;
-        let goals = expand_goals(&idx, &args.specs)?;
+        let goals = expand_goals(&idx, &args.specs, &repos)?;
         (goals, idx)
     } else {
         let cr = current_repo(ctx)?;
-        let goals = expand_goals(&cr.index, &args.specs)?;
+        let goals = expand_goals(&cr.index, &args.specs, &repos)?;
         for g in &goals {
             if let Goal::Install(spec) = g {
                 refuse_ambiguous(&cr, &spec.id)?;

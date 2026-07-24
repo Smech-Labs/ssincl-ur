@@ -63,7 +63,7 @@ pub fn split_version(arg: &str) -> (&str, Option<&str>) {
 ///
 /// Like [`expand_installed`], the error is a bare sentence so callers can add
 /// their own context before choosing an [`Error`] variant.
-pub fn expand_repo(idx: &RepoIndex, arg: &str) -> Result<Vec<PackageId>, String> {
+pub fn expand_repo(idx: &RepoIndex, arg: &str, repos: &[String]) -> Result<Vec<PackageId>, String> {
     let (name, subpkg) = split_subpkg(arg);
     let present: BTreeSet<&str> = idx
         .ids()
@@ -71,7 +71,7 @@ pub fn expand_repo(idx: &RepoIndex, arg: &str) -> Result<Vec<PackageId>, String>
         .map(|id| id.subpkg.as_str())
         .collect();
     if present.is_empty() {
-        return Err(format!("no package named {name} in repo"));
+        return Err(no_package_msg(name, repos));
     }
     match subpkg {
         // An explicit subpkg is validated against the repo, not passed
@@ -112,13 +112,27 @@ pub fn expand_installed(
     Ok(hits)
 }
 
+/// "no package named X" naming the repos actually searched, so a multi-repo
+/// system does not read as if a single repo was consulted.
+fn no_package_msg(name: &str, repos: &[String]) -> String {
+    match repos {
+        [] => format!("no package named {name} in repo"),
+        [one] => format!("no package named {name} in repo {one}"),
+        many => format!(
+            "no package named {name} in any enabled repo (searched: {})",
+            many.join(", ")
+        ),
+    }
+}
+
 /// Install goals for `specs`, each `name`, `name/subpkg`, or either with
 /// `=version` appended. A bare name contributes one goal per runtime subpkg.
-pub fn expand_goals(idx: &RepoIndex, specs: &[String]) -> Result<Vec<Goal>, Error> {
+/// `repos` labels the searched repos for a not-found error (see [`repo_labels`]).
+pub fn expand_goals(idx: &RepoIndex, specs: &[String], repos: &[String]) -> Result<Vec<Goal>, Error> {
     let mut goals = Vec::new();
     for spec in specs {
         let (nameish, version) = split_version(spec);
-        for id in expand_repo(idx, nameish).map_err(Error::InvalidArg)? {
+        for id in expand_repo(idx, nameish, repos).map_err(Error::InvalidArg)? {
             goals.push(Goal::Install(match version {
                 Some(v) => PackageSpec::exact(id, v),
                 None => PackageSpec::any(id),
@@ -129,9 +143,7 @@ pub fn expand_goals(idx: &RepoIndex, specs: &[String]) -> Result<Vec<Goal>, Erro
 }
 
 fn select_runtime(name: &str, present: &BTreeSet<&str>) -> Result<Vec<PackageId>, String> {
-    if present.is_empty() {
-        return Err(format!("no package named {name} in repo"));
-    }
+    // `present` is non-empty: expand_repo rejects an unknown name before here.
     let runtime: Vec<PackageId> = present
         .iter()
         .filter(|s| is_runtime(s))
@@ -212,13 +224,13 @@ mod tests {
     #[test]
     fn bare_name_without_bin_resolves_to_data() {
         let i = idx("bash-completion", &["data", "dev"]);
-        assert_eq!(subpkgs(&expand_repo(&i, "bash-completion").unwrap()), ["data"]);
+        assert_eq!(subpkgs(&expand_repo(&i, "bash-completion", &[]).unwrap()), ["data"]);
     }
 
     #[test]
     fn library_only_package_resolves_to_lib() {
         let i = idx("zlib", &["debug", "debugsrc", "dev", "lib", "man", "staticdev"]);
-        assert_eq!(subpkgs(&expand_repo(&i, "zlib").unwrap()), ["lib"]);
+        assert_eq!(subpkgs(&expand_repo(&i, "zlib", &[]).unwrap()), ["lib"]);
     }
 
     // The case the upgrade.rs comment records: boot + data + mod, no bin.
@@ -229,7 +241,7 @@ mod tests {
             &["boot", "data", "debug", "debugsrc", "dev", "mod", "source"],
         );
         assert_eq!(
-            subpkgs(&expand_repo(&i, "linux-kernel-stable").unwrap()),
+            subpkgs(&expand_repo(&i, "linux-kernel-stable", &[]).unwrap()),
             ["boot", "data", "mod"]
         );
     }
@@ -241,25 +253,25 @@ mod tests {
         assert!(!is_runtime("lang/af"));
         assert!(!is_runtime("lang/de"));
         let i = idx("coreutils", &["bin", "data", "lang/af", "lang/de", "man"]);
-        assert_eq!(subpkgs(&expand_repo(&i, "coreutils").unwrap()), ["bin", "data"]);
+        assert_eq!(subpkgs(&expand_repo(&i, "coreutils", &[]).unwrap()), ["bin", "data"]);
     }
 
     #[test]
     fn explicit_lang_variant_is_still_installable() {
         let i = idx("coreutils", &["bin", "lang/de"]);
-        assert_eq!(subpkgs(&expand_repo(&i, "coreutils/lang/de").unwrap()), ["lang/de"]);
+        assert_eq!(subpkgs(&expand_repo(&i, "coreutils/lang/de", &[]).unwrap()), ["lang/de"]);
     }
 
     #[test]
     fn multi_content_package_keeps_bin_and_data() {
         let i = idx("openssl", &["bin", "data", "debug", "dev", "lib", "staticdev"]);
-        assert_eq!(subpkgs(&expand_repo(&i, "openssl").unwrap()), ["bin", "data", "lib"]);
+        assert_eq!(subpkgs(&expand_repo(&i, "openssl", &[]).unwrap()), ["bin", "data", "lib"]);
     }
 
     #[test]
     fn explicit_subpkg_that_exists_is_taken() {
         let i = idx("zlib", &["lib", "dev"]);
-        assert_eq!(subpkgs(&expand_repo(&i, "zlib/dev").unwrap()), ["dev"]);
+        assert_eq!(subpkgs(&expand_repo(&i, "zlib/dev", &[]).unwrap()), ["dev"]);
     }
 
     #[test]
@@ -267,7 +279,7 @@ mod tests {
         // Not passed through as a zero-candidate goal (which the resolver
         // reports as `zlib/nope requires '*' but zlib/nope blocks it`).
         let i = idx("zlib", &["lib", "dev"]);
-        let e = expand_repo(&i, "zlib/nope").unwrap_err();
+        let e = expand_repo(&i, "zlib/nope", &[]).unwrap_err();
         assert!(e.contains("no subpackage nope"), "{e}");
         assert!(e.contains("zlib/lib") && e.contains("zlib/dev"), "{e}");
     }
@@ -275,16 +287,30 @@ mod tests {
     #[test]
     fn unknown_name_names_itself() {
         let i = idx("zlib", &["lib"]);
-        assert!(expand_repo(&i, "ghost").unwrap_err().contains("no package named ghost"));
+        assert!(expand_repo(&i, "ghost", &[]).unwrap_err().contains("no package named ghost"));
         // Same clean error when a subpkg is spelled out on an unknown name --
         // the missing name is reported, not a self-conflict on ghost/bin.
-        assert!(expand_repo(&i, "ghost/bin").unwrap_err().contains("no package named ghost"));
+        assert!(expand_repo(&i, "ghost/bin", &[]).unwrap_err().contains("no package named ghost"));
+    }
+
+    #[test]
+    fn not_found_names_the_searched_repos() {
+        let i = idx("zlib", &["lib"]);
+        // One repo: named inline.
+        let one = expand_repo(&i, "ghost", &["Base".to_string()]).unwrap_err();
+        assert_eq!(one, "no package named ghost in repo Base");
+        // Several: the whole enabled set is listed, so it does not read as if a
+        // single repo was searched.
+        let many =
+            expand_repo(&i, "ghost", &["Base".to_string(), "Common".to_string()]).unwrap_err();
+        assert!(many.contains("any enabled repo"), "{many}");
+        assert!(many.contains("Base, Common"), "{many}");
     }
 
     #[test]
     fn dev_only_package_lists_what_is_on_offer() {
         let i = idx("libfoo", &["dev", "staticdev"]);
-        let e = expand_repo(&i, "libfoo").unwrap_err();
+        let e = expand_repo(&i, "libfoo", &[]).unwrap_err();
         assert!(e.contains("no runtime subpackage"), "{e}");
         assert!(e.contains("libfoo/dev"), "{e}");
         assert!(e.contains("libfoo/staticdev"), "{e}");
@@ -293,7 +319,7 @@ mod tests {
     #[test]
     fn goals_carry_the_version_to_every_expanded_subpkg() {
         let i = idx("openssl", &["bin", "lib", "dev"]);
-        let goals = expand_goals(&i, &["openssl=3.5.7".to_string()]).unwrap();
+        let goals = expand_goals(&i, &["openssl=3.5.7".to_string()], &[]).unwrap();
         assert_eq!(goals.len(), 2);
         let want = PackageSpec::exact(PackageId::new("openssl", "bin"), "3.5.7").constraint;
         for g in &goals {

@@ -4,6 +4,30 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 80
 last_updated = "2026-07-23"
 notes = """
+2026-07-24: the "no package named X" error now names the repos searched.
+
+"in repo" read as if a single repo was consulted; a real system enables a
+chain (Base + Common + ...). New common::repo_labels(ctx) returns the searched
+labels cheaply (no I/O, no chain build): the explicit --repo-url(s), else the
+configured repo names in chain order, else the single local --repo path.
+common/subpkg.rs::no_package_msg formats:
+  0/absent -> "... in repo"
+  1        -> "... in repo <label>"
+  many     -> "... in any enabled repo (searched: Base, Common)"
+
+Threaded as a `repos: &[String]` arg through expand_repo/expand_goals; install,
+compose (resolve_closure), bundle and info pass repo_labels(ctx). Only the
+not-found message uses it -- "has no subpackage" / "no runtime subpackage"
+already name what the found package ships. select_runtime's now-unreachable
+empty guard removed (expand_repo rejects an unknown name first).
+
+Tests: +1 unit (single -> "in repo Base"; several -> "any enabled repo
+(searched: Base, Common)"); existing expand_repo/expand_goals tests pass `&[]`.
+Full pkg-cli suite green (78 unit + integration). Live: single --repo shows the
+path; two repos.d repos list "Common, Base".
+
+---
+
 2026-07-23: readable error for an unknown/invalid install target.
 
 `pkg install abcdefg/bin` (and any explicit `name/subpkg` the repo does not

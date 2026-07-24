@@ -19,8 +19,9 @@ fn parse_keys(hex_keys: &[String]) -> Result<Vec<PublicKey>, Error> {
 fn resolve_closure(
     repo_idx: &pkg_resolve::RepoIndex,
     specs: &[String],
+    repos: &[String],
 ) -> Result<pkg_resolve::Closure, Error> {
-    let goals: Vec<Goal> = expand_goals(repo_idx, specs)?;
+    let goals: Vec<Goal> = expand_goals(repo_idx, specs, repos)?;
     let resolver = Resolver::from_repo(repo_idx);
     resolver.resolve(&goals).map_err(|e| Error::Resolve(e.to_string()))
 }
@@ -28,7 +29,7 @@ fn resolve_closure(
 pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
     let repo_idx = repo_index_for(ctx)?;
     let trusted = parse_keys(&args.trust_key)?;
-    let closure = resolve_closure(&repo_idx, &args.closure)?;
+    let closure = resolve_closure(&repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx.json, &args.output);
     if args.dry_run {
         return Ok(());
@@ -67,7 +68,7 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
 pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
     let repo_idx = repo::load(&ctx.repo_dir)?;
     let trusted = parse_keys(&args.trust_key)?;
-    let closure = resolve_closure(&repo_idx, &args.closure)?;
+    let closure = resolve_closure(&repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx.json, &args.output);
     if args.dry_run {
         return Ok(());
@@ -97,7 +98,7 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
 pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
     let repo_idx = repo::load(&ctx.repo_dir)?;
     let trusted = parse_keys(&args.trust_key)?;
-    let closure = resolve_closure(&repo_idx, &args.closure)?;
+    let closure = resolve_closure(&repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx.json, &args.output);
     if args.dry_run {
         return Ok(());
@@ -122,7 +123,7 @@ pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
 pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
     let repo_idx = repo::load(&ctx.repo_dir)?;
     let trusted = parse_keys(&args.trust_key)?;
-    let closure = resolve_closure(&repo_idx, &args.closure)?;
+    let closure = resolve_closure(&repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx.json, &args.output);
     if args.dry_run {
         return Ok(());
