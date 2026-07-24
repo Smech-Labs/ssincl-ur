@@ -1260,7 +1260,7 @@ fn compute_pass_plan(
         if all_realizers.is_empty() {
             if no_realizer_is_news(&reg.name, true) {
                 eprintln!(
-                    "converge: registry {} has no realizing stage repo (no repo declares realizes = {})",
+                    "converge: registry {} has no realizing stage repo -- dormant until one declares realizes = {}",
                     reg.name, reg.name
                 );
             }
