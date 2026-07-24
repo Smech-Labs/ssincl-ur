@@ -36,17 +36,49 @@ roles get three locations, by purpose:
 | `/etc/ca-certs/distrusted/`        | local admin removals | empty by default |
 | `/var/lib/ca-trust/live/`          | generated store (bundle + hashed dir) | machine state, regenerated, never shipped |
 
-`/etc` holds at most operator deltas plus the compatibility symlinks
-OpenSSL's compiled-in paths require -- structural pointers into `/var`,
-never certificate bytes:
+`/etc` holds at most operator deltas plus compatibility symlinks that
+another component's compiled-in paths require -- structural pointers,
+never certificate bytes. Two sets exist, for OpenSSL and for p11-kit:
 
 ```
 /etc/ssl/certs    -> /var/lib/ca-trust/live/certs       (hashed dir)
 /etc/ssl/cert.pem -> /var/lib/ca-trust/live/ca-roots.pem (bundle)
 ```
 
-The bytes live in `/usr` (anchors) and `/var` (generated store). Nothing
-ships into `/etc`.
+The bytes live in `/usr` (anchors) and `/var` (generated store). No
+certificate ships into `/etc`.
+
+### p11-kit compat symlinks
+
+p11-kit-trust scans a fixed list of source directories compiled in at
+build time (`-Dtrust_paths=`), and within each it recognizes exactly two
+subdirectory names: `anchors/` and `blocklist/` (`trust/token.c`). Only
+files under those names get `P11_PARSE_FLAG_ANCHOR` / `_BLOCKLIST`; a cert
+anywhere else in the tree is parsed as an ordinary certificate with no
+trust flags, and `--filter=ca-anchors` then yields nothing.
+
+The layout above is ours and does not change to suit p11-kit. Instead
+`ca-certs` ships a symlink pair per source root, mapping p11-kit's
+vocabulary onto ours:
+
+```
+/usr/share/pki/ca-trust-source/anchors   -> ../../ca-certs/trusted
+/usr/share/pki/ca-trust-source/blocklist -> ../../ca-certs/distrusted
+/etc/pki/ca-trust/source/anchors         -> ../../../ca-certs/trusted
+/etc/pki/ca-trust/source/blocklist       -> ../../../ca-certs/distrusted
+```
+
+The targets are relative so the whole set relocates correctly under a
+staged `--root` tree. The `/etc` pair carries no certificate bytes -- it
+is the same structural-pointer carve-out as the OpenSSL symlinks.
+
+This is what makes the trust store work **as root**. p11-kit ignores user
+configuration entirely when `getuid() == 0` (`p11-kit/conf.c`: `skipping
+user config in program running as root`), so a tool cannot redirect the
+trust module by writing `$XDG_CONFIG_HOME/pkcs11/modules/*.module` in a
+root process -- the only redirect left is p11-kit's own compiled defaults.
+Making those defaults resolve to our anchors is therefore a packaging
+obligation, not something the generator can paper over at runtime.
 
 ## Pipeline
 
@@ -54,6 +86,7 @@ ships into `/etc`.
 pinned certdata.txt
   -> [splitter, build-time]      per-CA PEM anchors
   -> ship to /usr/share/ca-certs/{trusted,distrusted}
+     + p11-kit compat symlinks into the compiled trust_paths
   -> [generator, runtime/compose] p11-kit trust extract -> /var/lib/ca-trust
   -> consumers (openssl via /etc/ssl symlinks; gnutls/p11-kit direct)
 ```
@@ -142,6 +175,12 @@ gratuitous-Python guidance, not drift.
 The splitter output is staged to `/usr/share/ca-certs/{trusted,distrusted}`
 as ordinary package payload. No install-time code.
 
+Alongside it, `ca-certs` ships the four p11-kit compat symlinks and the two
+empty operator directories `/etc/ca-certs/{trusted,distrusted}`. The
+operator directories must exist, not merely be documented: a cert dropped
+into a directory no compat symlink points at is silently ignored by
+`trust extract`, which is the failure mode this layer exists to prevent.
+
 ### 4. Generator (runtime and compose)
 
 Consolidates the per-CA anchors into the consumable store. This stage runs
@@ -174,6 +213,21 @@ failure. The atomic-swap discipline (stage + fsync + rename) is why this is
 compiled (Rust), matching the workspace's atomic-write convention; it is
 not a job for a script. `generate` is idempotent: an unchanged source set
 yields byte-identical output and skips the swap.
+
+**How p11-kit gets pointed at the sources** depends on privilege and on
+`--root`, because p11-kit's own redirect mechanisms are not uniformly
+available:
+
+| Case | Redirect |
+|---|---|
+| root, live (`--root=/`) | none needed -- the compat symlinks make p11-kit's compiled defaults resolve to our anchors |
+| root, `--root DIR` | private mount namespace binding each staged source dir over its host counterpart |
+| non-root, `--root DIR` | transient `$XDG_CONFIG_HOME/pkcs11/modules/p11-kit-trust.module` with an explicit `paths=` |
+| non-root, live | refused -- the live store cannot be built unprivileged |
+
+The user-config row is unavailable as root by construction (see the
+compat-symlink section), which is precisely why the root rows depend on
+the shipped symlinks rather than on anything `ca-trust` writes.
 
 ### 5. Invocation -- the fixed trigger ruleset, not a scriptlet
 
@@ -252,17 +306,21 @@ in this doc:
   Fedora placeholders (`/etc/pki/ca-trust/source/** -> update-ca-trust`).
   Amend to `/usr/share/ca-certs/** -> ca-trust generate`. The ruleset is
   TUF-signed and RFC-governed (triggers.md); this is an RFC change.
-- **p11-kit recipe.** Built with fc43 `trust_paths=/etc/pki/ca-trust/
-  source:/usr/share/pki/ca-trust-source`. Align the trust module source
-  paths with this layout (`/usr/share/ca-certs:/etc/ca-certs`), or have
-  `ca-trust` pass sources explicitly. Verify `/usr/bin/trust` lands in the
-  package file list -- the entire runtime story depends on it. Recipe
-  change via the designer.
+- **p11-kit recipe.** Resolved without a p11-kit change. It stays built
+  with `trust_paths=/etc/pki/ca-trust/source:/usr/share/pki/ca-trust-source`;
+  `ca-certs` reaches those paths with the compat symlinks above. Rebuilding
+  p11-kit against `/usr/share/ca-certs:/etc/ca-certs` was considered and
+  rejected: it would still need the `anchors`/`blocklist` subdirectory
+  names (so it does not avoid a rename), and it moves a compiled-in
+  constant that `ca-trust` also hardcodes, splitting one fact across two
+  repos. Still open: verify `/usr/bin/trust` lands in the package file
+  list -- the entire runtime story depends on it.
 - **openssl recipe.** Stop shipping a real `/etc/ssl/certs` (above). Via
   the designer.
 - **ca-certs recipe.** New: pinned certdata source, the splitter
   (language per the open decision), install anchors to
-  `/usr/share/ca-certs/{trusted,distrusted}`. Via the designer.
+  `/usr/share/ca-certs/{trusted,distrusted}`, plus the p11-kit compat
+  symlinks and the empty operator directories. Via the designer.
 - **`ca-trust` helper.** New Rust project in its **own repo** (outside this
   workspace), released as a tarball and packaged through its own recipe --
   the same path as any upstream. Needed on any system that regenerates
@@ -278,6 +336,9 @@ in this doc:
 - **Generator:** p11-kit `trust extract` driven by the compiled `ca-trust`
   Rust helper, run on the deployed system (online) or during composition
   (prebaked). See stage 4.
+- **p11-kit reach:** compat symlinks from `ca-certs`, not a rebuilt
+  `trust_paths`. Our layout stays canonical; p11-kit stays stock. See the
+  compat-symlink section.
 - **`ca-trust` lives outside the urlinux workspace, in its own repo.** It
   is shipped *content*, not build *tooling*: a binary that runs on deployed
   systems, packaged through a recipe like any other upstream. We are its
@@ -290,6 +351,18 @@ in this doc:
 
 ## Open
 
-- None. Design settled; remaining work is the cross-component follow-ups
-  above (recipes via the designer, the triggers.md ruleset RFC, and the
-  `ca-trust` repo).
+- **Compat symlinks escape a `--root` bind (root + `--root` only).** In
+  that one case `ca-trust` bind-mounts the staged source dirs over their
+  host counterparts. The staged `anchors` symlink then resolves relative to
+  the bind target, i.e. to the *host* `/usr/share/ca-certs/trusted`, not
+  the staged tree's -- so a compose run against a staged tree would extract
+  the build host's anchors. The other three redirect cases are unaffected:
+  live root reads real host paths, and the unprivileged `--root` case names
+  the staged dirs in `paths=` so the relative symlinks stay inside the
+  staged tree. Fix belongs in `ca-trust` (bind the anchor content dirs too,
+  or resolve the symlinks before binding); it is that repo's call, filed
+  here so the compose path is not assumed correct.
+
+Otherwise design settled; remaining work is the cross-component follow-ups
+above (recipes via the designer, the triggers.md ruleset RFC, and the
+`ca-trust` repo).
