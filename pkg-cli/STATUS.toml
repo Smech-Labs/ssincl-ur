@@ -4,6 +4,34 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 80
 last_updated = "2026-07-23"
 notes = """
+2026-07-24: a repo's attested consume edge to an unconfigured repo no longer
+hard-fails the chain.
+
+`pkg upgrade` (and every chain-building command) died with
+  invalid argument: repo Common consumes Buildroot-3.4, which is not configured
+Common's provisional_pins.json attests consumes ["Base","Buildroot-3.4"];
+Buildroot-* is an INTERNAL build repo, never client-configured. build_chain
+overrode cfg.consumes with the whole attested edge and repos::order rejected
+the dangling Buildroot-3.4 (DanglingConsume) -- blocking upgrade/install/
+list --all entirely on a normal Base+Common client.
+
+Fix: new common::attested_among_configured() restricts the attested edge to
+repos the client actually configures before it feeds repos::order. Common's
+edge becomes ["Base"] -> chain "Common -> Base" as intended, Buildroot-3.4
+dropped. Returns None when nothing attested is configured, so the caller keeps
+the config's own consumes rather than blanking the edge. Applied at both
+attested-edge sites: build_chain (resolve/upgrade path) and ordered_repo_srcs
+(the repo_owners pin-attribution path). operator-authored repos.d consumes stay
+strictly validated (order() at dispatch); only the machine-derived attested
+edge is made tolerant.
+
+Tests: +1 unit (attested [Base, Buildroot-3.4] with {Base,Common} configured
+-> ["Base"]; edge naming only unconfigured repos -> None). Full pkg-cli suite
+green (79 unit + integration). Live vs /data Base+Common: chain builds
+"Common -> Base", the DanglingConsume error is gone.
+
+---
+
 2026-07-24: the "no package named X" error now names the repos searched.
 
 "in repo" read as if a single repo was consulted; a real system enables a

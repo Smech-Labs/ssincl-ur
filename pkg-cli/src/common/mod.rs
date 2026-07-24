@@ -291,11 +291,13 @@ pub fn build_chain(ctx: &Ctx, provisional: bool) -> Result<chain::RepoChain, Err
         // Re-order using each repo's OWN attested edge where it publishes one.
         // The repos know their layering; the local config is a fallback for
         // repos that do not declare it, and must not override a repo that does.
+        let configured_names: std::collections::BTreeSet<&str> =
+            ctx.configured.iter().map(|c| c.name.as_str()).collect();
         let mut cfgs = ctx.configured.clone();
         for cfg in &mut cfgs {
             if let Some((_, attested)) = built.iter().find(|(r, _)| r.name == cfg.name) {
-                if !attested.is_empty() {
-                    cfg.consumes = attested.clone();
+                if let Some(kept) = attested_among_configured(attested, &configured_names) {
+                    cfg.consumes = kept;
                 }
             }
         }
@@ -354,6 +356,23 @@ fn read_pins(path: &std::path::Path) -> Option<chain::Pins> {
     chain::parse_pins(&std::fs::read(path).ok()?)
 }
 
+/// An attested consume edge restricted to repos the client actually configures.
+///
+/// A repo attests its full build-time layering, which names internal repos the
+/// client never installs from (Common attests it consumes `Buildroot-3.4`, a
+/// build-only repo). Chain ordering only concerns configured repos, so a
+/// dangling attested edge is dropped rather than being a fatal client
+/// misconfiguration. Returns `None` when nothing attested is configured, so the
+/// caller keeps the config's own consumes instead of blanking the edge.
+fn attested_among_configured(
+    attested: &[String],
+    configured: &std::collections::BTreeSet<&str>,
+) -> Option<Vec<String>> {
+    let kept: Vec<String> =
+        attested.iter().filter(|c| configured.contains(c.as_str())).cloned().collect();
+    (!kept.is_empty()).then_some(kept)
+}
+
 /// Where one repo's pins live, without loading its manifests.
 enum RepoSrc {
     Local(std::path::PathBuf),
@@ -401,11 +420,13 @@ fn ordered_repo_srcs(ctx: &Ctx) -> Result<Vec<(String, RepoSrc)>, Error> {
     }
 
     if !ctx.configured.is_empty() {
+        let configured_names: std::collections::BTreeSet<&str> =
+            ctx.configured.iter().map(|c| c.name.as_str()).collect();
         let mut cfgs = ctx.configured.clone();
         for cfg in &mut cfgs {
             let attested = src_consumes(&src_of_cfg(cfg)?);
-            if !attested.is_empty() {
-                cfg.consumes = attested;
+            if let Some(kept) = attested_among_configured(&attested, &configured_names) {
+                cfg.consumes = kept;
             }
         }
         let ordered = repos::order(cfgs).map_err(|e| Error::InvalidArg(e.to_string()))?;
@@ -651,6 +672,26 @@ mod tests {
             configured: Vec::new(),
             json: false,
         }
+    }
+
+    #[test]
+    fn attested_edge_drops_unconfigured_repos() {
+        let configured: std::collections::BTreeSet<&str> = ["Base", "Common"].into_iter().collect();
+        // Common attests [Base, Buildroot-3.4]; Buildroot is build-only and
+        // never client-configured, so it is dropped and Base is kept.
+        assert_eq!(
+            attested_among_configured(
+                &["Base".to_string(), "Buildroot-3.4".to_string()],
+                &configured,
+            ),
+            Some(vec!["Base".to_string()])
+        );
+        // An edge naming only unconfigured repos yields None so the caller
+        // keeps the config's own consumes rather than blanking the edge.
+        assert_eq!(
+            attested_among_configured(&["Buildroot-3.4".to_string()], &configured),
+            None
+        );
     }
 
     #[test]
