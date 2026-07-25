@@ -3821,6 +3821,7 @@ fn federated_fixture(base_url: &str) -> (Fixture, std::path::PathBuf) {
             watch_upstream: false,
             watch_cve: false,
             watch_bump: false,
+            scratch_floor: false,
             name: "Remote".into(),
             url: Some(base_url.to_string()),
             trust_root_path: anchor.clone(),
