@@ -303,7 +303,16 @@ fn load_canonical(pkgs_root: &Path, idx: &mut RepoIndex) -> Result<(), Error> {
             } else if file_type.is_file()
                 && path.file_name().and_then(|s| s.to_str()) == Some("pkg-meta")
             {
-                idx.insert(read_manifest(&path)?);
+                // A single malformed manifest must not brick every command that
+                // walks history: a long-superseded ca-trust build with a typo'd
+                // homepage took out the whole local path this way. Skip it with
+                // a loud warning and index the rest -- the current-set path
+                // (load_from_pins) never reads it, so only history walks land
+                // here, and a superseded bad build is exactly what to skip.
+                match read_manifest(&path) {
+                    Ok(m) => idx.insert(m),
+                    Err(e) => eprintln!("warning: skipping unreadable manifest {}: {e}", path.display()),
+                }
             }
         }
     }
@@ -391,6 +400,28 @@ mod tests {
         let idx = load(tmp.path()).unwrap();
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
         assert!(idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"));
+    }
+
+    #[test]
+    fn load_skips_a_malformed_manifest_and_indexes_the_rest() {
+        // One long-superseded build has a typo'd homepage (the ca-trust class);
+        // it must not brick the whole history walk. The valid build stays
+        // visible; the bad one is skipped, and load() still succeeds.
+        let tmp = tempfile::tempdir().unwrap();
+        let good = fixture("libfoo", "1.2.0");
+        write_canonical(tmp.path(), &good);
+        // A malformed pkg-meta at a plausible canonical path.
+        let bad_dir = tmp
+            .path()
+            .join("pkgs/libfoo/bin/1.1.0/4/x86_64");
+        std::fs::create_dir_all(&bad_dir).unwrap();
+        std::fs::write(bad_dir.join("pkg-meta"), b"this is not valid toml : : :").unwrap();
+
+        let idx = load(tmp.path()).unwrap();
+        let id = pkg_resolve::PackageId::new("libfoo", "bin");
+        let versions: Vec<&str> =
+            idx.candidates(&id).iter().map(|m| m.package.version.as_str()).collect();
+        assert_eq!(versions, ["1.2.0"], "good build indexed, malformed one skipped");
     }
 
     #[test]

@@ -602,20 +602,23 @@ fn remote_index_one(
         .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
     let mut idx = pkg_resolve::RepoIndex::new();
     let mut tally = verbose::Tally::default();
+    // A single malformed manifest must not brick a whole remote index build
+    // (the ca-trust homepage-typo class): skip it with a loud warning and index
+    // the rest, matching the local `load_canonical` walk.
     let parse_into = |idx: &mut pkg_resolve::RepoIndex,
                       tally: &mut verbose::Tally,
                       key: &str,
                       bytes: &[u8]| {
         let t = std::time::Instant::now();
-        let manifest = pkg_format::parse(bytes).map_err(|e| Error::Manifest {
-            path: std::path::PathBuf::from(key),
-            source: Box::new(e),
-        })?;
-        tally.parse += t.elapsed();
-        tally.bytes += bytes.len() as u64;
-        tally.count += 1;
-        idx.insert(manifest);
-        Ok::<(), Error>(())
+        match pkg_format::parse(bytes) {
+            Ok(manifest) => {
+                tally.parse += t.elapsed();
+                tally.bytes += bytes.len() as u64;
+                tally.count += 1;
+                idx.insert(manifest);
+            }
+            Err(e) => eprintln!("warning: skipping unreadable manifest {key}: {e}"),
+        }
     };
     if include_history {
         // archive.json is the full history (a superset of the current
@@ -629,7 +632,7 @@ fn remote_index_one(
                 .fetch_archived_bytes(&archive, key)
                 .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
             tally.fetch += t.elapsed();
-            parse_into(&mut idx, &mut tally, key, &bytes)?;
+            parse_into(&mut idx, &mut tally, key, &bytes);
         }
     } else {
         for key in view.pkg_meta_keys() {
@@ -638,7 +641,7 @@ fn remote_index_one(
                 .fetch_target_bytes(&view, key)
                 .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
             tally.fetch += t.elapsed();
-            parse_into(&mut idx, &mut tally, key, &bytes)?;
+            parse_into(&mut idx, &mut tally, key, &bytes);
         }
     }
     verbose::log(1, tally.render(&format!("repo {url}")));

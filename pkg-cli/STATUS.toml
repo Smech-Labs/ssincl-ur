@@ -4,6 +4,37 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 80
 last_updated = "2026-07-25"
 notes = """
+2026-07-25: one malformed manifest no longer bricks a history walk (the
+ca-trust homepage-typo wedge).
+
+`pkg install bash=5.2-12` (any `=version`) aborted with "invalid meta field
+homepage: must be an absolute http:// or https:// URL" pointing at a
+long-superseded ca-trust build (Common ca-trust/bin+debug 1.1.0-4 and 1.1.0-5
+carry `https:/codeberg.org` -- single slash; fixed at 1.1.0-6, current 1.2.1-1).
+The `=version` path uses repo_index_for_history, a FULL-tree walk that parses
+every superseded N-V-R, so one bad manifest killed every history command. The
+current-only path already dodged this via load_from_pins (reads only pinned
+builds).
+
+Fix: the full-tree walks now SKIP-AND-WARN a single unreadable manifest instead
+of aborting. common/repo.rs::load_canonical eprintln!s "warning: skipping
+unreadable manifest <path>: <err>" and indexes the rest; common/mod.rs::
+remote_index_one's parse_into does the same for the TUF/archive history fetch.
+Loud (always to stderr), never silent -- a superseded malformed build is
+exactly what to skip; a malformed CURRENT build still surfaces via the warning
+while the client stays usable. Directory-structure I/O errors stay fatal.
+
+Verified live vs /data/repo/Common: `install btop=0.0.1 --dry-run` skips all
+four ca-trust 1.1.0-4/5 bin+debug manifests with warnings and completes
+resolution (was: hard abort). Tests: +1 unit (load skips a malformed pkg-meta,
+indexes the valid sibling). Full pkg-cli suite green (88 unit + integration).
+
+Data cleanup still available (optional, via designer): prune the 4 superseded
+malformed ca-trust manifests from Common. No longer urgent -- the client
+tolerates them.
+
+---
+
 2026-07-25: `pkg repair` -- restore an installed package's drifted files from
 its payload, and `pkg verify` now recommends it on failure.
 
