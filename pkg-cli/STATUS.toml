@@ -4,6 +4,43 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 80
 last_updated = "2026-07-25"
 notes = """
+2026-07-25: provenance works OOTB on a thin client -- name input everywhere
+plus fetch-on-demand from the repo server.
+
+Two parts. (1) verify + download-sources now take an installed NAME or a path
+via resolve_target, matching rebuild (was: pkg-meta PATH only, so `verify sed`
+died "I/O at sed: No such file"). (2) The whole provenance flow reads a
+/data/repo-shaped tree the thin client does not mirror locally; it now fetches
+on demand.
+
+Fetch layer (cmd/provenance.rs): a `Fetcher { tree_root, base_url }` maps any
+path under tree_root to `<base_url>/<rel>` and GETs it over plain HTTP (ureq --
+already a workspace dep and rust-ureq is packaged, so NO new Model R external)
+into a local cache on a read miss. Plain HTTP is sound because provenance is
+self-verifying (stub->record sha, signed record, inputs hash-checked, output
+bound by payload hash). Installed as a per-command thread-local (FETCHER +
+FetcherGuard) so the many free-function read sites need no signature churn; the
+read/read_to_string/read_manifest helpers fetch-on-miss, and the direct
+std::fs::read input/source sites were routed through them. ensure_fetched only
+fetches ABSENT paths UNDER tree_root, so rebuild's scratch/work reads fall
+through to normal fs.
+
+resolve_target: local-first (server host / mirrored client), else derive the
+server tree from repos.d -- split_repo_url(url) = (base, name), e.g.
+http://h:8082/Common -> ("http://h:8082","Common") -- set tree_root =
+<state_root>/provenance-cache, root = tree_root/<name>, and PROBE each
+configured repo for the anchor pkg-meta; the one that serves it is the
+publisher and its base also reaches sibling INPUT repos (incl. client-invisible
+Buildroot-* at base/Buildroot-X). rebuild's input sysroot + recipe bundle
+stream from the server the same way -- but rebuild still needs ROOT for the
+sandbox (rootless rebuild is a separate pkg-sandbox piece, still open).
+
+Verified: URL mapping curl-confirmed against live :8082 (serves /Common/...);
+unit tests split_repo_url, read-fetches-on-miss (tiny_http), read-skips-
+outside-tree. Full suite green (172). Ships in the next tagged release.
+
+---
+
 2026-07-25: one malformed manifest no longer bricks a history walk (the
 ca-trust homepage-typo wedge).
 

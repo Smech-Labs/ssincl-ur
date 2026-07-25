@@ -12,13 +12,13 @@
 //! each input resolves against the sibling repo named on the `InputRef`,
 //! under the parent of the global `--repo` root.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
 use crate::cli::{ProvDownloadSourcesArgs, ProvRebuildArgs, ProvVerifyArgs};
 use crate::cmd::{Ctx, Error};
-use crate::common::repo;
 
 /// A provenance record whose signature and output-binding to a specific
 /// pkg-meta have already been checked. The shared trust prologue of
@@ -35,7 +35,7 @@ struct VerifiedRecord {
 
 fn load_verified_record(root: &Path, meta_path: &Path) -> Result<VerifiedRecord, Error> {
     // The target whose provenance we are anchoring on.
-    let manifest = repo::read_manifest(meta_path)?;
+    let manifest = read_manifest(meta_path)?;
     let p = &manifest.package;
 
     // 1. Stub beside the pkg-meta -> record sha.
@@ -106,8 +106,9 @@ fn load_verified_record(root: &Path, meta_path: &Path) -> Result<VerifiedRecord,
 }
 
 pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
-    let root = &ctx.repo_dir;
-    let meta_path = &resolve_target(ctx, &args.target)?;
+    let target = resolve_target(ctx, &args.target)?;
+    let root = &target.root;
+    let meta_path = &target.meta_path;
 
     let VerifiedRecord {
         manifest,
@@ -125,7 +126,7 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
 
         // Payload blob (content-addressed under the input's repo).
         match repo_layout::data_path(&input_root, &input.payload_sha256) {
-            Ok(dp) => match std::fs::read(&dp) {
+            Ok(dp) => match read(&dp) {
                 Ok(bytes) => {
                     let got = sha256_hex(&bytes);
                     if got != input.payload_sha256 {
@@ -162,7 +163,7 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
             input.release as u64,
             &input.arch,
         );
-        match std::fs::read(&mp) {
+        match read(&mp) {
             Ok(bytes) => {
                 let got = sha256_hex(&bytes);
                 if got != input.manifest_sha256 {
@@ -298,9 +299,10 @@ fn source_attestation_lines(sources: &[pkg_format::provenance::SourceEntry]) -> 
 /// `verify`/`rebuild` (the `sources/` tree is not a TUF target; a remote fetch
 /// path is future work).
 pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), Error> {
-    let root = &ctx.repo_dir;
-    let meta_path = resolve_target(ctx, &args.target)?;
-    let VerifiedRecord { record, record_sha, .. } = load_verified_record(root, &meta_path)?;
+    let target = resolve_target(ctx, &args.target)?;
+    let root = &target.root;
+    let meta_path = &target.meta_path;
+    let VerifiedRecord { record, record_sha, .. } = load_verified_record(root, meta_path)?;
 
     // The source shas the record attests: the schema-3 [[source]] list, or the
     // single primary for legacy records that predate it.
@@ -332,7 +334,7 @@ pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), 
     for (name, sha) in &sources {
         let blob_path = repo_layout::sources_path(root, sha)
             .map_err(|e| prov(format!("sources path for {sha}: {e}")))?;
-        let bytes = std::fs::read(&blob_path).map_err(|_| {
+        let bytes = read(&blob_path).map_err(|_| {
             prov(format!(
                 "source {} MISSING from sources/ ({})",
                 abbrev(sha),
@@ -406,32 +408,47 @@ pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), 
 /// synthesized here. A rebuild that diverges only on passwd/group-reading
 /// output should be read with that one gap in mind rather than trusted as a
 /// definitive non-repro.
-/// Resolve the rebuild target to a local pkg-meta path. A `target` naming an
-/// existing file is that pkg-meta directly; otherwise it is an installed
-/// package NAME, and we locate its current build's pkg-meta in `--repo` from
-/// the installed N-V-R -- the client already knows what version it runs.
-fn resolve_target(ctx: &Ctx, target: &str) -> Result<PathBuf, Error> {
+/// A resolved provenance target: the repo `root` to anchor path building on,
+/// the target `meta_path`, and (for a remote target) the fetcher guard whose
+/// lifetime keeps on-demand fetching live for the command.
+struct Target {
+    root: PathBuf,
+    meta_path: PathBuf,
+    _guard: Option<FetcherGuard>,
+}
+
+/// Resolve `target` to a pkg-meta plus the repo root to read provenance under.
+/// An existing file is that pkg-meta directly. Otherwise `target` is an
+/// installed package NAME: its current build's pkg-meta is located from the
+/// installed N-V-R -- first locally under `--repo` (the server host, or a
+/// client that mirrored it), else fetched on demand from a configured repo
+/// server into a local cache tree. Any output of a build shares one provenance
+/// record, so the preferred installed subpkg (`bin` first) is a fine anchor.
+fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
     let as_path = Path::new(target);
     if as_path.is_file() {
-        return Ok(as_path.to_path_buf());
+        return Ok(Target {
+            root: ctx.repo_dir.clone(),
+            meta_path: as_path.to_path_buf(),
+            _guard: None,
+        });
     }
 
     let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-    // Any output of the build shares one provenance record, so the first
-    // installed subpkg of this name whose pkg-meta + stub exist locally is a
-    // fine anchor. Prefer `bin` for a stable, human-expected choice.
-    let mut installed: Vec<(&str, &pkg_format::Manifest)> = state
+    let mut installed: Vec<(String, pkg_format::Manifest)> = state
         .list()
         .filter(|(id, _)| id.name == target)
-        .map(|(id, m)| (id.subpkg.as_str(), m))
+        .map(|(id, m)| (id.subpkg.clone(), m.clone()))
         .collect();
     if installed.is_empty() {
         return Err(Error::Resolve(format!(
             "{target} is not an existing pkg-meta path and not an installed package name"
         )));
     }
-    installed.sort_by_key(|(sub, _)| (*sub != "bin", *sub));
-    for (subpkg, m) in installed {
+    installed.sort_by_key(|(sub, _)| (sub != "bin", sub.clone()));
+
+    // Local first.
+    for (subpkg, m) in &installed {
         let p = &m.package;
         let meta = repo_layout::pkgs_path(
             &ctx.repo_dir,
@@ -442,14 +459,64 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<PathBuf, Error> {
             &p.arch,
         );
         if meta.is_file() && meta.with_file_name("provenance.toml").is_file() {
-            return Ok(meta);
+            return Ok(Target { root: ctx.repo_dir.clone(), meta_path: meta, _guard: None });
         }
     }
+
+    // Remote: fetch from a configured repo server on demand. Probe each repo
+    // (Base/Common/...) for the anchor pkg-meta; the one that serves it is the
+    // publisher, and its base URL also reaches the sibling input repos.
+    let (subpkg, m) = &installed[0];
+    let p = &m.package;
+    let tree_root = ctx.state_root.join("provenance-cache");
+    let mut tried = Vec::new();
+    for cfg in &ctx.configured {
+        let Some(url) = cfg.url.as_deref() else { continue };
+        let (base, name) = split_repo_url(url);
+        if name.is_empty() {
+            continue;
+        }
+        tried.push(name.clone());
+        let root = tree_root.join(&name);
+        let meta_path = repo_layout::pkgs_path(
+            &root,
+            &p.name,
+            subpkg,
+            &p.version,
+            p.release.into(),
+            &p.arch,
+        );
+        let guard = set_fetcher(Fetcher { tree_root: tree_root.clone(), base_url: base });
+        if read(&meta_path).is_ok() {
+            return Ok(Target { root, meta_path, _guard: Some(guard) });
+        }
+        // guard drops here, clearing the fetcher before the next probe.
+    }
+
     Err(Error::Resolve(format!(
-        "installed {target}: no pkg-meta with a provenance.toml stub found under {} \
-         at the installed N-V-R",
-        ctx.repo_dir.display()
+        "installed {target}: pkg-meta not found locally under {} nor served by any configured \
+         repo ({}) at {}/{} {}-{}.{}",
+        ctx.repo_dir.display(),
+        if tried.is_empty() { "none with a url".to_string() } else { tried.join(", ") },
+        p.name,
+        subpkg,
+        p.version,
+        p.release,
+        p.arch
     )))
+}
+
+/// Split a repo root URL into `(base, repo-name)` -- `http://h:8082/Common` ->
+/// `("http://h:8082", "Common")`. A URL with no repo-name path segment yields
+/// an empty name (the caller skips it).
+fn split_repo_url(url: &str) -> (String, String) {
+    let trimmed = url.trim_end_matches('/');
+    match trimmed.rsplit_once('/') {
+        Some((base, name)) if base.contains("://") && !name.is_empty() => {
+            (base.to_string(), name.to_string())
+        }
+        _ => (trimmed.to_string(), String::new()),
+    }
 }
 
 /// Load the recipe tree the record pins by content address: read the bundle
@@ -484,13 +551,15 @@ fn load_recipe_from_bundle(
 }
 
 pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
-    let root = &ctx.repo_dir;
     // Target is a pkg-meta PATH when it names an existing file, else an
-    // installed package NAME whose current build we locate in --repo. The
-    // latter is what makes `pkg provenance rebuild bash` work: the client
-    // already knows bash's installed N-V-R.
-    let meta_path = resolve_target(ctx, &args.target)?;
-    let meta_path = &meta_path;
+    // installed package NAME whose build we locate -- locally under --repo, or
+    // fetched on demand from a configured repo server. That is what makes
+    // `pkg provenance rebuild bash` work: the client already knows bash's
+    // installed N-V-R, and the input sysroot + recipe bundle stream from the
+    // server as needed.
+    let target = resolve_target(ctx, &args.target)?;
+    let root = &target.root;
+    let meta_path = &target.meta_path;
 
     let VerifiedRecord {
         manifest: _,
@@ -1097,7 +1166,94 @@ fn prov(msg: String) -> Error {
     Error::Provenance(msg)
 }
 
+// ---- fetch-on-demand -------------------------------------------------------
+//
+// Provenance reads a `/data/repo`-shaped tree: the target pkg-meta, its stub,
+// the signed record, and every pinned input's pkg-meta + payload blob in its
+// (possibly internal `Buildroot-*`) repo. A thin client has none of that
+// locally. A `Fetcher` mirrors the server tree on demand: any path under
+// `tree_root` maps to `<base_url>/<path relative to tree_root>` and is fetched
+// over plain HTTP into the local cache on a read miss. Plain HTTP is sound here
+// because provenance is self-verifying -- the stub names the record sha, the
+// record is signed, inputs are hash-checked, and the output is bound by payload
+// hash, so a tampered fetch fails those checks. The fetcher is a per-command
+// thread-local so the many free-function read sites need no signature churn.
+
+struct Fetcher {
+    tree_root: PathBuf,
+    base_url: String,
+}
+
+impl Fetcher {
+    fn fetch_into(&self, path: &Path) -> Result<(), Error> {
+        let rel = path.strip_prefix(&self.tree_root).map_err(|_| {
+            prov(format!("path {} is outside the provenance cache root", path.display()))
+        })?;
+        let rel_url = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        let url = format!("{}/{}", self.base_url.trim_end_matches('/'), rel_url);
+        let bytes = fetch_bytes(&url)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| Error::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        std::fs::write(path, &bytes).map_err(|source| Error::Io {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+}
+
+thread_local! {
+    static FETCHER: std::cell::RefCell<Option<Fetcher>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Install a fetcher for the current command; the returned guard clears it on
+/// drop so the thread-local never leaks past one invocation.
+struct FetcherGuard;
+
+fn set_fetcher(f: Fetcher) -> FetcherGuard {
+    FETCHER.with(|slot| *slot.borrow_mut() = Some(f));
+    FetcherGuard
+}
+
+impl Drop for FetcherGuard {
+    fn drop(&mut self) {
+        FETCHER.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+/// If a fetcher is installed and `path` is an absent file UNDER the cache tree,
+/// fetch it. Paths outside the tree (scratch sysroot, work dir) are left to the
+/// natural filesystem read, so rebuild's non-repo reads are unaffected.
+fn ensure_fetched(path: &Path) -> Result<(), Error> {
+    if path.exists() {
+        return Ok(());
+    }
+    FETCHER.with(|slot| match slot.borrow().as_ref() {
+        Some(f) if path.starts_with(&f.tree_root) => f.fetch_into(path),
+        _ => Ok(()),
+    })
+}
+
+fn fetch_bytes(url: &str) -> Result<Vec<u8>, Error> {
+    let resp = ureq::get(url)
+        .call()
+        .map_err(|e| prov(format!("fetch {url}: {e}")))?;
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .read_to_end(&mut buf)
+        .map_err(|source| Error::Io { path: PathBuf::from(url), source })?;
+    Ok(buf)
+}
+
 fn read(path: &Path) -> Result<Vec<u8>, Error> {
+    ensure_fetched(path)?;
     std::fs::read(path).map_err(|source| Error::Io {
         path: path.to_path_buf(),
         source,
@@ -1105,9 +1261,21 @@ fn read(path: &Path) -> Result<Vec<u8>, Error> {
 }
 
 fn read_to_string(path: &Path) -> Result<String, Error> {
+    ensure_fetched(path)?;
     std::fs::read_to_string(path).map_err(|source| Error::Io {
         path: path.to_path_buf(),
         source,
+    })
+}
+
+/// Fetching manifest read: like [`repo::read_manifest`] but pulls the pkg-meta
+/// from the repo server first when a fetcher is installed and the file is
+/// absent.
+fn read_manifest(path: &Path) -> Result<pkg_format::Manifest, Error> {
+    let bytes = read(path)?;
+    pkg_format::parse(&bytes).map_err(|e| Error::Manifest {
+        path: path.to_path_buf(),
+        source: Box::new(e),
     })
 }
 
@@ -1274,6 +1442,68 @@ mod tests {
             matches!(&err, Error::Provenance(m) if m.contains("INCOMPLETE") && m.contains("corrupt")),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn split_repo_url_derives_base_and_name() {
+        assert_eq!(
+            split_repo_url("http://h:8082/Common"),
+            ("http://h:8082".into(), "Common".into())
+        );
+        assert_eq!(
+            split_repo_url("https://repo.example.com/Base/"),
+            ("https://repo.example.com".into(), "Base".into())
+        );
+        // No repo-name segment -> empty name (caller skips it), never a broken
+        // split of the scheme's `//`.
+        assert_eq!(split_repo_url("http://h:8082").1, "");
+    }
+
+    #[test]
+    fn read_fetches_a_missing_file_under_the_cache_tree() {
+        use tiny_http::{Response, Server};
+        let tmp = tempfile::tempdir().unwrap();
+        let tree_root = tmp.path().join("provenance-cache");
+        let body = b"served-record-bytes".to_vec();
+
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let served = body.clone();
+        let handle = std::thread::spawn(move || {
+            if let Ok(req) = server.recv() {
+                // Path maps <tree_root>/Common/provenance/ab/cd/abcd ->
+                // <base>/Common/provenance/ab/cd/abcd.
+                assert_eq!(req.url(), "/Common/provenance/ab/cd/abcd");
+                let _ = req.respond(Response::from_data(served.clone()));
+            }
+        });
+
+        let _guard = set_fetcher(Fetcher {
+            tree_root: tree_root.clone(),
+            base_url: format!("http://127.0.0.1:{port}"),
+        });
+        let target = tree_root.join("Common/provenance/ab/cd/abcd");
+        assert!(!target.exists());
+        let got = read(&target).expect("miss under the tree fetches from the server");
+        assert_eq!(got, body);
+        // Cached on disk for the next read.
+        assert_eq!(std::fs::read(&target).unwrap(), body);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn read_does_not_fetch_paths_outside_the_cache_tree() {
+        // A fetcher is set, but a read of an absent path OUTSIDE tree_root (a
+        // scratch/work path) must fall through to a normal filesystem error,
+        // never an HTTP attempt.
+        let tmp = tempfile::tempdir().unwrap();
+        let _guard = set_fetcher(Fetcher {
+            tree_root: tmp.path().join("cache"),
+            base_url: "http://127.0.0.1:1/unused".into(),
+        });
+        let outside = tmp.path().join("work/scratch/file");
+        let err = read(&outside).unwrap_err();
+        assert!(matches!(err, Error::Io { .. }), "{err:?}");
     }
 
     /// Build + sign a record binding `out_meta`, pinning one source, write its
