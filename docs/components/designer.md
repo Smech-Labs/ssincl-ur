@@ -525,9 +525,16 @@ CREATE TABLE targets (
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
     recipe_path   TEXT,                     -- (0002) per-target recipe dir for ad-hoc seeds
-    origin        TEXT NOT NULL DEFAULT 'operator',  -- (0014) who/what created the target
-                                            -- (operator | watcher bump | dep-expansion);
-                                            -- refreshed on re-open, read by the proposal rationale builder
+    origin        TEXT NOT NULL DEFAULT 'operator',  -- (0014) who/what created the target:
+                                            -- operator | upstream-watcher | cve-watcher
+                                            -- | abi | converger
+    cause         TEXT,                     -- (0021) why: the origin-specific fact --
+                                            -- CVE ids, the ABI capability vector, the
+                                            -- consumer a dep was expanded for. NULL where
+                                            -- the origin needs no qualifier.
+                                            -- origin + cause are one fact: both are
+                                            -- refreshed together on a re-open, and the
+                                            -- proposal rationale leads with them
     UNIQUE(closure_id, name)
 );
 
@@ -556,7 +563,15 @@ CREATE TABLE proposals (
     id                  TEXT PRIMARY KEY,
     target_id           TEXT NOT NULL REFERENCES targets(id),
     winning_attempt_id  TEXT NOT NULL REFERENCES attempts(id),
-    rationale           TEXT NOT NULL,      -- designer's summary
+    rationale           TEXT NOT NULL,      -- one line, facts first (it renders
+                                            -- ellipsized in a review table cell):
+                                            --   Origin: <ORIGIN>[ <cause>]; <name> <from>
+                                            --   -> <to>; <closure>[; rules: <slugs>]
+                                            -- Origin + cause come from the target row;
+                                            -- the version vector is derived at proposal
+                                            -- time from what the canonical registry ships
+                                            -- vs what the attempt built, never from a
+                                            -- producer's claim
     state               TEXT NOT NULL,      -- pending | approved | rejected | withdrawn
     created_at          TEXT NOT NULL,
     decided_at          TEXT,
