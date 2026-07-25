@@ -52,6 +52,7 @@ members = [
     "pkg-payload",
     "pkg-resolve",
     "pkg-sandbox",
+    "pkg-set",
     "pkg-sign",
     "pkg-state",
     "pkg-strip",
