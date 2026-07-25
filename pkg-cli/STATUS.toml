@@ -1,9 +1,41 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
-progress_pct = 80
+progress_pct = 82
 last_updated = "2026-07-25"
 notes = """
+2026-07-25: package sets consumer side (docs/design/package-sets.md #3).
+
+Three slices landed. (1) Chain reads each repo's ungated metadata/sets.json
+(local file, or a hash-pinned TUF target beside pins); RepoChain::merged_sets
+unions same-named sets across the chain (contributors -- the inverse of the pin
+shadow rule). New `pkg set list` and `pkg set show +name` (union membership,
+per-member contributing repo, resolved N-V-R or "held"). Accepts +name with or
+without the sigil; rejects +set@repo.
+
+(2) `+name` is now a spec anywhere a package spec is: install, compose --closure
+(all four backends), bundle --closure. Shared expand_set_specs (common/sets.rs,
+pure core expand_against_chain) unions + expands nested +refs + flattens to
+names + resolves via the pins chain. A held member (no repo pins it) is reported
++ skipped for install, fatal for compose/bundle. Unknown set = hard error.
+
+(3) Selection roots (pkg-state Roots). install records set/package roots incl.
+the mark-manual valve (naming an installed dep promotes it). New `pkg autoremove`
+= converge sweep remove = installed - closure(roots) via pkg_resolve::orphans.
+Two guards: an unresolvable set root HOLDS the whole converge (nothing removed);
+an empty roots set is "nothing to converge against", never "orphan everything".
+`pkg remove +name` drops the set root then sweeps (dry-run previews against the
+post-drop set); `pkg remove <pkg>` also drops its package root (plain remove
+still does not prune).
+
+Verified live vs /data/repo Common: set list/show over the published sets.json;
+autoremove empty/hold guards. Tests: pkg-set/state/resolve consumed read-only;
+new unit tests (chain merged_sets, common/sets.rs, common/roots.rs, cmd/set.rs)
++ tests/sets.rs e2e through the real binary. Help snapshots + set/autoremove
+help tomls added. Full pkg-cli suite green (115 unit + integration).
+
+---
+
 2026-07-25: `pkg remove --cascade` -- remove a package and its reverse-dep
 closure.
 
