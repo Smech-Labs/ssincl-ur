@@ -5,10 +5,22 @@ use crate::cli::InstallArgs;
 use crate::cmd::{Ctx, Error};
 use crate::common::{
     current_repo, payload_store_for, refuse_ambiguous, repo_index_for_history, repo_labels,
-    subpkg::expand_goals,
+    sets::expand_set_specs, subpkg::expand_goals,
 };
 
 pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
+    // A `+name` set reference expands to its chain-wide member package names
+    // before the ordinary spec pipeline runs. A member no repo pins is held
+    // and reported here; interactive install proceeds with the rest.
+    let expansion = expand_set_specs(ctx, &args.specs)?;
+    if !expansion.held.is_empty() {
+        eprintln!(
+            "held (no repo in the chain pins these set members): {}",
+            expansion.held.join(", ")
+        );
+    }
+    let specs = expansion.specs;
+
     // An explicit version (`name=x`) may target a superseded N-V-R that is no
     // longer current -- fold history so it resolves. Plain `install name` stays
     // on the bounded current set (the hot path): the named pointer, or a loud
@@ -18,13 +30,13 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     // name means every runtime subpkg the repo carries and only the index
     // knows which those are.
     let repos = repo_labels(ctx);
-    let (goals, repo_idx) = if args.specs.iter().any(|s| s.contains('=')) {
+    let (goals, repo_idx) = if specs.iter().any(|s| s.contains('=')) {
         let idx = repo_index_for_history(ctx)?;
-        let goals = expand_goals(&idx, &args.specs, &repos, &ctx.include_subpkgs)?;
+        let goals = expand_goals(&idx, &specs, &repos, &ctx.include_subpkgs)?;
         (goals, idx)
     } else {
         let cr = current_repo(ctx)?;
-        let goals = expand_goals(&cr.index, &args.specs, &repos, &ctx.include_subpkgs)?;
+        let goals = expand_goals(&cr.index, &specs, &repos, &ctx.include_subpkgs)?;
         for g in &goals {
             if let Goal::Install(spec) = g {
                 refuse_ambiguous(&cr, &spec.id)?;

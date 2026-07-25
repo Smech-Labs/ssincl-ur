@@ -10,12 +10,22 @@ use pkg_tar::{Closure, Sha256, TufSnapshot};
 use crate::cli::{BundleCreateArgs, BundleInstallArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::repo;
+use crate::common::sets::expand_set_specs;
 use crate::common::subpkg::expand_goals;
 use crate::common::store::FilesystemStore;
 
 pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     let repo_idx = repo::load(&ctx.repo_dir)?;
-    let goals: Vec<Goal> = expand_goals(&repo_idx, &args.closure, &crate::common::repo_labels(ctx), &[])?;
+    // Expand `+name` set references. An offline bundle must be complete, so a
+    // held member (no repo pins it) is fatal, as for compose.
+    let expansion = expand_set_specs(ctx, &args.closure)?;
+    if !expansion.held.is_empty() {
+        return Err(Error::Bundle(format!(
+            "set member(s) no repo in the chain pins: {}",
+            expansion.held.join(", ")
+        )));
+    }
+    let goals: Vec<Goal> = expand_goals(&repo_idx, &expansion.specs, &crate::common::repo_labels(ctx), &[])?;
     let resolved = Resolver::from_repo(&repo_idx)
         .resolve(&goals)
         .map_err(|e| Error::Resolve(e.to_string()))?;
