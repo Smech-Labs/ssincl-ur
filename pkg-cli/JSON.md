@@ -139,6 +139,57 @@ empty set is `"packages": []`, exit 0.
 }
 ```
 
+## `pkg set list`
+
+```
+{
+  "ok": true,
+  "sets": [
+    { "name": "<set>", "description": null | "<text>", "member_count": <usize> },
+    ...
+  ]
+}
+```
+
+Every set name published across the repo chain (the union of each repo's
+`metadata/sets.json`), sorted by name. `description` is the highest-precedence
+repo's value; `member_count` is the number of direct members before nested
+`+ref` expansion. An empty chain is `"sets": []`, exit 0.
+
+## `pkg set show +<name>`
+
+```
+{
+  "ok": true,
+  "set": "<name>",
+  "description": null | "<text>",
+  "defined_in": [ "<repo>", ... ],
+  "members": [
+    { "member": "<pkg>",    "kind": "package", "from": ["<repo>", ...], "resolves_to": <resolution> },
+    { "member": "+<child>", "kind": "set",     "from": ["<repo>", ...] },
+    { "member": "<raw>",    "error": "<msg>" }
+  ],
+  "expanded":   [ "<pkg>", ... ],
+  "unresolved": null | "<error>"
+}
+```
+
+`set` is the bare name (the `+` sigil is stripped). `defined_in` is every chain
+repo that contributes the set. `members` is the direct (un-expanded) member
+list in union order; each carries `from` (the repos that listed it) and, for a
+package, a `resolves_to`:
+
+```
+{ "state": "pinned",   "repo": "<repo>", "version": "<ver>", "release": <u32> }
+{ "state": "unpinned", "repo": "<repo>" }
+{ "state": "held" }                                # no repo in the chain pins it
+```
+
+`expanded` is the flat package-name closure with nested `+refs` resolved (`[]`
+when the set does not fully expand); `unresolved` is the expansion error
+(a cycle or dangling nested ref) or `null`. An unknown set is an error
+envelope, exit non-zero.
+
 ## `pkg install` / `pkg remove` / `pkg upgrade` (plan output)
 
 Always emitted when the engine produced a plan, whether or not `--dry-run`
@@ -180,6 +231,25 @@ written to stdout:
 Note: stdout therefore contains two JSON documents back-to-back when an
 apply runs. Consumers should use a streaming parser or split on top-level
 braces. (Open question: pin to a single envelope. Tracked in STATUS notes.)
+
+## `pkg autoremove`
+
+The converge orphan sweep, `remove = installed - closure(roots)`. Its output
+reuses the plan / tx-result shapes above:
+
+- With orphans to remove: the same `{"kind": "plan"}` (a remove-only plan),
+  then -- if not `--dry-run` and `apply` succeeds -- the `{"kind":
+  "tx-result"}` object (two documents back-to-back, as for remove).
+- No orphans: a single terminal envelope
+
+  ```
+  { "ok": true, "kind": "autoremove", "removed": [] }
+  ```
+
+An unresolvable set root **holds** the converge: an error envelope, exit
+non-zero, nothing removed. With no selection roots recorded at all (a system
+predating root tracking), nothing is removed either -- `--json` emits the empty
+`{"kind": "autoremove", "removed": []}` form, exit 0.
 
 ## `pkg compose {slice,oci,image}`
 

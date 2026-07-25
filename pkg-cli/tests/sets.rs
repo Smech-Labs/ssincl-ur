@@ -183,6 +183,19 @@ fn autoremove_refuses_when_no_roots_recorded() {
     // libfoo is still installed.
     let state_open = pkg_state::open(&state).unwrap();
     assert_eq!(state_open.list().count(), 1);
+
+    // --json emits the empty terminal envelope (not silence).
+    let out = run(&[
+        "--json",
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "autoremove",
+    ]);
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["kind"], "autoremove");
+    assert!(v["removed"].as_array().unwrap().is_empty());
 }
 
 // The install/remove *apply* path targets rootfs `/` (pkg-cli hardcodes it),

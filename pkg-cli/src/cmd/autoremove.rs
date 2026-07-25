@@ -32,7 +32,12 @@ pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Resul
         // Deliberately not `installed - closure({}) = installed`: an empty
         // roots file (a legacy system, or one whose last root was just
         // dropped) must never trigger a wipe. Nothing is removed.
-        if !ctx.json {
+        if ctx.json {
+            println!(
+                "{}",
+                serde_json::json!({ "ok": true, "kind": "autoremove", "removed": [] })
+            );
+        } else {
             println!(
                 "no selection roots recorded -- nothing to converge against (0 removed). \
                  Mark what you want kept with `pkg install <name>`."
