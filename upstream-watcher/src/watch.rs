@@ -344,6 +344,7 @@ fn submit_observed_store(
         recipe_dir: work_abs,
         upstream,
         origin: entry.origin.clone(),
+        cause: entry.cause.clone(),
     })?;
     store.set_last_seen(name, &observed.raw)?;
     // Record the fork point so a later poll can detect this candidate
@@ -1500,6 +1501,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             pack: None,
             config: github_cfg(base),
             origin: "upstream-watcher".into(),
+            cause: None,
             rust_root: false,
         }
     }
@@ -1575,6 +1577,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             pack: None,
             config: cfg,
             origin: "upstream-watcher".into(),
+            cause: None,
             rust_root: false,
         };
         // Poll observes a new version; the guard must fire before any fetch
@@ -1646,6 +1649,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
                 poll_interval: Duration::from_secs(60),
             },
             origin: "upstream-watcher".into(),
+            cause: None,
             rust_root: true,
         }
     }
@@ -1765,6 +1769,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
                 poll_interval: Duration::from_secs(60),
             },
             origin: "upstream-watcher".into(),
+            cause: None,
             rust_root: false,
         };
         // 1st GET = packages endpoint (the poll); 2nd = projects

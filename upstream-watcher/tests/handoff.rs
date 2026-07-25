@@ -18,6 +18,15 @@ fn submission(dir: PathBuf) -> CandidateSubmission {
         recipe_dir: dir,
         upstream: "https://example.org/widget/releases".into(),
         origin: "upstream-watcher".into(),
+        cause: None,
+    }
+}
+
+fn cve_submission(dir: PathBuf) -> CandidateSubmission {
+    CandidateSubmission {
+        cause: Some("CVE-2026-0001,CVE-2026-0134 [KEV]".into()),
+        origin: "cve-watcher".into(),
+        ..submission(dir)
     }
 }
 
@@ -75,6 +84,29 @@ fn submits_and_parses_receipt_through_real_child_process() {
         tmp.path().join("work/widget").display().to_string()
     );
     assert_eq!(args["upstream"], "https://example.org/widget/releases");
+    assert_eq!(args["origin"], "upstream-watcher");
+    // A routine bump has nothing to add beyond its version vector.
+    assert!(args["cause"].is_null(), "{args}");
+}
+
+/// A CVE-driven bump must reach the designer carrying both its origin
+/// and the ids that justify it -- the designer prints them at the head
+/// of the promotion rationale and cannot reconstruct them otherwise.
+#[test]
+fn cve_bump_carries_origin_and_cve_ids() {
+    let tmp = tempdir().unwrap();
+    let capture = tmp.path().join("call.json");
+    let h = fake_handoff(
+        &capture,
+        r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"target_id\":\"01TGT\",\"candidate_dir\":\"/d/c\",\"deduped\":false,\"reopened\":false}"}],"isError":false}}"#,
+    );
+    h.submit(&cve_submission(tmp.path().join("work/widget")))
+        .unwrap();
+    let call = std::fs::read_to_string(&capture).unwrap();
+    let v: serde_json::Value = serde_json::from_str(call.trim()).unwrap();
+    let args = &v["params"]["arguments"];
+    assert_eq!(args["origin"], "cve-watcher");
+    assert_eq!(args["cause"], "CVE-2026-0001,CVE-2026-0134 [KEV]");
 }
 
 #[test]

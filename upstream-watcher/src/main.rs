@@ -40,7 +40,7 @@ use upstream_watcher::{
 const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
        upstream-watcher submit (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR --closure NAME --designer-mcp 'CMD [ARGS...]' [--state-root DIR] [--api-base URL]
        upstream-watcher watch  (--dispatch-config PATH | --recipe-root DIR [--recipe-root DIR ...] --closure NAME) --designer-mcp 'CMD' [--state-root DIR] [--poll-interval SECS] [--reconcile-interval SECS] [--once]
-       upstream-watcher bump   (--dispatch-config PATH | --recipe-root DIR --closure NAME) --recipe NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--track TEMPLATE | --allow-major] [--to-version V] [--state-root DIR]
+       upstream-watcher bump   (--dispatch-config PATH | --recipe-root DIR --closure NAME) --recipe NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--cause STR] [--track TEMPLATE | --allow-major] [--to-version V] [--state-root DIR]
        upstream-watcher reconcile (--recipe-root DIR [--recipe-root DIR ...] | --dispatch-config PATH) [--state-root DIR]
        upstream-watcher import [--state-root DIR]
        upstream-watcher export-curation [-o FILE] [--state-root DIR]
@@ -484,6 +484,7 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
         pack: None,
         config,
         origin: "upstream-watcher".to_string(),
+        cause: None,
         // The one-shot submit CLI targets a single upstream; the rust-plan
         // lane runs from the DB service. An interior `rust-*` name is still
         // short-circuited by the guard in submit_observed_store.
@@ -572,6 +573,11 @@ struct BumpOpts {
     designer_mcp: Vec<String>,
     origin: String,
     note: Option<String>,
+    /// `--cause`: the machine-shaped fact behind a non-routine origin,
+    /// carried to the designer's promotion rationale (cve-watcher passes
+    /// the CVE ids). Distinct from `--note`, which is human-readable
+    /// provenance prose on the target row.
+    cause: Option<String>,
     state_root: PathBuf,
     /// Explicit version-track template (`--track`). Overrides the
     /// default major-pin.
@@ -593,6 +599,7 @@ impl BumpOpts {
         let mut designer_mcp = None;
         let mut origin = None;
         let mut note = None;
+        let mut cause = None;
         let mut state_root = None;
         let mut track = None;
         let mut allow_major = false;
@@ -612,6 +619,7 @@ impl BumpOpts {
                 "--designer-mcp" => designer_mcp = Some(value("--designer-mcp")?),
                 "--origin" => origin = Some(value("--origin")?),
                 "--note" => note = Some(value("--note")?),
+                "--cause" => cause = Some(value("--cause")?),
                 "--state-root" => state_root = Some(PathBuf::from(value("--state-root")?)),
                 "--track" => track = Some(value("--track")?),
                 "--allow-major" => allow_major = true,
@@ -672,6 +680,7 @@ impl BumpOpts {
             designer_mcp,
             origin: origin.unwrap_or_else(|| "cve-watcher".to_string()),
             note,
+            cause,
             state_root,
             track,
             allow_major,
@@ -773,6 +782,7 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
         pack: None,
         config,
         origin: opts.origin.clone(),
+        cause: opts.cause.clone(),
         // The on-demand bump (cve-watcher) targets a single recipe; rust-plan
         // regeneration is the DB-service path only.
         rust_root: false,

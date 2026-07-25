@@ -93,6 +93,11 @@ pub struct WatchEntry {
     /// watch loop; the on-demand `bump` subcommand overrides it (e.g.
     /// "cve-watcher") to attribute CVE-driven bumps.
     pub origin: String,
+    /// The fact behind a non-routine origin, carried to the designer's
+    /// promotion rationale (CVE ids for a cve-watcher bump). Always
+    /// `None` on the watch loop: a routine version bump is fully
+    /// described by its version vector.
+    pub cause: Option<String>,
     /// A Rust root application: a new release regenerates the whole crate
     /// closure via rust_plan instead of filing a version-bump candidate.
     pub rust_root: bool,
@@ -303,6 +308,7 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
                 poll_interval,
             },
             origin: "upstream-watcher".to_string(),
+            cause: None,
             // The legacy watch-config path does not model rust roots; the
             // live DB path (reconcile) populates this.
             rust_root: false,

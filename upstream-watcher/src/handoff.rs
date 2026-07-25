@@ -29,8 +29,15 @@ pub struct CandidateSubmission {
     /// Who/why filed this candidate, stamped on the designer target's
     /// `origin` (e.g. "upstream-watcher" for a routine bump, "cve-watcher"
     /// for a CVE-driven one). The dispatch-web review surface attributes
-    /// the candidate by this.
+    /// the candidate by this. An origin the designer does not recognize is
+    /// a hard submission error, not a silent relabel.
     pub origin: String,
+    /// The fact behind the origin, printed in the designer's promotion
+    /// rationale after the origin token: CVE ids for a cve-watcher bump
+    /// ("CVE-2026-0001,CVE-2026-0134 [KEV]"). `None` for a routine
+    /// version bump -- the from->to version vector already says
+    /// everything there is to say about it.
+    pub cause: Option<String>,
 }
 
 /// What the designer answered: the filed (or deduped-against)
@@ -157,6 +164,7 @@ impl DesignerHandoff for McpHandoff {
                     // (watcher bump vs cve-watcher vs hand-seeded operator
                     // recipe) on the review surface.
                     "origin": submission.origin,
+                    "cause": submission.cause,
                 }),
             )
             .map_err(|e| handoff_err(format!("candidate_submit: {e}")))?;
@@ -347,6 +355,7 @@ mod tests {
                 recipe_dir: PathBuf::from("relative/dir"),
                 upstream: "u".into(),
                 origin: "upstream-watcher".into(),
+                cause: None,
             })
             .unwrap_err();
         match err {
@@ -365,6 +374,7 @@ mod tests {
                 recipe_dir: PathBuf::from("/abs"),
                 upstream: "u".into(),
                 origin: "upstream-watcher".into(),
+                cause: None,
             })
             .unwrap_err();
         match err {
