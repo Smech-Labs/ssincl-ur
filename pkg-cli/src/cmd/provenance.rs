@@ -428,7 +428,11 @@ struct Target {
 /// record, so the preferred installed subpkg (`bin` first) is a fine anchor.
 fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
     let as_path = Path::new(target);
-    if as_path.is_file() {
+    // An explicit path (contains a separator) that exists is a pkg-meta on
+    // disk, used verbatim. A bare word is treated as an installed package NAME
+    // first, so a stray same-named file in the cwd (`./attr`) never shadows the
+    // installed `attr` package.
+    if target.contains(std::path::MAIN_SEPARATOR) && as_path.is_file() {
         return Ok(Target {
             root: ctx.repo_dir.clone(),
             meta_path: as_path.to_path_buf(),
@@ -443,8 +447,16 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
         .map(|(id, m)| (id.subpkg.clone(), m.clone()))
         .collect();
     if installed.is_empty() {
+        // Not installed -- fall back to a bare pkg-meta filename in the cwd.
+        if as_path.is_file() {
+            return Ok(Target {
+                root: ctx.repo_dir.clone(),
+                meta_path: as_path.to_path_buf(),
+                _guard: None,
+            });
+        }
         return Err(Error::Resolve(format!(
-            "{target} is not an existing pkg-meta path and not an installed package name"
+            "{target} is not an installed package name nor a pkg-meta path"
         )));
     }
     installed.sort_by_key(|(sub, _)| (sub != "bin", sub.clone()));
@@ -611,8 +623,10 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
         }
         (None, None) => {
             return Err(prov(format!(
-                "record for {}-{} rel {} carries no recipe bundle (pre-schema-5); \
-                 pass --recipe <dir>",
+                "record for {}-{} rel {} pins no recipe_bundle_sha256, so the recipe \
+                 cannot be reconstructed offline -- pass --recipe <dir>. (Only builds \
+                 that recorded a recipe bundle support recipe-free rebuild; this one \
+                 did not, regardless of its record schema.)",
                 record.recipe.name, record.recipe.version, record.recipe.release
             )));
         }
