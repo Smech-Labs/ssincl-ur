@@ -104,12 +104,38 @@ mod tests {
         assert!(r.contains_package("gcc"));
         assert!(r.contains_set("dev-tools"));
         assert!(!r.contains_package("dev-tools"));
+        assert!(!r.contains_set("gcc")); // false for an absent set
+        assert!(!r.contains_package("absent"));
         assert_eq!(r.packages().collect::<Vec<_>>(), vec!["gcc"]);
         assert_eq!(r.sets().collect::<Vec<_>>(), vec!["dev-tools"]);
         assert!(r.remove_package("gcc"));
         assert!(!r.remove_package("gcc"));
         assert!(r.remove_set("dev-tools"));
         assert!(r.is_empty());
+    }
+
+    #[test]
+    fn is_empty_needs_both_kinds_empty() {
+        // Only a package root: not empty (guards is_empty against &&->||).
+        let mut only_pkg = Roots::default();
+        only_pkg.add_package("gcc");
+        assert!(!only_pkg.is_empty());
+
+        // Only a set root: also not empty.
+        let mut only_set = Roots::default();
+        only_set.add_set("dev-tools");
+        assert!(!only_set.is_empty());
+    }
+
+    #[test]
+    fn load_non_notfound_read_error_propagates() {
+        // A read error that is NOT NotFound (here EISDIR: the path is a
+        // directory) must surface, not be swallowed as the empty-set
+        // sentinel -- the NotFound match guard must stay a real check.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir_path = tmp.path().join("roots.toml");
+        std::fs::create_dir(&dir_path).unwrap();
+        assert!(matches!(Roots::load(&dir_path), Err(Error::Io { .. })));
     }
 
     #[test]
