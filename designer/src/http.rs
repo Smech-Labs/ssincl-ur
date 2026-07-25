@@ -1558,7 +1558,7 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
         None,
         true,
         &crate::closure::RedoMeta::default(),
-        crate::model::Origin::Operator,
+        &crate::model::Attribution::operator(),
         Some(&state.registry_set),
     ) {
         Ok(o) => o,
@@ -1803,7 +1803,7 @@ fn recipes_seed_from_url(state: &ApiState, body: &Value) -> HttpResponse {
         &name,
         &fetched.candidate_dir,
         &url,
-        crate::model::Origin::Operator,
+        &crate::model::Attribution::operator(),
         Some(&state.registry_set),
     ) {
         Ok(o) => o,

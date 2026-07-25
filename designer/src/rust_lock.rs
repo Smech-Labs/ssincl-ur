@@ -639,6 +639,7 @@ pub fn submit_plan(
     app_source: Option<(&str, &str)>,
     release: u32,
     upstream: &str,
+    attribution: &crate::model::Attribution,
 ) -> Result<Vec<SubmitOutcome>, Error> {
     if journal.closure_by_name(closure_name)?.is_none() {
         journal.insert_closure_with_state(
@@ -650,6 +651,14 @@ pub fn submit_plan(
     }
 
     let candidates = write_plan_recipes(plan, staging_dir, app_source, release)?;
+    // Every crate in the lock is here because the root app pulls it in.
+    // The root binary itself keeps the caller's attribution -- it is the
+    // thing that was actually bumped.
+    let root = candidates.iter().find(|c| c.is_bin).map(|c| c.name.clone());
+    let dep_attribution = match &root {
+        Some(r) => crate::model::Attribution::new(crate::model::Origin::Converger, format!("of {r}")),
+        None => crate::model::Attribution::of(crate::model::Origin::Converger),
+    };
     let mut outcomes = Vec::new();
     for c in &candidates {
         let outcome = submit_candidate_into_closure(
@@ -659,7 +668,7 @@ pub fn submit_plan(
             &c.name,
             &c.dir,
             upstream,
-            crate::model::Origin::Operator,
+            if c.is_bin { attribution } else { &dep_attribution },
             Some(registry_set),
         )?;
         outcomes.push(outcome);

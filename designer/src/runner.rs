@@ -57,6 +57,54 @@ struct DispatchOutcome {
     arch: String,
 }
 
+/// The version-release an attempt actually built -- the "to" half of a
+/// proposal's version vector. Read off the finished build rather than
+/// off the candidate recipe, so it reports what was produced.
+struct BuiltNvr<'a> {
+    version: &'a str,
+    release: u64,
+}
+
+impl BuiltNvr<'_> {
+    fn nvr(&self) -> String {
+        if self.version.is_empty() {
+            // The dispatcher reported no artifacts to read a version
+            // off. Rare, and never worth a fabricated number.
+            return "(unknown)".to_string();
+        }
+        format!("{}-{}", self.version, self.release)
+    }
+}
+
+/// The capability vector behind an ABI cascade: what `provider` stopped
+/// providing, paired with what replaced it under the same base key
+/// (`libhogweed.so.6 -> libhogweed.so.8`, `rustlib:serde@9f3a1c ->
+/// serde@4be201`). A drop with no replacement prints the removed cap
+/// alone. Caps beyond the first two are elided -- this is a rationale
+/// cell, and the full set is in the cascade's stderr line.
+fn abi_cause(diff: &autobuilder_rebuild::AbiDiff, provider: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for removed in diff.caps_removed.iter().take(2) {
+        let replacement = diff
+            .caps_added
+            .iter()
+            .find(|added| added.base_key() == removed.base_key());
+        parts.push(match replacement {
+            Some(new) => format!("{} -> {}", removed.wire(), new.wire()),
+            None => format!("{} dropped", removed.wire()),
+        });
+    }
+    if diff.caps_removed.len() > 2 {
+        parts.push(format!("+{} more", diff.caps_removed.len() - 2));
+    }
+    if parts.is_empty() {
+        // is_abi_break also fires on a recipe-declared
+        // force_rebuild_consumers, where nothing was actually dropped.
+        return format!("forced by {provider}");
+    }
+    format!("{} from {provider}", parts.join(", "))
+}
+
 /// One scratch build the runner has submitted but not yet
 /// finalized. The concurrent scheduler keeps up to
 /// `max_parallel_targets` of these in flight at once; the serial
@@ -101,12 +149,12 @@ impl Reconciled {
 }
 use crate::manifest_scan;
 use crate::model::{
-    AttemptVerdict, BlockKind, Origin, RuleApplicationOutcome, RuleKind, RuleState,
+    AttemptVerdict, BlockKind, RuleApplicationOutcome, RuleKind, RuleState,
     SuggestionConfidence, SuggestionSource, TargetState,
 };
 use crate::rows::{
-    BlockedTargetDepHints, KnowledgeRule, NewAttempt, NewBlock, NewBuildMetric, NewProposal,
-    NewSeedSuggestion, Target,
+    BlockedTargetDepHints, Closure, KnowledgeRule, NewAttempt, NewBlock, NewBuildMetric,
+    NewProposal, NewSeedSuggestion, Target,
 };
 
 /// Outcome of one iteration of the loop.
@@ -1293,39 +1341,49 @@ impl Runner {
         }
     }
 
-    /// Human-readable rationale for a promotion proposal: who/what
-    /// submitted the target, into which closure, which knowledge rules
-    /// fired on the way to the winning attempt, and how many attempts
-    /// it took. Replaces the old hardcoded "operator-provided recipe"
-    /// string that misattributed every upstream-watcher and
-    /// dep-expansion candidate.
+    /// Rationale for a promotion proposal, in the one-line grammar the
+    /// review surfaces render (ellipsized in a table cell, so the
+    /// load-bearing data leads):
+    ///
+    /// ```text
+    /// Origin: <ORIGIN>[ <cause>]; <name> <from> -> <to>; <closure>[; rules: <slugs>]
+    ///
+    /// Origin: CVE CVE-2026-0001,CVE-2026-0134 [KEV]; openssl 3.5.6-1 -> 3.5.7-1; common-bumps
+    /// Origin: Upstream; nettle 3.9.1-2 -> 3.10.2-1; common-bumps
+    /// Origin: ABI soname:libhogweed.so.6 -> libhogweed.so.8 from nettle; gnutls 3.8.4-1 -> 3.8.4-2; common-bumps
+    /// Origin: Dep of gnutls; nettle (new) -> 3.10.2-1; common
+    /// ```
+    ///
+    /// Origin and cause are recorded facts, supplied by whoever filed
+    /// the target ([`crate::model::Attribution`]). The version vector
+    /// is NOT: it is derived here from what the canonical registry
+    /// currently ships versus what this attempt actually built, so it
+    /// cannot drift from reality the way a producer's claim can.
+    ///
+    /// Deliberately absent: attempt counts, "clean pass", and the
+    /// scratch run id. None of it tells a reviewer whether to promote,
+    /// and the attempts table holds the full audit trail anyway.
     fn proposal_rationale(
         &self,
         target: &Target,
         winning: &AttemptId,
-        run_id: &str,
+        built: &BuiltNvr,
     ) -> Result<String, Error> {
-        let origin = match target.origin {
-            Origin::UpstreamWatcher => "upstream-watcher candidate",
-            Origin::Operator => "operator-provided recipe",
-            Origin::Converger => "designer dep-expansion candidate",
-        };
-        let closure = self
-            .journal
-            .get_closure(&target.closure_id)?
-            .map(|c| c.name)
+        let closure = self.journal.get_closure(&target.closure_id)?;
+        let closure_name = closure
+            .as_ref()
+            .map(|c| c.name.clone())
             .unwrap_or_else(|| "(unknown closure)".to_string());
-        // Walk the winning attempt's lineage back through parent_id:
-        // count the attempts and collect the slugs of any knowledge
-        // rules that fired. A clean single-attempt pass has none.
-        let mut count = 0usize;
+        let from = self.canonical_nvr(target, closure.as_ref());
+        // Walk the winning attempt's lineage back through parent_id and
+        // collect the slugs of any knowledge rules that fired. Absent on
+        // a first-attempt pass, which is why they print only when set.
         let mut slugs: Vec<String> = Vec::new();
         let mut cursor = Some(winning.clone());
         while let Some(id) = cursor {
             let Some(attempt) = self.journal.get_attempt(&id)? else {
                 break;
             };
-            count += 1;
             if let Some(rule_id) = &attempt.rule_id {
                 if let Some(rule) = self.journal.get_rule(rule_id)? {
                     if !slugs.contains(&rule.slug) {
@@ -1335,17 +1393,38 @@ impl Runner {
             }
             cursor = attempt.parent_id;
         }
-        let changes = if slugs.is_empty() {
-            "clean pass".to_string()
-        } else {
-            slugs.reverse();
-            format!("rules applied: {}", slugs.join(", "))
-        };
-        let plural = if count == 1 { "" } else { "s" };
-        Ok(format!(
-            "{origin} into {closure}; {changes}; \
-             {count} attempt{plural}, scratch run {run_id} ok"
-        ))
+        slugs.reverse();
+
+        let mut out = format!("Origin: {}", target.origin.label());
+        if let Some(cause) = target.cause.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+            out.push(' ');
+            out.push_str(cause);
+        }
+        // A target with no canonical predecessor is new to the registry
+        // -- say so rather than printing a half-empty vector.
+        let from = from.unwrap_or_else(|| "(new)".to_string());
+        out.push_str(&format!(
+            "; {} {from} -> {}; {closure_name}",
+            target.name,
+            built.nvr()
+        ));
+        if !slugs.is_empty() {
+            out.push_str(&format!("; rules: {}", slugs.join(",")));
+        }
+        Ok(out)
+    }
+
+    /// The version-release the canonical registry currently ships for
+    /// this target's recipe -- the "from" half of the proposal vector.
+    /// `None` when the recipe is new to the registry, when no registry
+    /// root is configured, or when its recipe.toml won't parse (a
+    /// rationale must never fail a promotion over cosmetics).
+    fn canonical_nvr(&self, target: &Target, closure: Option<&Closure>) -> Option<String> {
+        let registry_set = self.config.registry_set();
+        let root = registry_set.recipe_root_for(closure.and_then(|c| c.registry.as_deref()))?;
+        let dir = root.join("recipes").join(&target.name);
+        let (_, version, release) = crate::closure::recipe_nvr(&dir).ok()?;
+        Some(format!("{version}-{release}"))
     }
 
     /// Record one finished build's terminal verdict and route the
@@ -1506,7 +1585,14 @@ impl Runner {
                     proposal_id: existing,
                 });
             }
-            let rationale = self.proposal_rationale(&target, &attempt_id, &run_id_str)?;
+            let rationale = self.proposal_rationale(
+                &target,
+                &attempt_id,
+                &BuiltNvr {
+                    version: version.as_str(),
+                    release,
+                },
+            )?;
             let (proposal_id, superseded) =
                 self.journal.propose_promotion_superseding(&NewProposal {
                     target_id: target.id.clone(),
@@ -1829,7 +1915,10 @@ impl Runner {
                 Some(&job.cause),
                 true,
                 &crate::closure::RedoMeta::default(),
-                crate::model::Origin::Converger,
+                &crate::model::Attribution::new(
+                    crate::model::Origin::Abi,
+                    abi_cause(&diff, &target.name),
+                ),
                 Some(&registry_set),
             )?;
             seeded += 1;
@@ -4308,42 +4397,218 @@ recipe_path = "/abs/libxcrypt"
         );
     }
 
+    const BUILT_1_4_20: BuiltNvr<'static> = BuiltNvr {
+        version: "1.4.20",
+        release: 1,
+    };
+
+    /// No canonical predecessor (the recipe is new to the registry) and
+    /// no cause: the vector still says what happened.
     #[test]
-    fn proposal_rationale_operator_clean_pass() {
+    fn proposal_rationale_operator_new_recipe() {
         let tmp = tempdir().unwrap();
         let spec = ClosureSpec::parse_str(SPEC_WITH_PATH).unwrap();
         let spec_path = write_spec(tmp.path(), "s", SPEC_WITH_PATH);
         let runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
         let (target, attempt_id) = m4_target_and_attempt(&runner);
         let r = runner
-            .proposal_rationale(&target, &attempt_id, "RUN123")
+            .proposal_rationale(&target, &attempt_id, &BUILT_1_4_20)
             .unwrap();
-        assert_eq!(
-            r,
-            "operator-provided recipe into stage1-core; clean pass; \
-             1 attempt, scratch run RUN123 ok"
-        );
+        assert_eq!(r, "Origin: Operator; m4 (new) -> 1.4.20-1; stage1-core");
     }
 
+    /// The "from" half is derived from what the canonical registry
+    /// currently ships, never from a producer's claim.
     #[test]
-    fn proposal_rationale_attributes_upstream_watcher() {
+    fn proposal_rationale_vector_reads_the_canonical_registry() {
+        let tmp = tempdir().unwrap();
+        let spec = ClosureSpec::parse_str(SPEC_WITH_PATH).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", SPEC_WITH_PATH);
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+        let canon = tmp.path().join("canon");
+        write_canon_recipe(&canon, "m4");
+        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+        let (mut target, attempt_id) = m4_target_and_attempt(&runner);
+        let attribution = crate::model::Attribution::of(crate::model::Origin::UpstreamWatcher);
+        runner
+            .journal
+            .set_target_attribution(&target.id, &attribution)
+            .unwrap();
+        target.origin = attribution.origin;
+        let r = runner
+            .proposal_rationale(&target, &attempt_id, &BUILT_1_4_20)
+            .unwrap();
+        assert_eq!(r, "Origin: Upstream; m4 1.0-1 -> 1.4.20-1; stage1-core");
+    }
+
+    /// The case that motivated the rewrite: a cve-watcher bump used to
+    /// render as "operator-provided recipe" with no CVE anywhere in it.
+    #[test]
+    fn proposal_rationale_leads_with_the_cve_ids() {
         let tmp = tempdir().unwrap();
         let spec = ClosureSpec::parse_str(SPEC_WITH_PATH).unwrap();
         let spec_path = write_spec(tmp.path(), "s", SPEC_WITH_PATH);
         let runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
         let (mut target, attempt_id) = m4_target_and_attempt(&runner);
+        let attribution = crate::model::Attribution::new(
+            crate::model::Origin::CveWatcher,
+            "CVE-2026-0001,CVE-2026-0134 [KEV]",
+        );
         runner
             .journal
-            .set_target_origin(&target.id, Origin::UpstreamWatcher)
+            .set_target_attribution(&target.id, &attribution)
             .unwrap();
-        target.origin = Origin::UpstreamWatcher;
+        let stored = runner.journal.get_target(&target.id).unwrap().unwrap();
+        target.origin = stored.origin;
+        target.cause = stored.cause;
         let r = runner
-            .proposal_rationale(&target, &attempt_id, "RUN9")
+            .proposal_rationale(&target, &attempt_id, &BUILT_1_4_20)
             .unwrap();
         assert_eq!(
             r,
-            "upstream-watcher candidate into stage1-core; clean pass; \
-             1 attempt, scratch run RUN9 ok"
+            "Origin: CVE CVE-2026-0001,CVE-2026-0134 [KEV]; \
+             m4 (new) -> 1.4.20-1; stage1-core"
+        );
+    }
+
+    /// Rules that fired are the one part of the old tail worth keeping,
+    /// and they print only when a rule actually fired.
+    #[test]
+    fn proposal_rationale_appends_applied_rule_slugs() {
+        let tmp = tempdir().unwrap();
+        let spec = ClosureSpec::parse_str(SPEC_WITH_PATH).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", SPEC_WITH_PATH);
+        let runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+        let (mut target, first) = m4_target_and_attempt(&runner);
+        let rule = runner
+            .journal
+            .insert_rule(&crate::rows::NewKnowledgeRule {
+                slug: "fix-libdir".into(),
+                description: "fix-libdir test rule".into(),
+                condition: "{}".into(),
+                mutation: "{}".into(),
+                budget_class: None,
+                kind: None,
+                derived_from_block_id: None,
+            })
+            .unwrap();
+        let second = runner
+            .journal
+            .insert_attempt(&NewAttempt {
+                target_id: target.id.clone(),
+                parent_id: Some(first),
+                recipe_path: "/abs/path/to/m4-recipe".into(),
+                mutation: "{}".into(),
+                rule_id: Some(rule),
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        let attribution = crate::model::Attribution::new(
+            crate::model::Origin::Abi,
+            "libcrypt.so.1 -> libcrypt.so.2 from libxcrypt",
+        );
+        runner
+            .journal
+            .set_target_attribution(&target.id, &attribution)
+            .unwrap();
+        target.origin = attribution.origin;
+        target.cause = attribution.cause;
+        let r = runner
+            .proposal_rationale(&target, &second, &BUILT_1_4_20)
+            .unwrap();
+        assert_eq!(
+            r,
+            "Origin: ABI libcrypt.so.1 -> libcrypt.so.2 from libxcrypt; \
+             m4 (new) -> 1.4.20-1; stage1-core; rules: fix-libdir"
+        );
+    }
+
+    /// A build that reported no version must say so, not invent one.
+    #[test]
+    fn built_nvr_without_a_version_is_unknown() {
+        assert_eq!(
+            BuiltNvr {
+                version: "",
+                release: 3
+            }
+            .nvr(),
+            "(unknown)"
+        );
+        assert_eq!(
+            BuiltNvr {
+                version: "1.2",
+                release: 3
+            }
+            .nvr(),
+            "1.2-3"
+        );
+    }
+
+    fn cap_diff(removed: &[&str], added: &[&str]) -> autobuilder_rebuild::AbiDiff {
+        autobuilder_rebuild::AbiDiff {
+            recipe: autobuilder_rebuild::RecipeName::from("nettle"),
+            old_version: "1".into(),
+            new_version: "2".into(),
+            caps_removed: removed
+                .iter()
+                .map(|s| autobuilder_rebuild::AbiCap::soname(s))
+                .collect(),
+            caps_added: added
+                .iter()
+                .map(|s| autobuilder_rebuild::AbiCap::soname(s))
+                .collect(),
+            force_rebuild_consumers: false,
+        }
+    }
+
+    #[test]
+    fn abi_cause_pairs_a_dropped_cap_with_its_replacement() {
+        assert_eq!(
+            abi_cause(&cap_diff(&["libhogweed.so.6"], &["libhogweed.so.8"]), "nettle"),
+            "libhogweed.so.6 -> libhogweed.so.8 from nettle"
+        );
+    }
+
+    #[test]
+    fn abi_cause_reports_an_unreplaced_drop_as_dropped() {
+        assert_eq!(
+            abi_cause(&cap_diff(&["libhogweed.so.6"], &[]), "nettle"),
+            "libhogweed.so.6 dropped from nettle"
+        );
+    }
+
+    #[test]
+    fn abi_cause_elides_past_two_caps() {
+        let c = abi_cause(
+            &cap_diff(&["liba.so.1", "libb.so.1", "libc.so.1", "libd.so.1"], &[]),
+            "nettle",
+        );
+        assert_eq!(
+            c,
+            "liba.so.1 dropped, libb.so.1 dropped, +2 more from nettle"
+        );
+    }
+
+    /// force_rebuild_consumers is an ABI break with nothing removed --
+    /// the cause must still name why the consumer is being rebuilt.
+    #[test]
+    fn abi_cause_without_removals_names_the_forcing_provider() {
+        assert_eq!(abi_cause(&cap_diff(&[], &[]), "nettle"), "forced by nettle");
+    }
+
+    #[test]
+    fn abi_cause_renders_a_rustlib_vector() {
+        let diff = autobuilder_rebuild::AbiDiff {
+            recipe: autobuilder_rebuild::RecipeName::from("rust-serde"),
+            old_version: "1".into(),
+            new_version: "2".into(),
+            caps_removed: vec![autobuilder_rebuild::AbiCap::rustlib("serde", "9f3a1c")],
+            caps_added: vec![autobuilder_rebuild::AbiCap::rustlib("serde", "4be201")],
+            force_rebuild_consumers: false,
+        };
+        assert_eq!(
+            abi_cause(&diff, "rust-serde"),
+            "rustlib:serde@9f3a1c -> rustlib:serde@4be201 from rust-serde"
         );
     }
 

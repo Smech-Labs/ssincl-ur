@@ -1433,7 +1433,7 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         upstream.as_deref(),
         bump_release,
         &meta,
-        designer::model::Origin::Operator,
+        &designer::model::Attribution::operator(),
         registry_set.as_ref(),
     ) {
         Ok(o) => o,

@@ -69,6 +69,12 @@ pub struct Target {
     /// Who/what put this target into the closure. Defaults to
     /// `Operator` for rows seeded before the column existed.
     pub origin: Origin,
+    /// Why: the origin-specific fact the proposal rationale prints
+    /// after the origin token (CVE ids, the ABI capability vector, the
+    /// consumer a dep was expanded for). `None` where the origin needs
+    /// no qualifier, and for rows filed before the column existed. See
+    /// [`crate::model::Attribution`].
+    pub cause: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

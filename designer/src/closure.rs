@@ -1052,7 +1052,7 @@ pub fn redo_into_closure(
     upstream: Option<&str>,
     bump_release: bool,
     meta: &RedoMeta,
-    origin: crate::model::Origin,
+    attribution: &crate::model::Attribution,
     registry_set: Option<&RegistrySet>,
 ) -> Result<RedoOutcome, Error> {
     let (candidate_dir, bumped) =
@@ -1099,10 +1099,11 @@ pub fn redo_into_closure(
             }
         };
 
-    // Attribute the target to its submitter; inserts and reopens both
-    // land here so a watcher bump of a promoted target re-attributes
-    // it. Operator is the column default, so a redundant set is cheap.
-    journal.set_target_origin(&target_id, origin)?;
+    // Attribute the target to its submitter and the fact behind it;
+    // inserts and reopens both land here so a watcher bump of a
+    // promoted target re-attributes it. Operator/no-cause is the column
+    // default, so a redundant set is cheap.
+    journal.set_target_attribution(&target_id, attribution)?;
 
     let build_deps_seeded = seed_build_deps_from_recipe(
         journal,
@@ -1203,7 +1204,7 @@ pub fn submit_candidate_into_closure(
     name: &str,
     src_recipe_dir: &Path,
     upstream: &str,
-    origin: crate::model::Origin,
+    attribution: &crate::model::Attribution,
     registry_set: Option<&RegistrySet>,
 ) -> Result<SubmitOutcome, Error> {
     // A submitted candidate is externally produced -- it must live outside
@@ -1258,7 +1259,7 @@ pub fn submit_candidate_into_closure(
         Some(upstream),
         false,
         &RedoMeta::default(),
-        origin,
+        attribution,
         registry_set,
     )?;
     Ok(SubmitOutcome {
@@ -1735,7 +1736,7 @@ upstream = "u2"
             "cb",
             &staged,
             "https://example.invalid/cb-0.27.0.tar.gz",
-            crate::model::Origin::Operator,
+            &crate::model::Attribution::operator(),
             None,
         )
         .unwrap();
@@ -1767,7 +1768,7 @@ upstream = "u2"
             "cb",
             &inside,
             "https://example.invalid/cb-0.27.0.tar.gz",
-            crate::model::Origin::Operator,
+            &crate::model::Attribution::operator(),
             None,
         );
         match res {
@@ -2221,7 +2222,7 @@ recipe_path = "{}"
             None,
             true,
             &RedoMeta::default(),
-            crate::model::Origin::Operator,
+            &crate::model::Attribution::operator(),
             None,
         )
         .unwrap();

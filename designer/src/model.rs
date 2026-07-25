@@ -72,17 +72,83 @@ string_enum!(
         /// Human-driven: closure seed, `designer add-seed`, or an
         /// operator `candidate_submit` / `redo`.
         Operator       = "operator",
-        /// An upstream-watcher version-bump candidate.
+        /// An upstream-watcher routine version-bump candidate.
         UpstreamWatcher = "upstream-watcher",
         /// Designer's own autonomous dep-expansion (an accepted seed
         /// suggestion or closure-expand).
         Converger      = "converger",
+        /// A cve-watcher-driven bump: this recipe is exposed to a
+        /// published vulnerability with a known upstream fix. The
+        /// `cause` carries the CVE ids.
+        CveWatcher     = "cve-watcher",
+        /// An ABI cascade rebuild -- a dependency dropped a soname or
+        /// rebuilt a rustlib at a new hash, so this consumer is
+        /// release-bumped against the new ABI. Filed by designer's own
+        /// in-process cascade or by bump-watcher's drift reconciler.
+        /// The `cause` carries the capability vector.
+        Abi            = "abi",
     }
 );
+
+impl Origin {
+    /// The token the proposal rationale leads with. Short and
+    /// scan-able in a review list; the enum's `as_str` stays the
+    /// on-disk form.
+    pub fn label(self) -> &'static str {
+        match self {
+            Origin::Operator => "Operator",
+            Origin::UpstreamWatcher => "Upstream",
+            Origin::Converger => "Dep",
+            Origin::CveWatcher => "CVE",
+            Origin::Abi => "ABI",
+        }
+    }
+}
 
 impl Default for Origin {
     fn default() -> Self {
         Origin::Operator
+    }
+}
+
+/// Why a target is in a closure: who filed it plus the fact that
+/// justifies it. Producers supply both; designer cannot infer "this
+/// was a CVE" from a recipe. The pair travels together because a
+/// re-file overwrites both -- an operator redo of a target a CVE bump
+/// once owned is no longer CVE work.
+///
+/// `cause` is the origin-specific fragment the rationale prints after
+/// the origin token, and it is data, not prose:
+/// `CVE-2026-0001,CVE-2026-0134 [KEV]`,
+/// `soname:libhogweed.so.6 -> libhogweed.so.8 from nettle`,
+/// `of gnutls`. `None` for origins that need no qualifier (a routine
+/// upstream bump is fully described by its version vector).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Attribution {
+    pub origin: Origin,
+    pub cause: Option<String>,
+}
+
+impl Attribution {
+    /// The default: a human filed this by hand.
+    pub fn operator() -> Self {
+        Self::default()
+    }
+
+    /// An origin with no further qualifier.
+    pub fn of(origin: Origin) -> Self {
+        Self { origin, cause: None }
+    }
+
+    /// An origin plus its cause. An all-whitespace cause is dropped so
+    /// the rationale never renders a dangling separator.
+    pub fn new(origin: Origin, cause: impl Into<String>) -> Self {
+        let cause = cause.into();
+        let cause = cause.trim().to_string();
+        Self {
+            origin,
+            cause: (!cause.is_empty()).then_some(cause),
+        }
     }
 }
 

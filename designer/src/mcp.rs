@@ -497,7 +497,7 @@ fn tools_list_result() -> Value {
             {
                 "name": "redo",
                 "description":
-                    "Re-file an existing canonical recipe as a fresh build target. Clones the recipe from `registry`'s `recipes/<name>/` into a new candidate under data/designer/candidates/<name>/<ulid>/, bumps its [recipe].release by +1 (unless no_release_bump=true), and files it into the named closure, which must already exist -- create it first with closure_create (paused by default); redo no longer auto-creates a missing closure and will error if you skip that step. If a same-name target already exists in the closure -- including a terminal `promoted` one -- it is reopened against the new candidate instead of inserted (the (closure_id, name) key is unique). The release bump is what actually forces a rebuild: convergence skips an already-built N-V-R, so without it the target would no-op. The canonical recipe is never modified -- only the candidate clone is bumped (canonical changes stay human-gated via proposal_decide approve). Optional description/homepage/summary overwrite the candidate's [recipe] metadata (description one line, summary multi-line; omitted fields keep the recipe's existing values). All metadata is END-USER text answering 'what does this package do' -- functionality only; provenance, GPG/sha verification notes, TOFU dates, and dep-rationale belong in [[source]] comments or the commit message (docs/design/recipes.md L10/L11). build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir and a configured canonical_recipes_root.",
+                    "Re-file an existing canonical recipe as a fresh build target. Clones the recipe from `registry`'s `recipes/<name>/` into a new candidate under data/designer/candidates/<name>/<ulid>/, bumps its [recipe].release by +1 (unless no_release_bump=true), and files it into the named closure, which must already exist -- create it first with closure_create (paused by default); redo no longer auto-creates a missing closure and will error if you skip that step. If a same-name target already exists in the closure -- including a terminal `promoted` one -- it is reopened against the new candidate instead of inserted (the (closure_id, name) key is unique). The release bump is what actually forces a rebuild: convergence skips an already-built N-V-R, so without it the target would no-op. The canonical recipe is never modified -- only the candidate clone is bumped (canonical changes stay human-gated via proposal_decide approve). Optional description/homepage/summary overwrite the candidate's [recipe] metadata (description one line, summary multi-line; omitted fields keep the recipe's existing values). All metadata is END-USER text answering 'what does this package do' -- functionality only; provenance, GPG/sha verification notes, TOFU dates, and dep-rationale belong in [[source]] comments or the commit message (docs/design/recipes.md L10/L11). build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. Requires the server to be started with a data dir and a configured canonical_recipes_root.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -507,7 +507,9 @@ fn tools_list_result() -> Value {
                         "no_release_bump": { "type": "boolean" },
                         "description":     { "type": "string" },
                         "homepage":        { "type": "string" },
-                        "summary":         { "type": "string" }
+                        "summary":         { "type": "string" },
+                        "origin":          { "type": "string" },
+                        "cause":           { "type": "string" }
                     },
                     "required": ["name", "registry", "closure"],
                     "additionalProperties": false
@@ -516,14 +518,16 @@ fn tools_list_result() -> Value {
             {
                 "name": "candidate_submit",
                 "description":
-                    "File an externally-produced candidate recipe as a build target (the upstream-watcher version-bump handoff). `recipe_path` is an absolute dir holding a complete recipe.toml whose [recipe].name matches `name`; it is cloned into a fresh candidate under data/designer/candidates/<name>/<ulid>/ verbatim -- no release bump, the producer already stamped the version/release it wants built. Files the clone into the named closure, which must already exist -- create it first with closure_create (paused by default); candidate_submit no longer auto-creates a missing closure and will error if you skip that step. A same-name target is reopened against the new candidate. Designer-side idempotency: if the closure's same-name target already carries a candidate with the same version+release, nothing is cloned or reopened and the existing target is returned with deduped=true -- safe for producers that re-submit after losing their own dedup state. `upstream` (optional) records provenance on the target row. The submitted dir is read-only input; promotion into the canonical tree stays human-gated via proposal_decide. build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir.",
+                    "File an externally-produced candidate recipe as a build target (the upstream-watcher version-bump handoff). `recipe_path` is an absolute dir holding a complete recipe.toml whose [recipe].name matches `name`; it is cloned into a fresh candidate under data/designer/candidates/<name>/<ulid>/ verbatim -- no release bump, the producer already stamped the version/release it wants built. Files the clone into the named closure, which must already exist -- create it first with closure_create (paused by default); candidate_submit no longer auto-creates a missing closure and will error if you skip that step. A same-name target is reopened against the new candidate. Designer-side idempotency: if the closure's same-name target already carries a candidate with the same version+release, nothing is cloned or reopened and the existing target is returned with deduped=true -- safe for producers that re-submit after losing their own dedup state. `upstream` (optional) records free-text provenance on the target row. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. The submitted dir is read-only input; promotion into the canonical tree stays human-gated via proposal_decide. build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "closure":     { "type": "string" },
                         "name":        { "type": "string" },
                         "recipe_path": { "type": "string" },
-                        "upstream":    { "type": "string" }
+                        "upstream":    { "type": "string" },
+                        "origin":      { "type": "string" },
+                        "cause":       { "type": "string" }
                     },
                     "required": ["closure", "name", "recipe_path"],
                     "additionalProperties": false
@@ -532,7 +536,7 @@ fn tools_list_result() -> Value {
             {
                 "name": "rust_plan",
                 "description":
-                    "Plan a Rust application into a closure of compiled crate-library packages (Model R). Resolves `app_dir` (an absolute path to an unpacked app source tree with Cargo.toml + Cargo.lock) via `cargo metadata --filter-platform` at plan time -- cargo does the cross-crate feature unification and target-cfg filtering, so each dependency is planned with its exact unified feature set (dissolving manual feature-qualification). Generates one `rust-<crate>` recipe per registry dependency (dev-deps excluded; git+/path deps rejected), files them all into `closure` in topo order, and creates the closure PAUSED and pinned to `registry` if it does not exist -- so nothing builds until you call `closure_resume` (which then builds dependencies-first by topo rank). The root binary tool is filed too when `app_url`+`app_sha256` are supplied (its source is operator-provided, not crates.io); otherwise only the dependency libraries are planned. `arch` defaults to x86_64. Recipes are generated fresh each call and cloned into candidates/; promotion into the canonical tree stays human-gated. Requires cargo on PATH and a data dir.",
+                    "Plan a Rust application into a closure of compiled crate-library packages (Model R). Resolves `app_dir` (an absolute path to an unpacked app source tree with Cargo.toml + Cargo.lock) via `cargo metadata --filter-platform` at plan time -- cargo does the cross-crate feature unification and target-cfg filtering, so each dependency is planned with its exact unified feature set (dissolving manual feature-qualification). Generates one `rust-<crate>` recipe per registry dependency (dev-deps excluded; git+/path deps rejected), files them all into `closure` in topo order, and creates the closure PAUSED and pinned to `registry` if it does not exist -- so nothing builds until you call `closure_resume` (which then builds dependencies-first by topo rank). The root binary tool is filed too when `app_url`+`app_sha256` are supplied (its source is operator-provided, not crates.io); otherwise only the dependency libraries are planned. `arch` defaults to x86_64. Recipes are generated fresh each call and cloned into candidates/; promotion into the canonical tree stays human-gated. `origin`/`cause` attribute the ROOT binary target (see candidate_submit); the dependency crates are always attributed as converger dep-expansion of the root. Requires cargo on PATH and a data dir.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -543,7 +547,9 @@ fn tools_list_result() -> Value {
                         "release":    { "type": "integer" },
                         "app_url":    { "type": "string" },
                         "app_sha256": { "type": "string" },
-                        "upstream":   { "type": "string" }
+                        "upstream":   { "type": "string" },
+                        "origin":     { "type": "string" },
+                        "cause":      { "type": "string" }
                     },
                     "required": ["app_dir", "closure", "registry"],
                     "additionalProperties": false
@@ -967,6 +973,10 @@ fn tool_target_inspect(journal: &Journal, args: &Value) -> Result<Value, String>
         "recipe_path": target.recipe_path,
         "created_at": target.created_at,
         "updated_at": target.updated_at,
+        // Who filed this and why -- the same pair the promotion
+        // proposal's rationale leads with.
+        "origin": target.origin.as_str(),
+        "cause": target.cause,
         "attempts": attempt_ladder,
     }))
 }
@@ -1027,6 +1037,35 @@ fn arg_string(args: &Value, key: &str) -> Result<String, String> {
 
 fn opt_arg_string(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+/// Who filed this candidate and why, off a filing tool's arguments.
+/// Producers self-identify with `origin` (the wire form:
+/// "upstream-watcher", "cve-watcher", "abi", "converger") plus a
+/// `cause` carrying the fact behind it -- CVE ids, the ABI capability
+/// vector, the consumer a dep was expanded for. Both optional; an
+/// operator call omits them and gets `operator` with no cause.
+///
+/// An unrecognized `origin` is a hard error. It used to fall back to
+/// `operator`, which meant cve-watcher's candidates -- which pass
+/// "cve-watcher", a value the enum did not have -- were silently
+/// relabeled as hand-written operator recipes, and every CVE proposal
+/// lied about where it came from for as long as that went unnoticed.
+/// A tool error is loud on the very first submission instead.
+fn arg_attribution(tool: &str, args: &Value) -> Result<crate::model::Attribution, String> {
+    let origin = match args.get("origin").and_then(Value::as_str) {
+        Some(raw) => raw.parse::<crate::model::Origin>().map_err(|_| {
+            format!(
+                "{tool}: unknown origin {raw:?} -- expected one of \
+                 operator, upstream-watcher, cve-watcher, abi, converger"
+            )
+        })?,
+        None => crate::model::Origin::Operator,
+    };
+    Ok(match args.get("cause").and_then(Value::as_str) {
+        Some(cause) => crate::model::Attribution::new(origin, cause),
+        None => crate::model::Attribution::of(origin),
+    })
 }
 
 /// Read-only recipe linter. Accepts exactly one of `text` (inline
@@ -2012,6 +2051,7 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let name = arg_string(args, "name")?;
     let registry = arg_string(args, "registry")?;
     let closure = arg_string(args, "closure")?;
+    let attribution = arg_attribution("redo", args)?;
     let bump_release = args.get("no_release_bump").and_then(Value::as_bool) != Some(true);
     let meta = crate::closure::RedoMeta {
         description: args
@@ -2056,7 +2096,7 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
             None,
             bump_release,
             &meta,
-            crate::model::Origin::Operator,
+            &attribution,
             Some(&ctx.registry_set),
         )
             .map_err(|e| e.to_string())?;
@@ -2086,15 +2126,7 @@ fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<Value, Strin
         .and_then(Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| format!("(candidate_submit of {recipe_path})"));
-    // Producers self-identify: upstream-watcher passes
-    // origin="upstream-watcher", an operator MCP call omits it (or
-    // passes "operator"). An unrecognized value falls back to
-    // operator rather than rejecting the submission.
-    let origin = args
-        .get("origin")
-        .and_then(Value::as_str)
-        .and_then(|s| s.parse::<crate::model::Origin>().ok())
-        .unwrap_or(crate::model::Origin::Operator);
+    let attribution = arg_attribution("candidate_submit", args)?;
 
     let dirs = ctx.data_dirs.as_ref().ok_or_else(|| {
         "candidate_submit: designer-mcp was started without a data dir".to_string()
@@ -2118,7 +2150,7 @@ fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<Value, Strin
         &name,
         src,
         &upstream,
-        origin,
+        &attribution,
         Some(&ctx.registry_set),
     )
     .map_err(|e| e.to_string())?;
@@ -2181,6 +2213,7 @@ fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     // sidestepping any stale same-version packages in the shared stage repo.
     let release = args.get("release").and_then(Value::as_u64).unwrap_or(1) as u32;
 
+    let attribution = arg_attribution("rust_plan", args)?;
     let plan = crate::rust_lock::plan_app(app, &triple).map_err(|e| e.to_string())?;
 
     // Staging must live outside the data root (submit rejects in-data-root
@@ -2201,6 +2234,7 @@ fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         app_source,
         release,
         &upstream,
+        &attribution,
     )
     .map_err(|e| e.to_string())?;
     let woken = wake_designer_if_configured(ctx);

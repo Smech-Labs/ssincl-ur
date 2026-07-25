@@ -177,8 +177,17 @@ pub fn apply_accept(
         };
         let seeded_id = journal.insert_target(&new_target)?;
         // Designer's own dep-expansion put this target here, not a
-        // human author or an upstream bump.
-        journal.set_target_origin(&seeded_id, crate::model::Origin::Converger)?;
+        // human author or an upstream bump. The consumer that needed
+        // the dep is the whole reason it exists -- carry it, so the
+        // proposal reads "Dep of gnutls" and not just "Dep".
+        let attribution = match parent_target.as_ref() {
+            Some(t) => crate::model::Attribution::new(
+                crate::model::Origin::Converger,
+                format!("of {}", t.name),
+            ),
+            None => crate::model::Attribution::of(crate::model::Origin::Converger),
+        };
+        journal.set_target_attribution(&seeded_id, &attribution)?;
         seeded_target_id = Some(seeded_id);
     }
 
