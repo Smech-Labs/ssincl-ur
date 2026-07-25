@@ -21,8 +21,8 @@ use std::process::ExitCode;
 
 use dispatch_web::{
     Config, Error, LocalCatalog, LocalDesigner, LocalDiskFree, LocalFederation, LocalPackages,
-    LocalBlessed, LocalRepos, LocalScratch, LocalSearch, LocalStages, LocalTests, LocalTrust,
-    LocalUpstreams,
+    LocalBlessed, LocalRepos, LocalScratch, LocalSearch, LocalSets, LocalStages, LocalTests,
+    LocalTrust, LocalUpstreams,
     Server,
     TokenSource,
     load_config, resolve_data_dir,
@@ -362,6 +362,12 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
     // Per-package tests: the dispatcher's orchestrator.db holds the check
     // results; the designer journal (reused from local_designer above) holds
     // curator verdicts. None until the dispatcher has run against this tree.
+    // Package sets: /local/sets reads <data-dir>/recipes/<registry>/sets/*.toml
+    // directly (only registries that declare a sets/ dir are loaded).
+    let local_sets = LocalSets {
+        recipes_root: Some(Arc::new(deploy_env::Layout::new(data_dir).recipes())),
+    };
+
     let local_tests = LocalTests {
         db_path: resolved.orchestrator_db_path.clone().map(Arc::new),
         journal_path: local_designer.journal_path.clone(),
@@ -402,6 +408,7 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
             verifier: curation_verifier.map(Arc::new),
         })
         .with_local_search(local_search)
+        .with_local_sets(local_sets)
         .with_local_tests(local_tests);
     server.run()?;
     Ok(())

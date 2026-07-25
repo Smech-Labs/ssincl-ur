@@ -33,6 +33,9 @@
   --c-recipe:   #6aa3f5;   /* light blue */
   --c-closure:  #c2a000;   /* yellow/gold */
   --c-target:   #6f42c1;   /* purple (targets + proposals) */
+  --c-set:      #4338d1;   /* indigo -- package sets; distinct from the azure
+                              package/subpkg/recipe blues, the remote cyan,
+                              and the target purple */
   --c-build:    var(--link); /* blue (canonical run; shares package blue) */
   --c-job:      #777777;   /* gray */
   --c-scratch:  #cc6a1f;   /* orange (off amber so it clears closure-yellow) */
@@ -1076,6 +1079,7 @@ pre.log {
 .id-repo          { color: var(--c-repo); }
 .id-repo.remote   { color: var(--c-remote); }
 .id-registry      { color: var(--c-registry); }
+.id-set           { color: var(--c-set); }
 .id-closure       { color: var(--c-closure); }
 a.id-subpkg.active { font-weight: bold; }
 .registry-meta { color: var(--fg-mute); font-family: var(--mono); margin: 0.2em 0 0.8em; }

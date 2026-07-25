@@ -3,8 +3,29 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-07-23"
+last_updated = "2026-07-25"
 notes = """
+2026-07-25 (package sets, cross-lane, maintainer-sanctioned): added the
+read-only package-sets browser (docs/design/package-sets.md). New
+GET /local/sets (src/sets.rs): reads <data-dir>/recipes/<registry>/sets/*.toml
+directly, loads+validates each registry that declares a sets/ dir
+(autobuilder_deps::load_sets), and unions across the chain
+(pkg_set::MergedSets). Only registries with a sets/ dir are full-loaded; the
+"built somewhere in the chain" check for the unbuilt badge is a cheap
+directory scan of every registry's recipes/ (so a member built in another
+registry -- bash in Base -- is not falsely flagged; only a genuine
+no-recipe-anywhere name is). UnionSet.members carries per-member provenance
+(which registries listed it). SPA: #/sets list (set / registries / members /
+expands-to / warnings badge) and #/sets/<name> detail (member / from /
+expands-to single table, per-member registry unmap). New --c-set indigo
+colour (distinct from the azure package/subpkg/recipe blues, remote cyan,
+target purple) + .id-set; registry names rendered id-registry, linked to the
+registry recipe list. New deps: autobuilder-deps, pkg-set. Additive only
+(new module, route, Server field, nav link, CSS var). 6 endpoint tests
+(union, provenance, chain-wide unbuilt, cross-registry tolerance, unresolved
+ref, empty). Full suite (286) + clippy green. Verified live via headless
+screenshots; already caught a real typo (procps vs procps-ng) in a live set.
+
 2026-07-23 (later): federated bases that never synced are no longer invisible,
 and the inspector can drive the anchor pin.
 

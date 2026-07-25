@@ -44,6 +44,7 @@ use crate::scratch::{
     load_view_for_job as load_scratch_view_for_job,
 };
 use crate::search::{LocalSearch, SearchError, load_search_view};
+use crate::sets::{LocalSets, load_view as load_sets_view};
 use crate::federation::{LocalFederation, load_view as load_federation_view};
 use crate::blessed::{LocalBlessed, load_view as load_blessed_view};
 use crate::stages::{LocalStages, load_view as load_stages_view};
@@ -79,6 +80,7 @@ pub struct Server {
     local_diskfree: LocalDiskFree,
     local_upstreams: LocalUpstreams,
     local_search: LocalSearch,
+    local_sets: LocalSets,
     local_tests: LocalTests,
 }
 
@@ -109,6 +111,7 @@ impl Server {
             local_diskfree: LocalDiskFree::default(),
             local_upstreams: LocalUpstreams::default(),
             local_search: LocalSearch::default(),
+            local_sets: LocalSets::default(),
             local_tests: LocalTests::default(),
         })
     }
@@ -135,6 +138,7 @@ impl Server {
             local_diskfree: LocalDiskFree::default(),
             local_upstreams: LocalUpstreams::default(),
             local_search: LocalSearch::default(),
+            local_sets: LocalSets::default(),
             local_tests: LocalTests::default(),
         }
     }
@@ -269,6 +273,11 @@ impl Server {
         self
     }
 
+    pub fn with_local_sets(mut self, ls: LocalSets) -> Self {
+        self.local_sets = ls;
+        self
+    }
+
     /// Attach the per-package test sources. When `db_path` is `Some` (and
     /// `<data-dir>/state/orchestrator.db` exists), `GET /local/tests` projects
     /// each package's latest checked build, the delta to the prior one, and any
@@ -347,6 +356,7 @@ impl Server {
             self.local_diskfree,
             self.local_upstreams,
             self.local_search,
+            self.local_sets,
             self.local_tests,
         );
 
@@ -426,6 +436,7 @@ fn router(
     local_diskfree: LocalDiskFree,
     local_upstreams: LocalUpstreams,
     local_search: LocalSearch,
+    local_sets: LocalSets,
     local_tests: LocalTests,
 ) -> Router {
     let api = Router::new()
@@ -494,6 +505,9 @@ fn router(
     let local_srch = Router::new()
         .route("/local/search", get(serve_local_search))
         .with_state(local_search);
+    let local_set = Router::new()
+        .route("/local/sets", get(serve_local_sets))
+        .with_state(local_sets);
     let local_tst2 = Router::new()
         .route("/local/tests", get(serve_local_tests))
         .with_state(local_tests);
@@ -542,6 +556,7 @@ fn router(
         .merge(local_df)
         .merge(local_ups)
         .merge(local_srch)
+        .merge(local_set)
         .merge(local_tst2);
     if let Some(designer_diff_api) = designer_diff_api {
         app = app.merge(designer_diff_api);
@@ -1378,6 +1393,18 @@ async fn serve_local_stages(State(ls): State<LocalStages>) -> Response {
         ls.repo_root.as_deref().map(|p| p.as_path()),
         &blessed.blessed,
     );
+    json_ok(&view)
+}
+
+async fn serve_local_sets(State(ls): State<LocalSets>) -> Response {
+    let Some(root) = ls.recipes_root.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local sets not configured",
+            "dispatch-web was launched without a data-dir, so it has no recipes tree to read package sets from",
+        );
+    };
+    let view = load_sets_view(root.as_path());
     json_ok(&view)
 }
 

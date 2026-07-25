@@ -36,6 +36,11 @@ dispatch-token = { path = "../dispatch-token" }
 # the endpoint returns 404 cleanly and these deps are dead weight
 # at runtime -- worth the cost for a one-arg local read.
 catalog = { path = "../catalog" }
+# Local-sets read endpoint (`GET /local/sets`): load + validate each
+# registry's sets/*.toml (load_sets) and union them across the chain
+# (pkg-set). Only registries that declare a sets/ dir are loaded.
+autobuilder-deps = { path = "../autobuilder-deps" }
+pkg-set = { path = "../pkg-set" }
 pkg-sign = { path = "../pkg-sign" }
 # Canonical rpmvercmp (vercmp) for ordering versions in the packages and
 # scratch views -- newest-first must be numeric (1.10 > 1.9), not lexical.

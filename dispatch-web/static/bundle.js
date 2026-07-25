@@ -4836,6 +4836,232 @@
     );
   }
 
+  // -- Package sets (curator view over registries' sets/*.toml) -------
+  // dispatch-web-local endpoint (not proxied): GET /local/sets reads
+  // <data-dir>/recipes/<registry>/sets/*.toml, validates each registry that
+  // declares a sets/ dir, and unions them across the chain. The live
+  // authoring view (what a curator has written), not the published
+  // sets.json. See docs/design/package-sets.md.
+  async function fetchSets() {
+    const r = await fetch("/local/sets", { headers: { Accept: "application/json" } });
+    if (r.status === 404) {
+      const detail = await r.json().catch(() => ({ reason: "not configured" }));
+      const err = new Error(detail.reason || "not configured");
+      err.notConfigured = true;
+      throw err;
+    }
+    if (!r.ok) {
+      const body = await r.json().catch(() => null);
+      throw new Error(body && body.reason ? body.reason : r.statusText);
+    }
+    return r.json();
+  }
+
+  // A registry name rendered the app's way: id-registry colour, linking to
+  // that registry's recipe list (same as the recipes table).
+  function registryRef(name) {
+    return h(
+      "a",
+      { class: "id-registry", href: `#/registries/${encodeURIComponent(name)}/recipes` },
+      name,
+    );
+  }
+
+  // A comma-separated run of registry links, as an array of child nodes.
+  function registryRefs(names) {
+    const out = [];
+    names.forEach((n, i) => {
+      if (i) out.push(", ");
+      out.push(registryRef(n));
+    });
+    return out;
+  }
+
+  // set name -> array of human-readable warning reasons (a member no recipe
+  // builds in some contributing registry, or an unresolved nested +ref).
+  function setWarnings(data) {
+    const warned = new Map();
+    const push = (name, reason) => {
+      const list = warned.get(name) || [];
+      list.push(reason);
+      warned.set(name, list);
+    };
+    for (const reg of data.registries) {
+      for (const s of reg.sets) {
+        if (s.unbuilt_members && s.unbuilt_members.length) {
+          push(s.name, `${reg.registry}: ${s.unbuilt_members.join(", ")} not built here`);
+        }
+      }
+    }
+    for (const u of data.union) {
+      if (u.unresolved) push(u.name, u.unresolved);
+    }
+    return warned;
+  }
+
+  async function viewSets() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Package sets"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    let data;
+    try {
+      data = await fetchSets();
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(
+        h(
+          "p",
+          { class: "empty" },
+          e.notConfigured ? `no package sets: ${e.message}` : `sets failed: ${e.message}`,
+        ),
+      );
+      return root;
+    }
+    clear(slot);
+    if (!data.union.length) {
+      slot.appendChild(
+        h(
+          "p",
+          { class: "empty" },
+          "no package sets defined in any registry (add <registry>/sets/<name>.toml)",
+        ),
+      );
+      return root;
+    }
+    const warned = setWarnings(data);
+    const rows = data.union.map((u) => {
+      const w = warned.get(u.name);
+      return h(
+        "tr",
+        null,
+        h(
+          "td",
+          null,
+          h("a", { class: "id-set", href: `#/sets/${encodeURIComponent(u.name)}` }, `+${u.name}`),
+        ),
+        h("td", null, ...registryRefs(u.contributors)),
+        h("td", { class: "num" }, String(u.members.length)),
+        h("td", { class: "num" }, u.unresolved ? "-" : String(u.expanded.length)),
+        h("td", null, w ? h("span", { class: "err", title: w.join(" | ") }, "! warnings") : null),
+      );
+    });
+    slot.appendChild(
+      h(
+        "table",
+        { class: "catalog-list" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "set"),
+            h("th", null, "registries"),
+            h("th", null, "members"),
+            h("th", null, "expands to"),
+            h("th", null, ""),
+          ),
+        ),
+        h("tbody", null, ...rows),
+      ),
+    );
+    return root;
+  }
+
+  async function viewSetDetail(name) {
+    const root = h("section");
+    root.appendChild(h("h1", null, h("span", { class: "id-set" }, `+${name}`)));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    let data;
+    try {
+      data = await fetchSets();
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(
+        h(
+          "p",
+          { class: "empty" },
+          e.notConfigured ? `no package sets: ${e.message}` : `sets failed: ${e.message}`,
+        ),
+      );
+      return root;
+    }
+    clear(slot);
+    const u = data.union.find((x) => x.name === name);
+    if (!u) {
+      slot.appendChild(h("p", { class: "empty" }, `no set named +${name}`));
+      return root;
+    }
+    if (u.description) slot.appendChild(h("p", { class: "desc" }, u.description));
+
+    // Package members no recipe builds in a contributing registry, aggregated
+    // for flagging in the declared-members list.
+    const unbuilt = new Set();
+    for (const reg of data.registries) {
+      for (const s of reg.sets) {
+        if (s.name === name) for (const m of s.unbuilt_members || []) unbuilt.add(m);
+      }
+    }
+
+    // One row per declared member, unmapping the union: which registry(ies)
+    // contributed it, and what it expands to (the member itself for a package,
+    // or the nested set's flattened package closure for a +ref).
+    const memberRow = (m) => {
+      const isRef = m.name.startsWith("+");
+      const memberCell = isRef
+        ? h("a", { class: "id-set", href: `#/sets/${encodeURIComponent(m.name.slice(1))}` }, m.name)
+        : m.name;
+      const flag =
+        !isRef && unbuilt.has(m.name)
+          ? h(
+              "span",
+              { class: "muted", title: "no recipe in any registry of the chain builds this" },
+              "  -- not built",
+            )
+          : null;
+      let expands;
+      if (isRef) {
+        const ref = data.union.find((x) => x.name === m.name.slice(1));
+        if (!ref) expands = h("span", { class: "muted" }, "not defined in this chain");
+        else if (ref.unresolved) expands = h("span", { class: "muted" }, ref.unresolved);
+        else expands = ref.expanded.join(", ");
+      } else {
+        expands = m.name;
+      }
+      return h(
+        "tr",
+        null,
+        h("td", null, memberCell, flag),
+        h("td", null, ...registryRefs(m.registries)),
+        h("td", null, expands),
+      );
+    };
+
+    slot.appendChild(
+      h(
+        "table",
+        { class: "catalog-list" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "member"),
+            h("th", null, "from"),
+            h("th", null, "expands to"),
+          ),
+        ),
+        h("tbody", null, ...u.members.map(memberRow)),
+      ),
+    );
+    return root;
+  }
+
   async function viewStages() {
     const root = h("section");
     root.appendChild(h("h1", null, "Bootstrap stages"));
@@ -12709,6 +12935,11 @@
         // Redirect so old bookmarks / links keep working.
         window.location.hash = "#/closures";
         return;
+      } else if (parts[0] === "sets") {
+        view =
+          parts.length >= 2
+            ? await viewSetDetail(decodeURIComponent(parts[1]))
+            : await viewSets();
       } else if (parts[0] === "stages") {
         view = await viewStages();
       } else if (parts[0] === "trust") {
@@ -13683,6 +13914,7 @@
       ]),
       h("a", { href: "#/registries" }, "registries"),
       h("a", { href: "#/packages" }, "packages"),
+      h("a", { href: "#/sets" }, "sets"),
       h("a", { href: "#/search" }, "search"),
       navGroup("#/upstreams", "supply-chain", [
         ["#/upstreams", "upstreams"],
