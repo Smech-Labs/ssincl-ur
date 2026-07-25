@@ -189,6 +189,18 @@ fn malformed_set_file_errors() {
 }
 
 #[test]
+fn sets_path_that_is_a_file_errors() {
+    // <root>/sets exists but is a regular file, not a directory: read_dir
+    // fails with a non-NotFound error (ENOTDIR), which must propagate rather
+    // than be swallowed as "no sets" (guards the NotFound match against
+    // ->true). NotFound alone is the empty-set sentinel.
+    let td = base_registry();
+    fs::write(td.path().join("sets"), b"not a directory").unwrap();
+    let reg = load(td.path()).unwrap();
+    assert!(matches!(load_sets(&reg), Err(Error::Read { .. })));
+}
+
+#[test]
 fn non_toml_files_in_sets_dir_are_ignored() {
     let td = base_registry();
     write_set(td.path(), "README.md", "not a set\n");
