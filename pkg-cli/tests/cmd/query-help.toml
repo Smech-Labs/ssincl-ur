@@ -13,7 +13,7 @@ Options:
       --files                      List the files the package ships, one per line, with type and mode.
       --json                       Emit JSON output instead of human text
       --provides                   List the package's provides capabilities.
-  -v, --verbose...                 Trace what pkg is doing, to stderr: phase timings, per-repo manifest counts with the fetch/parse split, and resolver outcomes. Repeat (-vv) for per-repo and per-goal detail.
+  -v, --verbose...                 Trace what pkg is doing, to stderr (stdout stays clean for --json). -v: outcome summary (the repo chain, goal counts, per-phase timings). -vv: operational phase progress -- the step running now (loading a repo, probing/fetching, verifying inputs) and per-repo manifest counts. -vvv: per-item detail -- per-manifest fetch/parse times and every fetch URL.
       --requires                   List the package's requires capabilities.
       --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
       --conflicts                  List the package's conflicts capabilities.

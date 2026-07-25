@@ -644,7 +644,7 @@ fn remote_index_one(
             parse_into(&mut idx, &mut tally, key, &bytes);
         }
     }
-    verbose::log(1, tally.render(&format!("repo {url}")));
+    verbose::log_tally(&tally, &format!("repo {url}"));
     Ok(idx)
 }
 

@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::cli::{ProvDownloadSourcesArgs, ProvRebuildArgs, ProvVerifyArgs};
 use crate::cmd::{Ctx, Error};
+use crate::common::verbose;
 
 /// A provenance record whose signature and output-binding to a specific
 /// pkg-meta have already been checked. The shared trust prologue of
@@ -120,6 +121,7 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
 
     // 5. Every pinned input present + hash-intact, resolved against its repo.
     let total = record.input.len();
+    verbose::log(2, format!("provenance: record signed, checking {total} pinned input(s)"));
     let mut problems: Vec<String> = Vec::new();
     for input in &record.input {
         let input_root = repo_root_for(root, &input.repo);
@@ -479,6 +481,10 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
             continue;
         }
         tried.push(name.clone());
+        verbose::log(
+            2,
+            format!("provenance: probing {name} for {}/{} {}-{}.{}", p.name, subpkg, p.version, p.release, p.arch),
+        );
         let root = tree_root.join(&name);
         let meta_path = repo_layout::pkgs_path(
             &root,
@@ -493,11 +499,18 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
         // failure (network, or an unwritable cache) is surfaced -- only a clean
         // 404 moves on to the next repo.
         if meta_path.is_file() {
+            verbose::log(2, format!("provenance: {}/{} cached from {name}", p.name, subpkg));
             return Ok(Target { root, meta_path, _guard: Some(set_fetcher(fetcher)) });
         }
         match fetcher.fetch(&meta_path) {
-            Ok(()) => return Ok(Target { root, meta_path, _guard: Some(set_fetcher(fetcher)) }),
-            Err(FetchError::NotFound) => continue,
+            Ok(()) => {
+                verbose::log(2, format!("provenance: {}/{} fetched from {name}", p.name, subpkg));
+                return Ok(Target { root, meta_path, _guard: Some(set_fetcher(fetcher)) });
+            }
+            Err(FetchError::NotFound) => {
+                verbose::log(2, format!("provenance: {name} does not carry it"));
+                continue;
+            }
             Err(FetchError::Other(m)) => {
                 return Err(Error::Resolve(format!(
                     "fetching {}/{} {}-{}.{} from {name}: {m}",
@@ -1222,6 +1235,7 @@ impl Fetcher {
 
     fn fetch(&self, path: &Path) -> Result<(), FetchError> {
         let url = self.url_for(path)?;
+        crate::common::verbose::log(3, format!("GET {url}"));
         let bytes = match ureq::get(&url).call() {
             Ok(resp) => {
                 let mut buf = Vec::new();

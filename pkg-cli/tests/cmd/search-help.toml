@@ -13,7 +13,7 @@ Options:
       --json                       Emit JSON output instead of human text
       --provides                   Also match packages whose provides capabilities contain the query (matched against the `namespace:name` form, e.g. soname:libc.so.6, pkgconfig:glib-2.0).
       --requires                   Also match packages whose requires capabilities contain the query.
-  -v, --verbose...                 Trace what pkg is doing, to stderr: phase timings, per-repo manifest counts with the fetch/parse split, and resolver outcomes. Repeat (-vv) for per-repo and per-goal detail.
+  -v, --verbose...                 Trace what pkg is doing, to stderr (stdout stays clean for --json). -v: outcome summary (the repo chain, goal counts, per-phase timings). -vv: operational phase progress -- the step running now (loading a repo, probing/fetching, verifying inputs) and per-repo manifest counts. -vvv: per-item detail -- per-manifest fetch/parse times and every fetch URL.
       --conflicts                  Also match packages whose conflicts capabilities contain the query.
       --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
       --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]

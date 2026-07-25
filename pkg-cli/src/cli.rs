@@ -18,9 +18,12 @@ pub struct Cli {
         long,
         global = true,
         action = clap::ArgAction::Count,
-        help = "Trace what pkg is doing, to stderr: phase timings, per-repo \
-                manifest counts with the fetch/parse split, and resolver \
-                outcomes. Repeat (-vv) for per-repo and per-goal detail."
+        help = "Trace what pkg is doing, to stderr (stdout stays clean for \
+                --json). -v: outcome summary (the repo chain, goal counts, \
+                per-phase timings). -vv: operational phase progress -- the step \
+                running now (loading a repo, probing/fetching, verifying inputs) \
+                and per-repo manifest counts. -vvv: per-item detail -- \
+                per-manifest fetch/parse times and every fetch URL."
     )]
     pub verbose: u8,
 

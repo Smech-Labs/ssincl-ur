@@ -4,6 +4,26 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 80
 last_updated = "2026-07-25"
 notes = """
+2026-07-25: -v verbosity re-tiered into three operational levels.
+
+Everything used to log at level 1, so -v dumped per-manifest fetch/parse times
+alongside the summary and -vv/-vvv added nothing. Now:
+  -v   (1): outcome summary -- repo chain, goal counts, per-phase timings.
+  -vv  (2): operational phase progress -- the step running now (probing/
+            fetching a repo, "checking N pinned inputs") + per-repo manifest
+            COUNTS. No per-manifest times.
+  -vvv (3): per-item detail -- per-manifest fetch/parse time split + every
+            fetch URL (GET <url>).
+
+verbose.rs: Tally gains render_summary (counts, no times) and log_tally() which
+emits the full time-split at -vvv else the count summary at -vv. common/mod.rs
+remote_index_one uses log_tally (was log(1, render)). provenance: Fetcher logs
+GET <url> at level 3; resolve_target logs probe/fetched/cached per repo at
+level 2; verify logs "checking N pinned inputs" at level 2. Help text rewritten
+to describe the three tiers. Suite green (174); help snapshots regenerated.
+
+---
+
 2026-07-25 (fix): provenance fetch works as a NORMAL USER, and real fetch
 errors surface instead of masquerading as "not found".
 

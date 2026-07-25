@@ -10,7 +10,7 @@ Options:
       --json                       Emit JSON output instead of human text
       --output <OUTPUT>            
       --closure <CLOSURE>          
-  -v, --verbose...                 Trace what pkg is doing, to stderr: phase timings, per-repo manifest counts with the fetch/parse split, and resolver outcomes. Repeat (-vv) for per-repo and per-goal detail.
+  -v, --verbose...                 Trace what pkg is doing, to stderr (stdout stays clean for --json). -v: outcome summary (the repo chain, goal counts, per-phase timings). -vv: operational phase progress -- the step running now (loading a repo, probing/fetching, verifying inputs) and per-repo manifest counts. -vvv: per-item detail -- per-manifest fetch/parse times and every fetch URL.
       --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
       --tuf-dir <TUF_DIR>          Directory holding targets.json / snapshot.json / timestamp.json
       --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]
