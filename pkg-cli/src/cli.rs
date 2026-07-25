@@ -188,21 +188,25 @@ pub enum ProvenanceCmd {
 pub struct ProvVerifyArgs {
     #[arg(
         required = true,
-        help = "Path to a published pkg-meta; its sibling provenance.toml stub \
-                points at the signed record. Input repos are resolved as \
-                siblings of the global --repo root."
+        help = "An installed package NAME (its current build's pkg-meta is \
+                located in --repo from the installed N-V-R) or a PATH to a \
+                published pkg-meta. Either way the sibling provenance.toml stub \
+                points at the signed record; input repos resolve as siblings of \
+                --repo."
     )]
-    pub meta: PathBuf,
+    pub target: String,
 }
 
 #[derive(Args, Debug)]
 pub struct ProvDownloadSourcesArgs {
     #[arg(
         required = true,
-        help = "Path to a published pkg-meta; its sibling provenance.toml stub \
-                points at the signed record naming the source archives."
+        help = "An installed package NAME (its pkg-meta is located in --repo \
+                from the installed N-V-R) or a PATH to a published pkg-meta; \
+                the sibling provenance.toml stub points at the signed record \
+                naming the source archives."
     )]
-    pub meta: PathBuf,
+    pub target: String,
 
     #[arg(
         long,

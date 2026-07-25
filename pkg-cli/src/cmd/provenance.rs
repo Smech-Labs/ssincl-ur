@@ -107,7 +107,7 @@ fn load_verified_record(root: &Path, meta_path: &Path) -> Result<VerifiedRecord,
 
 pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
     let root = &ctx.repo_dir;
-    let meta_path = &args.meta;
+    let meta_path = &resolve_target(ctx, &args.target)?;
 
     let VerifiedRecord {
         manifest,
@@ -299,7 +299,8 @@ fn source_attestation_lines(sources: &[pkg_format::provenance::SourceEntry]) -> 
 /// path is future work).
 pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), Error> {
     let root = &ctx.repo_dir;
-    let VerifiedRecord { record, record_sha, .. } = load_verified_record(root, &args.meta)?;
+    let meta_path = resolve_target(ctx, &args.target)?;
+    let VerifiedRecord { record, record_sha, .. } = load_verified_record(root, &meta_path)?;
 
     // The source shas the record attests: the schema-3 [[source]] list, or the
     // single primary for legacy records that predate it.
@@ -367,7 +368,7 @@ pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), 
     if ctx.json {
         let v = serde_json::json!({
             "ok": true,
-            "meta": args.meta.display().to_string(),
+            "meta": meta_path.display().to_string(),
             "record": record_sha,
             "count": written.len(),
             "sources": written.iter().map(|(n, s, p)| serde_json::json!({
@@ -1263,12 +1264,12 @@ mod tests {
         .unwrap();
 
         let ctx = ctx_for(&root);
-        verify(&ctx, ProvVerifyArgs { meta: out_meta.clone() })
+        verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string() })
             .unwrap_or_else(|e| panic!("clean record should verify: {e}"));
 
         // Tamper the input payload -> reproduction-incomplete.
         std::fs::write(&dp, b"tampered").unwrap();
-        let err = verify(&ctx, ProvVerifyArgs { meta: out_meta }).unwrap_err();
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string() }).unwrap_err();
         assert!(
             matches!(&err, Error::Provenance(m) if m.contains("INCOMPLETE") && m.contains("corrupt")),
             "{err:?}"
@@ -1364,7 +1365,7 @@ mod tests {
         download_sources(
             &ctx,
             ProvDownloadSourcesArgs {
-                meta: out_meta.clone(),
+                target: out_meta.display().to_string(),
                 out: out.clone(),
             },
         )
@@ -1378,7 +1379,7 @@ mod tests {
         let err = download_sources(
             &ctx,
             ProvDownloadSourcesArgs {
-                meta: out_meta,
+                target: out_meta.display().to_string(),
                 out,
             },
         )
@@ -1401,7 +1402,7 @@ mod tests {
         let err = download_sources(
             &ctx_for(&root),
             ProvDownloadSourcesArgs {
-                meta: out_meta,
+                target: out_meta.display().to_string(),
                 out: tmp.path().join("srcout"),
             },
         )
