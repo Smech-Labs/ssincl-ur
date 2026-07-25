@@ -515,7 +515,13 @@ fn try_fetch_text(url: &str, max_bytes: u64) -> Result<Option<String>, Error> {
                     reader.read_to_string(&mut buf)?;
                     Ok(Some(buf))
                 }
-                Err(ureq::Error::Status(404, _)) => Ok(None),
+                // Any 4xx means "this sibling is not fetchable" -- keep
+                // probing. Object stores that deny listing answer a
+                // missing key with 403 AccessDenied, not 404 (crates.io's
+                // S3 bucket does exactly that), and a hard error there
+                // aborts the Auto chain before the SHA256SUMS probe and
+                // before the actionable "pass --sha256" message.
+                Err(ureq::Error::Status(s, _)) if (400..500).contains(&s) => Ok(None),
                 Err(e) => Err(Error::Http(e.to_string())),
             }
         }
@@ -764,6 +770,100 @@ mod tests {
             other => panic!("expected VerificationFailed, got {other:?}"),
         }
         assert!(!dest.exists());
+    }
+
+    /// Minimal one-shot HTTP server: serves `routes` (path -> (status,
+    /// body)) and 404s everything else, closing each connection so
+    /// ureq does not try to reuse it. Returns the base URL; the thread
+    /// exits once `requests` connections have been handled.
+    fn stub_http(routes: Vec<(&'static str, u16, &'static [u8])>, requests: usize) -> String {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for _ in 0..requests {
+                let Ok((mut sock, _)) = listener.accept() else { return };
+                let mut line = String::new();
+                if std::io::BufReader::new(sock.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .is_err()
+                {
+                    return;
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (status, body) = routes
+                    .iter()
+                    .find(|(p, _, _)| *p == path)
+                    .map(|(_, s, b)| (*s, *b))
+                    .unwrap_or((404, b"" as &[u8]));
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes());
+                let _ = sock.write_all(body);
+            }
+        });
+        base
+    }
+
+    /// An object store that denies listing answers a missing sibling
+    /// with 403, not 404 (crates.io's S3 bucket). The Auto probe must
+    /// read that as "absent" and keep going to the actionable
+    /// "no checksum source" verdict, not abort on an HTTP error.
+    #[test]
+    fn auto_treats_403_sibling_as_absent() {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest.bin");
+        let base = stub_http(
+            vec![
+                ("/crates/thing-1.0.crate", 200, b"payload\n"),
+                ("/crates/thing-1.0.crate.sha256", 403, b"AccessDenied"),
+                ("/crates/SHA256SUMS", 403, b"AccessDenied"),
+                ("/crates/sha256sums", 403, b"AccessDenied"),
+            ],
+            4,
+        );
+
+        let req = FetchRequest {
+            url: &format!("{base}/crates/thing-1.0.crate"),
+            verification: Verification::Auto,
+            destination: &dest,
+            max_bytes: None,
+        };
+        match fetch(&req).unwrap_err() {
+            Error::VerificationFailed { reason } => {
+                assert!(reason.contains("no sibling .sha256"), "{reason}");
+            }
+            other => panic!("expected VerificationFailed, got {other:?}"),
+        }
+        assert!(!dest.exists());
+    }
+
+    /// A sibling that is genuinely present over HTTP still verifies --
+    /// the 4xx relaxation must not swallow good checksums.
+    #[test]
+    fn auto_finds_sibling_sha256_over_http() {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest.bin");
+        const BODY: &[u8] = b"payload\n";
+        const SUM: &[u8] = b"d4e4877bac978b7952f0d544fc52ebff5411d351d129f1f056fa43f11da9af2b";
+        assert_eq!(sha256_hex(BODY).as_bytes(), SUM);
+        let base = stub_http(
+            vec![("/p.tar.gz", 200, BODY), ("/p.tar.gz.sha256", 200, SUM)],
+            2,
+        );
+        let req = FetchRequest {
+            url: &format!("{base}/p.tar.gz"),
+            verification: Verification::Auto,
+            destination: &dest,
+            max_bytes: None,
+        };
+        match fetch(&req).unwrap().verification {
+            VerificationOutcome::Verified { method, .. } => assert_eq!(method, "sibling_sha256"),
+            other => panic!("expected Verified, got {other:?}"),
+        }
+        assert_eq!(std::fs::read(&dest).unwrap(), BODY);
     }
 
     /// Generate a fresh OpenPGP signing keypair at test time.
