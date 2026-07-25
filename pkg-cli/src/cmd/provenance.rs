@@ -936,7 +936,7 @@ fn load_published_manifest(
     out: &pkg_format::provenance::OutputRef,
 ) -> Option<pkg_format::Manifest> {
     let mp = repo_layout::pkgs_path(root, &out.name, &out.subpkg, &out.version, out.release as u64, &out.arch);
-    let bytes = std::fs::read(&mp).ok()?;
+    let bytes = read(&mp).ok()?;
     pkg_format::parse(&bytes).ok()
 }
 
@@ -1087,9 +1087,12 @@ fn extract_input(
         )));
     }
 
-    // Content-addressed payload blob.
+    // Content-addressed payload blob. Streamed from a File (not loaded whole),
+    // so fetch-on-demand it explicitly first -- the read helpers cover the
+    // in-memory reads but this open bypasses them.
     let dp = repo_layout::data_path(&input_root, &input.payload_sha256)
         .map_err(|e| prov(format!("{}:{}/{} payload path: {e}", input.repo, input.name, input.subpkg)))?;
+    ensure_fetched(&dp)?;
     let f = std::fs::File::open(&dp).map_err(|source| Error::Io {
         path: dp.clone(),
         source,
