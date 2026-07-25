@@ -2,8 +2,26 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
 progress_pct = 78
-last_updated = "2026-07-19"
+last_updated = "2026-07-25"
 notes = """
+2026-07-25 (package sets, cross-lane, maintainer-sanctioned): added
+Repo::publish_sets(&SetsJson, signer) + SETS_FILE ("metadata/sets.json")
+for the +name package-sets model (docs/design/repo.md "sets.json",
+docs/design/package-sets.md). Writes sets.json (schema envelope + the
+registry's set defs, near-verbatim, deterministic BTreeMap order) and
+hash-pins it in the signed targets.json, exactly like the pins/archive
+pointers -- but ungated: no built-ness filter, since a set makes no claim
+about built artifacts (membership resolves to N-V-Rs on the client). Two
+parts: (1) publish_sets -- content-idempotent (byte-equal on-disk = no-op,
+no TUF churn), enrollment-guarded (parity with backfill_payload_custom); (2)
+a preservation block in roll_tuf_metadata that re-hashes the on-disk
+sets.json on EVERY roll, so a later pkg-meta/pins roll never drops the sets
+target. repo-layout deliberately UNTOUCHED (api_stable): sets.json reuses
+repo_layout::atomic_write and a plain metadata/ string constant, same as
+archive.json. New dep: pkg-set. +5 integration tests (write+sign, content
+round-trip, idempotent no-op, change-re-rolls, survives-later-roll,
+unenrolled-signer refused). Full suite + clippy green.
+
 2026-07-19: repos publish their consume edge.
 
 PinSet gains `consumes: Option<Vec<String>>`, serialized as a top-level

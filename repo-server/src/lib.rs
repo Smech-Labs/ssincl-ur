@@ -33,6 +33,16 @@ pub const PROVISIONAL_PINS_FILE: &str = "metadata/provisional_pins.json";
 /// verify it against its pinned hash. Not a signed TUF role. See
 /// docs/design/repo.md "`targets.json` (current) vs `archive.json` (history)".
 pub const ARCHIVE_FILE: &str = "metadata/archive.json";
+
+/// Root-relative path (and TUF target key) of the registry-authored package
+/// sets pointer: `set name -> members`, hash-pinned inside `targets.json`
+/// like the pins pointers, but a near-verbatim copy of the registry's set
+/// definitions with NO built-ness gate (a set makes no claim about built
+/// artifacts). Written by [`Repo::publish_sets`]; re-hashed on every roll so
+/// it stays signed and current. See docs/design/repo.md "`sets.json`" and
+/// docs/design/package-sets.md.
+pub const SETS_FILE: &str = "metadata/sets.json";
+
 use pkg_format::Manifest;
 use pkg_tuf::{MetaFile, RoleName, Root, Signed, Snapshot, TargetFile, Targets, Timestamp};
 use sha2::{Digest, Sha256};
@@ -853,6 +863,54 @@ impl Repo {
         out.rolled = true;
         Ok(out)
     }
+
+    /// Publish this repo's package sets as `metadata/sets.json` and hash-pin
+    /// it in the signed `targets.json`. The bytes are a near-verbatim copy of
+    /// the registry's set definitions -- ungated (no built-ness filter), since
+    /// a set makes no claim about built artifacts; membership resolves to
+    /// N-V-Rs on the client against the pins chain. See docs/design/repo.md
+    /// "`sets.json`" and docs/design/package-sets.md.
+    ///
+    /// Idempotent by content: if the on-disk `sets.json` already equals the
+    /// serialized `sets`, this is a no-op and returns `Ok(false)` without
+    /// churning TUF versions. Otherwise it writes the file, re-rolls the
+    /// metadata chain, and returns `Ok(true)`. Refuses to write unless
+    /// `signer` is the key enrolled for the targets role (parity with
+    /// `backfill_payload_custom`), so a wrong key cannot strand the metadata.
+    pub fn publish_sets(
+        &self,
+        sets: &pkg_set::SetsJson,
+        signer: &pkg_tuf::Signer,
+    ) -> Result<bool, Error> {
+        let root = self.root.as_path();
+        let _lock = lock_repo(root)?;
+
+        let bytes = sets_bytes(sets);
+        let sets_path = root.join(SETS_FILE);
+        if let Ok(existing) = std::fs::read(&sets_path) {
+            if existing == bytes {
+                return Ok(false);
+            }
+        }
+
+        let meta_dir = root.join("metadata");
+        std::fs::create_dir_all(&meta_dir).map_err(|source| Error::Io {
+            path: meta_dir.clone(),
+            source,
+        })?;
+        // On a fresh repo the roll's ensure_root_json enrolls this signer; only
+        // check enrollment once a root already exists (else there is nothing to
+        // check against yet).
+        if meta_dir.join("1.root.json").exists() {
+            ensure_signer_enrolled(&meta_dir, signer)?;
+        }
+        repo_layout::atomic_write(&sets_path, &bytes).map_err(|source| Error::Io {
+            path: sets_path.clone(),
+            source,
+        })?;
+        roll_tuf_metadata(root, signer, &[], None)?;
+        Ok(true)
+    }
 }
 
 /// Outcome of [`Repo::backfill_payload_custom`]. The counts always
@@ -1179,6 +1237,23 @@ fn provisional_pins_bytes(pins: &PinSet, consumes: &[String]) -> Vec<u8> {
             serde_json::Value::from(consumes.to_vec()),
         );
     }
+    serde_json::to_vec(&serde_json::Value::Object(doc))
+        .expect("serde_json::to_vec of an owned Value map is infallible")
+}
+
+/// Serialize package sets to the on-disk `metadata/sets.json` bytes:
+/// `{"schema":1,"sets":{"<name>":{"description":"..","members":[..]}, ..}}`.
+/// The `sets` map is a `BTreeMap`, so output is deterministic and the TUF hash
+/// is stable for a given set of definitions. A near-verbatim copy of the
+/// registry's declarations -- members (including nested `+refs`) are kept
+/// as-authored so the client unions and expands them across the chain.
+fn sets_bytes(sets: &pkg_set::SetsJson) -> Vec<u8> {
+    let mut doc = serde_json::Map::new();
+    doc.insert("schema".to_string(), serde_json::Value::from(1u32));
+    doc.insert(
+        "sets".to_string(),
+        serde_json::to_value(&sets.sets).expect("SetsJson is always serializable"),
+    );
     serde_json::to_vec(&serde_json::Value::Object(doc))
         .expect("serde_json::to_vec of an owned Value map is infallible")
 }
@@ -1551,6 +1626,25 @@ fn roll_tuf_metadata(
             custom: None,
         },
     );
+
+    // Preserve the registry-authored sets pointer as a hash-pinned target
+    // across every roll, so a later pkg-meta/pins roll that does not restate
+    // sets never drops it from targets.json. Its contents are written by
+    // publish_sets (registry-sourced, ungated); re-hashing the on-disk file
+    // keeps it signed and current without repo-server owning what it says.
+    let sets_path = root.join(SETS_FILE);
+    if let Ok(bytes) = std::fs::read(&sets_path) {
+        let mut hashes = BTreeMap::new();
+        hashes.insert("sha256".to_string(), sha256_hex(&bytes));
+        targets.targets.insert(
+            SETS_FILE.to_string(),
+            TargetFile {
+                length: bytes.len() as u64,
+                hashes,
+                custom: None,
+            },
+        );
+    }
 
     let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
     let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;

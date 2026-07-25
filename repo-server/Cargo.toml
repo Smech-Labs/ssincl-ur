@@ -21,6 +21,7 @@ serde_json = { workspace = true }
 rustix = { version = "1", features = ["fs"] }
 repo-layout = { path = "../repo-layout" }
 pkg-format = { path = "../pkg-format" }
+pkg-set = { path = "../pkg-set" }
 pkg-tuf = { path = "../pkg-tuf" }
 pkg-sign = { path = "../pkg-sign" }
 
