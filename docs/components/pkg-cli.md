@@ -16,13 +16,16 @@ Single Rust binary that wires the library crates together as a user-facing CLI. 
 ## Subcommand surface (planned)
 
 ```
-pkg install <spec>...
-pkg remove <name>...
+pkg install <spec>...              # <spec> may be a package or a +set (see below)
+pkg remove <name>...               # <name> may be a package or a +set
 pkg upgrade [<name>...]
 pkg search <query>
 pkg query <name>
 pkg verify <name>
 pkg info <name>
+
+pkg set list                       # every set name in the chain
+pkg set show +<name>               # union members + contributing repo + resolved N-V-R
 
 pkg compose slice  --output <path> --closure <spec>...
 pkg compose oci    --output <path> --closure <spec>...
@@ -69,6 +72,16 @@ A consumed repo can never outrank its consumer, regardless of priority. Dangling
 - **Convergence is identity, not comparison.** `upgrade` asks whether the installed artifact *is* the one the pin names, comparing payload digests -- never whether it is newer. Moving between repos at an identical N-V-R is real work; a rebuild that reproduced identical bytes is not; a downgrade needs no special case. See `docs/design/repo.md`, "The pin is a named pointer".
 - **A subpkg the winning pin no longer carries is removed**, since its files belong to a superseded build -- but only when the winning repo demonstrably carries the pinned build without it. A repo that cannot answer for the name at all is a reason to hold.
 - **Names no repo in the chain pins are held and reported**, never guessed at or dropped.
+
+## Sets
+
+A `+name` spec is a **set**: a named, unversioned member list resolved against the chain. Full semantics in [`docs/design/package-sets.md`](../design/package-sets.md); the CLI-facing rules:
+
+- **Union across the chain, not shadowed.** Every repo's `sets.json` that defines `+name` contributes members; the CLI unions them, then resolves each *member* through the ordinary position-decides pins chain above. Set union and package shadowing are orthogonal. Scalar metadata (`description`) comes from the highest-precedence repo.
+- **The unmap is version-blind until the last step.** Reading `sets.json`, unioning, expanding nested `+sets` (cycle-checked), and flattening to a name list involve no version knowledge. Only then does each name go through the pins chain and into pkg-resolve. A set with no definition in any repo is an unknown-set hard error; a *member* with no pin is held-and-reported like any other unpinned name (fatal only under `--strict` / compose).
+- **`+name` is a selection root, re-expanded every converge.** `install` records the intent `+name`, never the frozen expansion; each converge re-derives membership from the current `sets.json`, so producer-side edits reach the system with no per-machine action. A set root whose `sets.json` is unreachable **holds that root's converge** rather than treating the set as empty -- never orphan on absence of information.
+- **`+name` never takes an `@repo` suffix.** A set is inherently a chain-wide union; `+dev-tools@Common` is a grammar error, not "Common's slice." See [`docs/design/naming.md`](../design/naming.md) and package-sets "Grammar".
+- **`remove +name`** drops the set root; members no other root reaches become orphans on the same converge. **`install <member>`** promotes an already-present member to an explicit root ("mark manual"), the escape valve for keeping a package after it leaves a set.
 
 ## Key invariants
 

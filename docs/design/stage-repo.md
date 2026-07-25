@@ -83,6 +83,7 @@ Identical to [`repo.md`](repo.md):
     timestamp.json
     provisional_pins.json                      # name -> current N-V-R; stage key; TUF target
     archive.json                               # full N-V-R enumeration (history); TUF target; cold
+    sets.json                                  # set name -> member list; stage key; TUF target; ungated
   pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/
     pkg-meta                                   # immutable per path
   data/<sha[:2]>/<sha[2:4]>/<sha>             # content-addressed; immutable
@@ -103,6 +104,13 @@ notes:
   exist in a stage repo. A client pointed at a stage repo therefore
   resolves "current" from `provisional_pins.json` (its only pin file),
   falling back to deriving from `targets.json` / `archive.json`.
+
+- **`sets.json` is stage-key-signed and identical in shape to the release
+  repo's.** A set carries no built-ness gate ([`repo.md`](repo.md),
+  "`sets.json`"), so promotion is a re-sign under the release key with no
+  content transform -- unlike the pins pointers, whose provisional ->
+  curated step is a real curation. The stage and release `sets.json`
+  differ only in which key hashes them into `targets.json`.
 
 Additions over the release-repo layout:
 

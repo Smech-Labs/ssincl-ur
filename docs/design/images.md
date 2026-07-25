@@ -95,12 +95,21 @@ labels         = { "org.opencontainers.image.source" = "..." }
 - `needed` is a flat list of urlinux package names. pkg-resolve walks
   the closure (manifest -> Requires -> manifests) against the repo
   snapshot pinned by the registry. Subpackage selection is automatic.
+- A `needed` entry may be a **set reference** `+name` instead of a
+  package name (`needed = ["+gnome-desktop", "extra-tool"]`). It is
+  unioned across the pinned snapshot's chain and expanded to member
+  names before the closure walk, exactly as [`package-sets.md`](package-sets.md)
+  specifies. Because an image must be deterministic, a set member that
+  no repo in the chain pins is a **compose-time error** here -- the
+  interactive `pkg install` "held and reported" leniency does not apply
+  to composition.
 - `excluded` removes a package the closure walk would otherwise have
   pulled in. Compose-time error if an excluded package is also a hard
   Requires of something still in the closure.
 - Versions are not pinned at the image level. Resolution against the
   registry's pinned `repo_snapshot` is the answer -- same rationale as
-  recipes.md not pinning in `[build_deps]`.
+  recipes.md not pinning in `[build_deps]`, and the same rationale sets
+  do not pin versions.
 
 #### `[slice]`
 

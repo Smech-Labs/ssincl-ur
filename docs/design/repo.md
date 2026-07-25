@@ -17,6 +17,7 @@ repo.example.com/
     pins.json                                  # name -> current N-V-R; release-key; TUF target
     provisional_pins.json                      # same schema; dispatcher/stage-key; pre-curation
     archive.json                               # full N-V-R enumeration (history); TUF target; cold
+    sets.json                                  # set name -> member list; TUF target; ungated (see package-sets.md)
   pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/
     pkg-meta                                   # immutable; long-cache
   data/<sha[:2]>/<sha[2:4]>/<sha>             # content-addressed; immutable
@@ -106,6 +107,14 @@ Both are hash-pinned targets; a client trusts them only after verifying `targets
 ```
 pins.json  ->  provisional_pins.json  ->  derive from targets.json / archive.json
 ```
+
+### `sets.json`
+
+`sets.json` publishes this repo's **package sets** -- named, unversioned member lists -- as a `set name -> members` map. It is a hash-pinned target under `metadata/` (target key `metadata/sets.json`), on the same footing as the pins pointers: hash in `targets.json`, `metadata/` cache/freshness rule, no delegated role. Full semantics live in [`package-sets.md`](package-sets.md); the repo-layout facts are:
+
+- **A near-verbatim copy of the registry's set definitions, not a gated derivation.** Unlike `pins.json` -- which lags the registry to a *built* N-V-R so a follower never `404`s -- a set makes no claim about built artifacts, so there is no built-ness gate. `sets.json` states membership as the registry declared it, and resolving each member to an N-V-R is the client's job against the pins chain. A member with no pin anywhere is a name held-and-reported, not a dangling target.
+- **Ungated means content-only, not trust-free.** It is still a hash-pinned target signed into `targets.json`, so it carries the repo's key exactly as the pins pointers do; "ungated" refers only to the absence of the *built-ness* filter, not to any relaxation of signing.
+- **Cross-repo membership is a union the client computes, never resolved into any one repo's `sets.json`.** Mirroring the pins rule ("pins never cross repos"), a repo's `sets.json` describes only its own set contributions. A consumer stacking repos unions the same-named sets across the chain; the map stays repo-local. See [`package-sets.md`](package-sets.md), "Cross-registry resolution."
 
 The final tier always works because the pin set is a subset of what `targets.json` + `archive.json` already prove; the pin files are an accelerator (and, for `pins.json`, a curation), never an authority exceeding the signed target set.
 
