@@ -397,6 +397,13 @@ pub struct Drift {
     /// against, so a consumer is re-seeded only when the provider bumps
     /// again.
     pub provider_nvr: Option<String>,
+    /// The same-base capability the winner set provides *instead* of
+    /// `cap` (`libhogweed.so.8` where `cap` is `libhogweed.so.6`).
+    /// Together with `cap` this is the ABI vector a seeded rebuild is
+    /// filed under, so the designer's promotion rationale can say what
+    /// moved rather than only what went missing. `None` for a MISSING
+    /// drift, where nothing replaced the capability.
+    pub provided_cap: Option<AbiCap>,
 }
 
 /// Compute ABI drift over the pinned winner set. For each winner's required
@@ -440,6 +447,15 @@ pub fn compute_drift(repo: &RepoAbi, floor: &RepoAbi) -> Vec<Drift> {
             let bumped_provider = providers_by_base
                 .get(&c.base_key())
                 .and_then(|set| set.iter().next().map(|p| p.to_string()));
+            let provided_cap = bumped_provider
+                .as_deref()
+                .and_then(|p| repo.recipes.get(p))
+                .and_then(|r| {
+                    r.provides
+                        .iter()
+                        .find(|p| p.base_key() == c.base_key())
+                        .cloned()
+                });
             let kind = if bumped_provider.is_some() {
                 DriftKind::Stale
             } else if floor_provides.contains(c) {
@@ -458,6 +474,7 @@ pub fn compute_drift(repo: &RepoAbi, floor: &RepoAbi) -> Vec<Drift> {
                 kind,
                 bumped_provider,
                 provider_nvr,
+                provided_cap,
             });
         }
     }
@@ -527,6 +544,21 @@ mod tests {
         assert_eq!(drift[0].cap.wire(), "libhogweed.so.6");
         assert_eq!(drift[0].kind, DriftKind::Stale);
         assert_eq!(drift[0].bumped_provider.as_deref(), Some("nettle"));
+        // Both halves of the vector: what gnutls wants and what the
+        // winner set ships instead. A seeded rebuild is filed under it.
+        assert_eq!(
+            drift[0].provided_cap.as_ref().map(|c| c.wire()).as_deref(),
+            Some("libhogweed.so.7")
+        );
+    }
+
+    #[test]
+    fn missing_requirement_has_no_replacement_capability() {
+        let base = repo(vec![abi("gnutls", "3.8.13", 9, &[], &["libnowhere.so.1"])]);
+        let drift = compute_drift(&base, &RepoAbi::default());
+        assert_eq!(drift.len(), 1);
+        assert_eq!(drift[0].kind, DriftKind::Missing);
+        assert!(drift[0].provided_cap.is_none());
     }
 
     #[test]

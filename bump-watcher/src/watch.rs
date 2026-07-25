@@ -13,20 +13,48 @@ use crate::Pins;
 
 use crate::db::{Db, SeedRecord};
 use crate::seed::{Designer, RedoReceipt};
-use crate::{DriftKind, RepoAbi, compute_drift, registry_pins};
+use crate::{Drift, DriftKind, RepoAbi, compute_drift, registry_pins};
 
 /// The designer seam. `Designer` is the real client; tests supply a stub.
 pub trait Seeder {
     fn ensure_closure(&self, closure: &str, registry: Option<&str>, note: &str) -> Result<(), String>;
-    fn redo(&self, recipe: &str, registry: &str, closure: &str) -> Result<RedoReceipt, String>;
+    fn redo(
+        &self,
+        recipe: &str,
+        registry: &str,
+        closure: &str,
+        cause: &str,
+    ) -> Result<RedoReceipt, String>;
 }
 
 impl Seeder for Designer {
     fn ensure_closure(&self, closure: &str, registry: Option<&str>, note: &str) -> Result<(), String> {
         Designer::ensure_closure(self, closure, registry, note)
     }
-    fn redo(&self, recipe: &str, registry: &str, closure: &str) -> Result<RedoReceipt, String> {
-        Designer::redo(self, recipe, registry, closure)
+    fn redo(
+        &self,
+        recipe: &str,
+        registry: &str,
+        closure: &str,
+        cause: &str,
+    ) -> Result<RedoReceipt, String> {
+        Designer::redo(self, recipe, registry, closure, cause)
+    }
+}
+
+/// The ABI vector a seeded rebuild is filed under, in the shape the
+/// designer's promotion rationale prints after its origin token:
+/// `libhogweed.so.6 -> libhogweed.so.8 from nettle`. A MISSING drift has
+/// no replacement capability and no provider to name, so it reports the
+/// requirement that went unsatisfied.
+fn drift_cause(d: &Drift) -> String {
+    let vector = match &d.provided_cap {
+        Some(new) => format!("{} -> {}", d.cap.wire(), new.wire()),
+        None => format!("{} unsatisfied", d.cap.wire()),
+    };
+    match &d.bumped_provider {
+        Some(p) => format!("{vector} from {p}"),
+        None => vector,
     }
 }
 
@@ -148,7 +176,12 @@ impl Reconciler {
             // recording its own signature so future passes skip it.
             let mut receipt = None;
             if !redone.contains(d.recipe.as_str()) {
-                match seeder.redo(&d.recipe, &layer.registry_name, &layer.closure) {
+                match seeder.redo(
+                    &d.recipe,
+                    &layer.registry_name,
+                    &layer.closure,
+                    &drift_cause(d),
+                ) {
                     Ok(r) => {
                         redone.insert(d.recipe.as_str());
                         summary.seeded += 1;
@@ -216,11 +249,16 @@ mod tests {
 
     struct StubSeeder {
         redos: RefCell<Vec<String>>,
+        causes: RefCell<Vec<String>>,
         closures: RefCell<Vec<String>>,
     }
     impl StubSeeder {
         fn new() -> Self {
-            Self { redos: RefCell::new(Vec::new()), closures: RefCell::new(Vec::new()) }
+            Self {
+                redos: RefCell::new(Vec::new()),
+                causes: RefCell::new(Vec::new()),
+                closures: RefCell::new(Vec::new()),
+            }
         }
     }
     impl Seeder for StubSeeder {
@@ -228,8 +266,15 @@ mod tests {
             self.closures.borrow_mut().push(closure.to_string());
             Ok(())
         }
-        fn redo(&self, recipe: &str, _reg: &str, _closure: &str) -> Result<RedoReceipt, String> {
+        fn redo(
+            &self,
+            recipe: &str,
+            _reg: &str,
+            _closure: &str,
+            cause: &str,
+        ) -> Result<RedoReceipt, String> {
             self.redos.borrow_mut().push(recipe.to_string());
+            self.causes.borrow_mut().push(cause.to_string());
             Ok(RedoReceipt {
                 target_id: format!("T-{recipe}"),
                 release_bumped_to: Some(99),
@@ -323,6 +368,20 @@ mod tests {
     }
 
     #[test]
+    fn drift_cause_reports_an_unsatisfied_requirement_without_a_provider() {
+        let d = Drift {
+            recipe: "gnutls".into(),
+            nvr: "3.8.13-9".into(),
+            cap: crate::AbiCap::soname("libnowhere.so.1"),
+            kind: DriftKind::Missing,
+            bumped_provider: None,
+            provider_nvr: None,
+            provided_cap: None,
+        };
+        assert_eq!(drift_cause(&d), "libnowhere.so.1 unsatisfied");
+    }
+
+    #[test]
     fn seeds_once_then_dedups_across_passes() {
         let (_reg, _repo, recon) = fixture();
         let db = Db::open_in_memory().unwrap();
@@ -332,6 +391,12 @@ mod tests {
         assert_eq!(s1.stale, 1);
         assert_eq!(s1.seeded, 1);
         assert_eq!(*seeder.redos.borrow(), vec!["gnutls"]);
+        // The seeded rebuild is attributed with the ABI move that caused
+        // it, not filed as an anonymous operator recipe.
+        assert_eq!(
+            *seeder.causes.borrow(),
+            vec!["libhogweed.so.6 -> libhogweed.so.7 from nettle"]
+        );
         assert_eq!(seeder.closures.borrow().len(), 1);
 
         // Second pass: same drift, already seeded -> no new redo.

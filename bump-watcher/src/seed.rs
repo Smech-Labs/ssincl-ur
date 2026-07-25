@@ -5,10 +5,12 @@
 //! mirroring upstream-watcher's handoff. The server clones the canonical
 //! recipe synchronously during the `redo` call.
 //!
-//! Note: designer-mcp's `redo` stamps origin=Operator and takes no cause
-//! argument, so a seeded rebuild does not carry an `abi-rebuild-of` tag; the
-//! release bump is what forces the rebuild. The provenance linkage the
-//! promote gate keys on is only set by designer's in-process cascade.
+//! Note: a seeded rebuild does not carry an `abi-rebuild-of` tag; the release
+//! bump is what forces the rebuild, and the provenance linkage the promote
+//! gate keys on is only set by designer's in-process cascade. It does carry
+//! its attribution (origin=abi plus the capability vector), so the promotion
+//! proposal names the ABI move that caused it instead of claiming to be a
+//! hand-written operator recipe.
 
 use std::process::Command;
 
@@ -73,15 +75,25 @@ impl Designer {
 
     /// Release-bump rebuild of `recipe` (cloned from `registry`) into
     /// `closure`. The closure must already exist (see [`Self::ensure_closure`]).
+    /// `cause` is the ABI vector that stranded this consumer -- it reaches the
+    /// designer's promotion rationale verbatim, so a reviewer sees which
+    /// capability moved under the package they are approving.
     pub fn redo(
         &self,
         recipe: &str,
         registry: &str,
         closure: &str,
+        cause: &str,
     ) -> Result<RedoReceipt, String> {
         let v = self.call(
             "redo",
-            json!({ "name": recipe, "registry": registry, "closure": closure }),
+            json!({
+                "name": recipe,
+                "registry": registry,
+                "closure": closure,
+                "origin": "abi",
+                "cause": cause,
+            }),
         )?;
         Ok(RedoReceipt {
             target_id: v
