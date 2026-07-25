@@ -77,6 +77,8 @@ pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Resul
     if dry_run {
         return Ok(());
     }
+    use crate::common::confirm;
+    confirm::gate(ctx, confirm::Op::Autoremove, force, confirm::plan_has_changes(&plan))?;
     let result = engine
         .apply_with(plan, pkg_install::ApplyOptions { force, skip_triggers: false })
         .map_err(|e| Error::Install(e.to_string()))?;

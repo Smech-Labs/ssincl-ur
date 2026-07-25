@@ -10,15 +10,16 @@ Options:
       --json                       Emit JSON output instead of human text
       --output <OUTPUT>            
       --closure <CLOSURE>          
+  -y, --yes                        Assume yes: skip the confirmation prompt for system-modifying operations. The prompt is governed by the top-level `confirm` setting in /etc/pkg.toml (none | dangerous | destructive | all; default destructive). --yes is also how a script or --json run proceeds non-interactively, since a prompt cannot be answered without a terminal.
+      --tuf-dir <TUF_DIR>          Directory holding targets.json / snapshot.json / timestamp.json
   -v, --verbose...                 Trace what pkg is doing, to stderr (stdout stays clean for --json). -v: outcome summary (the repo chain, goal counts, per-phase timings). -vv: operational phase progress -- the step running now (loading a repo, probing/fetching, verifying inputs) and per-repo manifest counts. -vvv: per-item detail -- per-manifest fetch/parse times and every fetch URL.
       --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
-      --tuf-dir <TUF_DIR>          Directory holding targets.json / snapshot.json / timestamp.json
       --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/urlinux/repo]
       --payload-dir <PAYLOAD_DIR>  Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.
       --repos-dir <REPOS_DIR>      Directory of drop-in repo definitions (*.toml), one file per repo, each carrying name, url, tuf_root, priority, enabled and optional consumes. This is the normal way to configure repos; --repo-url / --tuf-root override it entirely when given. A missing directory simply means no configured repos. [default: /etc/pkg/repos.d]
       --repo-url <REPO_URL>        Base URL of a remote repo. When combined with --tuf-root, pkg-cli builds a TUF client that fetches + verifies signed metadata from <url>/metadata/ and fetches manifests + blobs under <url>/. Repeatable: pass one --repo-url + one --tuf-root per repo, highest precedence first. The Nth --repo-url is verified by the Nth --tuf-root. Overrides --repos-dir. Takes precedence over --payload-dir for blobs; blob fetches try each repo in turn.
       --tuf-root <TUF_ROOT>        Path to a TUF 1.root.json file holding the operator's trust anchor for the correspondingly-positioned --repo-url. Required once per --repo-url used for manifest discovery. The root must be obtained out-of-band (with the installer, on a USB stick, baked into a release image -- not over the same URL the metadata lives at).
-      --config <CONFIG>            System client config (TOML). Currently `[install] include_subpkgs`: extra subpackages pulled in on every install. A missing file means no config. [default: /etc/pkg.toml]
+      --config <CONFIG>            System client config (TOML). Top-level `confirm` (none | dangerous | destructive | all; default destructive) governs the confirmation prompt for system-modifying operations; `[install] include_subpkgs` lists extra subpackages pulled in on every install. A missing file means the defaults. [default: /etc/pkg.toml]
   -h, --help                       Print help
   -V, --version                    Print version
 """

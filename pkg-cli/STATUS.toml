@@ -4,6 +4,15 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 82
 last_updated = "2026-07-25"
 notes = """
+2026-07-25: confirmation gate. New top-level `confirm` key in /etc/pkg.toml
+(none | dangerous | destructive | all; monotone dial, default destructive) plus
+global `-y`/`--yes`. common/confirm.rs: Level enum + gate() called after
+print_plan and the dry-run return in install/remove/autoremove/upgrade/repair.
+dangerous = --force ops; destructive adds explicit deletions (remove/autoremove,
+NOT install/upgrade-incidental removals); all = every mutating command. No TTY
+or --json without --yes = clean refusal (never hangs); a typed "no" exits
+non-zero (Error::Aborted). No-op plans never prompt. Help snapshots refreshed.
+
 2026-07-25: package sets consumer side (docs/design/package-sets.md #3).
 
 Three slices landed. (1) Chain reads each repo's ungated metadata/sets.json

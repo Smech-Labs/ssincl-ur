@@ -56,6 +56,10 @@ pub enum Error {
     Set(String),
     #[error("invalid argument: {0}")]
     InvalidArg(String),
+    #[error("confirmation: {0}")]
+    Confirm(String),
+    #[error("aborted at user request")]
+    Aborted,
     #[error(
         "no current-version pointer for {name}/{subpkg}: {count} versions coexist on disk \
          ({versions}) and this repo has no metadata/targets.json naming a current one; \
@@ -84,6 +88,11 @@ pub struct Ctx {
     /// `[install] include_subpkgs` from `--config` (`/etc/pkg.toml`): subpkg
     /// selectors added to every bare-name install expansion.
     pub include_subpkgs: Vec<String>,
+    /// Top-level `confirm` level from `--config` (`/etc/pkg.toml`): how much
+    /// confirmation system-modifying operations need.
+    pub confirm: crate::common::confirm::Level,
+    /// `--yes`: skip the confirmation prompt for this invocation.
+    pub assume_yes: bool,
     pub json: bool,
 }
 
@@ -108,6 +117,8 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
         tuf_root: cli.tuf_root,
         configured,
         include_subpkgs: config.install.include_subpkgs,
+        confirm: config.confirm,
+        assume_yes: cli.yes,
         json: cli.json,
     };
     match cli.command {

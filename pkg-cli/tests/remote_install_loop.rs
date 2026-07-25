@@ -195,6 +195,8 @@ fn ctx_with(
         tuf_root: tuf_root.into_iter().collect(),
         configured: Vec::new(),
         include_subpkgs: Vec::new(),
+        confirm: Default::default(),
+        assume_yes: true,
         json: false,
     }
 }
@@ -297,6 +299,8 @@ fn install_across_two_signed_http_repos_lands_second_repo_package() {
         ],
         configured: Vec::new(),
         include_subpkgs: Vec::new(),
+        confirm: Default::default(),
+        assume_yes: true,
         json: false,
     };
 
@@ -331,6 +335,8 @@ fn repo_index_for_rejects_mismatched_repo_url_and_tuf_root_counts() {
         tuf_root: vec![root],
         configured: Vec::new(),
         include_subpkgs: Vec::new(),
+        confirm: Default::default(),
+        assume_yes: true,
         json: false,
     };
     let err = match repo_index_for(&ctx) {

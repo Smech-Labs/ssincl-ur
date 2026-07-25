@@ -113,6 +113,8 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     if args.dry_run {
         return Ok(());
     }
+    use crate::common::confirm;
+    confirm::gate(ctx, confirm::Op::Upgrade, args.force, confirm::plan_has_changes(&plan))?;
     let result = engine
         .apply_with(
             plan,

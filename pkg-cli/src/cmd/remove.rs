@@ -98,6 +98,8 @@ fn remove_packages(ctx: &Ctx, args: &RemoveArgs, names: &[String]) -> Result<(),
     if args.dry_run {
         return Ok(());
     }
+    use crate::common::confirm;
+    confirm::gate(ctx, confirm::Op::Remove, args.force, confirm::plan_has_changes(&plan))?;
     let result = engine
         .apply_with(
             plan,

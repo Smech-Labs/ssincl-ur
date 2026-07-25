@@ -66,6 +66,9 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
         return report_dry_run(ctx, &drifted);
     }
 
+    use crate::common::confirm;
+    confirm::gate(ctx, confirm::Op::Repair, false, true)?;
+
     // Re-lay the whole payload of each drifted subpkg: extract_to verifies every
     // file's sha against the manifest before atomically renaming it into place,
     // so a successful extract leaves every file matching the manifest -- the

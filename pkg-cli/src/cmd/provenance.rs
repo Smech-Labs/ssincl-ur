@@ -1543,6 +1543,8 @@ mod tests {
             tuf_root: Vec::new(),
             configured: Vec::new(),
             include_subpkgs: Vec::new(),
+            confirm: crate::common::confirm::Level::default(),
+            assume_yes: false,
             json: false,
         }
     }

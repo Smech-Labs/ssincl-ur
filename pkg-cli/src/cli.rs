@@ -14,6 +14,19 @@ pub struct Cli {
     pub json: bool,
 
     #[arg(
+        short = 'y',
+        long = "yes",
+        global = true,
+        help = "Assume yes: skip the confirmation prompt for system-modifying \
+                operations. The prompt is governed by the top-level `confirm` \
+                setting in /etc/pkg.toml (none | dangerous | destructive | all; \
+                default destructive). --yes is also how a script or --json run \
+                proceeds non-interactively, since a prompt cannot be answered \
+                without a terminal."
+    )]
+    pub yes: bool,
+
+    #[arg(
         short = 'v',
         long,
         global = true,
@@ -96,9 +109,11 @@ pub struct Cli {
         long,
         global = true,
         default_value = crate::common::config::DEFAULT_CONFIG_PATH,
-        help = "System client config (TOML). Currently `[install] \
-                include_subpkgs`: extra subpackages pulled in on every install. \
-                A missing file means no config."
+        help = "System client config (TOML). Top-level `confirm` (none | \
+                dangerous | destructive | all; default destructive) governs the \
+                confirmation prompt for system-modifying operations; `[install] \
+                include_subpkgs` lists extra subpackages pulled in on every \
+                install. A missing file means the defaults."
     )]
     pub config: PathBuf,
 
