@@ -657,7 +657,7 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     // --keep or the temp cleanup is a single subtree.
     let work = match &args.work {
         Some(w) => w.clone(),
-        None => std::env::temp_dir().join(format!("pkg-prov-rebuild-{}", &record_sha[..16])),
+        None => default_work_dir(&record_sha),
     };
     let sysroot = work.join("sysroot");
     let cache_root = work.join("cache");
@@ -1304,24 +1304,35 @@ fn sha_named(path: &Path) -> Option<String> {
     (name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())).then(|| name.to_string())
 }
 
-/// Per-user cache tree for on-demand provenance fetches -- deliberately NOT
-/// under the root-owned `--state-root`, so `pkg provenance verify/rebuild` works
-/// as a normal user. `$XDG_CACHE_HOME/pkg/provenance`, else `~/.cache/pkg/
-/// provenance`, else a temp dir.
-fn provenance_cache_dir() -> PathBuf {
-    for var in ["XDG_CACHE_HOME", "HOME"] {
-        if let Ok(v) = std::env::var(var) {
-            if !v.is_empty() {
-                let base = PathBuf::from(v);
-                return if var == "HOME" {
-                    base.join(".cache/pkg/provenance")
-                } else {
-                    base.join("pkg/provenance")
-                };
-            }
+/// Disk-backed per-user base for pkg's scratch: `$XDG_CACHE_HOME/pkg`, else
+/// `~/.cache/pkg`, else `$PWD/.pkg-cache`. Deliberately NEVER `/tmp` -- it is
+/// frequently a small tmpfs, and a rebuild sysroot (hundreds of inputs) fills
+/// RAM instantly. Also not under the root-owned `--state-root`, so provenance
+/// works as a normal user.
+fn pkg_cache_base() -> PathBuf {
+    if let Ok(v) = std::env::var("XDG_CACHE_HOME") {
+        if !v.is_empty() {
+            return PathBuf::from(v).join("pkg");
         }
     }
-    std::env::temp_dir().join("pkg-provenance")
+    if let Ok(h) = std::env::var("HOME") {
+        if !h.is_empty() {
+            return PathBuf::from(h).join(".cache/pkg");
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(".pkg-cache")
+}
+
+/// Where on-demand provenance fetches are cached.
+fn provenance_cache_dir() -> PathBuf {
+    pkg_cache_base().join("provenance")
+}
+
+/// Default rebuild scratch (sysroot + build tree + source cache) for record
+/// `record_sha`. Disk-backed under [`pkg_cache_base`], never `/tmp`; overridden
+/// by `--work`.
+fn default_work_dir(record_sha: &str) -> PathBuf {
+    pkg_cache_base().join("rebuild").join(&record_sha[..16.min(record_sha.len())])
 }
 
 thread_local! {

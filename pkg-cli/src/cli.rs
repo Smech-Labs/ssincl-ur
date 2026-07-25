@@ -246,7 +246,10 @@ pub struct ProvRebuildArgs {
     #[arg(
         long,
         help = "Scratch dir for the materialized sysroot, source cache, and \
-                build tree. Defaults to a fresh temp dir removed on exit."
+                build tree. Defaults to a disk-backed per-user dir under \
+                $XDG_CACHE_HOME/pkg/rebuild (else ~/.cache/pkg/rebuild), removed \
+                on exit -- never /tmp, which is often a small tmpfs a full \
+                sysroot would overflow. Point it at a large mount for big builds."
     )]
     pub work: Option<PathBuf>,
 
