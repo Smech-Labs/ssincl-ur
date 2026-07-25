@@ -4,6 +4,33 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 80
 last_updated = "2026-07-25"
 notes = """
+2026-07-25 (fix): provenance fetch works as a NORMAL USER, and real fetch
+errors surface instead of masquerading as "not found".
+
+Two bugs in yesterday's fetch-on-demand, both from the same live report
+(`./pkg provenance verify bash` -> "not served by any configured repo"):
+1. The cache tree was `<state_root>/provenance-cache` = /var/lib/urlinux/... ,
+   ROOT-OWNED. A non-root run fetched the pkg-meta fine (HTTP 200) but the cache
+   WRITE failed EACCES.
+2. The probe reported any read error as "pkg-meta not found on any repo", so the
+   permission failure looked like a 404.
+
+Fixes: provenance_cache_dir() -> $XDG_CACHE_HOME/pkg/provenance, else
+~/.cache/pkg/provenance, else temp -- per-user, never under --state-root. And
+Fetcher::fetch now returns a categorized FetchError { NotFound | Other }: a
+clean 404 moves to the next repo; a real failure (network, unwritable cache)
+surfaces immediately with the URL and cause. resolve_target probes
+meta_path.is_file() (cache hit) then fetch(); Other errors abort with
+"fetching <n-v-r> from <repo>: <cause>".
+
+Confirmed live vs :8082 as a normal user: resolve_target fetches bash's pkg-meta
+into ~/.cache/pkg/provenance/Base/... and full verify OK (record + every input
+streamed + hash-checked). Tests: fetch_distinguishes_404_from_a_real_failure,
+cache_dir_is_user_writable_not_state_root; suite green (174). This also makes
+rebuild's DATA path non-root (its sandbox still needs root -- separate).
+
+---
+
 2026-07-25: provenance works OOTB on a thin client -- name input everywhere
 plus fetch-on-demand from the repo server.
 

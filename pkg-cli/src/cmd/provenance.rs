@@ -465,10 +465,12 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
 
     // Remote: fetch from a configured repo server on demand. Probe each repo
     // (Base/Common/...) for the anchor pkg-meta; the one that serves it is the
-    // publisher, and its base URL also reaches the sibling input repos.
+    // publisher, and its base URL also reaches the sibling input repos. The
+    // cache is per-user (not under root-owned --state-root) so this works
+    // without sudo.
     let (subpkg, m) = &installed[0];
     let p = &m.package;
-    let tree_root = ctx.state_root.join("provenance-cache");
+    let tree_root = provenance_cache_dir();
     let mut tried = Vec::new();
     for cfg in &ctx.configured {
         let Some(url) = cfg.url.as_deref() else { continue };
@@ -486,11 +488,23 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
             p.release.into(),
             &p.arch,
         );
-        let guard = set_fetcher(Fetcher { tree_root: tree_root.clone(), base_url: base });
-        if read(&meta_path).is_ok() {
-            return Ok(Target { root, meta_path, _guard: Some(guard) });
+        let fetcher = Fetcher { tree_root: tree_root.clone(), base_url: base };
+        // Already cached from a prior run, or fetch it now. A real fetch/write
+        // failure (network, or an unwritable cache) is surfaced -- only a clean
+        // 404 moves on to the next repo.
+        if meta_path.is_file() {
+            return Ok(Target { root, meta_path, _guard: Some(set_fetcher(fetcher)) });
         }
-        // guard drops here, clearing the fetcher before the next probe.
+        match fetcher.fetch(&meta_path) {
+            Ok(()) => return Ok(Target { root, meta_path, _guard: Some(set_fetcher(fetcher)) }),
+            Err(FetchError::NotFound) => continue,
+            Err(FetchError::Other(m)) => {
+                return Err(Error::Resolve(format!(
+                    "fetching {}/{} {}-{}.{} from {name}: {m}",
+                    p.name, subpkg, p.version, p.release, p.arch
+                )));
+            }
+        }
     }
 
     Err(Error::Resolve(format!(
@@ -1184,29 +1198,69 @@ struct Fetcher {
     base_url: String,
 }
 
+/// Why a fetch did not land a file. `NotFound` (a 404) means the repo simply
+/// does not carry it -- a probe moves to the next repo. `Other` is a real
+/// failure (network down, or an unwritable cache dir when running non-root)
+/// that must surface, never be reported as "not found".
+enum FetchError {
+    NotFound,
+    Other(String),
+}
+
 impl Fetcher {
-    fn fetch_into(&self, path: &Path) -> Result<(), Error> {
+    fn url_for(&self, path: &Path) -> Result<String, FetchError> {
         let rel = path.strip_prefix(&self.tree_root).map_err(|_| {
-            prov(format!("path {} is outside the provenance cache root", path.display()))
+            FetchError::Other(format!("path {} is outside the provenance cache root", path.display()))
         })?;
         let rel_url = rel
             .components()
             .map(|c| c.as_os_str().to_string_lossy())
             .collect::<Vec<_>>()
             .join("/");
-        let url = format!("{}/{}", self.base_url.trim_end_matches('/'), rel_url);
-        let bytes = fetch_bytes(&url)?;
+        Ok(format!("{}/{}", self.base_url.trim_end_matches('/'), rel_url))
+    }
+
+    fn fetch(&self, path: &Path) -> Result<(), FetchError> {
+        let url = self.url_for(path)?;
+        let bytes = match ureq::get(&url).call() {
+            Ok(resp) => {
+                let mut buf = Vec::new();
+                resp.into_reader()
+                    .read_to_end(&mut buf)
+                    .map_err(|e| FetchError::Other(format!("read body {url}: {e}")))?;
+                buf
+            }
+            Err(ureq::Error::Status(404, _)) => return Err(FetchError::NotFound),
+            Err(e) => return Err(FetchError::Other(format!("GET {url}: {e}"))),
+        };
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| Error::Io {
-                path: parent.to_path_buf(),
-                source,
+            std::fs::create_dir_all(parent).map_err(|e| {
+                FetchError::Other(format!("cache dir {}: {e}", parent.display()))
             })?;
         }
-        std::fs::write(path, &bytes).map_err(|source| Error::Io {
-            path: path.to_path_buf(),
-            source,
-        })
+        std::fs::write(path, &bytes)
+            .map_err(|e| FetchError::Other(format!("cache write {}: {e}", path.display())))
     }
+}
+
+/// Per-user cache tree for on-demand provenance fetches -- deliberately NOT
+/// under the root-owned `--state-root`, so `pkg provenance verify/rebuild` works
+/// as a normal user. `$XDG_CACHE_HOME/pkg/provenance`, else `~/.cache/pkg/
+/// provenance`, else a temp dir.
+fn provenance_cache_dir() -> PathBuf {
+    for var in ["XDG_CACHE_HOME", "HOME"] {
+        if let Ok(v) = std::env::var(var) {
+            if !v.is_empty() {
+                let base = PathBuf::from(v);
+                return if var == "HOME" {
+                    base.join(".cache/pkg/provenance")
+                } else {
+                    base.join("pkg/provenance")
+                };
+            }
+        }
+    }
+    std::env::temp_dir().join("pkg-provenance")
 }
 
 thread_local! {
@@ -1236,20 +1290,15 @@ fn ensure_fetched(path: &Path) -> Result<(), Error> {
         return Ok(());
     }
     FETCHER.with(|slot| match slot.borrow().as_ref() {
-        Some(f) if path.starts_with(&f.tree_root) => f.fetch_into(path),
+        Some(f) if path.starts_with(&f.tree_root) => f.fetch(path).map_err(|e| match e {
+            FetchError::NotFound => Error::Io {
+                path: path.to_path_buf(),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "not on repo server"),
+            },
+            FetchError::Other(m) => prov(m),
+        }),
         _ => Ok(()),
     })
-}
-
-fn fetch_bytes(url: &str) -> Result<Vec<u8>, Error> {
-    let resp = ureq::get(url)
-        .call()
-        .map_err(|e| prov(format!("fetch {url}: {e}")))?;
-    let mut buf = Vec::new();
-    resp.into_reader()
-        .read_to_end(&mut buf)
-        .map_err(|source| Error::Io { path: PathBuf::from(url), source })?;
-    Ok(buf)
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, Error> {
@@ -1489,6 +1538,48 @@ mod tests {
         // Cached on disk for the next read.
         assert_eq!(std::fs::read(&target).unwrap(), body);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn fetch_distinguishes_404_from_a_real_failure() {
+        use tiny_http::{Response, Server};
+        let tmp = tempfile::tempdir().unwrap();
+        let tree_root = tmp.path().join("cache");
+
+        // A server that 404s everything.
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            if let Ok(req) = server.recv() {
+                let _ = req.respond(Response::empty(404));
+            }
+        });
+        let f = Fetcher { tree_root: tree_root.clone(), base_url: format!("http://127.0.0.1:{port}") };
+        // A 404 is NotFound (a probe moves on), never masked as a write success.
+        assert!(matches!(
+            f.fetch(&tree_root.join("Common/pkgs/x/bin/1/1/x86_64/pkg-meta")),
+            Err(FetchError::NotFound)
+        ));
+        handle.join().unwrap();
+
+        // An unreachable server is a real failure, not NotFound.
+        let dead = Fetcher { tree_root: tree_root.clone(), base_url: "http://127.0.0.1:1".into() };
+        assert!(matches!(
+            dead.fetch(&tree_root.join("Base/pkgs/x/bin/1/1/x86_64/pkg-meta")),
+            Err(FetchError::Other(_))
+        ));
+    }
+
+    #[test]
+    fn cache_dir_is_user_writable_not_state_root() {
+        // Never under a (root-owned) state dir; honors HOME.
+        let dir = provenance_cache_dir();
+        let s = dir.to_string_lossy();
+        assert!(
+            s.contains(".cache/pkg/provenance") || s.contains("pkg/provenance") || s.contains("pkg-provenance"),
+            "{s}"
+        );
+        assert!(!s.starts_with("/var/lib/urlinux"), "{s}");
     }
 
     #[test]
