@@ -163,6 +163,21 @@ pub struct Registry {
     pub recipes: BTreeMap<RecipeName, RecipeRef>,
 }
 
+/// Package sets defined under a registry's `sets/*.toml`, loaded and
+/// validated by [`load_sets`]. Kept separate from [`Registry`] (rather than
+/// a field on it) so the many existing in-memory `Registry` constructors --
+/// tests and the dispatcher's synthetic registries -- stay untouched; sets
+/// are a publisher concern, loaded on demand. See docs/design/package-sets.md.
+#[derive(Debug, Default)]
+pub struct LoadedSets {
+    /// Set definitions in sorted-filename order (deterministic sets.json).
+    pub sets: Vec<pkg_set::SetDef>,
+    /// Non-fatal diagnostics: a set member naming a package no recipe in
+    /// *this* registry builds. Not an error -- the member may build elsewhere
+    /// in the chain -- but surfaced so a curator can catch a typo.
+    pub warnings: Vec<String>,
+}
+
 /// Parsed `registry.toml`. The registry is curation policy: it lists
 /// which recipes participate and optionally pins each one's version
 /// and primary source sha256. Identity (name, version, release)
@@ -475,6 +490,97 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
         manifest,
         recipes,
     })
+}
+
+/// Load and validate a registry's `sets/*.toml`. The directory is optional:
+/// a registry with no sets returns an empty [`LoadedSets`], not an error.
+/// The runner calls this as part of its registry-load sequence so a bad set
+/// fails before publish. Validation, per docs/design/package-sets.md:
+///
+/// - each file parses to a set (bad name / member surfaces here),
+/// - no two files define the same set name within this registry,
+/// - no set name collides with a recipe name in the registry,
+/// - no cycle among locally-defined set references (cross-registry nested
+///   references are tolerated -- they resolve elsewhere in the chain),
+/// - a member naming a package no recipe here builds is a WARNING on the
+///   returned [`LoadedSets`], never a hard error (it may build elsewhere).
+pub fn load_sets(registry: &Registry) -> Result<LoadedSets, Error> {
+    let root = registry.root.as_path();
+    let recipes = &registry.recipes;
+    let sets_dir = root.join("sets");
+    let read = match std::fs::read_dir(&sets_dir) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LoadedSets::default()),
+        Err(e) => {
+            return Err(Error::Read {
+                path: sets_dir.display().to_string(),
+                source: e,
+            });
+        }
+    };
+
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in read {
+        let entry = entry.map_err(|e| Error::Read {
+            path: sets_dir.display().to_string(),
+            source: e,
+        })?;
+        let p = entry.path();
+        if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("toml") {
+            paths.push(p);
+        }
+    }
+    paths.sort(); // deterministic load order -> deterministic sets.json
+
+    let mut defs: Vec<pkg_set::SetDef> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for p in &paths {
+        let text = std::fs::read_to_string(p).map_err(|e| Error::Read {
+            path: p.display().to_string(),
+            source: e,
+        })?;
+        let def = pkg_set::parse_set_toml(&text).map_err(|source| Error::SetFile {
+            path: p.display().to_string(),
+            source,
+        })?;
+        if !seen.insert(def.name.clone()) {
+            return Err(Error::SetFile {
+                path: p.display().to_string(),
+                source: pkg_set::Error::NameCollision(def.name.clone()),
+            });
+        }
+        defs.push(def);
+    }
+
+    let recipe_names: BTreeSet<String> = recipes.keys().map(|n| n.0.clone()).collect();
+    if let Some(name) = pkg_set::collisions(defs.iter().map(|d| d.name.as_str()), &recipe_names)
+        .into_iter()
+        .next()
+    {
+        return Err(Error::SetNameCollision { name });
+    }
+
+    let merged = pkg_set::MergedSets::union_chain(&[pkg_set::SetsJson::from_defs(defs.clone())]);
+    merged
+        .check_cycles()
+        .map_err(|e| Error::SetCycle { detail: e.to_string() })?;
+
+    let mut warnings: Vec<String> = Vec::new();
+    for def in &defs {
+        for raw in &def.members {
+            // A +set reference resolves through the chain (cycle/expansion
+            // handles it); only a package-name member is checked against
+            // this registry's recipes.
+            if pkg_set::set_ref_name(raw).is_none() && !recipe_names.contains(raw) {
+                warnings.push(format!(
+                    "set +{} member {raw} is not built by any recipe in this registry",
+                    def.name
+                ));
+            }
+        }
+    }
+
+    Ok(LoadedSets { sets: defs, warnings })
 }
 
 /// Returns true iff `target` is reachable from `start` by walking

@@ -2,8 +2,25 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
-last_updated = "2026-06-14"
+last_updated = "2026-07-25"
 notes = """
+2026-07-25 (package sets, cross-lane, maintainer-sanctioned): added
+load_sets(&Registry) -> LoadedSets, loading and validating a registry's
+sets/*.toml (docs/design/package-sets.md). ADDITIVE to the api_stable
+surface: new pub fn + new pub struct LoadedSets { sets, warnings } + new
+Error variants (SetFile / SetCycle / SetNameCollision). Registry struct is
+deliberately UNCHANGED -- sets live on LoadedSets, not a new field, so the
+many in-memory Registry constructors (this crate's tests + the dispatcher's
+synthetic registries) keep compiling and the stable API is not broken.
+Validation: each file parses (pkg_set::parse_set_toml), no duplicate set
+name within the registry, no set-name/recipe-name collision
+(pkg_set::collisions), no local reference cycle (pkg_set::check_cycles,
+tolerant of cross-registry nested refs); a member naming a package no recipe
+here builds is a WARNING on LoadedSets, never an error (it may build
+elsewhere in the chain). sets/ is optional. New dep: pkg-set. +10 integration
+tests (tests/sets.rs). Full suite + clippy green (pre-existing crate lints
+unchanged; no new warning from this code).
+
 2026-06-14 (mutation pass): cargo-mutants 51 mutants, 41 caught /
 0 missed / 10 unviable = 100% kill rate; no new tests needed. The
 registry load/order/closure/check_closed suite already kills every

@@ -102,6 +102,19 @@ pub enum Error {
     )]
     ClosureEscape { count: usize, escapes: String },
 
+    #[error("set file {path}: {source}")]
+    SetFile {
+        path: String,
+        #[source]
+        source: pkg_set::Error,
+    },
+
+    #[error("set reference cycle: {detail}")]
+    SetCycle { detail: String },
+
+    #[error("set name {name} collides with a recipe name in the registry")]
+    SetNameCollision { name: String },
+
     #[error(transparent)]
     Core(#[from] autobuilder_core::Error),
 }

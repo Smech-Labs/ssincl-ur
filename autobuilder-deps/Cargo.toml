@@ -12,6 +12,7 @@ description = "Build-time dependency DAG over a recipe registry: load -> topolog
 [dependencies]
 autobuilder-core = { path = "../autobuilder-core" }
 pkg-format = { path = "../pkg-format" }
+pkg-set = { path = "../pkg-set" }
 serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
