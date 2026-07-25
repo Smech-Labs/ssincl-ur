@@ -182,6 +182,15 @@ fn is_valid_name(s: &str) -> bool {
 /// an isolated copy -- exactly the footgun that let an unreviewed in-tree
 /// edit get treated as a build candidate and auto-advanced. There is no
 /// exemption (no "just a test / verify closure"): every closure is real.
+/// Canonicalizing prefix test. Both sides are resolved first so a
+/// symlinked data root (or a `..` in either path) cannot make an inside
+/// path read as outside.
+fn path_within(path: &Path, root: &Path) -> bool {
+    let p = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let r = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    p.starts_with(r)
+}
+
 pub fn reject_recipe_path_in_data_root(recipe_path: &str, data_root: &Path) -> Result<(), Error> {
     let root = data_root
         .canonicalize()
@@ -1200,7 +1209,15 @@ pub fn submit_candidate_into_closure(
     // A submitted candidate is externally produced -- it must live outside
     // the data root, never inside the canonical tree. (redo, which clones a
     // canonical recipe into a fresh candidate, is a separate path.)
-    reject_recipe_path_in_data_root(&src_recipe_dir.to_string_lossy(), &dirs.root)?;
+    //
+    // Designer's own candidate staging area is the one exemption. A stub
+    // that the web new-recipe flow just wrote to candidates/<name>/<ulid>/
+    // is by construction a fresh isolated copy, not an alias of any
+    // canonical recipe -- the same reasoning that exempts
+    // redo_into_closure, which writes to that very directory.
+    if !path_within(src_recipe_dir, &dirs.candidates) {
+        reject_recipe_path_in_data_root(&src_recipe_dir.to_string_lossy(), &dirs.root)?;
+    }
     let (recipe_name, version, release) = recipe_nvr(src_recipe_dir)?;
     if recipe_name != name {
         return Err(Error::ConfigInvalid {
@@ -1686,6 +1703,77 @@ upstream = "u2"
         assert!(format!("{err}").contains("inside the data root"), "{err}");
         // A path outside the data root is fine.
         assert!(reject_recipe_path_in_data_root("/home/dev/external/clang", root).is_ok());
+    }
+
+    /// The web new-recipe flow writes its stub to
+    /// candidates/<name>/<ulid>/ and submits that path straight back.
+    /// The in-data-root guard must let designer's own staging area
+    /// through, or seed-from-url can never file anything.
+    #[test]
+    fn submit_accepts_a_candidate_designer_itself_staged() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+        j.insert_closure(&NewClosure {
+            name: "web-new-cb".to_string(),
+            spec_path: String::new(),
+        })
+        .unwrap();
+
+        let staged = dirs.candidates.join("cb/01STAGED");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(
+            staged.join("recipe.toml"),
+            "[recipe]\nname = \"cb\"\nversion = \"0.27.0\"\nrelease = 1\n",
+        )
+        .unwrap();
+
+        let out = submit_candidate_into_closure(
+            &dirs,
+            &j,
+            "web-new-cb",
+            "cb",
+            &staged,
+            "https://example.invalid/cb-0.27.0.tar.gz",
+            crate::model::Origin::Operator,
+            None,
+        )
+        .unwrap();
+        assert!(!out.deduped);
+        // Cloned into a fresh candidate dir, not adopted in place.
+        assert_ne!(out.candidate_dir, staged);
+        assert!(out.candidate_dir.join("recipe.toml").is_file());
+    }
+
+    /// The exemption is exactly candidates/ -- anywhere else under the
+    /// data root still hard-errors.
+    #[test]
+    fn submit_still_rejects_other_paths_inside_the_data_root() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+        let inside = dirs.root.join("recipes/common/recipes/cb");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(
+            inside.join("recipe.toml"),
+            "[recipe]\nname = \"cb\"\nversion = \"0.27.0\"\nrelease = 1\n",
+        )
+        .unwrap();
+
+        let res = submit_candidate_into_closure(
+            &dirs,
+            &j,
+            "web-new-cb",
+            "cb",
+            &inside,
+            "https://example.invalid/cb-0.27.0.tar.gz",
+            crate::model::Origin::Operator,
+            None,
+        );
+        match res {
+            Err(e) => assert!(format!("{e}").contains("inside the data root"), "{e}"),
+            Ok(_) => panic!("expected an in-data-root rejection"),
+        }
     }
 
     #[test]
