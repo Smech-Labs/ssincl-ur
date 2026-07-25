@@ -299,6 +299,7 @@ dependencies = [
  "autobuilder-core",
  "autobuilder-patch",
  "pkg-format",
+ "pkg-set",
  "proptest",
  "serde",
  "tempfile",
@@ -1441,6 +1442,7 @@ version = "0.0.0"
 dependencies = [
  "autobuilder-api",
  "autobuilder-core",
+ "autobuilder-deps",
  "axum",
  "catalog",
  "deploy-env",
@@ -1450,6 +1452,7 @@ dependencies = [
  "libc",
  "pkg-format",
  "pkg-resolve",
+ "pkg-set",
  "pkg-sign",
  "repo-layout",
  "repo-search",
@@ -1481,6 +1484,7 @@ dependencies = [
  "pkg-fetch-blob",
  "pkg-format",
  "pkg-resolve",
+ "pkg-set",
  "pkg-sign",
  "pkg-sysroot",
  "pkg-tuf",
@@ -3035,6 +3039,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pkg-set"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "toml",
+]
+
+[[package]]
 name = "pkg-sign"
 version = "0.0.0"
 dependencies = [
@@ -3423,6 +3437,7 @@ dependencies = [
  "filetime",
  "hex",
  "pkg-format",
+ "pkg-set",
  "pkg-sign",
  "pkg-tuf",
  "repo-layout",
