@@ -292,6 +292,14 @@ pub struct RemoveArgs {
     pub dry_run: bool,
     #[arg(
         long,
+        help = "Also remove every installed package that depends on the named \
+                ones (their reverse-dependency closure), instead of refusing \
+                when a dependent still needs a removed soname. The full set is \
+                listed in the plan before anything is applied."
+    )]
+    pub cascade: bool,
+    #[arg(
+        long,
         help = "Proceed even when the pre-flight GC scan flags a removal as \
                 unsafe (a running process maps an outgoing file, an installed \
                 binary still needs a soname, a kernel module is loaded). \

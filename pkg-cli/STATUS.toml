@@ -4,6 +4,30 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 80
 last_updated = "2026-07-25"
 notes = """
+2026-07-25: `pkg remove --cascade` -- remove a package and its reverse-dep
+closure.
+
+`pkg remove exo` failed in the RESOLVER's plan() ("cannot remove exo/lib:
+xfce4-panel/lib still requires soname:libexo-2.so.0"), and --force did not help
+because --force only feeds apply_with (the GC pre-flight), never plan(). New
+--cascade computes the reverse-dependency closure up front (remove.rs
+reverse_dep_closure): a fixpoint that adds every installed package requiring a
+runtime capability (soname:/package:) which, once the removal set is gone,
+nothing surviving still provides AND a removed package did provide (so a
+pre-existing unsatisfied require never drags one in). Multi-provider soname is
+respected (a second provider keeps the dependent). The full expanded set prints
+in the plan before apply. Restricted to soname:/package: (the runtime install
+deps); rustlib/pkgconfig/interp are build-provenance and ignored.
+
+Tests: closure_pulls_in_a_dependent_transitively (exo -> xfce4-panel ->
+whiskermenu, unrelated stays); closure_keeps_a_dependent_with_another_provider.
+Suite green (178). Open naming Q: user floated --prune (which conventionally
+means orphan autoremove, the OPPOSITE direction) -- kept --cascade for
+dependents; a real --prune (drop now-orphaned deps after a removal) is a
+separate follow-on.
+
+---
+
 2026-07-25 (fix): provenance fetch cache is now integrity-checked, atomic, and
 self-healing -- no more "incomplete frame" from a truncated cached blob.
 
