@@ -112,7 +112,10 @@ pub enum Command {
     Install(InstallArgs),
     #[command(about = "Remove one or more installed packages")]
     Remove(RemoveArgs),
-    #[command(about = "Upgrade installed packages")]
+    // `update` is a hidden alias for `upgrade` -- same behaviour, no warning or
+    // hint. Hidden (not visible_alias) so it stays out of --help and the
+    // generated shell completions; `upgrade` remains the documented name.
+    #[command(about = "Upgrade installed packages", alias = "update")]
     Upgrade(UpgradeArgs),
     #[command(about = "Search the repo by name")]
     Search(SearchArgs),
