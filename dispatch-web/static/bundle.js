@@ -4160,6 +4160,14 @@
       type: "text",
       placeholder: "upstream project URL (optional)",
     });
+    // An explicit pin for upstreams that publish no sibling checksum at
+    // all (crates.io, most GitHub tag tarballs) -- "verify: auto" has
+    // nothing to find there and fails closed. Supplied hex outranks
+    // auto; a gpg signature still outranks both.
+    const shaI = h("input", {
+      type: "text",
+      placeholder: "64-hex pin (optional; needed when auto finds no checksum)",
+    });
     const verI = h(
       "select",
       null,
@@ -4224,6 +4232,7 @@
               name: nameI.value.trim(),
               url: urlI.value.trim(),
               license_hint: licI.value.trim(),
+              sha256: shaI.value.trim() || undefined,
               verify: verI.value,
               pubkey: verI.value === "gpg" ? pubkeyI.value.trim() : undefined,
               sig_url:
@@ -4252,6 +4261,7 @@
         row("url", urlI),
         row("license", licI),
         row("homepage", homeI),
+        row("sha256", shaI),
         row("verify", verI),
         pubkeyRow,
         sigUrlRow,
