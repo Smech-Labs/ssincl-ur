@@ -110,7 +110,7 @@ pub struct Cli {
 pub enum Command {
     #[command(about = "Install one or more packages", alias = "add")]
     Install(InstallArgs),
-    #[command(about = "Remove one or more installed packages", aliases = ["delete", "uninstall"])]
+    #[command(about = "Remove one or more installed packages", aliases = ["delete", "uninstall", "erase"])]
     Remove(RemoveArgs),
     #[command(about = "Remove installed packages no selection root still reaches (orphans)")]
     Autoremove(AutoremoveArgs),
@@ -119,13 +119,13 @@ pub enum Command {
     // generated shell completions; `upgrade` remains the documented name.
     #[command(about = "Upgrade installed packages", alias = "update")]
     Upgrade(UpgradeArgs),
-    #[command(about = "Search the repo by name")]
+    #[command(about = "Search the repo by name", alias = "find")]
     Search(SearchArgs),
     #[command(about = "List installed packages, or every known package with --all")]
     List(ListArgs),
-    #[command(about = "Print details of an installed package")]
+    #[command(about = "Print details of an installed package", alias = "show")]
     Query(QueryArgs),
-    #[command(about = "Verify the on-disk state of an installed package")]
+    #[command(about = "Verify the on-disk state of an installed package", alias = "check")]
     Verify(VerifyArgs),
     #[command(about = "Restore an installed package's drifted files from its payload")]
     Repair(RepairArgs),
