@@ -992,16 +992,19 @@ fn materialize_sysroot(
 ) -> Result<Vec<pkg_format::Manifest>, Error> {
     let (floor, overlay): (Vec<_>, Vec<_>) =
         record.input.iter().partition(|i| i.origin == "floor");
+    verbose::log(2, format!("sysroot: {} floor + {} overlay input(s)", floor.len(), overlay.len()));
 
     // The parsed input manifests double as the build closure the pipeline's
     // skeleton / license-anchor selection reads (RunConfig.closure_manifests);
     // the worker populates it from the assembled sysroot, so we must too.
     let mut closure: Vec<pkg_format::Manifest> = Vec::with_capacity(record.input.len());
     let mut pending: Vec<(PathBuf, u32)> = Vec::new();
+    verbose::log(3, format!("-- floor pass ({} input(s)) --", floor.len()));
     for input in &floor {
         closure.push(extract_input(root, input, sysroot, &mut pending)?);
     }
     desymlink_lib64(sysroot)?;
+    verbose::log(3, format!("-- overlay pass ({} input(s)) --", overlay.len()));
     for input in &overlay {
         closure.push(extract_input(root, input, sysroot, &mut pending)?);
     }
@@ -1080,6 +1083,20 @@ fn extract_input(
     sysroot: &Path,
     pending: &mut Vec<(PathBuf, u32)>,
 ) -> Result<pkg_format::Manifest, Error> {
+    verbose::log(
+        3,
+        format!(
+            "sysroot += {}:{}/{} {}-{}.{} ({}, payload {})",
+            input.repo,
+            input.name,
+            input.subpkg,
+            input.version,
+            input.release,
+            input.arch,
+            input.origin,
+            abbrev(&input.payload_sha256),
+        ),
+    );
     let input_root = repo_root_for(root, &input.repo);
 
     // Pinned source pkg-meta (sha-checked), which drives extraction.
