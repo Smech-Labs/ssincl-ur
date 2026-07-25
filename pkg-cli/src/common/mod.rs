@@ -2,6 +2,7 @@ pub mod chain;
 pub mod config;
 pub mod repo;
 pub mod repos;
+pub mod roots;
 pub mod sets;
 pub mod store;
 pub mod subpkg;

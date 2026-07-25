@@ -8,8 +8,62 @@ use crate::cmd::{Ctx, Error};
 use crate::common::{repo, store::FilesystemStore, subpkg::expand_installed};
 
 pub fn run(ctx: &Ctx, args: RemoveArgs) -> Result<(), Error> {
-    // A bare name removes the package: every subpkg of it that is installed,
-    // including the debug and dev ones an earlier install pulled in.
+    // A `+name` argument drops a *set root*, not an installed package: its
+    // members that no other root reaches become removal candidates on the same
+    // converge. A bare name removes the package (every installed subpkg) and
+    // drops it as an explicit root.
+    let mut set_names: Vec<String> = Vec::new();
+    let mut pkg_names: Vec<String> = Vec::new();
+    for name in &args.names {
+        match pkg_set::set_ref_name(name) {
+            Some(s) if s.contains('@') => {
+                return Err(Error::Set(format!(
+                    "a set is chain-wide and takes no @repo qualifier: '{name}'"
+                )));
+            }
+            Some(s) => set_names.push(s.to_string()),
+            None => pkg_names.push(name.clone()),
+        }
+    }
+
+    // The root set the converge will run against once the requested drops
+    // apply -- computed in memory so a dry run previews without persisting.
+    let mut effective_roots = {
+        let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+        state.roots().clone()
+    };
+    for s in &set_names {
+        effective_roots.remove_set(s);
+    }
+    for p in &pkg_names {
+        effective_roots.remove_package(p);
+    }
+
+    if !pkg_names.is_empty() {
+        remove_packages(ctx, &args, &pkg_names)?;
+    }
+
+    if !args.dry_run {
+        let dropped = crate::common::roots::drop_roots(ctx, &set_names, &pkg_names)?;
+        for s in &set_names {
+            if !dropped.sets.contains(s) {
+                eprintln!("+{s} was not a selection root");
+            }
+        }
+    }
+
+    // Dropping a set root can orphan its members; converge them away on the
+    // same command. A plain package removal deliberately does not prune (that
+    // is a separate follow-on), so the sweep runs only when a set root moved.
+    if !set_names.is_empty() {
+        super::autoremove::sweep_with(ctx, &effective_roots, args.dry_run, args.force)?;
+    }
+    Ok(())
+}
+
+/// The original package-removal flow: expand each name to its installed
+/// subpkgs, optionally grow the reverse-dep closure, and apply.
+fn remove_packages(ctx: &Ctx, args: &RemoveArgs, names: &[String]) -> Result<(), Error> {
     let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     let manifests: Vec<(PackageId, Manifest)> = state
         .list()
@@ -17,7 +71,7 @@ pub fn run(ctx: &Ctx, args: RemoveArgs) -> Result<(), Error> {
         .collect();
     let installed: BTreeSet<PackageId> = manifests.iter().map(|(id, _)| id.clone()).collect();
     let mut targets: BTreeSet<PackageId> = BTreeSet::new();
-    for name in &args.names {
+    for name in names {
         targets.extend(expand_installed(&installed, name).map_err(Error::State)?);
     }
     if args.cascade {

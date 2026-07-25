@@ -112,6 +112,8 @@ pub enum Command {
     Install(InstallArgs),
     #[command(about = "Remove one or more installed packages")]
     Remove(RemoveArgs),
+    #[command(about = "Remove installed packages no selection root still reaches (orphans)")]
+    Autoremove(AutoremoveArgs),
     // `update` is a hidden alias for `upgrade` -- same behaviour, no warning or
     // hint. Hidden (not visible_alias) so it stays out of --help and the
     // generated shell completions; `upgrade` remains the documented name.
@@ -336,6 +338,19 @@ pub struct RemoveArgs {
                 unsafe (a running process maps an outgoing file, an installed \
                 binary still needs a soname, a kernel module is loaded). \
                 Bypassed blockers are reported, never silenced."
+    )]
+    pub force: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct AutoremoveArgs {
+    #[arg(long, help = "Compute plan only; do not apply")]
+    pub dry_run: bool,
+    #[arg(
+        long,
+        help = "Proceed even when the pre-flight GC scan flags a removal as \
+                unsafe (a running process maps an outgoing file, an installed \
+                binary still needs a soname, a kernel module is loaded)."
     )]
     pub force: bool,
 }

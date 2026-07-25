@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use crate::cli::{Cli, Command, ComposeBackend, BundleAction, ProvenanceCmd, SetCmd};
 
+mod autoremove;
 mod bundle;
 mod completion;
 mod compose;
@@ -112,6 +113,7 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
     match cli.command {
         Command::Install(a) => install::run(&ctx, a),
         Command::Remove(a) => remove::run(&ctx, a),
+        Command::Autoremove(a) => autoremove::run(&ctx, a),
         Command::Upgrade(a) => upgrade::run(&ctx, a),
         Command::Search(a) => search::run(&ctx, a),
         Command::List(a) => list::run(&ctx, a),

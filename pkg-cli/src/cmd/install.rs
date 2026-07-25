@@ -61,6 +61,19 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
         )
         .map_err(|e| Error::Install(e.to_string()))?;
     println!("{}", render_result(&result, ctx.json));
+    drop(engine);
+
+    // Record what the operator asked for as selection roots: `+name` set refs
+    // and explicit package names (bare name, version stripped). This is also
+    // the "mark manual" valve -- naming an already-installed dependency
+    // promotes it to an explicit root so a later converge will not orphan it.
+    let package_roots: Vec<String> = args
+        .specs
+        .iter()
+        .filter(|s| !pkg_set::is_set_ref(s))
+        .map(|s| s.split('=').next().unwrap_or(s).to_string())
+        .collect();
+    crate::common::roots::add_roots(ctx, &expansion.set_roots, &package_roots)?;
     Ok(())
 }
 
