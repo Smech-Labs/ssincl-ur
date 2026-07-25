@@ -24,6 +24,10 @@ pub struct ChainRepo {
     pub name: String,
     pub index: RepoIndex,
     pub pins: Pins,
+    /// The repo's published `metadata/sets.json`, empty when it publishes none.
+    /// Unlike pins, sets are ungated -- a near-verbatim copy of the registry's
+    /// membership statement. See docs/design/package-sets.md.
+    pub sets: pkg_set::SetsJson,
 }
 
 /// Repos in precedence order, highest first.
@@ -98,6 +102,17 @@ impl RepoChain {
             ),
         );
         out
+    }
+
+    /// The chain-wide merged view of every set: same-named sets unioned
+    /// across the chain, highest-precedence first. The inverse of the pin
+    /// shadow rule -- two repos defining `+dev-tools` are contributors, not
+    /// alternatives. See docs/design/package-sets.md "Cross-registry
+    /// resolution".
+    pub fn merged_sets(&self) -> pkg_set::MergedSets {
+        let per_repo: Vec<pkg_set::SetsJson> =
+            self.repos.iter().map(|r| r.sets.clone()).collect();
+        pkg_set::MergedSets::union_chain(&per_repo)
     }
 
     /// Every subpkg id the winning repo carries for `name`.
@@ -218,6 +233,7 @@ mod tests {
                 .iter()
                 .map(|(n, v, r)| ((*n).to_string(), ((*v).to_string(), *r)))
                 .collect(),
+            sets: pkg_set::SetsJson::default(),
         }
     }
 
@@ -328,6 +344,30 @@ mod tests {
         let chain = RepoChain::new(vec![repo("Base", vec![], &[])]);
         assert!(chain.pinned(&PackageId::new("ghost", "bin")).is_none());
         assert!(chain.winner("ghost").is_none());
+    }
+
+    // Sets union across the chain (contributors), the inverse of pin shadow.
+    #[test]
+    fn merged_sets_unions_contributions_across_the_chain() {
+        let mut common = pkg_set::SetsJson::default();
+        common.sets.insert(
+            "dev".into(),
+            pkg_set::SetEntry { description: Some("common desc".into()), members: vec!["cmake".into()] },
+        );
+        let mut base = pkg_set::SetsJson::default();
+        base.sets.insert(
+            "dev".into(),
+            pkg_set::SetEntry { description: Some("base desc".into()), members: vec!["gcc".into()] },
+        );
+        let chain = RepoChain::new(vec![
+            ChainRepo { name: "Common".into(), index: RepoIndex::new(), pins: Pins::new(), sets: common },
+            ChainRepo { name: "Base".into(), index: RepoIndex::new(), pins: Pins::new(), sets: base },
+        ]);
+        let merged = chain.merged_sets();
+        // Union of members, highest-precedence-first order; description from the
+        // higher repo.
+        assert_eq!(merged.expand("dev").unwrap(), vec!["cmake", "gcc"]);
+        assert_eq!(merged.get("dev").unwrap().description.as_deref(), Some("common desc"));
     }
 
     #[test]

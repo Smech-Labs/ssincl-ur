@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::cli::{Cli, Command, ComposeBackend, BundleAction, ProvenanceCmd};
+use crate::cli::{Cli, Command, ComposeBackend, BundleAction, ProvenanceCmd, SetCmd};
 
 mod bundle;
 mod completion;
@@ -13,6 +13,7 @@ mod query;
 mod remove;
 mod repair;
 mod search;
+mod set;
 mod sign;
 mod upgrade;
 mod verify;
@@ -50,6 +51,8 @@ pub enum Error {
     Sign(String),
     #[error("provenance: {0}")]
     Provenance(String),
+    #[error("set: {0}")]
+    Set(String),
     #[error("invalid argument: {0}")]
     InvalidArg(String),
     #[error(
@@ -128,6 +131,10 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
         },
         Command::Sign(a) => sign::run(&ctx, a),
         Command::VerifySig(a) => verify_sig::run(&ctx, a),
+        Command::Set(a) => match a.cmd {
+            SetCmd::List => set::list(&ctx),
+            SetCmd::Show(s) => set::show(&ctx, s),
+        },
         Command::Provenance(a) => match a.cmd {
             ProvenanceCmd::Verify(v) => provenance::verify(&ctx, v),
             ProvenanceCmd::Rebuild(r) => provenance::rebuild(&ctx, r),

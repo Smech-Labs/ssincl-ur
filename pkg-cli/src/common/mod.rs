@@ -350,11 +350,22 @@ fn local_chain_repo(
     let consumes = std::fs::read(meta.join("provisional_pins.json"))
         .map(|b| chain::parse_consumes(&b))
         .unwrap_or_default();
-    Ok((chain::ChainRepo { name, index, pins }, consumes))
+    let sets = read_sets(&meta.join("sets.json"));
+    Ok((chain::ChainRepo { name, index, pins, sets }, consumes))
 }
 
 fn read_pins(path: &std::path::Path) -> Option<chain::Pins> {
     chain::parse_pins(&std::fs::read(path).ok()?)
+}
+
+/// A repo's published `metadata/sets.json`, or empty when absent or
+/// unparseable. Sets are ungated and optional, so a missing or malformed
+/// file is "this repo contributes no sets," never a hard error at chain build.
+fn read_sets(path: &std::path::Path) -> pkg_set::SetsJson {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| pkg_set::SetsJson::from_json(&s).ok())
+        .unwrap_or_default()
 }
 
 /// An attested consume edge restricted to repos the client actually configures.
@@ -520,7 +531,38 @@ fn remote_chain_repo(
         .and_then(chain::parse_pins)
         .unwrap_or_else(|| chain::pins_from_index(&index));
     let consumes = raw.as_deref().map(chain::parse_consumes).unwrap_or_default();
-    Ok((chain::ChainRepo { name, index, pins }, consumes))
+    let sets = remote_sets_bytes(url, root_path)
+        .ok()
+        .flatten()
+        .and_then(|b| pkg_set::SetsJson::from_json(&String::from_utf8_lossy(&b)).ok())
+        .unwrap_or_default();
+    Ok((chain::ChainRepo { name, index, pins, sets }, consumes))
+}
+
+/// Fetch a repo's `metadata/sets.json` as a hash-pinned TUF target, verified
+/// through the same signature chain as pins and manifests. `None` when the
+/// repo publishes no sets target (it predates sets, or defines none).
+fn remote_sets_bytes(
+    url: &str,
+    root_path: &std::path::Path,
+) -> Result<Option<Vec<u8>>, Error> {
+    let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
+        path: root_path.to_path_buf(),
+        source,
+    })?;
+    let client = pkg_fetch_blob::TufClient::with_root_bytes(url.to_string(), &root_bytes)
+        .map_err(|e| Error::InvalidArg(e.to_string()))?;
+    let view = client
+        .refresh()
+        .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
+    let Ok(bytes) = client.fetch_target_bytes(&view, repo_server_sets_key()) else {
+        return Ok(None);
+    };
+    Ok(Some(bytes))
+}
+
+fn repo_server_sets_key() -> &'static str {
+    "metadata/sets.json"
 }
 
 fn remote_pins_bytes(

@@ -141,6 +141,9 @@ pub enum Command {
     #[command(about = "Verify the signature on a pkg-meta manifest")]
     VerifySig(VerifySigArgs),
 
+    #[command(about = "List or inspect package sets (+name) published across the repo chain")]
+    Set(SetArgs),
+
     #[command(about = "Buildroot-attestation provenance")]
     Provenance(ProvenanceArgs),
 
@@ -155,6 +158,29 @@ pub enum Command {
 pub struct CompletionArgs {
     #[arg(value_enum, help = "Shell to emit a completion script for")]
     pub shell: clap_complete::Shell,
+}
+
+#[derive(Args, Debug)]
+pub struct SetArgs {
+    #[command(subcommand)]
+    pub cmd: SetCmd,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SetCmd {
+    #[command(about = "List every set name published across the repo chain")]
+    List,
+    #[command(
+        about = "Show a set's union membership, which repo contributed each member, \
+                 and each member's resolved N-V-R (or unpinned)"
+    )]
+    Show(SetShowArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct SetShowArgs {
+    #[arg(required = true, help = "Set reference, with or without the + sigil (e.g. +dev-tools)")]
+    pub name: String,
 }
 
 #[derive(Args, Debug)]
