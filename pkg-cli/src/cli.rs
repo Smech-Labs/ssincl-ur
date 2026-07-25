@@ -108,9 +108,9 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    #[command(about = "Install one or more packages")]
+    #[command(about = "Install one or more packages", alias = "add")]
     Install(InstallArgs),
-    #[command(about = "Remove one or more installed packages")]
+    #[command(about = "Remove one or more installed packages", aliases = ["delete", "uninstall"])]
     Remove(RemoveArgs),
     #[command(about = "Remove installed packages no selection root still reaches (orphans)")]
     Autoremove(AutoremoveArgs),
