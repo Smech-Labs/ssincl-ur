@@ -300,25 +300,25 @@ fn source_attestation_lines(sources: &[pkg_format::provenance::SourceEntry]) -> 
 /// sha-verifies it, and writes it into `--out`. Local-repo only, like
 /// `verify`/`rebuild` (the `sources/` tree is not a TUF target; a remote fetch
 /// path is future work).
+/// The (name, sha256) sources a record attests: the schema-3 `[[source]]` list,
+/// or the primary `[recipe].source_sha256` for legacy records.
+fn record_sources(record: &pkg_format::provenance::Record) -> Vec<(String, String)> {
+    if !record.sources.is_empty() {
+        record.sources.iter().map(|s| (s.name.clone(), s.sha256.clone())).collect()
+    } else if repo_layout::is_valid_sha256_hex(&record.recipe.source_sha256) {
+        vec![(record.recipe.name.clone(), record.recipe.source_sha256.clone())]
+    } else {
+        Vec::new()
+    }
+}
+
 pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), Error> {
     let target = resolve_target(ctx, &args.target)?;
     let root = &target.root;
     let meta_path = &target.meta_path;
     let VerifiedRecord { record, record_sha, .. } = load_verified_record(root, meta_path)?;
 
-    // The source shas the record attests: the schema-3 [[source]] list, or the
-    // single primary for legacy records that predate it.
-    let sources: Vec<(String, String)> = if !record.sources.is_empty() {
-        record
-            .sources
-            .iter()
-            .map(|s| (s.name.clone(), s.sha256.clone()))
-            .collect()
-    } else if repo_layout::is_valid_sha256_hex(&record.recipe.source_sha256) {
-        vec![(record.recipe.name.clone(), record.recipe.source_sha256.clone())]
-    } else {
-        Vec::new()
-    };
+    let sources = record_sources(&record);
     if sources.is_empty() {
         return Err(prov(format!(
             "record {record_sha} names no downloadable source (no [[source]] and \
@@ -684,6 +684,34 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
         Some(dir) => Some(dir),
         None => args.license_corpus.clone(),
     };
+
+    // Seed the source cache from the repo's sources/ store so the build
+    // reproduces OFFLINE. autobuilder_core::fetch is cache-first: a source blob
+    // already at cache_path(sha) is used without a network call, so this avoids
+    // fetching each [[source]] from its upstream URL -- which a thin client
+    // (offline, or just no DNS for ftp.gnu.org) cannot reach. The whole point
+    // of offline repro is to never touch upstream.
+    for (_name, sha) in record_sources(&record) {
+        let blob = repo_layout::sources_path(root, &sha)
+            .map_err(|e| prov(format!("sources path for {sha}: {e}")))?;
+        let bytes = read(&blob).map_err(|_| {
+            prov(format!("source {} MISSING from sources/ ({})", abbrev(&sha), blob.display()))
+        })?;
+        let got = sha256_hex(&bytes);
+        if got != sha {
+            return Err(prov(format!(
+                "source {} in sources/ hashes to {} (corrupt)",
+                abbrev(&sha),
+                abbrev(&got)
+            )));
+        }
+        let dst = autobuilder_core::cache_path(&cache_root, &sha)
+            .map_err(|e| prov(format!("source cache path for {sha}: {e}")))?;
+        if let Some(p) = dst.parent() {
+            std::fs::create_dir_all(p).map_err(|source| Error::Io { path: p.to_path_buf(), source })?;
+        }
+        std::fs::write(&dst, &bytes).map_err(|source| Error::Io { path: dst.clone(), source })?;
+    }
 
     let eu_strip_present = sysroot.join("usr/bin/eu-strip").exists();
     let strip = if eu_strip_present {
