@@ -153,6 +153,68 @@ impl<'a> Resolver<'a> {
         session.check_dependents()?;
         Ok(session.into_closure())
     }
+
+    /// The orphan sweep behind `remove = installed - closure(roots)`.
+    ///
+    /// Given the names the operator still wants (explicit-package roots plus
+    /// the flattened members of every set root -- set expansion is the
+    /// caller's job, via `pkg-set`), return every installed instance that is
+    /// not reachable from those roots. `keep_names` is at the package-name
+    /// granularity of a selection root; every installed subpkg of a kept name
+    /// anchors the walk, and the transitive `Requires` closure within the
+    /// installed set is retained. Everything else is an orphan.
+    ///
+    /// Version-blind and repo-free: reachability is computed strictly inside
+    /// the installed `StateView` (this is why `orphans` is `from_state` work,
+    /// not `from_repo`). Honors the resolver's `ResolveMode`; the default
+    /// `Install` mode skips build-provenance requires (`rustlib`,
+    /// `pkgconfig`), so a `-sys` build's `.rlib` deps do not keep each other
+    /// alive at runtime. A resolver with no state has nothing installed and
+    /// so has no orphans.
+    ///
+    /// Assumes the installed set is closed; a pre-existing unsatisfied require
+    /// surfaces as a `ResolutionError` rather than being masked as an orphan.
+    pub fn orphans(
+        &self,
+        keep_names: &BTreeSet<String>,
+    ) -> Result<Vec<Selected>, ResolutionError> {
+        let Some(state) = self.state else {
+            return Ok(Vec::new());
+        };
+
+        // Reachability is the full closure of the kept anchors computed as if
+        // nothing were installed yet, so `install` is the resulting set rather
+        // than the (empty) delta against an already-satisfied state. Candidates
+        // come from the installed manifests themselves; each installed instance
+        // of a kept name is converged as an anchor, so every subpkg -- and
+        // every multi-installable variant -- of a root is retained, not merely
+        // the newest.
+        let repo = RepoIndex::from_manifests(state.manifests().cloned());
+        let anchors: Vec<Goal> = state
+            .manifests()
+            .filter(|m| keep_names.contains(&m.package.name))
+            .map(|m| Goal::Converge(Selected::from_manifest(m)))
+            .collect();
+
+        let reachable: BTreeSet<Selected> = if anchors.is_empty() {
+            BTreeSet::new()
+        } else {
+            Resolver::from_repo(&repo)
+                .with_mode(self.mode)
+                .resolve(&anchors)?
+                .install
+                .into_iter()
+                .collect()
+        };
+
+        let mut orphans: Vec<Selected> = state
+            .manifests()
+            .map(Selected::from_manifest)
+            .filter(|sel| !reachable.contains(sel))
+            .collect();
+        orphans.sort();
+        Ok(orphans)
+    }
 }
 
 struct Session<'a> {

@@ -2,8 +2,30 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
-last_updated = "2026-07-19"
+last_updated = "2026-07-25"
 notes = """
+2026-07-25 (package sets, cross-lane, maintainer-sanctioned): added
+Resolver::orphans(keep_names) -- the sweep behind remove = installed -
+closure(roots) for the +name package-sets model (docs/design/package-sets.md).
+Given the package names still wanted (explicit-package roots plus the
+flattened members of every set root; set expansion is the caller's job via
+pkg-set), it returns every installed instance not reachable from them.
+Reachability is computed by building a RepoIndex from the installed manifests
+and resolving the kept anchors against an EMPTY state, so closure.install is
+the resulting retained set, not the (empty) already-satisfied delta. Each
+installed instance of a kept name is anchored via Goal::Converge, so every
+subpkg -- and every multi-installable variant (e.g. two side-by-side kernels)
+-- of a root is retained, not merely the newest. Honors ResolveMode; default
+Install skips build-provenance requires (rustlib/pkgconfig) so a -sys build's
+.rlib deps don't keep each other alive at runtime. from_repo-only resolver
+(no state) has no orphans. Assumes the installed set is closed; a pre-existing
+unsatisfied require surfaces as a ResolutionError rather than masking as an
+orphan. Purely additive: no change to existing resolve()/Session paths. New
+tests/orphans.rs (9 cases: unreachable orphaned, dep retained, last-root drop,
+shared dep survives, name keeps all subpkgs, multi-installable keeps all
+versions, uninstalled keep-name anchors nothing, empty/no-state). Full
+pkg-resolve suite + clippy green.
+
 2026-07-19: Selected is a content identity; Goal::Converge added.
 
 Selected was { id, version } and could not identify an artifact. Two repos in
