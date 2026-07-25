@@ -1,0 +1,206 @@
+use std::collections::BTreeSet;
+
+use pkg_set::{
+    Error, Member, MergedSets, SetsJson, collisions, is_set_ref, parse_member, parse_set_toml,
+    set_ref_name,
+};
+
+fn sets_json(pairs: &[(&str, Option<&str>, &[&str])]) -> SetsJson {
+    let doc = |name: &str, desc: Option<&str>, members: &[&str]| {
+        let mut s = String::from("[set]\n");
+        s.push_str(&format!("name = \"{name}\"\n"));
+        if let Some(d) = desc {
+            s.push_str(&format!("description = \"{d}\"\n"));
+        }
+        let ms: Vec<String> = members.iter().map(|m| format!("\"{m}\"")).collect();
+        s.push_str(&format!("members = [{}]\n", ms.join(", ")));
+        s
+    };
+    let defs = pairs
+        .iter()
+        .map(|(n, d, m)| parse_set_toml(&doc(n, *d, m)).unwrap());
+    SetsJson::from_defs(defs)
+}
+
+#[test]
+fn sigil_helpers() {
+    assert!(is_set_ref("+dev-tools"));
+    assert!(!is_set_ref("dev-tools"));
+    assert!(!is_set_ref("+")); // bare sigil is not a reference
+    assert!(!is_set_ref("gtk+")); // trailing + is a package name
+    assert_eq!(set_ref_name("+dev-tools"), Some("dev-tools"));
+    assert_eq!(set_ref_name("gcc"), None);
+    assert_eq!(set_ref_name("+"), None);
+}
+
+#[test]
+fn member_classification() {
+    assert_eq!(parse_member("gcc", "s").unwrap(), Member::Package("gcc".into()));
+    assert_eq!(parse_member("gtk+", "s").unwrap(), Member::Package("gtk+".into()));
+    assert_eq!(parse_member("libstdc++", "s").unwrap(), Member::Package("libstdc++".into()));
+    assert_eq!(parse_member("+rust", "s").unwrap(), Member::Set("rust".into()));
+}
+
+#[test]
+fn member_rejections() {
+    assert!(matches!(parse_member("", "s"), Err(Error::EmptyMember { .. })));
+    assert!(matches!(parse_member("+", "s"), Err(Error::EmptyMember { .. })));
+    assert!(matches!(
+        parse_member("+dev-tools@Common", "s"),
+        Err(Error::RepoQualifiedRef(_))
+    ));
+}
+
+#[test]
+fn parse_valid_set() {
+    let def = parse_set_toml(
+        r#"
+[set]
+name = "dev-tools"
+description = "compilers"
+members = ["gcc", "binutils", "+rust"]
+"#,
+    )
+    .unwrap();
+    assert_eq!(def.name, "dev-tools");
+    assert_eq!(def.description.as_deref(), Some("compilers"));
+    assert_eq!(def.members, vec!["gcc", "binutils", "+rust"]);
+}
+
+#[test]
+fn parse_defaults_and_rejections() {
+    // description + members both optional-defaulted
+    let def = parse_set_toml("[set]\nname = \"empty\"\n").unwrap();
+    assert!(def.description.is_none());
+    assert!(def.members.is_empty());
+
+    assert!(matches!(parse_set_toml("[set]\nname = \"\"\n"), Err(Error::EmptyName)));
+    assert!(matches!(
+        parse_set_toml("[set]\nname = \"+x\"\n"),
+        Err(Error::SigiledName(_))
+    ));
+    // bad member surfaces at parse time, not expand time
+    assert!(matches!(
+        parse_set_toml("[set]\nname = \"x\"\nmembers = [\"\"]\n"),
+        Err(Error::EmptyMember { .. })
+    ));
+    // not TOML / missing [set]
+    assert!(matches!(parse_set_toml("not = toml = bad"), Err(Error::Toml(_))));
+    assert!(matches!(parse_set_toml("[other]\n"), Err(Error::Toml(_))));
+}
+
+#[test]
+fn sets_json_round_trip() {
+    let sj = sets_json(&[("dev", Some("d"), &["gcc", "+rust"])]);
+    let s = sj.to_json().unwrap();
+    let back = SetsJson::from_json(&s).unwrap();
+    assert_eq!(sj, back);
+    assert!(matches!(SetsJson::from_json("{ bad"), Err(Error::Json(_))));
+    // description is omitted from json when absent
+    let none = sets_json(&[("d", None, &["gcc"])]).to_json().unwrap();
+    assert!(!none.contains("description"));
+}
+
+#[test]
+fn union_members_across_chain() {
+    // Base ships gcc/make; Common adds cmake and re-lists gcc.
+    let common = sets_json(&[("dev", Some("common desc"), &["cmake", "gcc"])]);
+    let base = sets_json(&[("dev", Some("base desc"), &["gcc", "make"])]);
+    let merged = MergedSets::union_chain(&[common, base]); // common highest
+    let entry = merged.get("dev").unwrap();
+    // higher-precedence members first, deduped, then lower's new members
+    assert_eq!(entry.members, vec!["cmake", "gcc", "make"]);
+    // description from highest-precedence repo that carries one
+    assert_eq!(entry.description.as_deref(), Some("common desc"));
+    assert!(merged.contains("dev"));
+    assert_eq!(merged.names().collect::<Vec<_>>(), vec!["dev"]);
+}
+
+#[test]
+fn union_description_falls_through_to_lower_repo() {
+    let top = sets_json(&[("dev", None, &["a"])]);
+    let low = sets_json(&[("dev", Some("from low"), &["b"])]);
+    let merged = MergedSets::union_chain(&[top, low]);
+    assert_eq!(merged.get("dev").unwrap().description.as_deref(), Some("from low"));
+}
+
+#[test]
+fn expand_flat_and_deduped() {
+    let merged = MergedSets::union_chain(&[sets_json(&[("dev", None, &["gcc", "make", "gcc"])])]);
+    assert_eq!(merged.expand("dev").unwrap(), vec!["gcc", "make"]);
+}
+
+#[test]
+fn expand_nested_depth_first_dedup() {
+    let sj = sets_json(&[
+        ("all", None, &["+dev", "+editors", "git"]),
+        ("dev", None, &["gcc", "make"]),
+        ("editors", None, &["vim", "gcc"]), // gcc dup across nested
+    ]);
+    let merged = MergedSets::union_chain(&[sj]);
+    assert_eq!(merged.expand("all").unwrap(), vec!["gcc", "make", "vim", "git"]);
+}
+
+#[test]
+fn expand_unknown_top_and_nested() {
+    let merged = MergedSets::union_chain(&[sets_json(&[("dev", None, &["+missing", "gcc"])])]);
+    assert!(matches!(merged.expand("nope"), Err(Error::UnknownSet(n)) if n == "nope"));
+    match merged.expand("dev") {
+        Err(Error::UnknownNestedSet { from, referenced }) => {
+            assert_eq!(from, "dev");
+            assert_eq!(referenced, "missing");
+        }
+        other => panic!("expected UnknownNestedSet, got {other:?}"),
+    }
+}
+
+#[test]
+fn expand_self_cycle() {
+    let merged = MergedSets::union_chain(&[sets_json(&[("loop", None, &["+loop"])])]);
+    match merged.expand("loop") {
+        Err(Error::Cycle(path)) => assert_eq!(path, "+loop -> +loop"),
+        other => panic!("expected Cycle, got {other:?}"),
+    }
+}
+
+#[test]
+fn expand_multi_hop_cycle() {
+    let sj = sets_json(&[
+        ("a", None, &["+b"]),
+        ("b", None, &["+c"]),
+        ("c", None, &["+a"]),
+    ]);
+    let merged = MergedSets::union_chain(&[sj]);
+    match merged.expand("a") {
+        Err(Error::Cycle(path)) => assert_eq!(path, "+a -> +b -> +c -> +a"),
+        other => panic!("expected Cycle, got {other:?}"),
+    }
+}
+
+#[test]
+fn validate_catches_bad_set_in_map() {
+    let ok = MergedSets::union_chain(&[sets_json(&[("a", None, &["+b"]), ("b", None, &["x"])])]);
+    assert!(ok.validate().is_ok());
+
+    let cyc = MergedSets::union_chain(&[sets_json(&[("a", None, &["+a"])])]);
+    assert!(matches!(cyc.validate(), Err(Error::Cycle(_))));
+
+    let dangling = MergedSets::union_chain(&[sets_json(&[("a", None, &["+ghost"])])]);
+    assert!(matches!(dangling.validate(), Err(Error::UnknownNestedSet { .. })));
+}
+
+#[test]
+fn set_package_name_collisions() {
+    let pkgs: BTreeSet<String> = ["gcc", "dev-tools"].iter().map(|s| s.to_string()).collect();
+    let hits = collisions(["dev-tools", "editors", "gcc"], &pkgs);
+    assert_eq!(hits, vec!["dev-tools", "gcc"]); // order-stable in input order
+    assert!(collisions(["editors"], &pkgs).is_empty());
+}
+
+#[test]
+fn empty_chain_and_missing_set() {
+    let merged = MergedSets::union_chain(&[]);
+    assert!(!merged.contains("anything"));
+    assert!(matches!(merged.expand("anything"), Err(Error::UnknownSet(_))));
+    assert!(merged.validate().is_ok());
+}

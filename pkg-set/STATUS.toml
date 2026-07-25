@@ -1,0 +1,45 @@
+phase = "mvp"
+api_stable = false
+spec = "docs/design/package-sets.md"
+progress_pct = 60
+last_updated = "2026-07-25"
+notes = """
+2026-07-25: Initial scaffold. The pure, version-blind core of package sets,
+factored into a shared crate because both the publisher (emits
+metadata/sets.json) and the client (pkg-resolve/pkg-cli unmap +name) need
+the identical parse + union + expand logic -- duplicating it would be the
+"almost the same cross-crate logic" anti-pattern.
+
+Owns:
+- parse_set_toml(): registry-side sets/<name>.toml -> SetDef. Rejects empty
+  name, a sigiled name (+x), and bad members (empty / @repo-qualified) at
+  parse time.
+- SetsJson: the metadata/sets.json shape (set name -> {description, raw
+  members}); from_defs / to_json / from_json. Members kept verbatim so the
+  published file is a faithful copy and nested refs stay chain-expandable.
+- MergedSets::union_chain(): union same-named sets across the pins chain
+  (highest-precedence first) -- the deliberate inverse of the pin shadow
+  rule. Members order-stable + deduped; description from the highest repo
+  that carries one.
+- MergedSets::expand(): +name -> flat, deduped package-name list; nested
+  +set refs resolved depth-first; UnknownSet / UnknownNestedSet / Cycle
+  distinguished. validate() runs expand over the whole map for load-time
+  checks.
+- collisions(): set-name vs package-name clashes for the registry loader.
+- is_set_ref / set_ref_name / parse_member: the +sigil primitives.
+
+No I/O, no version/N-V-R knowledge, no repo access -- all of that is the
+caller's. Verified standalone (temporary members entry) before the isolated
+workspace-members commit.
+
+Next (cross-lane, maintainer-sanctioned): autobuilder-deps loads/validates
+sets/*.toml at registry load (cycles, self-ref, name-vs-package collision,
+member-not-built warning); repo-server + repo-layout emit metadata/sets.json
+as an additive TUF target; pkg-state grows the selection-roots table +
+remove = installed - closure(roots); pkg-resolve/pkg-cli wire +name unmap
+and the mark-manual valve.
+"""
+
+[blockers]
+internal = []
+external = []
