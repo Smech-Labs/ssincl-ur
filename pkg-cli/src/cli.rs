@@ -119,6 +119,8 @@ pub enum Command {
     Query(QueryArgs),
     #[command(about = "Verify the on-disk state of an installed package")]
     Verify(VerifyArgs),
+    #[command(about = "Restore an installed package's drifted files from its payload")]
+    Repair(RepairArgs),
     #[command(about = "Print details of a manifest file")]
     Info(InfoArgs),
 
@@ -337,6 +339,23 @@ pub struct SearchArgs {
         help = "Also match packages whose conflicts capabilities contain the query."
     )]
     pub conflicts: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct RepairArgs {
+    #[arg(required = true)]
+    pub name: String,
+
+    #[arg(
+        long,
+        default_value = "/",
+        help = "Filesystem root the package's files are restored under \
+                (matches `pkg verify --root`). Defaults to `/`."
+    )]
+    pub root: PathBuf,
+
+    #[arg(long, help = "Report which files would be restored without writing anything.")]
+    pub dry_run: bool,
 }
 
 #[derive(Args, Debug)]

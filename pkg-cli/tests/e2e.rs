@@ -1,7 +1,10 @@
 use std::process::Command;
 
 mod support;
-use support::{fixture_manifest, pkg_bin, write_manifest};
+use support::{
+    build_payload, fixture_manifest, manifest_with_one_file, pkg_bin, write_manifest,
+    write_payload_canonical,
+};
 
 fn run(args: &[&str]) -> std::process::Output {
     Command::new(pkg_bin()).args(args).output().expect("spawn pkg")
@@ -278,6 +281,60 @@ fn verify_missing_file_is_reported() {
     ]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("FAIL  missing /usr/share/gone/marker"));
+}
+
+#[test]
+fn repair_restores_a_drifted_file_verify_recommends_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let state_root = tmp.path().join("state");
+    let root = tmp.path().join("root");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&state_root).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let path = "/usr/share/pkg-licenses/foo/COPYING";
+    let content = b"the real license text\n";
+    let m = manifest_with_one_file("foo", "1.0.0", path, content);
+    let (m, payload) = build_payload(m, path, content);
+    write_payload_canonical(&repo, &m.payload.sha256, &payload);
+    install_one(&state_root, &m);
+
+    // Lay the correct file on disk (mode from the manifest), then inject drift.
+    let disk = root.join(path.strip_prefix('/').unwrap());
+    std::fs::create_dir_all(disk.parent().unwrap()).unwrap();
+    std::fs::write(&disk, content).unwrap();
+    std::fs::set_permissions(&disk, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&disk, b"corrupted").unwrap();
+
+    let sr = state_root.to_str().unwrap();
+    let rt = root.to_str().unwrap();
+    let rp = repo.to_str().unwrap();
+
+    // verify fails and recommends repair.
+    let out = run(&["verify", "--state-root", sr, "--root", rt, "foo"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("FAIL  size /usr/share/pkg-licenses/foo/COPYING"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("pkg repair foo"));
+
+    // dry-run repair reports but writes nothing.
+    let out = run(&["repair", "--state-root", sr, "--root", rt, "--repo", rp, "--dry-run", "foo"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("would restore 1"));
+    assert_eq!(std::fs::read(&disk).unwrap(), b"corrupted");
+
+    // repair restores it from the payload.
+    let out = run(&["repair", "--state-root", sr, "--root", rt, "--repo", rp, "foo"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("restored 1 file"));
+    assert_eq!(std::fs::read(&disk).unwrap(), content);
+
+    // verify is clean again; a second repair is a no-op.
+    let out = run(&["verify", "--state-root", sr, "--root", rt, "foo"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let out = run(&["repair", "--state-root", sr, "--root", rt, "--repo", rp, "foo"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("nothing to repair"));
 }
 
 #[test]

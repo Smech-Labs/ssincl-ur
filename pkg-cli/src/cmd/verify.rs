@@ -10,9 +10,11 @@ use crate::cmd::{Ctx, Error};
 use crate::common::subpkg::expand_installed;
 
 /// One per-file verdict line. `ok` files are suppressed under `--quiet`.
-struct Line {
-    ok: bool,
-    text: String,
+/// `path` is the manifest path so callers (e.g. `repair`) can act on failures.
+pub(crate) struct Line {
+    pub(crate) ok: bool,
+    pub(crate) text: String,
+    pub(crate) path: String,
 }
 
 pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
@@ -69,7 +71,10 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
     if failed == 0 {
         Ok(())
     } else {
-        Err(Error::Verify(format!("{failed} of {total} files failed verification")))
+        Err(Error::Verify(format!(
+            "{failed} of {total} files failed verification; run 'pkg repair {}' to restore them from the package",
+            args.name
+        )))
     }
 }
 
@@ -78,7 +83,7 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
 /// (not the expected kind), `mode`, `size`, `sha256`, `target` (wrong
 /// symlink), or `io` (unreadable). Absolute manifest paths are re-rooted
 /// under `root`.
-fn check(root: &Path, f: &FileEntry) -> Line {
+pub(crate) fn check(root: &Path, f: &FileEntry) -> Line {
     let path = f.path();
     let disk = rooted(root, path);
     let meta = match std::fs::symlink_metadata(&disk) {
@@ -139,9 +144,9 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
 }
 
 fn ok(kind: &str, path: &str) -> Line {
-    Line { ok: true, text: format!("ok    {kind} {path}") }
+    Line { ok: true, text: format!("ok    {kind} {path}"), path: path.to_string() }
 }
 
 fn fail(code: &str, path: &str) -> Line {
-    Line { ok: false, text: format!("FAIL  {code} {path}") }
+    Line { ok: false, text: format!("FAIL  {code} {path}"), path: path.to_string() }
 }

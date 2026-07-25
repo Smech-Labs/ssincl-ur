@@ -2,8 +2,38 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 80
-last_updated = "2026-07-24"
+last_updated = "2026-07-25"
 notes = """
+2026-07-25: `pkg repair` -- restore an installed package's drifted files from
+its payload, and `pkg verify` now recommends it on failure.
+
+verify surfaced real on-disk drift on the live VM (an injected size change to a
+bundled license file); install was a no-op (state DB already at pin, so it never
+re-lays files). repair fills that gap. For each installed subpkg of <name> it
+runs the same per-file check as verify (factored out: verify::check + Line{path}
+now pub(crate)); any subpkg with a failing file has its WHOLE payload re-laid
+under --root via pkg_payload::open(store.open(sha)).extract_to (verify-before-
+commit, atomic per-file rename), restoring drifted files and rewriting clean
+ones identically. Re-verifies the previously-failing paths after re-lay; a
+survivor (read-only path) errors rather than being reported repaired. --dry-run
+reports would-restore counts, writes nothing. Payload comes from the same
+payload_store_for(ctx) install uses (local canonical dir / --repo-url / TUF).
+
+verify's failure error now ends "run 'pkg repair <name>' to restore them from
+the package". New Error::Repair.
+
+Tests: e2e repair_restores_a_drifted_file_verify_recommends_it drives the real
+binary end to end -- build a real tar.zst payload, install, inject a size drift,
+assert verify FAILs + recommends repair, --dry-run leaves the drift, repair
+restores exact bytes, re-verify clean, second repair is a no-op. Full pkg-cli
+suite green (88 unit+integration). repair-help trycmd snapshot added; help.toml
+gained the repair row.
+
+NB (packaging): repair is a source change -> ships in the next tagged release
+(0.0.9), not the 0.0.8-2 completions recipe-only patch.
+
+---
+
 2026-07-24: four client-facing additions -- dep-domain search, query
 introspection (--files), real verify, and /etc/pkg.toml include_subpkgs.
 

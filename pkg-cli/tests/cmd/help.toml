@@ -14,6 +14,7 @@ Commands:
   list        List installed packages, or every known package with --all
   query       Print details of an installed package
   verify      Verify the on-disk state of an installed package
+  repair      Restore an installed package's drifted files from its payload
   info        Print details of a manifest file
   compose     Compose a deployable artifact from a closure
   bundle      Produce or install an offline .pkgtar bundle

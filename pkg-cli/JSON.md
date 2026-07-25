@@ -251,4 +251,27 @@ files; a `<code>` is one of `missing`, `type`, `size`, `mode`, `sha256`,
 `target`, `io`. `ok` is true iff `failed == 0`; when any file fails the process
 also exits non-zero (the top-level error envelope is written to stderr, this
 report to stdout). `--quiet` affects only human output. A name that is not
-installed exits non-zero with the error envelope.
+installed exits non-zero with the error envelope. On failure the error message
+recommends `pkg repair <name>`.
+
+## `pkg repair <name> [--root <dir>] [--dry-run]`
+
+```
+{
+  "ok": true,
+  "restored": <count>,
+  "repaired": [
+    { "package": "<name>/<sub>", "files": ["<abs path>", ...] },
+    ...
+  ]
+}
+```
+
+Verifies each installed subpkg of `<name>` (same check as `pkg verify`); any
+subpkg with a failing file has its whole payload re-laid under `--root` via the
+verify-before-commit extractor, restoring every file to the manifest. `restored`
+counts the files that had drifted; `repaired[].files` lists them per subpkg. A
+package that verifies clean returns `{"ok": true, "restored": 0, "repaired": []}`.
+`--dry-run` writes nothing and instead returns `"dry_run": true` with
+`"would_restore": <count>`. A file still failing after re-lay (a read-only path)
+exits non-zero with the error envelope; a not-installed name likewise.

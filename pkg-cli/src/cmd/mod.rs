@@ -11,6 +11,7 @@ mod list;
 mod provenance;
 mod query;
 mod remove;
+mod repair;
 mod search;
 mod sign;
 mod upgrade;
@@ -39,6 +40,8 @@ pub enum Error {
     State(String),
     #[error("verify: {0}")]
     Verify(String),
+    #[error("repair: {0}")]
+    Repair(String),
     #[error("compose: {0}")]
     Compose(String),
     #[error("bundle: {0}")]
@@ -111,6 +114,7 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
         Command::List(a) => list::run(&ctx, a),
         Command::Query(a) => query::run(&ctx, a),
         Command::Verify(a) => verify::run(&ctx, a),
+        Command::Repair(a) => repair::run(&ctx, a),
         Command::Info(a) => info::run(&ctx, a),
         Command::Compose(a) => match a.backend {
             ComposeBackend::Root(r) => compose::root(&ctx, r),
