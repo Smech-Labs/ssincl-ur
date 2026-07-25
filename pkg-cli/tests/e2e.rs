@@ -347,3 +347,68 @@ fn verify_reports_not_installed_name() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("is not installed"));
 }
+
+// `add` is a hidden alias for `install`: it must reach the install command and
+// produce the same plan (dry-run, so nothing is applied to rootfs `/`).
+#[test]
+fn add_alias_runs_install() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    let state_root = tmp.path().join("state");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&state_root).unwrap();
+    write_manifest(&repo_dir, &fixture_manifest("libfoo", "1.0.0"));
+    let _ = pkg_state::open(&state_root).unwrap();
+
+    let out = run(&[
+        "--repo",
+        repo_dir.to_str().unwrap(),
+        "--state-root",
+        state_root.to_str().unwrap(),
+        "add",
+        "--dry-run",
+        "libfoo",
+    ]);
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Plan:"));
+    assert!(stdout.contains("+ libfoo/bin 1.0.0"));
+}
+
+// `delete` and `uninstall` are hidden aliases for `remove`: each must reach the
+// remove command and plan the package's removal (dry-run).
+#[test]
+fn delete_and_uninstall_aliases_run_remove() {
+    for alias in ["delete", "uninstall"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_dir = tmp.path().join("repo");
+        let state_root = tmp.path().join("state");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&state_root).unwrap();
+        install_one(&state_root, &fixture_manifest("libfoo", "1.0.0"));
+
+        let out = run(&[
+            "--repo",
+            repo_dir.to_str().unwrap(),
+            "--state-root",
+            state_root.to_str().unwrap(),
+            alias,
+            "--dry-run",
+            "libfoo",
+        ]);
+        assert!(
+            out.status.success(),
+            "alias {alias}: stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("remove:"), "alias {alias}: {stdout}");
+        assert!(stdout.contains("- libfoo/bin 1.0.0"), "alias {alias}: {stdout}");
+    }
+}
