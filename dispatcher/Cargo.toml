@@ -49,6 +49,7 @@ pkg-fetch-blob = { path = "../pkg-fetch-blob" }
 pkg-resolve = { path = "../pkg-resolve" }
 pkg-sysroot = { path = "../pkg-sysroot" }
 repo-layout = { path = "../repo-layout" }
+pkg-set = { path = "../pkg-set" }
 recipe-bundle = { path = "../recipe-bundle" }
 repo-search = { path = "../repo-search" }
 repo-server = { path = "../repo-server" }

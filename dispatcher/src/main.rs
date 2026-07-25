@@ -5,7 +5,8 @@ use autobuilder_api::Role;
 use dispatcher::{
     Daemon, DemoWorkerArgs, Error, FilesystemPublisher, SqliteStateStore, build_sweep_plan,
     cache_root_for, check_all, estimate_bytes, fmt_bytes, load_config, reconcile_all,
-    retract_package_nvra, run_demo_worker, run_sweep, signer_from_seed_hex, sweep_cache, sync_all,
+    reconcile_sets_all, retract_package_nvra, run_demo_worker, run_sweep, signer_from_seed_hex,
+    sweep_cache, sync_all,
 };
 use time::OffsetDateTime;
 
@@ -387,15 +388,23 @@ fn reconcile_pins(args: &[String]) -> Result<(), Error> {
         "reconcile-pins: {} re-rolled, {} cleared, {} unchanged, {} errored",
         stats.rerolled, stats.cleared, stats.unchanged, stats.errored
     );
+    let set_stats = reconcile_sets_all(&cfg, &publisher);
+    println!(
+        "reconcile-sets: {} published, {} unchanged, {} skipped, {} errored",
+        set_stats.published, set_stats.unchanged, set_stats.skipped, set_stats.errored
+    );
     let considered = stats.rerolled + stats.cleared + stats.unchanged + stats.errored;
     if considered == 0 {
         return Err(Error::ConfigInvalid {
             message: "no registry primary repos to reconcile -- check [[stage_repos]] realizes/primary".into(),
         });
     }
-    if stats.errored > 0 {
+    if stats.errored > 0 || set_stats.errored > 0 {
         return Err(Error::ConfigInvalid {
-            message: format!("{} repo(s) errored during reconcile", stats.errored),
+            message: format!(
+                "{} repo(s) errored during reconcile",
+                stats.errored + set_stats.errored
+            ),
         });
     }
     Ok(())

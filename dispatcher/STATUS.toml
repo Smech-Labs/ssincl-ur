@@ -2,8 +2,27 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-07-23"
+last_updated = "2026-07-25"
 notes = """
+2026-07-25 (package sets publishing, cross-lane, maintainer-sanctioned):
+added the sets reconciler -- the sibling of pin_reconcile for
+metadata/sets.json (docs/design/package-sets.md). New src/sets_reconcile.rs:
+per registry, load its sets/*.toml (autobuilder_deps::load_sets) and publish
+them to the registry's PRIMARY realizing repo as a stage-key-signed TUF
+target, via a new StageRepoPublisher::publish_sets (default no-op; real impl
+in FilesystemPublisher delegates to repo_server::Repo::publish_sets).
+Level-triggered + idempotent (publish_sets is a content no-op when unchanged)
+and UNGATED -- unlike pins, a set makes no built-ness claim; membership
+resolves to N-V-Rs on the client. A registry with no sets and a repo with no
+sets.json is skipped (no empty file fabricated); a registry that dropped all
+its sets while the repo still carries one publishes the empty map to clear.
+Wired into the daemon converge sweep (runs both pins + sets each tick) and
+the CLI reconcile command. Verified live: restarting the dispatcher
+published 6 sets to Common + Base's sets, each hash-pinned in targets.json.
+Tests: sets_reconcile (5, fake publisher) + publisher_fs publish_sets (2,
+real signer via repo-server); 378 lib tests green. New dep: pkg-set. Also
+fixed test-build fallout from ff79adcb in a separate commit (scratch_floor).
+
 2026-07-23 (later): federated-base gaps made visible, and a trust-root pin
 flow that keeps the handoff human.
 

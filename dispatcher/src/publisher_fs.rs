@@ -390,6 +390,23 @@ impl StageRepoPublisher for FilesystemPublisher {
         Ok(())
     }
 
+    fn publish_sets(
+        &self,
+        stage_repo: &StageRepoName,
+        sets: &pkg_set::SetsJson,
+    ) -> Result<bool, Error> {
+        let _g = self.lock()?;
+        let root = self.root(stage_repo)?;
+        ensure_root_dir(root)?;
+        // sets.json is a TUF target; without a stage signer there is no
+        // metadata to hash-pin it into, so nothing to publish.
+        let Some(signer) = self.tuf_signers.get(stage_repo.as_str()).map(|s| s.as_ref()) else {
+            return Ok(false);
+        };
+        let repo = Repo::open(root).map_err(repo_server_err)?;
+        repo.publish_sets(sets, signer).map_err(repo_server_err)
+    }
+
     fn write_run_record(
         &self,
         stage_repo: &StageRepoName,
@@ -693,6 +710,44 @@ mod tests {
         // Idempotent: a second publish of the same content is a no-op.
         publisher.publish_recipe_bundle(&name, &sha, bytes).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+    }
+
+    #[test]
+    fn publish_sets_writes_signed_sets_json_and_is_idempotent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Common");
+        std::fs::create_dir_all(&root).unwrap();
+        let (_, priv_key) = pkg_sign::generate();
+        let signer = pkg_tuf::Signer::new(priv_key).unwrap();
+        let publisher = FilesystemPublisher::new([("Common".to_string(), root.clone())])
+            .with_tuf_signer("Common", signer);
+        let name = StageRepoName::from("Common");
+
+        let sets = pkg_set::SetsJson::from_defs([
+            pkg_set::parse_set_toml("[set]\nname = \"dev\"\nmembers = [\"gcc\"]\n").unwrap(),
+        ]);
+
+        // First publish writes metadata/sets.json and rolls the chain.
+        assert!(publisher.publish_sets(&name, &sets).unwrap());
+        assert!(root.join(repo_server::SETS_FILE).exists());
+
+        // Idempotent by content: same sets -> no re-roll.
+        assert!(!publisher.publish_sets(&name, &sets).unwrap());
+    }
+
+    #[test]
+    fn publish_sets_without_signer_is_a_noop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("X");
+        std::fs::create_dir_all(&root).unwrap();
+        // No signer configured for "X": sets.json is a TUF target, so there is
+        // nothing to hash-pin it into -- publish is a no-op, nothing written.
+        let publisher = FilesystemPublisher::new([("X".to_string(), root.clone())]);
+        let sets = pkg_set::SetsJson::from_defs([
+            pkg_set::parse_set_toml("[set]\nname = \"dev\"\nmembers = [\"gcc\"]\n").unwrap(),
+        ]);
+        assert!(!publisher.publish_sets(&StageRepoName::from("X"), &sets).unwrap());
+        assert!(!root.join(repo_server::SETS_FILE).exists());
     }
 
     #[test]

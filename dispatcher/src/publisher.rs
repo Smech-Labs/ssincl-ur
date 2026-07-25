@@ -83,6 +83,24 @@ pub trait StageRepoPublisher: Send + Sync {
         Ok(())
     }
 
+    /// Publish a registry's package sets to the repo's `metadata/sets.json`,
+    /// stage-key-signed as a TUF target. Ungated -- a set makes no claim about
+    /// built artifacts, so the bytes are a near-verbatim copy of the registry's
+    /// definitions (see docs/design/package-sets.md). Idempotent by content:
+    /// `Ok(true)` when the file changed and the metadata was re-rolled,
+    /// `Ok(false)` when unchanged or the repo carries no signer. The sets
+    /// reconciler calls this per registry, the sibling of
+    /// [`publish_provisional_pins`] minus the built-ness gate.
+    ///
+    /// Default: a no-op returning `Ok(false)`, matching the pins defaults.
+    fn publish_sets(
+        &self,
+        _stage_repo: &StageRepoName,
+        _sets: &pkg_set::SetsJson,
+    ) -> Result<bool, Error> {
+        Ok(false)
+    }
+
     /// Write the signed run record under `runs/<run-id>/manifest.toml`.
     fn write_run_record(
         &self,

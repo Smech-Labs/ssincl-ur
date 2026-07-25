@@ -581,19 +581,32 @@ async fn pins_reconcile_loop(config: crate::config::Config, topology: crate::con
         let cfg = Arc::new(config_with_topology(&config, &topology));
         let publisher = publisher.clone();
         let outcome = tokio::task::spawn_blocking(move || {
-            crate::pin_reconcile::reconcile_all(&cfg, publisher.as_ref())
+            // Both registry-derived repo pointers, on one tick: pins (gated to
+            // built) and sets (ungated). Each is level-triggered and idempotent.
+            let pins = crate::pin_reconcile::reconcile_all(&cfg, publisher.as_ref());
+            let sets = crate::sets_reconcile::reconcile_all(&cfg, publisher.as_ref());
+            (pins, sets)
         })
         .await;
         match outcome {
-            Ok(stats) => {
+            Ok((stats, set_stats)) => {
                 if stats.rerolled > 0 || stats.cleared > 0 || stats.errored > 0 {
                     eprintln!(
                         "pin-reconcile: {} re-rolled, {} cleared, {} unchanged, {} errored",
                         stats.rerolled, stats.cleared, stats.unchanged, stats.errored
                     );
                 }
+                if set_stats.published > 0 || set_stats.errored > 0 {
+                    eprintln!(
+                        "sets-reconcile: {} published, {} unchanged, {} skipped, {} errored",
+                        set_stats.published,
+                        set_stats.unchanged,
+                        set_stats.skipped,
+                        set_stats.errored
+                    );
+                }
             }
-            Err(e) => eprintln!("pin-reconcile: task join error: {e}"),
+            Err(e) => eprintln!("reconcile: task join error: {e}"),
         }
     }
 }

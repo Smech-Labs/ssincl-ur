@@ -52,6 +52,7 @@ mod round;
 mod scheduler;
 mod scheduler_local;
 mod search_index;
+mod sets_reconcile;
 mod signing;
 mod signing_hot;
 mod source_diff;
@@ -77,6 +78,7 @@ pub use config::{
 pub use pin_reconcile::{
     CheckReport, NameDrift, ReconcileStats, RepoDrift, check_all, reconcile_all,
 };
+pub use sets_reconcile::{SetsReconcileStats, reconcile_all as reconcile_sets_all};
 pub use gc::{
     GcPlan, GcReport, JobMeta, apply_plan, build_sweep_plan, estimate_bytes, fmt_bytes, plan_sweep,
     reap_work_dir_now, run_sweep,
