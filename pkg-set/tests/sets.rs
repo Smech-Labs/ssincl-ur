@@ -190,6 +190,34 @@ fn validate_catches_bad_set_in_map() {
 }
 
 #[test]
+fn check_cycles_tolerates_cross_registry_refs() {
+    // "+external" is defined in another registry of the chain, absent here.
+    // check_cycles treats it as a leaf (no error), unlike validate/expand.
+    let merged = MergedSets::union_chain(&[sets_json(&[("dev", None, &["+external", "gcc"])])]);
+    assert!(merged.check_cycles().is_ok());
+    // validate/expand, which demand full resolution, do flag it.
+    assert!(matches!(
+        merged.expand("dev"),
+        Err(Error::UnknownNestedSet { .. })
+    ));
+}
+
+#[test]
+fn check_cycles_still_catches_local_loops() {
+    let self_loop = MergedSets::union_chain(&[sets_json(&[("a", None, &["+a"])])]);
+    assert!(matches!(self_loop.check_cycles(), Err(Error::Cycle(_))));
+
+    let multi = MergedSets::union_chain(&[sets_json(&[
+        ("a", None, &["+b"]),
+        ("b", None, &["+a"]),
+    ])]);
+    match multi.check_cycles() {
+        Err(Error::Cycle(path)) => assert_eq!(path, "+a -> +b -> +a"),
+        other => panic!("expected Cycle, got {other:?}"),
+    }
+}
+
+#[test]
 fn set_package_name_collisions() {
     let pkgs: BTreeSet<String> = ["gcc", "dev-tools"].iter().map(|s| s.to_string()).collect();
     let hits = collisions(["dev-tools", "editors", "gcc"], &pkgs);

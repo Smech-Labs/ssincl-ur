@@ -4,6 +4,12 @@ spec = "docs/design/package-sets.md"
 progress_pct = 60
 last_updated = "2026-07-25"
 notes = """
+2026-07-25 (follow-up): added MergedSets::check_cycles() -- cycle-only
+validation tolerant of nested +refs that resolve in another repo of the
+chain (cross-registry sets), for autobuilder-deps registry-load validation
+where only one registry's sets are visible. Distinct from validate()/expand(),
+which demand full resolution. +2 tests (18 total).
+
 2026-07-25: Initial scaffold. The pure, version-blind core of package sets,
 factored into a shared crate because both the publisher (emits
 metadata/sets.json) and the client (pkg-resolve/pkg-cli unmap +name) need

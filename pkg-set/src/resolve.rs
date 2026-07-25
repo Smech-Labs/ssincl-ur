@@ -116,12 +116,45 @@ impl MergedSets {
     }
 
     /// Validate the whole merged view: every set expands without a cycle and
-    /// without a dangling nested reference. Run at registry load / before
-    /// publish so a bad set surfaces there, not at a consumer's install.
+    /// without a dangling nested reference. Use before publish / on a
+    /// complete chain, where every nested reference must resolve.
     pub fn validate(&self) -> Result<(), Error> {
         for name in self.sets.keys() {
             self.expand(name)?;
         }
+        Ok(())
+    }
+
+    /// Cycle-only validation, tolerant of nested references that resolve in
+    /// another repo of the chain (cross-registry sets). Use at registry load,
+    /// where only one registry's sets are visible: an unknown nested reference
+    /// is a leaf here (it may be defined elsewhere in the chain), not an
+    /// error, but a reference loop among locally-defined sets is always a
+    /// defect. See docs/design/package-sets.md.
+    pub fn check_cycles(&self) -> Result<(), Error> {
+        for name in self.sets.keys() {
+            let mut stack = Vec::new();
+            self.walk_cycles(name, &mut stack)?;
+        }
+        Ok(())
+    }
+
+    fn walk_cycles(&self, name: &str, stack: &mut Vec<String>) -> Result<(), Error> {
+        if stack.iter().any(|s| s == name) {
+            let mut path: Vec<String> = stack.iter().map(|s| format!("+{s}")).collect();
+            path.push(format!("+{name}"));
+            return Err(Error::Cycle(path.join(" -> ")));
+        }
+        let Some(entry) = self.sets.get(name) else {
+            return Ok(()); // unknown nested ref: a leaf here, resolved elsewhere
+        };
+        stack.push(name.to_string());
+        for raw in &entry.members {
+            if let Member::Set(child) = parse_member(raw, name)? {
+                self.walk_cycles(&child, stack)?;
+            }
+        }
+        stack.pop();
         Ok(())
     }
 }
