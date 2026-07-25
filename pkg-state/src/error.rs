@@ -16,6 +16,16 @@ pub enum Error {
         source: pkg_format::Error,
     },
 
+    #[error("roots file parse error at {path:?}: {source}")]
+    RootsParse {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+
+    #[error("roots file serialize error: {0}")]
+    RootsSerialize(#[source] toml::ser::Error),
+
     #[error("staging and target are on different filesystems: {staging:?} vs {target:?}")]
     CrossFilesystem { staging: PathBuf, target: PathBuf },
 

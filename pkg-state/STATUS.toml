@@ -2,8 +2,33 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-state.md"
 progress_pct = 95
-last_updated = "2026-06-14"
+last_updated = "2026-07-25"
 notes = """
+2026-07-25 (package sets, cross-lane, maintainer-sanctioned): added the
+selection-roots store for the +name package-sets model
+(docs/design/package-sets.md, model b). New src/roots.rs: Roots holds two
+bare-name sets -- explicitly-wanted packages (no N-V-R; converge follows
+the pin) and wanted set names (no + sigil; the sigil is worn only at the
+reference site). Records intent, never a frozen expansion; set membership
+is re-derived from sets.json every converge. State gained a roots() reader
+and write_roots(), which persists roots.toml at the store root via
+repo_layout::atomic_write + parent-dir fsync and then adopts the new roots
+in memory. Deliberately NOT part of the manifest Transaction: roots record
+intent, installed/ records reality, converge reconciles, so a crash between
+a manifest commit and a roots write leaves only a benign skew (an unrooted
+install is a dependency; a root naming a not-yet-installed package is
+resolved next converge). New Error variants RootsParse / RootsSerialize.
+Tests: roots.rs unit (add/remove/membership, toml round-trip, missing-file
+= empty, partial-toml defaults, malformed-toml errors) + tests/roots.rs
+integration (persist across reopen, overwrite-not-append, intent
+independent of installed set, write_roots surfaces I/O errors via an
+unwritable root). roots.rs at 98% region/line coverage; full suite +
+proptest green; clippy clean on new code (the pre-existing
+walk_subpkgs only_used_in_recursion warning is untouched -- not my change).
+The orphan sweep itself (remove = installed - closure(roots)) is NOT here:
+reachability lives in the resolver, which owns capability matching; this
+crate is only the durable intent store.
+
 2026-06-14 (mutation pass): cargo mutants -p pkg-state, 88 mutants ->
 62 caught / 4 missed / 22 unviable initially (93.9%). All 4 survivors
 were error-propagation gaps on safety/durability code where a body ->

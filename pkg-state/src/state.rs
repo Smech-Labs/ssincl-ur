@@ -6,13 +6,15 @@ use pkg_format::Manifest;
 
 use crate::index::PathIndex;
 use crate::journal::{APPLIED_MARKER, PLAN_FILE, Plan};
+use crate::roots::Roots;
 use crate::transaction::{Transaction, fsync_dir};
-use crate::{Error, INDEX_DIR, INSTALLED_DIR, MANIFEST_FILE, PackageId, STAGING_DIR};
+use crate::{Error, INDEX_DIR, INSTALLED_DIR, MANIFEST_FILE, PackageId, ROOTS_FILE, STAGING_DIR};
 
 pub struct State {
     root: PathBuf,
     manifests: BTreeMap<PackageId, Manifest>,
     index: PathIndex,
+    roots: Roots,
 }
 
 impl State {
@@ -26,10 +28,12 @@ impl State {
 
         let manifests = load_all(&root.join(INSTALLED_DIR))?;
         let index = PathIndex::build(&manifests);
+        let roots = Roots::load(&root.join(ROOTS_FILE))?;
         Ok(Self {
             root: root.to_path_buf(),
             manifests,
             index,
+            roots,
         })
     }
 
@@ -47,6 +51,28 @@ impl State {
 
     pub fn owner_of(&self, path: &Path) -> Option<&PackageId> {
         self.index.owner_of(path)
+    }
+
+    /// The current selection roots -- what the operator explicitly asked
+    /// for. Read-only; mutate via `write_roots`.
+    pub fn roots(&self) -> &Roots {
+        &self.roots
+    }
+
+    /// Persist a new set of selection roots atomically (temp file + rename,
+    /// parent-dir fsync), then adopt them in memory. Independent of the
+    /// manifest transaction: roots record intent, the installed set records
+    /// reality, and converge reconciles the two, so a crash between a
+    /// manifest commit and a roots write leaves only a benign skew (an
+    /// unrooted install is a dependency; a root naming a not-yet-installed
+    /// package is resolved on the next converge).
+    pub fn write_roots(&mut self, roots: &Roots) -> Result<(), Error> {
+        let path = self.root.join(ROOTS_FILE);
+        let bytes = roots.to_toml()?.into_bytes();
+        repo_layout::atomic_write(&path, &bytes).map_err(|e| Error::io(&path, e))?;
+        fsync_dir(&self.root)?;
+        self.roots = roots.clone();
+        Ok(())
     }
 
     pub fn begin_transaction(&mut self) -> Result<Transaction<'_>, Error> {
