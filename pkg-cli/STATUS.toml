@@ -4,6 +4,35 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 80
 last_updated = "2026-07-25"
 notes = """
+2026-07-25 (fix): provenance fetch cache is now integrity-checked, atomic, and
+self-healing -- no more "incomplete frame" from a truncated cached blob.
+
+`rebuild mousepad` fetched 267 inputs then died: "Base:binutils/bin extract
+into sysroot: io error: incomplete frame" (zstd on a truncated payload). The
+SERVER blob was perfect (correct sha, 6.49 MB, HTTP 200 full); the truncation
+was a partial blob left in the client cache by an interrupted earlier fetch --
+v1 wrote non-atomically (std::fs::write) and ensure_fetched trusted any existing
+file.
+
+Fixes in Fetcher/ensure_fetched:
+- Content-addressed integrity: a store file named by a 64-hex sha (data/,
+  provenance/, sources/, recipes/) is hashed after fetch and REJECTED if it does
+  not match its name -- a truncated/corrupt transfer fails at the door with
+  "hashes to X but the store names it Y", never cached as poison.
+- Atomic write: tmp + rename, so an interrupted fetch never leaves a partial
+  file.
+- Cache-hit self-heal: a content-addressed cache entry that no longer hashes to
+  its name (poison from an older client) is dropped and re-fetched, so a broken
+  cache repairs itself instead of failing every run. Name-addressed files
+  (pkg-meta, provenance.toml) still trust existence.
+
+Tests: sha_named_recognizes_content_addressed_paths;
+fetch_and_read_reject_and_self_heal_a_corrupt_blob (tiny_http: wrong bytes
+rejected + not cached; poisoned cache entry self-heals on read). Suite green
+(176).
+
+---
+
 2026-07-25: -v verbosity re-tiered into three operational levels.
 
 Everything used to log at level 1, so -v dumped per-manifest fetch/parse times

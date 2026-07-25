@@ -1261,14 +1261,44 @@ impl Fetcher {
             Err(ureq::Error::Status(404, _)) => return Err(FetchError::NotFound),
             Err(e) => return Err(FetchError::Other(format!("GET {url}: {e}"))),
         };
+        // A content-addressed store file (data/, provenance/, sources/,
+        // recipes/) is named by its sha256; verify the fetched bytes hash to it
+        // so a truncated or corrupt transfer fails HERE with a clear message
+        // instead of a downstream "incomplete frame" at zstd time -- and never
+        // gets cached as a poisoned blob.
+        if let Some(expected) = sha_named(path) {
+            let got = sha256_hex(&bytes);
+            if got != expected {
+                return Err(FetchError::Other(format!(
+                    "{url}: fetched {} bytes hashing to {} but the store names it {} \
+                     (truncated or corrupt transfer)",
+                    bytes.len(),
+                    abbrev(&got),
+                    abbrev(&expected)
+                )));
+            }
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
                 FetchError::Other(format!("cache dir {}: {e}", parent.display()))
             })?;
         }
-        std::fs::write(path, &bytes)
-            .map_err(|e| FetchError::Other(format!("cache write {}: {e}", path.display())))
+        // Atomic: write a sibling temp then rename, so an interrupted fetch
+        // never leaves a partial file a later run would trust.
+        let tmp = path.with_extension("fetch-tmp");
+        std::fs::write(&tmp, &bytes)
+            .map_err(|e| FetchError::Other(format!("cache write {}: {e}", tmp.display())))?;
+        std::fs::rename(&tmp, path)
+            .map_err(|e| FetchError::Other(format!("cache commit {}: {e}", path.display())))
     }
+}
+
+/// The sha256 a store path is content-addressed by, if its filename is a bare
+/// 64-hex digest (data/provenance/sources/recipes blobs). `None` for
+/// name-addressed files (pkg-meta, provenance.toml).
+fn sha_named(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    (name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())).then(|| name.to_string())
 }
 
 /// Per-user cache tree for on-demand provenance fetches -- deliberately NOT
@@ -1312,20 +1342,37 @@ impl Drop for FetcherGuard {
 
 /// If a fetcher is installed and `path` is an absent file UNDER the cache tree,
 /// fetch it. Paths outside the tree (scratch sysroot, work dir) are left to the
-/// natural filesystem read, so rebuild's non-repo reads are unaffected.
+/// natural filesystem read, so rebuild's non-repo reads are unaffected. A
+/// content-addressed cache entry that no longer hashes to its name (a
+/// truncated blob left by an older client) is dropped and re-fetched, so a
+/// poisoned cache self-heals rather than failing every run.
 fn ensure_fetched(path: &Path) -> Result<(), Error> {
-    if path.exists() {
-        return Ok(());
-    }
-    FETCHER.with(|slot| match slot.borrow().as_ref() {
-        Some(f) if path.starts_with(&f.tree_root) => f.fetch(path).map_err(|e| match e {
+    FETCHER.with(|slot| {
+        let borrow = slot.borrow();
+        let Some(f) = borrow.as_ref().filter(|f| path.starts_with(&f.tree_root)) else {
+            return Ok(());
+        };
+        if path.exists() {
+            match sha_named(path) {
+                Some(expected) => {
+                    let intact = std::fs::read(path)
+                        .map(|b| sha256_hex(&b) == expected)
+                        .unwrap_or(false);
+                    if intact {
+                        return Ok(());
+                    }
+                    let _ = std::fs::remove_file(path);
+                }
+                None => return Ok(()),
+            }
+        }
+        f.fetch(path).map_err(|e| match e {
             FetchError::NotFound => Error::Io {
                 path: path.to_path_buf(),
                 source: std::io::Error::new(std::io::ErrorKind::NotFound, "not on repo server"),
             },
             FetchError::Other(m) => prov(m),
-        }),
-        _ => Ok(()),
+        })
     })
 }
 
@@ -1596,6 +1643,55 @@ mod tests {
             dead.fetch(&tree_root.join("Base/pkgs/x/bin/1/1/x86_64/pkg-meta")),
             Err(FetchError::Other(_))
         ));
+    }
+
+    #[test]
+    fn sha_named_recognizes_content_addressed_paths() {
+        let sha = "ab".repeat(32);
+        assert_eq!(
+            sha_named(Path::new(&format!("/x/Base/data/ab/cd/{sha}"))).as_deref(),
+            Some(sha.as_str())
+        );
+        assert!(sha_named(Path::new("/x/pkgs/foo/bin/1/1/x86_64/pkg-meta")).is_none());
+        assert!(sha_named(Path::new("/x/provenance.toml")).is_none());
+    }
+
+    #[test]
+    fn fetch_and_read_reject_and_self_heal_a_corrupt_blob() {
+        use tiny_http::{Response, Server};
+        let tmp = tempfile::tempdir().unwrap();
+        let tree_root = tmp.path().join("cache");
+        let body = b"the-correct-payload-bytes".to_vec();
+        let sha = sha256_hex(&body);
+        let rel = format!("Base/data/{}/{}/{}", &sha[..2], &sha[2..4], sha);
+
+        // A server that first serves WRONG bytes, then the correct ones.
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let good = body.clone();
+        let handle = std::thread::spawn(move || {
+            if let Ok(req) = server.recv() {
+                let _ = req.respond(Response::from_data(b"truncated".to_vec()));
+            }
+            if let Ok(req) = server.recv() {
+                let _ = req.respond(Response::from_data(good.clone()));
+            }
+        });
+
+        let f = Fetcher { tree_root: tree_root.clone(), base_url: format!("http://127.0.0.1:{port}") };
+        let target = tree_root.join(&rel);
+        // A body that does not hash to the path's sha is rejected, not cached.
+        assert!(matches!(f.fetch(&target), Err(FetchError::Other(m)) if m.contains("corrupt")));
+        assert!(!target.exists(), "poisoned blob must not be cached");
+
+        // Now pre-poison the cache with a wrong file; a read self-heals via the
+        // second (correct) server response.
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"stale-garbage").unwrap();
+        let _guard = set_fetcher(f);
+        let got = read(&target).expect("self-heal re-fetches the correct blob");
+        assert_eq!(got, body);
+        handle.join().unwrap();
     }
 
     #[test]
