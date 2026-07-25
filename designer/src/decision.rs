@@ -262,8 +262,18 @@ pub(crate) fn closure_stage_roots(
     // unreachable) or the target is floorless, only the target's own stage root
     // -- the consume-graph offline fallback was retired with the registry
     // consume graph, so the gate now depends on the topology fetch.
-    let mut roots: Vec<PathBuf> =
-        scratch_stage_repo_root.map(Path::to_path_buf).into_iter().collect();
+    //
+    // The global `scratch_stage_repo_root` names only the *default* registry's
+    // repo, so it is the own-root fallback, not the answer: a common-registry
+    // proposal must read /data/repo/Common, and taking the global root would
+    // read Base's contents twice (once as "own", once from the floor chain) and
+    // never consult Common at all.
+    let own = topology
+        .zip(target.as_deref())
+        .and_then(|(view, name)| view.repos.iter().find(|r| r.name == name))
+        .map(|r| r.root.clone())
+        .or_else(|| scratch_stage_repo_root.map(Path::to_path_buf));
+    let mut roots: Vec<PathBuf> = own.into_iter().collect();
     if let (Some(view), Some(target)) = (topology, target.as_deref()) {
         roots.extend(floor_chain_roots(view, target));
     }
@@ -899,6 +909,64 @@ mod tests {
                 PathBuf::from("/data/repo/Base"),
                 PathBuf::from("/data/repo/Buildroot-2.5"),
             ]
+        );
+    }
+
+    #[test]
+    fn abi_gate_own_root_comes_from_the_topology_not_the_global_scratch_root() {
+        // The live shape: scratch_stage_repo_root is the *default* registry's
+        // root (/data/repo/Base) for every registry. A common-registry proposal
+        // must still read /data/repo/Common as its own root -- taking the global
+        // root yielded Base+Base+Buildroot and never consulted Common.
+        let mut cfg = crate::config::Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.canonical_registry_name = None;
+        cfg.registries = vec![
+            crate::config::RegistryRoot {
+                name: "base".into(),
+                root: "/data/recipes/base".into(),
+                stage_repo: Some("Base".into()),
+                ..Default::default()
+            },
+            crate::config::RegistryRoot {
+                name: "common".into(),
+                root: "/data/recipes/common".into(),
+                stage_repo: Some("Common".into()),
+            },
+        ];
+        let set = cfg.registry_set();
+        let topo = TopologyView {
+            repos: vec![
+                TopologyRepo {
+                    name: "Common".into(),
+                    root: "/data/repo/Common".into(),
+                    buildroot_repo: Some("Base".into()),
+                },
+                TopologyRepo {
+                    name: "Base".into(),
+                    root: "/data/repo/Base".into(),
+                    buildroot_repo: Some("Buildroot-3.4".into()),
+                },
+                TopologyRepo {
+                    name: "Buildroot-3.4".into(),
+                    root: "/data/repo/Buildroot-3.4".into(),
+                    buildroot_repo: None,
+                },
+            ],
+        };
+        let global = Path::new("/data/repo/Base");
+        assert_eq!(
+            abi_gate_stage_roots(&set, "common", Some(global), Some(&topo)),
+            vec![
+                PathBuf::from("/data/repo/Common"),
+                PathBuf::from("/data/repo/Base"),
+                PathBuf::from("/data/repo/Buildroot-3.4"),
+            ]
+        );
+        // The default registry is unaffected: its own root is Base either way.
+        assert_eq!(
+            abi_gate_stage_roots(&set, "base", Some(global), Some(&topo)),
+            vec![PathBuf::from("/data/repo/Base"), PathBuf::from("/data/repo/Buildroot-3.4")]
         );
     }
 
