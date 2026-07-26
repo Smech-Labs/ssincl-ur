@@ -77,14 +77,39 @@ fn resolve(repo: &RepoIndex, want: &str, sub: &str, mode: ResolveMode) -> Result
 
 #[test]
 fn build_closure_stages_the_linked_crate() {
+    // A crate library being compiled stages the crate it links: the requirer
+    // itself provides a rustlib capability, so its require is a real link edge
+    // (the .rlib the compile needs), not a shipped binary's build provenance.
     let mut repo = RepoIndex::new();
-    repo.insert(tool("ca-trust", "1.0", &[("serde", "8e10780bb61636e1")]));
+    repo.insert(crate_pkg("consumer", "1.0", "c0c0c0c0c0c0c0c0", &[("serde", "8e10780bb61636e1")]));
     repo.insert(crate_pkg("serde", "1.0.200", "8e10780bb61636e1", &[]));
 
-    let got = resolve(&repo, "ca-trust", "bin", ResolveMode::Build).expect("resolves");
+    let got = resolve(&repo, "consumer", "rustlib", ResolveMode::Build).expect("resolves");
     assert!(
         got.contains(&sel("serde", "rustlib", "1.0.200")),
         "crate staged for the compile: {got:?}"
+    );
+}
+
+#[test]
+fn build_skips_a_shipped_binary_tools_provenance_crates() {
+    // A shipped Rust binary is statically linked: its rustlib requires are pure
+    // build provenance (rebuild-trigger metadata), never staged into a buildroot
+    // that merely runs the tool. Honoring them would force the tool's exact
+    // build-time crate abis to be present -- unsatisfiable when the consuming
+    // build's overlay carries a different crate version (the cbindgen/indexmap
+    // regression: cbindgen from the base, indexmap shadowed by a dev overlay).
+    let mut repo = RepoIndex::new();
+    repo.insert(tool("cbindgen", "0.29.0", &[("indexmap", "56014fe6b4a6cc9d")]));
+    // A different-abi indexmap is present, exactly as a dev overlay would carry.
+    repo.insert(crate_pkg("indexmap", "2.13.0", "b403601e9bc06506", &[]));
+
+    let got = resolve(&repo, "cbindgen", "bin", ResolveMode::Build)
+        .expect("resolves despite the abi-mismatched crate");
+    assert_eq!(
+        got,
+        vec![sel("cbindgen", "bin", "0.29.0")],
+        "the tool installs alone; its statically-linked crates are not staged: {got:?}"
     );
 }
 
@@ -103,12 +128,15 @@ fn install_skips_the_crate_a_binary_links_statically() {
 
 #[test]
 fn build_closure_is_transitive_over_crate_deps() {
+    // Staging climbs the crate-library link graph: a compiled consumer stages
+    // its dep and its dep's deps. The requirers all provide rustlib, so every
+    // hop is a real link edge.
     let mut repo = RepoIndex::new();
-    repo.insert(tool("ca-trust", "1.0", &[("serde", "aaaa000000000001")]));
+    repo.insert(crate_pkg("consumer", "1.0", "c0c0c0c0c0c0c0c0", &[("serde", "aaaa000000000001")]));
     repo.insert(crate_pkg("serde", "1.0.200", "aaaa000000000001", &[("serde_derive", "bbbb000000000002")]));
     repo.insert(crate_pkg("serde_derive", "1.0.200", "bbbb000000000002", &[]));
 
-    let got = resolve(&repo, "ca-trust", "bin", ResolveMode::Build).expect("resolves");
+    let got = resolve(&repo, "consumer", "rustlib", ResolveMode::Build).expect("resolves");
     assert!(got.contains(&sel("serde", "rustlib", "1.0.200")), "direct: {got:?}");
     assert!(
         got.contains(&sel("serde_derive", "rustlib", "1.0.200")),
@@ -119,13 +147,16 @@ fn build_closure_is_transitive_over_crate_deps() {
 #[test]
 fn exact_hash_mismatch_fails_the_build_closure() {
     // A crate at the same name+version but a DIFFERENT metadata hash (a rustc
-    // epoch or a dep ripple) does not satisfy the consumer's linked hash.
+    // epoch or a dep ripple) does not satisfy a compiled consumer's linked hash:
+    // the .rlib it must link is unavailable. (For a crate library -- whose
+    // requires ARE honored; a shipped binary's provenance requires never fail a
+    // buildroot, see build_skips_a_shipped_binary_tools_provenance_crates.)
     let mut repo = RepoIndex::new();
-    repo.insert(tool("ca-trust", "1.0", &[("serde", "8e10780bb61636e1")]));
+    repo.insert(crate_pkg("consumer", "1.0", "c0c0c0c0c0c0c0c0", &[("serde", "8e10780bb61636e1")]));
     repo.insert(crate_pkg("serde", "1.0.200", "ffffffffffffffff", &[]));
 
     assert!(
-        resolve(&repo, "ca-trust", "bin", ResolveMode::Build).is_err(),
+        resolve(&repo, "consumer", "rustlib", ResolveMode::Build).is_err(),
         "obsolete-hash provider must not satisfy an exact-hash rustlib require"
     );
 }
