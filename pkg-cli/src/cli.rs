@@ -418,6 +418,19 @@ pub struct SearchArgs {
         help = "Also match packages whose conflicts capabilities contain the query."
     )]
     pub conflicts: bool,
+
+    #[arg(
+        long,
+        help = "Also match packages that ship a file the query names, in the \
+                repo chain AND in the installed set (each hit says which). \
+                Matching is case-sensitive, and the slash picks the subject: a \
+                query containing `/` matches the whole path (/usr/bin/gzip), \
+                one without it matches the file name alone (gzip). `*` (any \
+                run of characters, including `/`) and `?` (exactly one) glob \
+                whichever subject that chose, so `*.so.6` asks for a file name \
+                at any depth and `/usr/lib64/*` asks for a directory's contents."
+    )]
+    pub file: bool,
 }
 
 #[derive(Args, Debug)]

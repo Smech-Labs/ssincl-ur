@@ -19,7 +19,8 @@ Single Rust binary that wires the library crates together as a user-facing CLI. 
 pkg install <spec>...              # <spec> may be a package or a +set (see below)
 pkg remove <name>...               # <name> may be a package or a +set
 pkg upgrade [<name>...]
-pkg search <query>
+pkg search <query>                 # names + capabilities (--provides/--requires/--conflicts)
+pkg search --file <path>           # which package ships this path -- repo chain AND installed
 pkg query <name>
 pkg verify <name>
 pkg info <name>

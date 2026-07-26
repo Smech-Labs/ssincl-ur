@@ -1,6 +1,6 @@
 use crate::cli::SearchArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::repo_index_for;
+use crate::common::{repo_index_for, repo_owners};
 
 /// One matched capability: which relation it came from and its `ns:name` form.
 struct CapHit {
@@ -8,8 +8,137 @@ struct CapHit {
     cap: String,
 }
 
+/// One package shipping a path the query names. `source` is the repo that
+/// answers for the name, or `installed` when the hit came from pkg-state.
+struct FileHit {
+    source: String,
+    name: String,
+    subpkg: String,
+    version: String,
+    release: u32,
+    path: String,
+}
+
+const INSTALLED: &str = "installed";
+
+/// Does `path` match the query? Case-sensitive, unlike the name/capability
+/// substring match: a path is an exact identifier, not prose.
+///
+/// The slash picks the subject -- a query containing `/` matches the whole
+/// path, one without it matches the file name alone -- and `*`/`?` glob
+/// whichever subject that chose. So `gzip` and `gz?p` and `*.so.6` all ask
+/// about file names, while `/usr/bin/gzip` and `*/bin/gzip` ask about paths.
+fn path_matches(query: &str, path: &str) -> bool {
+    let subject =
+        if query.contains('/') { path } else { path.rsplit('/').next().unwrap_or(path) };
+    if query.contains('*') || query.contains('?') {
+        glob_matches(query, subject)
+    } else {
+        query == subject
+    }
+}
+
+/// `*` (any run of characters, including `/`) and `?` (exactly one) only --
+/// no character classes, no brace expansion. Backtracking on the last star,
+/// so it stays linear in practice and needs no dependency.
+fn glob_matches(pattern: &str, s: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = s.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut retry) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            retry = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            // The last star swallows one more character and we resume after it.
+            pi = s + 1;
+            retry += 1;
+            ti = retry;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
+}
+
+/// Every path in `m` the query names, in manifest order.
+fn matched_paths(m: &pkg_format::Manifest, query: &str) -> Vec<String> {
+    m.files
+        .iter()
+        .map(pkg_format::FileEntry::path)
+        .filter(|p| path_matches(query, p))
+        .map(str::to_string)
+        .collect()
+}
+
+/// File hits from the repo chain, each attributed to the repo that answers for
+/// the name (the cheap pin-file owner map, as `pkg list` uses).
+fn repo_file_hits(
+    idx: &pkg_resolve::RepoIndex,
+    owners: &std::collections::BTreeMap<String, String>,
+    query: &str,
+) -> Vec<FileHit> {
+    idx.manifests()
+        .flat_map(|m| {
+            matched_paths(m, query).into_iter().map(move |path| FileHit {
+                source: owners.get(&m.package.name).cloned().unwrap_or_else(|| "-".to_string()),
+                name: m.package.name.clone(),
+                subpkg: m.package.subpkg.clone(),
+                version: m.package.version.clone(),
+                release: m.package.release,
+                path,
+            })
+        })
+        .collect()
+}
+
+/// File hits from the installed set. An unreadable pkg-state (the ordinary
+/// non-root case) degrades to a warning and repo-only results rather than
+/// failing the whole query.
+fn installed_file_hits(ctx: &Ctx, query: &str) -> Vec<FileHit> {
+    let state = match pkg_state::open(&ctx.state_root) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("warning: cannot read installed state: {e}");
+            return Vec::new();
+        }
+    };
+    state
+        .list()
+        .flat_map(|(id, m)| {
+            matched_paths(m, query).into_iter().map(move |path| FileHit {
+                source: INSTALLED.to_string(),
+                name: id.name.clone(),
+                subpkg: id.subpkg.clone(),
+                version: m.package.version.clone(),
+                release: m.package.release,
+                path,
+            })
+        })
+        .collect()
+}
+
 pub fn run(ctx: &Ctx, args: SearchArgs) -> Result<(), Error> {
     let idx = repo_index_for(ctx)?;
+    let mut file_hits = Vec::new();
+    if args.file {
+        file_hits = installed_file_hits(ctx, &args.query);
+        file_hits.extend(repo_file_hits(&idx, &repo_owners(ctx)?, &args.query));
+        // Installed first (what this machine actually has), then the chain.
+        file_hits.sort_by(|a, b| {
+            let rank = |h: &FileHit| u8::from(h.source != INSTALLED);
+            (rank(a), &a.name, &a.subpkg, &a.path, &a.source)
+                .cmp(&(rank(b), &b.name, &b.subpkg, &b.path, &b.source))
+        });
+        file_hits.dedup_by(|a, b| {
+            (&a.source, &a.name, &a.subpkg, &a.path) == (&b.source, &b.name, &b.subpkg, &b.path)
+        });
+    }
     let q = args.query.to_ascii_lowercase();
     let mut hits: Vec<(String, String, String, Vec<CapHit>)> = idx
         .manifests()
@@ -50,25 +179,52 @@ pub fn run(ctx: &Ctx, args: SearchArgs) -> Result<(), Error> {
                     "rel": c.rel, "capability": c.cap,
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
+            "file_hits": file_hits.iter().map(|h| serde_json::json!({
+                "source":  h.source,
+                "name":    h.name,
+                "subpkg":  h.subpkg,
+                "version": h.version,
+                "release": h.release,
+                "path":    h.path,
+            })).collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
         return Ok(());
     }
-    if hits.is_empty() {
+    if hits.is_empty() && file_hits.is_empty() {
         println!("(no matches)");
-    } else {
-        for (n, s, ver, caps) in hits {
-            let tail = if caps.is_empty() {
-                String::new()
-            } else {
-                let joined =
-                    caps.iter().map(|c| format!("{} {}", c.rel, c.cap)).collect::<Vec<_>>().join(", ");
-                format!("  ({joined})")
-            };
-            println!("{n}/{s}  {ver}{tail}");
-        }
+        return Ok(());
+    }
+    print_file_hits(&file_hits);
+    for (n, s, ver, caps) in hits {
+        let tail = if caps.is_empty() {
+            String::new()
+        } else {
+            let joined =
+                caps.iter().map(|c| format!("{} {}", c.rel, c.cap)).collect::<Vec<_>>().join(", ");
+            format!("  ({joined})")
+        };
+        println!("{n}/{s}  {ver}{tail}");
     }
     Ok(())
+}
+
+/// File hits get their own header'd table: the source column is what makes a
+/// path answer useful ("installed, and it came from Base"), and it has no
+/// counterpart in the name/capability lines.
+fn print_file_hits(hits: &[FileHit]) {
+    if hits.is_empty() {
+        return;
+    }
+    let pkg = |h: &FileHit| format!("{}/{}", h.name, h.subpkg);
+    let vr = |h: &FileHit| format!("{}-{}", h.version, h.release);
+    let sw = hits.iter().map(|h| h.source.len()).max().unwrap().max("source".len());
+    let pw = hits.iter().map(|h| pkg(h).len()).max().unwrap().max("package".len());
+    let vw = hits.iter().map(|h| vr(h).len()).max().unwrap().max("version".len());
+    println!("{:<sw$}  {:<pw$}  {:<vw$}  path", "source", "package", "version");
+    for h in hits {
+        println!("{:<sw$}  {:<pw$}  {:<vw$}  {}", h.source, pkg(h), vr(h), h.path);
+    }
 }
 
 fn cap_hits<'a>(
@@ -79,4 +235,59 @@ fn cap_hits<'a>(
     caps.filter(|c| c.to_string().to_ascii_lowercase().contains(q))
         .map(|c| CapHit { rel, cap: c.to_string() })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_query_with_a_slash_is_an_exact_path() {
+        assert!(path_matches("/usr/bin/gzip", "/usr/bin/gzip"));
+        // Not a substring match: the debug copy of a binary is a different file.
+        assert!(!path_matches("/usr/bin/gzip", "/usr/lib/debug/usr/bin/gzip.debug"));
+        assert!(!path_matches("/bin/gzip", "/usr/bin/gzip"));
+    }
+
+    #[test]
+    fn a_bare_token_matches_the_file_name() {
+        assert!(path_matches("gzip", "/usr/bin/gzip"));
+        assert!(!path_matches("gzip", "/usr/bin/gzip.1"));
+        assert!(!path_matches("gzip", "/usr/share/doc/gzip/README"));
+    }
+
+    #[test]
+    fn paths_match_case_sensitively() {
+        assert!(!path_matches("/usr/bin/GZIP", "/usr/bin/gzip"));
+        assert!(!path_matches("GZIP", "/usr/bin/gzip"));
+    }
+
+    #[test]
+    fn a_metachar_globs_the_subject_the_slash_chose() {
+        // With a `/`, the subject is the whole path.
+        assert!(path_matches("/usr/lib64/*.so.6", "/usr/lib64/libc.so.6"));
+        assert!(!path_matches("/usr/lib64/*.so.6", "/usr/lib64/libc.so.6.1"));
+        // `*` spans `/`, so a leading star reaches any depth.
+        assert!(path_matches("*/bin/gzip", "/usr/bin/gzip"));
+        assert!(path_matches("/usr/*", "/usr/share/doc/gzip/README"));
+        // Without one, it is the file name -- a glob there stays a file-name
+        // question, so `*.so.6` finds every soname at any depth.
+        assert!(path_matches("gz?p", "/usr/bin/gzip"));
+        assert!(path_matches("*.so.6", "/usr/lib64/libc.so.6"));
+        assert!(!path_matches("*.so.6", "/usr/lib64/libc.so.6.1"));
+        assert!(!path_matches("gz?p", "/usr/share/doc/gzip/README"));
+    }
+
+    #[test]
+    fn glob_edges() {
+        assert!(glob_matches("*", ""));
+        assert!(glob_matches("**", "/a/b"));
+        assert!(glob_matches("a*b*c", "axxbyyc"));
+        assert!(!glob_matches("a*b*c", "axxbyy"));
+        assert!(!glob_matches("?", ""));
+        assert!(glob_matches("abc", "abc"));
+        assert!(!glob_matches("abc", "abcd"));
+        // Backtracking: the first star must give ground for the literal tail.
+        assert!(glob_matches("*.so.6", "libc.so.6.so.6"));
+    }
 }

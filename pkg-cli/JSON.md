@@ -28,7 +28,7 @@ Any subcommand, on failure, emits to stderr (and exits non-zero):
 { "ok": false, "error": "<human-readable message>" }
 ```
 
-## `pkg search <query> [--provides] [--requires] [--conflicts]`
+## `pkg search <query> [--provides] [--requires] [--conflicts] [--file]`
 
 ```
 {
@@ -46,6 +46,17 @@ Any subcommand, on failure, emits to stderr (and exits non-zero):
       ]
     },
     ...
+  ],
+  "file_hits": [
+    {
+      "source":  "installed" | "<repo>" | "-",
+      "name":    "<pkg>",
+      "subpkg":  "<sub>",
+      "version": "<ver>",
+      "release": <u32>,
+      "path":    "<absolute path>"
+    },
+    ...
   ]
 }
 ```
@@ -56,6 +67,21 @@ flag additionally matches the query (case-insensitive substring) against that
 relation's capabilities in their `namespace:name` form (e.g. `soname:libc.so.6`,
 `pkgconfig:glib-2.0`). `matched` lists the capabilities that hit and is empty
 for a name-only match.
+
+`file_hits` is the `--file` dimension: packages shipping a path the query
+names, one row per (source, package, path). It is `[]` unless `--file` was
+given. `source` is `installed` for a hit in pkg-state, else the repo that
+answers for the name (`-` when no configured repo pins it); a package both
+installed and published yields two rows, installed first. An unreadable
+pkg-state warns on stderr and drops the installed rows rather than failing the
+query.
+
+Path matching is case-sensitive, and the slash picks the subject: a query
+containing `/` matches the whole path, one without it matches the file name
+alone. `*` (any run of characters, including `/`) and `?` (exactly one) glob
+whichever subject that chose -- so `/usr/bin/gzip` is an exact path, `gzip` an
+exact file name, `*.so.6` a file name at any depth, and `/usr/lib64/*` a
+directory's contents. No character classes, no brace expansion.
 
 ## `pkg query <name> [--files] [--provides] [--requires] [--conflicts]`
 

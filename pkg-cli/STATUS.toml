@@ -4,6 +4,20 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 82
 last_updated = "2026-07-26"
 notes = """
+2026-07-26: `pkg search --file <path>` -- the reverse lookup (which package
+ships this path), answered from the repo chain AND the installed set in one
+query, each hit labeled with its source (`installed`, or the repo that answers
+for the name via the cheap pin-file owner map). Additive dimension, same shape
+as --provides/--requires/--conflicts. Path matching is case-sensitive and the
+slash picks the subject: a query with `/` matches the whole path, one without
+it matches the file name alone; `*` (spans `/`) and `?` glob whichever subject
+that chose -- so /usr/bin/gzip is exact, gzip is an exact file name, *.so.6 is
+a file name at any depth, /usr/lib64/* is a directory. Hand-rolled backtracking
+glob, no new dependency, no character classes. File hits render as their own
+header'd table (source/package/version/path) above the name+capability lines;
+JSON gains a `file_hits` array (empty unless --file). Unreadable pkg-state
+warns and drops the installed rows instead of failing. Live vs /data/repo.
+
 2026-07-26: `pkg list-sets`. Installed sets = the set selection roots pkg-state
 records; each row carries installed/total flattened members plus the chain's
 description. --all unions those roots with every set the chain publishes and adds
