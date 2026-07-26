@@ -111,6 +111,24 @@ fn is_build_provenance_ns(ns: &str) -> bool {
     matches!(ns, "rustlib" | "pkgconfig")
 }
 
+/// True if the manifest provides at least one `rustlib:` capability -- i.e. it
+/// is a crate library a consumer links, not a statically-linked binary.
+///
+/// A Rust *binary* tool (cbindgen, a shipped CLI) carries `rustlib:` requires
+/// too, but those are pure build provenance: the crate `.rlib`s were compiled
+/// into the executable, so nothing that *runs* the tool needs them staged. Its
+/// requires must therefore not drive any sysroot closure -- honoring them would
+/// pin the tool's exact build-time crate abis into an unrelated consumer's
+/// buildroot, where a differently-versioned overlay crate makes the abi-exact
+/// require unsatisfiable. Only requires that flow through the crate link graph
+/// (the requirer itself provides a `rustlib:` capability) are real.
+fn provides_rustlib(m: &Manifest) -> bool {
+    m.deps
+        .provides
+        .keys()
+        .any(|c| c.namespace.as_str() == "rustlib")
+}
+
 pub struct Resolver<'a> {
     repo: Option<&'a RepoIndex>,
     state: Option<&'a StateView>,
@@ -464,6 +482,15 @@ impl<'a> Session<'a> {
             // (soname:, interp:, package) is always walked.
             let ns = key.namespace.as_str();
             if is_build_provenance_ns(ns) && !self.mode.honors_build_provenance(ns) {
+                continue;
+            }
+            // A `rustlib:` require on a package that provides no `rustlib:`
+            // capability is build provenance on a statically-linked binary (a
+            // Rust tool), not a crate-lib link edge. Skip it even when the mode
+            // honors rustlib: forcing the tool's exact build-time crate abis
+            // into a consumer's buildroot is unsatisfiable under a differently-
+            // versioned overlay crate. See [`provides_rustlib`].
+            if ns == "rustlib" && !provides_rustlib(m) {
                 continue;
             }
             self.queue.push_back(DepWork {
@@ -1131,5 +1158,56 @@ mod tests {
             .with_mode(crate::ResolveMode::SysBuild)
             .resolve(&goal());
         assert!(got.is_err(), "SysBuild honors pkgconfig: an unprovided module must fail");
+    }
+
+    #[test]
+    fn build_skips_a_binary_rustlib_require_but_honors_a_crate_lib() {
+        use pkg_format::{Capability, ProvideAttrs};
+        // A Rust *binary* tool provides no rustlib capability but carries a
+        // build-provenance rustlib require. Build mode must SKIP it -- staging
+        // the tool to run never needs its statically-linked crate rlibs, and
+        // honoring the abi-exact require wedges the moment a consumer's overlay
+        // carries a different crate version (the cbindgen/indexmap regression).
+        let mut bin = m("0.29.0", 1);
+        bin.package.name = "cbindgen".into();
+        bin.package.subpkg = "bin".into();
+        bin.deps
+            .requires
+            .insert(Capability::rustlib("indexmap"), "deadbeefdeadbeef".into());
+        let mut repo = crate::RepoIndex::new();
+        repo.insert(bin);
+        let got = crate::Resolver::from_repo(&repo)
+            .with_mode(crate::ResolveMode::Build)
+            .resolve(&[crate::Goal::Install(crate::PackageSpec::any(
+                crate::PackageId::new("cbindgen", "bin"),
+            ))]);
+        assert!(
+            got.is_ok(),
+            "a binary's provenance rustlib require must be skipped in Build: {got:?}"
+        );
+
+        // A crate library (provides a rustlib capability) still has its rustlib
+        // requires honored in Build -- the transitive .rlib link closure a Rust
+        // consumer compiles against. An unprovided one must still fail.
+        let mut lib = m("3.27.0", 1);
+        lib.package.name = "rust-tempfile".into();
+        lib.package.subpkg = "rustlib".into();
+        lib.deps
+            .provides
+            .insert(Capability::rustlib("tempfile"), ProvideAttrs { abi: Some("1fe7".into()) });
+        lib.deps
+            .requires
+            .insert(Capability::rustlib("once_cell"), "a0a7".into());
+        let mut repo2 = crate::RepoIndex::new();
+        repo2.insert(lib);
+        let got2 = crate::Resolver::from_repo(&repo2)
+            .with_mode(crate::ResolveMode::Build)
+            .resolve(&[crate::Goal::Install(crate::PackageSpec::any(
+                crate::PackageId::new("rust-tempfile", "rustlib"),
+            ))]);
+        assert!(
+            got2.is_err(),
+            "a crate-lib's rustlib require must still be honored in Build: {got2:?}"
+        );
     }
 }

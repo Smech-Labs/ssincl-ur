@@ -50,9 +50,16 @@ it contains the crate code and needs no crate artifact at run time.
 rebuild graph can walk them, but never resolved at install time:
 
 - The **build closure** (the sandbox sysroot assembly in
-  `dispatcher/src/worker_pipeline.rs`) honors `rustlib:` requires: it
-  stages each required crate's `.rlib`/`.rmeta` so the compile can link
-  them.
+  `dispatcher/src/worker_pipeline.rs`) honors `rustlib:` requires **on a
+  crate-library package** -- one that itself provides a `rustlib:`
+  capability -- staging each required crate's `.rlib`/`.rmeta` so the
+  compile can link them. It does **not** honor the `rustlib:` requires of a
+  **shipped binary** (a `bin` subpackage that provides no `rustlib:`): those
+  are pure provenance, the binary is statically linked, and forcing its
+  exact build-time crate abis into a consumer's buildroot is unsatisfiable
+  the moment an overlay carries a different crate version. So a build tool
+  (cbindgen) installs into a buildroot to run without dragging its
+  compiled-in crates. The gate is `provides_rustlib` in `pkg-resolve`.
 - The **install/runtime resolver** (`pkg-resolve`, `enqueue_requires`)
   **skips** `rustlib:` requires entirely. A user installing a Rust binary
   pulls no crate packages.
