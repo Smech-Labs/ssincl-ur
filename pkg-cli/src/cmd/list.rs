@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::cli::ListArgs;
 use crate::cmd::{Ctx, Error};
 use crate::common::chain::RepoChain;
-use crate::common::{build_chain, repo_owners, subpkg::is_runtime};
+use crate::common::{build_chain, repo_owners, subpkg::is_runtime, verbose};
 
 /// One installed-or-available subpkg. `repo` is the chain repo that answers for
 /// the name (None when no configured repo carries it).
@@ -26,6 +26,10 @@ pub fn run(ctx: &Ctx, args: ListArgs) -> Result<(), Error> {
     } else {
         gather_installed(ctx, &repo_owners(ctx)?)?
     };
+    verbose::log(
+        1,
+        format!("list: {} row(s) from the {} set", rows.len(), if args.all { "repo" } else { "installed" }),
+    );
     if ctx.json {
         emit_json(args.all, &rows);
     } else if args.main {

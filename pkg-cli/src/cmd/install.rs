@@ -5,7 +5,7 @@ use crate::cli::InstallArgs;
 use crate::cmd::{Ctx, Error};
 use crate::common::{
     current_repo, payload_store_for, refuse_ambiguous, repo_index_for_history, repo_labels,
-    sets::expand_set_specs, subpkg::expand_goals,
+    sets::expand_set_specs, subpkg::expand_goals, verbose,
 };
 
 pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
@@ -32,11 +32,11 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     let repos = repo_labels(ctx);
     let (goals, repo_idx) = if specs.iter().any(|s| s.contains('=')) {
         let idx = repo_index_for_history(ctx)?;
-        let goals = expand_goals(&idx, &specs, &repos, &ctx.include_subpkgs)?;
+        let goals = expand_spec_goals(&idx, &specs, &repos, ctx)?;
         (goals, idx)
     } else {
         let cr = current_repo(ctx)?;
-        let goals = expand_goals(&cr.index, &specs, &repos, &ctx.include_subpkgs)?;
+        let goals = expand_spec_goals(&cr.index, &specs, &repos, ctx)?;
         for g in &goals {
             if let Goal::Install(spec) = g {
                 refuse_ambiguous(&cr, &spec.id)?;
@@ -47,21 +47,30 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
     let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &*store)
         .map_err(|e| Error::Install(e.to_string()))?;
+    let p = verbose::phase("resolve + plan");
     let plan = engine
         .plan(&goals)
         .map_err(|e| Error::Install(e.to_string()))?;
+    p.done_with(plan_detail(&plan));
+    log_plan_items(&plan);
     print_plan(&plan, ctx.json);
     if args.dry_run {
         return Ok(());
     }
     use crate::common::confirm;
     confirm::gate(ctx, confirm::Op::Install, args.force, confirm::plan_has_changes(&plan))?;
+    let p = verbose::phase("apply");
     let result = engine
         .apply_with(
             plan,
             pkg_install::ApplyOptions { force: args.force, skip_triggers: false },
         )
         .map_err(|e| Error::Install(e.to_string()))?;
+    p.done_with(format!(
+        "{} installed, {} removed",
+        result.installed.len(),
+        result.removed.len()
+    ));
     println!("{}", render_result(&result, ctx.json));
     drop(engine);
 
@@ -77,6 +86,74 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
         .collect();
     crate::common::roots::add_roots(ctx, &expansion.set_roots, &package_roots)?;
     Ok(())
+}
+
+/// `expand_goals` under a phase, with the expanded goal list itemised at
+/// `-vvv` -- a bare name fans out to every runtime subpkg the repo carries,
+/// and which ones it picked is the first thing to check when an install
+/// surprises you.
+fn expand_spec_goals(
+    idx: &pkg_resolve::RepoIndex,
+    specs: &[String],
+    repos: &[String],
+    ctx: &Ctx,
+) -> Result<Vec<Goal>, Error> {
+    let p = verbose::phase(format!("expand {} spec(s)", specs.len()));
+    let goals = expand_goals(idx, specs, repos, &ctx.include_subpkgs)?;
+    p.done_with(format!("{} goal(s)", goals.len()));
+    for g in &goals {
+        verbose::log(3, format!("goal: {}", goal_label(g)));
+    }
+    Ok(goals)
+}
+
+pub(crate) fn goal_label(g: &Goal) -> String {
+    let id = |id: &pkg_resolve::PackageId| format!("{}/{}", id.name, id.subpkg);
+    match g {
+        Goal::Install(s) => format!("install {}", id(&s.id)),
+        Goal::Remove(i) => format!("remove {}", id(i)),
+        Goal::RemoveOne(s) => format!("remove-one {} {}", id(&s.id), s.nvr()),
+        Goal::Upgrade(i) => format!("upgrade {}", id(i)),
+        Goal::Hold(i) => format!("hold {}", id(i)),
+        Goal::Converge(s) => format!("converge {} {}", id(&s.id), s.nvr()),
+    }
+}
+
+/// The `-v` outcome line for a plan: what the resolver decided to do.
+pub(crate) fn plan_detail(plan: &pkg_install::Plan) -> String {
+    format!(
+        "{} install, {} upgrade, {} remove, {} fetch(es), {} byte(s)",
+        plan.closure.install.len(),
+        plan.closure.upgrade.len(),
+        plan.closure.remove.len(),
+        plan.fetches.len(),
+        plan.estimated_disk,
+    )
+}
+
+/// The `-vvv` waterfall for a plan: every closure member and every blob the
+/// apply will pull. The human plan print collapses nothing, but it goes to
+/// stdout -- this is the same detail on the trace stream, where a `--json`
+/// run can still see it.
+pub(crate) fn log_plan_items(plan: &pkg_install::Plan) {
+    if !verbose::enabled(3) {
+        return;
+    }
+    for s in &plan.closure.install {
+        verbose::log(3, format!("closure + {}/{} {}", s.id.name, s.id.subpkg, s.nvr()));
+    }
+    for (old, new) in &plan.closure.upgrade {
+        verbose::log(
+            3,
+            format!("closure ~ {}/{} {} -> {}", old.id.name, old.id.subpkg, old.nvr(), new.nvr()),
+        );
+    }
+    for s in &plan.closure.remove {
+        verbose::log(3, format!("closure - {}/{} {}", s.id.name, s.id.subpkg, s.nvr()));
+    }
+    for f in &plan.fetches {
+        verbose::log(3, format!("fetch {} ({} byte(s))", short_digest(&f.data_sha256), f.data_size));
+    }
 }
 
 pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool) {

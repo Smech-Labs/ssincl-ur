@@ -116,7 +116,9 @@ pub struct CurrentRepo {
 /// silently maxed. Identical index to [`repo_index_for`] for every path.
 pub fn current_repo(ctx: &Ctx) -> Result<CurrentRepo, Error> {
     if is_bare_local(ctx) {
+        let p = verbose::phase(format!("repo local {} (current)", ctx.repo_dir.display()));
         let l = repo::load_current(&ctx.repo_dir)?;
+        p.done_with(index_detail(&l.index));
         return Ok(CurrentRepo { index: l.index, ambiguous: l.ambiguous });
     }
     // Chain-backed: per-repo pins and name-level shadowing. Every command
@@ -186,6 +188,11 @@ pub fn repo_index_for_history(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error
     repo_index_inner(ctx, true)
 }
 
+/// The `-v` outcome detail for a built index: how much it can answer for.
+fn index_detail(idx: &pkg_resolve::RepoIndex) -> String {
+    format!("{} ids, {} manifest(s)", idx.ids().count(), idx.manifests().count())
+}
+
 fn repo_index_inner(ctx: &Ctx, include_history: bool) -> Result<pkg_resolve::RepoIndex, Error> {
     if !is_bare_local(ctx) {
         if !include_history {
@@ -203,11 +210,19 @@ fn repo_index_inner(ctx: &Ctx, include_history: bool) -> Result<pkg_resolve::Rep
         // history variant keeps the full-tree walk for explicit-version /
         // rollback lookups, where every N-V-R must be visible.
         (true, true) => {
-            if include_history {
-                repo::load(&ctx.repo_dir)
+            // The single seam every bare-local command passes through. It is
+            // instrumented here rather than in each command because "which
+            // index did we build, and what did it cost" is the same question
+            // for install, search, query and list alike.
+            let what = if include_history { "full history" } else { "current" };
+            let p = verbose::phase(format!("repo local {} ({what})", ctx.repo_dir.display()));
+            let idx = if include_history {
+                repo::load(&ctx.repo_dir)?
             } else {
-                Ok(repo::load_current(&ctx.repo_dir)?.index)
-            }
+                repo::load_current(&ctx.repo_dir)?.index
+            };
+            p.done_with(index_detail(&idx));
+            Ok(idx)
         }
         (false, true) => Err(Error::InvalidArg(
             "--repo-url is set but --tuf-root is not; \
@@ -338,10 +353,9 @@ fn local_chain_repo(
     // name published at several N-V-Rs resolves to the pinned one. Going
     // through load_current instead would drop such a name as ambiguous and
     // leave the pin unanswerable.
-    let index = verbose::timed(1, &format!("repo {name} (local {})", dir.display()), || {
-        repo::load_current_tiered(dir, provisional)
-    })?
-    .index;
+    let p = verbose::phase(format!("repo {name} (local {})", dir.display()));
+    let index = repo::load_current_tiered(dir, provisional)?.index;
+    p.done_with(index_detail(&index));
     let meta = dir.join("metadata");
     let mut pins = None;
     if !provisional {

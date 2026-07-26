@@ -8,6 +8,10 @@ use crate::common::{current_repo, refuse_ambiguous, repo};
 
 pub fn run(ctx: &Ctx, args: InfoArgs) -> Result<(), Error> {
     let m = resolve_manifest(ctx, &args.target)?;
+    crate::common::verbose::log(
+        1,
+        format!("info {}/{}: {} file(s)", m.package.name, m.package.subpkg, m.files.len()),
+    );
     if ctx.json {
         let v = serde_json::json!({
             "ok": true,

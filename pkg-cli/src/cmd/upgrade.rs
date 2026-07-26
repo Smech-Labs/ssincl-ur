@@ -96,7 +96,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
             orphaned.len(),
         ),
     );
-    let plan = crate::common::verbose::timed(1, "resolve + plan", || {
+    let plan = crate::common::verbose::timed("resolve + plan", || {
         engine.plan(&goals).map_err(|e| Error::Install(e.to_string()))
     })?;
     crate::common::verbose::log(

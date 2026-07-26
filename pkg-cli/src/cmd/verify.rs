@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::cli::VerifyArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::subpkg::expand_installed;
+use crate::common::{subpkg::expand_installed, verbose};
 
 /// One per-file verdict line. `ok` files are suppressed under `--quiet`.
 /// `path` is the manifest path so callers (e.g. `repair`) can act on failures.
@@ -28,10 +28,12 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
     let mut records = Vec::new();
     let mut total = 0usize;
     let mut failed = 0usize;
+    let p = verbose::phase(format!("verify {} subpkg(s)", wanted.len()));
     for (id, m) in state.list() {
         if !wanted.iter().any(|w| w.name == id.name && w.subpkg == id.subpkg) {
             continue;
         }
+        verbose::log(2, format!("verify {}/{}: {} file(s)", id.name, id.subpkg, m.files.len()));
         let mut lines = Vec::new();
         for f in &m.files {
             total += 1;
@@ -39,10 +41,12 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
             if !line.ok {
                 failed += 1;
             }
+            verbose::log(3, format!("{} {}", if line.ok { "ok  " } else { "FAIL" }, line.path));
             lines.push(line);
         }
         records.push((format!("{}/{}", id.name, id.subpkg), lines));
     }
+    p.done_with(format!("{total} file(s) checked, {failed} failed"));
 
     if ctx.json {
         let v = serde_json::json!({

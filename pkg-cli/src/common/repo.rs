@@ -319,15 +319,30 @@ fn load_canonical(pkgs_root: &Path, idx: &mut RepoIndex) -> Result<(), Error> {
     Ok(())
 }
 
+/// Read + parse one manifest. Every local index path funnels through here, so
+/// it is the single place the `-vvv` per-manifest waterfall has to live: a
+/// local index build is thousands of these, and "which manifests did we read,
+/// and what did each cost" is the only way to see where the seconds went.
 pub fn read_manifest(path: &Path) -> Result<Manifest, Error> {
+    let t = std::time::Instant::now();
     let bytes = std::fs::read(path).map_err(|e| Error::Io {
         path: path.to_path_buf(),
         source: e,
     })?;
-    pkg_format::parse(&bytes).map_err(|e| Error::Manifest {
+    let m = pkg_format::parse(&bytes).map_err(|e| Error::Manifest {
         path: path.to_path_buf(),
         source: Box::new(e),
-    })
+    })?;
+    crate::common::verbose::log(
+        3,
+        format!(
+            "read {} ({} byte(s), {:.4}s)",
+            path.display(),
+            bytes.len(),
+            t.elapsed().as_secs_f64()
+        ),
+    );
+    Ok(m)
 }
 
 #[cfg(test)]

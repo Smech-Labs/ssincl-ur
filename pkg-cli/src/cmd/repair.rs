@@ -7,6 +7,7 @@ use crate::cli::RepairArgs;
 use crate::cmd::{Ctx, Error};
 use crate::common::payload_store_for;
 use crate::common::subpkg::expand_installed;
+use crate::common::verbose;
 
 use super::verify::check;
 
@@ -27,6 +28,7 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
     let wanted = expand_installed(&installed, &args.name).map_err(Error::Repair)?;
 
     let mut drifted = Vec::new();
+    let p = verbose::phase(format!("scan {} subpkg(s) for drift", wanted.len()));
     for (id, m) in state.list() {
         if !wanted.iter().any(|w| w.name == id.name && w.subpkg == id.subpkg) {
             continue;
@@ -38,7 +40,14 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
             .filter(|l| !l.ok)
             .map(|l| l.path.clone())
             .collect();
+        for f in &failing {
+            verbose::log(3, format!("drifted {}/{}: {f}", id.name, id.subpkg));
+        }
         if !failing.is_empty() {
+            verbose::log(
+                2,
+                format!("{}/{}: {} drifted file(s)", id.name, id.subpkg, failing.len()),
+            );
             drifted.push(Drifted {
                 label: format!("{}/{}", id.name, id.subpkg),
                 manifest: m.clone(),
@@ -46,6 +55,11 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
             });
         }
     }
+    p.done_with(format!(
+        "{} subpkg(s) drifted, {} file(s)",
+        drifted.len(),
+        drifted.iter().map(|d| d.failing.len()).sum::<usize>()
+    ));
 
     if drifted.is_empty() {
         if ctx.json {
@@ -76,7 +90,9 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
     let store = payload_store_for(ctx)?;
     let mut restored = 0usize;
     let mut done = Vec::new();
+    let p = verbose::phase(format!("restore {} subpkg(s)", drifted.len()));
     for d in &drifted {
+        verbose::log(2, format!("restore {}: {} drifted file(s)", d.label, d.failing.len()));
         let reader = store.open(&d.manifest.payload.sha256).map_err(|e| {
             Error::Repair(format!("{}: fetch payload {}: {e}", d.label, d.manifest.payload.sha256))
         })?;
@@ -106,6 +122,7 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
         restored += d.failing.len();
         done.push(d);
     }
+    p.done_with(format!("{restored} file(s) restored"));
 
     if ctx.json {
         println!(

@@ -5,7 +5,7 @@ use pkg_resolve::{Goal, PackageId};
 
 use crate::cli::RemoveArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::{repo, store::FilesystemStore, subpkg::expand_installed};
+use crate::common::{repo, store::FilesystemStore, subpkg::expand_installed, verbose};
 
 pub fn run(ctx: &Ctx, args: RemoveArgs) -> Result<(), Error> {
     // A `+name` argument drops a *set root*, not an installed package: its
@@ -75,19 +75,29 @@ fn remove_packages(ctx: &Ctx, args: &RemoveArgs, names: &[String]) -> Result<(),
         targets.extend(expand_installed(&installed, name).map_err(Error::State)?);
     }
     if args.cascade {
+        let p = verbose::phase(format!("reverse-dep closure of {} target(s)", targets.len()));
         targets = reverse_dep_closure(&manifests, targets);
+        p.done_with(format!("{} target(s)", targets.len()));
     }
     let goals: Vec<Goal> = targets.into_iter().map(Goal::Remove).collect();
+    for g in &goals {
+        verbose::log(3, format!("goal: {}", super::install::goal_label(g)));
+    }
     drop(state);
+    let p = verbose::phase(format!("repo local {} (full history)", ctx.repo_dir.display()));
     let repo_idx = repo::load(&ctx.repo_dir)?;
+    p.done_with(format!("{} ids", repo_idx.ids().count()));
     let store = FilesystemStore {
         dir: ctx.payload_dir.clone(),
     };
     let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &store)
         .map_err(|e| Error::Install(e.to_string()))?;
+    let p = verbose::phase("resolve + plan");
     let plan = engine
         .plan(&goals)
         .map_err(|e| Error::Install(e.to_string()))?;
+    p.done_with(super::install::plan_detail(&plan));
+    super::install::log_plan_items(&plan);
     super::install::print_plan(&plan, ctx.json);
     if !plan.gc_checks.is_empty() {
         return Err(Error::Install(format!(
@@ -100,12 +110,14 @@ fn remove_packages(ctx: &Ctx, args: &RemoveArgs, names: &[String]) -> Result<(),
     }
     use crate::common::confirm;
     confirm::gate(ctx, confirm::Op::Remove, args.force, confirm::plan_has_changes(&plan))?;
+    let p = verbose::phase("apply");
     let result = engine
         .apply_with(
             plan,
             pkg_install::ApplyOptions { force: args.force, skip_triggers: false },
         )
         .map_err(|e| Error::Install(e.to_string()))?;
+    p.done_with(format!("{} removed", result.removed.len()));
     println!("{}", super::install::render_result(&result, ctx.json));
     Ok(())
 }

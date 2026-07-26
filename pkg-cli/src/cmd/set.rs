@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cli::{ListSetsArgs, SetShowArgs};
 use crate::cmd::{Ctx, Error};
-use crate::common::{build_chain, chain::RepoChain};
+use crate::common::{build_chain, chain::RepoChain, verbose};
 
 /// How a member name resolves through the pins chain.
 enum Resolution {
@@ -125,6 +125,7 @@ pub fn list(ctx: &Ctx, args: ListSetsArgs) -> Result<(), Error> {
         state.as_ref().map(|s| s.roots.clone()).unwrap_or_default();
     // Nothing selected and nothing asked for: answer without building a chain.
     if !args.all && roots.is_empty() {
+        verbose::log(1, "list-sets: no set selection roots recorded");
         if ctx.json {
             emit_json(false, &[]);
         } else {
@@ -140,6 +141,16 @@ pub fn list(ctx: &Ctx, args: ListSetsArgs) -> Result<(), Error> {
     }
     let rows: Vec<SetRow> =
         names.iter().map(|n| row(n, &merged, state.as_ref())).collect();
+    verbose::log(
+        1,
+        format!("list-sets: {} set(s) from the {} view", rows.len(), if args.all { "chain" } else { "installed" }),
+    );
+    for r in &rows {
+        verbose::log(
+            3,
+            format!("+{}: {} direct member(s), {} expanded", r.name, r.member_count, r.members_total),
+        );
+    }
     if ctx.json {
         emit_json(args.all, &rows);
     } else {
@@ -233,6 +244,7 @@ pub fn show(ctx: &Ctx, args: SetShowArgs) -> Result<(), Error> {
         return Err(Error::Set(format!("unknown set: +{name}")));
     }
     let entry = merged.get(name).expect("contains() was true");
+    verbose::log(1, format!("set show +{name}: {} direct member(s)", entry.members.len()));
 
     // Per-member provenance: which repos, in precedence order, directly list
     // each member. Mirrors dispatch-web's accepted union view.

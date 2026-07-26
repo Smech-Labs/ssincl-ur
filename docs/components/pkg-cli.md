@@ -40,7 +40,7 @@ pkg sign  <pkg-meta>  --key <keyfile>
 pkg verify-sig <pkg-meta>
 ```
 
-Output: human-readable by default; `--json` for structured output (machine consumption, CI integrations, pkg-cli embedded in scripts).
+Output: human-readable by default; `--json` for structured output (machine consumption, CI integrations, pkg-cli embedded in scripts). Tracing goes to stderr under `-v`/`-vv`/`-vvv` (outcome / progress / per-item waterfall) so stdout stays parseable at any level; the contract and the per-command map are in `pkg-cli/VERBOSITY.md`.
 
 `pkg info` and `pkg search` render the manifest's `[meta]` table (description, homepage, summary). `[meta]` is identical across a source build's subpackages; class-specific wording ("development files for ...") is derived from the subpkg name at display time, never read from the manifest.
 

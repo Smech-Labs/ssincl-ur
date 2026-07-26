@@ -13,9 +13,12 @@ use crate::common::repo;
 use crate::common::sets::expand_set_specs;
 use crate::common::subpkg::expand_goals;
 use crate::common::store::FilesystemStore;
+use crate::common::verbose;
 
 pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
+    let p = verbose::phase(format!("repo local {} (full history)", ctx.repo_dir.display()));
     let repo_idx = repo::load(&ctx.repo_dir)?;
+    p.done_with(format!("{} ids", repo_idx.ids().count()));
     // Expand `+name` set references. An offline bundle must be complete, so a
     // held member (no repo pins it) is fatal, as for compose.
     let expansion = expand_set_specs(ctx, &args.closure)?;
@@ -25,17 +28,23 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
             expansion.held.join(", ")
         )));
     }
+    let p = verbose::phase(format!("expand {} spec(s)", expansion.specs.len()));
     let goals: Vec<Goal> = expand_goals(&repo_idx, &expansion.specs, &crate::common::repo_labels(ctx), &[])?;
+    p.done_with(format!("{} goal(s)", goals.len()));
+    let p = verbose::phase("resolve closure");
     let resolved = Resolver::from_repo(&repo_idx)
         .resolve(&goals)
         .map_err(|e| Error::Resolve(e.to_string()))?;
+    p.done_with(format!("{} package(s)", resolved.install.len()));
 
     let store = FilesystemStore {
         dir: ctx.payload_dir.clone(),
     };
     let mut manifests = Vec::with_capacity(resolved.install.len());
     let mut data_blobs: HashMap<Sha256, Vec<u8>> = HashMap::new();
+    let p = verbose::phase(format!("collect {} payload(s)", resolved.install.len()));
     for selected in &resolved.install {
+        verbose::log(3, format!("bundle + {}/{} {}", selected.id.name, selected.id.subpkg, selected.nvr()));
         let mset = repo_idx.candidates(&selected.id);
         let m = mset
             .iter()
@@ -67,6 +76,7 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     }
 
     let snapshot = read_tuf(&args.tuf_dir)?;
+    p.done_with(format!("{} blob(s)", data_blobs.len()));
     let closure = Closure { manifests, data_blobs };
 
     let out = File::create(&args.output).map_err(|e| Error::Io {
@@ -87,9 +97,11 @@ pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
         source: e,
     })?;
     let mut reader = pkg_tar::read_bundle(f).map_err(|e| Error::Bundle(e.to_string()))?;
+    let p = verbose::phase(format!("extract bundle into {}", ctx.repo_dir.display()));
     reader
         .extract_to_repo(&ctx.repo_dir)
         .map_err(|e| Error::Bundle(e.to_string()))?;
+    p.done();
     if !ctx.json {
         println!(
             "extracted bundle: {} -> {}",

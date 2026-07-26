@@ -1,6 +1,6 @@
 use crate::cli::SearchArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::{repo_index_for, repo_owners};
+use crate::common::{repo_index_for, repo_owners, verbose};
 
 /// One matched capability: which relation it came from and its `ns:name` form.
 struct CapHit {
@@ -127,8 +127,11 @@ pub fn run(ctx: &Ctx, args: SearchArgs) -> Result<(), Error> {
     let idx = repo_index_for(ctx)?;
     let mut file_hits = Vec::new();
     if args.file {
+        let p = verbose::phase("scan file lists");
         file_hits = installed_file_hits(ctx, &args.query);
+        verbose::log(2, format!("installed: {} file hit(s)", file_hits.len()));
         file_hits.extend(repo_file_hits(&idx, &repo_owners(ctx)?, &args.query));
+        p.done_with(format!("{} hit(s)", file_hits.len()));
         // Installed first (what this machine actually has), then the chain.
         file_hits.sort_by(|a, b| {
             let rank = |h: &FileHit| u8::from(h.source != INSTALLED);
@@ -167,6 +170,10 @@ pub fn run(ctx: &Ctx, args: SearchArgs) -> Result<(), Error> {
         .collect();
     hits.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
     hits.dedup_by(|a, b| (&a.0, &a.1, &a.2) == (&b.0, &b.1, &b.2));
+    verbose::log(
+        1,
+        format!("search: {} name/capability hit(s), {} file hit(s)", hits.len(), file_hits.len()),
+    );
     if ctx.json {
         let v = serde_json::json!({
             "ok": true,

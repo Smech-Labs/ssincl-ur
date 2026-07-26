@@ -1,0 +1,103 @@
+# pkg verbosity contract (`-v` / `-vv` / `-vvv`)
+
+What each level means, what every command emits at it, and how to decide the
+level for a new line. Companion to [`JSON.md`](JSON.md): that one is the
+machine-facing stdout contract, this one is the human-facing stderr contract.
+
+## The three tiers
+
+Verbosity answers three different questions. Each level answers one, and only
+one -- if you cannot say which question a new line answers, it does not have a
+level yet.
+
+| Level | Question | Volume | Rule of thumb |
+|---|---|---|---|
+| `-v` (1) | Where did the time go, and how big was the work? | O(phases) | One line per phase, with its duration and the counts it produced. |
+| `-vv` (2) | What is it doing *right now*? | O(repos + goals + phases) | The same phases announced as they start, plus per-repo / per-package step detail. |
+| `-vvv` (3) | Which exact items? | Unbounded | One line per manifest, goal, closure member, blob, file, URL. |
+
+Levels are **cumulative**: `-vvv` prints the `-v` and `-vv` lines too. A `-vvv`
+run of a whole-repo command is thousands of lines, and that is the intent --
+too much beats too little at the level you only reach when something is wrong.
+
+## Invariants
+
+- **stderr only.** stdout carries results, so `--json | jq` works at any level.
+- **Timestamped from process start**: `[  4.305s] `. The numbers read as a
+  timeline, not as isolated durations.
+- **Never affects behavior**: no exit code, stdout byte, or JSON field changes
+  with the level. Verbosity is observation, never control flow.
+- **`-vvvv` and beyond behave as `-vvv`.** The count is not clamped on the way
+  in (`enabled(at)` is `level >= at`), so a fourth `v` is harmless, not an
+  error.
+- **Silence at `-v` is a bug.** Every command emits at least one line at `-v`,
+  including the ones that decline to act: an early return owes an explanation
+  ("no selection roots -- nothing to converge against"), because an operator
+  reading silence concludes the flag is broken, not that the command declined.
+- **Cost when disabled is an atomic load.** `log`/`phase` check the level
+  before formatting, so per-item call sites are free in the default run. Do not
+  hoist an expensive `format!` above the call to "help".
+
+## Writing new instrumentation
+
+Use `verbose::phase(label)` for anything that takes measurable time:
+
+```rust
+let p = verbose::phase(format!("expand {} spec(s)", specs.len()));
+let goals = expand_goals(...)?;
+p.done_with(format!("{} goal(s)", goals.len()));
+```
+
+That single construct produces the `-vv` announcement (`-> expand 1 spec(s)`)
+and the `-v` outcome (`expand 1 spec(s) (0.000s): 1 goal(s)`). Getting both
+tiers from one call site is the point: the levels stay consistent by
+construction instead of by each author's judgement. A phase dropped without
+`done`/`done_with` reports itself as `abandoned` with the elapsed time -- an
+error path bailed mid-phase, which is exactly when knowing how far it got
+matters.
+
+Use `verbose::log(3, ...)` for per-item lines. Use `verbose::log(2, ...)` for
+per-step detail inside a phase (per-repo, per-package). Use `verbose::log(1,
+...)` directly only for an outcome with no duration worth reporting (a result
+count, a declined early return).
+
+Naming: phase labels are lowercase verb phrases (`resolve + plan`, `apply`,
+`materialize`, `scan file lists`). Per-item lines lead with a stable keyword
+(`goal:`, `closure +`, `read`, `blob`, `fetch`, `keep`) so `-vvv` output greps
+cleanly.
+
+## Per-command map
+
+Phases in order. Every command also inherits the index phase from the shared
+seam when it builds one.
+
+| Command | `-v` phases | `-vv` adds | `-vvv` adds |
+|---|---|---|---|
+| *(shared)* index build | `repo <name> (local <dir>)` / `repo <url>`, with ids + manifest counts | phase announcements; per-repo manifest counts + size | every manifest read, with bytes and parse time |
+| *(shared)* chain | `chain: A -> B`, `index: N ids visible, M shadowed` | -- | -- |
+| `install` | expand specs, resolve + plan, apply | announcements | each goal, each closure member, each fetch, each blob opened |
+| `remove` | reverse-dep closure (`--cascade`), index, resolve + plan, apply | announcements | each goal, each closure member |
+| `autoremove` | expand roots, orphan sweep, index, resolve + plan, apply | announcements | each kept name, each goal, each closure member |
+| `upgrade` | goals, resolve + plan, closure counts | announcements | closure members |
+| `compose` (all four backends) | expand specs, resolve closure, materialize | announcements | each goal, each closure member |
+| `bundle create` | index, expand specs, resolve closure, collect payloads | announcements | each bundled package |
+| `bundle install` | extract bundle | announcement | -- |
+| `search` | index, scan file lists (`--file`), hit counts | installed-vs-repo file hit split | every manifest read |
+| `list` / `list-sets` | index, row/set counts | -- | per-set member counts |
+| `query` / `info` | match counts, file counts | -- | each matching subpkg |
+| `verify` | verify N subpkgs: files checked + failed | per-subpkg file counts | every file, `ok`/`FAIL` |
+| `repair` | scan for drift, restore | per-subpkg drift + restore counts | every drifted path |
+| `set show` | direct member count | -- | -- |
+| `provenance verify` | -- | record signed, N pinned inputs checked | each input, each `GET <url>` |
+| `provenance rebuild` | -- | sysroot floor + overlay counts, per-input cached/fetched | floor/overlay pass headers, each `sysroot +=` input |
+
+## Known gaps
+
+- **Inside `apply`.** `pkg-install` extracts payloads and runs triggers behind
+  one call, so `-v` times the whole apply and `-vvv` sees only the blobs the
+  CLI's own `PayloadStore` opens. Per-file extraction progress needs a progress
+  hook in `pkg-install` -- a cross-component change, not a pkg-cli one.
+- **`provenance` has no `-v` tier.** Its lines are all 2 and 3; the outcome
+  tier was never filled in. It predates this contract and is otherwise
+  well-behaved, so it is left as-is rather than churned.
+- **No per-phase memory or I/O accounting.** Durations and counts only.

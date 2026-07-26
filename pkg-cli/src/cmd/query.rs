@@ -16,9 +16,14 @@ pub fn run(ctx: &Ctx, args: QueryArgs) -> Result<(), Error> {
         .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
         .collect();
     let wanted = expand_installed(&installed, &args.name).map_err(Error::State)?;
+    crate::common::verbose::log(
+        1,
+        format!("query {}: {} installed subpkg(s) match", args.name, wanted.len()),
+    );
     let mut hits = Vec::new();
     for (id, m) in state.list() {
         if wanted.iter().any(|w| w.name == id.name && w.subpkg == id.subpkg) {
+            crate::common::verbose::log(3, format!("hit {}/{} ({} file(s))", id.name, id.subpkg, m.files.len()));
             hits.push((id.clone(), m.clone()));
         }
     }

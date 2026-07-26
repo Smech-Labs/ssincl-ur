@@ -7,7 +7,7 @@ use crate::cli::{ComposeImageArgs, ComposeOciArgs, ComposeRootArgs, ComposeSlice
 use crate::cmd::{Ctx, Error};
 use crate::common::{
     payload_store_for, repo, repo_index_for, sets::expand_set_specs, store::FilesystemStore,
-    subpkg::expand_goals,
+    subpkg::expand_goals, verbose,
 };
 
 fn parse_keys(hex_keys: &[String]) -> Result<Vec<PublicKey>, Error> {
@@ -33,9 +33,20 @@ fn resolve_closure(
             expansion.held.join(", ")
         )));
     }
+    let p = verbose::phase(format!("expand {} spec(s)", expansion.specs.len()));
     let goals: Vec<Goal> = expand_goals(repo_idx, &expansion.specs, repos, &[])?;
+    p.done_with(format!("{} goal(s)", goals.len()));
+    for g in &goals {
+        verbose::log(3, format!("goal: {}", super::install::goal_label(g)));
+    }
     let resolver = Resolver::from_repo(repo_idx);
-    resolver.resolve(&goals).map_err(|e| Error::Resolve(e.to_string()))
+    let p = verbose::phase("resolve closure");
+    let closure = resolver.resolve(&goals).map_err(|e| Error::Resolve(e.to_string()))?;
+    p.done_with(format!("{} package(s)", closure.install.len()));
+    for s in &closure.install {
+        verbose::log(3, format!("closure + {}/{} {}", s.id.name, s.id.subpkg, s.nvr()));
+    }
+    Ok(closure)
 }
 
 pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
@@ -62,6 +73,7 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
     let store = payload_store_for(ctx)?;
     let composer = compose_fhs::FhsComposer::open_at(&state_root, &args.output, &repo_idx, &*store)
         .map_err(|e| Error::Compose(e.to_string()))?;
+    let p = verbose::phase("materialize");
     let out = compose_core::compose(
         composer,
         closure,
@@ -70,6 +82,7 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
         &trusted,
     )
     .map_err(|e| Error::Compose(e.to_string()))?;
+    p.done_with(out.artifact.display().to_string());
     if !ctx.json {
         println!("composed target root: {}", out.artifact.display());
         println!("  pkg-state: {}", state_root.display());
@@ -93,6 +106,7 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
         &store,
     )
     .map_err(|e| Error::Compose(e.to_string()))?;
+    let p = verbose::phase("materialize");
     let _out = compose_core::compose(
         composer,
         closure,
@@ -101,6 +115,7 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
         &trusted,
     )
     .map_err(|e| Error::Compose(e.to_string()))?;
+    p.done_with(args.output.display().to_string());
     if !ctx.json {
         println!("composed slice: {}", args.output.display());
     }
@@ -121,6 +136,7 @@ pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
         other => return Err(Error::InvalidArg(format!("unknown oci layout '{}'", other))),
     };
     let composer = compose_oci::open(layout);
+    let p = verbose::phase("materialize");
     let _out = compose_core::compose(
         composer,
         closure,
@@ -129,6 +145,7 @@ pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
         &trusted,
     )
     .map_err(|e| Error::Compose(e.to_string()))?;
+    p.done_with(args.output.display().to_string());
     Ok(())
 }
 
@@ -146,6 +163,7 @@ pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
         layout: compose_disk::PartitionLayout::Default,
     };
     let composer = compose_disk::open(spec);
+    let p = verbose::phase("materialize");
     let _out = compose_core::compose(
         composer,
         closure,
@@ -154,6 +172,7 @@ pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
         &trusted,
     )
     .map_err(|e| Error::Compose(e.to_string()))?;
+    p.done_with(args.output.display().to_string());
     Ok(())
 }
 

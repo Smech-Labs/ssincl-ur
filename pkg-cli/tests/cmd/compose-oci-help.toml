@@ -12,7 +12,7 @@ Options:
       --closure <CLOSURE>          
   -y, --yes                        Assume yes: skip the confirmation prompt for system-modifying operations. The prompt is governed by the top-level `confirm` setting in /etc/pkg.toml (none | dangerous | destructive | all; default destructive). --yes is also how a script or --json run proceeds non-interactively, since a prompt cannot be answered without a terminal.
       --trust-key <TRUST_KEY>      
-  -v, --verbose...                 Trace what pkg is doing, to stderr (stdout stays clean for --json). -v: outcome summary (the repo chain, goal counts, per-phase timings). -vv: operational phase progress -- the step running now (loading a repo, probing/fetching, verifying inputs) and per-repo manifest counts. -vvv: per-item detail -- per-manifest fetch/parse times and every fetch URL.
+  -v, --verbose...                 Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.
       --layout <LAYOUT>            Layer layout: merged | per-slice [default: merged]
       --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/urlinux]
       --dry-run                    

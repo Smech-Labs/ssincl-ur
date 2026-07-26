@@ -3,13 +3,20 @@
 //! Everything goes to stderr so `--json` stdout stays machine-parseable, and
 //! everything is gated on `-v` so the default output stays quiet.
 //!
-//! Levels:
-//! - `-v` (1): outcome summary -- the chain, goal counts, per-phase timings.
-//! - `-vv` (2): operational phase progress -- what step is running now
-//!   (loading a repo, probing/fetching, verifying N inputs), and per-repo
-//!   manifest counts. No per-manifest times.
-//! - `-vvv` (3): per-item detail -- per-manifest fetch/parse times, every
-//!   fetch URL.
+//! Levels (cumulative -- `-vvv` shows the `-v` and `-vv` lines too):
+//! - `-v` (1): outcome -- one line per phase the command ran, with its
+//!   duration and the counts it produced. Bounded by the number of phases,
+//!   never by the number of items.
+//! - `-vv` (2): progress -- the same phases announced *before* they run, plus
+//!   per-repo / per-goal / per-stage counts. Bounded by repos + goals.
+//! - `-vvv` (3): per-item waterfall -- one line per manifest, blob, URL,
+//!   input, or file. Deliberately unbounded.
+//!
+//! The full contract, and the per-command map of what each level emits, is
+//! [`pkg-cli/VERBOSITY.md`](../../VERBOSITY.md). Instrument new commands with
+//! [`phase`] rather than bare [`log`] calls: a phase announces itself at 2 and
+//! reports its duration at 1, which is what keeps the two tiers consistent
+//! without every call site re-deciding.
 
 use std::io::Write;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -49,15 +56,67 @@ pub fn log(at: u8, msg: impl AsRef<str>) {
     );
 }
 
-/// Time `f`, logging `label` with its duration. Returns whatever `f` returns,
-/// so it can wrap an expression in place.
-pub fn timed<T>(at: u8, label: &str, f: impl FnOnce() -> T) -> T {
-    if !enabled(at) {
-        return f();
+/// A unit of work with a name: announced at `-vv` when it starts, reported
+/// with its duration at `-v` when it finishes. Every command's `-v` skeleton
+/// is a sequence of these, so the two tiers stay consistent by construction
+/// instead of by each call site's judgement.
+///
+/// Dropping a phase without calling [`Phase::done`] or [`Phase::done_with`]
+/// reports it as abandoned -- an error path bailed out mid-phase, which is
+/// exactly when knowing how far it got is worth a line.
+pub struct Phase {
+    label: String,
+    t: Instant,
+    done: bool,
+}
+
+/// Start a phase. See [`Phase`].
+pub fn phase(label: impl Into<String>) -> Phase {
+    let label = label.into();
+    log(2, format!("-> {label}"));
+    Phase { label, t: Instant::now(), done: false }
+}
+
+impl Phase {
+    /// Finish, reporting only the duration.
+    pub fn done(self) {
+        self.finish(None);
     }
-    let t = Instant::now();
+
+    /// Finish, reporting the duration and what the phase produced (counts --
+    /// the "how big was the work" half of the `-v` line).
+    pub fn done_with(self, detail: impl AsRef<str>) {
+        self.finish(Some(detail.as_ref()));
+    }
+
+    fn finish(mut self, detail: Option<&str>) {
+        self.done = true;
+        let secs = self.t.elapsed().as_secs_f64();
+        match detail {
+            Some(d) => log(1, format!("{} ({secs:.3}s): {d}", self.label)),
+            None => log(1, format!("{} ({secs:.3}s)", self.label)),
+        }
+    }
+}
+
+impl Drop for Phase {
+    fn drop(&mut self) {
+        if !self.done {
+            log(
+                1,
+                format!("{} ({:.3}s): abandoned", self.label, self.t.elapsed().as_secs_f64()),
+            );
+        }
+    }
+}
+
+/// Run `f` as a [`Phase`], returning whatever it returns so it can wrap an
+/// expression in place. Use [`phase`] directly when the finishing line should
+/// carry counts, or when the work is spread over several statements.
+pub fn timed<T>(label: &str, f: impl FnOnce() -> T) -> T {
+    let p = phase(label);
     let out = f();
-    log(at, format!("{label} ({:.3}s)", t.elapsed().as_secs_f64()));
+    p.done();
     out
 }
 

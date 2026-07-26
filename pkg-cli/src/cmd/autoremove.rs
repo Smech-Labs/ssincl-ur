@@ -10,7 +10,7 @@ use pkg_state::Roots;
 
 use crate::cli::AutoremoveArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::{repo, roots::keep_names, store::FilesystemStore};
+use crate::common::{repo, roots::keep_names, store::FilesystemStore, verbose};
 
 pub fn run(ctx: &Ctx, args: AutoremoveArgs) -> Result<(), Error> {
     let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
@@ -29,6 +29,9 @@ pub fn run(ctx: &Ctx, args: AutoremoveArgs) -> Result<(), Error> {
 /// persisting the drop first.
 pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Result<(), Error> {
     if roots.is_empty() {
+        // An early return still owes -v a line: silence would read as "the
+        // command did nothing worth reporting" rather than "it declined".
+        verbose::log(1, "autoremove: no selection roots -- nothing to converge against");
         // Deliberately not `installed - closure({}) = installed`: an empty
         // roots file (a legacy system, or one whose last root was just
         // dropped) must never trigger a wipe. Nothing is removed.
@@ -48,16 +51,28 @@ pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Resul
 
     let chain = crate::common::build_chain(ctx, false)?;
     // May HOLD: an unresolvable set root aborts here, removing nothing.
+    let p = verbose::phase(format!(
+        "expand {} set + {} package root(s)",
+        roots.sets().count(),
+        roots.packages().count()
+    ));
     let keep = keep_names(roots, &chain)?;
+    p.done_with(format!("{} name(s) kept", keep.len()));
+    for n in &keep {
+        verbose::log(3, format!("keep {n}"));
+    }
 
     let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     let view = StateView::from_manifests(state.list().map(|(_, m)| m.clone()));
+    let p = verbose::phase("orphan sweep");
     let orphans = Resolver::from_state(&view)
         .orphans(&keep)
         .map_err(|e| Error::Resolve(e.to_string()))?;
+    p.done_with(format!("{} orphan(s)", orphans.len()));
     drop(state);
 
     if orphans.is_empty() {
+        verbose::log(1, "autoremove: 0 orphans");
         if ctx.json {
             println!("{}", serde_json::json!({ "ok": true, "kind": "autoremove", "removed": [] }));
         } else {
@@ -67,11 +82,19 @@ pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Resul
     }
 
     let goals: Vec<Goal> = orphans.iter().map(|s| Goal::Remove(s.id.clone())).collect();
+    for g in &goals {
+        verbose::log(3, format!("goal: {}", super::install::goal_label(g)));
+    }
+    let p = verbose::phase(format!("repo local {} (full history)", ctx.repo_dir.display()));
     let repo_idx = repo::load(&ctx.repo_dir)?;
+    p.done_with(format!("{} ids", repo_idx.ids().count()));
     let store = FilesystemStore { dir: ctx.payload_dir.clone() };
     let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &store)
         .map_err(|e| Error::Install(e.to_string()))?;
+    let p = verbose::phase("resolve + plan");
     let plan = engine.plan(&goals).map_err(|e| Error::Install(e.to_string()))?;
+    p.done_with(super::install::plan_detail(&plan));
+    super::install::log_plan_items(&plan);
     super::install::print_plan(&plan, ctx.json);
     if !plan.gc_checks.is_empty() && !force {
         return Err(Error::Install(format!(
@@ -84,9 +107,11 @@ pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Resul
     }
     use crate::common::confirm;
     confirm::gate(ctx, confirm::Op::Autoremove, force, confirm::plan_has_changes(&plan))?;
+    let p = verbose::phase("apply");
     let result = engine
         .apply_with(plan, pkg_install::ApplyOptions { force, skip_triggers: false })
         .map_err(|e| Error::Install(e.to_string()))?;
+    p.done_with(format!("{} removed", result.removed.len()));
     println!("{}", super::install::render_result(&result, ctx.json));
     Ok(())
 }

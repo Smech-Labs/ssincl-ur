@@ -3,6 +3,15 @@ use std::path::PathBuf;
 
 use pkg_install::PayloadStore;
 
+use crate::common::verbose;
+
+/// Every blob the apply pulls, at `-vvv`. This is the only place the CLI sees
+/// payload traffic -- pkg-install does the extracting -- so it is where the
+/// per-blob half of the waterfall has to live.
+fn blob(sha256: &str, from: &str) {
+    verbose::log(3, format!("blob {} <- {from}", &sha256[..sha256.len().min(12)]));
+}
+
 /// PayloadStore reading from a local directory in either of the
 /// layouts pkg-cli supports.
 ///
@@ -46,9 +55,12 @@ pub struct MultiHttpStore {
 impl PayloadStore for MultiHttpStore {
     fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
         let mut last_err = None;
-        for store in &self.stores {
+        for (i, store) in self.stores.iter().enumerate() {
             match store.open(sha256) {
-                Ok(r) => return Ok(r),
+                Ok(r) => {
+                    blob(sha256, &format!("repo-url #{i}"));
+                    return Ok(r);
+                }
                 Err(e) => last_err = Some(e),
             }
         }
@@ -65,11 +77,17 @@ impl PayloadStore for FilesystemStore {
     fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
         let canonical = self.canonical_path(sha256)?;
         match std::fs::File::open(&canonical) {
-            Ok(f) => Ok(Box::new(f)),
+            Ok(f) => {
+                blob(sha256, "canonical");
+                Ok(Box::new(f))
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 let flat = self.flat_path(sha256);
                 match std::fs::File::open(&flat) {
-                    Ok(f) => Ok(Box::new(f)),
+                    Ok(f) => {
+                        blob(sha256, "flat");
+                        Ok(Box::new(f))
+                    }
                     Err(e2) if e2.kind() == ErrorKind::NotFound => Err(std::io::Error::new(
                         ErrorKind::NotFound,
                         format!("payload {} not found at {}", sha256, canonical.display()),

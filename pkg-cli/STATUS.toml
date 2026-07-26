@@ -4,6 +4,35 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 82
 last_updated = "2026-07-26"
 notes = """
+2026-07-26: verbosity audit + structural fix. The -v/-vv/-vvv tiers were
+documented but not implemented: instrumentation had accreted at incidental
+call sites (build_chain, the TUF loader, whatever upgrade.rs added), so for a
+bare local --repo `pkg -vvv install --dry-run gzip` printed NOTHING, and
+`-v` == `-vv` == `-vvv` byte-for-byte on every local-repo command. search
+burned 4.3s building an index in total silence. Root cause: no shared
+construct, so each call site re-decided a level and most never did.
+
+Fix: verbose::Phase -- one construct that announces at 2 (`-> label`) and
+reports duration + counts at 1 (`label (0.003s): 3 install, ...`), so the two
+tiers stay consistent by construction. timed() reimplemented on it (its `at`
+param, always 1 in practice, was the foot-gun that caused the flattening) and
+a dropped phase reports `abandoned` with elapsed time. Instrumented the shared
+index seam (repo_index_inner / current_repo bare-local, previously dark --
+this alone lights up install/search/query/list), then install, remove,
+autoremove, compose (4 backends), bundle, verify, repair, list, list-sets,
+search, query, info. -vvv waterfall: per-manifest read (bytes + parse time, in
+repo::read_manifest -- the 1665-line answer to "where did 4.3s go"), per-goal,
+per-closure-member, per-blob (common/store.rs, the only payload seam the CLI
+owns), per-file verify/repair. Early returns that decline to act now explain
+themselves at -v instead of being silent.
+
+Contract + per-command map + rules for new lines: pkg-cli/VERBOSITY.md (new,
+sibling of JSON.md). tests/verbosity.rs enforces it against the real binary:
+no command silent at -v, level 0 quiet, tiers cumulative AND distinct, -vvvv
+== -vvv, stdout byte-identical across levels. Known gaps recorded in the doc:
+inside pkg-install's apply (needs a progress hook there -- cross-component),
+and provenance's missing -v tier (all its lines are 2/3; left as-is).
+
 2026-07-26: `pkg search --file <path>` -- the reverse lookup (which package
 ships this path), answered from the repo chain AND the installed set in one
 query, each hit labeled with its source (`installed`, or the repo that answers

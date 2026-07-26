@@ -32,11 +32,15 @@ pub struct Cli {
         global = true,
         action = clap::ArgAction::Count,
         help = "Trace what pkg is doing, to stderr (stdout stays clean for \
-                --json). -v: outcome summary (the repo chain, goal counts, \
-                per-phase timings). -vv: operational phase progress -- the step \
-                running now (loading a repo, probing/fetching, verifying inputs) \
-                and per-repo manifest counts. -vvv: per-item detail -- \
-                per-manifest fetch/parse times and every fetch URL."
+                --json). Cumulative -- each level adds to the ones below it. \
+                -v: outcome -- one line per phase the command ran, with its \
+                duration and the counts it produced (index built, goals \
+                expanded, closure resolved, applied). -vv: progress -- the \
+                same phases announced as they start, plus per-repo and \
+                per-package step detail. -vvv: per-item waterfall -- every \
+                manifest read, goal, closure member, blob and fetch URL. \
+                Deliberately voluminous. Levels past -vvv behave as -vvv. \
+                Contract and per-command map: pkg-cli/VERBOSITY.md."
     )]
     pub verbose: u8,
 
