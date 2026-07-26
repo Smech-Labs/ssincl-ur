@@ -138,6 +138,8 @@ pub enum Command {
     Search(SearchArgs),
     #[command(about = "List installed packages, or every known package with --all")]
     List(ListArgs),
+    #[command(about = "List installed package sets, or every set in the chain with --all")]
+    ListSets(ListSetsArgs),
     #[command(about = "Print details of an installed package", alias = "show")]
     Query(QueryArgs),
     #[command(about = "Verify the on-disk state of an installed package", alias = "check")]
@@ -470,6 +472,16 @@ pub struct ListArgs {
                 source) stay on their own `name/subpkg` row."
     )]
     pub main: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ListSetsArgs {
+    #[arg(
+        long,
+        help = "List every set published across the configured repo chain, not \
+                just the installed ones."
+    )]
+    pub all: bool,
 }
 
 #[derive(Args, Debug)]

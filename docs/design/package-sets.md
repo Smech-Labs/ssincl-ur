@@ -216,10 +216,19 @@ documents.
 CLI surface:
 
 ```
-pkg set list                 # every set name in the chain
+pkg list-sets                # the sets installed here (the set selection roots),
+                             #   each with installed/total members
+pkg list-sets --all          # those, plus every set the chain publishes
+pkg set list                 # older spelling of `pkg list-sets --all`
 pkg set show +dev-tools       # union membership + which repo contributed each,
                               #   and each member's resolved N-V-R (or "unpinned")
 ```
+
+`pkg list-sets` is the client-side view: a set is a selection root, so "which
+sets are installed" is a question about this machine's roots, not about the
+chain. A root the chain no longer defines is still listed, marked
+unresolvable -- a set that vanished upstream is exactly what the operator
+needs to see.
 
 `+name` is accepted anywhere a package spec is accepted (`install`,
 `compose --closure`, `bundle --closure`). `pkg set show` reports the

@@ -139,22 +139,45 @@ empty set is `"packages": []`, exit 0.
 }
 ```
 
-## `pkg set list`
+## `pkg list-sets` (and `pkg set list`, its `--all` spelling)
 
 ```
 {
   "ok": true,
+  "source": "installed" | "chain",
   "sets": [
-    { "name": "<set>", "description": null | "<text>", "member_count": <usize> },
+    {
+      "name":              "<set>",
+      "description":       null | "<text>",
+      "installed":         true | false | null,
+      "member_count":      <usize>,
+      "members_total":     <usize>,
+      "members_installed": null | <usize>,
+      "unresolved":        null | "<reason>"
+    },
     ...
   ]
 }
 ```
 
-Every set name published across the repo chain (the union of each repo's
-`metadata/sets.json`), sorted by name. `description` is the highest-precedence
-repo's value; `member_count` is the number of direct members before nested
-`+ref` expansion. An empty chain is `"sets": []`, exit 0.
+`source` is `installed` for the default (the sets recorded as selection roots)
+and `chain` for `--all` (those roots unioned with every set the repo chain
+publishes), sorted by name. `description` is the highest-precedence repo's
+value; `member_count` is the number of direct members before nested `+ref`
+expansion, `members_total` the size of the flattened closure, and
+`members_installed` how many of those names pkg-state has installed.
+
+`installed` says whether the set is a selection root. It and
+`members_installed` are `null` when the installed state could not be read --
+under `--all` an unreadable state degrades to unknown (with a warning on
+stderr) rather than failing the query; the default listing, which *is* a state
+query, errors instead.
+
+`unresolved` is non-null when the set does not expand: a selection root the
+chain no longer defines, a cycle, or a dangling nested ref. `members_total` and
+`members_installed` are then 0 and `null`. A root that vanished from the chain
+is still listed -- never silently dropped. An empty result is `"sets": []`,
+exit 0.
 
 ## `pkg set show +<name>`
 

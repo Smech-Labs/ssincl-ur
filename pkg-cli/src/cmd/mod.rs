@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use crate::cli::{Cli, Command, ComposeBackend, BundleAction, ProvenanceCmd, SetCmd};
+use crate::cli::{
+    BundleAction, Cli, Command, ComposeBackend, ListSetsArgs, ProvenanceCmd, SetCmd,
+};
 
 mod autoremove;
 mod bundle;
@@ -128,6 +130,7 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
         Command::Upgrade(a) => upgrade::run(&ctx, a),
         Command::Search(a) => search::run(&ctx, a),
         Command::List(a) => list::run(&ctx, a),
+        Command::ListSets(a) => set::list(&ctx, a),
         Command::Query(a) => query::run(&ctx, a),
         Command::Verify(a) => verify::run(&ctx, a),
         Command::Repair(a) => repair::run(&ctx, a),
@@ -145,7 +148,8 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
         Command::Sign(a) => sign::run(&ctx, a),
         Command::VerifySig(a) => verify_sig::run(&ctx, a),
         Command::Set(a) => match a.cmd {
-            SetCmd::List => set::list(&ctx),
+            // `pkg set list` is the older spelling of `pkg list-sets --all`.
+            SetCmd::List => set::list(&ctx, ListSetsArgs { all: true }),
             SetCmd::Show(s) => set::show(&ctx, s),
         },
         Command::Provenance(a) => match a.cmd {

@@ -2,8 +2,20 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 82
-last_updated = "2026-07-25"
+last_updated = "2026-07-26"
 notes = """
+2026-07-26: `pkg list-sets`. Installed sets = the set selection roots pkg-state
+records; each row carries installed/total flattened members plus the chain's
+description. --all unions those roots with every set the chain publishes and adds
+an installed/available state column. A root the chain no longer defines is listed
+with "(not defined by any repo in the current chain)", never silently dropped, and
+never fatal (unlike the autoremove converge, which still holds). `pkg set list` is
+now the older spelling of `pkg list-sets --all` -- one implementation, two names.
+Under --all an unreadable pkg-state degrades to unknown (warning on stderr, state
+column suppressed, counts fall back to totals) so a non-root chain query still
+answers; the default listing IS a state query and errors instead. JSON adds
+source/installed/members_total/members_installed/unresolved (JSON.md).
+
 2026-07-25: confirmation gate. New top-level `confirm` key in /etc/pkg.toml
 (none | dangerous | destructive | all; monotone dial, default destructive) plus
 global `-y`/`--yes`. common/confirm.rs: Level enum + gate() called after

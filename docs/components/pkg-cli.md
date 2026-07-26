@@ -24,7 +24,8 @@ pkg query <name>
 pkg verify <name>
 pkg info <name>
 
-pkg set list                       # every set name in the chain
+pkg list-sets [--all]              # installed sets (selection roots); --all adds the chain's
+pkg set list                       # older spelling of `pkg list-sets --all`
 pkg set show +<name>               # union members + contributing repo + resolved N-V-R
 
 pkg compose slice  --output <path> --closure <spec>...

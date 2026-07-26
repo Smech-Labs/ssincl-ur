@@ -1,13 +1,13 @@
-//! `pkg set list` / `pkg set show +name` -- the read side of package sets.
+//! `pkg list-sets` / `pkg set show +name` -- the read side of package sets.
 //!
 //! Steps 1-4 of the unmap in docs/design/package-sets.md are pure set algebra
 //! (union across the chain, expand nested `+refs`); step 5 resolves each member
 //! name through the ordinary pins chain. This module wires the two together for
 //! inspection; `install` reuses the same seam to actually converge.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::cli::SetShowArgs;
+use crate::cli::{ListSetsArgs, SetShowArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::{build_chain, chain::RepoChain};
 
@@ -48,35 +48,169 @@ fn resolve_name(chain: &RepoChain, name: &str) -> Resolution {
     }
 }
 
-pub fn list(ctx: &Ctx) -> Result<(), Error> {
+/// One row of `pkg list-sets`: a set, whether it is a selection root on this
+/// machine, and how much of its flattened membership is installed.
+struct SetRow {
+    name: String,
+    description: Option<String>,
+    /// The set is a selection root -- the operator asked for it by name.
+    /// `None` when the installed state could not be read (`--all` only).
+    installed: Option<bool>,
+    /// Direct members, before nested `+ref` expansion.
+    member_count: usize,
+    /// Flattened closure size, and how many of those names are installed. The
+    /// total stays 0 when the set does not expand; `unresolved` then says why.
+    members_total: usize,
+    members_installed: Option<usize>,
+    unresolved: Option<String>,
+}
+
+/// What pkg-state says: which sets are selection roots, and which package
+/// names are installed.
+struct Installed {
+    roots: BTreeSet<String>,
+    packages: BTreeSet<String>,
+}
+
+fn installed_state(ctx: &Ctx) -> Result<Installed, Error> {
+    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let roots: BTreeSet<String> = state.roots().sets().map(str::to_string).collect();
+    let packages: BTreeSet<String> = state.list().map(|(id, _)| id.name.clone()).collect();
+    Ok(Installed { roots, packages })
+}
+
+fn row(name: &str, merged: &pkg_set::MergedSets, state: Option<&Installed>) -> SetRow {
+    let entry = merged.get(name);
+    let mut r = SetRow {
+        name: name.to_string(),
+        description: entry.and_then(|e| e.description.clone()),
+        installed: state.map(|s| s.roots.contains(name)),
+        member_count: entry.map(|e| e.members.len()).unwrap_or(0),
+        members_total: 0,
+        members_installed: None,
+        unresolved: None,
+    };
+    if entry.is_none() {
+        r.unresolved = Some("not defined by any repo in the current chain".to_string());
+        return r;
+    }
+    match merged.expand(name) {
+        Ok(members) => {
+            r.members_total = members.len();
+            r.members_installed =
+                state.map(|s| members.iter().filter(|m| s.packages.contains(*m)).count());
+        }
+        Err(e) => r.unresolved = Some(e.to_string()),
+    }
+    r
+}
+
+/// `pkg list-sets`: the installed sets (selection roots); `--all` adds every
+/// set the chain publishes. An installed root the chain no longer defines is
+/// listed either way -- a set that vanished upstream is exactly what the
+/// operator needs to see, so it is never silently dropped.
+pub fn list(ctx: &Ctx, args: ListSetsArgs) -> Result<(), Error> {
+    // Listing the installed sets IS a state query, so an unreadable state is
+    // fatal there. Under --all the chain is the answer and the state only
+    // annotates it, so an unreadable state (the common non-root case) degrades
+    // to "unknown" instead of failing the query.
+    let state = if args.all {
+        installed_state(ctx)
+            .map_err(|e| eprintln!("warning: cannot read installed state: {e}"))
+            .ok()
+    } else {
+        Some(installed_state(ctx)?)
+    };
+    let roots: BTreeSet<String> =
+        state.as_ref().map(|s| s.roots.clone()).unwrap_or_default();
+    // Nothing selected and nothing asked for: answer without building a chain.
+    if !args.all && roots.is_empty() {
+        if ctx.json {
+            emit_json(false, &[]);
+        } else {
+            println!("(no sets installed)");
+        }
+        return Ok(());
+    }
     let chain = build_chain(ctx, false)?;
     let merged = chain.merged_sets();
-    let names: Vec<&str> = merged.names().collect();
+    let mut names: BTreeSet<String> = roots;
+    if args.all {
+        names.extend(merged.names().map(str::to_string));
+    }
+    let rows: Vec<SetRow> =
+        names.iter().map(|n| row(n, &merged, state.as_ref())).collect();
     if ctx.json {
-        let v = serde_json::json!({
-            "ok": true,
-            "sets": names.iter().map(|n| {
-                let e = merged.get(n);
-                serde_json::json!({
-                    "name": n,
-                    "description": e.and_then(|e| e.description.clone()),
-                    "member_count": e.map(|e| e.members.len()).unwrap_or(0),
-                })
-            }).collect::<Vec<_>>(),
-        });
-        println!("{}", serde_json::to_string_pretty(&v).unwrap());
-        return Ok(());
-    }
-    if names.is_empty() {
-        println!("(no sets published in the chain)");
-        return Ok(());
-    }
-    let width = names.iter().map(|n| n.len() + 1).max().unwrap_or(0);
-    for n in names {
-        let desc = merged.get(n).and_then(|e| e.description.as_deref()).unwrap_or("");
-        println!("+{n:<w$}  {desc}", w = width.saturating_sub(1));
+        emit_json(args.all, &rows);
+    } else {
+        emit_human(args.all, &rows);
     }
     Ok(())
+}
+
+/// `installed/total` members -- `total` alone when the installed state is
+/// unknown, `-` for a set that does not expand.
+fn members_col(r: &SetRow) -> String {
+    match (&r.unresolved, r.members_installed) {
+        (Some(_), _) => "-".to_string(),
+        (None, Some(i)) => format!("{i}/{}", r.members_total),
+        (None, None) => r.members_total.to_string(),
+    }
+}
+
+fn note_col(r: &SetRow) -> String {
+    match &r.unresolved {
+        Some(why) => format!("({why})"),
+        None => r.description.clone().unwrap_or_default(),
+    }
+}
+
+fn emit_human(all: bool, rows: &[SetRow]) {
+    if rows.is_empty() {
+        println!("{}", if all { "(no sets published in the chain)" } else { "(no sets installed)" });
+        return;
+    }
+    // The state column only carries information under --all, and only when the
+    // installed state was readable.
+    let state_col = all && rows.iter().any(|r| r.installed.is_some());
+    let name_col = |r: &SetRow| format!("+{}", r.name);
+    let nw = rows.iter().map(|r| name_col(r).len()).max().unwrap().max(3);
+    let mw = rows.iter().map(|r| members_col(r).len()).max().unwrap().max(7);
+    let sw = "available".len();
+    let line = |name: &str, state: &str, members: &str, note: &str| {
+        let s = if state_col {
+            format!("{name:<nw$}  {state:<sw$}  {members:<mw$}  {note}")
+        } else {
+            format!("{name:<nw$}  {members:<mw$}  {note}")
+        };
+        println!("{}", s.trim_end());
+    };
+    line("set", "state", "members", "description");
+    for r in rows {
+        let state = match r.installed {
+            Some(true) => "installed",
+            Some(false) => "available",
+            None => "?",
+        };
+        line(&name_col(r), state, &members_col(r), &note_col(r));
+    }
+}
+
+fn emit_json(all: bool, rows: &[SetRow]) {
+    let v = serde_json::json!({
+        "ok": true,
+        "source": if all { "chain" } else { "installed" },
+        "sets": rows.iter().map(|r| serde_json::json!({
+            "name":              r.name,
+            "description":       r.description,
+            "installed":         r.installed,
+            "member_count":      r.member_count,
+            "members_total":     r.members_total,
+            "members_installed": r.members_installed,
+            "unresolved":        r.unresolved,
+        })).collect::<Vec<_>>(),
+    });
+    println!("{}", serde_json::to_string_pretty(&v).unwrap());
 }
 
 pub fn show(ctx: &Ctx, args: SetShowArgs) -> Result<(), Error> {
@@ -291,6 +425,68 @@ mod tests {
         );
         assert_eq!(Resolution::Unpinned { repo: "Base".into() }.label(), "unpinned @Base");
         assert_eq!(Resolution::Held.label(), "held (no pin in chain)");
+    }
+
+    fn merged(sets: &[(&str, &[&str])]) -> pkg_set::MergedSets {
+        let mut sj = pkg_set::SetsJson::default();
+        for (n, members) in sets {
+            sj.sets.insert(
+                (*n).to_string(),
+                pkg_set::SetEntry {
+                    description: Some(format!("the {n} set")),
+                    members: members.iter().map(|m| (*m).to_string()).collect(),
+                },
+            );
+        }
+        pkg_set::MergedSets::union_chain(&[sj])
+    }
+
+    fn state_of(roots: &[&str], packages: &[&str]) -> Installed {
+        Installed {
+            roots: roots.iter().map(|s| s.to_string()).collect(),
+            packages: packages.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn row_counts_installed_members_of_the_flat_closure() {
+        let m = merged(&[("dev", &["gcc", "+rust"]), ("rust", &["rustc", "cargo"])]);
+        let st = state_of(&["dev"], &["gcc", "cargo"]);
+        let r = row("dev", &m, Some(&st));
+        assert_eq!(r.installed, Some(true));
+        assert_eq!(r.member_count, 2); // direct members: gcc, +rust
+        assert_eq!(r.members_total, 3); // flattened: gcc, rustc, cargo
+        assert_eq!(r.members_installed, Some(2));
+        assert_eq!(members_col(&r), "2/3");
+        assert_eq!(note_col(&r), "the dev set");
+    }
+
+    #[test]
+    fn row_without_state_leaves_membership_unknown() {
+        let m = merged(&[("dev", &["gcc"])]);
+        let r = row("dev", &m, None);
+        assert_eq!(r.installed, None);
+        assert_eq!(r.members_installed, None);
+        assert_eq!(members_col(&r), "1");
+    }
+
+    #[test]
+    fn row_for_a_set_the_chain_no_longer_defines() {
+        let st = state_of(&["ghost"], &[]);
+        let r = row("ghost", &merged(&[("dev", &["gcc"])]), Some(&st));
+        assert_eq!(r.installed, Some(true));
+        assert_eq!(r.members_total, 0);
+        assert_eq!(members_col(&r), "-");
+        assert!(note_col(&r).contains("not defined by any repo"), "{}", note_col(&r));
+    }
+
+    #[test]
+    fn row_reports_an_expansion_error_as_unresolved() {
+        // A dangling nested ref: `dev` names a set no repo defines.
+        let m = merged(&[("dev", &["+missing"])]);
+        let r = row("dev", &m, Some(&state_of(&[], &[])));
+        assert!(r.unresolved.is_some());
+        assert_eq!(members_col(&r), "-");
     }
 
     #[test]

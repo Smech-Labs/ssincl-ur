@@ -121,6 +121,132 @@ fn set_roots(state_root: &std::path::Path, packages: &[&str], sets: &[&str]) {
     state.write_roots(&roots).unwrap();
 }
 
+/// A repo + state pair with `demo` published (libfoo pinned, ghost held) and
+/// libfoo installed. `roots` names the set roots to record.
+fn repo_and_state(tmp: &std::path::Path, roots: &[&str]) -> (std::path::PathBuf, std::path::PathBuf) {
+    let repo = tmp.join("repo");
+    let state = tmp.join("state");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    repo_with_set(&repo);
+    write_sets(&repo, &[("demo", &["libfoo", "ghost"]), ("other", &["libbar"])]);
+    seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0")]);
+    set_roots(&state, &[], roots);
+    (repo, state)
+}
+
+#[test]
+fn list_sets_reports_only_the_installed_sets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = repo_and_state(tmp.path(), &["demo"]);
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "list-sets",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("+demo"), "{s}");
+    // libfoo is installed, ghost is not -> 1 of 2 members.
+    assert!(s.contains("1/2"), "{s}");
+    // `other` is published but not a selection root.
+    assert!(!s.contains("+other"), "{s}");
+}
+
+#[test]
+fn list_sets_all_adds_the_uninstalled_chain_sets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = repo_and_state(tmp.path(), &["demo"]);
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "list-sets", "--all",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let s = String::from_utf8_lossy(&out.stdout);
+    let demo = s.lines().find(|l| l.starts_with("+demo")).unwrap_or_else(|| panic!("{s}"));
+    let other = s.lines().find(|l| l.starts_with("+other")).unwrap_or_else(|| panic!("{s}"));
+    assert!(demo.contains("installed"), "{demo}");
+    assert!(other.contains("available"), "{other}");
+}
+
+#[test]
+fn list_sets_lists_a_root_the_chain_no_longer_defines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = repo_and_state(tmp.path(), &["ghostset"]);
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "list-sets",
+    ]);
+    // A vanished set is reported, not an error and not silently dropped.
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("+ghostset"), "{s}");
+    assert!(s.contains("not defined by any repo"), "{s}");
+}
+
+#[test]
+fn list_sets_json_shapes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = repo_and_state(tmp.path(), &["demo"]);
+    let out = run(&[
+        "--json",
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "list-sets",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["source"], "installed");
+    let sets = v["sets"].as_array().unwrap();
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0]["name"], "demo");
+    assert_eq!(sets[0]["installed"], true);
+    assert_eq!(sets[0]["member_count"], 2);
+    assert_eq!(sets[0]["members_total"], 2);
+    assert_eq!(sets[0]["members_installed"], 1);
+    assert!(sets[0]["unresolved"].is_null());
+
+    let out = run(&[
+        "--json",
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "list-sets", "--all",
+    ]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["source"], "chain");
+    let sets = v["sets"].as_array().unwrap();
+    assert_eq!(sets.len(), 2);
+    let other = sets.iter().find(|s| s["name"] == "other").unwrap();
+    assert_eq!(other["installed"], false);
+    assert_eq!(other["members_installed"], 0);
+}
+
+#[test]
+fn list_sets_with_no_roots_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = repo_and_state(tmp.path(), &[]);
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "list-sets",
+    ]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("(no sets installed)"));
+
+    let out = run(&[
+        "--json",
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "list-sets",
+    ]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["ok"], true);
+    assert!(v["sets"].as_array().unwrap().is_empty());
+}
+
 #[test]
 fn autoremove_dry_run_orphans_the_unrooted_package() {
     let tmp = tempfile::tempdir().unwrap();
