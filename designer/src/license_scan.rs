@@ -421,6 +421,11 @@ impl LicenseScanClient {
                             verification: pkg_fetch::Verification::KnownSha256 { sha256 },
                             destination: &tmp,
                             max_bytes: None,
+                            // KnownSha256 pins the bytes, so a redirect
+                            // cannot substitute them. Enforcing a host
+                            // policy here is designer's call to make once
+                            // it threads policy.toml through.
+                            allowed_hosts: None,
                         });
                         let walk = fetch_result
                             .map_err(|e| Error::LicenseScan(format!("fetch {url}: {e}")))

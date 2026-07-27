@@ -71,6 +71,16 @@ pub struct FetchRequest<'a> {
     /// this path.
     pub destination: &'a Path,
     pub max_bytes: Option<u64>,
+    /// Hosts this request may talk to. `None` means no policy: every
+    /// URL is fetched and redirects go wherever the server points,
+    /// which is only safe when the verification mode itself pins the
+    /// bytes. `Some(list)` makes pkg-fetch enforce the policy rather
+    /// than trusting the caller to have pre-checked -- the request URL
+    /// and, critically, the URL each response actually ended up at
+    /// after redirects must both be in `list`. Applies to the sibling
+    /// `.sha256` / `SHA256SUMS` probes and the detached-signature
+    /// fetch too, since those feed the verification decision.
+    pub allowed_hosts: Option<&'a [String]>,
 }
 
 #[derive(Debug, Clone)]
@@ -141,14 +151,23 @@ pub fn fetch(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
         let mut tee: Option<Vec<u8>> =
             matches!(req.verification, Verification::GpgSig { .. }).then(Vec::new);
         let inner = (|| -> Result<(String, u64, VerificationOutcome), Error> {
-            let (sha256, size) = stream_into(file, req.url, max_bytes, tee.as_mut())?;
+            let (sha256, size) =
+                stream_into(file, req.url, max_bytes, tee.as_mut(), req.allowed_hosts)?;
             let outcome = match &req.verification {
                 Verification::KnownSha256 { sha256: expected } => {
                     verify_known(expected, &sha256, "operator")?
                 }
-                Verification::Auto => verify_auto(req.url, &sha256, max_bytes)?,
+                Verification::Auto => {
+                    verify_auto(req.url, &sha256, max_bytes, req.allowed_hosts)?
+                }
                 Verification::GpgSig { sig_url, keyring } => {
-                    verify_gpg_sig(sig_url, keyring, tee.as_deref().unwrap_or(&[]), max_bytes)?
+                    verify_gpg_sig(
+                        sig_url,
+                        keyring,
+                        tee.as_deref().unwrap_or(&[]),
+                        max_bytes,
+                        req.allowed_hosts,
+                    )?
                 }
                 Verification::None => VerificationOutcome::NotVerified,
             };
@@ -182,8 +201,9 @@ fn stream_into(
     url: &str,
     max_bytes: u64,
     mut tee: Option<&mut Vec<u8>>,
+    allowed_hosts: Option<&[String]>,
 ) -> Result<(String, u64), Error> {
-    let mut reader: Box<dyn Read> = open_url_for_read(url)?;
+    let mut reader: Box<dyn Read> = open_url_for_read(url, allowed_hosts)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut total: u64 = 0;
@@ -211,9 +231,10 @@ fn stream_into(
     Ok((sha256, total))
 }
 
-fn open_url_for_read(url: &str) -> Result<Box<dyn Read>, Error> {
+fn open_url_for_read(url: &str, allowed_hosts: Option<&[String]>) -> Result<Box<dyn Read>, Error> {
     match scheme_of(url)? {
         "http" | "https" => {
+            check_host(url, allowed_hosts)?;
             let agent = ureq::AgentBuilder::new()
                 .timeout_read(std::time::Duration::from_secs(DEFAULT_READ_TIMEOUT_SECS))
                 .build();
@@ -221,6 +242,7 @@ fn open_url_for_read(url: &str) -> Result<Box<dyn Read>, Error> {
                 .get(url)
                 .call()
                 .map_err(|e| Error::Http(e.to_string()))?;
+            check_final_host(&resp, allowed_hosts)?;
             Ok(Box::new(resp.into_reader()))
         }
         "file" => {
@@ -278,14 +300,19 @@ fn verify_known(
     }
 }
 
-fn verify_auto(url: &str, actual: &str, max_bytes: u64) -> Result<VerificationOutcome, Error> {
+fn verify_auto(
+    url: &str,
+    actual: &str,
+    max_bytes: u64,
+    allowed_hosts: Option<&[String]>,
+) -> Result<VerificationOutcome, Error> {
     // Try `<url>.sha256` first -- some upstreams ship a single-line
     // hex of just our file. Then fall back to a sibling `SHA256SUMS`
     // (or `sha256sums`) listing many files; we look up our filename.
     // GPG is NOT part of this chain -- the per-recipe pubkey lives
     // on the caller side and routes through Verification::GpgSig.
     let sha256_url = format!("{url}.sha256");
-    if let Some(hex) = try_fetch_text(&sha256_url, max_bytes)? {
+    if let Some(hex) = try_fetch_text(&sha256_url, max_bytes, allowed_hosts)? {
         // Accept either `<hex>` or `<hex>  <filename>` (GNU coreutils
         // sha256sum output).
         let candidate = hex.split_ascii_whitespace().next().unwrap_or("").trim();
@@ -304,7 +331,7 @@ fn verify_auto(url: &str, actual: &str, max_bytes: u64) -> Result<VerificationOu
     };
     for sums_name in &["SHA256SUMS", "sha256sums"] {
         let sums_url = format!("{parent_url}/{sums_name}");
-        if let Some(body) = try_fetch_text(&sums_url, max_bytes)? {
+        if let Some(body) = try_fetch_text(&sums_url, max_bytes, allowed_hosts)? {
             if let Some(hex) = lookup_in_sha256sums(&body, &filename) {
                 return verify_known(&hex, actual, "sha256sums");
             }
@@ -333,11 +360,12 @@ fn verify_gpg_sig(
     keyring: &Path,
     data: &[u8],
     max_bytes: u64,
+    allowed_hosts: Option<&[String]>,
 ) -> Result<VerificationOutcome, Error> {
     use pgp::composed::{Deserializable, StandaloneSignature};
     use pgp::types::PublicKeyTrait;
 
-    let sig_bytes = match try_fetch_bytes(sig_url, max_bytes)? {
+    let sig_bytes = match try_fetch_bytes(sig_url, max_bytes, allowed_hosts)? {
         Some(b) => b,
         None => {
             return Err(Error::GpgSignatureInvalid {
@@ -473,14 +501,20 @@ fn load_keyring(path: &Path) -> Result<Vec<pgp::composed::SignedPublicKey>, Erro
     Ok(out)
 }
 
-fn try_fetch_bytes(url: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, Error> {
+fn try_fetch_bytes(
+    url: &str,
+    max_bytes: u64,
+    allowed_hosts: Option<&[String]>,
+) -> Result<Option<Vec<u8>>, Error> {
     match scheme_of(url)? {
         "http" | "https" => {
+            check_host(url, allowed_hosts)?;
             let agent = ureq::AgentBuilder::new()
                 .timeout_read(std::time::Duration::from_secs(DEFAULT_READ_TIMEOUT_SECS))
                 .build();
             match agent.get(url).call() {
                 Ok(resp) => {
+                    check_final_host(&resp, allowed_hosts)?;
                     let mut reader = resp.into_reader().take(max_bytes);
                     let mut buf = Vec::new();
                     reader.read_to_end(&mut buf)?;
@@ -502,14 +536,20 @@ fn try_fetch_bytes(url: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, Error> 
     }
 }
 
-fn try_fetch_text(url: &str, max_bytes: u64) -> Result<Option<String>, Error> {
+fn try_fetch_text(
+    url: &str,
+    max_bytes: u64,
+    allowed_hosts: Option<&[String]>,
+) -> Result<Option<String>, Error> {
     match scheme_of(url)? {
         "http" | "https" => {
+            check_host(url, allowed_hosts)?;
             let agent = ureq::AgentBuilder::new()
                 .timeout_read(std::time::Duration::from_secs(DEFAULT_READ_TIMEOUT_SECS))
                 .build();
             match agent.get(url).call() {
                 Ok(resp) => {
+                    check_final_host(&resp, allowed_hosts)?;
                     let mut reader = resp.into_reader().take(max_bytes);
                     let mut buf = String::new();
                     reader.read_to_string(&mut buf)?;
@@ -572,6 +612,31 @@ fn split_url_filename(url: &str) -> Option<(String, String)> {
 /// policy lives) and decides whether a `NotVerified` outcome is
 /// acceptable. pkg-fetch never enforces this itself -- the caller
 /// owns the policy decision.
+/// Enforce a request-URL host policy. No-op when the caller set no
+/// policy.
+fn check_host(url: &str, allowed: Option<&[String]>) -> Result<(), Error> {
+    let Some(list) = allowed else { return Ok(()) };
+    let host = url_host(url)?;
+    if list.iter().any(|h| h == &host) {
+        return Ok(());
+    }
+    Err(Error::HostNotAllowed { host })
+}
+
+/// The same policy against the URL the response actually came from.
+/// ureq follows up to five redirects by default and re-applies no
+/// caller policy on the way, so without this a host on the allow-list
+/// can 30x a request onto an attacker's host and the bytes would be
+/// streamed, hashed and committed as if they came from the host that
+/// was checked. Runs before the body is read, so nothing from a
+/// disallowed host is ever consumed.
+fn check_final_host(resp: &ureq::Response, allowed: Option<&[String]>) -> Result<(), Error> {
+    if allowed.is_none() {
+        return Ok(());
+    }
+    check_host(resp.get_url(), allowed)
+}
+
 pub fn host_allowed(url: &str, allowed: &[String]) -> Result<bool, Error> {
     let host = url_host(url)?;
     Ok(allowed.iter().any(|h| h == &host))
@@ -625,6 +690,7 @@ mod tests {
             },
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let result = fetch(&req).unwrap();
         assert_eq!(result.sha256, sha256_hex(body));
@@ -649,6 +715,7 @@ mod tests {
             verification: Verification::KnownSha256 { sha256: &wrong },
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::Sha256Mismatch { .. }), "got {err:?}");
@@ -676,6 +743,7 @@ mod tests {
             verification: Verification::KnownSha256 { sha256: "not hex" },
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::BadSha256Hex(_)), "got {err:?}");
@@ -693,6 +761,7 @@ mod tests {
             verification: Verification::None,
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let r = fetch(&req).unwrap();
         assert_eq!(r.verification, VerificationOutcome::NotVerified);
@@ -712,6 +781,7 @@ mod tests {
             verification: Verification::Auto,
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let r = fetch(&req).unwrap();
         match &r.verification {
@@ -741,6 +811,7 @@ mod tests {
             verification: Verification::Auto,
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let r = fetch(&req).unwrap();
         match &r.verification {
@@ -761,6 +832,7 @@ mod tests {
             verification: Verification::Auto,
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
         match err {
@@ -807,6 +879,135 @@ mod tests {
         base
     }
 
+    /// One-shot HTTP server bound to `bind_ip` that answers every
+    /// request with a 302 to `location`. Paired with `stub_http_on` to
+    /// build a cross-host redirect entirely on loopback: 127.0.0.0/8 is
+    /// all local, so 127.0.0.1 and 127.0.0.2 are two distinct host
+    /// strings with no DNS involved.
+    fn stub_redirect(bind_ip: &str, location: String) -> String {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind(format!("{bind_ip}:0")).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let Ok((mut sock, _)) = listener.accept() else { return };
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(sock.try_clone().unwrap()).read_line(&mut line);
+            let head = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = sock.write_all(head.as_bytes());
+        });
+        base
+    }
+
+    fn stub_http_on(bind_ip: &str, body: &'static [u8]) -> String {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind(format!("{bind_ip}:0")).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let Ok((mut sock, _)) = listener.accept() else { return };
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(sock.try_clone().unwrap()).read_line(&mut line);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = sock.write_all(head.as_bytes());
+            let _ = sock.write_all(body);
+        });
+        base
+    }
+
+    /// The blocker: a host on the allow-list 30x-es onto one that is
+    /// not, and pre-fix the bytes were streamed, hashed and committed
+    /// as if they had come from the host the caller checked.
+    #[test]
+    fn redirect_off_the_allowed_host_is_refused() {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest.bin");
+        let attacker = stub_http_on("127.0.0.2", b"attacker bytes\n");
+        let trusted = stub_redirect("127.0.0.1", format!("{attacker}/final.bin"));
+        let allowed = vec!["127.0.0.1".to_string()];
+
+        let url = format!("{trusted}/start.bin");
+        let req = FetchRequest {
+            url: &url,
+            verification: Verification::None,
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: Some(&allowed),
+        };
+        match fetch(&req) {
+            Err(Error::HostNotAllowed { host }) => assert_eq!(host, "127.0.0.2"),
+            other => panic!("expected HostNotAllowed, got {other:?}"),
+        }
+        assert!(!dest.exists(), "refused bytes must not land at destination");
+    }
+
+    /// Same redirect, with the destination host on the list -- the
+    /// policy gates the hop, it does not ban redirecting.
+    #[test]
+    fn redirect_to_an_allowed_host_is_accepted() {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest.bin");
+        let mirror = stub_http_on("127.0.0.2", b"mirror bytes\n");
+        let trusted = stub_redirect("127.0.0.1", format!("{mirror}/final.bin"));
+        let allowed = vec!["127.0.0.1".to_string(), "127.0.0.2".to_string()];
+
+        let url = format!("{trusted}/start.bin");
+        let req = FetchRequest {
+            url: &url,
+            verification: Verification::None,
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: Some(&allowed),
+        };
+        let out = fetch(&req).expect("both hops are allowed");
+        assert_eq!(out.size, 13);
+        assert!(dest.exists());
+    }
+
+    /// With no policy the crate does not invent one -- the caller owns
+    /// that decision, and this is the documented `None` behaviour.
+    #[test]
+    fn redirect_is_unrestricted_when_no_policy_is_set() {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest.bin");
+        let elsewhere = stub_http_on("127.0.0.2", b"elsewhere\n");
+        let trusted = stub_redirect("127.0.0.1", format!("{elsewhere}/final.bin"));
+
+        let url = format!("{trusted}/start.bin");
+        let req = FetchRequest {
+            url: &url,
+            verification: Verification::None,
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: None,
+        };
+        fetch(&req).expect("no policy, no enforcement");
+        assert!(dest.exists());
+    }
+
+    /// The request URL itself is checked too, so pkg-fetch enforces the
+    /// policy rather than trusting the caller ran `host_allowed` first.
+    #[test]
+    fn request_url_off_the_allowed_host_is_refused_before_connecting() {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest.bin");
+        let allowed = vec!["example.invalid".to_string()];
+        let req = FetchRequest {
+            url: "http://127.0.0.1:1/never-connected",
+            verification: Verification::None,
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: Some(&allowed),
+        };
+        match fetch(&req) {
+            Err(Error::HostNotAllowed { host }) => assert_eq!(host, "127.0.0.1"),
+            other => panic!("expected HostNotAllowed, got {other:?}"),
+        }
+    }
+
     /// An object store that denies listing answers a missing sibling
     /// with 403, not 404 (crates.io's S3 bucket). The Auto probe must
     /// read that as "absent" and keep going to the actionable
@@ -830,6 +1031,7 @@ mod tests {
             verification: Verification::Auto,
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         match fetch(&req).unwrap_err() {
             Error::VerificationFailed { reason } => {
@@ -858,6 +1060,7 @@ mod tests {
             verification: Verification::Auto,
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         match fetch(&req).unwrap().verification {
             VerificationOutcome::Verified { method, .. } => assert_eq!(method, "sibling_sha256"),
@@ -948,6 +1151,7 @@ mod tests {
             },
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let r = fetch(&req).unwrap();
         match &r.verification {
@@ -992,6 +1196,7 @@ mod tests {
             },
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::GpgKeyMissing), "got {err:?}");
@@ -1027,6 +1232,7 @@ mod tests {
             },
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::GpgKeyMissing), "got {err:?}");
@@ -1053,6 +1259,7 @@ mod tests {
             },
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
         assert!(
@@ -1083,6 +1290,7 @@ mod tests {
             },
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::GpgKeyringEmpty { .. }), "got {err:?}");
@@ -1115,6 +1323,7 @@ mod tests {
             },
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let r = fetch(&req).unwrap();
         match &r.verification {
@@ -1191,6 +1400,7 @@ mod tests {
             verification: Verification::None,
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::UnsupportedScheme(_)), "got {err:?}");
@@ -1205,6 +1415,7 @@ mod tests {
             verification: Verification::None,
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::InvalidUrl(_, _)), "got {err:?}");
@@ -1222,6 +1433,7 @@ mod tests {
             verification: Verification::None,
             destination: &dest,
             max_bytes: Some(8),
+            allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::Http(_)), "got {err:?}");
@@ -1301,6 +1513,7 @@ mod tests {
             verification: Verification::None,
             destination: &dest,
             max_bytes: Some(body.len() as u64),
+            allowed_hosts: None,
         };
         let r = fetch(&req).unwrap();
         assert_eq!(r.size, body.len() as u64);
@@ -1320,6 +1533,7 @@ mod tests {
             verification: Verification::KnownSha256 { sha256: &bad },
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::BadSha256Hex(_)), "got {err:?}");
@@ -1340,6 +1554,7 @@ mod tests {
             verification: Verification::Auto,
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "got {err:?}");
@@ -1368,6 +1583,7 @@ mod tests {
             },
             destination: &dest,
             max_bytes: None,
+            allowed_hosts: None,
         };
         let err = fetch(&req).unwrap_err();
         assert!(matches!(err, Error::Io(_)), "got {err:?}");

@@ -2,8 +2,66 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-fetch.md"
 progress_pct = 65
-last_updated = "2026-07-10"
+last_updated = "2026-07-27"
 notes = """
+2026-07-27 (review sweep, BLOCKER): pkg-fetch can now enforce an
+allowed-hosts policy itself, including across redirects. Pre-fix,
+open_url_for_read / try_fetch_bytes / try_fetch_text each built a bare
+ureq::AgentBuilder with no redirect limit and no host callback. ureq
+2.12 follows up to 5 redirects by default and re-applies no caller
+policy on the way. host_allowed was a pure helper the caller could run
+against the REQUEST url; nothing re-checked the FINAL url. So in the
+exact trust model docs/components/pkg-fetch.md recommends as safe --
+caller checks the host, then fetches with Verification::None because it
+trusts that host -- a server on the allowed host could 30x onto an
+attacker host and pkg-fetch would stream, hash and commit those bytes,
+reporting NotVerified (honest) but attributable in the caller's model
+to the host that was checked. KnownSha256/GpgSig callers were never
+exposed to a false positive (the pinned hash or signature still has to
+match), so the sharp edge was None + host_allowed. The crate's own
+CLAUDE.md already named this gap; the authoritative component doc
+stated the invariant present-tense with no caveat.
+
+New FetchRequest.allowed_hosts: Option<&[String]>. None keeps today's
+behaviour exactly (documented as such: no policy, redirects go where
+the server points). Some(list) makes pkg-fetch enforce, checking both
+the request URL before connecting and ureq's Response::get_url() --
+the URL the response actually came from -- before a single body byte is
+read. Applies to the sibling .sha256 / SHA256SUMS probes and the
+detached-signature fetch too, since those feed the verification
+decision. Reuses the previously-dead Error::HostNotAllowed variant.
+
+Deliberate scoping: this gates the BYTES, not the request. ureq still
+issues the redirected request to the disallowed host before we see
+get_url(), so that host learns the request was made. Stopping earlier
+means .redirects(0) plus hand-rolled Location resolution (relative-URL
+joining, per-3xx method rules, hop caps) -- reimplementing ureq's loop
+for an info leak to a host that, in this threat model, is being pointed
+at by an already-compromised trusted server that necessarily saw the
+request first. Not worth the new bug surface. Recorded here so the
+choice is visible rather than assumed.
+
+Four tests, built on two loopback stubs -- 127.0.0.0/8 is all local, so
+127.0.0.1 and 127.0.0.2 are two distinct host strings with no DNS
+involved: the cross-host redirect is refused with the destination left
+absent, an allowed-list-covered redirect still succeeds (the policy
+gates the hop, it does not ban redirecting), no policy means no
+enforcement, and an off-list request URL is refused before connecting.
+The refusal test was confirmed to fail pre-fix -- it returned
+Ok(FetchResult { size: 15, verification: NotVerified }) with the
+attacker's bytes at the destination.
+
+designer's three FetchRequest literals pass allowed_hosts: None to keep
+compiling. Wiring the real list from data/designer/upstream/policy.toml
+is designer-lane work and is marked with a TODO at the recipe_gen call
+site, where VerifyMode::None makes it matter most.
+
+Not done here: docs/components/pkg-fetch.md still describes the
+invariant as enforced "at the call site via host_allowed", which is now
+the weaker of the two options the crate offers, and its status header
+still says GPG is deferred (the MAJOR from the same review). Both are
+docs/ edits, batched for the doc pass.
+
 2026-07-10: VerificationOutcome::Verified gains sig_created (RFC3339 signature-creation time, read from the signature packet's creation-time subpacket; None for the sha256-based methods). This is the pin-time provenance designer records as a source-signature attestation -- see docs/design/upstream-signature-attestation.md. Build path unchanged. Still 30 tests; the gpg happy-path now also asserts sig_created is present.
 
 2026-06-27: All four verification modes are fully implemented in src/lib.rs: KnownSha256, Auto (sibling .sha256 + SHA256SUMS lookup), GpgSig (rpgp, ASCII-armored + binary, single-file or directory keyring, revocation + expiration checks), and None. Atomic write is routed through repo_layout::atomic_write_streamed. The test suite has 30 tests covering happy paths, tamper detection, error surfaces, and boundary conditions; 2026-06-15 cargo-mutants pass shows 100% kill rate (65/75 caught, 6 unviable, 4 equivalent). Gaps to MVP: no fuzz target for the SHA256SUMS line parser, no retry on transient HTTP errors, and GitHub release-asset probing in Auto mode is not separately validated. The current phase=scaffolded at 35% predates GpgSig landing and is inaccurate.

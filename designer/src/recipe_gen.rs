@@ -165,6 +165,11 @@ pub fn fetch_and_write_stub(
         verification,
         destination: &work_path,
         max_bytes: None,
+        // TODO(designer): pass the allowed-hosts list from
+        // data/designer/upstream/policy.toml. It matters most for
+        // VerifyMode::None, where nothing else pins the bytes and a
+        // redirect off the checked host is otherwise invisible.
+        allowed_hosts: None,
     });
     let _ = std::fs::remove_file(&work_path);
     if let Some(p) = staged_pubkey_path.as_ref() {
@@ -270,6 +275,7 @@ pub fn reverify_source(
         },
         destination: &work_path,
         max_bytes: None,
+        allowed_hosts: None,
     });
     let _ = std::fs::remove_file(&work_path);
     let fetched = result.map_err(|e| Error::ConfigInvalid {
