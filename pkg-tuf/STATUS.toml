@@ -2,8 +2,31 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tuf.md"
 progress_pct = 95
-last_updated = "2026-06-14"
+last_updated = "2026-07-27"
 notes = """
+2026-07-27 (review sweep, BLOCKER): verify_role now enforces the TUF
+spec 5.7 keyid binding -- for every keyid a role declares, re-derive
+keyid_for(root.keys[kid]) and reject the role if it does not equal the
+label. Pre-fix, the keyid -> key binding was enforced only on the write
+path (Signer::new, enroll) and never on the verify path, and the
+per-signature dedup set counted sig.keyid *label strings*. One physical
+Ed25519 key registered under two labels, with its single signature
+attached twice (once per label), therefore counted twice and satisfied
+threshold = 2. Applies to every role including root self-verification
+and root rotation (verify_root_self / verify_root_rotation are thin
+wrappers over verify_role), so it weakened root custody, not just
+targets/snapshot/timestamp. New Error::KeyidMismatch { role, keyid,
+derived }. Four regression tests in tests/threshold.rs: in-memory
+alias, alias after a JSON round trip (Signed::parse must not launder
+it), a keyid naming the wrong key at threshold 1 (the binding is
+checked for its own sake, not just as an anti-aliasing measure), and
+root self-verification with an aliased root key. Not a flag day: every
+live root under /data/repo (12 repos) already carries canonical
+keyids, since all producers go through enroll/Signer::keyid.
+tests/duplicate_keys.rs was the nearest existing coverage and does not
+overlap -- it guards JSON-object-level duplicate *literal* keys, a
+parse-ambiguity concern, not the semantic two-labels-one-key shape.
+
 2026-06-14 (mutation pass): cargo mutants -p pkg-tuf, 244 mutants ->
 215 caught / 4 missed / 25 unviable (98.2%). All 4 survivors were in
 de.rs's duplicate-key visitors. Killed the one that is observable:

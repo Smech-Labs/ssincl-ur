@@ -49,6 +49,15 @@ pub enum Error {
     #[error("role {role} references unknown keyid {keyid}")]
     UnknownKeyid { role: &'static str, keyid: String },
 
+    #[error(
+        "keyid {keyid} in role {role} does not name the key stored under it (key derives to {derived})"
+    )]
+    KeyidMismatch {
+        role: &'static str,
+        keyid: String,
+        derived: String,
+    },
+
     #[error("invalid expires timestamp: {0}")]
     InvalidExpires(String),
 

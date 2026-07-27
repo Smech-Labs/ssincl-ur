@@ -78,10 +78,21 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
                 keyid: kid.clone(),
             });
         }
-        if !root.keys.contains_key(kid) {
+        let Some(key) = root.keys.get(kid) else {
             return Err(Error::UnknownKeyid {
                 role: role_name.as_str(),
                 keyid: kid.clone(),
+            });
+        };
+        // TUF spec 5.7: a keyid *is* the digest of the key it names. Without
+        // re-deriving it here, two labels can alias one physical key and a
+        // single private key satisfies a threshold meant for N signers.
+        let derived = keyid_for(key)?;
+        if derived != *kid {
+            return Err(Error::KeyidMismatch {
+                role: role_name.as_str(),
+                keyid: kid.clone(),
+                derived,
             });
         }
         allowed.insert(kid.as_str());
