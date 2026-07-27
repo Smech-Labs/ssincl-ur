@@ -47,7 +47,7 @@ const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --ani
        upstream-watcher import-curation FILE [--state-root DIR]
        upstream-watcher list   [--state watched|unwatchable|disabled] [--state-root DIR]
        upstream-watcher disable --recipe NAME --reason STR [--state-root DIR]
-       upstream-watcher assign  --recipe NAME (--github OWNER/REPO | --anitya PKG [--distro NAME] | --index URL [--pattern RE]) [--track PREDICATE] [--state-root DIR]
+       upstream-watcher assign  --recipe NAME (--github OWNER/REPO | --anitya PKG [--distro NAME] | --index URL [--pattern RE]) [--track PREDICATE] [--pack LUA] [--unpack LUA] [--state-root DIR]
 
 poll runs one read-only poll of an upstream and reports what it
 observed, printing the recipe.toml bump a new version would produce
@@ -483,6 +483,7 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
         upstream_note: config.source_kind.provenance(),
         track: None,
         pack: None,
+        unpack: None,
         config,
         origin: "upstream-watcher".to_string(),
         cause: None,
@@ -781,6 +782,7 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
         upstream_note,
         track,
         pack: None,
+        unpack: None,
         config,
         origin: opts.origin.clone(),
         cause: opts.cause.clone(),
@@ -1105,12 +1107,27 @@ fn assign_cmd(args: &[String]) -> Result<(), Failure> {
             ));
         }
     };
+    // Version pack/unpack: the url spells the version differently from
+    // the way upstream reports it (7-zip publishes 26.02 as `7z2602`).
+    // Either direction may be set alone.
+    let pack = one_flag(&rest, "--pack")?;
+    let unpack = one_flag(&rest, "--unpack")?;
+    for (flag, snippet) in [("--pack", &pack), ("--unpack", &unpack)] {
+        if let Some(s) = snippet {
+            upstream_watcher::validate_lua(s)
+                .map_err(|e| Failure::Usage(format!("{flag} {s:?}: {e}")))?;
+        }
+    }
     let db = open_db(&state_root)?;
     if db.get(&name).map_err(runtime)?.is_none() {
         return Err(Failure::Runtime(format!("no upstream named {name:?}")));
     }
     db.set_backend(&name, backend, Some(&param), extra.as_deref(), track.as_deref())
         .map_err(runtime)?;
+    if pack.is_some() || unpack.is_some() {
+        db.set_transforms(&name, pack.as_deref(), unpack.as_deref())
+            .map_err(runtime)?;
+    }
     println!("assigned {name}: {backend} {param}");
     Ok(())
 }

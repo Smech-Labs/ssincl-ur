@@ -467,6 +467,7 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
         upstream_note: source_kind.provenance(),
         track,
         pack,
+        unpack: row.unpack.clone(),
         config: WatchConfig {
             source_kind,
             upstream_url,

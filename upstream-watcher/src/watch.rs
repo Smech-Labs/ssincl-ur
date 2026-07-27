@@ -144,7 +144,9 @@ pub fn submit_once_store(
     handoff_to: &dyn DesignerHandoff,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Outcome, Error> {
-    let Some(observed) = poll_once_store(&entry.config, fetcher, store)? else {
+    let Some(observed) =
+        poll_once_unpacked(&entry.config, entry.unpack.as_deref(), fetcher, store)?
+    else {
         return Ok(Outcome::Unchanged);
     };
     submit_observed_store(entry, observed, store, fetcher, bytes, handoff_to, None, progress)
@@ -1169,14 +1171,35 @@ pub fn poll_once_store(
     fetcher: &dyn Fetcher,
     store: &dyn LastSeenStore,
 ) -> Result<Option<NewVersion>, Error> {
+    poll_once_unpacked(config, None, fetcher, store)
+}
+
+/// [`poll_once_store`] with the entry's version `unpack` snippet.
+///
+/// The transform runs BEFORE the last-seen comparison, so every later
+/// stage -- last-seen, the track predicate, the bump planner -- works in
+/// the recipe's dotted terms. Unpacking later would compare a dotted
+/// last-seen against a packed observation and report a new version on
+/// every single poll.
+fn poll_once_unpacked(
+    config: &WatchConfig,
+    unpack: Option<&str>,
+    fetcher: &dyn Fetcher,
+    store: &dyn LastSeenStore,
+) -> Result<Option<NewVersion>, Error> {
     let name = upstream_name(config)?;
     let prior = store.last_seen(name)?;
-    let observed = poll_source(
+    let mut observed = poll_source(
         &config.source_kind,
         &config.upstream_url,
         &config.recipe_dir,
         fetcher,
     )?;
+    if let (Some(snippet), Some(v)) = (unpack, observed.as_mut()) {
+        v.raw = crate::lua::eval_transform(snippet, &v.raw).map_err(|message| Error::Track {
+            message: format!("version unpack {snippet:?} on {}: {message}", v.raw),
+        })?;
+    }
     Ok(filter_new(prior.as_deref(), observed))
 }
 
@@ -1705,6 +1728,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             upstream_note: "https://github.com/owner/repo (releases)".into(),
             track: None,
             pack: None,
+            unpack: None,
             config: github_cfg(base),
             origin: "upstream-watcher".into(),
             cause: None,
@@ -1781,6 +1805,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             upstream_note: "https://crates.io/crates/foo".into(),
             track: None,
             pack: None,
+            unpack: None,
             config: cfg,
             origin: "upstream-watcher".into(),
             cause: None,
@@ -1845,6 +1870,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             upstream_note: "https://github.com/sofar/ca-trust (releases)".into(),
             track: None,
             pack: None,
+            unpack: None,
             config: WatchConfig {
                 source_kind: SourceKind::GithubReleases {
                     repo: "sofar/ca-trust".into(),
@@ -1964,6 +1990,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             upstream_note: "n".into(),
             track: None,
             pack: None,
+            unpack: None,
             config: WatchConfig {
                 source_kind: SourceKind::ReleaseMonitoringOrg {
                     distro: "Fedora".into(),
@@ -2021,6 +2048,60 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             panic!("expected Submitted");
         };
         assert!(flag.is_none());
+    }
+
+    /// 7-zip publishes 26.02 as `7z2602-src.tar.xz`, so the listing
+    /// backend observes "2602". The unpack snippet turns that into the
+    /// dotted form BEFORE last-seen is compared -- otherwise a dotted
+    /// last-seen never matches a packed observation and every poll
+    /// reports a new version forever.
+    #[test]
+    fn unpack_converts_the_observed_version_before_the_last_seen_compare() {
+        let dir = tempdir().unwrap();
+        let cfg = WatchConfig {
+            source_kind: SourceKind::FtpIndex {
+                url: "https://7-zip.org/a/".into(),
+                version_regex: r"7z([0-9]{4})-src\.tar\.xz".into(),
+            },
+            upstream_url: "https://7-zip.org/a/".into(),
+            recipe_dir: dir.path().join("p7zip"),
+            state_root: dir.path().join("state"),
+            poll_interval: Duration::from_secs(60),
+        };
+        let unpack = "local n = v.major; return string.format('%d.%02d', n // 100, n % 100)";
+        let listing = r#"<a href="7z2301-src.tar.xz">x</a> <a href="7z2602-src.tar.xz">x</a>"#;
+        let store = FileStore::new(&cfg.state_root);
+
+        let v = poll_once_unpacked(&cfg, Some(unpack), &MockFetcher::new(200, listing), &store)
+            .unwrap()
+            .unwrap();
+        assert_eq!(v.raw, "26.02");
+
+        // Record it the way a successful submit would, then re-poll:
+        // the packed observation must now read as unchanged.
+        store.set_last_seen("p7zip", "26.02").unwrap();
+        let again =
+            poll_once_unpacked(&cfg, Some(unpack), &MockFetcher::new(200, listing), &store).unwrap();
+        assert_eq!(again, None, "dotted last-seen must match the unpacked poll");
+    }
+
+    #[test]
+    fn a_broken_unpack_snippet_surfaces_rather_than_silently_passing_through() {
+        let dir = tempdir().unwrap();
+        let cfg = WatchConfig {
+            source_kind: SourceKind::FtpIndex {
+                url: "https://x/".into(),
+                version_regex: r"7z([0-9]{4})-src\.tar\.xz".into(),
+            },
+            upstream_url: "https://x/".into(),
+            recipe_dir: dir.path().join("p7zip"),
+            state_root: dir.path().join("state"),
+            poll_interval: Duration::from_secs(60),
+        };
+        let store = FileStore::new(&cfg.state_root);
+        let f = MockFetcher::new(200, r#"<a href="7z2602-src.tar.xz">x</a>"#);
+        let err = poll_once_unpacked(&cfg, Some("return nosuchglobal.x"), &f, &store).unwrap_err();
+        assert!(matches!(err, Error::Track { .. }), "{err:?}");
     }
 
     /// A row that cannot be built into a poll spec must come back as

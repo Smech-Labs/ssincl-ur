@@ -88,6 +88,13 @@ pub struct WatchEntry {
     /// -> `3530200`) so the bump url deriver can rewrite it. A validated
     /// snippet string; `None` for the dotted-url majority.
     pub pack: Option<String>,
+    /// The reverse of [`WatchEntry::pack`]: a Lua snippet turning the
+    /// packed form an upstream REPORTS into the dotted form the recipe
+    /// carries (7-zip publishes 26.02 as `7z2602`, so the listing yields
+    /// `2602`). Applied to the observed version before anything else
+    /// sees it -- last-seen, the track predicate and the bump planner
+    /// all work in dotted terms. `None` for the dotted majority.
+    pub unpack: Option<String>,
     pub config: WatchConfig,
     /// Designer `origin` for filed candidates. "upstream-watcher" for the
     /// watch loop; the on-demand `bump` subcommand overrides it (e.g.
@@ -300,6 +307,7 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
             // The watch-config file format does not carry pack/unpack;
             // the live path is the DB (reconcile from the registry).
             pack: None,
+            unpack: None,
             config: WatchConfig {
                 source_kind,
                 upstream_url,

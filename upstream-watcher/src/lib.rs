@@ -50,6 +50,10 @@ pub use state::{
     store as store_state,
 };
 pub use track::Track;
+/// Compile-check a per-recipe Lua snippet (track predicate, version
+/// pack/unpack) without running it, so the CLI rejects a bad one at
+/// assign time rather than on the next poll.
+pub use lua::validate as validate_lua;
 pub use version::NewVersion;
 pub use branch::BranchEvidence;
 pub use watch::{

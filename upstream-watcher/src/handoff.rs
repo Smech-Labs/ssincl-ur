@@ -228,10 +228,16 @@ impl DesignerHandoff for McpHandoff {
         client
             .initialize("upstream-watcher", env!("CARGO_PKG_VERSION"))
             .map_err(|e| handoff_err(format!("initialize: {e}")))?;
-        client
-            .tool_call("closure_resume", json!({ "name": closure }))
-            .map_err(|e| handoff_err(format!("closure_resume: {e}")))?;
-        Ok(())
+        match client.tool_call("closure_resume", json!({ "name": closure })) {
+            Ok(_) => Ok(()),
+            // Resume is a "leave nothing paused" guarantee, not a state
+            // transition we need to own: designer rejects resuming a
+            // closure that is not paused, which is the very state we
+            // wanted. Treating that as failure parked the whole rust-root
+            // lane on a red row every pass.
+            Err(e) if already_running(&e.to_string()) => Ok(()),
+            Err(e) => Err(handoff_err(format!("closure_resume: {e}"))),
+        }
     }
 }
 
@@ -281,6 +287,20 @@ fn handoff_err(message: impl Into<String>) -> Error {
     Error::Handoff {
         message: message.into(),
     }
+}
+
+/// Does this `closure_resume` failure mean "the closure is already not
+/// paused"? Designer answers with a state-precondition message naming
+/// the states it would have accepted: `closure "common-bumps" not found
+/// or not in ["paused"]`.
+///
+/// That message conflates missing-closure with wrong-state, so this
+/// match alone cannot tell them apart. It does not need to: resume runs
+/// only immediately after a `rust_plan` that filed targets INTO this
+/// closure, so the closure provably exists by the time we get here and
+/// the only reachable cause is "already running".
+fn already_running(message: &str) -> bool {
+    message.contains("not in [\"paused\"]")
 }
 
 /// Stage a watched recipe dir as a candidate working copy: wipe
@@ -531,5 +551,18 @@ mod tests {
         assert!(dst.join("patches/0001-fix.patch").is_file());
         assert!(dst.join("upstream.pub").is_file());
         assert!(!dst.join("stale.txt").exists(), "prior copy must be wiped");
+    }
+
+    /// Resuming a closure that is already running is the state we wanted,
+    /// not a failure -- it kept the rust-root lane permanently red.
+    #[test]
+    fn already_running_matches_the_state_precondition_only() {
+        assert!(already_running(
+            "config field \"closure\" is missing or invalid: closure \"common-bumps\" \
+             not found or not in [\"paused\"]"
+        ));
+        // Anything else is a real failure and must still surface.
+        assert!(!already_running("connection refused"));
+        assert!(!already_running("closure \"x\" not in [\"active\"]"));
     }
 }
