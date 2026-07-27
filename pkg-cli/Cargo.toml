@@ -17,6 +17,8 @@ pkg-state = { path = "../pkg-state" }
 pkg-resolve = { path = "../pkg-resolve" }
 pkg-set = { path = "../pkg-set" }
 pkg-install = { path = "../pkg-install" }
+triggers-core = { path = "../triggers-core" }
+triggers-runner = { path = "../triggers-runner" }
 pkg-gc = { path = "../pkg-gc" }
 pkg-tar = { path = "../pkg-tar" }
 pkg-tuf = { path = "../pkg-tuf" }

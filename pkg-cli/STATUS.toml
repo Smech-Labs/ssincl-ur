@@ -2,8 +2,36 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 82
-last_updated = "2026-07-26"
+last_updated = "2026-07-27"
 notes = """
+2026-07-27: trigger UX in pkg -- surface trigger runs, and a manual runner.
+Two gaps reported from the bootable VM: a transaction's triggers ran invisibly
+(TxResult.triggers_run was never rendered), and there was no way to run triggers
+on demand. Both are pkg-cli wiring over triggers-core (default_ruleset /
+affected_rules) + triggers-runner (Runner; TriggerResult already carries
+status/stdout/stderr).
+
+(1) common/triggers.rs report(): failures always surface as warnings (advisory
+-- the transaction already committed); -v adds one line per trigger, -vv the
+command each ran, -vvv the captured stdout/stderr. Wired into install / upgrade
+/ remove / autoremove after render_result. VERBOSITY.md gained a shared-triggers
+row and a triggers-run row.
+
+(2) `pkg triggers run [--changed <path>...]` and `pkg triggers list`. run
+executes online (root=/); with no --changed it runs the whole ruleset
+(regenerate every cache, apply systemd presets incl. the new systemctl-preset
+rule that enables timesyncd), --changed restricts to affected_rules over those
+paths; a failed trigger returns Error::Trigger (nonzero exit). list prints (or
+--json emits) the ruleset: name, watch globs, command.
+
+Tests: common/triggers.rs (verdict spelling, command_for lookup incl. the
+systemctl-preset rule + param-suffix strip, tail); cmd/triggers.rs (render_
+summary human/json, ok=false on any failure). Help snapshots: help.toml gains
+the triggers row; triggers-help + triggers-run-help added. Full pkg-cli suite
+green (139 unit + integration). Added deps: triggers-core, triggers-runner.
+
+---
+
 2026-07-26: verbosity audit + structural fix. The -v/-vv/-vvv tiers were
 documented but not implemented: instrumentation had accreted at incidental
 call sites (build_chain, the TUF loader, whatever upgrade.rs added), so for a

@@ -7,6 +7,7 @@ pub mod roots;
 pub mod sets;
 pub mod store;
 pub mod subpkg;
+pub mod triggers;
 pub mod verbose;
 
 use pkg_install::PayloadStore;

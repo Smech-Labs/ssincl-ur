@@ -72,6 +72,7 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
         result.removed.len()
     ));
     println!("{}", render_result(&result, ctx.json));
+    crate::common::triggers::report(&result.triggers_run);
     drop(engine);
 
     // Record what the operator asked for as selection roots: `+name` set refs

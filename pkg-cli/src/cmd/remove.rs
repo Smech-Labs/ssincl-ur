@@ -119,6 +119,7 @@ fn remove_packages(ctx: &Ctx, args: &RemoveArgs, names: &[String]) -> Result<(),
         .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(format!("{} removed", result.removed.len()));
     println!("{}", super::install::render_result(&result, ctx.json));
+    crate::common::triggers::report(&result.triggers_run);
     Ok(())
 }
 

@@ -113,5 +113,6 @@ pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Resul
         .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(format!("{} removed", result.removed.len()));
     println!("{}", super::install::render_result(&result, ctx.json));
+    crate::common::triggers::report(&result.triggers_run);
     Ok(())
 }

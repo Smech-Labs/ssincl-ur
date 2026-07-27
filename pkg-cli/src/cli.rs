@@ -170,6 +170,9 @@ pub enum Command {
     #[command(about = "Buildroot-attestation provenance")]
     Provenance(ProvenanceArgs),
 
+    #[command(about = "Run or list the system trigger ruleset (cache/preset regeneration)")]
+    Triggers(TriggersArgs),
+
     #[command(
         about = "Print a shell completion script to stdout (e.g. pkg completion \
                  bash > /usr/share/bash-completion/completions/pkg)"
@@ -321,6 +324,37 @@ pub struct ProvRebuildArgs {
                 from the repo automatically, ignoring this flag."
     )]
     pub license_corpus: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+pub struct TriggersArgs {
+    #[command(subcommand)]
+    pub cmd: TriggersCmd,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TriggersCmd {
+    #[command(
+        about = "Run trigger rules now against the live system. With no \
+                 --changed, runs the whole ruleset (regenerate every cache, \
+                 apply systemd presets, ...). Use -v/-vv/-vvv to see each rule, \
+                 its command, and its output."
+    )]
+    Run(TriggersRunArgs),
+    #[command(about = "List the trigger ruleset (rule name, watch globs, command)")]
+    List,
+}
+
+#[derive(Args, Debug)]
+pub struct TriggersRunArgs {
+    #[arg(
+        long = "changed",
+        value_name = "PATH",
+        help = "Restrict to rules whose watch globs match these paths, as a \
+                package transaction touching them would. Repeatable. With none \
+                given, every rule in the ruleset runs."
+    )]
+    pub changed: Vec<PathBuf>,
 }
 
 #[derive(Args, Debug)]

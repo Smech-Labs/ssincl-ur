@@ -122,6 +122,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         )
         .map_err(|e| Error::Install(e.to_string()))?;
     println!("{}", super::install::render_result(&result, ctx.json));
+    crate::common::triggers::report(&result.triggers_run);
     Ok(())
 }
 

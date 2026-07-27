@@ -1,0 +1,135 @@
+use std::path::{Path, PathBuf};
+
+use triggers_core::{TriggerRule, affected_rules, default_ruleset};
+use triggers_runner::{RunMode, TriggerResult, open};
+
+use crate::cli::TriggersRunArgs;
+use crate::cmd::{Ctx, Error};
+use crate::common::{triggers, verbose};
+
+/// Run trigger rules now against the live system (`root = /`, Online mode).
+/// With `--changed` paths, only the rules those paths affect fire -- exactly
+/// the selection a package transaction touching them would make. With none,
+/// the whole ruleset runs (regenerate every cache, apply presets, ...).
+pub fn run(ctx: &Ctx, args: TriggersRunArgs) -> Result<(), Error> {
+    let ruleset = default_ruleset();
+    let (selected, changed): (Vec<&TriggerRule>, Vec<PathBuf>) = if args.changed.is_empty() {
+        (ruleset.iter().collect(), Vec::new())
+    } else {
+        (affected_rules(&ruleset, &args.changed), args.changed.clone())
+    };
+
+    let p = verbose::phase(format!("run {} trigger rule(s)", selected.len()));
+    let mut runner = open(RunMode::Online, Path::new("/"));
+    let results = runner.run_with_changes(&selected, &changed);
+    let failed = results.iter().filter(|r| !r.status.is_success()).count();
+    p.done_with(format!("{} ran, {} failed", results.len(), failed));
+
+    triggers::report(&results);
+    println!("{}", render_summary(&results, ctx.json));
+
+    if failed > 0 {
+        return Err(Error::Trigger(format!(
+            "{failed} of {} trigger(s) failed",
+            results.len()
+        )));
+    }
+    Ok(())
+}
+
+/// List the ruleset: rule name, its watch globs, and the command it runs.
+pub fn list(ctx: &Ctx) -> Result<(), Error> {
+    let ruleset = default_ruleset();
+    if ctx.json {
+        let v = serde_json::json!({
+            "ok": true,
+            "kind": "triggers-list",
+            "rules": ruleset.iter().map(|r| serde_json::json!({
+                "name": r.name,
+                "watch": r.watch.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+                "command": triggers::render_command(&r.command.program, &r.command.args),
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&v).unwrap());
+        return Ok(());
+    }
+    for r in &ruleset {
+        let watches: Vec<&str> = r.watch.iter().map(|p| p.as_str()).collect();
+        println!("{}", r.name);
+        println!("  watch: {}", watches.join(", "));
+        println!("  run:   {}", triggers::render_command(&r.command.program, &r.command.args));
+    }
+    Ok(())
+}
+
+fn render_summary(results: &[TriggerResult], json: bool) -> String {
+    let ran = results.len();
+    let failed = results.iter().filter(|r| !r.status.is_success()).count();
+    if json {
+        let v = serde_json::json!({
+            "ok": failed == 0,
+            "kind": "triggers-run",
+            "ran": ran,
+            "failed": failed,
+            "results": results.iter().map(|r| serde_json::json!({
+                "rule": r.rule_name,
+                "status": triggers::verdict(&r.status),
+                "ok": r.status.is_success(),
+                "ms": r.duration.as_millis(),
+            })).collect::<Vec<_>>(),
+        });
+        return serde_json::to_string_pretty(&v).unwrap();
+    }
+    format!("Triggers: {ran} ran, {failed} failed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use triggers_runner::ExecStatus;
+
+    fn res(name: &str, status: ExecStatus) -> TriggerResult {
+        TriggerResult {
+            rule_name: name.to_string(),
+            status,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            duration: Duration::from_millis(3),
+        }
+    }
+
+    #[test]
+    fn render_summary_human_counts_ran_and_failed() {
+        let r = vec![
+            res("ldconfig", ExecStatus::Success),
+            res("mandb", ExecStatus::NonZero(1)),
+        ];
+        assert_eq!(render_summary(&r, false), "Triggers: 2 ran, 1 failed");
+    }
+
+    #[test]
+    fn render_summary_json_carries_per_rule_verdicts() {
+        let r = vec![res("systemctl-preset", ExecStatus::Success)];
+        let s = render_summary(&r, true);
+        let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["kind"], "triggers-run");
+        assert_eq!(v["ran"], 1);
+        assert_eq!(v["failed"], 0);
+        assert_eq!(v["results"][0]["rule"], "systemctl-preset");
+        assert_eq!(v["results"][0]["ok"], true);
+        assert_eq!(v["results"][0]["status"], "ok");
+    }
+
+    #[test]
+    fn render_summary_json_ok_false_when_any_failed() {
+        let r = vec![
+            res("ldconfig", ExecStatus::Success),
+            res("mandb", ExecStatus::TimedOut),
+        ];
+        let v: serde_json::Value = serde_json::from_str(&render_summary(&r, true)).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["failed"], 1);
+    }
+}

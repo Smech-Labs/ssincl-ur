@@ -75,6 +75,7 @@ seam when it builds one.
 |---|---|---|---|
 | *(shared)* index build | `repo <name> (local <dir>)` / `repo <url>`, with ids + manifest counts | phase announcements; per-repo manifest counts + size | every manifest read, with bytes and parse time |
 | *(shared)* chain | `chain: A -> B`, `index: N ids visible, M shadowed` | -- | -- |
+| *(shared)* triggers (after any transaction) | `triggers: N ran, M failed` + one `ok`/verdict line per trigger | the command each fired (`$ ...`) | each trigger's captured stdout/stderr. Failures always surface as a warning even at `-v0`. |
 | `install` | expand specs, resolve + plan, apply | announcements | each goal, each closure member, each fetch, each blob opened |
 | `remove` | reverse-dep closure (`--cascade`), index, resolve + plan, apply | announcements | each goal, each closure member |
 | `autoremove` | expand roots, orphan sweep, index, resolve + plan, apply | announcements | each kept name, each goal, each closure member |
@@ -90,6 +91,7 @@ seam when it builds one.
 | `set show` | direct member count | -- | -- |
 | `provenance verify` | -- | record signed, N pinned inputs checked | each input, each `GET <url>` |
 | `provenance rebuild` | -- | sysroot floor + overlay counts, per-input cached/fetched | floor/overlay pass headers, each `sysroot +=` input |
+| `triggers run` | `run N rule(s): ran, failed` + one line per trigger | the command each rule runs (`$ ...`) | each trigger's captured stdout/stderr |
 
 ## Known gaps
 

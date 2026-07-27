@@ -1,0 +1,142 @@
+//! Reporting for trigger runs. Shared by the post-transaction dispatch
+//! (install / upgrade / remove / autoremove) and the explicit
+//! `pkg triggers run`.
+//!
+//! Failures always surface: a transaction has already committed when its
+//! triggers run, so an operator who never sees a failed cache regen is worse
+//! off than one who sees a warning. `-v` and up add a full per-trigger trace
+//! on the stderr trace stream, matching the verbosity contract (VERBOSITY.md).
+
+use triggers_runner::{ExecStatus, TriggerResult};
+
+use crate::common::verbose;
+
+/// Render a run's outcomes. Quiet by default except failures (warnings on
+/// stderr with a short stderr tail); at `-v` a per-trigger line each, `-vv`
+/// the command that ran, `-vvv` the captured stdout/stderr.
+pub fn report(results: &[TriggerResult]) {
+    if results.is_empty() {
+        return;
+    }
+    let failed = results.iter().filter(|r| !r.status.is_success()).count();
+
+    if verbose::enabled(1) {
+        verbose::log(1, format!("triggers: {} ran, {} failed", results.len(), failed));
+        for r in results {
+            verbose::log(
+                1,
+                format!("  {} {} ({:.3}s)", verdict(&r.status), r.rule_name, r.duration.as_secs_f64()),
+            );
+            if verbose::enabled(2) {
+                if let Some(cmd) = command_for(&r.rule_name) {
+                    verbose::log(2, format!("    $ {cmd}"));
+                }
+            }
+            if verbose::enabled(3) {
+                emit_stream("out", &r.stdout);
+                emit_stream("err", &r.stderr);
+            }
+        }
+        return;
+    }
+
+    for r in results {
+        if !r.status.is_success() {
+            eprintln!("warning: trigger {} failed: {}", r.rule_name, verdict(&r.status));
+            for line in tail(&r.stderr, 3) {
+                eprintln!("    {line}");
+            }
+        }
+    }
+}
+
+/// A short human verdict for a trigger's exit status. `ok` matches the same
+/// `ok`/`FAIL` spelling `verify` uses at `-vvv`.
+pub fn verdict(s: &ExecStatus) -> String {
+    match s {
+        ExecStatus::Success => "ok".to_string(),
+        ExecStatus::NonZero(c) => format!("exit {c}"),
+        ExecStatus::Signaled(sig) => format!("signal {sig}"),
+        ExecStatus::TimedOut => "timed out".to_string(),
+        ExecStatus::Error(e) => e.to_string(),
+    }
+}
+
+/// The program + args a rule runs, looked up from the default ruleset by the
+/// result's (possibly path-suffixed) `rule_name`. Used for the `-vv` line;
+/// `None` if the name is not a known rule.
+fn command_for(rule_name: &str) -> Option<String> {
+    let base = rule_name.split('(').next().unwrap_or(rule_name);
+    triggers_core::default_ruleset()
+        .into_iter()
+        .find(|r| r.name == base)
+        .map(|r| render_command(&r.command.program, &r.command.args))
+}
+
+pub(crate) fn render_command(program: &str, args: &[String]) -> String {
+    let mut s = program.to_string();
+    for a in args {
+        s.push(' ');
+        s.push_str(a);
+    }
+    s
+}
+
+fn emit_stream(tag: &str, bytes: &[u8]) {
+    for line in String::from_utf8_lossy(bytes).lines() {
+        verbose::log(3, format!("    {tag}| {line}"));
+    }
+}
+
+fn tail(bytes: &[u8], n: usize) -> Vec<String> {
+    let s = String::from_utf8_lossy(bytes);
+    let lines: Vec<&str> = s.lines().collect();
+    lines[lines.len().saturating_sub(n)..]
+        .iter()
+        .map(|l| l.to_string())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use triggers_runner::ExecError;
+
+    #[test]
+    fn verdict_spells_each_status() {
+        assert_eq!(verdict(&ExecStatus::Success), "ok");
+        assert_eq!(verdict(&ExecStatus::NonZero(2)), "exit 2");
+        assert_eq!(verdict(&ExecStatus::Signaled(9)), "signal 9");
+        assert_eq!(verdict(&ExecStatus::TimedOut), "timed out");
+        assert_eq!(
+            verdict(&ExecStatus::Error(ExecError::NoExitInfo)),
+            "process exited with no code or signal"
+        );
+    }
+
+    #[test]
+    fn command_for_resolves_a_real_rule_and_strips_param_suffix() {
+        // A pinned rule from the default ruleset resolves to its argv.
+        assert_eq!(command_for("ldconfig").as_deref(), Some("/usr/sbin/ldconfig"));
+        // The systemctl-preset rule we added carries its enable-only flag.
+        assert_eq!(
+            command_for("systemctl-preset").as_deref(),
+            Some("/usr/bin/systemctl preset-all --preset-mode=enable-only")
+        );
+        // A parameterized result name (with a path suffix) still resolves to
+        // the base rule's static command.
+        assert_eq!(
+            command_for("gtk-update-icon-cache(/usr/share/icons/hicolor)").as_deref(),
+            Some("/usr/bin/gtk-update-icon-cache")
+        );
+        assert_eq!(command_for("not-a-rule"), None);
+    }
+
+    #[test]
+    fn tail_returns_last_n_lines() {
+        let b = b"a\nb\nc\nd\n";
+        assert_eq!(tail(b, 2), vec!["c".to_string(), "d".to_string()]);
+        assert_eq!(tail(b"only\n", 3), vec!["only".to_string()]);
+        assert!(tail(b"", 3).is_empty());
+    }
+}

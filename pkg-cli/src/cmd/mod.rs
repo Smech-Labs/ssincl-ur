@@ -18,6 +18,7 @@ mod repair;
 mod search;
 mod set;
 mod sign;
+mod triggers;
 mod upgrade;
 mod verify;
 mod verify_sig;
@@ -56,6 +57,8 @@ pub enum Error {
     Provenance(String),
     #[error("set: {0}")]
     Set(String),
+    #[error("triggers: {0}")]
+    Trigger(String),
     #[error("invalid argument: {0}")]
     InvalidArg(String),
     #[error("confirmation: {0}")]
@@ -156,6 +159,10 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
             ProvenanceCmd::Verify(v) => provenance::verify(&ctx, v),
             ProvenanceCmd::Rebuild(r) => provenance::rebuild(&ctx, r),
             ProvenanceCmd::DownloadSources(d) => provenance::download_sources(&ctx, d),
+        },
+        Command::Triggers(a) => match a.cmd {
+            crate::cli::TriggersCmd::Run(r) => triggers::run(&ctx, r),
+            crate::cli::TriggersCmd::List => triggers::list(&ctx),
         },
         Command::Completion(a) => completion::run(&ctx, a),
     }
