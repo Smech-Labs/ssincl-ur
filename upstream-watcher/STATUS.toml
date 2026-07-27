@@ -2,8 +2,50 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-07-12"
+last_updated = "2026-07-27"
 notes = """
+2026-07-27 (upstreams page unwedge): the status page carried ~98
+errors, most of them artifacts of the watcher rather than of any
+upstream. Four causes. (1) watched_entries() silently dropped every row
+whose backend columns would not build into a poll spec -- 78 of the 80
+index rows have a null version_regex, so essentially the whole index
+backend was unwatched since 2026-07-15, each row frozen on whatever
+error it last had. Unbuildable rows now come back as `rejected` and are
+written to the row as error/`misconfigured: <reason>` with a fresh
+last_poll: a wedged upstream reads red instead of stale-green.
+(2) `assign --index URL` leaves version_regex null and the DB path
+hard-errored, though the watch-config path has always derived the
+pattern from the recipe's source filename; reconcile::watch_entry now
+derives too (empty string counts as absent, explicit pattern still
+wins). (3) bump derives the artifact url by substituting the version
+into the recipe's pinned url, which breaks when upstream drops a
+compression mid-series (xorg is .tar.xz-only now) -- ~28 rows 404'd on a
+tarball that no longer exists while the index backend had already
+matched the real filename. On a 404 the fetch retries the observed url
+and the repaired plan is what gets written (bump::apply_plan), guarded
+to 404-only and to urls with an archive suffix so Anitya's homepage
+field can never be mistaken for a tarball. (4) Anitya's Fedora package
+table has gaps (wget, talloc, tevent, lpeg, ...): fall back to the
+projects/ endpoint, resolving on UNIQUENESS -- a sole project of that
+name wins; several fall back to a suffix-wise source-host tiebreak, so
+the ambiguous-name trap (bare `zstd` returning the crates.io crate)
+stays closed. Names compare case-insensitively (Anitya spells lpeg as
+LPeg). Also: the `unpack` column was stored and exported but never read
+by anything -- now applied in the poll path BEFORE the last-seen compare
+(unpacking later would report a new version every poll), with
+`assign --pack/--unpack` to reach it; and closure_resume no longer
+treats "closure is already running" as fatal, which had parked the
+rust-root lane (cbindgen) red every pass. Retired the pre-Lua
+`{int}.{even}` track template syntax crate-wide: branch::suggest_track
+emits predicates now. Live: errors 98 -> single digits, index rows
+polling again, xorg/xfce/gnome mostly already-current. Curation applied
+via `assign`/`disable` for the residue (perf/pkg/boot-manager have no
+external upstream; ltrace is a Debian git snapshot; liburcu ->
+userspace-rcu; traceroute/tree/mdadm/ncdu/krb5/inxi/p7zip repointed at
+directory listings). 295 lib tests (+21). NOTE for designer: its
+closure_resume error message conflates "closure not found" with "wrong
+state" in one string -- the watcher can only disambiguate positionally.
+
 2026-07-12 (rust interior-vs-root, both phases): the watcher was
 reputation-bumping interior Rust crate libraries (rust-* recipes) to
 crates.io max_stable, producing semver-incompatible closures (sha2 0.11,
