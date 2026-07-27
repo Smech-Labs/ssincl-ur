@@ -2,8 +2,56 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-gc.md"
 progress_pct = 90
-last_updated = "2026-06-24"
+last_updated = "2026-07-27"
 notes = """
+2026-07-27 (review sweep, BLOCKER): the DT_NEEDED liveness scan is now
+fail-closed on ELF read errors, matching what the /proc scans already
+did. Pre-fix, collect_binary_needs matched elf::read_deps with
+`Ok(Some(d)) => d, _ => continue`, and sonames_provided used an
+equivalent refutable let-else -- so Err(Io) (EACCES/EIO) and
+Err(Malformed) (corrupt/truncated ELF) both read as "this binary needs
+nothing" / "this library provides no soname". A retained binary that
+genuinely DT_NEEDs a candidate's soname, transiently unreadable during
+the scan, silently vanished from the liveness graph, check_removable
+returned Ok, and pkg-install deleted a library something still needed.
+That is exactly what RemoveBlocker::ScanUnavailable's own doc comment
+forbids ("refuse the removal rather than treat an unverifiable live
+state as 'nothing holds this'"), and module_blocker/process_blocker
+already honored it. read_deps was always built to distinguish the three
+outcomes (Ok(None) only for NotFound or confirmed non-ELF); the callers
+threw the distinction away.
+
+Shape of the fix: collect_binary_needs returns a BinaryScan { needs,
+incomplete } -- it records the first read error and keeps scanning
+rather than aborting, so a concrete blocker elsewhere is still found.
+sonames_provided returns Result<_, RemoveBlocker>. check_removable_set
+orders concrete evidence first (module -> binary-needs -> process) and
+only then falls back to the ScanUnavailable markers via scan_gap, so a
+named holder always beats "could not tell". Two deliberate
+non-escalations: a candidate providing no sonames is unaffected by a
+gap in the DT_NEEDED index (nothing can DT_NEED it), and an unparseable
+candidate library no longer masks the more useful RunningProcessHolds
+that the same candidate would produce. Both are pinned by tests.
+
+Fail-closed here is safe against ordinary system content: elf-read
+returns Ok(DynInfo::default()) for an ELF with no dynamic section, so
+static binaries and .o files do not trip it; Malformed needs a
+truncated ident, an unknown ELF class, or an object-crate parse
+failure, i.e. genuine corruption. Not swept against a live composed
+rootfs -- worth one pass when a tree is handy.
+
+Five tests in tests/check_removable.rs: retained binary malformed,
+retained binary unreadable (EACCES via mode 000), candidate's own
+library malformed, the no-sonames non-escalation, and concrete
+InstalledBinaryNeeds winning over an incomplete scan. pkg-install,
+pkg-cli and compose-fhs all pass unchanged.
+
+Still open from the same review (review-reports/pkg-gc.md): the MINOR
+/proc per-entry swallow in proc_maps.rs (Err(_) => continue / return
+None conflates EACCES with process-exited), the needs_restart pid = -1
+sentinel, and the component doc omitting ScanUnavailable/Scanner from
+its API block.
+
 2026-06-24: test ELF synthesizers migrated onto elf-read's shared
 fixtures feature. pkg-gc's tests/common no longer carries ~200 lines of
 hand-rolled ELF32/ELF64 builders -- they moved to elf_read::fixtures

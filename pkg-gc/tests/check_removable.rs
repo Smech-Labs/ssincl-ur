@@ -486,3 +486,188 @@ fn does_not_block_on_self_dt_needed() {
         .check_removable(&state, &PackageId::new("foo", "bin"))
         .unwrap();
 }
+
+#[test]
+fn fails_closed_when_a_retained_binary_is_malformed_elf() {
+    // libfoo is removable only if nothing retained DT_NEEDs libfoo.so.1.
+    // bar's binary carries ELF magic but does not parse, so its DT_NEEDED
+    // list is unknown -- that must block, not read as "bar needs nothing".
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    write_proc_modules(proc_dir.path(), &[]);
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(
+        rootfs.path(),
+        "/usr/lib/libfoo.so.1",
+        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+    );
+    install(
+        &mut state,
+        manifest("foo", "lib", "1.0", vec![regular("/usr/lib/libfoo.so.1")]),
+    );
+
+    place_file(rootfs.path(), "/usr/bin/bar", b"\x7fELF\x09truncated");
+    install(
+        &mut state,
+        manifest("bar", "bin", "1.0", vec![regular("/usr/bin/bar")]),
+    );
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    let err = scanner
+        .check_removable(&state, &PackageId::new("foo", "lib"))
+        .unwrap_err();
+    assert!(
+        matches!(err, RemoveBlocker::ScanUnavailable { .. }),
+        "expected ScanUnavailable, got {err:?}"
+    );
+}
+
+#[test]
+fn fails_closed_when_a_retained_binary_is_unreadable() {
+    // Same shape as above, but the failure is EACCES rather than a parse
+    // error -- both are "we do not know what this binary needs".
+    use std::os::unix::fs::PermissionsExt;
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    write_proc_modules(proc_dir.path(), &[]);
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(
+        rootfs.path(),
+        "/usr/lib/libfoo.so.1",
+        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+    );
+    install(
+        &mut state,
+        manifest("foo", "lib", "1.0", vec![regular("/usr/lib/libfoo.so.1")]),
+    );
+
+    place_file(
+        rootfs.path(),
+        "/usr/bin/bar",
+        &build_elf_with_needed(None, &["libfoo.so.1"]),
+    );
+    let bar = rootfs.path().join("usr/bin/bar");
+    std::fs::set_permissions(&bar, std::fs::Permissions::from_mode(0o000)).unwrap();
+    install(
+        &mut state,
+        manifest("bar", "bin", "1.0", vec![regular("/usr/bin/bar")]),
+    );
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    let result = scanner.check_removable(&state, &PackageId::new("foo", "lib"));
+    let _ = std::fs::set_permissions(&bar, std::fs::Permissions::from_mode(0o644));
+    let err = result.unwrap_err();
+    assert!(
+        matches!(err, RemoveBlocker::ScanUnavailable { .. }),
+        "expected ScanUnavailable, got {err:?}"
+    );
+}
+
+#[test]
+fn fails_closed_when_the_candidates_own_library_is_malformed() {
+    // If the candidate's .so does not parse, its soname is unknown, so
+    // binary_blocker has nothing to match retained DT_NEEDEDs against --
+    // the fail-open shape on the producing side.
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    write_proc_modules(proc_dir.path(), &[]);
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(rootfs.path(), "/usr/lib/libfoo.so.1", b"\x7fELF\x09truncated");
+    install(
+        &mut state,
+        manifest("foo", "lib", "1.0", vec![regular("/usr/lib/libfoo.so.1")]),
+    );
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    let err = scanner
+        .check_removable(&state, &PackageId::new("foo", "lib"))
+        .unwrap_err();
+    assert!(
+        matches!(err, RemoveBlocker::ScanUnavailable { .. }),
+        "expected ScanUnavailable, got {err:?}"
+    );
+}
+
+#[test]
+fn an_unreadable_retained_binary_does_not_block_a_candidate_with_no_sonames() {
+    // Fail-closed, not fail-paranoid: a candidate that ships no shared
+    // library cannot be DT_NEEDed by anything, so an incomplete DT_NEEDED
+    // index over other packages cannot change its answer.
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    write_proc_modules(proc_dir.path(), &[]);
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(rootfs.path(), "/usr/share/foo/data.txt", b"just data");
+    install(
+        &mut state,
+        manifest("foo", "data", "1.0", vec![regular("/usr/share/foo/data.txt")]),
+    );
+
+    place_file(rootfs.path(), "/usr/bin/bar", b"\x7fELF\x09truncated");
+    install(
+        &mut state,
+        manifest("bar", "bin", "1.0", vec![regular("/usr/bin/bar")]),
+    );
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    scanner
+        .check_removable(&state, &PackageId::new("foo", "data"))
+        .expect("no sonames provided -- nothing can need it");
+}
+
+#[test]
+fn a_concrete_binary_blocker_wins_over_an_incomplete_scan() {
+    // The fail-closed marker is the fallback, not a short circuit: when a
+    // readable binary really does DT_NEED the candidate, say so by name.
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    write_proc_modules(proc_dir.path(), &[]);
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(
+        rootfs.path(),
+        "/usr/lib/libfoo.so.1",
+        &build_elf_with_needed(Some("libfoo.so.1"), &[]),
+    );
+    install(
+        &mut state,
+        manifest("foo", "lib", "1.0", vec![regular("/usr/lib/libfoo.so.1")]),
+    );
+
+    place_file(rootfs.path(), "/usr/bin/aaa-broken", b"\x7fELF\x09truncated");
+    install(
+        &mut state,
+        manifest("aaa", "bin", "1.0", vec![regular("/usr/bin/aaa-broken")]),
+    );
+
+    place_file(
+        rootfs.path(),
+        "/usr/bin/zzz-user",
+        &build_elf_with_needed(None, &["libfoo.so.1"]),
+    );
+    install(
+        &mut state,
+        manifest("zzz", "bin", "1.0", vec![regular("/usr/bin/zzz-user")]),
+    );
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    let err = scanner
+        .check_removable(&state, &PackageId::new("foo", "lib"))
+        .unwrap_err();
+    match err {
+        RemoveBlocker::InstalledBinaryNeeds { binary, soname } => {
+            assert_eq!(binary, std::path::PathBuf::from("/usr/bin/zzz-user"));
+            assert_eq!(soname, "libfoo.so.1");
+        }
+        other => panic!("expected InstalledBinaryNeeds, got {other:?}"),
+    }
+}

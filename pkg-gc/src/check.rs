@@ -93,14 +93,24 @@ impl Scanner {
         // constant across the candidate loop, so the index is too:
         // packages being removed in this set never count as blockers, so
         // skip them at build time.
-        let binary_needs = self.collect_binary_needs(state, candidates);
+        let binary_scan = self.collect_binary_needs(state, candidates);
         let mut out = BTreeMap::new();
         for id in candidates {
             let Some(manifest) = state.get(id) else { continue };
+            let sonames = sonames_provided(self, manifest);
+            // Concrete evidence first. The fail-closed markers below are a
+            // fallback for "we could not prove this is unheld", so they must
+            // never displace a blocker that can actually name the holder.
             let blocker = self
                 .module_blocker(manifest)
-                .or_else(|| self.binary_blocker(manifest, &binary_needs))
-                .or_else(|| self.process_blocker(manifest));
+                .or_else(|| {
+                    sonames
+                        .as_ref()
+                        .ok()
+                        .and_then(|s| binary_blocker(s, &binary_scan))
+                })
+                .or_else(|| self.process_blocker(manifest))
+                .or_else(|| scan_gap(&sonames, &binary_scan));
             if let Some(b) = blocker {
                 out.insert(id.clone(), b);
             }
@@ -117,8 +127,8 @@ impl Scanner {
         &self,
         state: &State,
         candidates: &BTreeSet<PackageId>,
-    ) -> Vec<BinaryNeed> {
-        let mut needs = Vec::new();
+    ) -> BinaryScan {
+        let mut scan = BinaryScan::default();
         for (other_id, other_manifest) in state.list() {
             if candidates.contains(other_id) {
                 continue;
@@ -128,17 +138,27 @@ impl Scanner {
                 let on_disk = self.resolve(Path::new(&r.path));
                 let deps = match elf::read_deps(&on_disk) {
                     Ok(Some(d)) => d,
-                    _ => continue,
+                    Ok(None) => continue,
+                    // Not "this binary needs nothing" -- we do not know what
+                    // it needs. Record the gap and keep scanning, so a
+                    // concrete blocker elsewhere still wins over the
+                    // fail-closed one.
+                    Err(e) => {
+                        scan.incomplete.get_or_insert(RemoveBlocker::ScanUnavailable {
+                            what: e.to_string(),
+                        });
+                        continue;
+                    }
                 };
                 if !deps.needed.is_empty() {
-                    needs.push(BinaryNeed {
+                    scan.needs.push(BinaryNeed {
                         binary: PathBuf::from(&r.path),
                         needed: deps.needed,
                     });
                 }
             }
         }
-        needs
+        scan
     }
 
     fn module_blocker(&self, manifest: &Manifest) -> Option<RemoveBlocker> {
@@ -169,28 +189,6 @@ impl Scanner {
         for name in &module_basenames {
             if loaded.iter().any(|m| m == name) {
                 return Some(RemoveBlocker::KernelModuleHolds { module: name.clone() });
-            }
-        }
-        None
-    }
-
-    fn binary_blocker(
-        &self,
-        manifest: &Manifest,
-        binary_needs: &[BinaryNeed],
-    ) -> Option<RemoveBlocker> {
-        let candidate_sonames = sonames_provided(self, manifest);
-        if candidate_sonames.is_empty() {
-            return None;
-        }
-        for need in binary_needs {
-            for needed in &need.needed {
-                if candidate_sonames.contains(needed.as_str()) {
-                    return Some(RemoveBlocker::InstalledBinaryNeeds {
-                        binary: need.binary.clone(),
-                        soname: needed.clone(),
-                    });
-                }
             }
         }
         None
@@ -238,7 +236,55 @@ struct BinaryNeed {
     needed: Vec<String>,
 }
 
-fn sonames_provided(scanner: &Scanner, manifest: &Manifest) -> BTreeSet<String> {
+/// The DT_NEEDED index over every retained package, plus whether building
+/// it hit an unreadable or malformed ELF -- in which case `needs` is a
+/// partial view and "no entry matched" proves nothing.
+#[derive(Default)]
+struct BinaryScan {
+    needs: Vec<BinaryNeed>,
+    incomplete: Option<RemoveBlocker>,
+}
+
+fn binary_blocker(
+    candidate_sonames: &BTreeSet<String>,
+    binary_scan: &BinaryScan,
+) -> Option<RemoveBlocker> {
+    for need in &binary_scan.needs {
+        for needed in &need.needed {
+            if candidate_sonames.contains(needed.as_str()) {
+                return Some(RemoveBlocker::InstalledBinaryNeeds {
+                    binary: need.binary.clone(),
+                    soname: needed.clone(),
+                });
+            }
+        }
+    }
+    None
+}
+
+/// The fail-closed fallback: nothing concrete holds the candidate, but was
+/// the question actually answerable? An unreadable candidate library means
+/// an unknown soname; an incomplete DT_NEEDED index means "no match" is not
+/// the same as "no need". A candidate providing no sonames at all is
+/// unaffected by a gap in that index -- nothing can DT_NEED it.
+fn scan_gap(
+    sonames: &Result<BTreeSet<String>, RemoveBlocker>,
+    binary_scan: &BinaryScan,
+) -> Option<RemoveBlocker> {
+    match sonames {
+        Err(blocker) => Some(blocker.clone()),
+        Ok(s) if s.is_empty() => None,
+        Ok(_) => binary_scan.incomplete.clone(),
+    }
+}
+
+/// Sonames the candidate provides. Errors with `ScanUnavailable` rather
+/// than under-reporting: a soname missed here is a soname `binary_blocker`
+/// can never match, which reads as "nothing needs this."
+fn sonames_provided(
+    scanner: &Scanner,
+    manifest: &Manifest,
+) -> Result<BTreeSet<String>, RemoveBlocker> {
     let mut out = BTreeSet::new();
     for fe in &manifest.files {
         let FileEntry::Regular(r) = fe else { continue };
@@ -246,12 +292,17 @@ fn sonames_provided(scanner: &Scanner, manifest: &Manifest) -> BTreeSet<String> 
             continue;
         }
         let on_disk = scanner.resolve(Path::new(&r.path));
-        let Ok(Some(ElfDeps { soname: Some(soname), .. })) = elf::read_deps(&on_disk) else {
-            continue;
-        };
-        out.insert(soname);
+        match elf::read_deps(&on_disk) {
+            Ok(Some(ElfDeps { soname: Some(soname), .. })) => {
+                out.insert(soname);
+            }
+            Ok(_) => continue,
+            Err(e) => {
+                return Err(RemoveBlocker::ScanUnavailable { what: e.to_string() });
+            }
+        }
     }
-    out
+    Ok(out)
 }
 
 fn is_library_path(path: &str) -> bool {
