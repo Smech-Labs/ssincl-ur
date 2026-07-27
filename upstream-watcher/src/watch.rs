@@ -314,13 +314,13 @@ fn submit_observed_store(
         progress(&format!("FLAG:     {}", ev.summary_line()));
         progress(&format!("          series: {}", summarize_series(ev)));
     }
-    progress(&format!("fetch:    {}", plan.new_url));
-    let sha = artifact::fetch_sha256(&plan.new_url, bytes, artifact::DEFAULT_MAX_ARTIFACT_BYTES)?;
+    let mut plan = plan;
+    let sha = fetch_artifact(&mut plan, &observed, bytes, progress)?;
     progress(&format!("sha256:   {sha}"));
 
     let work = config.state_root.join("work").join(name);
     handoff::stage_candidate(&config.recipe_dir, &work)?;
-    bump::bump_recipe(&work, &observed, &sha, entry.pack.as_deref())?;
+    bump::apply_plan(&work, &plan, &sha)?;
     let release = release_override.unwrap_or(1);
     if release != 1 {
         bump::set_release(&work, release)?;
@@ -360,6 +360,49 @@ fn submit_observed_store(
         receipt,
         flag,
     })
+}
+
+/// Archive suffixes an observed artifact url must carry to be trusted
+/// as a download. Anitya hands back the project homepage in the same
+/// field, which must never be mistaken for a tarball.
+const ARCHIVE_SUFFIXES: [&str; 8] = [
+    ".tar.xz", ".tar.gz", ".tar.bz2", ".tar.zst", ".tgz", ".tar", ".zip", ".crate",
+];
+
+/// Fetch + hash the planned artifact, repairing `plan.new_url` when the
+/// derived url is gone but the backend observed a real one.
+///
+/// The derived url substitutes the new version into the recipe's pinned
+/// url, which breaks whenever upstream stops publishing the recipe's
+/// compression (xorg dropped `.tar.gz` mid-series: the recipe pins
+/// `libXau-1.0.11.tar.gz`, upstream ships only `libXau-1.0.12.tar.xz`).
+/// The index backend already matched the exact filename on the listing,
+/// so it knows the answer. Prefer the recipe's own url shape -- mirrors
+/// and asset layouts are a deliberate pin -- and fall back only on a
+/// 404, only to a url that actually looks like an archive.
+fn fetch_artifact(
+    plan: &mut bump::BumpPlan,
+    observed: &NewVersion,
+    bytes: &dyn ByteSource,
+    progress: &mut dyn FnMut(&str),
+) -> Result<String, Error> {
+    progress(&format!("fetch:    {}", plan.new_url));
+    let err = match artifact::fetch_sha256(&plan.new_url, bytes, artifact::DEFAULT_MAX_ARTIFACT_BYTES)
+    {
+        Ok(sha) => return Ok(sha),
+        Err(e) => e,
+    };
+    let observed_url = observed.artifact_url.trim();
+    let usable = matches!(err, Error::HttpStatus { status: 404, .. })
+        && observed_url != plan.new_url
+        && ARCHIVE_SUFFIXES.iter().any(|s| observed_url.ends_with(s));
+    if !usable {
+        return Err(err);
+    }
+    progress(&format!("fetch:    404; retrying observed {observed_url}"));
+    let sha = artifact::fetch_sha256(observed_url, bytes, artifact::DEFAULT_MAX_ARTIFACT_BYTES)?;
+    plan.new_url = observed_url.to_string();
+    Ok(sha)
 }
 
 /// Regenerate a Rust root's crate closure from the new release's
@@ -991,7 +1034,9 @@ pub fn watch_db(
         rep.repointed.len(),
         rep.retired.len(),
     ));
-    let mut scheduler = Scheduler::new(watched_entries(db, defaults)?, Instant::now())?;
+    let (entries, rejected) = watched_entries(db, defaults)?;
+    record_rejected(&store, &rejected, emit);
+    let mut scheduler = Scheduler::new(entries, Instant::now())?;
     let mut next_reconcile = Instant::now() + reconcile_every;
     loop {
         scheduler.run_due(Instant::now(), &store, handoff, emit);
@@ -1002,7 +1047,8 @@ pub fn watch_db(
             // without a restart.
             match reconcile(db, recipe_roots, &db.now_iso()?) {
                 Ok(rep) => match watched_entries(db, defaults) {
-                    Ok(desired) => {
+                    Ok((desired, rejected)) => {
+                        record_rejected(&store, &rejected, emit);
                         let sync = scheduler.sync(desired, Instant::now());
                         if sync.added + sync.updated + sync.removed + rep.repointed.len() + rep.retired.len() > 0 {
                             emit(&format!(
@@ -1026,16 +1072,62 @@ pub fn watch_db(
     }
 }
 
-/// Build runtime entries for every watched row, skipping any whose
-/// backend columns are malformed (surfaced separately via `list`).
-fn watched_entries(db: &Db, defaults: &ServiceDefaults) -> Result<Vec<WatchEntry>, Error> {
+/// Build runtime entries for every watched row. A row whose backend
+/// columns are malformed cannot be polled, so it comes back in
+/// `rejected` instead: the caller records it as an error against the
+/// row. Dropping it silently -- the previous behaviour -- left the row
+/// frozen on whatever stale outcome it last had, indistinguishable on
+/// the status page from an upstream that is genuinely being polled.
+fn watched_entries(
+    db: &Db,
+    defaults: &ServiceDefaults,
+) -> Result<(Vec<WatchEntry>, Vec<Rejected>), Error> {
     let mut entries = Vec::new();
+    let mut rejected = Vec::new();
     for row in db.list_watched()? {
-        if let Ok(e) = watch_entry(&row, defaults) {
-            entries.push(e);
+        match watch_entry(&row, defaults) {
+            Ok(e) => entries.push(e),
+            Err(e) => rejected.push(Rejected {
+                name: row.name,
+                reason: e.to_string(),
+            }),
         }
     }
-    Ok(entries)
+    Ok((entries, rejected))
+}
+
+/// A watched row that cannot be turned into a poll spec.
+struct Rejected {
+    name: String,
+    reason: String,
+}
+
+/// Record every unpollable row as an error against the row, so a
+/// misconfigured upstream reads as red on the status page rather than
+/// as a stale success. Fresh `last_poll` each pass keeps the row from
+/// also looking abandoned.
+fn record_rejected(
+    store: &dyn LastSeenStore,
+    rejected: &[Rejected],
+    emit: &mut dyn FnMut(&str),
+) {
+    for r in rejected {
+        emit(&format!("{}: not pollable: {}", r.name, r.reason));
+        let detail = format!("misconfigured: {}", r.reason);
+        let w = crate::state::StatusWrite {
+            last_poll: status::now_unix(),
+            outcome: "error",
+            detail: &detail,
+            flagged: false,
+            consecutive_failures: 1,
+            available: None,
+            behind_since: None,
+            target: None,
+        };
+        if let Err(e) = store.write_status(&r.name, &w) {
+            emit(&format!("{}: status write failed: {e}", r.name));
+        }
+    }
 }
 
 /// Poll the configured upstream exactly once.
@@ -1079,8 +1171,22 @@ pub fn poll_once_store(
 ) -> Result<Option<NewVersion>, Error> {
     let name = upstream_name(config)?;
     let prior = store.last_seen(name)?;
-    let observed = poll_source(&config.source_kind, &config.upstream_url, fetcher)?;
+    let observed = poll_source(
+        &config.source_kind,
+        &config.upstream_url,
+        &config.recipe_dir,
+        fetcher,
+    )?;
     Ok(filter_new(prior.as_deref(), observed))
+}
+
+/// The recipe's primary `[[source]]` url, for backends that need to
+/// disambiguate against the host we already download from. Best-effort:
+/// an unreadable or source-less recipe just yields no hint.
+fn recipe_source_url(recipe_dir: &std::path::Path) -> Option<String> {
+    let path = bump::recipe_path(recipe_dir);
+    let text = std::fs::read_to_string(&path).ok()?;
+    bump::primary_source_url(&text, &path).ok().flatten()
 }
 
 /// The state-file key for this watch: the recipe dir's terminal
@@ -1098,12 +1204,15 @@ fn upstream_name(config: &WatchConfig) -> Result<&str, Error> {
 fn poll_source(
     source_kind: &SourceKind,
     upstream_url: &str,
+    recipe_dir: &std::path::Path,
     fetcher: &dyn Fetcher,
 ) -> Result<Option<NewVersion>, Error> {
     match source_kind {
         SourceKind::GithubReleases { repo } => github::poll(upstream_url, repo, fetcher),
         SourceKind::ReleaseMonitoringOrg { distro, package } => {
-            anitya::poll(upstream_url, distro, package, fetcher)
+            let source = recipe_source_url(recipe_dir);
+            let host = source.as_deref().and_then(anitya::host_of);
+            anitya::poll(upstream_url, distro, package, host, fetcher)
         }
         SourceKind::FtpIndex { url, version_regex } => {
             crate::index::poll(url, version_regex, fetcher)
@@ -1367,6 +1476,103 @@ mod tests {
                 status: 503,
             })
         }
+    }
+
+    /// Serves bytes for exactly one url; every other url is a 404.
+    struct OnlyUrl(&'static str, &'static [u8]);
+
+    impl ByteSource for OnlyUrl {
+        fn open(&self, url: &str) -> Result<Box<dyn std::io::Read>, Error> {
+            if url == self.0 {
+                Ok(Box::new(self.1))
+            } else {
+                Err(Error::HttpStatus {
+                    url: url.into(),
+                    status: 404,
+                })
+            }
+        }
+    }
+
+    fn xorg_plan() -> bump::BumpPlan {
+        bump::BumpPlan {
+            old_version: "1.0.11".into(),
+            new_version: "1.0.12".into(),
+            old_release: 1,
+            old_url: "https://m.example/lib/libXau-1.0.11.tar.gz".into(),
+            new_url: "https://m.example/lib/libXau-1.0.12.tar.gz".into(),
+            source_ordinal: 0,
+        }
+    }
+
+    fn observed(url: &str) -> NewVersion {
+        NewVersion {
+            raw: "1.0.12".into(),
+            artifact_url: url.into(),
+        }
+    }
+
+    /// xorg dropped .tar.gz mid-series: the recipe-derived url is gone,
+    /// but the index backend matched the real .tar.xz on the listing.
+    /// The plan must be repaired so the recipe records the url we
+    /// actually hashed.
+    #[test]
+    fn fetch_artifact_falls_back_to_the_observed_url_on_404() {
+        const XZ: &str = "https://m.example/lib/libXau-1.0.12.tar.xz";
+        let mut plan = xorg_plan();
+        let sha = fetch_artifact(&mut plan, &observed(XZ), &OnlyUrl(XZ, b"payload"), &mut |_| {})
+            .unwrap();
+        assert_eq!(plan.new_url, XZ);
+        assert_eq!(sha, crate::artifact::fetch_sha256(XZ, &OnlyUrl(XZ, b"payload"), 64).unwrap());
+    }
+
+    /// The recipe's own url shape is a deliberate pin (mirror choice,
+    /// asset layout). When it works, nothing is second-guessed.
+    #[test]
+    fn fetch_artifact_prefers_the_derived_url_when_it_resolves() {
+        const GZ: &str = "https://m.example/lib/libXau-1.0.12.tar.gz";
+        let mut plan = xorg_plan();
+        fetch_artifact(
+            &mut plan,
+            &observed("https://m.example/lib/libXau-1.0.12.tar.xz"),
+            &OnlyUrl(GZ, b"payload"),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(plan.new_url, GZ);
+    }
+
+    /// Anitya puts the project homepage in artifact_url. Downloading a
+    /// landing page and hashing it as the release tarball would be far
+    /// worse than staying red.
+    #[test]
+    fn fetch_artifact_never_falls_back_to_a_non_archive_url() {
+        let mut plan = xorg_plan();
+        let err = fetch_artifact(
+            &mut plan,
+            &observed("https://www.gnu.org/software/wget/"),
+            &OnlyUrl("https://nothing", b""),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::HttpStatus { status: 404, .. }), "{err:?}");
+        assert_eq!(plan.new_url, xorg_plan().new_url);
+    }
+
+    /// Only a 404 means "gone"; a 503 is transient and must retry the
+    /// pinned url next pass rather than silently repointing the recipe.
+    #[test]
+    fn fetch_artifact_does_not_fall_back_on_a_transient_failure() {
+        let mut plan = xorg_plan();
+        let err = fetch_artifact(
+            &mut plan,
+            &observed("https://m.example/lib/libXau-1.0.12.tar.xz"),
+            &FailingBytes,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::HttpStatus { status: 503, .. }), "{err:?}");
+        assert_eq!(plan.new_url, xorg_plan().new_url);
     }
 
     struct MockHandoff {
@@ -1790,7 +1996,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         };
         let ev = flag.expect("branch cross should flag");
         assert_eq!(ev.anomaly, crate::branch::Anomaly::SeriesCross);
-        assert_eq!(ev.suggested_track.as_deref(), Some("{int}.{even}"));
+        assert_eq!(ev.suggested_track.as_deref(), Some("return v.minor % 2 == 0"));
         // Submit-but-annotate: the candidate was still handed off,
         // with the branch evidence on its provenance for review.
         assert_eq!(h.count(), 1);
@@ -1815,6 +2021,59 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             panic!("expected Submitted");
         };
         assert!(flag.is_none());
+    }
+
+    /// A row that cannot be built into a poll spec must come back as
+    /// `rejected`, not vanish. Dropping it left the row parked on its
+    /// last poll result forever -- on the status page a permanently
+    /// unpollable upstream was indistinguishable from a healthy one.
+    #[test]
+    fn watched_entries_reports_unbuildable_rows_instead_of_dropping_them() {
+        let dir = tempdir().unwrap();
+        let db = crate::db::Db::open_in_memory().unwrap();
+        for (name, backend, param) in [
+            ("good", "github", "owner/repo"),
+            // index with no pattern and no recipe to derive one from.
+            ("broken", "index", "https://mirror.example/lib/"),
+        ] {
+            db.insert_if_absent(&crate::db::UpstreamRow::discovered(
+                name,
+                dir.path().join(name).display().to_string(),
+                crate::db::WatchState::Watched,
+                backend,
+                Some(param.into()),
+                None,
+                "now",
+            ))
+            .unwrap();
+        }
+        let defaults = ServiceDefaults {
+            closure: "c".into(),
+            work_root: dir.path().join("state"),
+            poll_interval: Duration::from_secs(60),
+            registry_closures: Default::default(),
+        };
+        let (entries, rejected) = watched_entries(&db, &defaults).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "good");
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(rejected[0].name, "broken");
+
+        // ... and recording them turns the row red with a reason.
+        let store = crate::db::DbStore::new(&db);
+        let mut lines = Vec::new();
+        record_rejected(&store, &rejected, &mut |l| lines.push(l.to_string()));
+        let row = db.get("broken").unwrap().unwrap();
+        assert_eq!(row.outcome.as_deref(), Some("error"));
+        assert!(
+            row.detail.as_deref().unwrap_or_default().starts_with("misconfigured: "),
+            "{:?}",
+            row.detail
+        );
+        assert!(row.last_poll.is_some());
+        assert!(lines.iter().any(|l| l.contains("broken: not pollable")), "{lines:?}");
+        // The healthy row is untouched.
+        assert_eq!(db.get("good").unwrap().unwrap().outcome, None);
     }
 
     #[test]

@@ -182,13 +182,14 @@ fn is_genuine_cross(cs: Series, os: Series, summary: &[SeriesStat]) -> bool {
         .unwrap_or(false)
 }
 
-/// Cheap pre-LLM track suggestion from the two series alone.
+/// Cheap pre-LLM track suggestion from the two series alone, as a Lua
+/// predicate over the `v` table (see `version_line::Track`) -- the same
+/// form the operator would paste into `assign --track`.
 fn suggest_track(cs: Series, os: Series) -> Option<String> {
     if cs.minor % 2 != os.minor % 2 {
-        let parity = if cs.minor % 2 == 0 { "even" } else { "odd" };
-        Some(format!("{{int}}.{{{parity}}}"))
+        Some(format!("return v.minor % 2 == {}", cs.minor % 2))
     } else if os.major > cs.major {
-        Some(format!("{}.{{int}}", cs.major))
+        Some(format!("return v.major == {}", cs.major))
     } else {
         None
     }
@@ -204,7 +205,7 @@ mod tests {
         // 4/2 == 5/2 (both 2) and skip this branch.
         assert_eq!(
             suggest_track(Series { major: 2, minor: 4 }, Series { major: 2, minor: 5 }).as_deref(),
-            Some("{int}.{even}")
+            Some("return v.minor % 2 == 0")
         );
         // Same parity, same major -> nothing. `> -> >=` on os.major would
         // wrongly emit a major pin here.
@@ -222,7 +223,7 @@ mod tests {
         // Same parity, higher major -> pin the major.
         assert_eq!(
             suggest_track(Series { major: 2, minor: 0 }, Series { major: 3, minor: 0 }).as_deref(),
-            Some("2.{int}")
+            Some("return v.major == 2")
         );
     }
 
@@ -272,7 +273,7 @@ mod tests {
         assert_eq!(e.anomaly, Anomaly::SeriesCross);
         assert_eq!(e.current_series, series(2, 4));
         assert_eq!(e.observed_series, series(2, 5));
-        assert_eq!(e.suggested_track.as_deref(), Some("{int}.{even}"));
+        assert_eq!(e.suggested_track.as_deref(), Some("return v.minor % 2 == 0"));
     }
 
     #[test]
@@ -357,7 +358,7 @@ mod tests {
         let mut h: Vec<String> = (0..=5).map(|p| format!("2.0.{p}")).collect();
         h.extend((0..=5).map(|p| format!("3.0.{p}")));
         let e = assess("2.0.5", "3.0.0", &h).unwrap();
-        assert_eq!(e.suggested_track.as_deref(), Some("2.{int}"));
+        assert_eq!(e.suggested_track.as_deref(), Some("return v.major == 2"));
     }
 
     #[test]

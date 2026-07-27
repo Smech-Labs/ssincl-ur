@@ -427,10 +427,10 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
         },
         "index" => {
             let url = param()?;
-            let pattern = row
-                .backend_extra
-                .clone()
-                .ok_or_else(|| bad("index backend has no version_regex".into()))?;
+            let pattern = match row.backend_extra.as_deref().filter(|p| !p.is_empty()) {
+                Some(p) => p.to_string(),
+                None => derive_index_pattern(&row.recipe_dir, &bad)?,
+            };
             crate::index::compile(&pattern, &url).map_err(|e| bad(e.to_string()))?;
             SourceKind::FtpIndex {
                 url,
@@ -477,6 +477,29 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
         origin: "upstream-watcher".to_string(),
         cause: None,
         rust_root: row.rust_root,
+    })
+}
+
+/// Auto-derive an index `version_regex` from the recipe's current
+/// primary-source filename, so an `assign --index URL` with no
+/// `--pattern` polls instead of wedging. Mirrors the watch-config
+/// path's derivation (`watchfile::derive_index_pattern`) -- the DB
+/// path used to hard-error here, which silently unwatched every
+/// pattern-less index row.
+fn derive_index_pattern(recipe_dir: &str, bad: &impl Fn(String) -> Error) -> Result<String, Error> {
+    let recipe = crate::bump::recipe_path(Path::new(recipe_dir));
+    let text = std::fs::read_to_string(&recipe).map_err(|e| {
+        bad(format!(
+            "index has no version_regex and {} is unreadable: {e}",
+            recipe.display()
+        ))
+    })?;
+    let (filename, version) = crate::bump::primary_filename_and_version(&text, &recipe)
+        .map_err(|e| bad(format!("index has no version_regex and none can be derived: {e}")))?;
+    crate::index::derive_pattern(&filename, &version).ok_or_else(|| {
+        bad(format!(
+            "version {version:?} not found in source filename {filename:?}; set an explicit pattern"
+        ))
     })
 }
 
@@ -590,7 +613,7 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         reconcile(&db, &roots(&reg), "2026-06-17T00:00:00.000Z").unwrap();
         // Operator curation: gnupg remapped to gnupg2 + disabled-then-set.
-        db.set_backend("gnupg", "anitya", Some("gnupg2"), Some("Fedora"), Some("{int}.{even}"))
+        db.set_backend("gnupg", "anitya", Some("gnupg2"), Some("Fedora"), Some("return v.minor % 2 == 0"))
             .unwrap();
         db.set_last_seen("rhash", "1.4.6").unwrap();
         // filesystem made watchable by a curator.
@@ -601,7 +624,7 @@ mod tests {
         // Curation survived the second pass untouched.
         let gnupg = db.get("gnupg").unwrap().unwrap();
         assert_eq!(gnupg.backend_param.as_deref(), Some("gnupg2"));
-        assert_eq!(gnupg.track.as_deref(), Some("{int}.{even}"));
+        assert_eq!(gnupg.track.as_deref(), Some("return v.minor % 2 == 0"));
         assert_eq!(db.get("rhash").unwrap().unwrap().last_seen.as_deref(), Some("1.4.6"));
         assert_eq!(db.get("filesystem").unwrap().unwrap().state, WatchState::Disabled);
     }
@@ -969,7 +992,8 @@ mod tests {
     }
 
     #[test]
-    fn watch_entry_rejects_an_index_row_without_a_pattern() {
+    fn watch_entry_rejects_an_index_row_whose_pattern_cannot_be_derived() {
+        // No pattern AND no readable recipe to derive one from.
         let db = Db::open_in_memory().unwrap();
         db.insert_if_absent(&UpstreamRow::discovered(
             "isl",
@@ -984,5 +1008,95 @@ mod tests {
         let row = db.get("isl").unwrap().unwrap();
         let err = watch_entry(&row, &defaults()).unwrap_err();
         assert!(matches!(err, Error::WatchFile { .. }), "{err:?}");
+    }
+
+    fn index_row(dir: &Path, extra: Option<&str>) -> UpstreamRow {
+        UpstreamRow::discovered(
+            "libXau",
+            dir.to_str().unwrap(),
+            WatchState::Watched,
+            "index",
+            Some("https://mirror.example/x.org/individual/lib/".into()),
+            extra.map(str::to_string),
+            "now",
+        )
+    }
+
+    /// `assign --index URL` leaves version_regex null. The DB path used
+    /// to hard-error on that, and the caller silently dropped the row --
+    /// 78 of 80 index rows went unpolled while still showing their last
+    /// stale outcome. Derive the pattern from the recipe instead, the
+    /// same way the watch-config path always has.
+    #[test]
+    fn watch_entry_derives_a_missing_index_pattern_from_the_recipe() {
+        let dir = tempdir().unwrap();
+        plant(
+            dir.path(),
+            "libXau",
+            "[recipe]\nname=\"libXau\"\nversion=\"1.0.11\"\nrelease=1\n\n[[source]]\nurl=\"https://mirror.example/x.org/individual/lib/libXau-1.0.11.tar.gz\"\nsha256=\"0\"\n",
+        );
+        let db = Db::open_in_memory().unwrap();
+        db.insert_if_absent(&index_row(&dir.path().join("libXau"), None)).unwrap();
+        let row = db.get("libXau").unwrap().unwrap();
+        let e = watch_entry(&row, &defaults()).unwrap();
+        match &e.config.source_kind {
+            SourceKind::FtpIndex { version_regex, .. } => {
+                assert_eq!(version_regex, r"libXau\-([0-9]+(?:[._][0-9]+)*)\.tar\.gz");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// An empty string is the same "no pattern" state as null -- it must
+    /// derive too, not compile to a capture-less regex.
+    #[test]
+    fn watch_entry_treats_an_empty_index_pattern_as_absent() {
+        let dir = tempdir().unwrap();
+        plant(
+            dir.path(),
+            "libXau",
+            "[recipe]\nname=\"libXau\"\nversion=\"1.0.11\"\nrelease=1\n\n[[source]]\nurl=\"https://mirror.example/x.org/individual/lib/libXau-1.0.11.tar.gz\"\nsha256=\"0\"\n",
+        );
+        let db = Db::open_in_memory().unwrap();
+        db.insert_if_absent(&index_row(&dir.path().join("libXau"), Some(""))).unwrap();
+        let row = db.get("libXau").unwrap().unwrap();
+        assert!(watch_entry(&row, &defaults()).is_ok());
+    }
+
+    /// An explicit pattern is curation and always wins over derivation.
+    #[test]
+    fn watch_entry_keeps_an_explicit_index_pattern() {
+        let dir = tempdir().unwrap();
+        plant(
+            dir.path(),
+            "libXau",
+            "[recipe]\nname=\"libXau\"\nversion=\"1.0.11\"\nrelease=1\n\n[[source]]\nurl=\"https://mirror.example/x.org/individual/lib/libXau-1.0.11.tar.gz\"\nsha256=\"0\"\n",
+        );
+        let db = Db::open_in_memory().unwrap();
+        let re = r"libXau-([0-9.]+)\.tar\.xz";
+        db.insert_if_absent(&index_row(&dir.path().join("libXau"), Some(re))).unwrap();
+        let row = db.get("libXau").unwrap().unwrap();
+        let e = watch_entry(&row, &defaults()).unwrap();
+        match &e.config.source_kind {
+            SourceKind::FtpIndex { version_regex, .. } => assert_eq!(version_regex, re),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A recipe whose filename does not spell its version cannot be
+    /// derived from -- fail loud rather than guess a pattern.
+    #[test]
+    fn watch_entry_reports_an_underivable_filename() {
+        let dir = tempdir().unwrap();
+        plant(
+            dir.path(),
+            "libXau",
+            "[recipe]\nname=\"libXau\"\nversion=\"1.0.11\"\nrelease=1\n\n[[source]]\nurl=\"https://mirror.example/x.org/individual/lib/libXau-latest.tar.gz\"\nsha256=\"0\"\n",
+        );
+        let db = Db::open_in_memory().unwrap();
+        db.insert_if_absent(&index_row(&dir.path().join("libXau"), None)).unwrap();
+        let row = db.get("libXau").unwrap().unwrap();
+        let err = watch_entry(&row, &defaults()).unwrap_err();
+        assert!(err.to_string().contains("not found in source filename"), "{err}");
     }
 }

@@ -177,7 +177,7 @@ mod tests {
         watched(&db, "zlib");
         // manual remap + track.
         watched(&db, "gnupg");
-        db.set_backend("gnupg", "anitya", Some("gnupg2"), Some("Fedora"), Some("{int}.{even}"))
+        db.set_backend("gnupg", "anitya", Some("gnupg2"), Some("Fedora"), Some("return v.minor % 2 == 0"))
             .unwrap();
         // manual index + pattern.
         watched(&db, "isl");
@@ -200,7 +200,7 @@ mod tests {
         let cat: Catalog = toml::from_str(&text).unwrap();
         assert!(!cat.contains_key("zlib"), "auto row leaked into export");
         assert_eq!(cat["gnupg"].anitya.as_deref(), Some("gnupg2"));
-        assert_eq!(cat["gnupg"].track.as_deref(), Some("{int}.{even}"));
+        assert_eq!(cat["gnupg"].track.as_deref(), Some("return v.minor % 2 == 0"));
         assert!(cat["gnupg"].distro.is_none(), "default distro should be implicit");
         assert_eq!(cat["isl"].index.as_deref(), Some("https://x/"));
         assert_eq!(cat["isl"].pattern.as_deref(), Some("isl-(.+)\\.tar"));
@@ -215,7 +215,7 @@ mod tests {
         watched(&fresh, "gnupg"); // inferred anitya "gnupg" (wrong)
         watched(&fresh, "isl");
         watched(&fresh, "filesystem");
-        let catalog = "[gnupg]\nanitya = \"gnupg2\"\ntrack = \"{int}.{even}\"\n\n\
+        let catalog = "[gnupg]\nanitya = \"gnupg2\"\ntrack = \"return v.minor % 2 == 0\"\n\n\
                        [isl]\nindex = \"https://x/\"\npattern = \"isl-(.+)\\\\.tar\"\n\n\
                        [filesystem]\ndisabled = true\nreason = \"synthetic\"\n\n\
                        [absent]\nanitya = \"nope\"\n";
@@ -225,7 +225,7 @@ mod tests {
 
         let gnupg = fresh.get("gnupg").unwrap().unwrap();
         assert_eq!(gnupg.backend_param.as_deref(), Some("gnupg2"));
-        assert_eq!(gnupg.track.as_deref(), Some("{int}.{even}"));
+        assert_eq!(gnupg.track.as_deref(), Some("return v.minor % 2 == 0"));
         assert_eq!(gnupg.source, RowSource::Manual);
         let fs = fresh.get("filesystem").unwrap().unwrap();
         assert_eq!(fs.state, WatchState::Disabled);

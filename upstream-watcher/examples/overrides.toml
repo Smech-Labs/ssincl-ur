@@ -18,7 +18,8 @@
 #   index   = "URL"   use the directory-index backend (what Anitya
 #                     does not cover); pattern auto-derives if omitted
 #   pattern = "RE"    explicit index regex
-#   track   = "..."   version-track constraint (e.g. {int}.{even})
+#   track   = "..."   version-track Lua predicate over the version
+#                     table (e.g. "return v.minor % 2 == 0")
 #   distro  = "NAME"  Anitya distro (default Fedora)
 #   watch   = false   exclude from watching (recorded in the config's
 #                     exclude list; not counted as drift)

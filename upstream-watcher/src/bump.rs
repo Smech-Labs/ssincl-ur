@@ -398,10 +398,25 @@ pub fn bump_recipe(
     let Some(p) = plan_inner(&text, &path, &observed.raw, pack)? else {
         return Ok(None);
     };
-    let rewritten = apply(&text, &path, &p, new_sha256)?;
-    repo_layout::atomic_write(&path, rewritten.as_bytes())
-        .map_err(|source| Error::Write { path, source })?;
+    apply_plan(recipe_dir, &p, new_sha256)?;
     Ok(Some(p))
+}
+
+/// Apply an already-computed `plan` to `recipe_dir`'s `recipe.toml`.
+/// The submit pipeline plans once and rewrites once; going through the
+/// caller's plan (rather than re-deriving) is what lets a corrected
+/// `new_url` -- one the caller repaired after the derived url 404'd --
+/// reach the recipe instead of being silently re-derived back to the
+/// broken form.
+pub fn apply_plan(recipe_dir: &Path, plan: &BumpPlan, new_sha256: &str) -> Result<(), Error> {
+    let path = recipe_path(recipe_dir);
+    let text = fs::read_to_string(&path).map_err(|source| Error::Read {
+        path: path.clone(),
+        source,
+    })?;
+    let rewritten = apply(&text, &path, plan, new_sha256)?;
+    repo_layout::atomic_write(&path, rewritten.as_bytes())
+        .map_err(|source| Error::Write { path, source })
 }
 
 #[derive(Default)]

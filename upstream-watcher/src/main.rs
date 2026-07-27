@@ -40,14 +40,14 @@ use upstream_watcher::{
 const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR [--state-root DIR] [--api-base URL]
        upstream-watcher submit (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR --closure NAME --designer-mcp 'CMD [ARGS...]' [--state-root DIR] [--api-base URL]
        upstream-watcher watch  (--dispatch-config PATH | --recipe-root DIR [--recipe-root DIR ...] --closure NAME) --designer-mcp 'CMD' [--state-root DIR] [--poll-interval SECS] [--reconcile-interval SECS] [--once]
-       upstream-watcher bump   (--dispatch-config PATH | --recipe-root DIR --closure NAME) --recipe NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--cause STR] [--track TEMPLATE | --allow-major] [--to-version V] [--state-root DIR]
+       upstream-watcher bump   (--dispatch-config PATH | --recipe-root DIR --closure NAME) --recipe NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--cause STR] [--track PREDICATE | --allow-major] [--to-version V] [--state-root DIR]
        upstream-watcher reconcile (--recipe-root DIR [--recipe-root DIR ...] | --dispatch-config PATH) [--state-root DIR]
        upstream-watcher import [--state-root DIR]
        upstream-watcher export-curation [-o FILE] [--state-root DIR]
        upstream-watcher import-curation FILE [--state-root DIR]
        upstream-watcher list   [--state watched|unwatchable|disabled] [--state-root DIR]
        upstream-watcher disable --recipe NAME --reason STR [--state-root DIR]
-       upstream-watcher assign  --recipe NAME (--github OWNER/REPO | --anitya PKG [--distro NAME] | --index URL [--pattern RE]) [--track TEMPLATE] [--state-root DIR]
+       upstream-watcher assign  --recipe NAME (--github OWNER/REPO | --anitya PKG [--distro NAME] | --index URL [--pattern RE]) [--track PREDICATE] [--state-root DIR]
 
 poll runs one read-only poll of an upstream and reports what it
 observed, printing the recipe.toml bump a new version would produce
@@ -70,7 +70,8 @@ or exactly once over every watched row with --once. bump performs a one-shot bum
 single recipe (backend inferred from its source url); it defaults to
 pinning the recipe's current major series so it never crosses a major
 silently (an off-major latest is reported OffTrack, not submitted).
-Pass --track TEMPLATE for an explicit series filter, or --allow-major
+Pass --track PREDICATE (a Lua snippet over the version table, e.g.
+'return v.major == 3') for an explicit series filter, or --allow-major
 to bump to the latest across majors. --to-version V bumps to exactly V
 (skipping the poll) instead of the latest -- cve-watcher uses this to
 target the CVE-fixed version; it refuses to downgrade.";
@@ -579,7 +580,7 @@ struct BumpOpts {
     /// provenance prose on the target row.
     cause: Option<String>,
     state_root: PathBuf,
-    /// Explicit version-track template (`--track`). Overrides the
+    /// Explicit version-track predicate (`--track`). Overrides the
     /// default major-pin.
     track: Option<String>,
     /// `--allow-major`: drop the default major-pin and bump to the
@@ -1140,8 +1141,8 @@ mod tests {
 
     #[test]
     fn bump_parses_explicit_track() {
-        let o = BumpOpts::parse(&bump_args(&["--track", "3.{int}"])).unwrap();
-        assert_eq!(o.track.as_deref(), Some("3.{int}"));
+        let o = BumpOpts::parse(&bump_args(&["--track", "return v.major == 3"])).unwrap();
+        assert_eq!(o.track.as_deref(), Some("return v.major == 3"));
         assert!(!o.allow_major);
     }
 
