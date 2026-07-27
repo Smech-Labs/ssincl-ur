@@ -19,6 +19,7 @@ bench = false
 [dependencies]
 pkg-format = { path = "../pkg-format" }
 repo-layout = { path = "../repo-layout" }
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 serde = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }

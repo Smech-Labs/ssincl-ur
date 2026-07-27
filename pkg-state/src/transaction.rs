@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pkg_format::Manifest;
 
 use crate::journal::{PLAN_FILE, Plan, PlanEntry, write_applied_marker};
+use crate::lock::StoreLock;
 use crate::{Error, MANIFEST_FILE, PackageId, State};
 
 static TXN_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -16,10 +17,16 @@ pub struct Transaction<'a> {
     adds: BTreeMap<PackageId, Manifest>,
     removes: BTreeMap<PackageId, ()>,
     finished: bool,
+    /// Held for the whole transaction so no concurrent `State::open` can
+    /// mistake this txn dir for an orphan and roll it back mid-commit, and
+    /// so two commits cannot interleave their renames. Released on drop,
+    /// including on a crash -- which is precisely when recovery should run.
+    _lock: StoreLock,
 }
 
 impl<'a> Transaction<'a> {
     pub(crate) fn begin(state: &'a mut State) -> Result<Self, Error> {
+        let lock = StoreLock::acquire(&state.lock_path())?;
         let n = TXN_COUNTER.fetch_add(1, Ordering::Relaxed);
         let txn_dir = state
             .staging_dir()
@@ -31,6 +38,7 @@ impl<'a> Transaction<'a> {
             adds: BTreeMap::new(),
             removes: BTreeMap::new(),
             finished: false,
+            _lock: lock,
         })
     }
 

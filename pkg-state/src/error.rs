@@ -26,6 +26,13 @@ pub enum Error {
     #[error("roots file serialize error: {0}")]
     RootsSerialize(#[source] toml::ser::Error),
 
+    #[error("cannot take the store lock at {path:?}: {source}")]
+    Lock {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("staging and target are on different filesystems: {staging:?} vs {target:?}")]
     CrossFilesystem { staging: PathBuf, target: PathBuf },
 

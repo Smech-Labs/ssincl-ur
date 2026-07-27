@@ -2,8 +2,65 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-state.md"
 progress_pct = 95
-last_updated = "2026-07-25"
+last_updated = "2026-07-27"
 notes = """
+2026-07-27 (review sweep, BLOCKER): added a store-wide advisory lock.
+State::open() ran recover_orphan_txns unconditionally, and recovery
+classified a txn-* directory purely by its contents: applied marker ->
+clean up, plan.toml without marker -> roll back, neither -> discard.
+The owning PID is baked into the directory name (txn-<pid>-<n>) but was
+never consulted, and nothing in this crate or pkg-cli took any kind of
+lock. So an ordinary second `pkg` invocation -- not a crash recovery of
+anything -- would find another live process's legitimately in-progress
+commit, see plan.toml with no marker, and roll it back: remove_dir_all
+over the other process's just-renamed adds and rename its backups back
+over its targets, while that process was still doing renames on the
+same paths. The milder shape (racing a txn that has only staged, no
+plan.toml yet) hit the "commit never started" branch and remove_dir_all'd
+the whole staging dir out from under it. The corrupting actor was
+ordinary concurrent use, which is exactly what the crash-recovery
+invariant does not cover.
+
+New src/lock.rs: StoreLock over rustix::fs::flock (safe wrapper, so the
+crate keeps #![forbid(unsafe_code)]; rustix is already in the workspace
+graph via dispatcher and repo-server, no new signature surface). Lock
+file is <root>/.lock.
+
+Deliberate scoping of the hold: State::open takes it for the recovery
+scan only and drops it before returning, so concurrent readers (pkg
+list, pkg search, pkg query all call open()) serialize for the length
+of a staging scan, not for the lifetime of a State. Transaction holds
+it from begin to commit/rollback/drop. Two consequences worth naming:
+a second open() blocks for the length of another process's
+transaction, which in pkg-install is post-extraction and sub-second --
+notably NOT across pkg-cli's interactive confirm prompt, since
+begin_transaction happens inside apply_with, after the prompt. And a
+crash mid-transaction releases the flock via the kernel, so the next
+opener recovers normally, which is the case recovery exists for.
+
+Chosen over the PID-liveness check the review suggested as an
+alternative: liveness probing is racy in the safe direction only for
+the destroy case, leaks staging dirs on PID reuse (an orphan from a
+previous boot whose PID is now a live daemon never gets rolled back),
+and does nothing about two live commits interleaving their renames.
+flock closes all three.
+
+Three tests in tests/concurrency.rs. The two-process one reuses
+pkg-state-crash-helper's park-after-add mode: helper parks holding a
+staged transaction, the parent's State::open is asserted to block and
+the helper's txn dir and staged adds are asserted to survive; the
+helper is then SIGKILLed and the blocked open completes and cleans up
+the now-genuine orphan. Pre-fix failure was confirmed by reading, not
+by execution -- neutering the flock call to demo it leaves the parked
+helper holding cargo's stdio pipes and wedges the test run. The
+assertion is mechanical either way: lock_is_free() opens .lock itself
+and pre-fix nothing ever flocks it.
+
+Not done here: docs/components/pkg-state.md's layout section does not
+mention the .lock file, and its API block still shows an infallible
+begin_transaction (the MAJOR from the same review). Both are docs/
+edits, batched for the doc pass.
+
 2026-07-25 (package sets, cross-lane, maintainer-sanctioned): added the
 selection-roots store for the +name package-sets model
 (docs/design/package-sets.md, model b). New src/roots.rs: Roots holds two

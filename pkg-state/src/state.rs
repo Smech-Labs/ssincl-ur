@@ -6,9 +6,12 @@ use pkg_format::Manifest;
 
 use crate::index::PathIndex;
 use crate::journal::{APPLIED_MARKER, PLAN_FILE, Plan};
+use crate::lock::StoreLock;
 use crate::roots::Roots;
 use crate::transaction::{Transaction, fsync_dir};
-use crate::{Error, INDEX_DIR, INSTALLED_DIR, MANIFEST_FILE, PackageId, ROOTS_FILE, STAGING_DIR};
+use crate::{
+    Error, INDEX_DIR, INSTALLED_DIR, LOCK_FILE, MANIFEST_FILE, PackageId, ROOTS_FILE, STAGING_DIR,
+};
 
 pub struct State {
     root: PathBuf,
@@ -24,7 +27,15 @@ impl State {
         ensure_dir(&root.join(INDEX_DIR))?;
         check_same_filesystem(&root.join(INSTALLED_DIR), &root.join(STAGING_DIR))?;
 
-        recover_orphan_txns(&root.join(STAGING_DIR), &root.join(INSTALLED_DIR))?;
+        {
+            // Recovery reads a txn dir's contents and decides it is an
+            // orphan. Another process's in-flight commit looks exactly like
+            // one, so this must not run alongside a live transaction. Held
+            // for the scan only -- readers do not serialize on the lifetime
+            // of a `State`.
+            let _lock = StoreLock::acquire(&root.join(LOCK_FILE))?;
+            recover_orphan_txns(&root.join(STAGING_DIR), &root.join(INSTALLED_DIR))?;
+        }
 
         let manifests = load_all(&root.join(INSTALLED_DIR))?;
         let index = PathIndex::build(&manifests);
@@ -85,6 +96,10 @@ impl State {
 
     pub(crate) fn staging_dir(&self) -> PathBuf {
         self.root.join(STAGING_DIR)
+    }
+
+    pub(crate) fn lock_path(&self) -> PathBuf {
+        self.root.join(LOCK_FILE)
     }
 
     pub(crate) fn apply_committed(
