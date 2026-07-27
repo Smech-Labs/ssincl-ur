@@ -1232,3 +1232,181 @@ fn removal_is_not_blocked_when_the_post_state_still_supplies_it() {
         plan.gc_checks
     );
 }
+
+/// Write a fake /proc/<pid> whose maps pin `mapped`.
+fn spawn_fake_pid(proc_dir: &Path, pid: i32, command: &str, mapped: &str) {
+    let pid_dir = proc_dir.join(pid.to_string());
+    std::fs::create_dir_all(&pid_dir).unwrap();
+    std::fs::write(pid_dir.join("comm"), format!("{command}\n")).unwrap();
+    std::fs::write(
+        pid_dir.join("maps"),
+        format!("7f0000000000-7f0000001000 r-xp 00000000 fd:00 1000 {mapped}\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn apply_rejects_a_blocker_that_appeared_after_plan() {
+    // The TOCTOU the two-phase split creates: pkg-cli puts an
+    // interactive confirm prompt between plan() and apply_with(). A
+    // process that starts mapping the outgoing library during that
+    // pause is invisible to plan.gc_checks. apply must re-scan.
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let lib_path = "/usr/bin/pinned-tool";
+    let content: &[u8] = b"mock program bytes";
+    let installed = manifest_with_one_file("pin", "1.0.0", lib_path, content);
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        lib_path,
+        content,
+        installed.clone(),
+    );
+
+    let store = MapStore::new();
+    let repo = RepoIndex::new();
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let closure = pkg_resolve::Closure {
+        install: vec![],
+        remove: vec![pkg_resolve::Selected::from_manifest(&installed)],
+        upgrade: vec![],
+    };
+    let plan = engine.plan_from_closure(closure).unwrap();
+    assert!(
+        plan.gc_checks.is_empty(),
+        "nothing holds it at plan time; got {:?}",
+        plan.gc_checks
+    );
+
+    // ... the operator stares at the confirm prompt, and meanwhile:
+    spawn_fake_pid(proc_dir.path(), 4242, "latecomer", lib_path);
+
+    let err = engine
+        .apply_with(plan, pkg_install::ApplyOptions::default())
+        .unwrap_err();
+    match err {
+        pkg_install::Error::Blocked(blockers) => {
+            assert_eq!(blockers.len(), 1, "got {blockers:?}");
+            assert!(
+                matches!(
+                    blockers[0].reason,
+                    BlockerReason::RunningProcessHolds { pid: 4242, .. }
+                ),
+                "got {:?}",
+                blockers[0].reason
+            );
+        }
+        other => panic!("expected Blocked, got {other:?}"),
+    }
+    assert!(
+        rootfs.path().join("usr/bin/pinned-tool").exists(),
+        "a refused apply must not have unlinked anything"
+    );
+}
+
+#[test]
+fn apply_proceeds_when_a_plan_time_blocker_has_since_cleared() {
+    // The other direction, and the reason apply re-scans rather than
+    // intersecting with plan.gc_checks: the process exited during the
+    // confirm pause, so there is nothing left to refuse.
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let lib_path = "/usr/bin/gone-tool";
+    let content: &[u8] = b"mock program bytes";
+    let installed = manifest_with_one_file("gone", "1.0.0", lib_path, content);
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        lib_path,
+        content,
+        installed.clone(),
+    );
+    spawn_fake_pid(proc_dir.path(), 777, "leaver", lib_path);
+
+    let store = MapStore::new();
+    let repo = RepoIndex::new();
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let closure = pkg_resolve::Closure {
+        install: vec![],
+        remove: vec![pkg_resolve::Selected::from_manifest(&installed)],
+        upgrade: vec![],
+    };
+    let plan = engine.plan_from_closure(closure).unwrap();
+    assert_eq!(plan.gc_checks.len(), 1, "pid 777 holds it at plan time");
+
+    std::fs::remove_dir_all(proc_dir.path().join("777")).unwrap();
+
+    let tx = engine
+        .apply_with(plan, pkg_install::ApplyOptions::default())
+        .expect("nothing holds it any more");
+    assert!(tx.overridden_blockers.is_empty());
+    assert!(!rootfs.path().join("usr/bin/gone-tool").exists());
+}
+
+#[test]
+fn force_records_the_blockers_live_at_apply_time() {
+    // --force overrides, and what it reports is what it actually
+    // overrode -- the late arrival, not the empty plan-time set.
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let lib_path = "/usr/bin/forced-tool";
+    let content: &[u8] = b"mock program bytes";
+    let installed = manifest_with_one_file("forced", "1.0.0", lib_path, content);
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        lib_path,
+        content,
+        installed.clone(),
+    );
+
+    let store = MapStore::new();
+    let repo = RepoIndex::new();
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let closure = pkg_resolve::Closure {
+        install: vec![],
+        remove: vec![pkg_resolve::Selected::from_manifest(&installed)],
+        upgrade: vec![],
+    };
+    let plan = engine.plan_from_closure(closure).unwrap();
+    assert!(plan.gc_checks.is_empty());
+
+    spawn_fake_pid(proc_dir.path(), 9001, "stubborn", lib_path);
+
+    let tx = engine
+        .apply_with(
+            plan,
+            pkg_install::ApplyOptions {
+                force: true,
+                ..Default::default()
+            },
+        )
+        .expect("force overrides");
+    assert_eq!(tx.overridden_blockers.len(), 1, "{:?}", tx.overridden_blockers);
+    assert!(matches!(
+        tx.overridden_blockers[0].reason,
+        BlockerReason::RunningProcessHolds { pid: 9001, .. }
+    ));
+}

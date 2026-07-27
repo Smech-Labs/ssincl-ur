@@ -2,8 +2,58 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-06-24"
+last_updated = "2026-07-27"
 notes = """
+2026-07-27 (review sweep, BLOCKER): apply_with re-scans GC removal
+safety against live state instead of trusting plan.gc_checks. Pre-fix,
+scan_remove_blockers had exactly one call site -- build_plan -- and
+apply_with decided block/force/proceed by reading the Plan value baked
+at plan() time. All four mutating pkg-cli commands (install, remove,
+upgrade, autoremove) put confirm::gate between plan() and apply_with,
+and that gate genuinely blocks on stdin read_line. So the window
+between the safety decision and the deletion is human-timescale and
+unbounded: a process that starts mapping an outgoing library, or a
+module loaded, during the prompt was invisible, and apply proceeded on
+the stale snapshot. That defeats the reason GC is wired into the
+install path at all.
+
+Now: plan previews, apply verifies. plan.gc_checks stays the reviewable
+artifact and is no longer what the gate reads; apply_with calls
+scan_remove_blockers(&plan.closure) itself and gates on that. Under
+--force, TxResult.overridden_blockers reports the live set -- what was
+actually overridden -- rather than the plan-time set, which can differ
+in both directions.
+
+Scope of what the re-scan actually catches: the /proc side (mapped
+files, loaded modules) and the on-disk ELF side are re-read, so the
+canonical hazard (new process pins the library during the prompt) is
+closed. The installed-package set is still this Engine's State
+snapshot from open(), so a package another process installed in the
+meantime is invisible either way -- that is the pkg-state open()
+liveness/lock gap tracked separately in review-reports/pkg-state.md,
+not something apply_with can fix on its own.
+
+Not gated on ApplyOptions: compose-fhs's offline path deliberately uses
+Plan::from_closure (no GC) but hands the Engine a non-existent proc_dir
+sentinel, and scan_remove_blockers early-returns on an empty candidate
+set, so a from-scratch materialization is unaffected. compose-fhs and
+pkg-cli pass unchanged.
+
+Three tests in tests/install_apply.rs, each verified to fail against
+the pre-fix engine: a blocker appearing after plan is refused (and
+nothing is unlinked), a plan-time blocker that has since cleared no
+longer refuses, and --force records the late arrival. The residual
+window is now machine-timescale (extract -> promote -> commit ->
+unlink) rather than human-timescale; closing that one needs a re-check
+between promote and commit with a rollback path, which is a bigger
+change than this finding calls for.
+
+Still open from the same review (review-reports/pkg-install.md): the
+crate-root rustdoc in src/lib.rs still says "This is the scaffold...
+Engine::apply returns Error::NotImplemented", a variant that has never
+existed, and docs/components/pkg-install.md omits plan_from_closure
+from its API block.
+
 2026-06-24: no behavioral change. The workspace subpackage-vocabulary
 sweep (63029ab3) and the [meta]/dep-key pkg-format migrations rippled
 through this crate's test fixtures only (install_apply, plan_enrichment,

@@ -125,11 +125,15 @@ impl<'r, 's> Engine<'r, 's> {
     /// new manifest moves into place even when single-installable
     /// upgrades reuse the same PackageId for both sides.
     ///
-    /// 1. Reject if any GC blockers are present -- `--force` lives
-    ///    in a future chunk; for now we refuse defensively. (Plan
-    ///    only computes blockers for the explicit-remove side
-    ///    today; upgrade-old gets a free pass on GC checking until
-    ///    plan() learns the post-state model.)
+    /// 1. Re-run the GC scan against live state and reject if it
+    ///    reports blockers, or record them as overridden under
+    ///    `opts.force`. `plan.gc_checks` is the *reviewable preview*;
+    ///    it is deliberately not the thing this step reads. The
+    ///    canonical flow (all four mutating pkg-cli commands) puts an
+    ///    interactive confirm prompt between `plan()` and here, an
+    ///    unbounded human pause during which a process can start
+    ///    mapping an outgoing library or a module can be loaded. Plan
+    ///    previews; apply verifies.
     /// 2. Pre-flight removals + upgrade-olds: snapshot each
     ///    removed-package's manifest from the live state.
     /// 3. For each install `FetchSpec` (covers fresh installs and
@@ -150,12 +154,21 @@ impl<'r, 's> Engine<'r, 's> {
     ///    `triggers_run`, `needs_restart`, and -- when `opts.force`
     ///    bypassed pre-flight blockers -- `overridden_blockers`.
     pub fn apply_with(&mut self, plan: Plan, opts: ApplyOptions) -> Result<TxResult, Error> {
-        let overridden_blockers = if plan.gc_checks.is_empty() {
+        // Decide on what is true now, not on what the operator reviewed
+        // however long ago. The /proc side (mapped libraries, loaded
+        // modules) and the on-disk ELF side are both re-read here; the
+        // installed-package set is still this Engine's `State` snapshot,
+        // so a package another process installed since `open()` is not
+        // visible either way (see pkg-state's missing open() lock).
+        let live_blockers = self.scan_remove_blockers(&plan.closure);
+        let overridden_blockers = if live_blockers.is_empty() {
             Vec::new()
         } else if opts.force {
-            plan.gc_checks.clone()
+            // Report what was actually overridden at apply time, which
+            // may differ from what plan() showed in either direction.
+            live_blockers
         } else {
-            return Err(Error::Blocked(plan.gc_checks));
+            return Err(Error::Blocked(live_blockers));
         };
 
         let mut to_remove: Vec<(pkg_state::PackageId, Manifest)> =
