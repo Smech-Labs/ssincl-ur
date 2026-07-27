@@ -75,12 +75,10 @@ pub(crate) fn poll(
         None => project_fallback(api_base, package, source_host, fetcher).ok_or_else(|| {
             Error::BadResponse {
                 url: url.clone(),
-                message: match source_host {
-                    Some(h) => format!(
-                        "no {distro} package mapping for {package:?}, and no project on {h}"
-                    ),
-                    None => format!("no {distro} package mapping for {package:?}"),
-                },
+                message: format!(
+                    "no {distro} package mapping for {package:?}, and no unambiguous \
+                     release-monitoring.org project of that name"
+                ),
             }
         })?,
     };
@@ -98,19 +96,30 @@ pub(crate) fn poll(
 ///
 /// The projects endpoint keys on project name alone, so it is ambiguous
 /// by construction -- a bare `zstd` lookup returns the crates.io crate
-/// alongside the C library. `source_host` is the disambiguator: the
-/// recipe's own primary-source host. A project whose homepage lives on
-/// the host we already download tarballs from is the project this
-/// recipe tracks. Exactly one match wins; zero or several yield `None`
-/// and the caller reports the original mapping failure. Best-effort
-/// throughout -- a failed fallback never masks the real error.
+/// alongside the C library. Uniqueness is therefore the primary signal:
+/// one project of that name is the answer, several is a real ambiguity.
+///
+/// `source_host` breaks a tie when there are several. It is a weak
+/// signal on its own -- Anitya records the project's HOMEPAGE, which
+/// routinely lives nowhere near the download host (gptfdisk releases on
+/// sourceforge but homepages on rodsbooks.com) -- so it is never
+/// required, only consulted. The match is suffix-wise, since the
+/// download host is so often a subdomain of the project's
+/// (`ftp.gnu.org` under `gnu.org`, `mirrors.edge.kernel.org` under
+/// `kernel.org`).
+///
+/// Names compare case-insensitively: Anitya spells several projects
+/// with capitals the distro package name does not (`LPeg` vs `lpeg`).
+///
+/// Best-effort throughout -- a failed fallback never masks the real
+/// error, and a wrong guess still has to survive the artifact fetch,
+/// which 404s loudly on a version that does not exist.
 fn project_fallback(
     api_base: &str,
     package: &str,
     source_host: Option<&str>,
     fetcher: &dyn Fetcher,
 ) -> Option<(Option<String>, String)> {
-    let host = source_host?;
     let url = format!(
         "{}/api/v2/projects/?name={}",
         api_base.trim_end_matches('/'),
@@ -121,13 +130,28 @@ fn project_fallback(
         return None;
     }
     let parsed: ProjectsJson = serde_json::from_str(&resp.body).ok()?;
-    let mut hits = parsed.items.into_iter().filter(|i| {
-        i.name == package && [&i.homepage, &i.ecosystem].iter().any(|u| host_of(u) == Some(host))
-    });
-    let hit = hits.next()?;
-    if hits.next().is_some() {
-        return None;
-    }
+    let named: Vec<ProjectItem> = parsed
+        .items
+        .into_iter()
+        .filter(|i| i.name.eq_ignore_ascii_case(package))
+        .collect();
+    let hit = match named.len() {
+        0 => return None,
+        1 => named.into_iter().next()?,
+        _ => {
+            let host = source_host?;
+            let mut on_host = named.into_iter().filter(|i| {
+                [i.homepage.as_str(), i.ecosystem.as_str()]
+                    .iter()
+                    .any(|u| host_of(u).is_some_and(|h| same_site(h, host)))
+            });
+            let one = on_host.next()?;
+            if on_host.next().is_some() {
+                return None;
+            }
+            one
+        }
+    };
     let latest = hit
         .stable_versions
         .first()
@@ -136,10 +160,19 @@ fn project_fallback(
     Some((latest, hit.homepage))
 }
 
-/// The host of an absolute http(s) url, lowercased and `www.`-stripped
-/// so `www.gnu.org` and `gnu.org` compare equal. `None` for anything
-/// that is not such a url (Anitya's ecosystem field is sometimes a bare
-/// ecosystem name like `crates.io`).
+/// Two hosts belong to the same site when they are equal or one is a
+/// dot-suffix of the other -- `ftp.gnu.org` and `gnu.org` are the same
+/// project, `gnu.org` and `notgnu.org` are not.
+fn same_site(a: &str, b: &str) -> bool {
+    a == b
+        || a.strip_suffix(b).is_some_and(|p| p.ends_with('.'))
+        || b.strip_suffix(a).is_some_and(|p| p.ends_with('.'))
+}
+
+/// The host of an absolute http(s) url, `www.`-stripped so `www.gnu.org`
+/// and `gnu.org` compare equal. `None` for anything that is not such a
+/// url (Anitya's ecosystem field is sometimes a bare ecosystem name like
+/// `crates.io`).
 pub(crate) fn host_of(url: &str) -> Option<&str> {
     let rest = url
         .strip_prefix("https://")
@@ -281,20 +314,20 @@ mod tests {
 
     #[test]
     fn trims_trailing_slash_and_encodes() {
-        let m = MockFetcher::ok(200, MAPPED);
-        // "bash" item still matches; the query must be encoded.
-        let err = poll("https://rm.example/", "My Distro", "bash+x", None, &m);
+        // "bash+x" matches no item, so the projects fallback runs too.
+        let f = SeqFetcher::new(&[MAPPED, r#"{"items": []}"#]);
+        let err = poll("https://rm.example/", "My Distro", "bash+x", None, &f);
         assert!(err.is_err());
         assert_eq!(
-            m.last_url.lock().unwrap().as_deref(),
-            Some("https://rm.example/api/v2/packages/?name=bash%2Bx&distribution=My%20Distro")
+            f.urls.lock().unwrap()[0],
+            "https://rm.example/api/v2/packages/?name=bash%2Bx&distribution=My%20Distro"
         );
     }
 
     #[test]
-    fn empty_mapping_is_a_loud_error() {
-        let m = MockFetcher::ok(200, r#"{"items": [], "total_items": 0}"#);
-        let err = poll("https://rm.example", "Fedora", "nosuch", None, &m).unwrap_err();
+    fn empty_mapping_with_no_project_is_a_loud_error() {
+        let f = SeqFetcher::new(&[r#"{"items": [], "total_items": 0}"#, r#"{"items": []}"#]);
+        let err = poll("https://rm.example", "Fedora", "nosuch", None, &f).unwrap_err();
         match err {
             Error::BadResponse { message, .. } => {
                 assert!(message.contains("no Fedora package mapping"), "{message}");
@@ -399,39 +432,81 @@ mod tests {
         assert!(urls[1].ends_with("/api/v2/projects/?name=wget"), "{}", urls[1]);
     }
 
+    /// The homepage Anitya records routinely lives nowhere near the
+    /// download host (gptfdisk releases on sourceforge, homepages on
+    /// rodsbooks.com). A sole project of the right name is the answer
+    /// regardless -- requiring a host match kept these permanently red.
     #[test]
-    fn fallback_needs_a_source_host_to_disambiguate() {
-        // No hint -> no second request, and the original error stands.
-        let f = SeqFetcher::new(&[NO_MAPPING]);
-        let err = poll("https://rm.example", "Fedora", "wget", None, &f).unwrap_err();
-        assert!(matches!(err, Error::BadResponse { .. }), "{err:?}");
-        assert_eq!(f.urls.lock().unwrap().len(), 1);
+    fn a_sole_project_resolves_without_any_host_agreement() {
+        let f = SeqFetcher::new(&[NO_MAPPING, WGET_PROJECTS]);
+        let v = poll("https://rm.example", "Fedora", "wget", Some("elsewhere.test"), &f)
+            .unwrap()
+            .unwrap();
+        assert_eq!(v.raw, "1.25.0");
+    }
+
+    /// Anitya capitalizes several projects the distro package name does
+    /// not (`LPeg` vs `lpeg`).
+    #[test]
+    fn fallback_matches_the_project_name_case_insensitively() {
+        let body = r#"{"items": [{
+          "name": "LPeg", "homepage": "http://www.inf.puc-rio.br/~roberto/lpeg/",
+          "stable_versions": ["1.1.0"]
+        }]}"#;
+        let f = SeqFetcher::new(&[NO_MAPPING, body]);
+        let v = poll("https://rm.example", "Fedora", "lpeg", None, &f)
+            .unwrap()
+            .unwrap();
+        assert_eq!(v.raw, "1.1.0");
     }
 
     #[test]
-    fn fallback_rejects_a_project_on_a_different_host() {
-        // The zstd trap: the projects endpoint answers, but with a
-        // project we do not download from. Better to stay red than to
-        // silently track the wrong upstream.
-        let f = SeqFetcher::new(&[NO_MAPPING, WGET_PROJECTS]);
-        let err = poll("https://rm.example", "Fedora", "wget", Some("crates.io"), &f).unwrap_err();
+    fn fallback_reports_when_no_project_carries_the_name() {
+        let f = SeqFetcher::new(&[NO_MAPPING, r#"{"items": []}"#]);
+        let err = poll("https://rm.example", "Fedora", "liburcu", None, &f).unwrap_err();
         match err {
             Error::BadResponse { message, .. } => {
-                assert!(message.contains("no project on crates.io"), "{message}")
+                assert!(message.contains("no unambiguous"), "{message}")
             }
             other => panic!("{other:?}"),
         }
     }
 
+    /// The zstd trap: several projects share the name, so the download
+    /// host decides. `ftp.gnu.org` under `gnu.org` is the same site.
     #[test]
-    fn fallback_refuses_an_ambiguous_multi_project_answer() {
+    fn an_ambiguous_name_is_decided_by_the_source_host() {
         let body = r#"{"items": [
-          {"name": "zstd", "homepage": "https://example.org/a", "stable_versions": ["1.0"]},
-          {"name": "zstd", "homepage": "https://example.org/b", "stable_versions": ["2.0"]}
+          {"name": "zstd", "homepage": "https://crates.io/crates/zstd", "stable_versions": ["9.9"]},
+          {"name": "zstd", "homepage": "https://gnu.org/zstd", "stable_versions": ["1.5.7"]}
         ]}"#;
         let f = SeqFetcher::new(&[NO_MAPPING, body]);
-        let err = poll("https://rm.example", "Fedora", "zstd", Some("example.org"), &f);
-        assert!(matches!(err, Err(Error::BadResponse { .. })), "{err:?}");
+        let v = poll("https://rm.example", "Fedora", "zstd", Some("ftp.gnu.org"), &f)
+            .unwrap()
+            .unwrap();
+        assert_eq!(v.raw, "1.5.7");
+    }
+
+    #[test]
+    fn an_ambiguous_name_with_no_host_agreement_stays_an_error() {
+        let body = r#"{"items": [
+          {"name": "zstd", "homepage": "https://crates.io/crates/zstd", "stable_versions": ["9.9"]},
+          {"name": "zstd", "homepage": "https://example.org/b", "stable_versions": ["2.0"]}
+        ]}"#;
+        for host in [Some("elsewhere.test"), None] {
+            let f = SeqFetcher::new(&[NO_MAPPING, body]);
+            let err = poll("https://rm.example", "Fedora", "zstd", host, &f);
+            assert!(matches!(err, Err(Error::BadResponse { .. })), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn same_site_matches_subdomains_but_not_lookalike_domains() {
+        assert!(same_site("gnu.org", "gnu.org"));
+        assert!(same_site("ftp.gnu.org", "gnu.org"));
+        assert!(same_site("gnu.org", "mirrors.edge.gnu.org"));
+        assert!(!same_site("gnu.org", "notgnu.org"));
+        assert!(!same_site("gnu.org", "example.org"));
     }
 
     #[test]
