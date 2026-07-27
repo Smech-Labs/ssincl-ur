@@ -120,6 +120,23 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
             &["/usr/lib/systemd"],
             &[],
         ),
+        // Realizes the vendor preset policy (e.g. enable systemd-timesyncd)
+        // that daemon-reload does not. enable-only never disables an
+        // operator's deliberate enable. Watches presets (policy) and units (a
+        // new unit must get its preset). Offline this relies on systemctl's
+        // file-only mode on the staged root as `/`; the runner errors loudly
+        // if that does not hold. Enablement lands in /etc/systemd/system.
+        rule(
+            "systemctl-preset",
+            &[
+                "/usr/lib/systemd/system-preset/**",
+                "/usr/lib/systemd/system/**",
+            ],
+            "/usr/bin/systemctl",
+            &["preset-all", "--preset-mode=enable-only"],
+            &["/usr/lib/systemd"],
+            &["/etc/systemd/system"],
+        ),
         rule(
             "install-info",
             &["/usr/share/info/**"],

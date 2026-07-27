@@ -8,8 +8,8 @@ use triggers_core::default_ruleset;
 #[test]
 fn ruleset_has_expected_count() {
     let r = default_ruleset();
-    // 14 rules per docs/design/triggers.md.
-    assert_eq!(r.len(), 14);
+    // 15 rules per docs/design/triggers.md.
+    assert_eq!(r.len(), 15);
 }
 
 #[test]
@@ -72,6 +72,7 @@ fn pinned_rules_present() {
         "dconf-update",
         "semodule",
         "systemctl-daemon-reload",
+        "systemctl-preset",
         "install-info",
         "texhash",
     ] {

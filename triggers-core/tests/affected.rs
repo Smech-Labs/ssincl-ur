@@ -53,8 +53,11 @@ fn multiple_changed_paths_select_multiple_rules() {
     let names: Vec<&str> = v.iter().map(|r| r.name.as_str()).collect();
     assert!(names.contains(&"update-desktop-database"));
     assert!(names.contains(&"mandb"));
+    // A unit path fires both daemon-reload and preset (a new unit must have
+    // its preset applied), so systemd contributes two rules here.
     assert!(names.contains(&"systemctl-daemon-reload"));
-    assert_eq!(names.len(), 3);
+    assert!(names.contains(&"systemctl-preset"));
+    assert_eq!(names.len(), 4);
 }
 
 #[test]
