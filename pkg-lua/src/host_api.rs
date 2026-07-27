@@ -69,7 +69,7 @@ impl LuaSandbox {
             self.register("source_tree", move |ctx| {
                 let entries = host.borrow().source_tree();
                 push_file_entry_list(ctx, &entries);
-                1
+                Ok(1)
             })?;
         }
         {
@@ -77,34 +77,34 @@ impl LuaSandbox {
             self.register("detected_systems", move |ctx| {
                 let systems = host.borrow().detected_systems();
                 push_string_list(ctx, systems.iter().map(String::as_str));
-                1
+                Ok(1)
             })?;
         }
         {
             let host = host.clone();
             self.register("emit_warning", move |ctx| {
-                let msg = require_utf8_at(ctx, 1, "emit_warning(msg)");
+                let msg = require_utf8_at(ctx, 1, "emit_warning(msg)")?;
                 host.borrow_mut().emit_warning(&msg);
-                0
+                Ok(0)
             })?;
         }
         {
             let host = host.clone();
             self.register("emit_license", move |ctx| {
-                let spdx = require_utf8_at(ctx, 1, "emit_license(spdx, files): spdx");
-                let files = require_path_list(ctx, 2, "emit_license(spdx, files)");
+                let spdx = require_utf8_at(ctx, 1, "emit_license(spdx, files): spdx")?;
+                let files = require_path_list(ctx, 2, "emit_license(spdx, files)")?;
                 host.borrow_mut().emit_license(&spdx, &files);
-                0
+                Ok(0)
             })?;
         }
         {
             let host = host.clone();
             self.register("emit_package", move |ctx| {
-                let name = require_utf8_at(ctx, 1, "emit_package(name, files, deps): name");
-                let files = require_path_list(ctx, 2, "emit_package(name, files, deps)");
-                let deps = require_deps(ctx, 3);
+                let name = require_utf8_at(ctx, 1, "emit_package(name, files, deps): name")?;
+                let files = require_path_list(ctx, 2, "emit_package(name, files, deps)")?;
+                let deps = require_deps(ctx, 3)?;
                 host.borrow_mut().emit_package(&name, &files, &deps);
-                0
+                Ok(0)
             })?;
         }
         Ok(())
@@ -165,12 +165,15 @@ fn push_integer_field(ctx: &mut LuaContext<'_>, key: &std::ffi::CStr, value: i64
 /// Iterates the array part by 1-indexed `lua_rawgeti`-equivalent
 /// (via `lua_next` over the table -- ordering matches the array part
 /// for sequence-shaped tables).
-fn require_path_list(ctx: &LuaContext<'_>, idx: i32, caller_hint: &str) -> Vec<PathBuf> {
+fn require_path_list(
+    ctx: &LuaContext<'_>,
+    idx: i32,
+    caller_hint: &str,
+) -> Result<Vec<PathBuf>, String> {
     if !is_table_at(ctx, idx) {
-        lua_error_with(
-            ctx,
-            &format!("{caller_hint}: argument {idx} must be a table of strings"),
-        );
+        return Err(format!(
+            "{caller_hint}: argument {idx} must be a table of strings"
+        ));
     }
 
     let mut out = Vec::new();
@@ -186,46 +189,45 @@ fn require_path_list(ctx: &LuaContext<'_>, idx: i32, caller_hint: &str) -> Vec<P
                 ctx,
                 -1,
                 &format!("{caller_hint}: argument {idx} element"),
-            );
+            )?;
             out.push(PathBuf::from(s));
             // Pop value, keep key for next iteration.
             pop_n(state, 1);
         }
     }
-    out
+    Ok(out)
 }
 
 /// Read a `Deps` argument from a table with the shape
 /// `{ requires = {...}, provides = {...}, conflicts = {...} }`. A
 /// missing argument (`nil` / not provided) treats every section as
 /// empty; a present non-table-shaped section is a runtime error.
-fn require_deps(ctx: &LuaContext<'_>, idx: i32) -> Deps {
+fn require_deps(ctx: &LuaContext<'_>, idx: i32) -> Result<Deps, String> {
     let state = ctx.state_ptr();
     let ty = unsafe { sys::lua_type(state, idx) };
     if ty == sys::LUA_TNIL || ty == sys::LUA_TNONE {
-        return Deps::default();
+        return Ok(Deps::default());
     }
     if ty != sys::LUA_TTABLE {
-        lua_error_with(
-            ctx,
-            &format!("emit_package: deps (argument {idx}) must be a table or nil"),
-        );
+        return Err(format!(
+            "emit_package: deps (argument {idx}) must be a table or nil"
+        ));
     }
 
     // Lua-declared deps are operator escape-hatch edges; they land in the
     // `package` capability namespace (the soname/other namespaces come from
     // automatic generators, not hand-written Lua).
     let mut deps = Deps::default();
-    if let Some(map) = read_string_map_field(ctx, idx, c"requires") {
+    if let Some(map) = read_string_map_field(ctx, idx, c"requires")? {
         deps.requires = map.into_iter().map(|(k, v)| (Capability::package(k), v)).collect();
     }
-    if let Some(map) = read_string_map_field(ctx, idx, c"conflicts") {
+    if let Some(map) = read_string_map_field(ctx, idx, c"conflicts")? {
         deps.conflicts = map.into_iter().map(|(k, v)| (Capability::package(k), v)).collect();
     }
-    if let Some(map) = read_provide_map_field(ctx, idx, c"provides") {
+    if let Some(map) = read_provide_map_field(ctx, idx, c"provides")? {
         deps.provides = map.into_iter().map(|(k, v)| (Capability::package(k), v)).collect();
     }
-    deps
+    Ok(deps)
 }
 
 /// Read `table[field]` if present and a table, returning a
@@ -235,7 +237,7 @@ fn read_string_map_field(
     ctx: &LuaContext<'_>,
     table_idx: i32,
     field: &std::ffi::CStr,
-) -> Option<BTreeMap<String, String>> {
+) -> Result<Option<BTreeMap<String, String>>, String> {
     let state = ctx.state_ptr();
     unsafe {
         // `lua_getfield` reads from `table_idx` and pushes the result
@@ -246,35 +248,32 @@ fn read_string_map_field(
         let ty = sys::lua_getfield(state, table_idx, field.as_ptr());
         if ty == sys::LUA_TNIL {
             pop_n(state, 1);
-            return None;
+            return Ok(None);
         }
         if ty != sys::LUA_TTABLE {
             pop_n(state, 1);
-            lua_error_with(
-                ctx,
-                &format!(
-                    "emit_package: deps.{} must be a table (got lua type {})",
-                    field.to_string_lossy(),
-                    ty
-                ),
-            );
+            return Err(format!(
+                "emit_package: deps.{} must be a table (got lua type {})",
+                field.to_string_lossy(),
+                ty
+            ));
         }
 
         let mut out = BTreeMap::new();
         sys::lua_pushnil(state);
         while sys::lua_next(state, -2) != 0 {
             // key at -2, value at -1.
-            let key = require_utf8_at(ctx, -2, &format!("deps.{} key", field.to_string_lossy()));
+            let key = require_utf8_at(ctx, -2, &format!("deps.{} key", field.to_string_lossy()))?;
             let val = require_utf8_at(
                 ctx,
                 -1,
                 &format!("deps.{} value for key {:?}", field.to_string_lossy(), key),
-            );
+            )?;
             out.insert(key, val);
             pop_n(state, 1); // pop value, keep key for next iteration
         }
         pop_n(state, 1); // pop the subtable
-        Some(out)
+        Ok(Some(out))
     }
 }
 
@@ -285,7 +284,7 @@ fn read_provide_map_field(
     ctx: &LuaContext<'_>,
     table_idx: i32,
     field: &std::ffi::CStr,
-) -> Option<BTreeMap<String, ProvideAttrs>> {
+) -> Result<Option<BTreeMap<String, ProvideAttrs>>, String> {
     let state = ctx.state_ptr();
     unsafe {
         // See `read_string_map_field` for why `table_idx` is passed
@@ -294,29 +293,26 @@ fn read_provide_map_field(
         let ty = sys::lua_getfield(state, table_idx, field.as_ptr());
         if ty == sys::LUA_TNIL {
             pop_n(state, 1);
-            return None;
+            return Ok(None);
         }
         if ty != sys::LUA_TTABLE {
             pop_n(state, 1);
-            lua_error_with(
-                ctx,
-                &format!(
-                    "emit_package: deps.{} must be a table (got lua type {})",
-                    field.to_string_lossy(),
-                    ty
-                ),
-            );
+            return Err(format!(
+                "emit_package: deps.{} must be a table (got lua type {})",
+                field.to_string_lossy(),
+                ty
+            ));
         }
 
         let mut out = BTreeMap::new();
         sys::lua_pushnil(state);
         while sys::lua_next(state, -2) != 0 {
-            let key = require_utf8_at(ctx, -2, &format!("deps.{} key", field.to_string_lossy()));
+            let key = require_utf8_at(ctx, -2, &format!("deps.{} key", field.to_string_lossy()))?;
             out.insert(key, ProvideAttrs::default());
             pop_n(state, 1);
         }
         pop_n(state, 1);
-        Some(out)
+        Ok(Some(out))
     }
 }
 
@@ -326,19 +322,19 @@ fn read_provide_map_field(
 /// table keys during a `lua_next` walk (where coercing the key
 /// would corrupt the iterator) and useful in general for strict
 /// type discipline at the marshalling boundary.
-fn require_utf8_at(ctx: &LuaContext<'_>, idx: i32, caller_hint: &str) -> String {
+fn require_utf8_at(ctx: &LuaContext<'_>, idx: i32, caller_hint: &str) -> Result<String, String> {
     let state = ctx.state_ptr();
     unsafe {
         if sys::lua_type(state, idx) != sys::LUA_TSTRING {
-            lua_error_with(ctx, &format!("{caller_hint}: expected string"));
+            return Err(format!("{caller_hint}: expected string"));
         }
         let mut len: usize = 0;
         let p = sys::lua_tolstring(state, idx, &mut len);
         // Defensive: type-checked above, so p cannot be null here.
         let bytes = std::slice::from_raw_parts(p as *const u8, len);
         match std::str::from_utf8(bytes) {
-            Ok(s) => s.to_owned(),
-            Err(_) => lua_error_with(ctx, &format!("{caller_hint}: not valid UTF-8")),
+            Ok(s) => Ok(s.to_owned()),
+            Err(_) => Err(format!("{caller_hint}: not valid UTF-8")),
         }
     }
 }
@@ -352,18 +348,9 @@ unsafe fn pop_n(l: *mut sys::lua_State, n: c_int) {
     unsafe { sys::lua_settop(l, sys::lua_gettop(l) - n) };
 }
 
-/// Push `msg` as a lua string and call `lua_error` (which longjmps
-/// out of the current call frame -- this function never returns).
-/// Marked `-> !` so Rust knows control doesn't fall through.
-fn lua_error_with(ctx: &LuaContext<'_>, msg: &str) -> ! {
-    let state = ctx.state_ptr();
-    let bytes = msg.as_bytes();
-    unsafe {
-        sys::lua_pushlstring(state, bytes.as_ptr() as *const _, bytes.len());
-        sys::lua_error(state);
-    }
-    // lua_error never returns, but the compiler can't see through FFI;
-    // unreachable_unchecked would risk UB if lua_error ever did return,
-    // so use the safe variant.
-    unreachable!("lua_error returned")
-}
+// No `lua_error_with` here by design. `lua_error` longjmps back to
+// `lua_pcall`, resetting the stack pointer past every intervening frame
+// without running Rust destructors -- and past `catch_unwind`'s frame,
+// which its guarantee explicitly does not extend to. Marshalling helpers
+// return `Err(String)` and only `sandbox::trampoline`, the one frame
+// adjacent to the C caller, raises it.

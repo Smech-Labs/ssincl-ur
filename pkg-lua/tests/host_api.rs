@@ -384,3 +384,82 @@ fn host_state_is_observable_to_caller_after_run() {
     assert_eq!(h.warnings.len(), 2);
     assert_eq!(h.packages.len(), 1);
 }
+
+/// The blocker, observed from the one angle a test can see it. Pre-fix,
+/// a validation failure inside a marshalling helper called
+/// `sys::lua_error` directly, and the resulting longjmp reset the stack
+/// pointer past every Rust frame in between -- the helper's own
+/// half-filled accumulator, the registered closure, and `catch_unwind`'s
+/// frame -- running no destructors. The leaked memory itself is not
+/// observable in-process, but the destructors are: a guard held across
+/// the failing call must still drop.
+#[test]
+fn a_validation_failure_unwinds_rust_frames_instead_of_jumping_past_them() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+    struct DropGuard;
+    impl Drop for DropGuard {
+        fn drop(&mut self) {
+            DROPPED.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+    sb.register("validates", |ctx| {
+        // Owned, live across the failure -- exactly the shape of
+        // `require_path_list`'s partially-filled Vec<PathBuf>.
+        let _guard = DropGuard;
+        let n = ctx.arg_count();
+        if n != 1 {
+            return Err(format!("validates(x): expected 1 argument, got {n}"));
+        }
+        Ok(0)
+    })
+    .expect("register");
+
+    let err = sb.run("validates()").unwrap_err();
+    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert_eq!(
+        DROPPED.load(Ordering::SeqCst),
+        1,
+        "the guard held across a failing host call must be dropped, not \
+         abandoned by a longjmp"
+    );
+
+    // The same failure repeated -- the sandbox is still usable and the
+    // drop happens every time, not just on the first trip.
+    let err = sb.run("validates(1, 2)").unwrap_err();
+    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert_eq!(DROPPED.load(Ordering::SeqCst), 2);
+
+    sb.run("validates('ok')").expect("valid call still succeeds");
+    assert_eq!(DROPPED.load(Ordering::SeqCst), 3, "success drops it too");
+}
+
+/// The reported trigger, driven through the real host API: a
+/// mid-iteration failure while `require_path_list` has already
+/// accumulated validated entries. Asserts the visible contract -- error
+/// surfaced, nothing recorded, sandbox reusable -- since the
+/// accumulator's fate is only assertable via the drop test above.
+#[test]
+fn mid_iteration_validation_failure_leaves_the_sandbox_usable() {
+    let host = Rc::new(RefCell::new(RecordingHost::default()));
+    let mut sb = fresh_sandbox(host.clone());
+
+    let err = sb.run("emit_package('foo', {'/a', 42, '/b'}, nil)").unwrap_err();
+    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(host.borrow().packages.is_empty());
+
+    // Same shape one level down: a non-string value partway through a
+    // deps sub-table, where the accumulator is a BTreeMap.
+    let err = sb
+        .run("emit_package('foo', {}, {requires = {a = '1', b = 2}})")
+        .unwrap_err();
+    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(host.borrow().packages.is_empty());
+
+    sb.run("emit_package('foo', {'/a'}, nil)").expect("still usable");
+    assert_eq!(host.borrow().packages.len(), 1);
+}
+

@@ -56,7 +56,7 @@ pub fn eval_predicate(src: &str, raw: &str) -> Result<bool, String> {
         let out = out.clone();
         sb.register("__result", move |ctx| {
             *out.borrow_mut() = Some(ctx.arg_integer(1).unwrap_or(0) != 0);
-            0
+            Ok(0)
         })
         .map_err(|e| format!("lua sandbox: {e:?}"))?;
     }
@@ -84,7 +84,7 @@ pub fn eval_transform(src: &str, input: &str) -> Result<String, String> {
                 .map(|b| String::from_utf8_lossy(b).into_owned())
                 .unwrap_or_default();
             *out.borrow_mut() = Some(s);
-            0
+            Ok(0)
         })
         .map_err(|e| format!("lua sandbox: {e:?}"))?;
     }
@@ -127,7 +127,7 @@ pub fn eval_line(src: &str, raw: &str) -> Result<Vec<LineAtom>, String> {
                 }
             }
             *out.borrow_mut() = Some(atoms);
-            0
+            Ok(0)
         })
         .map_err(|e| format!("lua sandbox: {e:?}"))?;
     }

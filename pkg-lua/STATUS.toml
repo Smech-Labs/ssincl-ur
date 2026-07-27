@@ -2,8 +2,73 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/pkg-lua.md"
 progress_pct = 100
-last_updated = "2026-06-24"
+last_updated = "2026-07-27"
 notes = """
+2026-07-27 (review sweep, BLOCKER -- BREAKING API CHANGE despite
+api_stable = true; see the last paragraph): host functions now return
+Result<i32, String> and only the trampoline raises a lua error.
+
+The unsoundness: lua_error_with called sys::lua_error from nested Rust
+marshalling helpers -- require_utf8_at, require_path_list, require_deps,
+read_string_map_field, read_provide_map_field. lua_error longjmps back
+to the setjmp that lua_pcall established in LuaSandbox::run, resetting
+the stack pointer past every intervening frame without running a single
+Rust destructor, and past catch_unwind's own frame in trampoline, which
+is exactly the foreign-unwind case catch_unwind's guarantee does not
+extend to. Recipe-author Lua fully controls the shape of every emit_*
+argument table, so this is attacker-reachable on demand at a
+code-execution trust boundary.
+
+Demonstrated, not just argued. Temporarily restoring the direct
+lua_error in require_utf8_at and putting a Drop-counting guard in
+require_path_list's frame: emit_package('foo', {'/a', 42, '/b'}) leaves
+the counter at 0 on the next call -- the guard, and with it the
+half-filled Vec<PathBuf> beside it, was abandoned. With the fix in
+place the same probe reads 1. Repeat the call in a loop and it leaks
+per iteration; deps sub-tables leak a BTreeMap the same way via
+read_string_map_field / read_provide_map_field.
+
+Shape of the fix, as the review suggested: every marshalling helper
+returns Result<T, String> and propagates with ?; lua_error_with is gone
+(replaced by a comment explaining why nothing like it belongs there);
+Registered::closure is now HostFn = Box<dyn Fn(&mut LuaContext) ->
+Result<i32, String>>; trampoline's match gained an Ok(Err(msg)) arm that
+pushes the message (lua copies the bytes), drops the String, and only
+then calls lua_error -- the one frame directly adjacent to the C caller,
+already past catch_unwind, with nothing live left to strand. The
+existing panic arm now drops its payload before jumping too, closing the
+same (smaller, pre-existing) leak.
+
+The two remaining sys::lua_error call sites are both correct by the same
+rule: trampoline's missing-upvalue check and the instruction-count hook,
+each an extern "C" frame adjacent to C with no live Rust allocations.
+
+Two tests in tests/host_api.rs: a drop-observability test that registers
+a closure holding a guard across a returned Err and asserts the guard
+drops on failure, on repeat, and on success; and one driving the
+reported trigger through the real host API (mid-iteration failure in
+require_path_list, then in a deps sub-table) asserting the error
+surfaces, nothing is recorded, and the sandbox stays usable. A
+literally-pre-fix-failing test is not expressible, since the old
+signature had no error channel at all -- hence the probe experiment
+above.
+
+BREAKING: LuaSandbox::register's closure type changed from
+Fn(&mut LuaContext) -> i32 to Fn(&mut LuaContext) -> Result<i32, String>.
+This crate is marked api_stable = true and the break was taken anyway
+because the alternative is keeping an unsound FFI pattern at a trust
+boundary. All in-workspace callers are updated in the same commit:
+version-line/src/lua.rs (3 closures) and pkg-lua's own tests. install_
+host_api / HostApi are unchanged, so autobuilder-core and pkg-build --
+which consume that surface rather than register directly -- needed no
+edit. api_stable stays true: the new signature is the stable one.
+
+Still open from the same review (review-reports/pkg-lua.md): lib.rs's
+crate doc still says "the sandbox-escape suite and the HostApi /
+register API are forthcoming", and docs/components/pkg-lua.md still says
+"Status: Not started". Both are doc-only; the docs/ one is batched for
+the doc pass.
+
 2026-06-24: stable, no API change. Since 2026-05-11 only mechanical
 churn landed: a clippy lint fix in the escape test (154f4763) and
 host_api test/source updates tracking workspace pkg-format migrations

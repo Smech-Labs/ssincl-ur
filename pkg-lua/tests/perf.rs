@@ -86,7 +86,7 @@ fn perf_trampoline_dispatch_overhead() {
     // single lua script. Total minus the empty-loop baseline isolates
     // the trampoline + closure dispatch cost.
     let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
-    sb.register("noop", |_ctx| 0).expect("register");
+    sb.register("noop", |_ctx| Ok(0)).expect("register");
 
     let script_with_calls = r#"
         for _ = 1, 1000 do noop() end

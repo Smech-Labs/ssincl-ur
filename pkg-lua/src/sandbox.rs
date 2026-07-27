@@ -45,8 +45,13 @@ pub struct LuaSandbox {
     registered: Vec<*mut Registered>,
 }
 
+/// A registered host function. `Ok(n)` leaves `n` values on the lua
+/// stack; `Err(msg)` is a validation failure that only
+/// [`trampoline`] turns into a lua error.
+type HostFn = Box<dyn Fn(&mut LuaContext<'_>) -> Result<i32, String> + 'static>;
+
 struct Registered {
-    closure: Box<dyn Fn(&mut LuaContext<'_>) -> i32 + 'static>,
+    closure: HostFn,
 }
 
 /// Per-call view of a host function's stack frame.
@@ -287,7 +292,7 @@ impl LuaSandbox {
     /// dropped.
     pub fn register<F>(&mut self, name: &str, f: F) -> Result<(), Error>
     where
-        F: Fn(&mut LuaContext<'_>) -> i32 + 'static,
+        F: Fn(&mut LuaContext<'_>) -> Result<i32, String> + 'static,
     {
         let cname = CString::new(name).map_err(|_| Error::SourceContainsNul)?;
         let registered = Box::into_raw(Box::new(Registered {
@@ -466,18 +471,36 @@ unsafe extern "C" fn trampoline(l: *mut sys::lua_State) -> c_int {
 
     let result = catch_unwind(AssertUnwindSafe(|| (registered.closure)(&mut ctx)));
     match result {
-        Ok(n) => n,
-        Err(_) => {
+        Ok(Ok(n)) => n,
+        Ok(Err(msg)) => {
+            // The closure reported a validation failure. Raising it is
+            // this frame's job and no one else's: `lua_error` longjmps
+            // straight back to `lua_pcall`, resetting the stack pointer
+            // past every frame in between without running a single Rust
+            // destructor. Doing that from a nested marshalling helper
+            // abandons whatever that helper had already built (a
+            // half-filled Vec<PathBuf>, a BTreeMap mid-insert) and jumps
+            // past `catch_unwind`'s own frame, which is exactly the
+            // foreign-unwind case its guarantee does not cover. Here
+            // there is nothing left to drop: lua copies the message
+            // bytes on push, so `msg` is released before the jump.
+            unsafe { sys::lua_pushlstring(l, msg.as_ptr() as *const _, msg.len()) };
+            drop(msg);
+            unsafe { sys::lua_error(l) };
+            0
+        }
+        Err(payload) => {
             // The closure panicked. The panic message is already
             // formatted to stderr by the default panic hook; we surface
             // an opaque "panicked" message to lua and abort the pcall
             // via lua_error rather than letting unwinding cross the FFI
             // frame.
             let msg = b"host function panicked";
-            unsafe {
-                sys::lua_pushlstring(l, msg.as_ptr() as *const _, msg.len());
-                sys::lua_error(l);
-            }
+            unsafe { sys::lua_pushlstring(l, msg.as_ptr() as *const _, msg.len()) };
+            // Same reasoning: release the panic payload before the jump
+            // rather than stranding it on the abandoned stack.
+            drop(payload);
+            unsafe { sys::lua_error(l) };
             0
         }
     }
@@ -628,7 +651,7 @@ mod tests {
         let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
         sb.register("answer", |ctx| {
             ctx.push_integer(42);
-            1
+            Ok(1)
         })
         .unwrap();
         sb.run("if answer() ~= 42 then (nil)() end").unwrap();
@@ -641,7 +664,7 @@ mod tests {
             let a = ctx.arg_integer(1).unwrap_or(0);
             let b = ctx.arg_integer(2).unwrap_or(0);
             ctx.push_integer(a + b);
-            1
+            Ok(1)
         })
         .unwrap();
         sb.run("if add(40, 2) ~= 42 then (nil)() end").unwrap();
@@ -654,7 +677,7 @@ mod tests {
         sb.register("echo", |ctx| {
             let owned = ctx.arg_string(1).unwrap_or(b"").to_vec();
             ctx.push_string(&owned);
-            1
+            Ok(1)
         })
         .unwrap();
         sb.run("if echo('hello') ~= 'hello' then (nil)() end").unwrap();
@@ -668,7 +691,7 @@ mod tests {
             ctx.push_integer(1);
             ctx.push_integer(2);
             ctx.push_integer(3);
-            3
+            Ok(3)
         })
         .unwrap();
         sb.run(
@@ -681,7 +704,7 @@ mod tests {
     #[test]
     fn registered_function_can_return_zero_values() {
         let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
-        sb.register("nothing", |_ctx| 0).unwrap();
+        sb.register("nothing", |_ctx| Ok(0)).unwrap();
         sb.run("local x = nothing(); if x ~= nil then (nil)() end").unwrap();
     }
 
@@ -690,7 +713,7 @@ mod tests {
         let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
         sb.register("give_nil", |ctx| {
             ctx.push_nil();
-            1
+            Ok(1)
         })
         .unwrap();
         sb.run("if give_nil() ~= nil then (nil)() end").unwrap();
@@ -701,7 +724,7 @@ mod tests {
         let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
         sb.register("argc", |ctx| {
             ctx.push_integer(ctx.arg_count() as i64);
-            1
+            Ok(1)
         })
         .unwrap();
         sb.run("if argc() ~= 0 then (nil)() end").unwrap();
@@ -713,7 +736,7 @@ mod tests {
         let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
         sb.register("isint", |ctx| {
             ctx.push_integer(if ctx.arg_integer(1).is_some() { 1 } else { 0 });
-            1
+            Ok(1)
         })
         .unwrap();
         // A table arg can't coerce to integer.
@@ -724,7 +747,7 @@ mod tests {
     #[test]
     fn host_panic_is_caught_and_surfaced_as_lua_error() {
         let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
-        sb.register("explode", |_ctx| -> i32 {
+        sb.register("explode", |_ctx| -> Result<i32, String> {
             panic!("synthetic panic to test the FFI panic-catch")
         })
         .unwrap();
@@ -738,10 +761,10 @@ mod tests {
     #[test]
     fn sandbox_is_still_usable_after_a_host_panic() {
         let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
-        sb.register("explode", |_ctx| -> i32 { panic!("nope") }).unwrap();
+        sb.register("explode", |_ctx| -> Result<i32, String> { panic!("nope") }).unwrap();
         sb.register("ok", |ctx| {
             ctx.push_integer(7);
-            1
+            Ok(1)
         })
         .unwrap();
         let _ = sb.run("explode()"); // expected to error
@@ -756,12 +779,12 @@ mod tests {
         let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
         sb.register("yes", |ctx| {
             ctx.push_boolean(true);
-            1
+            Ok(1)
         })
         .unwrap();
         sb.register("no", |ctx| {
             ctx.push_boolean(false);
-            1
+            Ok(1)
         })
         .unwrap();
         sb.run(
@@ -776,7 +799,7 @@ mod tests {
         let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
         sb.register("got_string", |ctx| {
             ctx.push_boolean(ctx.arg_string(1).is_some());
-            1
+            Ok(1)
         })
         .unwrap();
         // Table arg: not a string, not coercible -- None.
@@ -812,7 +835,7 @@ mod tests {
         let mut last_err: Option<Error> = None;
         for i in 0..2000 {
             let name = format!("f{i}");
-            match sb.register(&name, |_ctx| 0) {
+            match sb.register(&name, |_ctx| Ok(0)) {
                 Ok(()) => ok += 1,
                 Err(e) => {
                     last_err = Some(e);
@@ -849,7 +872,7 @@ mod tests {
                 // reference inside the captured environment keeps
                 // DropFlag alive until the closure is freed.
                 let _ = &captured;
-                0
+                Ok(0)
             })
             .unwrap();
             // sb drops here
@@ -870,7 +893,7 @@ mod tests {
         sb.register("inc", move |ctx| {
             counter_for_closure.set(counter_for_closure.get() + 1);
             ctx.push_integer(counter_for_closure.get());
-            1
+            Ok(1)
         })
         .unwrap();
         sb.run("if inc() ~= 1 then (nil)() end").unwrap();
