@@ -167,7 +167,8 @@ pub struct UpstreamRow {
     /// Raw backend addressing param (repo / package / index url), for
     /// prefilling the assign form. `None` on unwatchable rows.
     pub backend_param: Option<String>,
-    /// Version-track template (e.g. `{int}.{even}`), or `None`.
+    /// Version-track Lua predicate (e.g. `return v.minor % 2 == 0`),
+    /// or `None`.
     pub track: Option<String>,
     /// The index backend's filename regex, or `None` for non-index rows.
     pub regex: Option<String>,
@@ -612,14 +613,14 @@ mod tests {
         let root = d.path();
         let conn = db(root);
         insert(&conn, "isl", "watched", "index", Some("https://libisl.sourceforge.io/"), Some("isl-(.+)\\.tar"), None, Some("unchanged"), None, None, None, None);
-        conn.execute("UPDATE upstreams SET track = '{int}.{even}' WHERE name = 'isl'", []).unwrap();
+        conn.execute("UPDATE upstreams SET track = 'return v.minor % 2 == 0' WHERE name = 'isl'", []).unwrap();
         insert(&conn, "zlib", "watched", "github", Some("madler/zlib"), None, None, Some("unchanged"), None, None, None, None);
         drop(conn);
         let v = load_upstreams(root, 1000).unwrap().unwrap();
         let isl = v.upstreams.iter().find(|u| u.name == "isl").unwrap();
         assert_eq!(isl.backend, "index https://libisl.sourceforge.io/"); // url only
         assert_eq!(isl.regex.as_deref(), Some("isl-(.+)\\.tar"));
-        assert_eq!(isl.track.as_deref(), Some("{int}.{even}"));
+        assert_eq!(isl.track.as_deref(), Some("return v.minor % 2 == 0"));
         // Raw kind/param, for prefilling the assign form from the row.
         assert_eq!(isl.backend_kind, "index");
         assert_eq!(isl.backend_param.as_deref(), Some("https://libisl.sourceforge.io/"));

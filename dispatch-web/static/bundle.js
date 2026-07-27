@@ -13452,7 +13452,7 @@
         { key: "backend", label: "Backend", value: backendKind, required: true, canned: ["anitya", "github", "index"] },
         { key: "value", label: "Package / owner/repo / index URL", value: row.backend_param || name, required: true },
         { key: "pattern", label: "Filename regex (index only)", value: row.regex || "", placeholder: `${name}-([0-9.]+)\\.tar\\.xz`, mono: true },
-        { key: "track", label: "Version track (optional)", value: row.track || "", placeholder: "{int}.{even}", mono: true },
+        { key: "track", label: "Version track (optional, Lua predicate)", value: row.track || "", placeholder: "return v.minor % 2 == 0", mono: true },
       ],
     });
     if (v === null) return false;
