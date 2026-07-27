@@ -1196,11 +1196,25 @@ fn poll_once_unpacked(
         fetcher,
     )?;
     if let (Some(snippet), Some(v)) = (unpack, observed.as_mut()) {
-        v.raw = crate::lua::eval_transform(snippet, &v.raw).map_err(|message| Error::Track {
-            message: format!("version unpack {snippet:?} on {}: {message}", v.raw),
-        })?;
+        if is_packed(&v.raw) {
+            v.raw = crate::lua::eval_transform(snippet, &v.raw).map_err(|message| Error::Track {
+                message: format!("version unpack {snippet:?} on {}: {message}", v.raw),
+            })?;
+        }
     }
     Ok(filter_new(prior.as_deref(), observed))
+}
+
+/// Is this observation in the packed form `unpack` exists to undo?
+///
+/// A packed version is one undivided numeric run (`2602`, `3530200`) --
+/// that is what packing MEANS. Anything carrying a separator is already
+/// dotted and must pass through untouched, because a row's backend and
+/// its `unpack` snippet can legitimately disagree: sqlite packs only its
+/// URL (`pack`) while Anitya reports it dotted, so running sqlite's
+/// unpack over `3.51.0` would read v.major = 3 and yield `0.0.0`.
+fn is_packed(raw: &str) -> bool {
+    !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The recipe's primary `[[source]]` url, for backends that need to
@@ -2083,6 +2097,39 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let again =
             poll_once_unpacked(&cfg, Some(unpack), &MockFetcher::new(200, listing), &store).unwrap();
         assert_eq!(again, None, "dotted last-seen must match the unpacked poll");
+    }
+
+    /// sqlite packs only its URL: `pack` is real, but its Anitya backend
+    /// reports dotted versions, so `unpack` must not fire. Running it
+    /// over "3.51.0" reads v.major = 3 and yields "0.0.0", which the
+    /// planner then packs into `sqlite-autoconf-0000000.tar.gz`.
+    #[test]
+    fn unpack_leaves_an_already_dotted_observation_alone() {
+        assert!(is_packed("2602"));
+        assert!(is_packed("3530200"));
+        assert!(!is_packed("3.51.0"));
+        assert!(!is_packed("1.0.11"));
+        assert!(!is_packed(""));
+
+        let dir = tempdir().unwrap();
+        let cfg = WatchConfig {
+            source_kind: SourceKind::FtpIndex {
+                url: "https://x/".into(),
+                version_regex: r"sqlite-([0-9.]+)\.tar\.gz".into(),
+            },
+            upstream_url: "https://x/".into(),
+            recipe_dir: dir.path().join("sqlite"),
+            state_root: dir.path().join("state"),
+            poll_interval: Duration::from_secs(60),
+        };
+        let sqlite_unpack =
+            "local n = v.major; return string.format('%d.%d.%d', n // 1000000, (n // 10000) % 100, (n // 100) % 100)";
+        let f = MockFetcher::new(200, r#"<a href="sqlite-3.51.0.tar.gz">x</a>"#);
+        let store = FileStore::new(&cfg.state_root);
+        let v = poll_once_unpacked(&cfg, Some(sqlite_unpack), &f, &store)
+            .unwrap()
+            .unwrap();
+        assert_eq!(v.raw, "3.51.0");
     }
 
     #[test]
