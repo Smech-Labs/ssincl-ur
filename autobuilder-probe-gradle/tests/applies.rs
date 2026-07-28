@@ -7,17 +7,25 @@ fn touch(dir: &std::path::Path, name: &str) {
     fs::write(dir.join(name), b"").unwrap();
 }
 
+fn write(dir: &std::path::Path, name: &str, body: &str) {
+    fs::write(dir.join(name), body.as_bytes()).unwrap();
+}
+
+const GROOVY_APP: &str = "plugins {\n    id 'java'\n    id 'application'\n}\n";
+const KTS_APP: &str = "plugins {\n    java\n    application\n}\n";
+const GROOVY_LIB: &str = "plugins {\n    id 'java-library'\n}\n";
+
 #[test]
 fn applies_with_build_gradle() {
     let t = tempfile::tempdir().unwrap();
-    touch(t.path(), "build.gradle");
+    write(t.path(), "build.gradle", GROOVY_APP);
     assert!(probe().applies(t.path()));
 }
 
 #[test]
 fn applies_with_build_gradle_kts() {
     let t = tempfile::tempdir().unwrap();
-    touch(t.path(), "build.gradle.kts");
+    write(t.path(), "build.gradle.kts", KTS_APP);
     assert!(probe().applies(t.path()));
 }
 
@@ -25,6 +33,7 @@ fn applies_with_build_gradle_kts() {
 fn applies_with_settings_gradle() {
     let t = tempfile::tempdir().unwrap();
     touch(t.path(), "settings.gradle");
+    write(t.path(), "build.gradle", GROOVY_APP);
     assert!(probe().applies(t.path()));
 }
 
@@ -32,7 +41,123 @@ fn applies_with_settings_gradle() {
 fn applies_with_settings_gradle_kts() {
     let t = tempfile::tempdir().unwrap();
     touch(t.path(), "settings.gradle.kts");
+    write(t.path(), "build.gradle.kts", KTS_APP);
     assert!(probe().applies(t.path()));
+}
+
+// The blocker: `assemble` succeeds as a no-op on a library, then
+// `installDist` does not exist and the install phase dies.
+#[test]
+fn declines_a_library_only_project() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "build.gradle", GROOVY_LIB);
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn declines_a_marker_file_with_no_build_script() {
+    let t = tempfile::tempdir().unwrap();
+    touch(t.path(), "settings.gradle");
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn applies_via_apply_plugin_syntax() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "build.gradle", "apply plugin: 'application'\n");
+    assert!(probe().applies(t.path()));
+}
+
+#[test]
+fn applies_via_the_distribution_plugin() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "build.gradle", "apply plugin: \"distribution\"\n");
+    assert!(probe().applies(t.path()));
+}
+
+// You cannot configure the extension without the plugin applied.
+#[test]
+fn applies_via_an_application_extension_block() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "build.gradle.kts",
+        "application {\n    mainClass.set(\"com.example.Main\")\n}\n",
+    );
+    assert!(probe().applies(t.path()));
+}
+
+#[test]
+fn applies_via_a_single_line_plugins_block() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "build.gradle.kts", "plugins { application }\n");
+    assert!(probe().applies(t.path()));
+}
+
+// A root aggregator with the app in a subproject: unqualified
+// `gradle installDist` still finds the task.
+#[test]
+fn applies_when_a_subproject_is_the_application() {
+    let t = tempfile::tempdir().unwrap();
+    touch(t.path(), "settings.gradle");
+    fs::create_dir(t.path().join("app")).unwrap();
+    write(&t.path().join("app"), "build.gradle", GROOVY_APP);
+    assert!(probe().applies(t.path()));
+}
+
+#[test]
+fn declines_when_only_buildsrc_applies_the_plugin() {
+    let t = tempfile::tempdir().unwrap();
+    touch(t.path(), "settings.gradle");
+    fs::create_dir(t.path().join("buildSrc")).unwrap();
+    write(&t.path().join("buildSrc"), "build.gradle", GROOVY_APP);
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn declines_when_every_subproject_is_a_library() {
+    let t = tempfile::tempdir().unwrap();
+    touch(t.path(), "settings.gradle");
+    for sub in ["core", "api"] {
+        fs::create_dir(t.path().join(sub)).unwrap();
+        write(&t.path().join(sub), "build.gradle", GROOVY_LIB);
+    }
+    assert!(!probe().applies(t.path()));
+}
+
+// `com.example.application` is a different plugin, and a commented-out
+// line is not an applied plugin.
+#[test]
+fn does_not_match_a_plugin_id_that_merely_ends_in_application() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "build.gradle",
+        "plugins {\n    id 'com.example.application'\n}\n",
+    );
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn does_not_match_a_commented_out_plugin() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "build.gradle",
+        "plugins {\n    id 'java'\n}\n// id 'application'\n",
+    );
+    assert!(!probe().applies(t.path()));
+}
+
+#[test]
+fn does_not_match_application_named_outside_a_plugins_block() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "build.gradle",
+        "plugins {\n    id 'java-library'\n}\ndescription = 'a library, not an application'\n",
+    );
+    assert!(!probe().applies(t.path()));
 }
 
 #[test]

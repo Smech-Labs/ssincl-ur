@@ -2,8 +2,51 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 25
-last_updated = "2026-06-24"
+last_updated = "2026-07-28"
 notes = """
+2026-07-28 (review sweep, BLOCKER): applies() now sniffs the build script
+for the application/distribution plugin instead of trusting the marker file.
+It used to return true for any tree with a build.gradle/settings.gradle at
+the root, while the install phase is `gradle installDist` -- a task the
+`application` plugin registers (auto-applying `distribution`). A plain
+java/java-library project has no such task. The build phase does not catch
+it either: `assemble` comes from lifecycle-base and succeeds as a no-op on
+essentially any marked tree, so a library-only project passed applies(), won
+precedence, built clean, and then hard-failed at install with "Task
+'installDist' not found". Library-only is the majority shape of real Gradle
+projects, so this was systematic, not an edge case. Violated the applies()
+precision invariant at docs/components/autobuilder-probes.md:57.
+
+This gap was already disclosed in prose further down this file (and under
+Open questions) since 2026-05-15. Disclosure never changed the runtime
+behavior; the code now matches the prose.
+
+Detection: a marker file AND a build script that applies the plugin. The
+sniffer is line-based, tolerating both DSLs -- `plugins { id 'application' }`,
+the Kotlin accessor form `plugins { application }`, `apply plugin:
+"distribution"`, and a bare `application { ... }` extension block (which only
+parses when the plugin is applied). Plugin ids are matched as whole tokens
+with '.' and '-' kept inside the token, so `com.example.application` and
+`java-library` do not match, and `//` comments are stripped first.
+
+Multi-project: an unqualified `gradle installDist` from the root runs the
+task in every project that has it and fails only when none does, so a bare
+aggregator root with the application in a subproject still qualifies.
+Subproject scanning is bounded to one directory level -- deeper nesting is
+rare and walking an arbitrary source tree to answer a detection question is
+not worth the cost. buildSrc is skipped: it holds build logic for the build
+itself and never registers tasks in the projects being built.
+
+Accepted false negative: a library-only project is now claimed by no probe
+rather than by a probe that would fail at install. Fixing that properly
+needs the JVM->FHS install path this file has always said we lack
+(publishToMavenLocal plus a copy into /usr/share/java, or an
+overrides-driven copy). That is a policy/plan question for
+default_probes.toml, not a detection question, and it stays open.
+
+Test count is now 21 (applies) + 9 (build_plan) = 30. Seven of the new
+negative cases were verified to fail against the pre-fix applies().
+
 2026-06-24: tests now consume the shared autobuilder_core::fixtures::build_env() probe BuildEnv fixture (off-by-default fixtures feature, aliased to env at the import) instead of a local 13-line copy. No behavior change.
 
 2026-06-14 (mutation pass): cargo-mutants 8 mutants, 5 caught / 0 missed / 3 unviable = 100%
@@ -13,7 +56,9 @@ kill rate; no new tests needed.
 
 Detection: any of build.gradle, build.gradle.kts, settings.gradle,
 settings.gradle.kts at root (file, not directory). Both groovy and
-kotlin DSL flavours covered.
+kotlin DSL flavours covered.  [AMENDED 2026-07-28: a marker alone is
+not enough; the application/distribution plugin must be applied. See
+the entry at the top of this file.]
 
 Build plan:
   - Build = `gradle assemble --offline --no-daemon --no-watch-fs
