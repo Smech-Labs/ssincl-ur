@@ -2,8 +2,57 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 50
-last_updated = "2026-06-27"
+last_updated = "2026-07-28"
 notes = """
+2026-07-28 (review sweep, BLOCKER): applies() now checks that `make install`
+has some chance of resolving. It used to accept any top-level Makefile that
+passed the foreign-marker back-off, while the install phase is a mandatory,
+fatal `make install`. A Makefile with no install rule fails hard ("No rule to
+make target 'install'. Stop.") with no fallback, and an upstream that simply
+does not implement `make install` is a routine, valid shape -- build-only
+tools, or tools that expect the consumer to place files by hand. Violated the
+applies() precision invariant at docs/components/autobuilder-probes.md:57.
+Note default_probes.toml already extended exactly this grace to the check
+phase ("Many hand-written Makefiles have no check target"); the install phase
+never got it.
+
+Design fork, per the review's own framing. Two options were on the table:
+(a) a content check in applies(), or (b) make the install phase non-fatal the
+way [probe.make.check] already is. Picked (a).
+
+(b) was rejected on two grounds. Substantively, a build-only Makefile with a
+skipped install phase stages nothing, so the outcome is a silently empty
+package rather than a loud failure -- strictly worse than what we have now.
+Structurally, it is a default_probes.toml change, which is autobuilder-core's
+lane, not this crate's.
+
+The check is deliberately fail-open. A Makefile is a program, not a manifest:
+rules arrive via included fragments, pattern rules and computed target names,
+so no static check can be exact. has_install_target() answers false only when
+every reachable Makefile was read end to end and none named `install`. An
+unreadable file, a variable in an include path or in a target name, a missing
+mandatory include, or an include chain deeper than 4 levels all answer true.
+The cost of imprecision is therefore the pre-existing late install failure,
+never a working tree we newly refuse to build.
+
+What counts as declaring install: a rule whose target list contains `install`
+(single or double colon, with or without prerequisites, alone or alongside
+other targets), or `.PHONY: install` -- a phony target with no recipe still
+resolves, make just does nothing. What does not: recipe lines (tab-indented,
+that is shell text), comments, `install := ...` and other assignments, and
+targets merely prefixed `install-`. Includes are followed relative to the
+source tree with cycle detection.
+
+Verified against the live customer recipes before landing: all six
+(filesystem, os-release, sysusers in both the base and buildroot repos) still
+return true from the real applies(), not a reimplementation of it.
+
+Closes the gap this file listed as "no separate applies.rs": detection tests
+now live in tests/applies.rs (17), leaving tests/build_plan.rs at 24. Seven of
+the new cases were verified to fail against the pre-fix applies().
+
+Still open (unchanged): the real-package corpus, and out-of-tree builds.
+
 2026-06-27: The 57-line src/lib.rs fully implements the Probe trait: applies() matches a top-level Makefile while backing off for configure/configure.ac/configure.in/CMakeLists.txt/meson.build/Cargo.toml/go.mod, owned_files() claims /usr/**/etc/**/var/**, and build_plan() delegates to ProbePolicy::active().build_plan_for("make",...) producing Build+Install (no Configure) phases with AR=ar -D/RANLIB=ranlib -D deterministic toolchain forcing, $probe_args_vars for install-only assignments, $probe_args_files to pass -f Makefile.custom into install, and $jobs_flag for parallelism. Has production customers (filesystem, sysusers, os-release recipes). Wired into dispatcher. tests/build_plan.rs has 24 tests covering all filtering rules and achieves 100% mutation kill rate. Gaps: no real-package corpus tests (no ignored integration fixture exists for plain-Makefile upstreams); no separate applies.rs (applies tests are inline in build_plan.rs).
 
 2026-06-24: tests now consume the shared autobuilder_core::fixtures::build_env() probe BuildEnv fixture (off-by-default fixtures feature, aliased to env at the import) instead of a local 13-line copy. No behavior change.
@@ -43,7 +92,9 @@ clippy clean on touched files.
 Plain-Makefile probe. applies() iff source_tree has top-level
 `Makefile` AND none of: `configure`, `configure.ac`,
 `configure.in`, `CMakeLists.txt`, `meson.build`, `Cargo.toml`,
-`go.mod`. The back-off list lets more specific probes own trees
+`go.mod`, AND the Makefile graph appears to define an `install`
+target.  [The install check was added 2026-07-28; see the entry at
+the top of this file.]  The back-off list lets more specific probes own trees
 that happen to ship a Makefile alongside their primary build
 system (common for autotools-generated and cmake-generated
 Makefiles, and for some upstream cargo projects that ship a

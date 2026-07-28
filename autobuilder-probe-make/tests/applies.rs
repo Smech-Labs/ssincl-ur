@@ -1,0 +1,148 @@
+// The install phase is mandatory and fatal, so a Makefile with no
+// `install` rule is a guaranteed failure. Detection is deliberately
+// fail-open: it declines only when every reachable Makefile was read
+// and none named `install`.
+
+use autobuilder_core::Probe;
+use autobuilder_probe_make::probe;
+use tempfile::TempDir;
+
+fn tree(files: &[(&str, &str)]) -> TempDir {
+    let td = TempDir::new().unwrap();
+    for (name, body) in files {
+        let path = td.path().join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, body.as_bytes()).unwrap();
+    }
+    td
+}
+
+#[test]
+fn declines_a_makefile_with_no_install_rule() {
+    let td = tree(&[("Makefile", "all: prog\n\ncc -o prog prog.c\n")]);
+    assert!(!probe().applies(td.path()));
+}
+
+#[test]
+fn applies_when_install_has_prerequisites() {
+    let td = tree(&[("Makefile", "all:\n\t@true\n\ninstall: all\n\tcp prog $(BIN)\n")]);
+    assert!(probe().applies(td.path()));
+}
+
+#[test]
+fn applies_for_a_double_colon_install_rule() {
+    let td = tree(&[("Makefile", "install::\n\t@true\n")]);
+    assert!(probe().applies(td.path()));
+}
+
+// A phony install with no recipe still resolves -- make just does
+// nothing -- so it is not the failure this check exists to catch.
+#[test]
+fn applies_when_install_is_only_declared_phony() {
+    let td = tree(&[("Makefile", ".PHONY: all install\n\nall:\n\t@true\n")]);
+    assert!(probe().applies(td.path()));
+}
+
+#[test]
+fn applies_when_install_arrives_through_an_include() {
+    let td = tree(&[
+        ("Makefile", "include rules.mk\n\nall:\n\t@true\n"),
+        ("rules.mk", "install:\n\t@true\n"),
+    ]);
+    assert!(probe().applies(td.path()));
+}
+
+#[test]
+fn applies_when_install_is_two_includes_deep() {
+    let td = tree(&[
+        ("Makefile", "include a.mk\n"),
+        ("a.mk", "include b.mk\n"),
+        ("b.mk", "install:\n\t@true\n"),
+    ]);
+    assert!(probe().applies(td.path()));
+}
+
+#[test]
+fn declines_when_no_included_fragment_defines_install() {
+    let td = tree(&[
+        ("Makefile", "include rules.mk\n\nall:\n\t@true\n"),
+        ("rules.mk", "clean:\n\t@true\n"),
+    ]);
+    assert!(!probe().applies(td.path()));
+}
+
+// Fail-open cases: we cannot settle these statically, so we must not
+// refuse a tree that may well build.
+
+#[test]
+fn applies_when_an_include_path_is_computed() {
+    let td = tree(&[("Makefile", "include $(TOPDIR)/rules.mk\n\nall:\n\t@true\n")]);
+    assert!(probe().applies(td.path()));
+}
+
+#[test]
+fn applies_when_a_target_name_is_computed() {
+    let td = tree(&[("Makefile", "$(TARGETS):\n\t@true\n")]);
+    assert!(probe().applies(td.path()));
+}
+
+#[test]
+fn applies_when_a_mandatory_include_is_missing() {
+    let td = tree(&[("Makefile", "include generated.mk\n\nall:\n\t@true\n")]);
+    assert!(probe().applies(td.path()));
+}
+
+#[test]
+fn a_cyclic_include_terminates() {
+    let td = tree(&[
+        ("Makefile", "include a.mk\n"),
+        ("a.mk", "include Makefile\nclean:\n\t@true\n"),
+    ]);
+    assert!(!probe().applies(td.path()));
+}
+
+// Things that look like an install rule but are not.
+
+#[test]
+fn a_recipe_line_mentioning_install_is_not_a_rule() {
+    let td = tree(&[("Makefile", "all:\n\tinstall: not a rule, shell text\n")]);
+    assert!(!probe().applies(td.path()));
+}
+
+#[test]
+fn a_commented_out_install_rule_does_not_count() {
+    let td = tree(&[("Makefile", "all:\n\t@true\n# install:\n#\t@true\n")]);
+    assert!(!probe().applies(td.path()));
+}
+
+#[test]
+fn an_install_variable_assignment_is_not_a_rule() {
+    let td = tree(&[
+        ("Makefile", "install := /usr/bin/install\nall:\n\t@true\n"),
+    ]);
+    assert!(!probe().applies(td.path()));
+}
+
+#[test]
+fn a_target_merely_prefixed_install_is_not_the_install_rule() {
+    let td = tree(&[("Makefile", "install-data:\n\t@true\n")]);
+    assert!(!probe().applies(td.path()));
+}
+
+#[test]
+fn install_among_several_targets_on_one_rule_counts() {
+    let td = tree(&[("Makefile", "install uninstall:\n\t@true\n")]);
+    assert!(probe().applies(td.path()));
+}
+
+// A foreign marker still wins before any content is read.
+#[test]
+fn a_foreign_marker_still_backs_off_even_with_an_install_rule() {
+    let td = tree(&[
+        ("Makefile", "install:\n\t@true\n"),
+        ("CMakeLists.txt", ""),
+    ]);
+    assert!(!probe().applies(td.path()));
+}
